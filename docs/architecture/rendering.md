@@ -10,11 +10,13 @@ masks the standard sampling flags so the projection shader applies each
 map once. This fits 16 sampled textures in the fragment stage while keeping
 normal and depth bindings available. Native layouts keep their own slots.
 
-Bevy's mesh draw command uses the pipeline's cached skin buffer mode
-(`mesh-bindings.patch`). Reading device limits per mesh would fetch the
-WebGPU limits again in each depth, shadow and color pass. Phase bind
-groups initialize on first use. Bevy only prepares skinned mesh bindings
-when the current skin table can supply joint offsets.
+The browser backend maps WebGPU limits and features once for each new
+device (`device-capabilities.patch`). These values belong to the device
+that was granted, which can support fewer features than its adapter.
+Bevy's mesh draw command reads the pipeline's skin buffer mode directly
+(`mesh-bindings.patch`). Phase bind groups initialize on first use. Bevy
+only prepares skinned mesh bindings when the current skin table can supply
+joint offsets.
 
 Web ray tracing uses a separate pass with its own storage buffers for
 geometry, voxel cells and material texels. Path tracing writes a surface

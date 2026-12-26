@@ -360,6 +360,56 @@ finished 51 jobs per flight. Three replies fell just outside the timing
 window on the second renderer-only run. Individual averages ranged from
 38.4 to 44.8 FPS. The clearest gain here was fewer long gaps.
 
+### Combined mobile results
+
+The browser backend now records the features and limits granted to each
+WebGPU device at creation. In an 18-second profile at 1x, the renderer
+with height masks read `GPUDevice.features` 8.06 times and
+`GPUDevice.limits` 45 times per frame on average across 808 frames.
+In a repeat profile with the device cache, neither getter ran during
+703 flight frames. A replacement device gets its own values.
+
+Compare the complete player against the compact worker build
+(`77007caa`) using the [mobile protocol](#mobile-rendering) above.
+These flights ran without the CPU profiler or GPU timestamp collection.
+Both builds used the same opening pack, seed 15679 and four terrain
+workers. The measurements include all three changes together.
+
+| Pixel 9 Pro | Speed | FPS | Median | p95 | p99 | Worst | Over 50 ms | Over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact workers | 1x | 37.5 | 23.5 ms | 46.8 ms | 76.7 ms | 113.9 ms | 86 | 1 |
+| All changes | 1x | 45.3 | 20.6 ms | 31.7 ms | 43.6 ms | 76.8 ms | 8 | 0 |
+| Compact workers | 12x | 35.0 | 25.6 ms | 47.8 ms | 74.4 ms | 99.4 ms | 39 | 0 |
+| All changes | 12x | 37.1 | 23.9 ms | 45.6 ms | 62.3 ms | 100.0 ms | 27 | 0 |
+
+At 1x, run four flights in the order new, baseline, baseline, new.
+Each run covered 274 to 275 blocks and received 51 replies totaling
+14.44 MB. The new player averaged 46.4 and 44.1 FPS. The baseline
+averaged 35.0 and 40.1 FPS. Android reported mild thermal pressure at
+the start of each run, with GPU cooling at zero. Cooling rose to level
+four by the end of the first baseline flight and ended at zero in the
+other three. The second pair alone had 19 gaps over 50 ms on the
+baseline and four on the new player.
+
+Across both baseline flights, 74 of the 86 long gaps occurred while no
+terrain job was pending. All eight remaining long gaps on the new
+player overlapped a job. Two included a reply. Overlap alone cannot
+tell which work caused a delay.
+
+At 12x, run the baseline first and the new player second, once each.
+They covered 3292 and 3309 blocks and finished all 440 and 445 jobs.
+During travel the baseline received 436 replies totaling 143.76 MB.
+The new player received 443 totaling 145.25 MB. The last replies arrived
+96 and 103 ms after releasing W. Both flights began and ended with GPU
+cooling at zero. The worst gap stayed near 100 ms. Of the new player's
+27 gaps above 50 ms, 18 included a reply and nine overlapped a pending job.
+
+The final player also recorded 183 GPU timestamp samples in a separate
+1x flight. The median span was 18.2 ms and p95 was 20.3 ms, close to
+the renderer-only result above. The baseline measured 24.4 and 25.7 ms.
+The scaled 3D depth texture still used four samples per pixel. The UI
+texture stayed at 960 by 1701 throughout the scaled portion.
+
 ### Local fallback
 
 On the rendering thread a tile with sky islands took 60 to 230 ms.

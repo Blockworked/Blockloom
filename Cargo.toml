@@ -130,6 +130,7 @@ accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", r
 blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
+wgpu = { path = ".patched-deps/wgpu" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
 bevy_pbr = { path = ".patched-deps/bevy-pbr" }
 rapier2d = { path = ".patched-deps/rapier2d" }

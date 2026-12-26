@@ -56,9 +56,12 @@ The integration test uses isolated local archives and does not access the networ
 
 ## Preserved Optimizations
 
-- bevy_pbr 0.20.1 (`mesh-bindings.patch`): mesh draws use the skin buffer
-  mode that the mesh pipeline already computed for this device. Reading
-  device limits for each draw crosses the Wasm boundary on WebGPU.
+- The wgpu 30.0.1 browser backend (`device-capabilities.patch`) reads
+  features and limits from each WebGPU device once at creation. Subsequent
+  queries use the device's own copy, including after a device replacement.
+  Rebuilding these tables crossed the Wasm boundary for every field.
+- In bevy_pbr 0.20.1 (`mesh-bindings.patch`), mesh draws use the skin buffer
+  mode that the mesh pipeline already computed for this device.
   Mesh phases create their tables lazily and skip the two skin bindings
   per metadata slab when the skin table is empty.
 - bevy_pbr 0.20.1 (`prepass-depth.patch`): the main pass doesn't write depth
