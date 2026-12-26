@@ -220,7 +220,11 @@ luminance passes). `start_game` mounts the files in `blockloom_core::vfs`,
 which every direct read a web run can reach goes through (`vfs::read` rather
 than `std::fs::read`), and `web::GameFiles` serves the same table to Bevy's
 asset server; the game folder is the empty path. Saves go to localStorage,
-and the canvas follows its parent's size. When a game opens a menu,
+and the canvas follows its parent's size. On high-density touch displays
+the [quality controller](rendering.md#quality-and-scaling) can reduce a slow
+3D scene's resolution while keeping the HUD and input coordinates native.
+A game can request full resolution with a resolution scale override of 1.
+When a game opens a menu,
 `web::want_pointer_lock` releases canvas capture and dispatches
 `blockloom-unlock` so the host can release capture on the iframe too.
 Capture asks for raw movement and falls back where that is unsupported. If the

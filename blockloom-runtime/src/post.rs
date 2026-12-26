@@ -71,6 +71,10 @@ pub fn register(app: &mut App) {
         .add_systems(RenderStartup, init_pipelines)
         .add_systems(Render, prepare_post.in_set(RenderSystems::PrepareResources))
         .add_systems(
+            Render,
+            prepare_bloom.in_set(RenderSystems::PrepareBindGroups),
+        )
+        .add_systems(
             Core3d,
             (
                 post_hdr
@@ -838,11 +842,12 @@ impl SpecializedRenderPipeline for PostPipelines {
 
 /// The bloom chain's levels, as views of two mipped textures: `down` from
 /// the prefilter, `up` what each level scatters upwards.
+#[derive(Component)]
 struct BloomChain {
+    inputs: (TextureId, TextureId, BufferId, SamplerId),
+    steps: Vec<(BindGroup, BindGroup)>,
     down: Vec<TextureView>,
     up: Vec<TextureView>,
-    // Kept alive for the frame.
-    _textures: [CachedTexture; 2],
 }
 
 impl BloomChain {
@@ -868,7 +873,7 @@ struct ViewPostHdr {
     offset: u32,
     guide: Guide,
     composite: CachedRenderPipelineId,
-    bloom: Option<BloomChain>,
+    bloom: BloomPipelineIds,
 }
 
 /// The pass after the tonemapper.
@@ -878,7 +883,6 @@ struct ViewPostLdr {
     finish: CachedRenderPipelineId,
 }
 
-#[derive(Component, Clone, Copy)]
 struct BloomPipelineIds {
     prefilter: CachedRenderPipelineId,
     downsample: CachedRenderPipelineId,
@@ -912,13 +916,11 @@ fn prepare_post(
     cache: Res<PipelineCache>,
     mut specialized: ResMut<SpecializedRenderPipelines<PostPipelines>>,
     pipelines: Option<Res<PostPipelines>>,
-    mut textures: ResMut<TextureCache>,
     mut buffer: ResMut<PostUniformBuffer>,
     frame: Res<FrameCount>,
     views: Query<(
         Entity,
         &ExtractedView,
-        &ExtractedCamera,
         &PostStack,
         Option<&Msaa>,
         Option<&ViewPrepassTextures>,
@@ -936,13 +938,13 @@ fn prepare_post(
     for entity in &stale {
         commands
             .entity(entity)
-            .remove::<(ViewPostHdr, ViewPostLdr, BloomPipelineIds)>();
+            .remove::<(ViewPostHdr, ViewPostLdr, BloomChain)>();
     }
     buffer.0.clear();
     let Some(pipelines) = pipelines else {
         return;
     };
-    for (entity, view, camera, stack, msaa, prepass, ao, dof) in &views {
+    for (entity, view, stack, msaa, prepass, ao, dof) in &views {
         let mut entity = commands.entity(entity);
         let depth = prepass.is_some_and(|prepass| prepass.depth.is_some());
         let focus = dof.map(|dof| dof.focal_distance);
@@ -956,7 +958,7 @@ fn prepare_post(
             entity.remove::<ViewPostLdr>();
         }
         if !stack.hdr_active() {
-            entity.remove::<ViewPostHdr>();
+            entity.remove::<(ViewPostHdr, BloomChain)>();
             continue;
         }
         let guide = match (depth, msaa.is_some_and(|msaa| msaa.samples() > 1)) {
@@ -966,41 +968,11 @@ fn prepare_post(
         };
         let composite =
             specialized.specialize(&cache, &pipelines, PostKey::Composite(guide, format));
-        let wants_bloom = stack.post.bloom_enabled || matches!(stack.debug, PostDebug::BloomMip(_));
-        let size = camera
-            .physical_viewport_size
-            .unwrap_or(UVec2::ONE)
-            .max(UVec2::ONE);
-        let bloom = wants_bloom.then(|| {
-            let first = (size / 2).max(UVec2::ONE);
-            let levels = bloom_levels(first);
-            let descriptor = |label: &'static str, mips: u32| TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: first.x,
-                    height: first.y,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: mips.max(1),
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: BLOOM_FORMAT,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            };
-            let down = textures.get(&device, descriptor("post_bloom_down", levels));
-            let up = textures.get(&device, descriptor("post_bloom_up", levels - 1));
-            BloomChain {
-                down: mip_views(&down, levels, "post_bloom_down_level"),
-                up: mip_views(&up, levels - 1, "post_bloom_up_level"),
-                _textures: [down, up],
-            }
-        });
-        entity.insert(BloomPipelineIds {
+        let bloom = BloomPipelineIds {
             prefilter: specialized.specialize(&cache, &pipelines, PostKey::Prefilter),
             downsample: specialized.specialize(&cache, &pipelines, PostKey::Downsample),
             upsample: specialized.specialize(&cache, &pipelines, PostKey::Upsample),
-        });
+        };
         entity.insert(ViewPostHdr {
             offset,
             guide,
@@ -1009,6 +981,97 @@ fn prepare_post(
         });
     }
     buffer.0.write_buffer(&device, &queue);
+}
+
+/// The uniform buffer can grow during prepare_post. Bind its final allocation.
+#[allow(clippy::type_complexity)]
+fn prepare_bloom(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    cache: Res<PipelineCache>,
+    pipelines: Option<Res<PostPipelines>>,
+    mut textures: ResMut<TextureCache>,
+    buffer: Res<PostUniformBuffer>,
+    views: Query<(Entity, &ExtractedCamera, &PostStack, Option<&BloomChain>), With<ViewPostHdr>>,
+) {
+    let (Some(pipelines), Some(uniform_buffer), Some(uniforms)) =
+        (pipelines, buffer.0.buffer(), buffer.0.binding())
+    else {
+        return;
+    };
+    let sampler = &pipelines.sampler;
+    for (entity, camera, stack, previous) in &views {
+        if !stack.post.bloom_enabled && !matches!(stack.debug, PostDebug::BloomMip(_)) {
+            if previous.is_some() {
+                commands.entity(entity).remove::<BloomChain>();
+            }
+            continue;
+        }
+        let size = camera.physical_viewport_size.unwrap_or(UVec2::ONE);
+        let first = (size / 2).max(UVec2::ONE);
+        let levels = bloom_levels(first);
+        let descriptor = |label: &'static str, mips: u32| TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: first.x,
+                height: first.y,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips.max(1),
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: BLOOM_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        let down = textures.get(&device, descriptor("post_bloom_down", levels));
+        let up = textures.get(&device, descriptor("post_bloom_up", levels - 1));
+        // Reserve both textures every frame. Equal dimensions can still use a different pair.
+        let inputs = (
+            down.texture.id(),
+            up.texture.id(),
+            uniform_buffer.id(),
+            sampler.id(),
+        );
+        if previous.is_some_and(|chain| chain.inputs == inputs) {
+            continue;
+        }
+        let down = mip_views(&down, levels, "post_bloom_down_level");
+        let up = mip_views(&up, levels - 1, "post_bloom_up_level");
+        let down_layout = cache.get_bind_group_layout(&pipelines.down);
+        let up_layout = cache.get_bind_group_layout(&pipelines.up);
+        let mut steps = Vec::with_capacity(up.len());
+        for level in 0..up.len() {
+            let downsample = device.create_bind_group(
+                "post_bloom_downsample",
+                &down_layout,
+                &BindGroupEntries::with_indices((
+                    (0, uniforms.clone()),
+                    (1, &down[level]),
+                    (2, sampler),
+                )),
+            );
+            // The last upsample reads the bottom of the down chain.
+            let below = up.get(level + 1).unwrap_or(&down[level + 1]);
+            let upsample = device.create_bind_group(
+                "post_bloom_upsample",
+                &up_layout,
+                &BindGroupEntries::with_indices((
+                    (0, uniforms.clone()),
+                    (1, &down[level]),
+                    (2, sampler),
+                    (3, below),
+                )),
+            );
+            steps.push((downsample, upsample));
+        }
+        commands.entity(entity).insert(BloomChain {
+            inputs,
+            down,
+            up,
+            steps,
+        });
+    }
 }
 
 /// One fullscreen draw into `target`.
@@ -1050,7 +1113,7 @@ fn post_hdr(
     view: ViewQuery<(
         &ViewTarget,
         &ViewPostHdr,
-        &BloomPipelineIds,
+        Option<&BloomChain>,
         &PostStack,
         Option<&ViewPrepassTextures>,
         Option<&ScreenSpaceAmbientOcclusionResources>,
@@ -1062,7 +1125,7 @@ fn post_hdr(
     images: Res<RenderAssets<GpuImage>>,
     mut ctx: RenderContext,
 ) {
-    let (target, post_view, bloom_ids, stack, prepass, ao) = view.into_inner();
+    let (target, post_view, bloom, stack, prepass, ao) = view.into_inner();
     let Some(pipelines) = pipelines else {
         return;
     };
@@ -1078,7 +1141,8 @@ fn post_hdr(
     }
     // Bloom's pipelines compile with the rest; until they have, the scene
     // goes through without it rather than skipping the grade too.
-    let chain = post_view.bloom.as_ref().and_then(|chain| {
+    let chain = bloom.and_then(|chain| {
+        let bloom_ids = &post_view.bloom;
         let prefilter = cache.get_render_pipeline(bloom_ids.prefilter)?;
         let downsample = cache.get_render_pipeline(bloom_ids.downsample)?;
         let upsample = cache.get_render_pipeline(bloom_ids.upsample)?;
@@ -1090,7 +1154,6 @@ fn post_hdr(
     let offset = post_view.offset;
     if let Some((chain, prefilter, downsample, upsample)) = chain {
         let down_layout = cache.get_bind_group_layout(&pipelines.down);
-        let up_layout = cache.get_bind_group_layout(&pipelines.up);
         let from_scene = device.create_bind_group(
             "post_bloom_prefilter",
             &down_layout,
@@ -1108,44 +1171,22 @@ fn post_hdr(
             offset,
             &chain.down[0],
         );
-        for level in 1..chain.levels() {
-            let group = device.create_bind_group(
-                "post_bloom_downsample",
-                &down_layout,
-                &BindGroupEntries::with_indices((
-                    (0, uniforms.clone()),
-                    (1, &chain.down[level - 1]),
-                    (2, sampler),
-                )),
-            );
+        for (level, (group, _)) in chain.steps.iter().enumerate() {
             draw(
                 &mut ctx,
                 "post_bloom_downsample",
                 downsample,
-                &group,
+                group,
                 offset,
-                &chain.down[level],
+                &chain.down[level + 1],
             );
         }
-        // up[i] = down[i] with the level below scattered in; the last up
-        // level reads the bottom of the down chain.
-        for level in (0..chain.up.len()).rev() {
-            let below = chain.up.get(level + 1).unwrap_or(&chain.down[level + 1]);
-            let group = device.create_bind_group(
-                "post_bloom_upsample",
-                &up_layout,
-                &BindGroupEntries::with_indices((
-                    (0, uniforms.clone()),
-                    (1, &chain.down[level]),
-                    (2, sampler),
-                    (3, below),
-                )),
-            );
+        for (level, (_, group)) in chain.steps.iter().enumerate().rev() {
             draw(
                 &mut ctx,
                 "post_bloom_upsample",
                 upsample,
-                &group,
+                group,
                 offset,
                 &chain.up[level],
             );

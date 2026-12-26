@@ -10,6 +10,12 @@ masks the standard sampling flags so the projection shader applies each
 map once. This fits 16 sampled textures in the fragment stage while keeping
 normal and depth bindings available. Native layouts keep their own slots.
 
+Bevy's mesh draw command uses the pipeline's cached skin buffer mode
+(`mesh-bindings.patch`). Reading device limits per mesh would fetch the
+WebGPU limits again in each depth, shadow and color pass. Phase bind
+groups initialize on first use. Bevy only prepares skinned mesh bindings
+when the current skin table can supply joint offsets.
+
 Web ray tracing uses a separate pass with its own storage buffers for
 geometry, voxel cells and material texels. Path tracing writes a surface
 guide and motion alongside the color target, using all 32 bytes per sample
@@ -115,8 +121,19 @@ into scratch textures and copy into their slab once. `Quality::msaa_cap` holds w
 cameras to 1, 2 or 4 MSAA samples (Low, Medium, High and up) through
 `cap_msaa`, from the live preset, so an auto-drop lowers it too.
 
-The main-world camera stays at native size for input. Extracted world-view targets
-scale before rendering and Bevy's spatial blit fills the output. Custom sub-viewports
+The web player starts at the authored scale. On a coarse pointer display
+without hover at 1.5 dppx or higher, `quality/mobile.rs` watches full-window
+3D scenes of at least 1.44 million pixels at default quality. It uses real
+frame intervals to include browser and GPU waits. A 60-frame average above
+22 ms lowers the scene to 75% per axis. A 240-frame average below 18 ms
+brings it back to native. Each interval contributes at most 50 ms. Gaps
+over 200 ms, pauses and warmup discard the sample window. A rebuild or
+smaller target restores native size. Authored non-default quality, runtime
+overrides and interface design bypass this policy.
+
+The main-world camera stays at native size for input. Camera extraction defers
+its writes until rendering starts, so `scale_views` queues its resize after
+those writes. Bevy's spatial blit fills the output. Custom sub-viewports
 stay native. TAA is 3D only. A DLSS ask runs Bevy's `dlss` path in a build made
 with `--features dlss` (`just player-dlss`): `just dlss-sdk` fetches the pinned
 SDK once per clone (sparse, about 330MB under gitignored `third-party/dlss`;
@@ -136,7 +153,9 @@ when a run asks for it. The redistributable (`nvngx_dlss` / `libnvidia-ngx-dlss`
 plus the `dlssd` twin and a license blurb) stages beside the player payload and
 ships beside each built game; without it the game falls back to TAA. With scene scaling,
 a separate unlit UI camera composites at native resolution after the scene blit,
-using premultiplied alpha and no world render layers. It follows the world output
+using premultiplied alpha and no world render layers. Its main texture adds
+`COPY_DST` to keep Bevy from sharing the scaled scene texture when format
+and sample count match. It follows the world output
 and owns `IsDefaultUiCamera` while active. Under HDR the world's tone curve stays
 on the scaled scene while the encode moves onto the UI camera, so the HUD is
 encoded at paper white at full resolution instead of blending in linear light.
@@ -241,6 +260,13 @@ compiles them. `passes::upsample` draws scratch onto a full-res target,
 guided by the 3D depth prepass (plain bilinear in 2D). A half-res texel
 stands for the full-res pixel at twice its coordinate (`frame::full_texel`).
 Nothing asks for `WorkingTargets` yet; Phase 5's passes are the consumers.
+
+`post.rs` reserves the two bloom textures each frame. It keeps each
+view's mip views and downsample and upsample bind groups while both
+texture IDs, the uniform buffer and the sampler match. `prepare_bloom`
+runs after uniform upload so a reallocation or a change of scene size
+rebuilds those bindings before the draw. The prefilter still binds the
+current scene texture.
 
 ## Import roles, probes and the atmosphere slot
 

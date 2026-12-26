@@ -4,12 +4,12 @@ use crate::world::WorldCamera;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::visibility::VisibleEntities;
-use bevy::camera::{CameraOutputMode, CameraUpdateSystems, RenderTarget};
+use bevy::camera::{CameraMainTextureUsages, CameraOutputMode, CameraUpdateSystems, RenderTarget};
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::{BlendState, TextureUsages};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ExtractedView, Msaa};
@@ -18,6 +18,9 @@ use bevy::ui::IsDefaultUiCamera;
 pub use blockloom_core::quality::DrawCost;
 use blockloom_core::quality::{Budget, Controller, GeometryController, Settings, Upscaler};
 use std::collections::HashMap;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod mobile;
 
 #[derive(Resource)]
 pub struct Scaling {
@@ -141,6 +144,10 @@ pub fn register(app: &mut App) {
             ),
         )
         .add_systems(Last, measure_draws);
+    #[cfg(target_arch = "wasm32")]
+    if mobile::high_dpi_touch() {
+        app.add_systems(PreUpdate, mobile::adapt.after(feedback));
+    }
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
             ExtractSchedule,
@@ -274,6 +281,8 @@ fn configure_ui_camera(
     } else if native {
         let mut overlay = commands.spawn((
             NativeUiCamera,
+            // Bevy shares main textures by target, format, usage and MSAA, ignoring size.
+            CameraMainTextureUsages::default().with(TextureUsages::COPY_DST),
             Camera {
                 order: world_camera.order.saturating_add(1),
                 clear_color: ClearColorConfig::Custom(Color::NONE),
@@ -772,34 +781,40 @@ fn configure_cameras(
 /// `MainPassResolutionOverride`, so this stands down rather than scaling
 /// twice.
 fn scale_views(
+    mut commands: Commands,
     scaling: Extract<Res<Scaling>>,
     worlds: Extract<Query<RenderEntity, With<WorldCamera>>>,
-    mut views: Query<(&mut ExtractedCamera, &mut ExtractedView)>,
 ) {
-    if dlss_drives_resolution(scaling.settings.upscaler, scaling.dlss_available) {
-        return;
-    }
     let scale = scaling.controller.scale;
-    if scale >= 1.0 {
+    if scale >= 1.0 || dlss_drives_resolution(scaling.settings.upscaler, scaling.dlss_available) {
         return;
     }
+    // Extract defers camera insertion until the render schedule. Queue the resize after it.
     for entity in &worlds {
-        let Ok((mut camera, mut view)) = views.get_mut(entity) else {
-            continue;
-        };
-        // Sub-viewports need an output rectangle separate from their work size.
-        if camera.viewport.is_some() {
-            continue;
-        }
-        let Some(size) = camera.physical_target_size else {
-            continue;
-        };
-        let size = (size.as_vec2() * scale).round().as_uvec2().max(UVec2::ONE);
-        camera.physical_target_size = Some(size);
-        camera.physical_viewport_size = Some(size);
-        view.viewport.z = size.x;
-        view.viewport.w = size.y;
+        commands
+            .entity(entity)
+            .queue(move |view: EntityWorldMut| scale_view(view, scale));
     }
+}
+
+fn scale_view(mut entity: EntityWorldMut, scale: f32) {
+    let Ok((mut camera, mut view)) =
+        entity.get_components_mut::<(&mut ExtractedCamera, &mut ExtractedView)>()
+    else {
+        return;
+    };
+    // Sub-viewports need an output rectangle separate from their work size.
+    if camera.viewport.is_some() {
+        return;
+    }
+    let Some(size) = camera.physical_target_size else {
+        return;
+    };
+    let size = (size.as_vec2() * scale).round().as_uvec2().max(UVec2::ONE);
+    camera.physical_target_size = Some(size);
+    camera.physical_viewport_size = Some(size);
+    view.viewport.z = size.x;
+    view.viewport.w = size.y;
 }
 
 fn apply_effects(mut scaling: ResMut<Scaling>, effects: Res<crate::engine::PendingEffects>) {
@@ -1050,6 +1065,78 @@ mod tests {
     }
 
     #[test]
+    fn scaling_follows_deferred_camera_extraction_and_skips_subviews() {
+        use bevy::ecs::schedule::{ScheduleBuildSettings, ScheduleLabel};
+        use bevy::render::{MainWorld, view::RetainedViewEntity};
+
+        let mut render = World::new();
+        let mut main = MainWorld::default();
+        main.init_resource::<Scaling>();
+        let ids = [render.spawn_empty().id(), render.spawn_empty().id()];
+        for id in ids {
+            main.spawn((WorldCamera, RenderEntity::from(id)));
+        }
+        render.insert_resource(main);
+        let native = UVec2::new(960, 1701);
+        let extract = move |mut commands: Commands| {
+            for id in ids {
+                commands.entity(id).insert((
+                    ExtractedCamera {
+                        target: None,
+                        physical_target_size: Some(native),
+                        physical_viewport_size: Some(native),
+                        viewport: (id == ids[1]).then(default),
+                        schedule: bevy::app::Main.intern(),
+                        order: 0,
+                        output_mode: default(),
+                        msaa_writeback: default(),
+                        clear_color: default(),
+                        sorted_camera_index_for_target: 0,
+                        exposure: 1.0,
+                        hdr: false,
+                    },
+                    ExtractedView {
+                        retained_view_entity: RetainedViewEntity::new(id.into(), None, 0),
+                        clip_from_view: Mat4::IDENTITY,
+                        world_from_view: default(),
+                        clip_from_world: None,
+                        target_format: bevy::render::render_resource::TextureFormat::Rgba16Float,
+                        viewport: UVec4::new(0, 0, native.x, native.y),
+                        color_grading: default(),
+                        invert_culling: false,
+                    },
+                ));
+            }
+        };
+        let mut schedule = Schedule::new(ExtractSchedule);
+        schedule.set_build_settings(ScheduleBuildSettings {
+            auto_insert_apply_deferred: false,
+            ..default()
+        });
+        schedule.set_apply_final_deferred(false);
+        schedule.add_systems((extract, scale_views).chain());
+        for (scale, expected) in [
+            (0.75, UVec2::new(720, 1276)),
+            (0.5, UVec2::new(480, 851)),
+            (1.0, native),
+        ] {
+            render
+                .resource_mut::<MainWorld>()
+                .resource_mut::<Scaling>()
+                .controller
+                .scale = scale;
+            schedule.run(&mut render);
+            schedule.apply_deferred(&mut render);
+            for (id, size) in ids.into_iter().zip([expected, native]) {
+                let camera = render.get::<ExtractedCamera>(id).unwrap();
+                assert_eq!(camera.physical_target_size, Some(size));
+                assert_eq!(camera.physical_viewport_size, Some(size));
+                assert_eq!(render.get::<ExtractedView>(id).unwrap().viewport.zw(), size);
+            }
+        }
+    }
+
+    #[test]
     fn native_ui_tracks_output_and_returns_to_the_world_for_hdr_or_native_scale() {
         for three_d in [false, true] {
             let mut app = App::new();
@@ -1084,6 +1171,8 @@ mod tests {
                 .unwrap();
             assert!(app.world().get::<IsDefaultUiCamera>(overlay).is_some());
             assert!(app.world().get::<IsDefaultUiCamera>(world).is_none());
+            let usages = |id| app.world().get::<CameraMainTextureUsages>(id).unwrap().0;
+            assert_ne!(usages(world), usages(overlay));
             assert_eq!(
                 app.world().get::<RenderLayers>(overlay).unwrap(),
                 &RenderLayers::none()

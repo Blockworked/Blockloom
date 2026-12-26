@@ -268,8 +268,62 @@ At 1x, start at Y 110 and fly about 275 blocks. The two workers returned
 45 tiles and 12.9 MB. Across both workers, 77% of their time had no job
 outstanding. Of 54 frame intervals over 50 ms, 36 overlapped no terrain
 jobs. A diagnostic run at 640 by 1134 with the same 45 jobs reached 39.0
-FPS and a 36.3 ms p95. Rendering cost deserves further measurement. The
-player keeps the original resolution and worker limits.
+FPS and a 36.3 ms p95. That probe scaled the whole canvas, including
+the HUD.
+
+### Mobile rendering
+
+Repeat the two flights on the Pixel 9 Pro above with the same Cairnlight
+1.2.3 opening and the player from `77007caa` as the baseline. In this
+session Brave reported seven logical CPUs and 8 GiB, so both players
+started four terrain workers. The simulation worker stayed on. Use the
+default quality settings and wait for the initial terrain jobs to settle.
+Hold W for 25 seconds at Y 110 for 1x or Y 372 for 12x. These are local
+release builds in Loom's sandbox. FPS and frame gaps use canvas texture
+acquisition times, excluding startup, screenshots and duplicate calls
+within 1 ms. They measure render cadence. Display presentation can differ.
+
+The [mobile policy](architecture/rendering.md#quality-and-scaling) left
+the canvas and HUD at 960 by 1701. The 3D scene dropped to 720 by 1276,
+about 44% fewer pixels. Four-sample antialiasing, the three shadow
+cascades and the render distance stayed unchanged.
+
+| Pixel 9 Pro | Speed | FPS | p95 | p99 | Worst | Over 50 ms | Over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 1x | 34.0 | 40.9 ms | 74.2 ms | 107.5 ms | 51 | 3 |
+| Mobile renderer | 1x | 36.7 | 39.1 ms | 74.4 ms | 104.3 ms | 52 | 1 |
+| Baseline | 12x | 34.9 | 54.6 ms | 97.3 ms | 141.4 ms | 49 | 8 |
+| Mobile renderer | 12x | 35.6 | 48.9 ms | 69.1 ms | 109.0 ms | 41 | 1 |
+
+The 1x rows pool two flights per build. Test the new build first, then
+the baseline twice and the new build again. Each flight covered about
+275 blocks and returned 51 tiles and 14.44 MB. Median frame time fell
+from 29.3 to 24.5 ms. The 99th percentile and the count above 50 ms
+barely moved. Individual averages ranged from 31.5 to 36.4 FPS on the
+baseline and 31.6 to 41.8 FPS on the new build. The phone was warm and
+connected over USB. Each flight began at Android thermal status 1 with
+the GPU cooling control at zero.
+
+At 12x each row is one flight of roughly 3300 blocks. The baseline ran
+first. It returned 443 tiles and 144.94 MB during travel. The new build
+returned 439 and 144.35 MB. The last replies arrived 51 and 39 ms after
+releasing W. These are small samples on one phone.
+
+Two separate 1x probes counted WebGPU resources over 159 frames each.
+They compared the scaled player before and after binding reuse. Both
+processed 20 terrain jobs and 4.63 MB during the 10.8-second flight.
+New bind groups fell from 59.3 to 41.3 per frame and texture views from
+18.7 to 9.7. The missing groups were ten unused skin bindings and eight
+bloom bindings. These probes are excluded from the frame timing table.
+
+GPU timestamps were collected in separate flights with no CPU profiler.
+They span the earliest pass start to the latest pass end in one sampled
+frame. Passes can overlap, so individual durations are not additive.
+In one 1x flight per build, the median GPU span fell from 24.4 to
+18.2 ms and p95 from 25.7 to 20.4 ms. The profiler sampled every
+sixth frame when a query slot was free, recording 145 baseline frames
+and 178 with the mobile renderer. Reads of WebGPU device limits fell
+from 419 to 45 per frame on average.
 
 ### Local fallback
 

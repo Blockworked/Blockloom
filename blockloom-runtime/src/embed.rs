@@ -2327,6 +2327,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn quality_scaling_keeps_ui_edges_at_native_resolution() {
+        use bevy::color::{ColorToPacked, Mix};
         use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand};
         use blockloom_core::ui::{UiAnchor, UiProp};
         use blockloom_core::value::Value;
@@ -2383,11 +2384,18 @@ mod tests {
             dump(&format!("scaled-ui-{mode:?}"), &pixels);
             let white = pixels[(40 * SIZE.x + 31) as usize];
             assert!(white.iter().all(|c| *c > 230), "{mode:?}: stripe {white:?}");
-            let [r, g, b] = pixels[(40 * SIZE.x + 85) as usize];
+            // The scene under the blue panel is already tone mapped. Blend in linear light.
+            let background = pixels[(40 * SIZE.x + 79) as usize];
+            assert!(is_red(background), "{mode:?}: background {background:?}");
+            let scene = LinearRgba::from(Srgba::from_u8_array_no_alpha(background));
+            let expected =
+                Srgba::from(scene.mix(&LinearRgba::BLUE, 128.0 / 255.0)).to_u8_array_no_alpha();
+            let tint = pixels[(40 * SIZE.x + 85) as usize];
             assert!(
-                r > 100 && r < 220 && g < 30 && b > 170 && b < 210,
-                "{mode:?}: translucent tint {:?}",
-                [r, g, b]
+                tint.into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 3),
+                "{mode:?}: translucent tint {tint:?}, expected {expected:?}"
             );
             for x in [30, 32] {
                 let adjacent = pixels[(40 * SIZE.x + x) as usize];

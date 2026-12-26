@@ -56,6 +56,11 @@ The integration test uses isolated local archives and does not access the networ
 
 ## Preserved Optimizations
 
+- bevy_pbr 0.20.1 (`mesh-bindings.patch`): mesh draws use the skin buffer
+  mode that the mesh pipeline already computed for this device. Reading
+  device limits for each draw crosses the Wasm boundary on WebGPU.
+  Mesh phases create their tables lazily and skip the two skin bindings
+  per metadata slab when the skin table is empty.
 - bevy_pbr 0.20.1 (`prepass-depth.patch`): the main pass doesn't write depth
   again for materials the depth prepass already drew. Without it, a cut-out
   material (or any shader with `discard`) shades hidden pixels in full, because
