@@ -4823,12 +4823,20 @@ mod tests {
     /// Red pixels in a frame of the sparks room, which is black but for
     /// the particles, and the mean row they sit on.
     fn red_sparks(room: blockloom_core::project::Project, name: &str) -> (usize, f32) {
+        red_sparks_until(room, name, |_| false)
+    }
+
+    fn red_sparks_until(
+        room: blockloom_core::project::Project,
+        name: &str,
+        done: impl Fn([u8; 3]) -> bool,
+    ) -> (usize, f32) {
         let (set, index, errors) = run_world_sending(
             room,
             |_| {},
             game_camera(),
             120,
-            |_| false,
+            done,
             vec![EditorMessage::Start],
         );
         assert!(errors.is_empty(), "{errors:?}");
@@ -4914,11 +4922,16 @@ mod tests {
             (resting - shelf).abs() < 8.0,
             "expected the spark on the shelf at row {shelf}, found it at {resting}"
         );
-        // With no shelf it falls straight past where the shelf would be.
-        let (_, fallen) = red_sparks(falling_sparks(false), "gpu_particles_fell");
+        // Catch the free fall after the spark clears the centre, before it leaves the frame.
+        let at_centre = std::cell::Cell::new(false);
+        let (count, fallen) =
+            red_sparks_until(falling_sparks(false), "gpu_particles_fell", |pixel| {
+                let red = is_red(pixel);
+                at_centre.replace(red) && !red
+            });
         assert!(
-            fallen > shelf + 40.0,
-            "expected the spark below row {shelf}, found it at {fallen}"
+            count > 1000 && fallen > shelf + 40.0,
+            "expected the spark below row {shelf}, found {count} red pixels at {fallen}"
         );
     }
 
