@@ -142,8 +142,7 @@ pub fn apply_common(
             }
             Effect::NavigateTo { target, speed, .. } => {
                 // One step along the baked mesh at `speed` units per second.
-                // No route, or no mesh at all, steps straight at the target,
-                // so the actor never idles where `go to` would have moved.
+                // A blocked voxel route holds its ground, including at a cut bridge.
                 let mode = dimension.0;
                 let from3 = transform.translation;
                 let from = nav::plane_coords(mode, [from3.x, from3.y, from3.z]);
@@ -178,6 +177,7 @@ pub fn apply_common(
                     (None, None) => (nav::next_step(&[to], from, max_step), false),
                 };
                 if !linked
+                    && voxel != Some(from3)
                     && let Some(radius) = engine
                         .actor(actor)
                         .and_then(|a| a.components.brain())

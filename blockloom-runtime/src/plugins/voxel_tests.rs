@@ -22,6 +22,7 @@ const ID: &str = "com.blockworked.voxel";
     not(target_os = "android")
 ))]
 mod lan;
+mod navigation;
 
 fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity) {
     let mut project = Project::starter("Signed dock", Mode::ThreeD);

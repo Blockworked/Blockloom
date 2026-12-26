@@ -496,7 +496,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   outside outstanding edit bounds. `tile_status` takes cell coordinates and
   reports the independently checked revisions, tick and queued work. Older
   hosts without the service keep their two-frame section guard and report
-  `fixed_readback: false`. Pending work prioritizes required collision, then
+  `fixed_readback: false`. `walk_step` checks the next standing cell and
+  clearance against the same installed tiles. See `navigate/service.rs`.
+  `route: false, blocked: true` stops traversal when a route is cut,
+  a page is missing or a restored collider is still pending. Search
+  reads resident cells. Each load or eviction invalidates affected
+  walk clusters and lets previously blocked actors try again.
+  Pending work prioritizes required collision, then
   distance to the nearest viewer. In streamed worlds `member_view.rs`
   changes draw visibility for assemblies and fragments as they cross
   the visual radius or projected diameter (`member_pixels`). Near or

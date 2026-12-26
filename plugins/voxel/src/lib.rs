@@ -1159,6 +1159,7 @@ impl World {
 
     pub fn reset_lod_meshes(&mut self) {
         self.history = Default::default();
+        self.navigator = Default::default();
         self.partial_mesh = None;
         self.coverage.reset();
         self.sweep_pages.clear();
@@ -1329,36 +1330,6 @@ impl World {
         self.grid.take_edited();
         self.sync.restart(preset);
         Ok(())
-    }
-
-    /// Where a mob walking from `from` toward `to` heads next: the feet of
-    /// its next standing cell, or no route when it stands off this world.
-    fn walk_step(
-        &mut self,
-        actor: &str,
-        from: [f64; 3],
-        to: [f64; 3],
-        height: Option<f64>,
-    ) -> Value {
-        let voxel = f64::from(self.voxel);
-        let origin = self.origin.map(f64::from);
-        let cell = |p: [f64; 3]| [0, 1, 2].map(|a| ((p[a] - origin[a]) / voxel).floor() as i32);
-        let tall = height
-            .filter(|h| h.is_finite() && *h > 0.0)
-            .map_or(2, |h| ((h / voxel).ceil() as i32).clamp(1, 8));
-        match self
-            .navigator
-            .step(&mut self.grid, actor, cell(from), cell(to), tall)
-        {
-            None => json!({"route": false}),
-            Some(step) => {
-                let c = step.next.map(f64::from);
-                json!({"route": true, "reached": step.reached,
-                    "x": origin[0] + (c[0] + 0.5) * voxel,
-                    "y": origin[1] + c[1] * voxel,
-                    "z": origin[2] + (c[2] + 0.5) * voxel})
-            }
-        }
     }
 
     fn invoker_section(&self, point: [f64; 3]) -> [i32; 3] {
@@ -4769,7 +4740,9 @@ impl Plugin for Voxel {
                 let to = triple(&args, ["tx", "ty", "tz"])?;
                 let actor = args["actor"].as_str().unwrap_or_default().to_string();
                 let height = args["height"].as_f64();
-                Ok(self.world()?.walk_step(&actor, from, to, height))
+                Ok(self.world()?.walk_step(&actor, from, to, height, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                }))
             }
             "tool_place" | "tool_cell" => {
                 if self.world()?.surface == Surface::Smooth {

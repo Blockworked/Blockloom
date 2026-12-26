@@ -568,3 +568,18 @@ The linked native fixture turns and moves the hidden deck to y = 110,
 then x = 110, then back. All four downward rays hit the same entity,
 member, Rapier body and collider. The separate plugin test checks cargo
 and motion across 30 hidden ticks.
+
+## Navigation after a cut
+
+The original `navigate to` fallback advanced from x = -0.5 to 1.5 in
+one call over a removed cell at x = 0. The fixed-step native bridge
+fixture now issues that command at 60 Hz on a one-cell-wide path in
+both finite and streamed worlds. Six steps wait at the lip. Undo
+restores the cell, the next step waits for collision and the walker
+then reaches 5.5. This checks an actor driven by navigation. The separate
+controller tests cover falls and swept support.
+
+The planner also checks a sideways displacement beside a blocked
+corner, two page unload and reload cycles and a half-scale shifted
+route over a slab, slope and carved hole. Clearance and steps still
+use cells. The ground height samples the centre of a standing cell.

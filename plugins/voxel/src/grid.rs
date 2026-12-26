@@ -299,6 +299,7 @@ pub struct Grid {
     /// Walk clusters written to since mobs last asked; `None` until they
     /// ask, and again once their walk graphs must start over.
     walk_edits: Option<BTreeSet<[i32; 3]>>,
+    walk_pages: BTreeSet<SectionAddress>,
     lod: crate::lod::Cache,
     revision: u64,
     lod_changes: Option<([i32; 3], [i32; 3])>,
@@ -379,6 +380,7 @@ impl Grid {
             paint_dirty_tiles: BTreeMap::new(),
             edited: BTreeSet::new(),
             walk_edits: None,
+            walk_pages: BTreeSet::new(),
             lod: crate::lod::Cache::default(),
             revision: 0,
             lod_changes: None,
@@ -1023,6 +1025,7 @@ impl Grid {
     }
 
     fn invalidate_models(&mut self) {
+        self.walk_edits = None;
         self.dirty_sites = None;
         // Only resident sections can have an installed mesh.
         self.dirty.extend(self.sections.keys().copied());
@@ -1137,6 +1140,9 @@ impl Grid {
         self.edited.insert(cell.map(|v| v.div_euclid(SECTION)));
         if let Some(walks) = &mut self.walk_edits {
             walks.insert(cell.map(|v| v.div_euclid(crate::walk::CLUSTER)));
+            if walks.len() > 4096 {
+                self.walk_edits = None;
+            }
         }
         // The LOD tree counts from the lowest corner.
         let at = [0, 1, 2].map(|a| cell[a] - self.min[a]);
@@ -2094,6 +2100,13 @@ impl Grid {
             }
         }
         self.resident.insert(chunk);
+        if self.walk_edits.is_some() {
+            self.walk_pages.insert(chunk);
+            if self.walk_pages.len() > 512 {
+                self.walk_edits = None;
+                self.walk_pages.clear();
+            }
+        }
         if cells.iter().any(|m| *m != 0) {
             self.sections
                 .insert(chunk, Box::new(Cells::from_cells(&cells)));
@@ -2117,6 +2130,9 @@ impl Grid {
             return;
         }
         self.sections.retain(|c, _| pages.contains(c));
+        if self.walk_edits.is_some() {
+            self.walk_pages.extend(self.resident.difference(pages));
+        }
         self.resident.retain(|c| pages.contains(c));
         // Evict by location before the ordered map fills and churns its west edge.
         let columns = self.columns.get_mut().unwrap();
@@ -2608,6 +2624,11 @@ impl Grid {
         self.paint_dirty_tiles.clear();
         self.edited.clear();
         self.walk_edits = None;
+        self.walk_pages.clear();
+    }
+
+    pub(crate) fn take_walk_pages(&mut self) -> BTreeSet<SectionAddress> {
+        std::mem::take(&mut self.walk_pages)
     }
 
     /// The walk clusters written to since the last call, or `None` when

@@ -1144,8 +1144,8 @@ fn read(
 }
 
 /// Where `actor` walks next on voxel ground toward `target`: the feet of
-/// its next standing cell. `None` when no voxel world is hosted or the actor
-/// stands off it.
+/// its next standing cell, or its current position while blocked.
+/// `None` leaves navigation to the level.
 pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3]) -> Option<Vec3> {
     #[cfg(feature = "plugins")]
     {
@@ -1169,6 +1169,9 @@ pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3
             .ok()?
             .query(VOXEL, "walk_step", &input)
             .ok()?;
+        if answer["blocked"] == true {
+            return Some(from);
+        }
         if answer["route"].as_bool() != Some(true) {
             return None;
         }

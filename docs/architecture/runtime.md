@@ -276,6 +276,15 @@ before it, so it takes no `Engine` at all.
 default), a named actor or a point, so a world with no camera blends the same
 atmosphere for `sample_atmosphere`.
 
+### Walking on voxel ground
+
+In `world/effects.rs`, `NavigateTo` uses the optional VOXEL
+`walk_step` query. A route gives the next standing position. A blocked
+answer holds position, including under crowd separation, until a safe
+step is available. A missing provider or an actor off voxel ground
+keeps level navigation and its direct fallback. Goals and steering
+remain in the runtime.
+
 ## Integrated server
 
 `blockloom-runtime/src/server.rs`. Plan 2's Phase M moves every game onto

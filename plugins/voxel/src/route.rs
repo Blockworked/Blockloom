@@ -102,7 +102,7 @@ fn search(
 }
 
 /// The chain of walk graph nodes from `a` to `b`, if links join them.
-fn chain(grid: &Grid, walk: &mut Walk, a: Node, b: Node) -> Option<Vec<Node>> {
+fn chain(grid: &Grid, walk: &mut Walk, a: Node, b: Node, budget: usize) -> Option<Vec<Node>> {
     let goal = walk.rep(b);
     let guess = |walk: &Walk, n: Node| {
         let r = walk.rep(n);
@@ -125,6 +125,9 @@ fn chain(grid: &Grid, walk: &mut Walk, a: Node, b: Node) -> Option<Vec<Node>> {
                 at = p;
             }
             return Some(path);
+        }
+        if done.len() > budget {
+            return None;
         }
         let g = cost[&n];
         for (m, d) in walk.links(grid, n) {
@@ -152,7 +155,7 @@ pub fn route(grid: &Grid, walk: &mut Walk, from: Cell, to: Cell, budget: usize) 
     let Some(goal) = walk.node(grid, to) else {
         return Some(nowhere);
     };
-    let Some(path) = chain(grid, walk, start, goal) else {
+    let Some(path) = chain(grid, walk, start, goal, budget) else {
         return Some(nowhere);
     };
     // Where each node of the chain heads next, and how far the goal lies

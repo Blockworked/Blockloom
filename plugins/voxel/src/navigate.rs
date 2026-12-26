@@ -1,10 +1,12 @@
 //! Mobs walking voxel routes: each keeps its route between calls and plans
 //! again only when the goal moves, it strays, or an edit lands on the way.
 
-use crate::grid::Grid;
+use crate::grid::{Grid, SECTION};
 use crate::route::route;
 use crate::walk::{CLUSTER, Cell, Key, Profile, Walk};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod service;
 
 /// Cells a route may search before it settles for the nearest it got.
 const BUDGET: usize = 20_000;
@@ -36,16 +38,17 @@ pub struct Step {
 pub struct Navigator {
     walks: BTreeMap<i32, Walk>,
     plans: BTreeMap<String, Plan>,
+    supported: BTreeMap<String, Cell>,
     /// Routes planned, for tests.
     pub planned: usize,
 }
 
-fn near(path: &[Cell]) -> BTreeSet<Key> {
+fn near(path: &[Cell], height: i32) -> BTreeSet<Key> {
     let mut keys = BTreeSet::new();
     for c in path {
         let k = c.map(|v| v.div_euclid(CLUSTER));
         for dx in -1..=1 {
-            for dy in -1..=1 {
+            for dy in -1..=(height + CLUSTER - 1) / CLUSTER {
                 for dz in -1..=1 {
                     keys.insert([k[0] + dx, k[1] + dy, k[2] + dz]);
                 }
@@ -84,9 +87,14 @@ impl Navigator {
             && plan.height == height
             && plan.goal == goal
             && let Some(at) = Self::find(&plan.path, here)
+            && (plan.path[at] == here
+                || plan
+                    .path
+                    .get(at + 1)
+                    .is_some_and(|next| profile.moves(grid, here).iter().any(|(c, _)| c == next)))
         {
             plan.path.drain(..at);
-            return Some(Self::next(plan));
+            return Self::next(plan);
         }
         if self.plans.len() >= PLANS {
             self.plans.clear();
@@ -97,20 +105,16 @@ impl Navigator {
             .or_insert_with(|| Walk::new(profile));
         let found = route(grid, walk, here, goal, BUDGET)?;
         self.planned += 1;
-        if found.path.len() < 2 && !found.reached {
-            self.plans.remove(actor);
-            return None;
-        }
         let plan = Plan {
             height,
             goal,
-            near: near(&found.path),
+            near: near(&found.path, height),
             path: found.path,
             reached: found.reached,
         };
         let step = Self::next(&plan);
         self.plans.insert(actor.to_string(), plan);
-        Some(step)
+        step
     }
 
     /// Where `here` stands on the path: its own cell, else the furthest
@@ -124,39 +128,52 @@ impl Navigator {
         })
     }
 
-    fn next(plan: &Plan) -> Step {
+    fn next(plan: &Plan) -> Option<Step> {
         match plan.path.get(1) {
-            Some(&next) => Step {
+            Some(&next) => Some(Step {
                 next,
                 reached: plan.reached,
-            },
-            None => Step {
+            }),
+            None => plan.reached.then(|| Step {
                 next: plan.path[0],
-                reached: plan.reached,
-            },
+                reached: true,
+            }),
         }
     }
 
     /// Takes in the edits since the last call.
     fn catch_up(&mut self, grid: &mut Grid) {
+        let pages = grid.take_walk_pages();
         let Some(edits) = grid.take_walk_edits() else {
             self.walks.clear();
             self.plans.clear();
             return;
         };
-        if edits.is_empty() {
+        if edits.is_empty() && pages.is_empty() {
             return;
         }
         for walk in self.walks.values_mut() {
+            for &page in &pages {
+                walk.changed_page(page);
+            }
             for &k in &edits {
-                walk.edited_cluster(k);
+                if !pages.contains(&page_of(k)) {
+                    walk.edited_cluster(k);
+                }
             }
         }
         // A path that fell short may get through now; a whole one only
         // changes if an edit lands next to it.
-        self.plans
-            .retain(|_, plan| plan.reached && plan.near.is_disjoint(&edits));
+        self.plans.retain(|_, plan| {
+            plan.reached
+                && plan.near.is_disjoint(&edits)
+                && (pages.is_empty() || !plan.near.iter().any(|&k| pages.contains(&page_of(k))))
+        });
     }
+}
+
+fn page_of(key: Key) -> Cell {
+    key.map(|v| v.div_euclid(SECTION / CLUSTER))
 }
 
 #[cfg(test)]
@@ -225,6 +242,57 @@ mod tests {
         assert!(reached);
         assert_eq!(nav.planned, 4, "an edit on the path plans again");
         assert!(trail.len() < back / 2, "{} {back}", trail.len());
+    }
+
+    #[test]
+    fn a_bridge_waits_for_loaded_pages_and_recovers_without_a_new_goal() {
+        let mut grid = Grid::with_bounds([-32, 0, 0], [64, 32, 32]);
+        grid.stream("empty", 18);
+        for x in -5..=5 {
+            grid.set([x, 0, 2], 1);
+        }
+        let mut nav = Navigator::default();
+        let step = |nav: &mut Navigator, grid: &mut Grid| {
+            nav.step(grid, "walker", [-1, 1, 2], [4, 1, 2], 2)
+        };
+        grid.load_page([-1, 0, 0]);
+        assert_eq!(step(&mut nav, &mut grid), None);
+        assert_eq!(grid.resident_pages(), 1);
+        for _ in 0..2 {
+            grid.load_page([0; 3]);
+            assert_eq!(step(&mut nav, &mut grid).unwrap().next, [0, 1, 2]);
+            grid.retain_pages(&BTreeSet::from([[-1, 0, 0]]));
+            assert_eq!(step(&mut nav, &mut grid), None);
+            let count = nav.planned;
+            assert_eq!(step(&mut nav, &mut grid), None);
+            assert_eq!(nav.planned, count);
+        }
+    }
+
+    #[test]
+    fn a_cached_walk_cannot_skip_a_missing_step_after_drifting_sideways() {
+        let mut grid = Grid::new([32; 3]);
+        let mut nav = Navigator::default();
+        for x in 0..10 {
+            grid.set([x, 0, 1], 1);
+        }
+        grid.set([2, 0, 2], 1);
+        let goal = [9, 1, 1];
+        assert_eq!(
+            nav.step(&mut grid, "mob", [1, 1, 1], goal, 2).unwrap().next,
+            [2, 1, 1]
+        );
+        let next = nav.step(&mut grid, "mob", [2, 1, 2], goal, 2).unwrap().next;
+        assert_eq!(next, [3, 1, 1]);
+        grid.set([3, 2, 2], 1);
+        assert_eq!(
+            nav.step(&mut grid, "mob", [2, 1, 1], goal, 2).unwrap().next,
+            [3, 1, 1]
+        );
+        assert_eq!(
+            nav.step(&mut grid, "mob", [2, 1, 2], goal, 2).unwrap().next,
+            [2, 1, 1]
+        );
     }
 
     #[test]
