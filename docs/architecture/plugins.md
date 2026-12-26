@@ -68,6 +68,17 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   opening a checkpoint, ticking, generating meshes or installing bodies.
   A data-defined solid also makes bad edit lines fatal on a nonpersistent
   world. Other nonpersistent edit lists keep their legacy warnings.
+- **Editor queries**. An adapter can declare `editor_queries`, a list of
+  its module command names. The editor validates the arguments against
+  the schema and resolves the operation from that command. It checks
+  engine trust and selects the project player under the project lock.
+  It releases the lock before asking the player for a result. Each
+  invocation loads a fresh linked module. The adapter receives its own
+  current resources in `$project` and can read assets if it declared
+  project storage. No storage or player saves are mounted. This limits
+  host services. Native engine plugins still run with full user access.
+  The editor checks both the plugin and operation on the reply and limits
+  it to 16 MiB. VOXEL opts in for the five world generation commands.
   A panel can name a typed asset widget with
   `{"kind":"asset","resource":"world","field":"block_set"}`.
 - **Catalog and plugins panel**: every project can reach the Blockworked

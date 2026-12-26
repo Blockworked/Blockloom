@@ -1,5 +1,8 @@
 {
   "preflight": ["world"],
+  "editor_queries": [
+    "preview_worldgen", "worldgen_catalog", "outline_worldgen", "set_worldgen_value", "expose_worldgen_value"
+  ],
   "resources": [
     {
       "type_id": "world",

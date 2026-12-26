@@ -1806,13 +1806,12 @@ pub(crate) fn remove_plugin_resource(
 /// A command's declared action and its arguments normalized and validated
 /// against its schema.
 fn checked_args(
-    state: &SharedState,
+    s: &AppState,
     command: &str,
     args: &Value,
 ) -> Result<(CommandAction, Value), String> {
     let (action, fields) = {
-        let s = lock(state)?;
-        let (_, schema) = active(&s)?
+        let (_, schema) = active(s)?
             .command(command)
             .ok_or_else(|| format!("No plugin command named \"{command}\""))?;
         (schema.action.clone(), schema.args.clone())
@@ -1849,10 +1848,22 @@ pub(crate) fn plugin_call(
     command: String,
     args: Value,
 ) -> Result<Value, String> {
-    let (action, args) = checked_args(state, &command, &args)?;
-    let plugin = id::split_qualified(&command)
-        .map_or("", |(p, _)| p)
-        .to_string();
+    let (plugin, name) = id::split_qualified(&command)
+        .ok_or("Invalid plugin command: supply a plugin ID and command name")?;
+    let (action, args, query) = {
+        let s = lock(state)?;
+        let (action, mut args) = checked_args(&s, &command, &args)?;
+        let query = if let CommandAction::Module { op } = &action {
+            super::adapter_check::Query::prepare(&s, plugin, name, op, &mut args)?
+        } else {
+            None
+        };
+        (action, args, query)
+    };
+    if let Some(query) = query {
+        return query.run();
+    }
+    let plugin = plugin.to_string();
     let actor_of = |args: &Value| args["actor"].as_str().unwrap_or_default().to_string();
     let rest = |args: &Value| {
         let mut object = args.as_object().cloned().unwrap_or_default();
@@ -2092,10 +2103,13 @@ pub(crate) fn run_tool(
         0 => Ok(json!({ "applied": 0 })),
         1 => plugin_call(state, app, command, calls.remove(0)),
         count => {
-            let checked = calls
-                .iter()
-                .map(|args| checked_args(state, &command, args))
-                .collect::<Result<Vec<_>, _>>()?;
+            let checked = {
+                let s = lock(state)?;
+                calls
+                    .iter()
+                    .map(|args| checked_args(&s, &command, args))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             if let Some(CommandAction::SetResourceField {
                 resource,
                 field,

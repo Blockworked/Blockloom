@@ -1306,6 +1306,9 @@ pub struct Contributions {
     /// Resources whose presence requests a read-only project check by this adapter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preflight: Vec<String>,
+    /// Module commands an adapter can answer from an isolated editor process.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editor_queries: Vec<String>,
     #[serde(default)]
     pub hooks: Vec<HookSchema>,
     #[serde(default)]
@@ -1593,6 +1596,7 @@ impl Contributions {
     /// Folds another schema file into this one.
     pub fn merge(&mut self, other: Contributions) {
         self.preflight.extend(other.preflight);
+        self.editor_queries.extend(other.editor_queries);
         self.components.extend(other.components);
         self.resources.extend(other.resources);
         self.blocks.extend(other.blocks);
@@ -1640,6 +1644,18 @@ impl Contributions {
             if self.resource(name).is_none() || !checked.insert(name) {
                 return Err(format!(
                     "Invalid preflight resource {name}: list each declared resource at most once"
+                ));
+            }
+        }
+        let mut queries = BTreeSet::new();
+        for name in &self.editor_queries {
+            if !queries.insert(name)
+                || !self
+                    .command(name)
+                    .is_some_and(|c| matches!(c.action, CommandAction::Module { .. }))
+            {
+                return Err(format!(
+                    "Invalid editor query {name}: list each declared module command at most once"
                 ));
             }
         }
@@ -2477,6 +2493,36 @@ pub mod __private {
     /// A `show_if = "field=value"` value: JSON when it parses, else text.
     pub fn parse_value(text: &str) -> serde_json::Value {
         serde_json::from_str(text).unwrap_or_else(|_| serde_json::Value::String(text.to_string()))
+    }
+}
+
+#[test]
+fn editor_queries_opt_in_by_declared_module_command() {
+    use serde_json::json;
+    let mut base: Contributions = serde_json::from_value(json!({
+        "commands":[
+            {"name":"map","summary":"View","action":{"do":"module","op":"map.preview"}},
+            {"name":"add","summary":"Add","action":{"do":"set_resource","resource":"world"}}
+        ],
+        "resources":[{"type_id":"world","display_name":"World","fields":[]}]
+    }))
+    .unwrap();
+    assert!(
+        serde_json::to_value(&base)
+            .unwrap()
+            .get("editor_queries")
+            .is_none()
+    );
+    base.merge(serde_json::from_value(json!({"editor_queries":["map"]})).unwrap());
+    base.check_definition().unwrap();
+    for name in ["map", "missing", "add", "map.preview"] {
+        base.editor_queries.push(name.into());
+        assert!(
+            base.check_definition()
+                .unwrap_err()
+                .contains("editor query")
+        );
+        base.editor_queries.pop();
     }
 }
 

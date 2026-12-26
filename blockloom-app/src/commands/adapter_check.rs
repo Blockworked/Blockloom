@@ -1,4 +1,4 @@
-//! Check the in-memory project's resources with its selected adapter player.
+//! Check resources and answer editor queries with the selected adapter player.
 
 use super::{AppState, plugins, project_runtime_for, require_engine_trust};
 use blockloom_plugin_api::manifest::Capability;
@@ -65,11 +65,73 @@ fn validate_answer(id: &str, answer: &Value) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) struct Query {
+    player: PathBuf,
+    request: Value,
+}
+
+impl Query {
+    /// Called under the project lock after command and argument validation.
+    pub(super) fn prepare(
+        s: &AppState,
+        id: &str,
+        name: &str,
+        op: &str,
+        args: &mut Value,
+    ) -> Result<Option<Self>, String> {
+        let Some(open) = &s.open else { return Ok(None) };
+        let package = &open.plugins.plugins[id].package;
+        if package.manifest.runtime.adapter.is_none()
+            || !package
+                .contributions
+                .editor_queries
+                .iter()
+                .any(|q| q == name)
+        {
+            return Ok(None);
+        }
+        require_engine_trust(&crate::project_runtime::engine_crates(&open.plugins)?)?;
+        let player = project_runtime_for(s)?
+            .ok_or("Missing editor query player: build the project runtime in Plugins")?;
+        let request = json!({
+            "plugin":id, "hash":package.content_hash, "root":open.dir,
+            "assets":package.manifest.capabilities.contains(&Capability::ProjectStorage),
+            "project":plugins::project_resources(&open.project,id),
+            "query":{"op":op,"args":args.take()}
+        });
+        Ok(Some(Self { player, request }))
+    }
+
+    pub(super) fn run(self) -> Result<Value, String> {
+        let id = self.request["plugin"].as_str().unwrap();
+        let op = self.request["query"]["op"].as_str().unwrap();
+        let answer = check_player(&self.player, &self.request).map_err(|e| {
+            format!("Cannot query {id} ({e}): update Blockloom and rebuild the project runtime")
+        })?;
+        query_result(id, op, answer)
+    }
+}
+
+fn query_result(id: &str, op: &str, mut answer: Value) -> Result<Value, String> {
+    validate_answer(id, &answer)?;
+    if answer["op"] != op || answer.get("result").is_none() {
+        return Err(format!(
+            "Missing editor reply for {id} ({op}): update Blockloom and rebuild the project runtime"
+        ));
+    }
+    Ok(answer["result"].take())
+}
+
 // Anonymous files avoid pipe backpressure if a plugin hangs or logs a long error.
 fn check_player(player: &Path, request: &Value) -> std::io::Result<Value> {
     let mut input = tempfile::tempfile()?;
     let mut output = tempfile::tempfile()?;
     serde_json::to_writer(&mut input, request)?;
+    if input.stream_position()? > 32 * 1024 * 1024 {
+        return Err(std::io::Error::other(
+            "Editor request too large: reduce project data below 32 MiB",
+        ));
+    }
     input.rewind()?;
     let mut child = blockloom_core::process::background_command(player)
         .args(["--test", "--check-adapter"])
@@ -94,13 +156,42 @@ fn check_player(player: &Path, request: &Value) -> std::io::Result<Value> {
             }
         }
     }
+    let limit = if request.get("query").is_some() {
+        16
+    } else {
+        1
+    } * 1024
+        * 1024;
+    if output.metadata()?.len() > limit {
+        return Err(std::io::Error::other(
+            "Editor reply too large: request a smaller result",
+        ));
+    }
     output.rewind()?;
-    Ok(serde_json::from_reader(output.take(1024 * 1024))?)
+    Ok(serde_json::from_reader(output.take(limit))?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_successful_preflight_or_different_query_cannot_be_a_result() {
+        for bad in [
+            json!({"valid":true,"plugin":"one"}),
+            json!({"valid":true,"plugin":"one","op":"view"}),
+            json!({"valid":true,"plugin":"two","op":"view","result":3}),
+            json!({"valid":true,"plugin":"one","op":"other","result":3}),
+            json!({"error":"asset missing"}),
+        ] {
+            assert!(query_result("one", "view", bad).is_err());
+        }
+        let good = json!({"valid":true,"plugin":"one","op":"view","result":{"valid":false}});
+        assert_eq!(
+            query_result("one", "view", good).unwrap(),
+            json!({"valid":false})
+        );
+    }
 
     #[test]
     fn adapter_check_requires_a_positive_answer_for_the_named_module() {
@@ -130,6 +221,10 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(check_player(&exe, &input).unwrap(), input);
+        let large = json!({"data":"x".repeat(1024*1024)});
+        assert!(check_player(&exe, &large).is_err());
+        let larger = json!({"query":large});
+        assert_eq!(check_player(&exe, &larger).unwrap(), larger);
         for script in ["exit 1", "echo broken"] {
             std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
             assert!(check_player(&exe, &input).is_err());
