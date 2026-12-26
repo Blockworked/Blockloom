@@ -42,6 +42,10 @@ excluded. A `sub` address is in 0 through 7. The operations run in order on
 temporary cells. A refused step leaves the world, IDs, tick queue and edit
 history untouched. Only the final change to each cell is published.
 
+For a reusable selection with a pivot, explicit openings, rotation and
+conflict checks, use [voxel stamps](voxel-stamps.md). The `stamp`
+operation above applies a list of offsets directly in a stroke.
+
 ## Module calls
 
 - `surface_edit` takes `pick` (the object or its reporter text), `action`

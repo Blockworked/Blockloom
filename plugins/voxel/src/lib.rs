@@ -292,6 +292,7 @@ pub enum Surface {
 pub struct World {
     pub grid: Grid,
     history: edit::History,
+    stamp_outline: Option<edit::Outline>,
     lod_meshes: lod_mesh::Cache,
     lod_selector: lod_select::Selector,
     lod_publisher: lod_publish::Publisher,
@@ -760,6 +761,13 @@ fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Rest
     parse_checkpoint(world, value).map(Some)
 }
 
+// FNV-1a is stable across builds and platforms.
+fn data_revision(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 fn round(v: f32) -> f64 {
     (f64::from(v) * 1e5).round() / 1e5
 }
@@ -986,6 +994,7 @@ impl World {
         let mut world = World {
             grid,
             history: Default::default(),
+            stamp_outline: None,
             lod_meshes: lod_mesh::Cache::default(),
             lod_selector: lod_select::Selector::default(),
             lod_publisher: lod_publish::Publisher::default(),
@@ -2811,6 +2820,9 @@ impl Voxel {
             }
         }
         let mut effects = Vec::new();
+        if let Some(previous) = &mut self.world {
+            effects.extend(previous.hide_stamp());
+        }
         if render_enabled {
             let mut centres: Vec<_> = args["records"]
                 .as_array()
@@ -3568,7 +3580,8 @@ impl Plugin for Voxel {
                 | "lod_sample" | "lod_select" | "lod_mesh" | "assemblies" | "assembly_id"
                 | "assembly_cast" | "assembly_joints" | "fragments" | "fragment_cast"
                 | "pilot_status" | "pilot_blocked" | "edit_batch" | "member_edit"
-                | "surface_edit" | "edit_history" | "last_edit" | "regions" => {}
+                | "surface_edit" | "edit_history" | "last_edit" | "regions" | "capture_stamp"
+                | "preview_stamp" | "stamp_info" | "place_stamp" => {}
                 _ => {
                     return Err(Error::bad_argument(
                         "This copy follows a host: run changes on the host",
@@ -4141,6 +4154,7 @@ impl Plugin for Voxel {
                 let mut effects = Vec::new();
                 if let Some(mut world) = self.world.take() {
                     let mut publisher = std::mem::take(&mut world.lod_publisher);
+                    effects.extend(world.hide_stamp());
                     effects.extend(world.distant.clear());
                     publisher.reset_jobs();
                     if let Some(request) = publisher.request_effect(&world) {
@@ -4598,6 +4612,9 @@ impl Plugin for Voxel {
                     self.world()?.tool_pick(args, op == "tool_place")
                 }
             }
+            "capture_stamp" | "preview_stamp" | "show_stamp" | "stamp_info" | "place_stamp" => {
+                Ok(self.world()?.stamp(op, args, |path| read_asset(host, path)))
+            }
             "edit_batch" | "member_edit" | "surface_edit" | "edit_history" => {
                 Ok(self.world()?.transact(op, args, |req| {
                     host.call_json("world.mesh_installation", req).ok()
@@ -4799,9 +4816,21 @@ impl Plugin for Voxel {
             .world
             .as_ref()
             .map_or(self.lod_generation, |w| w.lod_generation);
+        if let Some(world) = &mut self.world
+            && world.stamp_outline.is_some()
+            && (op == "place_stamp" || answer["effects"].is_array())
+            && (op == "place_stamp" || world.stamp_outdated())
+            && let Some(obj) = answer.as_object_mut()
+            && let Some(effects) = obj
+                .entry("effects")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+        {
+            effects.extend(world.hide_stamp());
+        }
         if ((matches!(
             op,
-            "edit_batch" | "member_edit" | "surface_edit" | "edit_history"
+            "edit_batch" | "member_edit" | "surface_edit" | "edit_history" | "place_stamp"
         ) && answer["status"] == "accepted")
             || matches!(
                 op,

@@ -273,7 +273,7 @@ fn inverse(q: [f32; 4]) -> [f32; 4] {
 }
 
 /// A local cell offset turned `quarters` quarter turns of positive yaw.
-fn turn_cell(d: [i32; 3], quarters: i32) -> [i32; 3] {
+pub(crate) fn turn_cell(d: [i32; 3], quarters: i32) -> [i32; 3] {
     let mut d = d;
     for _ in 0..quarters.rem_euclid(4) {
         d = [d[2], d[1], -d[0]];

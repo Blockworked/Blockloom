@@ -1594,6 +1594,51 @@
       "action": {"do": "module", "op": "edit_batch"}
     },
     {
+      "name": "voxel_capture_stamp",
+      "summary": "Capture a box of loaded blocks with an integer pivot and explicit openings.",
+      "args": [
+        {"name": "selection", "type": "text", "default": "{\"from\": [0,0,0],\"to\": [2,2,0],\"pivot\": [1,0,0],\"clear\": [[1,0,0]]}", "max_len": 131072}
+      ],
+      "action": {"do": "module", "op": "capture_stamp"}
+    },
+    {
+      "name": "voxel_preview_stamp",
+      "summary": "Check targets, turned states and replacement counts without changing terrain.",
+      "args": [
+        {"name": "stamp", "type": "text", "default": "", "max_len": 131072},
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "turns", "type": "number", "default": 0, "min": 0, "max": 3},
+        {"name": "mode", "type": "choice", "default": "strict", "options": ["strict", "replace"]}
+      ],
+      "action": {"do": "module", "op": "preview_stamp"}
+    },
+    {
+      "name": "voxel_stamp_info",
+      "summary": "Recheck a saved preview and read its status, counts and cells.",
+      "args": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "stamp_info"}
+    },
+    {
+      "name": "voxel_show_stamp",
+      "summary": "Outline the proposed cells or hide the active outline with empty text.",
+      "args": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "show_stamp"}
+    },
+    {
+      "name": "voxel_place_stamp",
+      "summary": "Apply a matching preview as one undoable terrain edit.",
+      "args": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "place_stamp"}
+    },
+    {
       "name": "voxel_history",
       "summary": "Undo or redo the latest voxel edit if its cells are unchanged.",
       "args": [
@@ -4334,6 +4379,92 @@
       ],
       "command": "voxel_stroke",
       "help": "Use a list of operations on loaded cells. A failed operation cancels the entire list. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_capture_stamp",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "capture voxel stamp {selection}",
+      "slots": [
+        {"name": "selection", "type": "text", "default": "{\"from\": [0,0,0],\"to\": [2,2,0],\"pivot\": [1,0,0],\"clear\": [[1,0,0]]}", "max_len": 131072}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_capture_stamp",
+      "help": "Empty cells leave the destination alone unless marked to clear. The result is stamp JSON or a refusal with a reason."
+    },
+    {
+      "type_id": "voxel_preview_stamp",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "preview stamp {stamp} at {x} {y} {z} turns {turns} {mode}",
+      "slots": [
+        {"name": "stamp", "type": "text", "default": "", "max_len": 131072},
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "turns", "type": "number", "default": 0, "min": 0, "max": 3},
+        {"name": "mode", "type": "choice", "default": "strict", "options": ["strict", "replace"]}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_preview_stamp",
+      "help": "Choose a captured stamp or an assets path ending in .blockstamp. Turns are positive quarter turns around the pivot. Strict mode protects occupied cells. Save the result before placing."
+    },
+    {
+      "type_id": "voxel_stamp_info",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "stamp details {preview}",
+      "slots": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "command": "voxel_stamp_info",
+      "returns": {"type": "struct", "fields": [
+        {"name": "status", "type": "text"},
+        {"name": "reason", "type": "text"},
+        {"name": "summary", "type": "text"},
+        {"name": "place", "type": "int"},
+        {"name": "clear", "type": "int"},
+        {"name": "leave", "type": "int"},
+        {"name": "changed", "type": "int"},
+        {"name": "destructive", "type": "int"},
+        {"name": "conflicts", "type": "int"},
+        {"name": "writes", "type": "list", "max_len": 1024, "item": {
+          "type": "struct", "fields": [
+            {"name": "x", "type": "int"},
+            {"name": "y", "type": "int"},
+            {"name": "z", "type": "int"},
+            {"name": "action", "type": "text"},
+            {"name": "state", "type": "text"},
+            {"name": "shape", "type": "text"},
+            {"name": "changed", "type": "bool"},
+            {"name": "destructive", "type": "bool"},
+            {"name": "conflict", "type": "bool"}
+          ]
+        }}
+      ]},
+      "help": "Read the summary, counts, reason or list of writes with record fields. Each write gives the target coordinates, state and shape override. A stale preview must be made again."
+    },
+    {
+      "type_id": "voxel_show_stamp",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "outline stamp {preview}",
+      "slots": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "command": "voxel_show_stamp",
+      "help": "A minus clears a cell. A slash marks replacement and a cross marks a conflict. Pass empty text to hide the outline. It has no collision."
+    },
+    {
+      "type_id": "voxel_place_stamp",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "place previewed stamp {preview}",
+      "slots": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "command": "voxel_place_stamp",
+      "help": "Pass the saved preview result and read the last voxel edit receipt. A changed stamp, unloaded section or stale world cancels the placement."
     },
     {
       "type_id": "voxel_history",

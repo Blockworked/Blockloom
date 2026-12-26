@@ -166,23 +166,37 @@ impl State {
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Dictionary {
+pub(crate) struct Dictionary {
     states: BTreeMap<Block, State>,
     solids: BTreeMap<String, Recipe>,
 }
 
 impl Registry {
     fn dictionary(&self, regions: &crate::blockworld::Regions) -> Result<Dictionary, String> {
+        self.describe_palette(
+            regions
+                .pages
+                .iter()
+                .flat_map(|page| &page.runs)
+                .map(|&(_, id)| (id, id)),
+        )
+    }
+
+    /// World files use the original IDs. Stamps use a compact palette local to the selection.
+    pub(crate) fn describe_palette(
+        &self,
+        entries: impl IntoIterator<Item = (Block, Block)>,
+    ) -> Result<Dictionary, String> {
         let mut states = BTreeMap::new();
         let mut solids = BTreeMap::new();
-        for &(_, id) in regions.pages.iter().flat_map(|page| &page.runs) {
-            if id == 0 || id == crate::grid::KEEP || states.contains_key(&id) {
+        for (slot, id) in entries {
+            if id == 0 || id == crate::grid::KEEP || states.contains_key(&slot) {
                 continue;
             }
             let def = self.get(id).ok_or_else(|| {
                 format!("Unnamed material {id}: define it in the block set before saving")
             })?;
-            states.insert(id, State::of(def));
+            states.insert(slot, State::of(def));
             if let BlockModel::Solid(m) = &def.model {
                 solids.insert(m.recipe().id.clone(), m.recipe().clone());
             }
@@ -225,6 +239,26 @@ impl Registry {
         let saved: Dictionary = crate::serde_json_from(record.clone()).map_err(|why| {
             format!("Invalid state dictionary ({why}): restore the original .blockworld")
         })?;
+        let remap = self.resolve_palette(&saved)?;
+        let mut used = std::collections::BTreeSet::new();
+        for (_, id) in regions.pages.iter_mut().flat_map(|p| &mut p.runs) {
+            if *id != 0 && *id != crate::grid::KEEP {
+                used.insert(*id);
+                *id = *remap.get(id).ok_or_else(|| {
+                    format!("Unknown saved material {id}: restore the original state dictionary")
+                })?;
+            }
+        }
+        if used.len() != remap.len() {
+            return Err("Unused saved states: restore the original state dictionary".into());
+        }
+        Ok(regions)
+    }
+
+    pub(crate) fn resolve_palette(
+        &self,
+        saved: &Dictionary,
+    ) -> Result<BTreeMap<Block, Block>, String> {
         let by_state: BTreeMap<_, _> = self
             .defs()
             .map(|d| {
@@ -259,21 +293,14 @@ impl Registry {
             }
             remap.insert(*old, def.id);
         }
-        for (_, id) in regions.pages.iter_mut().flat_map(|p| &mut p.runs) {
-            if *id != 0 && *id != crate::grid::KEEP {
-                *id = *remap.get(id).ok_or_else(|| {
-                    format!("Unknown saved material {id}: restore the original state dictionary")
-                })?;
-            }
-        }
-        let live = self.dictionary(&regions)?;
-        if live.solids != saved.solids || live.states.len() != saved.states.len() {
+        let live = self.describe_palette(remap.iter().map(|(&key, &id)| (key, id)))?;
+        if live != *saved {
             return Err(
                 "Solid geometry, revision or bindings changed: restore the matching block set"
                     .into(),
             );
         }
-        Ok(regions)
+        Ok(remap)
     }
 
     pub(crate) fn is_solid_model(&self, block: Block) -> bool {

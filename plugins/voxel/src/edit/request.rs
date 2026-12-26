@@ -3,7 +3,7 @@
 use super::{Failure, Value, World, plan::Op};
 use blockloom_plugin_sdk::serde_json;
 
-fn input(v: Value) -> Result<Value, Failure> {
+pub(super) fn input(v: Value) -> Result<Value, Failure> {
     if let Value::String(text) = v {
         if text.len() > 524288 {
             return Err(Failure::large());

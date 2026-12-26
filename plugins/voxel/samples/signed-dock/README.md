@@ -188,6 +188,38 @@ Alternate them and compare each color with cell (-1, 2, 3) in the
 `markers` save. It is offset 3167 in section (-1, 0, 0). Reopen in Play
 or export the same project and check the last color before pressing a key.
 
+## Place an arch
+
+Create a fresh project with `--stamps`. Face the six stone blocks at
+the end of the path. The two lamps above them mark cells that should
+stay untouched. The original arch runs north to south at X = -10.
+
+| Key | Action |
+| --- | --- |
+| B | Preview the saved arch in strict mode. Crosses mark six blocked cells. |
+| Q | Capture the standing arch and preview a replacement. |
+| X | Preview a replacement from `assets/stamps/arch.blockstamp`. |
+| P | Place the last preview. A blocked or stale plan leaves the world alone. |
+| H | Hide the outline. |
+| K | Add a stone above the opening to invalidate a pending preview. |
+| U, Y | Undo or redo one stroke. |
+
+Try **B P**, then **Q P**. One turn brings the opening across X = 0.
+Fourteen cells build the arch, nine explicitly clear the doorway, and
+the two lamps stay put. A minus marks a clear and a slash marks a
+replacement. Undo, then use **X P** for the same result from disk.
+After undo, **X K P** should leave the added stone in place. Undo the
+stone, preview again and place. Restart to check the saved arch.
+
+Run `python3 check_arch.py /path/to/arch.json placed` against the
+runtime checkpoint under `com.blockworked.voxel/voxel`. Use `initial`
+after undo and `obstructed` after **K P**. The checker reads all 50
+cells and prints a digest of the full save for comparison.
+
+The [source selection](arch.json) and [saved stamp](arch.blockstamp)
+are independent after capture. See [voxel stamps](../../../../docs/voxel-stamps.md)
+for the block inputs and file format.
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

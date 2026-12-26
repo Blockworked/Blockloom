@@ -308,7 +308,7 @@ pub struct Grid {
     lod_changes: Option<([i32; 3], [i32; 3])>,
 }
 
-fn override_name(shape: Shape) -> String {
+pub(crate) fn override_name(shape: Shape) -> String {
     if shape == Shape::Cube {
         "force_cube".into()
     } else {
@@ -316,7 +316,7 @@ fn override_name(shape: Shape) -> String {
     }
 }
 
-fn parse_override(name: &str) -> Result<Option<Shape>, String> {
+pub(crate) fn parse_override(name: &str) -> Result<Option<Shape>, String> {
     match name {
         "force_cube" => Ok(Some(Shape::Cube)),
         "default" => Ok(None),

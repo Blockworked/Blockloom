@@ -880,3 +880,40 @@ sampling. In the same 753-pixel-wide view, a vertical sample 82 pixels
 from the left (rows 8 through 669) went from 188 colors to five. The
 two boundary pixels still blend. All 64 centers matched the three
 materials in Play and all 192 readings matched the earlier run.
+
+## Selection stamps
+
+[Signed dock with `--stamps`](../plugins/voxel/samples/signed-dock/README.md#place-an-arch)
+turns a five by five arch from Z to X. The destination spans X = -3
+through 1 and includes six existing stone cells and two lamps. The
+[capture and placement blocks](voxel-stamps.md) preserve the corner and
+wedge states, a stair override, nine explicit clears and two untouched
+cells. A default state still records all its property values.
+
+On Linux x64, GPUI used the installed stock package `be432acb7f94`
+and player `a1df0c6bdddc` with no compiler on the path. Build Game
+reported `compiled: false` and copied the original stamp bytes. Play
+and a fresh standalone profile both drew six crossed frames for
+strict placement. Attempting that placement produced no checkpoint.
+In replace mode the marks changed to slashes. Live capture and the
+asset each placed the same arch with one open doorway. The exported
+game also reopened the editor's placed checkpoint.
+
+The checkpoint checker compared 25 source and 25 destination cells
+after each accepted edit and history change. The table gives SHA-256
+prefixes for the entire JSON file. Both runs gave the same values.
+
+| Check | Prefix |
+| --- | --- |
+| Undo to original | `7970f13eaecf` |
+| Add obstruction after preview, attempt placement | `373242ed86b3` |
+| Place from capture, place from file or redo | `b25354cd6833` |
+| Close standalone after redo | `b25354cd6833` |
+
+Native host tests also changed the file after preview, removed it
+before restart and compared the restored world. A separate seam test
+compared dirty pages, navigation regions and turned states with an
+equivalent hand-authored stroke after renumbering the corner block.
+The native and Wasmi hosts returned matching reports, outline mesh,
+commit, stale refusal and undo for a smaller signed arch. This tests
+the plugin boundary. The visual checks used the native Linux builds.

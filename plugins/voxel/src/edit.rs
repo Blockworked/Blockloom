@@ -3,7 +3,9 @@
 mod member;
 mod plan;
 mod request;
+mod stamp;
 pub(crate) mod transfer;
+pub(super) use stamp::Outline;
 
 use crate::{
     Surface, Value, World,
@@ -20,6 +22,7 @@ const HISTORY_STEPS: usize = 32;
 const MAX_TILES: usize = 64;
 const MAX_PENDING_TILES: u32 = 256;
 
+#[derive(Debug)]
 struct Failure {
     status: &'static str,
     cell: Option<Cell>,
@@ -27,6 +30,10 @@ struct Failure {
 }
 
 impl Failure {
+    fn report(self) -> Value {
+        json!({"status":self.status,"cell":self.cell,"reason":self.reason,"changed":0})
+    }
+
     fn invalid(reason: impl Into<String>) -> Self {
         Self {
             status: "rejected",
@@ -463,16 +470,7 @@ impl History {
         args: Value,
         check: impl FnMut(&Value) -> Option<Value>,
     ) -> Result<Value, Failure> {
-        if world.surface != Surface::Cubes {
-            return Err(Failure::invalid(
-                "Smooth terrain: choose cubic cells for this edit",
-            ));
-        }
-        if world.sync.replica.is_some() {
-            return Err(Failure::invalid(
-                "This copy follows a host: submit the edit to the host",
-            ));
-        }
+        world.can_edit()?;
         if op == "edit_history" {
             return self.replay(world, &args);
         }
@@ -487,21 +485,35 @@ impl History {
 }
 
 impl World {
+    fn can_edit(&self) -> Result<(), Failure> {
+        if self.surface != Surface::Cubes {
+            return Err(Failure::invalid(
+                "Smooth terrain: choose cubic cells for this edit",
+            ));
+        }
+        if self.sync.replica.is_some() {
+            return Err(Failure::invalid(
+                "This copy follows a host: submit the edit to the host",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn transact(
         &mut self,
         op: &str,
         args: Value,
         check: impl FnMut(&Value) -> Option<Value>,
     ) -> Value {
+        self.with_history(|history, world| history.perform(world, op, args, check))
+    }
+
+    fn with_history(
+        &mut self,
+        run: impl FnOnce(&mut History, &mut Self) -> Result<Value, Failure>,
+    ) -> Value {
         let mut history = std::mem::take(&mut self.history);
-        let mut result = history
-            .perform(self, op, args, check)
-            .unwrap_or_else(|failure| {
-                json!({
-                    "status": failure.status, "cell": failure.cell,
-                    "reason": failure.reason, "changed": 0
-                })
-            });
+        let mut result = run(&mut history, self).unwrap_or_else(Failure::report);
         if result["revision"].is_null() {
             result["revision"] = json!(self.grid.revision());
         } else if result["space"] == "assembly" {

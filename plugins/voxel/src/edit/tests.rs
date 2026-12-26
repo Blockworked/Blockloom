@@ -1,6 +1,8 @@
 use super::*;
 use crate::{Settings, decode_checkpoint};
 
+mod stamps;
+
 fn dock(streamed: bool) -> World {
     let mut world = World::new(&Settings {
         preset: "empty".into(),

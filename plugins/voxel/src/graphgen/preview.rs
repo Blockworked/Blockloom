@@ -23,10 +23,7 @@ pub(super) fn digest(doc: &Value, seed: i64, blocks: &BTreeMap<String, Block>) -
     for (name, id) in blocks {
         text.push_str(&format!("\0{name}={id}"));
     }
-    // FNV-1a: stable across builds and platforms, unlike the std hasher.
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    crate::data_revision(&text)
 }
 
 /// JSON with object keys sorted and no whitespace.

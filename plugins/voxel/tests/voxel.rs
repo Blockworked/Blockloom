@@ -143,7 +143,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 60);
+    assert_eq!(blocks().len(), 65);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -159,6 +159,11 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "member_edit",
         "assembly_id",
         "edit_batch",
+        "capture_stamp",
+        "preview_stamp",
+        "stamp_info",
+        "show_stamp",
+        "place_stamp",
         "edit_history",
         "last_edit",
         "regions",
@@ -355,6 +360,57 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
             .unwrap(),
         json!(-1)
     );
+}
+
+#[test]
+fn captured_stamp_blocks_share_admission_and_history_in_the_game_host() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let selection = json!({"from":[0,4,0],"to":[2,4,0],"pivot":[1,4,0]});
+    let doc = world
+        .read(
+            ID,
+            "voxel_capture_stamp",
+            &[json!(selection.to_string())],
+            "me",
+        )
+        .unwrap();
+    let slots = [doc, json!(8), json!(6), json!(8), json!(1), json!("strict")];
+    let preview = world.read(ID, "voxel_preview_stamp", &slots, "me").unwrap();
+    let result: Value = serde_json::from_str(preview.as_str().unwrap()).unwrap();
+    assert_eq!(result["status"], "ready", "{result}");
+    assert_eq!(result["counts"]["place"], 3);
+    let details = world
+        .read(ID, "voxel_stamp_info", std::slice::from_ref(&preview), "me")
+        .unwrap();
+    assert_eq!(details["place"], 3);
+    assert_eq!(details["writes"].as_array().unwrap().len(), 3);
+    assert_eq!(details["writes"][0]["action"], "place");
+    assert_eq!(details["writes"][0]["changed"], true);
+    let outline = world.run_block(ID, "voxel_show_stamp", std::slice::from_ref(&preview), "me");
+    assert_eq!(outline.len(), 1, "{outline:?}");
+    let status = |w: &mut WorldPlugins| {
+        let receipt = w.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
+        serde_json::from_str::<Value>(receipt.as_str().unwrap()).unwrap()["status"].clone()
+    };
+    let lookup = |w: &mut WorldPlugins| {
+        w.read(ID, "voxel_at", &[json!(8), json!(6), json!(7)], "me")
+            .unwrap()
+    };
+    assert_eq!(lookup(&mut world), 0);
+    let actions = world.run_block(
+        ID,
+        "voxel_place_stamp",
+        std::slice::from_ref(&preview),
+        "me",
+    );
+    assert_eq!(status(&mut world), "accepted", "{actions:?}");
+    assert_eq!(actions.iter().filter(|a| matches!(a,Outcome::Effect{effect:Effect::Event{name,..},..} if name=="voxel_edit")).count(),1);
+    assert_eq!(lookup(&mut world), 3);
+    world.run_block(ID, "voxel_place_stamp", &[preview], "me");
+    assert_eq!(status(&mut world), "stale");
+    world.run_block(ID, "voxel_history", &[json!("undo")], "me");
+    assert_eq!(lookup(&mut world), 0);
 }
 
 #[test]
@@ -716,6 +772,58 @@ fn the_sealed_package_is_an_engine_plugin() {
     assert!(package.manifest.runtime.portable.is_none());
     let adapter = package.manifest.runtime.adapter.clone().unwrap();
     assert!(root.join(&adapter.crate_dir).join("Cargo.toml").is_file());
+}
+
+#[test]
+fn stamps_match_through_native_and_portable_calls() {
+    let Some(wasm) = build_wasm() else {
+        return;
+    };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut portable = portable(&wasm, &entry);
+    let native = module();
+    let mut both = |op: &str, args: Value| {
+        let answer = native.call_json(op, &args).unwrap();
+        assert_eq!(portable.call_json(op, &args).unwrap(), answer, "{op}");
+        answer
+    };
+    both(
+        "world.start",
+        json!({"resources":[{"type_id":"world","payload":{
+            "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],"solid":true,
+            "edits":["set -1 2 4 stone","set 1 2 4 wood","shape -1 2 4 stair north"]
+        }}]}),
+    );
+    let doc = both(
+        "capture_stamp",
+        json!({"selection":{"from":[-1,2,4],"to":[1,2,4],"pivot":[0,2,4],"clear":[[0,2,4]]}}),
+    );
+    assert_eq!(doc["status"], "captured", "{doc}");
+    let ready = both(
+        "preview_stamp",
+        json!({"stamp":doc["value"],"x":0,"y":1,"z":7,"turns":2}),
+    );
+    assert_eq!(ready["status"], "ready", "{ready}");
+    let apply = json!({"preview":ready["value"]});
+    let details = both("stamp_info", apply.clone());
+    assert_eq!(details["value"]["clear"], 1);
+    let outline = both("show_stamp", apply.clone());
+    assert_eq!(outline["effects"][0]["name"], "tools/stamp");
+    assert_eq!(outline["effects"][0]["collider"], false);
+    assert_eq!(both("place_stamp", apply.clone())["status"], "accepted");
+    assert_eq!(
+        both("get", json!({"x":1,"y":1,"z":7}))["shape"],
+        "stair south"
+    );
+    assert_eq!(both("place_stamp", apply)["status"], "stale");
+    assert_eq!(
+        both("edit_history", json!({"direction":"undo"}))["status"],
+        "accepted"
+    );
 }
 
 #[test]

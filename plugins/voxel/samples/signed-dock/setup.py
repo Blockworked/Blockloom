@@ -87,6 +87,31 @@ def terrain(control):
     return edits
 
 
+def stamp_actions(sh, arch):
+    sh("create-variable", name="Plan", scope="actor")
+    plan = {"kind": "Var", "name": "Plan"}
+    details = op("PluginRead", PLUGIN, "voxel_stamp_info", plan)
+    summary = {"type": "Say", "text": op("RecordField", "summary", details)}
+
+    def preview(source, mode):
+        value = op("PluginRead", PLUGIN, "voxel_preview_stamp", source, -1, 1, 0, 1, mode)
+        return [{"type": "SetVariable", "name": "Plan", "value": value},
+                run("voxel_show_stamp", plan), summary]
+
+    capture = op("PluginRead", PLUGIN, "voxel_capture_stamp", json.dumps(arch["selection"]))
+    asset = "assets/stamps/arch.blockstamp"
+    return [
+        ("Check blocked arch", "B", preview(asset, "strict")),
+        ("Preview live arch", "Q", preview(capture, "replace")),
+        ("Preview saved arch", "X", preview(asset, "replace")),
+        ("Place arch", "P", [run("voxel_place_stamp", plan)]),
+        ("Hide outline", "H", [run("voxel_show_stamp", "")]),
+        ("Add obstruction", "K", [stroke({"op": "place", "cell": [-1, 3, 0], "material": "stone"})]),
+        ("Undo stroke", "U", [run("voxel_history", "undo")]),
+        ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+    ]
+
+
 def scanner():
     def field(key, record):
         return op("RecordField", key, record)
@@ -244,7 +269,7 @@ def make(process, args):
         "max_pages": 12, "pages_per_tick": 4, "stream_center": [-0.5, 2, 6.5],
         "render_distance": 32, "distant_chunks": args.far, "visual_lod": args.far > 0,
         "lighting": False, "ticks": False, "persistent": True, "save_slot": "dock",
-        "edits": [] if args.grove or args.markers else terrain(args.control),
+        "edits": [] if args.grove or args.markers or args.stamps else terrain(args.control),
     }
     if not args.control:
         settings["block_set"] = "assets/blocks/dock.blockset"
@@ -262,6 +287,12 @@ def make(process, args):
         settings.update(preset="graph", worldgen_file="assets/worlds/grove.blockgen",
                         min_cell=[-128, -32, -128], size=[256, 64, 256], vertical_radius=1,
                         max_pages=24, seed=args.seed, save_slot="grove")
+    if args.stamps:
+        arch = json.loads((HERE / "arch.json").read_text())
+        asset = folder / "assets/stamps/arch.blockstamp"
+        asset.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(HERE / "arch.blockstamp", asset)
+        settings.update(edits=arch["edits"], save_slot="arch")
     if args.scanner:
         settings["blocks"].extend([
             json.dumps({"name": "marker", "id": 50, "color": "#20978E",
@@ -402,6 +433,8 @@ def make(process, args):
             ("Show blue", "Q", [run("set_voxel", -1, 2, 3, "blueblock")]),
             ("Show pink", "X", [run("set_voxel", -1, 2, 3, "pinkblock")]),
         ]
+    if args.stamps:
+        bindings = stamp_actions(sh, arch)
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -441,6 +474,7 @@ def main():
     parser.add_argument("--lighting", action="store_true", help="Test an embedded lamp across a seam at dusk")
     parser.add_argument("--scanner", action="store_true", help="Inspect a marker and a locker without creating records")
     parser.add_argument("--markers", action="store_true", help="Time a visible edit with 512 saved sections")
+    parser.add_argument("--stamps", action="store_true", help="Preview and place a rotated arch across a seam")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -450,6 +484,9 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.stamps and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
+                            args.scanner, args.survey, args.ticks, args.markers)):
+        parser.error("The arch needs its own project: omit other fixture modes")
     if args.markers and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
                              args.scanner, args.survey, args.ticks)):
         parser.error("The save test needs its own project: omit other fixture modes")
