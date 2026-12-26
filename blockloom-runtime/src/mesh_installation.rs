@@ -35,6 +35,10 @@ pub(crate) fn begin() {
     });
 }
 
+pub(crate) fn counts() -> Value {
+    RECEIPTS.with_borrow(|r| json!({"epoch":r.epoch,"tick":r.tick,"installed":r.installed.len(),"pending":r.pending.len()}))
+}
+
 /// Called on the simulation thread after accepting a mesh op.
 pub(crate) fn changed(key: &Key, solid: bool) {
     RECEIPTS.with_borrow_mut(|r| {

@@ -10,6 +10,7 @@ use crate::{
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSubmission};
 use blockloom_plugin_sdk::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+mod handoff;
 
 const MAX_PAGES: usize = 4096;
 pub const MAX_WORDS: usize = 8 * 1024 * 1024;
@@ -32,6 +33,9 @@ struct Draw {
 
 #[derive(Default)]
 pub struct Far {
+    pub handoffs: bool,
+    pub(super) trace: crate::trace::Costs,
+    holding: BTreeSet<Page>,
     pub revision: u64,
     pub(crate) highlands: bool,
     generation: u64,
@@ -60,6 +64,9 @@ fn project(world: &World, camera: &Camera, page: Page, span: i32) -> Option<(f64
 }
 
 impl Far {
+    pub fn bytes(&self) -> usize {
+        self.words * 4
+    }
     pub fn active(&self) -> bool {
         self.highlands || self.view.is_some()
     }
@@ -89,7 +96,14 @@ impl Far {
         }
     }
 
-    pub fn retire(&mut self, page: Page, effects: &mut Vec<Value>) {
+    fn retire(&mut self, page: Page, effects: &mut Vec<Value>) {
+        if self.handoffs && (self.holding.remove(&page) || self.drawn.contains_key(&page)) {
+            handoff::show(page, &[], effects);
+        }
+        self.remove_draw(page, effects);
+    }
+
+    fn remove_draw(&mut self, page: Page, effects: &mut Vec<Value>) {
         if let Some(draw) = self.drawn.remove(&page) {
             self.words -= draw.words;
             for name in draw.names {
@@ -104,11 +118,21 @@ impl Far {
             crate::horizon::stop();
         }
         let old = std::mem::take(self);
-        old.drawn
-            .into_values()
-            .flat_map(|draw| draw.names)
-            .map(|name| json!({"effect":"remove_mesh","name":name}))
-            .collect()
+        self.handoffs = old.handoffs;
+        self.trace.enabled = old.trace.enabled;
+        let mut effects = Vec::new();
+        if old.handoffs {
+            for &page in old.holding.iter().chain(old.drawn.keys()) {
+                handoff::show(page, &[], &mut effects);
+            }
+        }
+        effects.extend(
+            old.drawn
+                .into_values()
+                .flat_map(|draw| draw.names)
+                .map(|name| json!({"effect":"remove_mesh","name":name})),
+        );
+        effects
     }
 
     fn enqueue(&mut self, world: &World, camera: &Camera, page: Page, span: i32, urgent: bool) {
@@ -129,6 +153,7 @@ impl Far {
     }
 
     fn select(&mut self, world: &World, camera: &Camera, view: View, effects: &mut Vec<Value>) {
+        self.trace.cancelled = self.queue.len();
         self.queue.clear();
         let (lo, hi) = world.grid.section_bounds();
         let span = (0..3)
@@ -145,6 +170,7 @@ impl Far {
             .iter()
             .filter(|(_, draw)| draw.stride == 0)
             .map(|(&page, _)| page)
+            .chain(self.holding.iter().copied())
             .collect();
         for page in stale {
             self.enqueue(world, camera, page, 1, true);
@@ -155,6 +181,7 @@ impl Far {
         let gone: Vec<_> = self
             .drawn
             .keys()
+            .chain(self.holding.iter())
             .copied()
             .filter(|&page| project(world, camera, page, 1).is_none())
             .collect();
@@ -251,6 +278,7 @@ impl Far {
                 break;
             };
             let Job { page, span, .. } = job;
+            self.trace.visited += 1;
             if job.generated && world.grid.procedural_infinite() && page[1] * SECTION > 128 {
                 continue;
             }
@@ -306,7 +334,9 @@ impl Far {
             }
             let lo = page.map(|x| x * SECTION);
             if !authored && world.grid.procedural_infinite() {
+                let start = self.trace.start();
                 let (top, fresh) = self.column_top(&world.grid, page);
+                self.trace.sampling += crate::trace::elapsed(start);
                 if top < lo[1] {
                     self.retire(page, &mut effects);
                     if fresh {
@@ -335,11 +365,15 @@ impl Far {
                         self.queue.insert(job);
                         return Ok(effects);
                     }
+                    let start = self.trace.start();
                     world.grid.prefetch(p);
+                    self.trace.paging += crate::trace::elapsed(start);
                     made = true;
                 }
             }
+            let start = self.trace.start();
             self.publish(world, &camera, job, stride, &mut effects);
+            self.trace.meshing += crate::trace::elapsed(start);
             break;
         }
         if self.queue.is_empty() {
@@ -360,6 +394,9 @@ impl Far {
         let meshes = match render(world, page, stride) {
             Ok(meshes) => meshes,
             Err(why) => {
+                if self.holding.remove(&page) {
+                    handoff::show(page, &[], effects);
+                }
                 effects.push(
                     json!({"effect":"error","message":format!("Distant section {page:?}: {why}")}),
                 );
@@ -401,7 +438,7 @@ impl Far {
                 .filter(|p| *p != page)
                 .max_by_key(|p| priority(*p));
             let Some(victim) = victim.filter(|p| priority(*p) > priority(page)) else {
-                if replaced > 0 {
+                if replaced > 0 || self.holding.contains(&page) {
                     self.retire(page, effects);
                 }
                 if job.generated {
@@ -413,7 +450,16 @@ impl Far {
             self.retire(victim, effects);
         }
         let names = meshes.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
-        for mesh in meshes {
+        let held = self.handoffs
+            && (self.holding.remove(&page)
+                || self
+                    .drawn
+                    .get(&page)
+                    .is_some_and(|old| handoff::hold(page, &old.names, effects)));
+        for mut mesh in meshes {
+            if self.handoffs {
+                mesh.data.transition_ms = 0;
+            }
             effects.push(crate::terrain_effect(&mesh, mesh.tile_texture));
         }
         if let Some(old) = self.drawn.remove(&page) {
@@ -423,6 +469,9 @@ impl Far {
                     effects.push(json!({"effect":"remove_mesh","name":name}));
                 }
             }
+        }
+        if held {
+            handoff::show(page, &names, effects);
         }
         if names.is_empty() {
             if self.empty.len() >= MAX_PAGES {
@@ -779,6 +828,70 @@ mod tests {
         assert_eq!(replacement.len(), 1);
         assert_eq!(replacement[0]["name"], meshes[0]["name"]);
         assert_ne!(replacement[0]["positions"], meshes[0]["positions"]);
+    }
+
+    #[test]
+    fn an_evicted_section_hands_every_material_back_to_its_near_tiles() {
+        let mut world = streamed("empty");
+        world.distant.handoffs = true;
+        world.invoke(&[[0; 3]]);
+        world.grid.set([16, 4, 1], 8);
+        world.grid.set([1, 4, 1], 7);
+        let near = world.flush();
+        assert!(frame(&mut world).is_empty());
+        let names = |effects: &[Value]| -> BTreeSet<String> {
+            effects
+                .iter()
+                .filter(|e| e["effect"] == "mesh")
+                .map(|e| e["name"].as_str().unwrap().into())
+                .collect()
+        };
+        let effect = |effects: &[Value], phase: &str| -> Value {
+            let items = effects
+                .iter()
+                .filter(|e| {
+                    e["effect"] == "mesh_handoff"
+                        && e["phase"] == phase
+                        && e["group"] == "section/0/0/0"
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(items.len(), 1, "{phase}");
+            items[0].clone()
+        };
+        let change = |effects: &[Value], phase: &str| -> BTreeSet<String> {
+            crate::serde_json_from(effect(effects, phase)["names"].clone()).unwrap()
+        };
+        let away = world.invoke(&[[0, 0, 93]]);
+        assert_eq!(change(&away, "hold"), names(&near));
+        assert_eq!(
+            away.iter().filter(|e| e["effect"] == "remove_mesh").count(),
+            names(&near).len()
+        );
+        assert!(world.distant.holding.contains(&[0; 3]));
+        world.flush();
+        let far = frame(&mut world);
+        assert_eq!(change(&far, "show"), names(&far));
+        assert_eq!(names(&far).len(), 2);
+        assert!(
+            far.iter()
+                .filter(|e| e["effect"] == "mesh")
+                .all(|e| e["transition_ms"] == 0 && e["collider"] == false)
+        );
+        assert!(world.distant.holding.is_empty());
+        world.invoke(&[[0; 3]]);
+        let back = world.flush();
+        assert_eq!(change(&back, "hold"), names(&far));
+        assert_eq!(change(&back, "show"), names(&near));
+        assert_eq!(names(&back), names(&near));
+        let before = world.invoke(&[[0, 0, 93]]);
+        assert_eq!(change(&before, "hold"), names(&near));
+        let mut look_away = camera();
+        look_away["forward"] = json!([0., 0., 1.]);
+        let away = world.visual_frame(&look_away, &Value::Null);
+        assert!(change(&away, "show").is_empty());
+        assert!(world.distant.holding.is_empty());
+        assert!(world.distant.clear().is_empty());
+        assert!(world.distant.handoffs);
     }
 
     #[test]

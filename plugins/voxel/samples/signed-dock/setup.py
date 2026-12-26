@@ -87,6 +87,28 @@ def terrain(control):
     return edits
 
 
+def flight(vertical):
+    def enable(kind, active):
+        return {"type": kind, "property": "Enabled", "value": slot(int(active))}
+
+    def pitch(degrees):
+        return {"type": "SetCameraPitch", "degrees": slot(degrees)}
+
+    def glide(seconds, x, y, z):
+        return {"type": "Glide", **dict(zip(("seconds", "x", "y", "z"), map(slot, [seconds, x, y, z])))}
+
+    def wait(seconds):
+        return {"type": "Wait", "duration": slot(seconds)}
+
+    legs = ([pitch(-83), glide(4, -0.5, 121, 6.5), wait(1), glide(4, -0.5, 10, 6.5)]
+            if vertical else
+            [pitch(-7), glide(4, -0.5, 18, 112), wait(1), glide(3, 47.5, 11, 48),
+             wait(1), glide(3, -0.5, 18, 112), wait(1), glide(4, -0.5, 4, 10)])
+    return [enable("SetMotor", False), enable("SetController", False), *legs,
+            pitch(0), glide(0.5, -0.5, 2.08, 6.5), wait(0.5),
+            enable("SetController", True), enable("SetMotor", True)]
+
+
 def guest(walker, seat, x, color):
     player = copy.deepcopy(walker)
     player["id"] = uuid.uuid4().hex
@@ -187,6 +209,8 @@ def make(process, args):
     if args.lan:
         sh("set-multiplayer", settings={"enabled": True, "max_guests": 2, "announce": False})
         settings["max_pages"] = 36
+    if args.survey:
+        settings["size"][1] = 160
     if args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
@@ -252,6 +276,14 @@ def make(process, args):
             ("Cut two holes", "K", [stroke({"op": "remove", "cell": [-6, 0, 4]},
                                              {"op": "remove", "cell": [2, 0, 4]})]),
         ])
+    if args.survey:
+        bindings.extend([
+            ("Survey the coast", "F", flight(False)),
+            ("Look down from above", "V", flight(True)),
+            ("Clear tree and dig", "P", [stroke(
+                {"op": "box", "cell": [-10, 1, -11], "end": [-6, 7, -7], "material": "air"},
+                {"op": "box", "cell": [-10, 0, -11], "end": [-6, 0, -7], "material": "air"})]),
+        ])
     if args.chart:
         bindings = [("Cut and insert", "H", [stroke(*inserts)]),
                     ("Undo stroke", "U", [run("voxel_history", "undo")]),
@@ -285,6 +317,7 @@ def main():
     parser.add_argument("--name", default="Signed dock")
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
     parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
+    parser.add_argument("--survey", action="store_true", help="Fly across signed sections and return to the dock")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -293,8 +326,8 @@ def main():
     args = parser.parse_args()
     if args.lan and args.control:
         parser.error("The LAN placement uses authored shapes: omit --control")
-    if args.chart and (args.control or args.lan):
-        parser.error("The test wall replaces the dock: omit --control and --lan")
+    if args.chart and (args.control or args.lan or args.survey):
+        parser.error("The test wall replaces the dock: omit --control, --lan and --survey")
     if args.variation and not args.chart:
         parser.error("Missing test wall: choose --chart array or --chart tile")
     if not (args.package / "plugin.json").is_file():

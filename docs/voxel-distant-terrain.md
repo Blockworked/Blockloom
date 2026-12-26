@@ -150,6 +150,15 @@ faces before the greedy mesher runs. Lit distant cubes approximate contact
 shadows from the face halo and follow daylight. Glowing blocks retain emission.
 The full light flood and colored sun stay near the player.
 
+Native streamed CPU cubes use a temporary render-only copy when a
+visible section moves between near and distant draws. The group is
+`section/x/y/z`, named with the signed section address. Every material
+in its replacement must be ready before the copy goes away. A second
+edit changes which handles must be ready. Turning away, clearing a
+world or replacing a section with air releases the old copy. See the
+[upload limits](architecture/rendering.md#replacing-plugin-geometry).
+This does not extend collision, actor simulation or fluid ticks.
+
 ### Reproducing the checks
 
 Run `cargo test -p blockloom-voxel --lib lod_far` and
@@ -159,6 +168,14 @@ For seed 7 over 64 generated sections, the reference mesher and the full-detail
 row masks each emitted 68,470 triangles. Two-cell and four-cell samples
 emitted 31,244 and 16,746. These counts exclude the renderer and collision.
 The test prints CPU timings for local profiling. Use a release build for timing.
+
+The [signed dock survey](../plugins/voxel/samples/signed-dock/README.md#check-the-distant-view)
+checks the actual player at a near radius of one section. The Vulkan
+readback test adds a five-update delay before the replacement is submitted.
+
+```sh
+WGPU_BACKEND=vulkan cargo test -p blockloom-runtime --lib readback_has_no_empty_frame -- --ignored
+```
 
 ## Distant tiles in the browser
 

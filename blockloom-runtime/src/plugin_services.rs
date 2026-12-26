@@ -19,6 +19,7 @@
 //!   the nearest hit like `physics.ray`; triggers are ignored unless asked.
 //! - `world.actor {actor}` answers `{found, position?, rotation?, clone?,
 //!   controller?}` from the sensed actor snapshot.
+//! - `world.mesh_display {}` reports pending and confirmed static draw handoffs.
 //! - `world.mesh_installation {epoch, group, revision, count, incarnation?}` checks fixed
 //!   shapes and a moving member's pose. An empty request gives the scene epoch.
 //! - `world.mesh_pose {name}` answers the fixed latest pose and member
@@ -339,6 +340,7 @@ impl ServiceProvider for WorldQueries {
     fn call(&self, plugin: &str, service: &str, input: &Value) -> Option<Result<Value, String>> {
         Some(match service {
             "world.mesh_installation" => crate::mesh_installation::query(plugin, input),
+            "world.mesh_display" => Ok(crate::plugin_meshes::handoff::status(plugin)),
             "world.mesh_pose" => Ok(MESH_POSES.with(|slot| {
                 input["name"]
                     .as_str()

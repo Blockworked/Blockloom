@@ -469,3 +469,58 @@ checker in layer one beside a green guard layer. This caught the
 level-zero-only refresh that striped the array and left stale mips.
 The stock sampler keeps nearest magnification. The pinned wgpu requires
 linear magnification for hardware anisotropy.
+
+## Visible handoffs in the exported dock
+
+Use the [signed dock survey](../plugins/voxel/samples/signed-dock/README.md#check-the-distant-view)
+with a first-person camera and six distant sections. The fixed and visual
+clocks, visible draws and render-only copies come from the mesh trace.
+The separate screen recorder observed the 960 by 720 game area on a
+private Linux Wayland display. The test counted beacon pixels in the
+top 350 rows with red above 199, green 152 to 181 and blue 82 to 115.
+The lower orange corner stays outside this region.
+
+In the earlier `bfdc95bbd10d` export the beacon disappeared in one of
+1,123 samples. The three successive counts were 486, zero and 460.
+The images show that the arch and its ground vanished while the tree
+and cave remained. With the sealed development VOXEL `e52530672be3`
+and matching `1e8982874d6c` export all 1,357 samples contained at
+least 49 beacon pixels. Sampling intervals reached 32.71 ms, so these
+are observations of the display, not an exhaustive readback.
+
+In the 1,661-frame trace the first update had no visible terrain.
+The next 366 showed the near arch, three its temporary copy, 888 the
+far arch, two its temporary copy and 401 the near arch. The camera
+passed z = 32 in each direction. All 20 groups completed within four
+updates with no bypasses, cancellations or timeouts. The peak held
+geometry was 29,416 bytes. The distant queue peaked at 13 and ended
+empty. At most nine simulation pages were resident. The motor landed
+at y = 2.08010 with 20 installed colliders and none pending.
+
+The scripted flight temporarily disables ground movement. It checks
+visual coverage and landing. The separate controller fixtures exercise
+unsupported motion during streaming.
+
+The untraced runs used the same 960 by 720 dock, Vulkan, 4x MSAA,
+VSync and an RTX 5080 Laptop GPU. After three seconds of warmup,
+press F one second into a 24-second profile. Each build rendered
+4,320 measured frames over three runs, in old/new, new/old, old/new
+order. These are medians of the individual run percentiles in ms.
+
+| Measurement | Earlier p95 | Handoff p95 | Earlier p99 | Handoff p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Frame | 18.23 | 18.18 | 24.48 | 19.76 |
+| Main thread | 3.09 | 2.95 | 7.28 | 4.50 |
+| Fixed step | 1.11 | 1.13 | 1.63 | 1.48 |
+| GPU | 0.36 | 0.35 | 0.39 | 0.38 |
+
+Frame p99 ranged from 19.68 to 25.61 before and 19.05 to 24.71 after.
+Other builds were running on this machine. The ranges overlap. Keep
+the existing distance presets.
+
+P removed the tree and opened a five by five hole. V reached camera
+y = 121.70 and showed the hole between the cave and the path. Nine
+groups switched within six updates. A fresh process repeated F with
+the tree still absent at both distances. All 20 handoffs completed.
+The 19,959-byte checkpoint after each flight had the same SHA-256
+prefix, `21a8b0bb6b7c`.

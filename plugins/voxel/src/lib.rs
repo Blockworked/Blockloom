@@ -28,6 +28,7 @@ pub mod pack;
 mod pick;
 mod pilot;
 mod sync;
+mod trace;
 
 /// How many `blocks` definition lines a world may hold.
 const MAX_BLOCK_LINES: usize = 4096;
@@ -281,6 +282,7 @@ pub struct World {
     lod_selector: lod_select::Selector,
     lod_publisher: lod_publish::Publisher,
     distant: lod_far::Far,
+    trace: trace::Costs,
     visual_selector: lod_select::Selector,
     pub lod_generation: u64,
     pub palette: Palette,
@@ -961,6 +963,7 @@ impl World {
             lod_selector: lod_select::Selector::default(),
             lod_publisher: lod_publish::Publisher::default(),
             distant: lod_far::Far::default(),
+            trace: trace::Costs::default(),
             visual_selector: lod_select::Selector::default(),
             lod_generation: 0,
             palette: Palette::new(&colors, &emission)?,
@@ -1492,7 +1495,12 @@ impl World {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
             }
-            for name in self.published.remove(gone).unwrap_or_default() {
+            let names = self.published.remove(gone).unwrap_or_default();
+            if self.distant.handoffs && !names.is_empty() {
+                let visible = self.distant.in_view(self, *gone);
+                self.distant.demote(*gone, visible, &names, &mut effects);
+            }
+            for name in names {
                 if self.coverage.epoch != 0 {
                     self.tile_shape_revs.remove(&name);
                 }
@@ -2049,7 +2057,9 @@ impl World {
                         if made {
                             return false;
                         }
+                        let start = self.trace.start();
                         self.grid.prefetch(page);
+                        self.trace.paging += trace::elapsed(start);
                         made = true;
                     }
                 }
@@ -2120,7 +2130,9 @@ impl World {
             // nothing solid meshes no tile, so it lights nothing either.
             // Loaded first, so what the field and the meshes read is the page.
             if self.settings.streamed {
+                let start = self.trace.start();
                 self.grid.load_page(chunk);
+                self.trace.paging += trace::elapsed(start);
             }
             let section_base = chunk.map(|c| c * SECTION);
             let section_extent =
@@ -2390,7 +2402,7 @@ impl World {
                 continue;
             }
             self.pending.remove(&chunk);
-            self.distant.retire(chunk, &mut effects);
+            self.distant.promote(chunk, &names, &mut effects);
             self.collision_ready.insert(chunk, self.stream_frame);
             let before = self.published.remove(&chunk).unwrap_or_default();
             for gone in before.difference(&names) {
@@ -2899,6 +2911,17 @@ impl Voxel {
         let (mut world, problems) = self.project_world(host, args)?;
         let settings = world.settings.clone();
         world.preview = args["preview"].as_bool().unwrap_or(false);
+        if render_enabled
+            && !world.preview
+            && settings.streamed
+            && settings.surface == Surface::Cubes
+            && !cfg!(target_arch = "wasm32")
+            && let Ok(info) = host.call_json("world.mesh_display", &json!({}))
+        {
+            world.distant.handoffs =
+                !settings.gpu_meshing && !settings.packed_terrain && info["available"] == true;
+            world.trace.enabled = info["trace"] == true;
+        }
         if world.solid
             && !world.preview
             && !cfg!(target_arch = "wasm32")
@@ -4225,6 +4248,9 @@ impl Plugin for Voxel {
                 }
                 let world = self.world()?;
                 world.stream_frame = world.stream_frame.saturating_add(1);
+                world.trace.begin(world.trace.enabled);
+                world.distant.trace.begin(world.trace.enabled);
+                let start = world.trace.start();
                 let centres: Vec<_> = points
                     .iter()
                     .map(|point| world.invoker_section(*point))
@@ -4234,9 +4260,16 @@ impl Plugin for Voxel {
                 } else {
                     world.invoke(&centres)
                 };
+                let request = trace::elapsed(start);
+                let start = world.trace.start();
                 world.relight_step();
+                let light = trace::elapsed(start);
+                let start = world.trace.start();
                 effects.extend(world.flush());
+                let near = trace::elapsed(start);
+                let start = world.trace.start();
                 effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                world.measure_stream(host, request, light, near, trace::elapsed(start));
                 world.collision_needed.clear();
                 Ok(json!({"effects":effects}))
             }
@@ -4722,7 +4755,13 @@ impl Plugin for Voxel {
             "place" => self.dig(&args, true),
             "count" => {
                 let world = self.world()?;
+                let display = world
+                    .distant
+                    .handoffs
+                    .then(|| host.call_json("world.mesh_display", &json!({})).ok())
+                    .flatten();
                 Ok(json!({
+                    "mesh_display":display,
                     "solid": world.grid.solid_count(),
                     "chunks": world.published.keys().map(|c| [c[0], c[2]]).collect::<BTreeSet<_>>().len(),
                     "column_counts": world.grid.column_counts(),

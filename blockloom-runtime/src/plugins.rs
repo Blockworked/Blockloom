@@ -94,6 +94,10 @@ impl LodBridge {
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 #[allow(clippy::large_enum_variant)]
 pub enum MeshOp {
+    Handoff {
+        plugin: String,
+        change: blockloom_plugin_api::lod::MeshHandoff,
+    },
     LodTiles {
         plugin: String,
         set: blockloom_plugin_api::lod::TileSet,
@@ -223,6 +227,10 @@ impl PluginHost {
 #[cfg(feature = "plugins")]
 #[allow(clippy::large_enum_variant)]
 enum Applied {
+    Handoff {
+        plugin: String,
+        change: blockloom_plugin_api::lod::MeshHandoff,
+    },
     Log(String),
     Error(String),
     Say(String),
@@ -311,6 +319,7 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                     args: args.iter().map(event_arg).collect(),
                 },
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
+                Effect::MeshHandoff(change) => Applied::Handoff { plugin, change },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
                 Effect::MeshJoint(joint) => Applied::MeshJoint { plugin, joint },
@@ -381,6 +390,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 actor,
             }),
             Applied::Mesh { .. }
+            | Applied::Handoff { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
             | Applied::MeshPose { .. }
@@ -399,6 +409,10 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::Mesh { plugin, mesh } => {
                 engine.plugins.meshes.push(MeshOp::Put { plugin, mesh })
             }
+            Applied::Handoff { plugin, change } => engine
+                .plugins
+                .meshes
+                .push(MeshOp::Handoff { plugin, change }),
             Applied::MeshVisibility {
                 plugin,
                 name,

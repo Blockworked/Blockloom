@@ -427,6 +427,15 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   before keeping the last valid pose with its controller restored.
   `world.actor` and `physics.cast` expose the sensed actor fields and
   capsule/box/ball sweeps those checks use.
+- **Static mesh handoff**. When `world.mesh_display` reports `available`,
+  send `mesh_handoff` effects with a plugin-local `group`, `phase` and
+  `names` (up to 512 distinct names). Send `hold` before removing the old
+  meshes. Optional `stage` calls hide partial replacements. Send `show`
+  with the complete list to reveal them together after upload. An empty
+  `show` cancels the hold. Repeating `hold` during upload keeps the first
+  copy. Use a separate group for each independent set of static meshes.
+  Physics changes take effect on their normal fixed steps. The service
+  reports pending, shown, cancelled, bypassed and timed out counts.
 - **Collider receipts**. `world.mesh_installation` with an empty request gives
   the scene epoch. Submit that epoch as each member's incarnation. With
   `{epoch, group, revision, count}` the service confirms all solid members under

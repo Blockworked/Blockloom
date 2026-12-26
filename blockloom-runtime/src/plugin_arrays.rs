@@ -63,6 +63,12 @@ struct Stack {
 }
 
 impl TextureArrays {
+    pub(crate) fn ready(&self, handle: &Handle<Image>) -> bool {
+        self.stacks
+            .values()
+            .all(|stack| stack.array != *handle || stack.filled)
+    }
+
     pub fn clear(&mut self) {
         self.stacks.clear();
         self.tiles.clear();
@@ -311,7 +317,7 @@ fn prepare_again(materials: &mut Assets<ArrayMaterial>, array: AssetId<Image>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -485,12 +491,7 @@ mod tests {
             .add_systems(Update, crate::plugin_meshes::sync);
     }
 
-    /// Render the normal VOXEL path or two array materials bound before upload.
-    fn render_filled_arrays(ordinary: bool, size: u32) -> Vec<u8> {
-        use bevy::asset::RenderAssetUsages;
-        use bevy::mesh::{Indices, PrimitiveTopology};
-        use bevy::render::gpu_readback::{Readback, ReadbackComplete};
-        use std::sync::{Arc, Mutex};
+    pub(crate) fn offscreen(setup: impl FnOnce(&mut App)) -> App {
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -509,11 +510,22 @@ mod tests {
                 .disable::<bevy::audio::AudioPlugin>(),
         );
         register(&mut app);
+        setup(&mut app);
         while app.plugins_state() == bevy::app::PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
         }
         app.finish();
         app.cleanup();
+        app
+    }
+
+    /// Render the normal VOXEL path or two array materials bound before upload.
+    fn render_filled_arrays(ordinary: bool, size: u32) -> Vec<u8> {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+        use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+        use std::sync::{Arc, Mutex};
+        let mut app = offscreen(|_| {});
         let array =
             app.world_mut()
                 .resource_mut::<Assets<Image>>()

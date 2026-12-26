@@ -25,6 +25,36 @@ matching editor. Use `--camera third` for a third-person run or `--far 6`
 for the distant view. Both runs keep the near radius at one section.
 The control uses a stock stair and ramp in place of the two custom shapes.
 
+## Check the distant view
+
+Create a project with `--survey --far 6`. Face forward at spawn. F flies
+straight back, diagonally across the bay and home in about 18 seconds.
+Watch the arch and the ground beneath it as the tree and cave recede.
+V looks down, climbs to y = 121 and returns in about 10 seconds. Wait
+until you land before starting another flight. Both flights suspend
+the controller and motor, then restore them at the dock.
+
+Press P to clear the tree and cut a five by five hole beneath it.
+Repeat the flights and reopen the project to check the same hole at
+both distances. U reverses the cut during the same run. Use a separate
+project with `--far 0` for a near-only comparison.
+
+To check the horizontal flight, build a first-person, single-player
+survey with `--far 6`. Run the export from its folder, replacing
+`Survey` with the project name. Use a new trace filename for each run.
+
+```sh
+BLOCKLOOM_PROFILE_SECONDS=27 BLOCKLOOM_PROFILE_WARMUP=1 \
+BLOCKLOOM_PROFILE_VSYNC=1 BLOCKLOOM_PROFILE_PASSES=0 \
+BLOCKLOOM_PROFILE_MESHES=flight.jsonl BLOCKLOOM_PROFILE_OUT=profile.json ./Survey
+```
+
+Press F once about four seconds after launch. Leave the mouse still
+and wait for the player to close. From this sample folder run
+`python3 check_survey.py /path/to/flight.jsonl`. The check follows the
+arch through both handoffs, checks the page count and verifies landing.
+It checks camera draw lists. Watch the actual arch for missing pixels.
+
 ## Compare texture sampling
 
 Create fresh projects with `--chart array` and `--chart tile`. Each opens

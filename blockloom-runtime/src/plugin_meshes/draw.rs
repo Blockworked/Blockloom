@@ -57,6 +57,7 @@ impl Surface {
 pub(super) struct Published {
     pub main: Surface,
     pub parts: Vec<(Entity, Surface)>,
+    pub fixed: Option<([f32; 3], usize)>,
 }
 
 pub(crate) struct Draw<'a> {

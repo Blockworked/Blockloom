@@ -127,6 +127,9 @@ window or ending a timed run calls `world.stop` on any remaining modules.
 This gives persistent worlds their final poses even between autosaves.
 An editor Stop that already unloaded them leaves no second run to save.
 
+For a frame-by-frame comparison of the camera, character and streamed
+meshes, use the [optional mesh trace](rendering.md#gpu-measurement).
+
 ## Scene view
 
 While nothing runs, the Game view is a scene view over the same world:

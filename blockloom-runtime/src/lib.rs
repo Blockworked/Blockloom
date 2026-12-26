@@ -486,6 +486,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // registers all three, so systems can take their asset stores
     // unconditionally; an unused plugin costs nothing at runtime.
     materials::register(app);
+    plugin_meshes::handoff::register(app);
     light2d::register(app);
     camera2d::register(app);
     post2d::register(app);

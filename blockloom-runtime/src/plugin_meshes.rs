@@ -4,6 +4,7 @@
 //! Instances share the surfaces. End of play clears all draws and assets.
 
 pub(crate) mod draw;
+pub(crate) mod handoff;
 
 use crate::bridge;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
@@ -135,6 +136,7 @@ pub fn crossfade(
 /// Which entity holds each (plugin, name), and the materials in use.
 #[derive(Resource, Default)]
 pub struct PluginMeshes {
+    handoffs: handoff::Handoffs,
     live: HashMap<(String, String), Entity>,
     transitions: HashMap<(String, String), u16>,
     retired: Vec<Entity>,
@@ -398,6 +400,9 @@ pub fn sync(
     }
     for op in operations {
         match op {
+            MeshOp::Handoff { plugin, change } => {
+                state.handoff(&mut commands, plugin, change);
+            }
             MeshOp::Put { plugin, mesh } => {
                 let key = (plugin.clone(), mesh.name.clone());
                 let authority = mesh.body.as_ref().map_or(MemberAuthority::Fixed, |b| {
@@ -580,9 +585,25 @@ pub fn sync(
                     .into_iter()
                     .map(|surface| (surface.attach(&mut commands, entity), surface))
                     .collect();
-                state
-                    .assets
-                    .insert(key.clone(), draw::Published { main, parts });
+                state.assets.insert(
+                    key.clone(),
+                    draw::Published {
+                        main,
+                        parts,
+                        fixed: (mesh.body.is_none()
+                            && mesh.gpu.is_none()
+                            && mesh.transition_ms == 0)
+                            .then_some((
+                                mesh.origin,
+                                mesh.positions.len()
+                                    + mesh.normals.len()
+                                    + mesh.indices.len()
+                                    + mesh.uvs.len()
+                                    + mesh.colors.len()
+                                    + mesh.layers.len(),
+                            )),
+                    },
+                );
                 if reuse.is_some() {
                     if authority != MemberAuthority::Dynamic
                         && let Some(body) = &mesh.body
@@ -848,6 +869,7 @@ pub fn sync(
                 }
             }
             MeshOp::Clear => {
+                state.handoffs.clear(&mut commands);
                 if let Some(caves) = caves.as_mut() {
                     caves.maps.clear();
                 }
@@ -960,7 +982,7 @@ mod tests {
     use blockloom_plugin_api::mesh::{ColliderBox, MeshData};
     use blockloom_plugin_api::rendering::InstanceData;
 
-    fn cube(name: &str, origin: [f32; 3], collider: bool) -> MeshData {
+    pub(super) fn cube(name: &str, origin: [f32; 3], collider: bool) -> MeshData {
         // One quad facing +y.
         MeshData {
             name: name.to_string(),
@@ -987,7 +1009,7 @@ mod tests {
         }
     }
 
-    fn app() -> App {
+    pub(super) fn app() -> App {
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut app = App::new();
         app.insert_engine(Engine::new(rx, Mode::ThreeD))
@@ -998,7 +1020,7 @@ mod tests {
         app
     }
 
-    fn push(app: &mut App, ops: Vec<MeshOp>) {
+    pub(super) fn push(app: &mut App, ops: Vec<MeshOp>) {
         app.world_mut()
             .non_send_mut::<Engine>()
             .plugins
@@ -1007,7 +1029,7 @@ mod tests {
         app.update();
     }
 
-    fn put(mesh: MeshData) -> MeshOp {
+    pub(super) fn put(mesh: MeshData) -> MeshOp {
         MeshOp::Put {
             plugin: "p".to_string(),
             mesh: mesh.into(),
@@ -1108,7 +1130,7 @@ mod tests {
         );
     }
 
-    fn count<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> usize {
+    pub(super) fn count<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> usize {
         app.world_mut()
             .query_filtered::<(), F>()
             .iter(app.world())

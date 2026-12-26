@@ -6,6 +6,45 @@ use std::collections::BTreeSet;
 pub const MAX_TILES: usize = 512;
 pub const MAX_NAME_BYTES: usize = 128;
 
+/// A visual handoff is local to one plugin. It never delays physics changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshHandoff {
+    pub group: String,
+    pub phase: Phase,
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Keep a render-only copy of these static meshes before removal.
+    Hold,
+    /// Keep a partial replacement out of the draw list.
+    Stage,
+    /// Show the complete replacement once uploaded. Empty drops the copy.
+    Show,
+}
+
+impl MeshHandoff {
+    pub fn check(&self) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        if self.group.is_empty()
+            || self.group.len() > MAX_NAME_BYTES
+            || self.names.len() > MAX_TILES
+            || (self.names.is_empty() && self.phase != Phase::Show)
+            || self
+                .names
+                .iter()
+                .any(|name| name.is_empty() || name.len() > MAX_NAME_BYTES || !seen.insert(name))
+        {
+            return Err("Invalid mesh handoff: name a group and up to 512 unique meshes using 1 to 128 bytes per name".into());
+        }
+        Ok(())
+    }
+}
+
 /// A visual job's conservative bounds in world coordinates, independent of meshes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tile {
@@ -55,6 +94,32 @@ pub struct Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_show_may_be_empty_and_a_group_is_bounded() {
+        let mut change = MeshHandoff {
+            group: "west".into(),
+            phase: Phase::Show,
+            names: vec![],
+        };
+        assert!(change.check().is_ok());
+        for phase in [Phase::Hold, Phase::Stage] {
+            change.phase = phase;
+            assert!(change.check().is_err());
+        }
+        change.names = vec!["near".into(), "far".into()];
+        assert!(change.check().is_ok());
+        change.names.push("near".into());
+        assert!(change.check().is_err());
+        change.names = (0..=MAX_TILES).map(|i| i.to_string()).collect();
+        assert!(change.check().is_err());
+        change.names = vec!["x".repeat(MAX_NAME_BYTES + 1)];
+        assert!(change.check().is_err());
+        change.names.clear();
+        change.phase = Phase::Show;
+        change.group.clear();
+        assert!(change.check().is_err());
+    }
+
     #[test]
     fn tile_sets_validate_identity_bounds_duplicates_and_limits() {
         let mut set = TileSet {
