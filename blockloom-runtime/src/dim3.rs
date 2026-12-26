@@ -1021,8 +1021,9 @@ pub fn track_contacts(
     let rapier = context.single().ok();
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
-        // Written over: the points keep their room from tick to tick.
+        // Keep both allocations while refreshing the pair in its current room.
         let mut points = std::mem::take(&mut out.points);
+        let old_frame = out.other_frame_3d.take();
         points.clear();
         *out = blockloom_core::physics::ContactPayload {
             points,
@@ -1048,11 +1049,17 @@ pub fn track_contacts(
         }
         out.relative_velocity = speed.to_array();
         if let Some(doors) = &doors {
+            let mapped = |proxy| {
+                let map = doors.source_frame(proxy);
+                let mut frame = old_frame.unwrap_or_else(|| Box::new(map));
+                *frame = map;
+                Some(frame)
+            };
             if let Some(proxy) = pair.collider2().and_then(|e| proxies.get(e).ok()) {
-                out.other_frame_3d = Some(Box::new(doors.source_frame(proxy)));
+                out.other_frame_3d = mapped(proxy);
             } else if let Some(proxy) = pair.collider1().and_then(|e| proxies.get(e).ok()) {
                 out.reverse();
-                out.other_frame_3d = Some(Box::new(doors.source_frame(proxy)));
+                out.other_frame_3d = mapped(proxy);
                 out.reverse();
             }
         }

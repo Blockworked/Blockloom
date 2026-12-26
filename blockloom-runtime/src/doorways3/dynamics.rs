@@ -412,7 +412,7 @@ pub fn solve(
     let bodies = &world.rigidbody_set.bodies;
     let joints = &mut world.joints.impulse_joints;
     let shapes = &world.colliders;
-    for (link, sources) in doors.links.iter().zip(&doors.sources) {
+    for (link, sources) in doors.rooms.links.iter().zip(&doors.sources) {
         if sources.iter().any(Vec::is_empty) {
             continue;
         }

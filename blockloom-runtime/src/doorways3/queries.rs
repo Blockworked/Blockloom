@@ -11,7 +11,8 @@ use blockloom_core::physics::doorway::MAX_CROSSINGS;
 
 impl Doorways3 {
     pub fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
-        self.links
+        self.rooms
+            .links
             .iter()
             .flat_map(|link| {
                 link.sides().into_iter().filter_map(move |(side, room)| {
@@ -39,7 +40,7 @@ impl Doorways3 {
         reach: f32,
         mut report: impl FnMut(Entity, bool, rp::RayIntersection),
     ) {
-        for link in &self.links {
+        for link in &self.rooms.links {
             for (side, room) in link.sides() {
                 if !room.contains(origin.to_array()) {
                     continue;
@@ -71,7 +72,7 @@ impl Doorways3 {
     }
 
     fn local_anchor(&self, origin: Vec3, p: Vec3) -> bool {
-        self.links.iter().all(|link| {
+        self.rooms.links.iter().all(|link| {
             link.sides().into_iter().all(|(side, room)| {
                 !room.contains(origin.to_array())
                     || link.door.openings[side as usize].keep_anchor(false, p.to_array().into())
@@ -88,7 +89,7 @@ impl Doorways3 {
 
     // The part past the wall now occupies the other room.
     pub fn behind_wall(&self, origin: Vec3, body: Vec3, collider: &Collider) -> bool {
-        self.links.iter().any(|link| {
+        self.rooms.links.iter().any(|link| {
             link.sides().into_iter().any(|(side, room)| {
                 let opening = link.door.openings[side as usize];
                 room.contains(body.to_array())
@@ -114,7 +115,7 @@ impl Doorways3 {
         mut visit: impl FnMut(Entity, &Collider, Pose, &dyn Fn(Vec3, Vec3) -> bool),
     ) {
         let world = &pipeline.query_pipeline;
-        for link in &self.links {
+        for link in &self.rooms.links {
             for (side, room) in link.sides() {
                 let opening = link.door.openings[side as usize];
                 if !room.contains(origin.to_array()) {

@@ -250,7 +250,15 @@ fn planned_floor_keeps_one_contact_when_the_cube_changes_rooms() {
         assert_eq!(engine.contacts.pairs_between("cube", "floor"), 1);
         for event in engine.contacts.deliver(u64::MAX) {
             assert!(event.a.collider == floor || event.b.collider == floor);
-            assert!(!event.payload.unwrap().points.is_empty());
+            let cube = event.seen_by("cube").unwrap().payload.unwrap();
+            let support = event.seen_by("floor").unwrap().payload.unwrap();
+            assert!(cube.normal[1] < -0.99 && support.normal[1] > 0.99);
+            assert!((support.points[0].point[0] - 20.).abs() < 0.51);
+            if phases.len() < 3 {
+                assert!(cube.other_frame_3d.is_some() && cube.points[0].point[0] < 1.);
+            } else if phases.len() >= 6 {
+                assert!(cube.other_frame_3d.is_none() && cube.points == support.points);
+            }
             phases.push(event.phase);
         }
     }
@@ -1766,4 +1774,54 @@ fn adding_a_sensor_can_reach_previously_distant_scenery() {
             .contacts
             .is_touching("arm", "remote")
     );
+}
+
+#[test]
+fn link_refresh_tracks_room_transforms_edits_and_removals() {
+    use crate::tiles::Level;
+    let mut app = run(rooms(RoomFace::Back));
+    let hall = id(&app, "hall");
+    let vault = id(&app, "vault");
+    let world = app.world_mut();
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::doorways3::sync);
+    let mut check = |world: &mut World, want: Option<Vec3>| {
+        for _ in 0..2 {
+            schedule.run(world);
+            let doors = world.resource::<crate::doorways3::Doorways3>();
+            let from = -Vec3::X;
+            let goal = doors
+                .exit(from, Vec3::X, 5.)
+                .map(|(t, map)| crate::doorways3::map_point(map, from + Vec3::X * t));
+            assert_eq!(goal, want);
+        }
+    };
+    check(world, Some(Vec3::new(20., 0., 0.)));
+    world.get_mut::<Transform>(vault).unwrap().translation.x += 3.;
+    check(world, Some(Vec3::new(23., 0., 0.)));
+    world.get_mut::<Transform>(hall).unwrap().translation.y += 2.;
+    check(world, None);
+    let edit = |world: &mut World, name: &str| {
+        let mut level = world.resource_mut::<Level>();
+        let door = &mut level.rooms.get_mut("hall").unwrap().doorway_3d;
+        door.to = name.into();
+        door.offset[1] = -2.;
+        door.to_offset[0] = 1.;
+    };
+    edit(world, "vault");
+    let shifted = Some(Vec3::new(24., 0., 0.));
+    check(world, shifted);
+    edit(world, "missing");
+    check(world, None);
+    edit(world, "vault");
+    check(world, shifted);
+    let room = world.resource_mut::<Level>().rooms.remove("vault").unwrap();
+    check(world, None);
+    world
+        .resource_mut::<Level>()
+        .rooms
+        .insert("vault".into(), room);
+    check(world, shifted);
+    world.despawn(vault);
+    check(world, None);
 }

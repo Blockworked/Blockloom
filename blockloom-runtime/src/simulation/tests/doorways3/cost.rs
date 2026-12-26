@@ -14,32 +14,67 @@ fn add_boxes(p: &mut Project, count: usize) {
     }
 }
 
+fn sync_cost(p: Project) -> (App, f64) {
+    let mut app = run(p);
+    app.update();
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::doorways3::sync);
+    let world = app.world_mut();
+    schedule.run(world);
+    let mut samples = Vec::new();
+    for _ in 0..21 {
+        let start = Instant::now();
+        for _ in 0..50 {
+            schedule.run(world);
+        }
+        samples.push(start.elapsed().as_secs_f64() * 1e6 / 50.);
+    }
+    samples.sort_by(f64::total_cmp);
+    (app, samples[10])
+}
+
 #[test]
 #[ignore = "timing probe, run alone with --ignored --nocapture"]
 fn doorway_3d_sync_cost() {
     for count in [0, 128, 1024] {
         let mut p = split_floor();
         add_boxes(&mut p, count);
-        let mut app = run(p);
-        app.update();
-        let mut schedule = Schedule::default();
-        schedule.add_systems(crate::doorways3::sync);
-        let world = app.world_mut();
-        schedule.run(world);
-        let mut samples = Vec::new();
-        for _ in 0..21 {
-            let start = Instant::now();
-            for _ in 0..50 {
-                schedule.run(world);
+        let (mut app, time) = sync_cost(p);
+        eprintln!("{count} distant boxes, median 3D sync {time:.2} us");
+        let mut copies = app.world_mut().query::<&DoorProxy>();
+        assert_eq!(copies.iter(app.world()).count(), 2);
+    }
+    for count in [1, 32, 128] {
+        let mut p = rooms(RoomFace::Back);
+        for i in 1..count {
+            for (name, at, target) in [
+                ("hall", [-4., 0., 0.], format!("vault{i}")),
+                ("vault", [20., 0., 4.], String::new()),
+            ] {
+                let mut room = p.actor(name).unwrap().clone();
+                room.id = format!("{name}{i}");
+                room.components.placement_mut().position =
+                    (Vec3::from(at) + Vec3::X * (i as f32 * 32.)).to_array();
+                let mut spec = room.components.room().unwrap().clone();
+                spec.doorway_3d.to = target;
+                room.components.insert(ActorComponent::Room { room: spec });
+                p.add_actor(room);
             }
-            samples.push(start.elapsed().as_secs_f64() * 1e6 / 50.);
         }
-        samples.sort_by(f64::total_cmp);
-        eprintln!(
-            "{count} distant boxes, median 3D sync {:.2} us",
-            samples[10]
-        );
-        assert_eq!(world.query::<&DoorProxy>().iter(world).count(), 2);
+        let (app, time) = sync_cost(p);
+        eprintln!("{count} room links, median 3D sync {time:.2} us");
+        let doors = app.world().resource::<crate::doorways3::Doorways3>();
+        for i in 0..count {
+            let start = 32. * i as f32;
+            let (d, map) = doors
+                .exit(Vec3::new(start - 1., 0., 0.), Vec3::X, 2.)
+                .unwrap();
+            assert_eq!(d, 1.);
+            assert_eq!(
+                crate::doorways3::map_point(map, Vec3::X * start),
+                Vec3::X * (start + 20.)
+            );
+        }
     }
 }
 

@@ -5,14 +5,14 @@ use crate::doorways::DoorProxy;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
 use bevy::ecs::entity::EntityHashMap;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{PLANE_EPSILON, Side};
 use blockloom_core::physics::doorway3::{Doorway3, Frame3};
-use blockloom_core::tilemap::RoomBounds;
+use blockloom_core::tilemap::{RoomBounds, RoomDoorway3, RoomSpec};
 pub use dynamics::solve;
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Link {
@@ -26,38 +26,68 @@ impl Link {
     }
 }
 
-fn resolve(level: &Level, engine: &Engine, poses: &Query<&Transform>) -> Vec<Link> {
-    let bounds = |id: &str| {
-        let pose = poses.get(*engine.entities.get(id)?).ok()?;
-        Some(
-            level
-                .rooms
-                .get(id)?
-                .bounds(pose.translation.to_array(), pose.scale.to_array(), false),
-        )
-    };
-    let mut inputs = level
-        .rooms
-        .iter()
-        .filter_map(|(id, room)| {
+#[derive(Default)]
+pub(crate) struct RoomLinks {
+    inputs: Vec<(String, [RoomBounds; 2], RoomDoorway3)>,
+    links: Vec<Link>,
+}
+
+impl RoomLinks {
+    // Compare in level order. Resolve and sort reciprocal links only after edits.
+    fn refresh(&mut self, level: &Level, engine: &Engine, poses: &Query<&Transform>) -> bool {
+        let bounds = |id: &str, room: &RoomSpec| {
+            let pose = poses.get(*engine.entities.get(id)?).ok()?;
+            Some(room.bounds(pose.translation.to_array(), pose.scale.to_array(), false))
+        };
+        let mut count = 0;
+        let mut changed = false;
+        for (id, room) in &level.rooms {
             let link = &room.doorway_3d;
             if link.to.is_empty() || link.to == *id {
-                return None;
+                continue;
             }
-            let rooms = [bounds(id)?, bounds(&link.to)?];
-            let door = Doorway3::new(rooms[0], rooms[1], link)?;
-            (!door.is_plain()).then_some((id, Link { rooms, door }))
-        })
-        .collect::<Vec<_>>();
-    inputs.sort_unstable_by_key(|(id, _)| *id);
-    let mut links: Vec<Link> = Vec::new();
-    for (_, link) in inputs {
-        let [a, b] = link.door.openings;
-        if !links.iter().any(|old| old.door.openings == [b, a]) {
-            links.push(link);
+            let Some(target) = level.rooms.get(&link.to) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (bounds(id, room), bounds(&link.to, target)) else {
+                continue;
+            };
+            if let Some((old_id, old_rooms, old_link)) = self.inputs.get_mut(count) {
+                if old_id != id || *old_rooms != [a, b] || old_link != link {
+                    old_id.clone_from(id);
+                    *old_rooms = [a, b];
+                    old_link.clone_from(link);
+                    changed = true;
+                }
+            } else {
+                self.inputs.push((id.clone(), [a, b], link.clone()));
+                changed = true;
+            }
+            count += 1;
         }
+        if !changed && count == self.inputs.len() {
+            return false;
+        }
+        self.inputs.truncate(count);
+        let mut ordered: Vec<_> = self.inputs.iter().collect();
+        ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut links: Vec<Link> = Vec::new();
+        for (_, rooms, spec) in ordered {
+            let Some(door) = Doorway3::new(rooms[0], rooms[1], spec) else {
+                continue;
+            };
+            let [a, b] = door.openings;
+            if !door.is_plain() && !links.iter().any(|old| old.door.openings == [b, a]) {
+                links.push(Link {
+                    rooms: *rooms,
+                    door,
+                });
+            }
+        }
+        let changed = self.links != links;
+        self.links = links;
+        changed
     }
-    links
 }
 
 pub fn map_point(map: Frame3, point: Vec3) -> Vec3 {
@@ -129,7 +159,7 @@ impl CopyState {
 
 #[derive(Resource, Default)]
 pub struct Doorways3 {
-    links: Vec<Link>,
+    rooms: RoomLinks,
     links_changed: bool,
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
@@ -168,13 +198,14 @@ impl Doorways3 {
     }
 
     pub fn active(&self) -> bool {
-        !self.links.is_empty()
+        !self.rooms.links.is_empty()
     }
 
     /// Initial joint route. Breadth first, with room id order breaking ties.
     pub fn between(&self, from: Vec3, to: Vec3) -> Option<Pose> {
         let owner = |point: Vec3| {
-            self.links
+            self.rooms
+                .links
                 .iter()
                 .flat_map(|l| l.rooms)
                 .find(|room| room.contains(point.to_array()))
@@ -187,7 +218,7 @@ impl Doorways3 {
         let mut head = 0;
         while let Some(&(current, frame)) = queue.get(head) {
             head += 1;
-            for link in &self.links {
+            for link in &self.rooms.links {
                 for (side, room) in link.sides() {
                     if room != current {
                         continue;
@@ -208,7 +239,7 @@ impl Doorways3 {
     }
 
     pub fn source_frame(&self, proxy: &DoorProxy) -> Frame3 {
-        self.links[proxy.link].door.map(proxy.region)
+        self.rooms.links[proxy.link].door.map(proxy.region)
     }
 
     // A local sensor behind the open face must not see the part in the other room.
@@ -222,7 +253,7 @@ impl Doorways3 {
         let Some(overlap) = a.intersection(&b) else {
             return false;
         };
-        let opening = self.links[link].door.openings[side as usize];
+        let opening = self.rooms.links[link].door.openings[side as usize];
         let centre = overlap.center().to_array().into();
         let half = overlap.half_extents().to_array().into();
         opening.depth(centre) <= opening.normal.abs().dot(half) + PLANE_EPSILON
@@ -255,7 +286,7 @@ impl Doorways3 {
     }
 
     pub fn clip(&self, ctx: &mut rp::ContactModificationContextView, proxies: &Query<&DoorProxy>) {
-        if self.links.is_empty() {
+        if self.rooms.links.is_empty() {
             return;
         }
         let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
@@ -286,7 +317,7 @@ impl Doorways3 {
                 return;
             }
         };
-        let opening = self.links[active.0].door.openings[active.1 as usize];
+        let opening = self.rooms.links[active.0].door.openings[active.1 as usize];
         let proxy = proxies.get(scenery).ok();
         if let Some(points) = ctx.solver_contacts_mut() {
             if proxy.is_some_and(|p| (p.link, p.region) != active) {
@@ -340,9 +371,7 @@ pub fn sync(
     doors.retired.clear();
     std::mem::swap(&mut doors.spans, &mut doors.prior_spans);
     doors.spans.clear();
-    let links = resolve(&level, &engine, &poses);
-    doors.links_changed = links != doors.links;
-    doors.links = links;
+    doors.links_changed = doors.rooms.refresh(&level, &engine, &poses);
     let has_sensors = !sensors.is_empty();
     if doors.links_changed || doors.had_sensors != has_sensors {
         doors.scenery.clear();
@@ -350,12 +379,12 @@ pub fn sync(
     }
     doors
         .sources
-        .resize_with(doors.links.len(), Default::default);
+        .resize_with(doors.rooms.links.len(), Default::default);
     for list in doors.sources.iter_mut().flatten() {
         list.clear();
     }
     let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
-    if doors.links.is_empty() {
+    if doors.rooms.links.is_empty() {
         doors.retire_unseen(&mut commands, &hooks);
         return;
     }
@@ -470,7 +499,7 @@ pub fn sync(
                 .compute_aabb(&Pose::from_parts(pose.translation, pose.rotation));
             let half = bounds.half_extents().to_array().into();
             let centre = bounds.center().to_array().into();
-            for (index, link) in doors.links.iter().enumerate() {
+            for (index, link) in doors.rooms.links.iter().enumerate() {
                 for (side, room) in link.sides() {
                     let opening = link.door.openings[side as usize];
                     let owned = room.contains(root.translation.to_array());
@@ -594,7 +623,7 @@ pub fn cross(
         Without<rp::RigidBodyDisabled>,
     >,
 ) {
-    if !engine.running || engine.paused || doors.links.is_empty() {
+    if !engine.running || engine.paused || doors.rooms.links.is_empty() {
         return;
     }
     let Ok(mut world) = context.single_mut() else {
@@ -663,9 +692,11 @@ pub fn follow_crossings(
     level: Option<Res<Level>>,
     poses: Query<&Transform>,
     mut actors: Query<(&PhysicsPose, &mut PrevPose), With<rp::RigidBody>>,
+    mut rooms: Local<RoomLinks>,
 ) {
     let Some(level) = level else { return };
-    let links = resolve(&level, &engine, &poses);
+    rooms.refresh(&level, &engine, &poses);
+    let links = &rooms.links;
     if links.is_empty() {
         return;
     }

@@ -619,27 +619,30 @@ into the other room. Copies of fixed scenery stay fixed. A moving platform
 has a position-driven kinematic copy. A spanning dynamic body uses one
 opening at a time.
 
+Both the authority and followers check room bounds and doorway settings
+each tick. They only resolve and sort the links again when the inputs change.
 Sync skips unchanged scenery outside the copy and trigger regions. A
 stationary shape with one copy can reuse its placement. The body type,
 surface and collision groups still update each tick. Each cached row checks
 the collider, its parent, shape, scale and both transforms. Editing a link,
 adding the first sensor or removing the last one clears the cache.
-The `doorway_3d_sync_cost` probe times sync with 0, 128 and 1,024 distant boxes.
+The `doorway_3d_sync_cost` probe times sync with 0, 128 and 1,024 distant boxes
+and separately with 1, 32 and 128 room links.
 
 `Hooks3` clips at the scenery anchor within the rectangle and uses the
 original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
 Queries and controller sweeps exclude the copies. Rays and casts of balls,
 boxes and capsules follow up to two links and stop at the next opening.
-A cast rotates the shape with
-the path and reports the total distance travelled by its centre. The hit
+A cast rotates the shape with the path and reports the total distance
+travelled by its centre. The hit
 point and normal use the room the centre was in at impact. A leading edge
 can touch a support through the opening before the centre crosses.
 
 Point, overlap and nearest-point queries can also find a protruding dynamic
 body in the caller's room. This includes triggers when the query allows them.
-An overlap can reach through the opening. A cast
-with no travel is an overlap. Queries use the original collider's id, layer,
+An overlap can reach through the opening. A cast with no travel is an
+overlap. Queries use the original collider's id, layer,
 trigger and exclusion rules. Meshes draw once in the owning room.
 There is no through-door camera or mesh cut.
 
