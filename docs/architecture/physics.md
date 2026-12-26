@@ -272,7 +272,9 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   sweeps see total motion, and walls clip the carrier with the other velocity channels
   so blocked motion cannot reappear. Landing rebases the preserved velocity onto the
   new floor once. A successful native snap takes its support identity from the
-  endpoint. A legacy service can retain held support on a hitless landing. Stale samples,
+  endpoint. Static terrain without an actor leaves the support ID empty so
+  ordinary gravity can detect a newly opened hole on the next fixed step.
+  A legacy service can retain held support on a hitless landing. Stale samples,
   support swaps, teleports and replacement start a new episode and do not seed a
   departure. An explicit `go to` breaks carry even below the distance limit.
   For purely vertical carry with no relative movement, the sweep excludes

@@ -256,6 +256,7 @@ pub struct Grid {
     /// reached (bit `(z * 2 + y) * 2 + x`). A section dirty for any other
     /// reason has all eight bits set.
     dirty_tiles: BTreeMap<[i32; 3], u8>,
+    dirty_bounds: Option<([i32; 3], [i32; 3])>,
     /// Non-destructive cosmetic tint overrides (quantized sRGB) per solid cube
     /// cell, separate from block ids, shapes, densities and colliders.
     paint_tints: BTreeMap<[i32; 3], [u8; 3]>,
@@ -326,6 +327,7 @@ impl Grid {
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
             dirty_tiles: BTreeMap::new(),
+            dirty_bounds: None,
             paint_tints: BTreeMap::new(),
             paint_versions: BTreeMap::new(),
             paint_watched: BTreeSet::new(),
@@ -1015,6 +1017,11 @@ impl Grid {
         for a in 0..3 {
             lo[a] = lo[a].min(at[a]);
             hi[a] = hi[a].max(at[a]);
+        }
+        let (lo, hi) = self.dirty_bounds.get_or_insert((cell, cell));
+        for a in 0..3 {
+            lo[a] = lo[a].min(cell[a]);
+            hi[a] = hi[a].max(cell[a]);
         }
         let lo = cell.map(|v| (v - 2).div_euclid(TILE));
         let hi = cell.map(|v| (v + 1).div_euclid(TILE));
@@ -2217,11 +2224,17 @@ impl Grid {
 
     pub fn take_dirty(&mut self) -> Vec<[i32; 3]> {
         self.dirty_tiles.clear();
+        self.dirty_bounds = None;
         std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    pub(crate) fn dirty_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
+        self.dirty_bounds
     }
 
     /// The dirty sections, each with the mesh tiles that need redrawing.
     pub fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+        self.dirty_bounds = None;
         let mut tiles = std::mem::take(&mut self.dirty_tiles);
         std::mem::take(&mut self.dirty)
             .into_iter()
@@ -2230,6 +2243,7 @@ impl Grid {
     }
 
     pub fn mark_all_dirty(&mut self) {
+        self.dirty_bounds = Some((self.min, self.max().map(|c| c - 1)));
         let all: Vec<_> = self.section_addresses().collect();
         for chunk in &all {
             self.dirty_tiles.insert(*chunk, ALL_TILES);
@@ -2258,6 +2272,7 @@ impl Grid {
         self.densities.clear();
         self.dirty.clear();
         self.dirty_tiles.clear();
+        self.dirty_bounds = None;
         self.paint_tints.clear();
         self.paint_versions.clear();
         self.paint_watched.clear();

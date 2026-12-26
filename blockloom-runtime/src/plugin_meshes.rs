@@ -707,6 +707,9 @@ pub fn sync(
                             angular: Vec3::from(body.angular_velocity),
                         });
                     }
+                    if shape_changed && !mesh.collider {
+                        commands.entity(entity).remove::<rp::Collider>();
+                    }
                     if mesh.collider
                         && shape_changed
                         && let Some(shape) = collider(&mesh)
@@ -806,6 +809,10 @@ pub fn sync(
                 } else {
                     state.members.remove(&key);
                 }
+                #[cfg(feature = "plugins")]
+                if shape_changed {
+                    crate::mesh_installation::changed(&key, mesh.member.is_some() && mesh.collider);
+                }
                 state.transitions.insert(key.clone(), mesh.transition_ms);
                 state.live.insert(key, entity);
             }
@@ -863,6 +870,8 @@ pub fn sync(
                 }
                 let key = (plugin.clone(), name.clone());
                 state.members.remove(&key);
+                #[cfg(feature = "plugins")]
+                crate::mesh_installation::changed(&key, false);
                 if let Some(joints) = joints.as_deref_mut() {
                     crate::plugin_joints::drop_for_body(joints, &plugin, &name, &mut commands);
                 }
@@ -971,6 +980,10 @@ pub fn sync(
                     arrays.clear();
                 }
                 state.quads.clear();
+                #[cfg(feature = "plugins")]
+                for key in state.members.keys() {
+                    crate::mesh_installation::changed(key, false);
+                }
                 state.members.clear();
                 if let Some(joints) = joints.as_deref_mut() {
                     crate::plugin_joints::clear(joints, &mut commands);
@@ -1030,8 +1043,13 @@ pub fn publish_fixed_poses(
     _engine: NonSend<Engine>,
     mut state: ResMut<PluginMeshes>,
     query: Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
+    contexts: Query<&rp::RapierContextColliders>,
+    shapes: Query<(&rp::Collider, &rp::RapierColliderHandle, &PluginMemberTag)>,
 ) {
     state.tick = state.tick.wrapping_add(1);
+    if let Ok(context) = contexts.single() {
+        crate::mesh_installation::publish(&state, context, &shapes);
+    }
     let poses = pose_map(&state, &query, state.tick, true);
     crate::plugin_services::publish_mesh_poses(poses);
 }
@@ -1096,6 +1114,100 @@ mod tests {
             plugin: "p".to_string(),
             mesh: mesh.into(),
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn collider_receipts_require_installed_shapes_and_confirm_removal() {
+        use crate::mesh_installation::{begin, query};
+        use blockloom_plugin_api::mesh::MeshMember;
+        use serde_json::json;
+
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let engine = Engine::new(rx, Mode::ThreeD);
+        let mut app = crate::simulation::headless(engine, Mode::ThreeD, false);
+        app.init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, sync);
+        app.update();
+        begin();
+        let epoch = query("p", &json!({})).unwrap()["epoch"].as_u64().unwrap();
+        let ready = |plugin: &str, rev: u64| {
+            query(
+                plugin,
+                &json!({"epoch":epoch,"group":"tile","count":u64::from(rev != 0),"revision":rev}),
+            )
+            .unwrap()["ready"]
+                == true
+        };
+        let named = |name: &str, rev: u64, solid: bool| {
+            let mut mesh = cube(name, [0.; 3], solid);
+            for pos in mesh.positions.chunks_exact_mut(3) {
+                pos[1] = rev as f32;
+            }
+            mesh.member = Some(MeshMember {
+                incarnation: epoch,
+                shape_revision: rev,
+                grid_origin: [0.; 3],
+                sockets: BTreeMap::new(),
+                center_of_mass: None,
+            });
+            put(mesh)
+        };
+        let mesh = |rev, solid| named("tile", rev, solid);
+        push(&mut app, vec![mesh(1, true), named("tile2", 1, true)]);
+        assert!(!ready("p", 1));
+        app.update();
+        assert!(ready("p", 1));
+        assert!(!ready("other", 1));
+        push(&mut app, vec![named("tile/glow", 1, true)]);
+        app.update();
+        assert!(!ready("p", 1));
+        let pair = json!({"epoch":epoch,"group":"tile","count":2,"revision":1});
+        assert_eq!(query("p", &pair).unwrap()["ready"], true);
+        push(
+            &mut app,
+            vec![MeshOp::Remove {
+                plugin: "p".into(),
+                name: "tile/glow".into(),
+            }],
+        );
+        assert!(!ready("p", 1));
+        app.update();
+        assert!(ready("p", 1));
+        let key = ("p".to_owned(), "tile".to_owned());
+        let body = app.world().resource::<PluginMeshes>().live[&key];
+        push(&mut app, vec![mesh(2, true)]);
+        assert!(!ready("p", 2));
+        app.update();
+        assert!(ready("p", 2));
+        assert!(!ready("p", 1));
+        assert_eq!(app.world().resource::<PluginMeshes>().live[&key], body);
+        push(&mut app, vec![mesh(1, true)]);
+        assert!(ready("p", 2));
+        push(&mut app, vec![mesh(3, false)]);
+        assert!(!ready("p", 0));
+        app.update();
+        assert!(ready("p", 0));
+        assert!(app.world().get::<rp::Collider>(body).is_none());
+        push(&mut app, vec![mesh(4, true)]);
+        app.update();
+        assert!(ready("p", 4));
+        push(
+            &mut app,
+            vec![MeshOp::Remove {
+                plugin: key.0,
+                name: key.1,
+            }],
+        );
+        assert!(!ready("p", 0));
+        app.update();
+        assert!(ready("p", 0));
+        begin();
+        app.update();
+        assert!(
+            !ready("p", 0),
+            "an old scene's receipts cannot confirm a removal"
+        );
     }
 
     fn count<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> usize {

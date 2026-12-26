@@ -1,0 +1,237 @@
+//! Linked stock module, fixed controller and the actual Rapier broad phase.
+
+use super::{act_for_test_scoped, query_for_test};
+use crate::engine::Engine;
+use bevy::prelude::*;
+use blockloom_core::components::ActorComponent;
+use blockloom_core::physics::{
+    controller::{self, CharacterControllerSpec},
+    motor::{self, CharacterMotorSpec, MotorOwner, MoveSpace},
+};
+use blockloom_core::project::{Actor, Project};
+use blockloom_core::scene::{Mode, Visual};
+use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, LoadoutPlugin};
+use blockloom_plugin_api::record::PluginRecord;
+use serde_json::{Value, json};
+
+const ID: &str = "com.blockworked.voxel";
+
+fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity) {
+    let mut project = Project::starter("Signed dock", Mode::ThreeD);
+    project.active_scene_mut().actors.clear();
+    let id = project.add_actor(Actor::new(
+        "Walker",
+        Visual::Capsule {
+            radius: 0.35,
+            height: 1.8,
+            color: "#ffffff".into(),
+        },
+    ));
+    let actor = project.actor_mut(&id).unwrap();
+    actor.components.placement_mut().position = position;
+    actor.components.insert(ActorComponent::Plugin {
+        record: PluginRecord::new(ID, "viewer", 1, json!({})),
+    });
+    let library = project.physics.materials.clone();
+    let scene = project.active_scene_mut();
+    scene.world.fixed_rate = rate;
+    scene
+        .set_character_controller(
+            &id,
+            CharacterControllerSpec {
+                radius: 0.35,
+                height: 1.8,
+                ..Default::default()
+            },
+            &library,
+        )
+        .unwrap();
+    let mut motor = CharacterMotorSpec::for_mode(Mode::ThreeD);
+    motor.owner = MotorOwner::Script;
+    motor.space = MoveSpace::World;
+    scene.set_character_motor(&id, motor, &library).unwrap();
+    project.set_plugin_resource(PluginRecord::new(ID, "world", 1, settings));
+
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../plugins/voxel/package/schemas/voxel.json"
+    ))
+    .unwrap();
+    let mut guard = schema["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type_id"] == "collision_ready")
+        .unwrap()
+        .clone();
+    guard["op"] = guard["command"].clone();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(rx, Mode::ThreeD);
+    engine.project = project;
+    crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
+    engine.plugins.loadout.plugins.push(LoadoutPlugin {
+        id: ID.into(),
+        runtime: CodeRuntime::Linked(LinkedModule {
+            plugin: ID.into(),
+            hash: "test".into(),
+            capabilities: Default::default(),
+        }),
+        hooks: serde_json::from_value(schema["hooks"].clone()).unwrap(),
+        blocks: vec![serde_json::from_value(guard).unwrap()],
+        preview: false,
+        nodes: vec![],
+    });
+    let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
+    app.init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, crate::plugin_meshes::sync);
+    for _ in 0..90 {
+        app.update();
+    }
+    let entity = app.world().non_send::<Engine>().entities[&id];
+    (app, id, entity)
+}
+
+fn query(app: &App, op: &str, args: Value) -> Value {
+    query_for_test(app.world().non_send::<Engine>(), ID, op, &args)
+}
+
+fn status(app: &App, x: i32, z: i32) -> Value {
+    query(app, "tile_status", json!({"x":x,"y":0,"z":z}))
+}
+
+fn dock(rate: f32, start_y: f32) -> (App, String, Entity) {
+    play(
+        [-0.5, start_y, 4.5],
+        json!({
+            "preset":"empty", "size":[64,32,32],"min_cell":[-32,0,0],
+            "voxel_size":1.0,"origin":[0,0,0],"streamed":true,
+            "solid":true, "stream_radius":2, "pages_per_tick":8,
+            "visual_lod":false,"distant_chunks":0,"lighting":false,"ticks":false,
+            "edits":["fill -26 0 0 15 0 15 stone"]
+        }),
+        rate,
+    )
+}
+
+#[test]
+fn streamed_edits_only_interrupt_changed_support() {
+    for moving in [false, true] {
+        let (mut app, player, entity) = dock(60.0, 3.0);
+        let pose = |app: &App| app.world().get::<Transform>(entity).unwrap().translation;
+        let floor = pose(&app).y;
+        let first = status(&app, -1, 4);
+        assert_eq!(first["fixed_readback"], true, "{first}");
+        assert_eq!(first["ready"], true, "{first}");
+        assert!((floor - 1.98).abs() < 0.01, "{first} at {floor}");
+        assert_eq!(motor::support_of(&player), None);
+        let mut z = pose(&app).z;
+        for (x, cut_z) in [(-24, 7), (-7, 8), (6, 6), (0, 11)] {
+            let before = status(&app, x, cut_z);
+            assert_eq!(before["ready"], true, "{before}");
+            act_for_test_scoped(
+                &mut app,
+                ID,
+                "set",
+                json!({"x":x,"y":0,"z":cut_z,"material":"air"}),
+            );
+            let pending = status(&app, x, cut_z);
+            assert_eq!(pending["ready"], false, "{pending}");
+            assert_eq!(status(&app, -1, 4)["ready"], true, "{pending}");
+            for _ in 0..4 {
+                if moving {
+                    motor::submit_input(&player, [0., 0., 1.], false, false, false, false);
+                }
+                app.update();
+                let p = pose(&app);
+                let state = motor::state_of(&player).unwrap();
+                assert!(
+                    state.grounded && (p.y - floor).abs() < 0.002,
+                    "{x} {cut_z}: {p:?} {state:?}"
+                );
+                assert!(state.velocity[1].abs() < 0.001);
+                if moving {
+                    assert!(p.z > z, "stalled at {p:?} after {x} {cut_z}");
+                }
+                z = p.z;
+            }
+            let after = status(&app, x, cut_z);
+            assert_eq!(after["ready"], true, "{after}");
+            assert_ne!(
+                after["collision"]["installed"],
+                before["collision"]["installed"]
+            );
+        }
+    }
+}
+
+#[test]
+fn an_underfoot_edit_falls_on_the_first_covered_tick() {
+    for rate in [30., 60., 120.] {
+        for moving in [false, true] {
+            let (mut app, player, entity) = dock(rate, 1.98);
+            let pose = |app: &App| app.world().get::<Transform>(entity).unwrap().translation;
+            let walk = || {
+                if moving {
+                    motor::submit_input(&player, [0., 0., 0.05], false, false, false, false);
+                }
+            };
+            walk();
+            app.update();
+            let floor = pose(&app).y;
+            assert!((floor - 1.98).abs() < 0.01, "{floor} at {rate}");
+            act_for_test_scoped(
+                &mut app,
+                ID,
+                "set",
+                json!({"x":-1,"y":0,"z":4,"material":"air"}),
+            );
+            let mut falling = false;
+            let mut previous = pose(&app);
+            for tick in 0..10 {
+                let acknowledged = status(&app, -1, 4)["ready"] == true;
+                if tick == 0 {
+                    assert!(!acknowledged);
+                }
+                walk();
+                app.update();
+                let now = pose(&app);
+                let motion = controller::last_move(&player).unwrap();
+                if acknowledged {
+                    let gravity = -9.81 / (rate * rate);
+                    assert!(
+                        (motion.requested[1] - gravity).abs() < 0.00001,
+                        "{motion:?}"
+                    );
+                    // The 120 Hz stationary step is below the default minimum.
+                    let skipped = !moving && rate == 120.;
+                    assert_eq!(motion.skipped, skipped, "{motion:?}");
+                    let expected = if skipped { 0. } else { gravity };
+                    assert!(
+                        (motion.effective[1] - expected).abs() < 0.00001,
+                        "rate {rate} moving {moving}: {motion:?}, {:?}",
+                        motor::state_of(&player)
+                    );
+                    assert!(((now.y - previous.y) - expected).abs() < 0.00001);
+                    assert!(!motion.grounded);
+                    if moving {
+                        assert!(now.z > previous.z);
+                    }
+                    assert!(!motor::state_of(&player).unwrap().grounded);
+                    app.update();
+                    assert!(
+                        ((pose(&app).y - now.y) - 2. * gravity).abs() < 0.00001,
+                        "second tick {:?}",
+                        controller::last_move(&player)
+                    );
+                    falling = true;
+                    break;
+                }
+                assert!(
+                    (now.y - floor).abs() < 0.00001,
+                    "premature drop before removal at {now:?}"
+                );
+                previous = now;
+            }
+            assert!(falling);
+        }
+    }
+}

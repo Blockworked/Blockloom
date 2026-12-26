@@ -1,0 +1,140 @@
+//! Fixed-step collider receipts for versioned plugin meshes.
+
+use crate::plugin_meshes::{PluginMemberTag, PluginMeshes};
+use bevy::prelude::*;
+use bevy_rapier3d::{prelude as rp, rapier::geometry::ColliderHandle};
+use serde_json::{Value, json};
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+
+type Key = (String, String);
+
+struct Installed {
+    tag: PluginMemberTag,
+    handle: ColliderHandle,
+}
+
+#[derive(Default)]
+struct Receipts {
+    epoch: u64,
+    tick: u64,
+    pending: BTreeMap<Key, bool>,
+    installed: BTreeMap<Key, Installed>,
+}
+
+thread_local! {
+    static RECEIPTS: RefCell<Receipts> = RefCell::default();
+}
+
+pub(crate) fn begin() {
+    RECEIPTS.with_borrow_mut(|r| {
+        *r = Receipts {
+            epoch: r.epoch.wrapping_add(1).max(1),
+            ..default()
+        };
+    });
+}
+
+/// Called on the simulation thread after accepting a mesh op.
+pub(crate) fn changed(key: &Key, solid: bool) {
+    RECEIPTS.with_borrow_mut(|r| {
+        if solid || r.installed.contains_key(key) || r.pending.contains_key(key) {
+            r.pending.insert(key.clone(), solid);
+        }
+    });
+}
+
+/// Include a named member and its slash-delimited children, never a sibling.
+fn group<'a, T>(
+    map: &'a BTreeMap<Key, T>,
+    plugin: &'a str,
+    name: &str,
+) -> impl Iterator<Item = &'a T> {
+    let key = (plugin.to_owned(), name.to_owned());
+    let root = map.get(&key);
+    let prefix = format!("{name}/");
+    let start = (key.0, prefix.clone());
+    root.into_iter().chain(
+        map.range(start..)
+            .take_while(move |((id, member), _)| id == plugin && member.starts_with(&prefix))
+            .map(|(_, member)| member),
+    )
+}
+
+/// All colliders in the group must belong to the same publication.
+pub(crate) fn query(plugin: &str, input: &Value) -> Result<Value, String> {
+    RECEIPTS.with_borrow(|r| {
+        if input["group"].is_null() {
+            return Ok(json!({"epoch":r.epoch,"tick":r.tick}));
+        }
+        let name = input["group"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Invalid mesh group: use a member name or slash-delimited prefix")?;
+        let count = input["count"]
+            .as_u64()
+            .ok_or("Missing collider count: supply the number of solid members")?;
+        let revision = input["revision"]
+            .as_u64()
+            .ok_or("Missing shape revision: supply the submitted revision")?;
+        let mut actual = 0;
+        let ready = r.tick != 0
+            && input["epoch"].as_u64() == Some(r.epoch)
+            && group(&r.pending, plugin, name).next().is_none()
+            && group(&r.installed, plugin, name).all(|installed| {
+                actual += 1;
+                installed.tag.incarnation == r.epoch && installed.tag.shape_revision == revision
+            })
+            && actual == count;
+        Ok(json!({"epoch":r.epoch, "tick":r.tick,"revision":revision,"group":name,"ready":ready}))
+    })
+}
+
+pub(crate) fn publish(
+    meshes: &PluginMeshes,
+    context: &rp::RapierContextColliders,
+    shapes: &Query<(&rp::Collider, &rp::RapierColliderHandle, &PluginMemberTag)>,
+) {
+    RECEIPTS.with_borrow_mut(|r| {
+        r.tick = meshes.tick;
+        r.pending.retain(|key, solid| {
+            let old = r.installed.get(key);
+            if !*solid {
+                if old.is_some_and(|old| context.colliders.contains(old.handle)) {
+                    return true;
+                }
+                r.installed.remove(key);
+                return false;
+            }
+            let Some(member) = meshes.members.get(key) else {
+                return true;
+            };
+            let Ok((shape, handle, tag)) = shapes.get(member.entity) else {
+                return true;
+            };
+            let Some(raw) = context.colliders.get(handle.0) else {
+                return true;
+            };
+            // Reusing an entity or Rapier handle alone cannot prove a shape change.
+            if tag.incarnation != member.incarnation
+                || tag.shape_revision != member.shape_revision
+                || !raw.is_enabled()
+                || raw.is_sensor()
+                || context.collider_entity(handle.0) != Some(member.entity)
+                || !Arc::ptr_eq(&raw.shared_shape().0, &shape.raw.0)
+                || old.is_some_and(|old| {
+                    old.handle != handle.0 && context.colliders.contains(old.handle)
+                })
+            {
+                return true;
+            }
+            r.installed.insert(
+                key.clone(),
+                Installed {
+                    tag: *tag,
+                    handle: handle.0,
+                },
+            );
+            false
+        });
+    });
+}

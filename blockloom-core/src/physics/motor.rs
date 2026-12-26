@@ -815,7 +815,8 @@ impl MotorState {
         match floor {
             Some((hit, cosine)) => {
                 self.slope = cosine.acos().to_degrees();
-                self.support = Some(hit.actor.clone());
+                // Fixed plugin terrain has no actor to carry a rider.
+                self.support = (!hit.actor.is_empty()).then(|| hit.actor.clone());
                 self.ground_normal = hit.normal;
             }
             None if !grounded => {
@@ -1337,6 +1338,7 @@ pub fn drive(
             // Find it before the next tick rebases the rider's departure velocity.
             if t.state.grounded
                 && t.state.support.is_none()
+                && !result.flags.below
                 && let Some(probe) =
                     controller::probe(actor, scale(up, -2. * controller_spec.skin_width))
                 && let Some(floor) = probe
@@ -1348,7 +1350,7 @@ pub fn drive(
                     })
                     .max_by(|a, b| dot(a.normal, up).total_cmp(&dot(b.normal, up)))
             {
-                t.state.support = Some(floor.actor.clone());
+                t.state.support = (!floor.actor.is_empty()).then(|| floor.actor.clone());
                 t.state.ground_normal = floor.normal;
                 t.state.slope = dot(floor.normal, up).clamp(-1., 1.).acos().to_degrees();
             }
@@ -1995,6 +1997,27 @@ mod tests {
         assert_eq!(m.jumps_used, 0);
         assert_eq!(m.fall_speed, 8.0);
         assert_eq!(m.support.as_deref(), Some("floor"));
+    }
+
+    #[test]
+    fn an_anonymous_floor_checks_for_support_on_the_next_tick() {
+        let mut m = MotorState::default();
+        let mut floor = hit([0.0, 1.0, 0.0]);
+        floor.actor.clear();
+        m.settle(
+            &spec(),
+            &MoveResult {
+                grounded: true,
+                hits: vec![floor],
+                ..Default::default()
+            },
+            &env(),
+            0.1,
+        );
+        assert!(m.grounded);
+        assert_eq!(m.support, None);
+        let step = m.plan(&spec(), &MovementIntent::default(), &env());
+        assert!((step.displacement[1] + 0.1).abs() < 1e-5);
     }
 
     fn hit(normal: [f32; 3]) -> controller::ControllerHit {

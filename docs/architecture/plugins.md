@@ -399,6 +399,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   before keeping the last valid pose with its controller restored.
   `world.actor` and `physics.cast` expose the sensed actor fields and
   capsule/box/ball sweeps those checks use.
+- **Collider receipts**. `world.mesh_installation` with an empty request gives
+  the scene epoch. Submit that epoch as each member's incarnation. With
+  `{epoch, group, revision, count}` the service confirms all solid members under
+  the exact name or its slash-delimited children. They must share the revision
+  and match the requested count. Zero confirms removal. The post-physics
+  readback checks the actual shape and generational Rapier handle, including
+  an old handle still awaiting retirement. Only changed names need checking.
 - **Voxel plugin** (`plugins/voxel`, `com.blockworked.voxel`, phase 3's first
   slice): a finite world of cubes, SDK-built. Since 0.4.0 it is engine-tier
   only (adapter, no portable module, so desktop builds only): the workspace
@@ -438,7 +445,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `invoker`) or `stream_voxels`, with
   horizontal column radius, vertical radius and a dense-cell byte budget; canonical
   queries and sparse edits survive eviction. A render distance change keeps
-  all active viewers. Pending work prioritizes required collision, then
+  all active viewers. Native streamed solids use `coverage.rs` to track
+  submitted and installed revisions by 16-cell mesh tile. A swept region waits
+  for every intersecting tile. If previously covered, it can still move
+  outside outstanding edit bounds. `tile_status` takes cell coordinates and
+  reports the independently checked revisions, tick and queued work. Older
+  hosts without the service keep their two-frame section guard and report
+  `fixed_readback: false`. Pending work prioritizes required collision, then
   distance to the nearest viewer. `gpu_meshing: true` adds GPU vertex
   generation with CPU collision and fallback meshes. `fracture_voxels` detaches
   unsupported six-connected regions into editable convex bodies, retaining cells

@@ -17,6 +17,7 @@ pub mod engine;
 pub use engine::blockloom_module;
 pub mod assembly;
 mod blockworld;
+mod coverage;
 #[cfg(feature = "engine")]
 pub mod driver;
 mod entities;
@@ -64,7 +65,7 @@ use blockloom_plugin_sdk::{Error, Host, Plugin, Value, json};
 
 use grid::{Grid, SECTION, Shape};
 
-const MESH_TILE: i32 = 16;
+const MESH_TILE: i32 = grid::TILE;
 use blockloom_plugin_sdk::serde_json::map as serde_json_map;
 use palette::Palette;
 use serde::{Deserialize, Serialize};
@@ -290,6 +291,7 @@ pub struct World {
     relight: BTreeSet<[i32; 3]>,
     /// The section being relit now, with the tiles it has left.
     relighting: Option<([i32; 3], u8)>,
+    coverage: coverage::Coverage,
     collision_ready: BTreeMap<[i32; 3], u64>,
     collision_needed: BTreeSet<[i32; 3]>,
     stream_frame: u64,
@@ -834,6 +836,7 @@ impl World {
             sync: SectionSync::default(),
             navigator: navigate::Navigator::default(),
             cull_reset: true,
+            coverage: coverage::Coverage::default(),
             collision_ready: BTreeMap::new(),
             collision_needed: BTreeSet::new(),
             stream_frame: 0,
@@ -941,7 +944,7 @@ impl World {
                     rules.same_light(*old, self.grid.get(*c)) && *shape == self.grid.shape_at(*c)
                 });
             if quiet {
-                let dirty = self.grid.take_dirty_tiles();
+                let dirty = self.take_dirty_tiles();
                 self.queue_tiles(dirty);
             }
         }
@@ -958,6 +961,7 @@ impl World {
 
     pub fn reset_lod_meshes(&mut self) {
         self.partial_mesh = None;
+        self.coverage.reset();
         self.lod_meshes = lod_mesh::Cache::default();
         self.lod_selector = lod_select::Selector::default();
         self.lod_publisher.reset_jobs();
@@ -1238,7 +1242,17 @@ impl World {
         cell.map(|c| c.div_euclid(SECTION))
     }
 
+    #[cfg(test)]
     fn collision_region_ready(&mut self, lo: [f64; 3], hi: [f64; 3]) -> bool {
+        self.check_collision(lo, hi, |_| None)
+    }
+
+    fn check_collision(
+        &mut self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        mut check: impl FnMut(&Value) -> Option<Value>,
+    ) -> bool {
         if !self.settings.streamed || !self.solid {
             return true;
         }
@@ -1248,14 +1262,17 @@ impl World {
         let (first, last) = self.grid.section_bounds();
         let bounds = |point: [f64; 3]| {
             [0, 1, 2].map(|a| {
-                ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel * SECTION as f32))
-                    .floor() as i32
+                ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel)).floor() as i32
             })
         };
         let a = bounds(lo);
         let b = bounds(hi);
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(first[i]));
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(last[i] - 1));
+        let sweep = (
+            [0, 1, 2].map(|i| a[i].min(b[i])),
+            [0, 1, 2].map(|i| a[i].max(b[i])),
+        );
+        let lo = [0, 1, 2].map(|i| sweep.0[i].div_euclid(SECTION).max(first[i]));
+        let hi = [0, 1, 2].map(|i| sweep.1[i].div_euclid(SECTION).min(last[i] - 1));
         let count: i64 = (0..3)
             .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
             .product();
@@ -1267,12 +1284,17 @@ impl World {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
                     let page = [x, y, z];
-                    // Allow the renderer and Rapier to install the new collider.
-                    let installed = self
-                        .collision_ready
-                        .get(&page)
-                        .is_some_and(|frame| self.stream_frame.saturating_sub(*frame) >= 2);
-                    if !installed || self.pending.contains(&page) || !self.visible.contains(&page) {
+                    let installed = if self.coverage.epoch != 0 {
+                        self.coverage.covers(page, sweep, &mut check)
+                    } else {
+                        // Older hosts have no fixed-step readback.
+                        !self.pending.contains(&page)
+                            && self
+                                .collision_ready
+                                .get(&page)
+                                .is_some_and(|frame| self.stream_frame.saturating_sub(*frame) >= 2)
+                    };
+                    if !installed || !self.visible.contains(&page) {
                         self.collision_needed.insert(page);
                         if self.visible.insert(page) {
                             self.pending.insert(page);
@@ -1360,6 +1382,7 @@ impl World {
         }
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
+            self.coverage.evict(*gone);
             if !self.distant.highlands {
                 self.distant.dirty(*gone);
             }
@@ -1369,6 +1392,9 @@ impl World {
                 }
             }
             for name in self.published.remove(gone).unwrap_or_default() {
+                if self.coverage.epoch != 0 {
+                    self.tile_shape_revs.remove(&name);
+                }
                 effects.push(json!({"effect":"remove_mesh","name":name}));
             }
             if self.surface == Surface::Cubes {
@@ -1791,10 +1817,21 @@ impl World {
             && self.grid.plain_cubes()
     }
 
+    fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+        let bounds = self.grid.dirty_bounds().map(|(lo, hi)| {
+            let pad = i32::from(self.surface == Surface::Smooth);
+            (lo.map(|c| c - pad), hi.map(|c| c + pad))
+        });
+        let dirty = self.grid.take_dirty_tiles();
+        self.coverage
+            .invalidate(&dirty, bounds, self.grid.revision());
+        dirty
+    }
+
     fn flush(&mut self) -> Vec<Value> {
         self.invalidate_lod_changes();
         let mut effects = Vec::new();
-        let dirty = self.grid.take_dirty_tiles();
+        let dirty = self.take_dirty_tiles();
         if self.settings.lighting && !dirty.is_empty() {
             // The tiles an edit reached redraw now with fresh light. Light
             // also spreads past them, so the rest of those sections and the
@@ -2044,6 +2081,7 @@ impl World {
                         if !sliced && tiles & (1 << index) == 0 {
                             continue;
                         }
+                        let publication = self.coverage.submit(chunk, index, self.grid.revision());
                         let tile = [x, y, z];
                         let base = [0, 1, 2].map(|a| chunk[a] * SECTION + tile[a] * tile_width);
                         let extent =
@@ -2157,7 +2195,11 @@ impl World {
                             };
                             let shape_revision = {
                                 let rev = self.tile_shape_revs.entry(name.clone()).or_insert(0);
-                                *rev += 1;
+                                *rev = if publication == 0 {
+                                    *rev + 1
+                                } else {
+                                    publication
+                                };
                                 *rev
                             };
                             let mesh = MeshData {
@@ -2180,7 +2222,7 @@ impl World {
                                 collider_kind: ColliderKind::Terrain,
                                 collider_boxes: Vec::new(),
                                 member: Some(MeshMember {
-                                    incarnation: 1,
+                                    incarnation: self.coverage.epoch.max(1),
                                     shape_revision,
                                     grid_origin: [0.0; 3],
                                     sockets: BTreeMap::new(),
@@ -2200,6 +2242,9 @@ impl World {
                                 cull_cell: (!packed && self.surface == Surface::Cubes)
                                     .then(|| base.map(|c| c.div_euclid(visibility::TILE))),
                             };
+                            if mesh.collider && publication != 0 {
+                                self.coverage.solid(chunk, index);
+                            }
                             let effect = terrain_effect(&mesh, group.tile_texture);
                             effects.push(effect);
                             if packed || self.lod_publisher.active {
@@ -2225,6 +2270,9 @@ impl World {
             self.collision_ready.insert(chunk, self.stream_frame);
             let before = self.published.remove(&chunk).unwrap_or_default();
             for gone in before.difference(&names) {
+                if self.coverage.epoch != 0 {
+                    self.tile_shape_revs.remove(gone);
+                }
                 effects.push(json!({"effect": "remove_mesh", "name": gone}));
             }
             if names.is_empty() {
@@ -2357,7 +2405,7 @@ impl World {
                                 collider_kind: ColliderKind::Terrain,
                                 collider_boxes: Vec::new(),
                                 member: Some(MeshMember {
-                                    incarnation: 1,
+                                    incarnation: self.coverage.epoch.max(1),
                                     shape_revision,
                                     grid_origin: [0.0; 3],
                                     sockets: BTreeMap::new(),
@@ -2717,6 +2765,14 @@ impl Voxel {
             }
         }
         world.preview = args["preview"].as_bool().unwrap_or(false);
+        if settings.streamed
+            && world.solid
+            && !world.preview
+            && !cfg!(target_arch = "wasm32")
+            && let Ok(info) = host.call_json("world.mesh_installation", &json!({}))
+        {
+            world.coverage.epoch = info["epoch"].as_u64().unwrap_or_default();
+        }
         self.invokers = args["records"]
             .as_array()
             .map(|r| {
@@ -4375,6 +4431,23 @@ impl Plugin for Voxel {
                     "generation":world.lod_generation,"reduction_version":lod::REDUCTION_VERSION}),
                 )
             }
+            "tile_status" => {
+                let at = cell(&args)?;
+                let world = self.world()?;
+                let tile = at.map(|n| n.div_euclid(MESH_TILE));
+                let page = at.map(|n| n.div_euclid(SECTION));
+                let ready = world.coverage.epoch != 0
+                    && world.coverage.ready(tile, (at, at), &mut |req| {
+                        host.call_json("world.mesh_installation", req).ok()
+                    });
+                Ok(
+                    json!({"tile":tile,"section":page,"revision":world.grid.revision(),
+                    "collision":world.coverage.status(tile),"ready":ready,
+                    "fixed_readback":world.coverage.epoch != 0,"stream_frame":world.stream_frame,
+                    "pending":world.pending.contains(&page),"relight":world.relight.contains(&page)
+                        || world.relighting.is_some_and(|(p,_)| p==page)}),
+                )
+            }
             "collision_ready" => {
                 let actor = args["actor"].as_str().unwrap_or_default();
                 if !self.invokers.iter().any(|id| id == actor) {
@@ -4390,7 +4463,9 @@ impl Plugin for Voxel {
                     number(&args, "y1")?,
                     number(&args, "z1")?,
                 ];
-                let ready = self.world()?.collision_region_ready(lo, hi);
+                let ready = self.world()?.check_collision(lo, hi, |request| {
+                    host.call_json("world.mesh_installation", request).ok()
+                });
                 Ok(json!({"value":ready}))
             }
             "height" => {

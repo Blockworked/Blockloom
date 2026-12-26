@@ -111,7 +111,8 @@ fn streamed_collision_ready(
 ) -> bool {
     use blockloom_core::{sense, value::Evaluated};
     // Enclose the whole tilted capsule and its sweep, including floor contact.
-    let extent = Vec3::splat(spec.height * 0.5 + spec.skin_width + 0.1);
+    let up = Vec3::from(spec.up_unit(Mode::ThreeD));
+    let extent = Vec3::splat(spec.radius + spec.skin_width + 0.1) + up.abs() * spec.half_segment();
     let lo = start.min(start + delta) - extent;
     let hi = start.max(start + delta) + extent;
     let mut args = vec![Evaluated::Text(actor.into())];

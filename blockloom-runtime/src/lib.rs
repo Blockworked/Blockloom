@@ -83,6 +83,8 @@ mod post2d;
 mod wind;
 // Plumbing the Phase 5 passes build on; nothing reads most of it yet.
 mod floaters;
+#[cfg(feature = "plugins")]
+mod mesh_installation;
 mod onion;
 mod overlay;
 #[allow(dead_code)]

@@ -622,6 +622,7 @@ pub fn scene_changed(engine: &mut Engine) {
             begin(engine);
             return;
         }
+        crate::mesh_installation::begin();
         let outcomes = world
             .borrow_mut()
             .restart_scene(&|plugin| records_for(engine, plugin, false));
@@ -761,6 +762,7 @@ pub(crate) fn call_workbench_op(
 /// Starts the opened modules and hosts them for the run.
 #[cfg(feature = "plugins")]
 pub(crate) fn install(engine: &mut Engine, mut world: WorldPlugins) {
+    crate::mesh_installation::begin();
     let started = world.start(&|plugin| records_for(engine, plugin, false));
     let world = Rc::new(RefCell::new(world));
     let reader = Rc::clone(&world);
@@ -2224,3 +2226,6 @@ mod tests {
         assert!(!engine.plugins.active());
     }
 }
+
+#[cfg(all(test, feature = "plugins"))]
+mod voxel_tests;

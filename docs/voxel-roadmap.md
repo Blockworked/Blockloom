@@ -26,3 +26,27 @@ normals and a consumed pending move.
 
 These cases exercise fixed physics. Measure rendered eye movement separately
 from the capsule and controller velocity.
+
+## Streamed collision
+
+```sh
+cargo test --locked -p blockloom-voxel --lib -- coverage:: collision_safety_tests::
+cargo test --locked -p blockloom-runtime --lib -- plugins::voxel_tests:: collider_receipts_require
+```
+
+The headless native dock spans x = -26 through 15. The player stands at
+x = -0.5, so the swept capsule also needs the adjacent positive section.
+Edits at -24, -7, 6 and 0 away from the feet cover another tile, the same
+tile, the next section and its edge. Both standing and walking keep support.
+The tests use the installed Rapier shape and a fixed-step readback. They
+exercise a multi-material group, removal of its last solid, scene reset,
+out-of-order replies and page eviction.
+
+A separate case removes the cell underfoot at 30, 60 and 120 Hz, starting
+from the same supported pose. Both still and moving controllers lose support
+on the first tick with confirmed removal. At 120 Hz the stationary request
+is 0.00068125 units, below the default 0.001 minimum move. The motor keeps
+its gravity velocity and descends the following tick. This test deliberately
+isolates support loss from the height at which an earlier free fall settled.
+In a separate 120 Hz drop from y = 3 the controller came to rest at y = 2.02581,
+about 0.046 higher than the 60 Hz case.

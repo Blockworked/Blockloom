@@ -19,6 +19,8 @@
 //!   the nearest hit like `physics.ray`; triggers are ignored unless asked.
 //! - `world.actor {actor}` answers `{found, position?, rotation?, clone?,
 //!   controller?}` from the sensed actor snapshot.
+//! - `world.mesh_installation {epoch, group, revision, count}` checks member revisions after
+//!   solver writeback. An empty request gives the current scene epoch.
 //! - `world.mesh_pose {name}` answers the fixed latest pose and member
 //!   identity of one of the plugin's mesh bodies.
 //! - `world.mesh_joint {name}` answers the latest measured state of one of
@@ -336,6 +338,7 @@ fn path(input: &Value) -> Result<Value, String> {
 impl ServiceProvider for WorldQueries {
     fn call(&self, plugin: &str, service: &str, input: &Value) -> Option<Result<Value, String>> {
         Some(match service {
+            "world.mesh_installation" => crate::mesh_installation::query(plugin, input),
             "world.mesh_pose" => Ok(MESH_POSES.with(|slot| {
                 input["name"]
                     .as_str()

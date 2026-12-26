@@ -1,0 +1,219 @@
+//! Collision coverage of the published 16-cell mesh tiles.
+
+use super::{
+    Value, chunk_name,
+    grid::{SECTION, TILE},
+    json,
+};
+use std::collections::BTreeMap;
+
+type Cell = [i32; 3];
+pub(super) type Bounds = (Cell, Cell);
+
+#[derive(Default)]
+struct Tile {
+    data: u64,
+    submitted: u64,
+    installed: u64,
+    fixed_tick: u64,
+    solids: u32,
+    queued: bool,
+    changed: Option<Bounds>,
+}
+
+#[derive(Default)]
+pub(super) struct Coverage {
+    pub epoch: u64,
+    serial: u64,
+    tiles: BTreeMap<Cell, Tile>,
+}
+
+fn address(section: Cell, index: usize) -> Cell {
+    [0, 1, 2].map(|a| section[a] * (SECTION / TILE) + ((index >> a) & 1) as i32)
+}
+
+impl Coverage {
+    pub fn reset(&mut self) {
+        self.tiles.clear();
+    }
+
+    pub fn evict(&mut self, section: Cell) {
+        for index in 0..8 {
+            self.tiles.remove(&address(section, index));
+        }
+    }
+
+    pub fn invalidate(&mut self, dirty: &[(Cell, u8)], changes: Option<Bounds>, revision: u64) {
+        if self.epoch == 0 {
+            return;
+        }
+        for &(page, mask) in dirty {
+            for index in 0..8 {
+                if mask & (1 << index) == 0 {
+                    continue;
+                }
+                let at = address(page, index);
+                let Some(tile) = self.tiles.get_mut(&at) else {
+                    continue;
+                };
+                tile.queued = true;
+                tile.data = revision;
+                let (lo, hi) = changes.unwrap_or_else(|| {
+                    let base = at.map(|c| c * TILE);
+                    (base, base.map(|c| c + TILE - 1))
+                });
+                let (a, b) = tile.changed.get_or_insert((lo, hi));
+                for axis in 0..3 {
+                    a[axis] = a[axis].min(lo[axis]);
+                    b[axis] = b[axis].max(hi[axis]);
+                }
+            }
+        }
+    }
+
+    /// All solid groups in a tile share one revision, including an empty replacement.
+    pub fn submit(&mut self, page: Cell, index: usize, data: u64) -> u64 {
+        if self.epoch == 0 {
+            return 0;
+        }
+        let tile = self.tiles.entry(address(page, index)).or_default();
+        if tile.queued || tile.submitted == 0 {
+            self.serial = self.serial.wrapping_add(1).max(1);
+            tile.submitted = self.serial;
+            tile.data = data;
+            tile.queued = false;
+        }
+        tile.solids = 0;
+        tile.submitted
+    }
+
+    pub fn solid(&mut self, page: Cell, index: usize) {
+        if let Some(tile) = self.tiles.get_mut(&address(page, index)) {
+            tile.solids += 1;
+        }
+    }
+
+    pub fn covers(
+        &mut self,
+        page: Cell,
+        sweep: Bounds,
+        check: &mut impl FnMut(&Value) -> Option<Value>,
+    ) -> bool {
+        let lo = sweep.0.map(|c| c.div_euclid(TILE));
+        let hi = sweep.1.map(|c| c.div_euclid(TILE));
+        let mut covered = true;
+        for i in 0..8 {
+            let at = address(page, i);
+            if (0..3).all(|a| (lo[a]..=hi[a]).contains(&at[a])) {
+                covered &= self.ready(at, sweep, check);
+            }
+        }
+        covered
+    }
+
+    pub fn ready(
+        &mut self,
+        at: Cell,
+        sweep: Bounds,
+        check: &mut impl FnMut(&Value) -> Option<Value>,
+    ) -> bool {
+        let Some(tile) = self.tiles.get_mut(&at) else {
+            return false;
+        };
+        if !tile.queued {
+            if tile.installed == tile.submitted {
+                return true;
+            }
+            let request = json!({"epoch":self.epoch,"group":chunk_name(at,None,None),
+                "revision":tile.submitted,"count":tile.solids});
+            if let Some(answer) = check(&request)
+                && answer["ready"] == true
+                && answer["epoch"].as_u64() == Some(self.epoch)
+                && answer["revision"].as_u64() == Some(tile.submitted)
+                && answer["group"] == request["group"]
+                && let Some(tick) = answer["tick"].as_u64()
+                && tick > 0
+                && tick >= tile.fixed_tick
+            {
+                tile.installed = tile.submitted;
+                tile.fixed_tick = tick;
+                tile.changed = None;
+                return true;
+            }
+        }
+        // An edit outside the swept capsule cannot invalidate its old support.
+        tile.installed != 0
+            && tile
+                .changed
+                .is_some_and(|(lo, hi)| (0..3).any(|a| hi[a] < sweep.0[a] || lo[a] > sweep.1[a]))
+    }
+
+    pub fn status(&self, at: Cell) -> Value {
+        let Some(tile) = self.tiles.get(&at) else {
+            return Value::Null;
+        };
+        json!({"epoch":self.epoch,"data_revision":tile.data,
+            "submitted":tile.submitted,"installed":tile.installed,
+            "fixed_tick":tile.fixed_tick,"solids":tile.solids,
+            "queued":tile.queued,"changed":tile.changed})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_seam_and_stale_replies_do_not_release_unpublished_cells() {
+        let mut coverage = Coverage {
+            epoch: 7,
+            ..Default::default()
+        };
+        let left = [-1, 0, 0];
+        let right = [0; 3];
+        let sweep = ([-1, 0, 3], [0, 3, 4]);
+        let mut ack = |req: &Value| {
+            Some(
+                json!({"epoch":7,"tick":12,"revision":req["revision"],"group":req["group"],"ready":true}),
+            )
+        };
+        coverage.submit(left, 1, 1);
+        coverage.solid(left, 1);
+        coverage.solid(left, 1);
+        assert!(coverage.covers(left, sweep, &mut |request| {
+            assert_eq!(request["group"], "chunk/-1/0/0");
+            assert_eq!(request["count"], 2);
+            ack(request)
+        }));
+        assert!(!coverage.covers(right, sweep, &mut ack));
+        let old = coverage.submit(right, 0, 1);
+        assert!(coverage.covers(right, sweep, &mut ack));
+        let far = [12, 0, 4];
+        coverage.invalidate(&[(right, 1)], Some((far, far)), 2);
+        assert!(coverage.covers(right, sweep, &mut |_| panic!("still queued")));
+        assert!(!coverage.covers(right, (far, far), &mut ack));
+        let replacement = coverage.submit(right, 0, 2);
+        assert!(replacement > old);
+        assert!(coverage.covers(right, sweep, &mut |_| None));
+        let near = [0, 0, 4];
+        coverage.invalidate(&[(right, 1)], Some((near, near)), 3);
+        coverage.submit(right, 0, 3);
+        assert!(!coverage.covers(right,sweep,&mut |r| {
+            assert_ne!(r["revision"],replacement);
+            Some(json!({"epoch":7,"tick":11,"revision":r["revision"],"group":r["group"],"ready":true}))
+        }));
+        assert!(!coverage.covers(right, sweep, &mut |r| Some(
+            json!({"epoch":7,"tick":14,"revision":replacement,"group":r["group"],"ready":true})
+        )));
+        assert!(!coverage.covers(right, (far, far), &mut |r| Some(
+            json!({"epoch":6,"tick":14,"revision":r["revision"],"group":r["group"],"ready":true})
+        )));
+        assert!(!coverage.covers(right, sweep, &mut |_| None));
+        assert!(coverage.covers(right, sweep, &mut ack));
+        coverage.evict(right);
+        assert!(!coverage.covers(right, sweep, &mut ack));
+        assert!(coverage.submit(right, 0, 3) > replacement);
+        coverage.reset();
+        assert!(!coverage.covers(left, sweep, &mut ack));
+    }
+}
