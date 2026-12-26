@@ -1059,6 +1059,7 @@ pub fn track_contacts(
         doors
             .as_ref()
             .map(|d| (&d.contacts.current, &d.contacts.previous)),
+        None,
         |e| disabled.contains(e),
     );
     let rapier = context.single().ok();

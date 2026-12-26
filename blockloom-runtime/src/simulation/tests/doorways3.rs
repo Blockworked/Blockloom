@@ -979,3 +979,240 @@ fn breaking_a_weld_in_the_hall_drops_the_stack_in_the_loft() {
         assert!(v.linear.y < -1., "{name} {v:?}");
     }
 }
+
+#[test]
+fn trigger_stays_one_pair_on_a_round_trip_without_pushing() {
+    use blockloom_core::physics::ContactKind;
+    for (kind, sensor) in [
+        (BodyKind::Static, "zone"),
+        (BodyKind::Kinematic, "zone"),
+        (BodyKind::Dynamic, "zone"),
+        (BodyKind::Static, "cube"),
+    ] {
+        let mut p = rooms(RoomFace::Back);
+        p.add_actor(cuboid("cube", [-0.3, 0., 0.], [1.; 3], BodyKind::Dynamic));
+        p.add_actor(cuboid("zone", [20., 0., 0.25], [1., 1., 0.5], kind));
+        let mut app = run(p);
+        let entity = id(&app, sensor);
+        app.world_mut().entity_mut(entity).insert(rp::Sensor);
+        launch(&mut app, "cube", Vec3::X * 6.);
+        let mut phases = Vec::new();
+        for tick in 0..17 {
+            if tick == 6 {
+                assert!((pos(&app, "cube").z - 0.3).abs() < 0.001);
+                launch(&mut app, "cube", -Vec3::Z * 6.);
+            }
+            app.update();
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            for event in engine.contacts.deliver(u64::MAX) {
+                assert_eq!(
+                    event.kind,
+                    ContactKind::Trigger,
+                    "{kind:?} {sensor} tick {tick}"
+                );
+                assert!(event.payload.is_none());
+                phases.push(event.phase);
+            }
+        }
+        assert!((pos(&app, "cube").x + 0.8).abs() < 0.001);
+        assert!(speed(&app, "zone").linear.length() < 0.001);
+        assert!(phases.len() >= 14, "{kind:?} {sensor} {phases:?}");
+        assert_eq!(phases[0], ContactPhase::Enter);
+        assert_eq!(phases.last(), Some(&ContactPhase::Exit));
+        assert!(
+            phases[1..phases.len() - 1]
+                .iter()
+                .all(|p| *p == ContactPhase::Stay),
+            "{kind:?} {sensor} {phases:?}"
+        );
+    }
+}
+
+#[test]
+fn planned_trigger_clips_to_the_opening_and_keeps_its_collider_id() {
+    use blockloom_core::physics::{ColliderShape, ColliderSpec, ContactKind, ExitReason};
+    let mut p = rooms(RoomFace::Back);
+    p.add_actor(cuboid(
+        "cube",
+        [-0.2, 0., 0.],
+        [1., 4., 4.],
+        BodyKind::Dynamic,
+    ));
+    p.add_actor(cuboid(
+        "zone",
+        [20., 0., 0.2],
+        [4., 4., 0.4],
+        BodyKind::None,
+    ));
+    for (name, at) in [
+        ("hidden", [0.2, 0., 0.]),
+        ("jamb", [21.4, 0., 0.2]),
+        ("lintel", [20., 1.8, 0.2]),
+    ] {
+        let mut actor = cuboid(name, at, [0.2; 3], BodyKind::Static);
+        actor.components.set_physics(Physics {
+            trigger: true,
+            ..actor.physics()
+        });
+        p.add_actor(actor);
+    }
+    let library = p.physics.materials.clone();
+    let mut shape = ColliderSpec::new(ColliderShape::Box {
+        size: [4., 4., 0.4],
+    });
+    shape.trigger = true;
+    let zone = p
+        .active_scene_mut()
+        .add_collider("zone", shape, &library)
+        .unwrap();
+    let mut app = run(p);
+    app.update();
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = events[0].seen_by("zone").unwrap();
+    assert_eq!(event.a.collider, zone);
+    assert_eq!(event.kind, ContactKind::Trigger);
+    assert_eq!(event.phase, ContactPhase::Enter);
+    let cube = id(&app, "cube");
+    app.world_mut()
+        .entity_mut(cube)
+        .insert(rp::ColliderDisabled);
+    app.update();
+    let exits = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert_eq!(exits.len(), 1);
+    assert_eq!(exits[0].phase, ContactPhase::Exit);
+    assert_eq!(exits[0].reason, Some(ExitReason::ColliderDisabled));
+}
+
+#[test]
+fn trigger_uses_actual_shape_overlap_and_collision_groups_only() {
+    use blockloom_core::physics::ContactKind;
+    let mut p = rooms(RoomFace::Back);
+    p.add_actor(cuboid("ball", [-0.32, 0., 0.], [1.; 3], BodyKind::Dynamic));
+    p.add_actor(cuboid("zone", [20., 0.8, 0.45], [1.; 3], BodyKind::Static));
+    let mut app = run(p);
+    let ball = id(&app, "ball");
+    let zone = id(&app, "zone");
+    app.world_mut()
+        .entity_mut(ball)
+        .insert(rp::Collider::ball(0.5));
+    app.world_mut().entity_mut(zone).insert((
+        rp::Collider::ball(0.5),
+        rp::Sensor,
+        rp::SolverGroups::new(rp::Group::ALL, rp::Group::NONE),
+    ));
+    launch(&mut app, "ball", Vec3::X * 6.);
+    // The boxes overlap two ticks before the spheres touch.
+    for expected in [None, None, Some(ContactPhase::Enter)] {
+        app.update();
+        let events = app
+            .world_mut()
+            .non_send_mut::<Engine>()
+            .contacts
+            .deliver(u64::MAX);
+        assert_eq!(events.first().map(|e| e.phase), expected, "{events:?}");
+        assert!(events.iter().all(|e| e.kind == ContactKind::Trigger));
+    }
+    app.world_mut()
+        .entity_mut(zone)
+        .insert(rp::CollisionGroups::new(rp::Group::ALL, rp::Group::NONE));
+    app.update();
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].phase, ContactPhase::Exit);
+}
+
+#[test]
+fn joint_disabling_solid_contacts_still_allows_trigger_events() {
+    use crate::physics_install::PlannedCollider;
+    use blockloom_core::physics::ContactKind;
+    let mut app = run(linked([-0.15, 0., 0.], [20., 0., 0.15], default()));
+    let shape = app
+        .world_mut()
+        .query::<(Entity, &PlannedCollider)>()
+        .iter(app.world())
+        .find(|(_, c)| c.actor == "a")
+        .unwrap()
+        .0;
+    app.world_mut().entity_mut(shape).insert(rp::Sensor);
+    app.update();
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].kind, ContactKind::Trigger);
+    assert_eq!(events[0].phase, ContactPhase::Enter);
+    assert!(events[0].payload.is_none());
+}
+
+#[test]
+fn kinematic_overhang_uses_the_triggers_active_collision_types() {
+    let mut p = rooms(RoomFace::Back);
+    p.add_actor(cuboid("arm", [-0.1, 0., 0.], [1.; 3], BodyKind::Kinematic));
+    p.add_actor(cuboid("zone", [20., 0., 0.2], [0.2; 3], BodyKind::Static));
+    let mut app = run(p);
+    let zone = id(&app, "zone");
+    app.world_mut().entity_mut(zone).insert(rp::Sensor);
+    app.update();
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("arm", "zone")
+    );
+    app.world_mut()
+        .entity_mut(zone)
+        .insert(rp::ActiveCollisionTypes::all());
+    app.update();
+    assert!(
+        app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("arm", "zone")
+    );
+}
+
+#[test]
+fn overlapping_pair_changes_kind_when_a_sensor_is_toggled() {
+    use blockloom_core::physics::ContactKind;
+    let mut p = pair([1.; 2], 0.);
+    // Give the faces a real overlap even after the first solver correction.
+    p.actor_mut("b")
+        .unwrap()
+        .components
+        .placement_mut()
+        .position[2] = 0.65;
+    let mut app = run(p);
+    let b = id(&app, "b");
+    for kind in [
+        ContactKind::Collision,
+        ContactKind::Trigger,
+        ContactKind::Collision,
+    ] {
+        if kind == ContactKind::Trigger {
+            app.world_mut().entity_mut(b).insert(rp::Sensor);
+        } else {
+            app.world_mut().entity_mut(b).remove::<rp::Sensor>();
+        }
+        app.update();
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        let events = engine.contacts.deliver(u64::MAX);
+        let entered = events.iter().find(|e| e.phase == ContactPhase::Enter);
+        assert_eq!(entered.map(|e| e.kind), Some(kind), "{events:?}");
+        assert_eq!(engine.contacts.pairs_between("a", "b"), 1);
+    }
+}

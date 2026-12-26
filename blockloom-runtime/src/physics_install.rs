@@ -549,6 +549,10 @@ pub mod d3 {
         fn filter_intersection_pair(&self, context: rp::PairFilterContextView) -> bool {
             if self.proxies.contains(context.collider1())
                 || self.proxies.contains(context.collider2())
+                || self
+                    .doors
+                    .as_ref()
+                    .is_some_and(|d| !d.local_intersection(&context))
             {
                 return false;
             }

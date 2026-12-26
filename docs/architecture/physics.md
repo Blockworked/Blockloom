@@ -621,8 +621,15 @@ original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
 Queries and controller sweeps exclude the copies. Rays follow up to two
 links and test the protruding part of a dynamic body from the far side.
-Other query shapes and triggers stay local. Meshes draw once in the owning
-room. There is no through-door camera or mesh cut.
+Other query shapes stay local. Meshes draw once in the owning room.
+There is no through-door camera or mesh cut.
+
+Trigger pairs use the original colliders on both sides. The runtime tests
+the current shapes in one frame and clips partial overlaps to the opening
+using the same face polygons as solid contacts. A trigger respects collision
+groups and layers, ignores solver groups and never creates a joint. Crossing
+while inside a trigger keeps the same pair until separation. Trigger checks
+are discrete, so a body can pass through a thin zone between ticks.
 
 For two dynamic bodies, `doorways3/dynamics.rs` sweeps projected bounds along
 the opening, then asks Parry for manifolds in the first room. It clips each

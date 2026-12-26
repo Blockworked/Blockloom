@@ -5,7 +5,7 @@ use crate::physics_install::{
     pair_allowed,
 };
 use bevy::platform::collections::HashMap;
-use bevy_rapier3d::rapier::geometry::SharedShape;
+use bevy_rapier3d::rapier::geometry::{Collider, SharedShape};
 use bevy_rapier3d::rapier::parry::bounding_volume::Aabb;
 use bevy_rapier3d::rapier::{
     dynamics::{
@@ -33,6 +33,8 @@ pub(super) struct Candidate {
     min: Vec2,
     max: Vec2,
     reach: f32,
+    dynamic: bool,
+    sensor: bool,
 }
 
 impl Candidate {
@@ -44,6 +46,8 @@ impl Candidate {
         bounds: &Aabb,
         travel: Vec3,
         pad: f32,
+        dynamic: bool,
+        sensor: bool,
     ) -> Option<Self> {
         let centre = bounds.center() + travel * 0.5 - Vec3::from_array(opening.centre.to_array());
         let radius = bounds.half_extents() + travel.abs() * 0.5 + Vec3::splat(pad);
@@ -64,6 +68,8 @@ impl Candidate {
         Some(Self {
             entity,
             body,
+            dynamic,
+            sensor,
             min: at - extent,
             max: at + extent,
             reach: centre.dot(normal) + radius.dot(normal.abs()),
@@ -100,6 +106,7 @@ fn sweep(
                     && b.min.y <= a.max.y
                     && a.reach + b.reach >= 0.
                     && a.body != b.body
+                    && (a.sensor || b.sensor || (a.dynamic && b.dynamic))
             })
             .map(move |b| (a, b))
     })
@@ -113,6 +120,23 @@ pub struct Polygon {
 }
 
 impl Polygon {
+    fn face(
+        &mut self,
+        manifold: &ContactManifold<(), ()>,
+        pose: Pose,
+        opening: Opening3,
+        skin: f32,
+    ) -> Option<Vec3> {
+        let face = pose * manifold.subshape_pos1().copied().unwrap_or_default();
+        let normal = (face.rotation * manifold.local_n1).try_normalize()?;
+        self.points.clear();
+        self.points.extend(manifold.points.iter().map(|point| {
+            (face * point.local_p1 + normal * (point.dist * 0.5)).extend(point.dist - skin)
+        }));
+        self.clip(opening, normal);
+        Some(normal)
+    }
+
     fn clip(&mut self, opening: Opening3, normal: Vec3) {
         if self
             .points
@@ -170,6 +194,58 @@ impl Polygon {
     }
 }
 
+impl Scratch {
+    fn trigger_overlap(
+        &mut self,
+        tested: &mut usize,
+        polygon: &mut Polygon,
+        opening: Opening3,
+        (ca, pose_a, fixed_a): (&Collider, Pose, bool),
+        (cb, pose_b, fixed_b): (&Collider, Pose, bool),
+    ) -> bool {
+        let Some(overlap) = ca
+            .shape()
+            .compute_aabb(&pose_a)
+            .intersection(&cb.shape().compute_aabb(&pose_b))
+        else {
+            return false;
+        };
+        let centre = overlap.center().to_array().into();
+        let half = overlap.half_extents().to_array().into();
+        let depth = opening.depth(centre);
+        let radius = opening.normal.abs().dot(half);
+        // A scenery volume only exists on its own side of the plane.
+        if (fixed_a && depth > radius)
+            || (fixed_b && -depth > radius)
+            || !opening.overlaps(centre, half)
+        {
+            return false;
+        }
+        if opening.overlaps(centre, -half) {
+            bevy_rapier3d::rapier::parry::query::intersection_test(
+                &pose_a,
+                ca.shape(),
+                &pose_b,
+                cb.shape(),
+            )
+            .is_ok_and(|hit| hit.intersecting)
+        } else {
+            let manifolds = self.manifold(
+                *tested,
+                ca.shared_shape(),
+                cb.shared_shape(),
+                pose_a.inverse() * pose_b,
+                0.,
+            );
+            *tested += 1;
+            manifolds.iter().any(|m| {
+                polygon.face(m, pose_a, opening, 0.).is_some()
+                    && polygon.points.iter().any(|p| p.w <= 0.)
+            })
+        }
+    }
+}
+
 struct ContactPair<'a> {
     bodies: [&'a RigidBody; 2],
     door: Doorway3,
@@ -189,13 +265,7 @@ impl ContactPair<'_> {
         poly: &mut Polygon,
     ) -> Option<GenericJoint> {
         let [ra, rb] = self.bodies;
-        let face = self.pose_a * manifold.subshape_pos1().copied().unwrap_or_default();
-        let normal = (face.rotation * manifold.local_n1).try_normalize()?;
-        poly.points.clear();
-        poly.points.extend(manifold.points.iter().map(|point| {
-            (face * point.local_p1 + normal * (point.dist * 0.5)).extend(point.dist - self.skin)
-        }));
-        poly.clip(self.door.openings[0], normal);
+        let normal = poly.face(manifold, self.pose_a, self.door.openings[0], self.skin)?;
         let map = self.door.map(Side::A);
         let inverse = self.door.map(Side::B);
         let mut contact = MappedContact {
@@ -284,6 +354,8 @@ pub fn solve(
         return;
     }
     doors.contacts.advance();
+    std::mem::swap(&mut doors.triggers, &mut doors.previous_triggers);
+    doors.triggers.clear();
     let Ok(mut world) = context.single_mut() else {
         return;
     };
@@ -318,37 +390,63 @@ pub fn solve(
                 continue;
             };
             let (ca, cb) = (&shapes.colliders[ia], &shapes.colliders[ib]);
-            let (Some(ha), Some(hb)) = (ca.parent(), cb.parent()) else {
-                continue;
+            let sensor = ca.is_sensor() || cb.is_sensor();
+            let body_type = |handle: Option<RigidBodyHandle>| {
+                handle.map_or(RigidBodyType::Fixed, |h| bodies[h].body_type())
             };
-            let dynamic = RigidBodyType::Dynamic;
-            if ha == hb
-                || !ca.is_enabled()
+            let parents = (ca.parent(), cb.parent());
+            if !ca.is_enabled()
                 || !cb.is_enabled()
                 || !ca.collision_groups().test(cb.collision_groups())
-                || !ca.solver_groups().test(cb.solver_groups())
+                || (!sensor && !ca.solver_groups().test(cb.solver_groups()))
                 || !(ca.active_collision_types() | cb.active_collision_types())
-                    .test(dynamic, dynamic)
+                    .test(body_type(parents.0), body_type(parents.1))
                 || !pair_allowed(
                     &layers,
                     colliders.get(a.entity).ok(),
                     colliders.get(b.entity).ok(),
                 )
-                || joints
-                    .joints_between(ha, hb)
-                    .any(|(_, j)| j.data.is_enabled() && !j.data.contacts_enabled)
+                || parents.0.zip(parents.1).is_some_and(|(ha, hb)| {
+                    ha == hb
+                        || !sensor
+                            && joints
+                                .joints_between(ha, hb)
+                                .any(|(_, j)| j.data.is_enabled() && !j.data.contacts_enabled)
+                })
                 || doors.contacts.current.contains_key(&pair)
                 || doors.contacts.current.contains_key(&(pair.1, pair.0))
             {
                 continue;
             }
-            let (ra, rb) = (&bodies[ha], &bodies[hb]);
-            let pose_a = *ra.position() * ca.position_wrt_parent().copied().unwrap_or_default();
-            let source_b = *rb.position() * cb.position_wrt_parent().copied().unwrap_or_default();
+            let pose = |c: &Collider| {
+                c.parent().map_or(*c.position(), |h| {
+                    *bodies[h].position() * c.position_wrt_parent().copied().unwrap_or_default()
+                })
+            };
+            let pose_a = pose(ca);
+            let source_b = pose(cb);
             let pose_b = Pose::from_parts(
                 map_point(to_a, source_b.translation),
                 (as_pose(to_a).rotation * source_b.rotation).normalize(),
             );
+            if sensor {
+                if scratch.trigger_overlap(
+                    &mut tested,
+                    &mut polygon,
+                    link.door.openings[0],
+                    (ca, pose_a, body_type(parents.0) == RigidBodyType::Fixed),
+                    (cb, pose_b, body_type(parents.1) == RigidBodyType::Fixed),
+                ) {
+                    doors
+                        .triggers
+                        .insert((pair.0.min(pair.1), pair.0.max(pair.1)));
+                }
+                continue;
+            }
+            let (Some(ha), Some(hb)) = parents else {
+                continue;
+            };
+            let (ra, rb) = (&bodies[ha], &bodies[hb]);
             let skin = ca.contact_skin() + cb.contact_skin();
             let relative = rotate(to_a, rb.linvel()) - ra.linvel();
             let prediction = skin + SLOP + relative.length() * dt;

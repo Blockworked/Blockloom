@@ -206,35 +206,62 @@ pub fn track<'a>(
 
 pub type MappedPairs = bevy::platform::collections::HashMap<(Entity, Entity), ContactPayload>;
 
+pub type TriggerPairs = bevy::platform::collections::HashSet<(Entity, Entity)>;
+
 /// A proxy stopping as its source starts is still the same contact.
 pub fn merge_handovers(
     seen: &mut Vec<Seen>,
     source: impl Fn(Entity) -> Entity,
     pairs: Option<(&MappedPairs, &MappedPairs)>,
+    triggers: Option<(&TriggerPairs, &TriggerPairs)>,
     disabled: impl Fn(Entity) -> bool,
 ) {
     // Keep raw entities for the manifold, but cancel a copy/source handover in either order.
     let mut net = std::collections::HashMap::new();
-    if let Some((current, previous)) = pairs {
-        for (started, active, other) in [(true, current, previous), (false, previous, current)] {
+    // Close mapped pairs before local events, then open new pairs. A sensor can
+    // switch kind on the same tick its body changes rooms.
+    let local = seen.len();
+    for started in [false, true] {
+        let mut change = |a: Entity, b: Entity, sensor| {
+            net.insert((a.min(b), a.max(b), sensor), 0i32);
+            seen.push(Seen {
+                a,
+                b,
+                started,
+                sensor,
+                removed: disabled(a) || disabled(b),
+            });
+        };
+        if let Some((current, previous)) = pairs {
+            let (active, other) = if started {
+                (current, previous)
+            } else {
+                (previous, current)
+            };
             for &(a, b) in active.keys() {
                 if !other.contains_key(&(a, b)) && !other.contains_key(&(b, a)) {
-                    net.insert((a.min(b), a.max(b)), 0);
-                    seen.push(Seen {
-                        a,
-                        b,
-                        started,
-                        sensor: false,
-                        removed: disabled(a) || disabled(b),
-                    });
+                    change(a, b, false);
                 }
             }
+        }
+        if let Some((current, previous)) = triggers {
+            let (active, other) = if started {
+                (current, previous)
+            } else {
+                (previous, current)
+            };
+            for &(a, b) in active.difference(other) {
+                change(a, b, true);
+            }
+        }
+        if !started && local > 0 && seen.len() > local {
+            seen.rotate_left(local);
         }
     }
 
     let key = |r: &Seen| {
         let (a, b) = (source(r.a), source(r.b));
-        (a.min(b), a.max(b))
+        (a.min(b), a.max(b), r.sensor)
     };
     for r in &*seen {
         if source(r.a) != r.a || source(r.b) != r.b {

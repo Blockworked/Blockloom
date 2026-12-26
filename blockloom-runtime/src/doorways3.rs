@@ -102,11 +102,13 @@ pub struct Doorways3 {
     links: Vec<Link>,
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
+    pub triggers: crate::contacts::TriggerPairs,
+    pub previous_triggers: crate::contacts::TriggerPairs,
     candidates: Vec<[Vec<dynamics::Candidate>; 2]>,
     copies: HashMap<DoorProxy, CopyState>,
     pub retired: EntityHashMap<Entity>,
     spans: EntityHashMap<(usize, Side)>,
-    hooked: EntityHashMap<bool>,
+    hooked: EntityHashMap<(rp::ActiveHooks, bool)>,
 }
 
 impl Doorways3 {
@@ -215,6 +217,24 @@ impl Doorways3 {
         }
     }
 
+    // A local sensor behind the open face must not see the part in the other room.
+    pub fn local_intersection(&self, ctx: &rp::PairFilterContextView) -> bool {
+        let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
+        let Some((link, side)) = span(ctx.rigid_body1()).or_else(|| span(ctx.rigid_body2())) else {
+            return true;
+        };
+        let a = ctx.raw.colliders[ctx.raw.collider1].compute_aabb();
+        let b = ctx.raw.colliders[ctx.raw.collider2].compute_aabb();
+        let Some(overlap) = a.intersection(&b) else {
+            return false;
+        };
+        let opening = self.links[link].door.openings[side as usize];
+        let centre = overlap.center().to_array().into();
+        let half = overlap.half_extents().to_array().into();
+        opening.depth(centre) <= opening.normal.abs().dot(half) + PLANE_EPSILON
+            || !opening.overlaps(centre, -half)
+    }
+
     pub fn clip(&self, ctx: &mut rp::ContactModificationContextView, proxies: &Query<&DoorProxy>) {
         if self.links.is_empty() {
             return;
@@ -276,6 +296,7 @@ pub fn sync(
     time: Res<Time>,
     velocities: Query<&rp::Velocity>,
     hooks: Query<&rp::ActiveHooks>,
+    sensors: Query<(), With<rp::Sensor>>,
     shapes: Query<
         (
             Entity,
@@ -289,12 +310,12 @@ pub fn sync(
             Option<&rp::Friction>,
             Option<&rp::Restitution>,
             Option<&rp::ContactSkin>,
+            Has<rp::Sensor>,
         ),
         (
             Without<DoorProxy>,
             Without<rp::ColliderDisabled>,
             Without<rp::RigidBodyDisabled>,
-            Without<rp::Sensor>,
         ),
     >,
 ) {
@@ -310,8 +331,21 @@ pub fn sync(
     }
     let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
     if !doors.links.is_empty() {
-        for (entity, collider, child, scale, local, kind, groups, solver, friction, bounce, skin) in
-            &shapes
+        let has_sensors = !sensors.is_empty();
+        for (
+            entity,
+            collider,
+            child,
+            scale,
+            local,
+            kind,
+            groups,
+            solver,
+            friction,
+            bounce,
+            skin,
+            sensor,
+        ) in &shapes
         {
             let (body, root, kind, pose) = if let Some(child) = child {
                 let Ok((root, kind, false)) = parents.get(child.parent()) else {
@@ -350,10 +384,15 @@ pub fn sync(
             for (index, link) in doors.links.iter().enumerate() {
                 for (side, room) in link.sides() {
                     let opening = link.door.openings[side as usize];
-                    if dynamic && room.contains(root.translation.to_array()) {
+                    let owned = room.contains(root.translation.to_array());
+                    let scenery = !dynamic
+                        && !(0..3).any(|axis| {
+                            bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
+                        });
+                    if (dynamic && owned) || (has_sensors && scenery) {
                         let pad = skin.map_or(0., |s| s.0) + dynamics::SLOP;
                         if let Some(candidate) = dynamics::Candidate::new(
-                            entity, body, side, opening, &bounds, travel, pad,
+                            entity, body, side, opening, &bounds, travel, pad, dynamic, sensor,
                         ) {
                             doors.candidates[index][side as usize].push(candidate);
                         }
@@ -364,23 +403,25 @@ pub fn sync(
                     let distance = opening.depth(centre);
                     let radius = opening.normal.abs().dot(half);
                     if dynamic {
-                        if room.contains(root.translation.to_array()) && distance + radius > 0. {
+                        if owned && distance + radius > 0. {
                             doors.spans.entry(body).or_insert((index, side));
                             let flags = hooks.get(entity).copied().unwrap_or_default();
-                            if !flags.contains(modify) {
-                                doors.hooked.insert(entity, true);
-                                commands.entity(entity).insert(flags | modify);
-                            } else if let Some(seen) = doors.hooked.get_mut(&entity) {
+                            let required = modify | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
+                            let missing = required - flags;
+                            if !missing.is_empty() {
+                                commands.entity(entity).insert(flags | required);
+                                doors.hooked.entry(entity).or_default().0 |= missing;
+                            }
+                            if let Some((_, seen)) = doors.hooked.get_mut(&entity) {
                                 *seen = true;
                             }
                         }
                         continue;
                     }
-                    if distance > radius + PLANE_EPSILON
+                    if sensor
+                        || !scenery
+                        || distance > radius + PLANE_EPSILON
                         || -distance > radius + 2. * opening.half.max_element()
-                        || (0..3).any(|axis| {
-                            bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
-                        })
                     {
                         continue;
                     }
@@ -448,12 +489,12 @@ pub fn sync(
         commands.entity(copy.entity).despawn();
         false
     });
-    doors.hooked.retain(|&id, seen| {
+    doors.hooked.retain(|&id, (added, seen)| {
         if std::mem::take(seen) {
             return true;
         }
         if let Ok(flags) = hooks.get(id) {
-            commands.entity(id).insert(*flags - modify);
+            commands.entity(id).insert(*flags - *added);
         }
         false
     });
