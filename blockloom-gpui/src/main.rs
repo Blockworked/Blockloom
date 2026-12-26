@@ -607,9 +607,17 @@ impl Editor {
                 if scope["folder"] == self.state["project_path"]
                     && scope["scene"] == self.state["project"]["active_scene"]
                     && scope["actorId"] == self.state["selected_actor"]
-                    && let Some(path) = args["path"].as_str()
                 {
-                    self.open_art(args["model"] == true, Some(path.into()), window, cx);
+                    let model = args["model"] == true;
+                    if let Some(path) = args["path"].as_str() {
+                        self.open_art(model, Some(path.into()), None, window, cx);
+                    } else if let Some(visual) = args.get("originalVisual") {
+                        let target = json!({
+                            "project":scope["folder"], "scene":scope["scene"], "actorId":scope["actorId"],
+                            "mode":self.state["project"]["world"]["mode"], "originalVisual":visual
+                        });
+                        self.open_art(model, None, Some(target), window, cx);
+                    }
                 }
             }
             "_gpui_open" => {

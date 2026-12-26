@@ -29,6 +29,7 @@ pub(super) struct Drawing {
     export_folder: std::path::PathBuf,
     initial_name: String,
     existing: bool,
+    use_on_actor: bool,
     dimensions: [Input; 2],
     values: [Input; 2],
     sliders: [Input; 2],
@@ -65,16 +66,16 @@ fn set(input: &Input, value: &str, cx: &mut App) {
 
 impl Drawing {
     pub(super) fn new(
-        name: String,
-        source: Option<Value>,
-        background: Option<image::RgbaImage>,
-        export_folder: std::path::PathBuf,
+        file: super::art_file::Loaded,
+        use_on_actor: bool,
         kit: Rc<Kit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let existing = source.is_some();
-        let (board, background, fatal) = match Board::load(source, background) {
+        let name = file.name;
+        let export_folder = file.target.root.join(&file.target.folder);
+        let existing = file.source.is_some();
+        let (board, background, fatal) = match Board::load(file.source, file.background) {
             Ok((board, background)) => (board, background, None),
             Err(e) => (Board::default(), None, Some(e)),
         };
@@ -162,6 +163,7 @@ impl Drawing {
             export_folder,
             initial_name: name,
             existing,
+            use_on_actor,
             dimensions,
             values,
             sliders,

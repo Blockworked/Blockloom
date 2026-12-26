@@ -95,6 +95,8 @@ impl Drawing {
         let renamed = self.existing && text(&self.name, cx) != self.initial_name;
         let save_label = if self.exporting.is_some() {
             "Encoding…"
+        } else if self.use_on_actor {
+            "Save and use"
         } else if renamed {
             "Save copy"
         } else {

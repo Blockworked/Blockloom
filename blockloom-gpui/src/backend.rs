@@ -69,6 +69,9 @@ pub(crate) fn dispatch(
         "_gpui_prefab" => crate::sidebar::Inspector::edit_prefab(backend, args)?,
         "_gpui_component" => crate::sidebar::Inspector::edit_component(backend, args)?,
         "_gpui_appearance" => crate::sidebar::Inspector::edit_appearance(backend, args)?,
+        "_gpui_use_asset" => {
+            crate::assets::use_asset::apply(backend, args)?;
+        }
         "_gpui_tile_settings" => crate::sidebar::Inspector::edit_tiles(backend, args)?,
         "show_game" => {
             backend.dispatch("set_preview_headless", json!({"headless":true}))?;

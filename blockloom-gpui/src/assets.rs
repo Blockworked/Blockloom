@@ -147,7 +147,9 @@ impl Editor {
                     return;
                 }
                 match action {
-                    Action::Art(model, path) => this.open_art(*model, path.clone(), window, cx),
+                    Action::Art(model, path) => {
+                        this.open_art(*model, path.clone(), None, window, cx)
+                    }
                     Action::Close => {
                         this.hide_panel(&crate::workspace::PanelId::Assets, window, cx)
                     }

@@ -140,13 +140,14 @@ impl Editor {
     }
 
     pub(crate) fn new_art(&mut self, model: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_art(model, None, window, cx);
+        self.open_art(model, None, None, window, cx);
     }
 
     pub(crate) fn open_art(
         &mut self,
         model: bool,
         path: Option<String>,
+        assignment: Option<Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -183,7 +184,21 @@ impl Editor {
                     return;
                 }
                 match result {
-                    Ok(loaded) => this.show_art(loaded, window, cx),
+                    Ok(mut loaded) => {
+                        if let Some(target) = &assignment
+                            && let Some(actor) = this.state["project"]["actors"]
+                                .as_array()
+                                .and_then(|actors| {
+                                    actors.iter().find(|a| a["id"] == target["actorId"])
+                                })
+                            && let Some(name) = actor["name"].as_str()
+                            && name.len() <= 224
+                            && blockloom_core::assets::is_valid_name(name)
+                        {
+                            loaded.name = name.into();
+                        }
+                        this.show_art(loaded, assignment, window, cx)
+                    }
                     Err(e) => {
                         this.error = Some(e);
                         cx.notify();
@@ -194,26 +209,24 @@ impl Editor {
         .detach();
     }
 
-    fn show_art(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
-        let Loaded {
-            name,
-            source,
-            background,
-            target,
-        } = loaded;
+    fn show_art(
+        &mut self,
+        loaded: Loaded,
+        assignment: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let kit = self.kit.clone();
-        let model = target.model;
+        let target = loaded.target.clone();
+        let assign = assignment.is_some();
         let body = cx.new(|cx: &mut Context<Art>| {
-            let tool = if model {
-                let view = cx.new(|cx| ModelBuilder::new(name, source, kit.clone(), window, cx));
+            let tool = if target.model {
+                let view = cx.new(|cx| ModelBuilder::new(loaded, assign, kit.clone(), window, cx));
                 cx.subscribe(&view, |this, _, ev, cx| this.handle(ev, cx))
                     .detach();
                 Tool::Model(view)
             } else {
-                let folder = target.root.join(&target.folder);
-                let view = cx.new(|cx| {
-                    Drawing::new(name, source, background, folder, kit.clone(), window, cx)
-                });
+                let view = cx.new(|cx| Drawing::new(loaded, assign, kit.clone(), window, cx));
                 cx.subscribe(&view, |this, _, ev, cx| this.handle(ev, cx))
                     .detach();
                 Tool::Drawing(view)
@@ -240,27 +253,37 @@ impl Editor {
         };
         let view = cx.new(|cx| StitchDialog::new(kit, spec, body.clone().into(), window, cx));
         view.update(cx, |v, _| v.focus_on_open(focus));
-        cx.subscribe_in(&body, window, |this, source, event: &Done, window, cx| {
-            if !this.modal.as_ref().is_some_and(|m| m.is_art(source)) {
-                return;
-            }
-            this.dismiss_dialog(window, cx);
-            if let Done::Saved(path) = event {
-                this.request("resource_index", json!({}), cx);
-                this.request("reimport_assets", json!({"paths":[path]}), cx);
-                if let Some(inspector) = &this.inspector {
-                    inspector.update(cx, |v, cx| v.reload_art(cx));
-                }
-                // Leave the scene and asset search in place when editing an existing file.
-                if source.read(cx).target.original_path() == Some(path.as_str()) {
-                    if let Some(panel) = &this.assets {
-                        panel.update(cx, |panel, cx| panel.refresh(cx));
-                    }
+        cx.subscribe_in(
+            &body,
+            window,
+            move |this, source, event: &Done, window, cx| {
+                if !this.modal.as_ref().is_some_and(|m| m.is_art(source)) {
                     return;
                 }
-                this.show_asset(path, window, cx);
-            }
-        })
+                this.dismiss_dialog(window, cx);
+                if let Done::Saved(path) = event {
+                    this.request("resource_index", json!({}), cx);
+                    this.request("reimport_assets", json!({"paths":[path]}), cx);
+                    if let Some(inspector) = &this.inspector {
+                        inspector.update(cx, |v, cx| v.reload_art(cx));
+                    }
+                    if let Some(mut args) = assignment.clone() {
+                        args["path"] = path.clone().into();
+                        this.request("_gpui_use_asset", args, cx);
+                    }
+                    // Keep the inspector open when saving from an actor.
+                    if assignment.is_some()
+                        || source.read(cx).target.original_path() == Some(path.as_str())
+                    {
+                        if let Some(panel) = &this.assets {
+                            panel.update(cx, |panel, cx| panel.refresh(cx));
+                        }
+                        return;
+                    }
+                    this.show_asset(path, window, cx);
+                }
+            },
+        )
         .detach();
         self.show_dialog(view, Content::Art(body), window, cx);
     }

@@ -235,10 +235,11 @@ The web size limits can flatten drawings with large bitmap backgrounds.
 The builder edits parts saved by Blockloom. Other models can still be
 imported and assigned to actors.
 
-Select a 2D actor for an image or a 3D actor for a model. Select the asset
-and choose **Use on selected actor**. If the selection changed, select
-the actor again and retry. Undo restores the previous look. Saving a file
-is separate from scene undo.
+To design for a specific actor, open **Appearance** and choose **Draw for
+actor** in 2D or **Build model for actor** in 3D. **Save and use** saves
+the file and puts it on the actor. For an existing asset, select the file in
+Assets and choose **Use on selected actor**. Undo restores the previous
+look and keeps the file in Assets.
 
 Select a prefab to **Place in scene**, a material to **Use on selected
 actor**, or an environment or lighting file to **Use in open scene**.

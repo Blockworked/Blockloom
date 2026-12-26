@@ -88,6 +88,7 @@ pub(super) struct ModelBuilder {
     name: Input,
     initial_name: String,
     existing: bool,
+    use_on_actor: bool,
     initial: Model,
     inputs: [Input; 10],
     draft: Draft,
@@ -116,14 +117,15 @@ fn text(input: &Input, cx: &App) -> String {
 
 impl ModelBuilder {
     pub(super) fn new(
-        name: String,
-        source: Option<Value>,
+        file: super::art_file::Loaded,
+        use_on_actor: bool,
         kit: Rc<Kit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let existing = source.is_some();
-        let model = source.and_then(Model::read).unwrap_or_default();
+        let name = file.name;
+        let existing = file.source.is_some();
+        let model = file.source.and_then(Model::read).unwrap_or_default();
         let name_input = cx.new(|cx| {
             let mut input = field(kit.clone(), "Model name", 200., window, cx);
             input.set_text(&name, cx);
@@ -164,6 +166,7 @@ impl ModelBuilder {
             name: name_input,
             initial_name: name,
             existing,
+            use_on_actor,
             initial: model.clone(),
             inputs,
             camera: Camera::new(&model),

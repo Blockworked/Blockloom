@@ -202,6 +202,11 @@ its shapes in a private `blAr` chunk. A GLB stores its parts in
 editable data beside the rendered pixels and mesh in its Library. Both
 editors load the Lily Pad Launch example from `physics::sample::lily_pad`.
 
+**Save and use** captures the project, scene, actor and original look when
+the tool opens. After the file is saved, `use_asset.rs` checks that target
+on the command worker before assigning it. Undo restores the actor's old
+look and leaves the saved file in Assets.
+
 Assets, Run log, Problems, Profiler and Git each open as independent dockable
 panels, defaulting to the bottom dock and movable to any dock edge, split or
 separate window. `src/backend.rs` tags diagnostic and version-control replies

@@ -74,7 +74,13 @@ impl ModelBuilder {
         let save = frame::action_button(
             kit,
             "save-model",
-            if renamed { "Save copy" } else { "Save model" },
+            if self.use_on_actor {
+                "Save and use"
+            } else if renamed {
+                "Save copy"
+            } else {
+                "Save model"
+            },
             true,
             can_save,
         );

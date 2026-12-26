@@ -101,7 +101,10 @@ fn model_look(path: &str, before: Option<Visual>, three: bool) -> Result<Visual,
     })
 }
 
-pub(crate) fn apply(backend: &Backend, args: Value) -> Result<Value, String> {
+pub(crate) fn apply(backend: &Backend, mut args: Value) -> Result<Value, String> {
+    let original = args
+        .as_object_mut()
+        .and_then(|m| m.remove("originalVisual"));
     let state = backend.dispatch("get_state", json!({}))?;
     let path = args["path"].as_str().ok_or("Select an asset first.")?;
     if command(&state, path)?.1 != args {
@@ -128,6 +131,9 @@ pub(crate) fn apply(backend: &Backend, args: Value) -> Result<Value, String> {
                 .iter()
                 .find(|c| c["component"] == "Look")
                 .map(|c| &c["visual"]);
+            if original.as_ref().is_some_and(|v| look != Some(v)) {
+                return Err("Actor changed: apply the saved artwork from Assets.".into());
+            }
             if look.is_some_and(|v| v["path"] == path || v["tilemap"]["tileset"] == path) {
                 return Ok(Value::Null);
             }
@@ -256,7 +262,16 @@ mod tests {
         let model = command(&state(), "Part.obj").unwrap().1;
         assert!(apply(&backend, model).is_err());
         let circle = look();
-        apply(&backend, image.clone()).unwrap();
+        let mut new_art = image.clone();
+        new_art["originalVisual"] = json!({"shape":"Rect"});
+        assert!(
+            apply(&backend, new_art.clone())
+                .unwrap_err()
+                .contains("Actor changed")
+        );
+        assert_eq!(look(), circle);
+        new_art["originalVisual"] = circle.clone();
+        apply(&backend, new_art).unwrap();
         assert_eq!(
             look(),
             json!({"shape":"Image","path":"Sprite.png","size":[120.0,60.0]})
