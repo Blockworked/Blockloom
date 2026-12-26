@@ -889,13 +889,11 @@ fn doorway_controls(hall: &mut Actor) {
                 K::WhenStarted,
                 K::ShowLabel {
                     element: Value::text("Controls"),
-                    text: Value::text(
-                        "A / D   Move the teal paddle         W / S   Move the violet paddle",
-                    ),
+                    text: Value::text("D Send    A Retract teal    S Return    W Retract violet"),
                     anchor: UiAnchor::Top,
                     x: num(0.),
                     y: num(40.),
-                    width: num(640.),
+                    width: num(560.),
                     height: num(40.),
                     parent: Value::text(""),
                 },

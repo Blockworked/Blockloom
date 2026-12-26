@@ -1798,6 +1798,11 @@ fn finish_tiles(editor: &mut SceneEditor, live: &mut Option<LiveTiles>) {
     });
 }
 
+fn level_overlays(engine: &Engine, editor: &SceneEditor) -> Option<blockloom_protocol::TileDebug> {
+    let flags = editor.view.tiles;
+    (editing(engine, editor) && (flags.collision || flags.regions || flags.rooms)).then_some(flags)
+}
+
 /// The level overlays: collision rects, region tiles and room bounds.
 pub fn draw_overlays(
     engine: NonSend<Engine>,
@@ -1806,13 +1811,12 @@ pub fn draw_overlays(
     placed: Query<(&ActorId, &Transform)>,
     mut gizmos: Gizmos,
 ) {
-    let Some(editor) = editor else {
+    let Some(flags) = editor
+        .as_deref()
+        .and_then(|view| level_overlays(&engine, view))
+    else {
         return;
     };
-    let flags = editor.view.tiles;
-    if !editor.view.enabled || !(flags.collision || flags.regions || flags.rooms) {
-        return;
-    }
     let placed: HashMap<String, Transform> = placed
         .iter()
         .filter(|(id, _)| level.maps.contains_key(&id.0) || level.rooms.contains_key(&id.0))
@@ -2013,6 +2017,23 @@ mod tests {
         app.insert_engine(engine);
         app.insert_resource(level);
         app
+    }
+
+    #[test]
+    fn default_room_outlines_stay_in_the_scene_view_during_startup_and_play() {
+        for mode in [Mode::TwoD, Mode::ThreeD] {
+            let mut app = level_app(Project::starter("Rooms", mode), &[]);
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            let mut editor = SceneEditor::default();
+            assert!(level_overlays(&engine, &editor).is_none());
+            engine.running = false;
+            engine.starting = true;
+            assert!(level_overlays(&engine, &editor).is_none());
+            engine.starting = false;
+            assert!(level_overlays(&engine, &editor).unwrap().rooms);
+            editor.view.enabled = false;
+            assert!(level_overlays(&engine, &editor).is_none());
+        }
     }
 
     #[test]
