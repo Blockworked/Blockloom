@@ -2085,12 +2085,23 @@ impl World {
             let colored = self.settings.colored_sun && !filters.is_empty();
             let measure = self.trace.enabled;
             let mut tint_ms = 0.;
+            #[cfg(test)]
+            let mut rays = std::mem::take(&mut self.trace.light.rays);
             let mut tinted =
                 |grid: &grid::Grid, field: &light::LightField, base: [i32; 3], extent: [i32; 3]| {
                     colored.then(|| {
                         let start = measure.then(std::time::Instant::now);
                         let tint = light::SunTint::compute(
-                            grid, &rules, &filters, field, daylight, sun, base, extent,
+                            grid,
+                            &rules,
+                            &filters,
+                            field,
+                            daylight,
+                            sun,
+                            base,
+                            extent,
+                            #[cfg(test)]
+                            &mut rays,
                         );
                         tint_ms += trace::elapsed(start);
                         tint
@@ -2350,6 +2361,10 @@ impl World {
                 }
             }
             self.trace.tint += tint_ms;
+            #[cfg(test)]
+            {
+                self.trace.light.rays = rays;
+            }
             if visual.is_some() {
                 continue;
             }

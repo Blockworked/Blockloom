@@ -676,3 +676,43 @@ are sampled display checks at 960 by 720 on the RTX 5080 Laptop
 GPU, with nine resident pages. The camera height varied by less
 than 0.00011 units. After undo the grid contents matched. The next
 part ID advanced to keep retired IDs unavailable.
+
+## Colored sunlight through glass
+
+Run the two halves of study 335 with release builds. The unit trial
+compares traversal with an independent ray from each cell. For the
+second test, build the plugin library at `5a8a7769` and again with path
+reuse. Set `VOXEL_REFERENCE_LIB` and `VOXEL_CANDIDATE_LIB` to those local
+libraries. The test loads both in process and checks every returned byte.
+
+```sh
+cargo test --locked -p blockloom-voxel --release --lib -- light::sun:: --include-ignored --test-threads 1 --nocapture
+cargo build --locked -p blockloom-voxel --release --lib
+cargo test --locked -p blockloom-voxel --release --test lighting_cost -- native_glass_gallery --ignored --nocapture
+```
+
+Linux, Core Ultra 9 275HX, median of three runs of 60 alternating pairs
+after warmup. Times in ms show original / reused path. The instrumented
+trial sweeps five directions over two signed sections, then toggles one
+stone. The native libraries use a striped glass gallery and include
+plugin dispatch and mesh serialization without ray counters.
+
+| Work | Tint p50 | Total p50 | Total p95 |
+| --- | ---: | ---: | ---: |
+| Open floor | 5.33 / 3.76 | 8.86 / 7.26 | 9.46 / 7.37 |
+| Low ceiling | 5.45 / 3.75 | 9.12 / 7.39 | 9.72 / 7.51 |
+| Five glass layers | 15.19 / 8.02 | 26.58 / 19.37 | 27.79 / 20.64 |
+| Open floor edit | 0.45 / 0.29 | 1.52 / 1.36 | 1.54 / 1.38 |
+| Low ceiling edit | 0.45 / 0.28 | 1.54 / 1.37 | 1.55 / 1.38 |
+| Glass gallery edit | 1.52 / 0.71 | 2.92 / 2.11 | 2.96 / 2.15 |
+| Native world start | | 24.06 / 20.78 | 26.15 / 22.64 |
+| Native edit | | 2.83 / 2.51 | 2.88 / 2.56 |
+
+The five-layer rebuild rejected 59,843 cells and traced 18,765 rays
+with a median 1,108,244 grid reads on each side. The first vertical
+rebuild took 28.64 / 20.57 ms. Each section built one path with 1,368
+bytes of temporary storage. No eligible rays meant no path allocation.
+The tests cover signed world limits, edits at 39 cells, a filter at
+64, a miss at 65, exact and near corner ties and palette overflow.
+Skipping the first tied crossing changes the measured color. All
+traversal counts, tint tables and mesh effects matched with it intact.

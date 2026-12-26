@@ -649,6 +649,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and starts the flood at the first clear cells in shadow. Block emitters
   use a separate queue. Native mesh traces include the field setup, gather,
   initial levels, seed count and time, both floods, sun tint and meshing.
+  `light/sun.rs` builds one ordered list of cell offsets at the first
+  eligible ray per tint field. Crossings tied on distance visit each
+  axis in order. Each face sample reads its own blockers and filters.
   A face takes the light of the cell it faces. `daylight` dims only
   the sky. `relight.rs` queues published tiles within reach of a changed
   source, column shadow or sun ray. Edits coalesce to the latest source
