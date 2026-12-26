@@ -2747,6 +2747,20 @@
       }
     },
     {
+      "name": "travel_voxel_assembly",
+      "summary": "Move and turn a kinematic assembly over a set time. Optionally make the reverse trip.",
+      "args": [
+        {"name": "id", "type": "int", "default": 1, "min": 1},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": 0},
+        {"name": "dz", "type": "number", "default": 2},
+        {"name": "turn", "type": "number", "default": 0},
+        {"name": "seconds", "type": "number", "default": 2, "min": 0.05, "max": 3600},
+        {"name": "return_home", "type": "bool", "default": false}
+      ],
+      "action": {"do": "module", "op": "assembly_trip"}
+    },
+    {
       "name": "move_voxel_assembly",
       "summary": "Set an assembly's velocity in m/s and turn rate in degrees/s about up.",
       "args": [
@@ -4548,6 +4562,23 @@
           "default": "kinematic"
         }
       ]
+    },
+    {
+      "type_id": "travel_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "move assembly {id} by x {dx} y {dy} z {dz} turn {turn} degrees in {seconds} seconds return {return_home}",
+      "slots": [
+        {"name": "id", "type": "int", "default": 1, "min": 1},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": 0},
+        {"name": "dz", "type": "number", "default": 2},
+        {"name": "turn", "type": "number", "default": 0},
+        {"name": "seconds", "type": "number", "default": 2, "min": 0.05, "max": 3600},
+        {"name": "return_home", "type": "bool", "default": false}
+      ],
+      "command": "travel_voxel_assembly",
+      "help": "The trip resumes from a save. Return takes the same time again. A velocity or placement command cancels it."
     },
     {
       "type_id": "move_voxel_assembly",

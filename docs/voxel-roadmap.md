@@ -198,3 +198,26 @@ Laptop GPU, VSync on, recorded 18.21 ms p95 and 19.10 ms p99 wall time.
 Fixed steps measured 1.23 ms p95 and 1.74 ms p99. This was a smoke test
 with an idle interval, camera movement and a jump. Use matched routes
 and a control before changing any distance defaults.
+
+## Saving a deck in motion
+
+The Signed dock M block uses a four-second kinematic round trip. A script
+that sets a velocity and later clears it with a Wait loses its stop command
+when the player exits. The trip command saves the origin, rotation, offset,
+turn, duration and elapsed simulation time together with the body.
+
+```sh
+cargo test --locked -p blockloom-voxel --test assemblies -- bounded_trip
+```
+
+At 30, 60 and 120 Hz the native tests restore both legs in fresh modules,
+check the pose each second and compare the final checkpoint to the start.
+They also reject inconsistent clocks, a second trip and docking in motion.
+A direct velocity or placement command can override a trip.
+
+On Linux the local package `c61cf6fe795d` and exported player
+`40bd9e9ea019` shared one private save profile. After L, J and G, the
+deck started at (7, 1, 6). GPUI Stop saved M at 1.05 seconds in v7.
+The exported game resumed, returned and reached a periodic save. All
+20,717 bytes matched the parked v5 save, including the lamp, 96 wet
+subcells and edited beacon. This check exercises a periodic save.

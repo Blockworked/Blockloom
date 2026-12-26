@@ -32,6 +32,8 @@ corner in the custom world and wood in the control. Press L to remove the
 left top light at (7, 11, -11). Only the right light should remain at that
 height. Press G once in a new save to lift the 4 by 4 patch on the right.
 Press M to translate it two units and turn it 36 degrees, then return.
+Each leg takes two seconds. Stop Play halfway through either leg. The next
+run resumes the trip and parks the deck at its starting pose.
 
 In the custom world, Fire and Interact use surface picks with fixed collision
 checks. Aim at a block boundary to place. C chips one eighth-cell cube.

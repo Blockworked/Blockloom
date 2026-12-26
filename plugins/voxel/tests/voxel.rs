@@ -138,7 +138,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 53);
+    assert_eq!(blocks().len(), 54);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -166,6 +166,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "last_broken_entity",
         "daylight",
         "assemble",
+        "assembly_trip",
         "assembly_motion",
         "assembly_place",
         "assembly_set",

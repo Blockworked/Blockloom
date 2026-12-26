@@ -134,7 +134,7 @@ def make(process, args):
     sh("select-actor", actorId=actor)
 
     def strand(i, action, *body):
-        made = sh("add-strand", x=460 * (i % 2), y=240 * (i // 2),
+        made = sh("add-strand", x=0, y=185 * i,
                   instruction={"type": "WhenActionPressed", "action": action})
         sid = made["id"] if isinstance(made, dict) else made
         for index, instruction in enumerate(body, 1):
@@ -156,11 +156,7 @@ def make(process, args):
     bindings = [
         ("Edit landmark", "L", [beacon]),
         ("Launch deck", "G", [run("assemble_voxels", 5, 1, 4, 8, 1, 7, "deck", "kinematic")]),
-        ("Move deck", "M", [run("move_voxel_assembly", 1, 0, 0, 1, 18),
-                             {"type": "Wait", "duration": slot(2)},
-                             run("move_voxel_assembly", 1, 0, 0, -1, -18),
-                             {"type": "Wait", "duration": slot(2)},
-                             run("move_voxel_assembly", 1, 0, 0, 0, 0)]),
+        ("Move deck", "M", [run("travel_voxel_assembly", 1, 0, 0, 2, 36, 2, op("True"))]),
     ]
     if not args.control:
         bindings.extend([

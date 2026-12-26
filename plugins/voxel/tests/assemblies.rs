@@ -1480,3 +1480,122 @@ fn stock_shapes_turn_with_a_saved_assembly() {
         assert_eq!(cell["shape"], *expected, "cell {i} in {docked}");
     }
 }
+
+#[test]
+fn bounded_trip_resumes_on_both_legs_and_parks_at_exact_origin() {
+    for hz in [30, 60, 120] {
+        let mut player = start(Arc::new(MemoryStore::default()));
+        let id = deck(&player);
+        let snapshot = |p: &NativeModule| call(p, "world.save", json!({}))["state"].clone();
+        let home = snapshot(&player);
+        let trip = json!({"id":id,"dx":0,"dy":0,"dz":2,"turn":36,"seconds":2,"return_home":true});
+        let begun = call(&player, "assembly_trip", trip.clone());
+        assert_eq!(begun["duration"], 4.0);
+        let dt = 1. / hz as f32;
+        for second in 1..=4 {
+            let poses = ticks(&player, hz, dt);
+            assert_eq!(poses.len(), hz);
+            let saved = snapshot(&player);
+            let deck = &saved["assemblies"][0];
+            let dz = if second <= 2 { second } else { 4 - second };
+            let z = home["assemblies"][0]["position"][2].as_f64().unwrap() + dz as f64;
+            assert!(
+                (deck["position"][2].as_f64().unwrap() - z).abs() < 1e-5,
+                "{deck}"
+            );
+            if second == 4 {
+                assert_eq!(saved, home);
+                break;
+            }
+            assert_eq!(saved["version"], 7);
+            assert!(player.call_json("assembly_trip", &trip).is_err());
+            assert!(player.call_json("dock", &json!({"id":id})).is_err());
+            assert_eq!(snapshot(&player), saved);
+            drop(player);
+            player = start(Arc::new(MemoryStore::default()));
+            call(&player, "world.restore", json!({"state":saved}));
+        }
+        assert!(ticks(&player, 60, dt).is_empty());
+        call(&player, "dock", json!({"id":id}));
+        assert_eq!(block(&player, [5, 4, 5]), 40);
+    }
+}
+
+#[test]
+fn bounded_trip_rejects_bad_clocks_and_stops_when_another_action_takes_over() {
+    let player = start(Arc::new(MemoryStore::default()));
+    let id = deck(&player);
+    let snapshot = || call(&player, "world.save", json!({}))["state"].clone();
+    let home = snapshot();
+    let trip = json!({"id":id,"dx":1,"dy":2,"dz":3,"turn":90,"seconds":1,"return_home":false});
+    for (key, value) in [
+        ("seconds", json!(0)),
+        ("seconds", json!(3601)),
+        ("turn", json!(1500)),
+        ("dx", json!(300)),
+        ("return_home", json!(1)),
+    ] {
+        let mut bad = trip.clone();
+        bad[key] = value;
+        assert!(player.call_json("assembly_trip", &bad).is_err());
+        assert_eq!(snapshot(), home);
+    }
+    call(&player, "assembly_trip", trip.clone());
+    ticks(&player, 2, 0.15);
+    let active = snapshot();
+    for (path, value) in [
+        ("/assemblies/0/trip/elapsed", json!(-1)),
+        ("/assemblies/0/trip/elapsed", json!(0.51)),
+        ("/assemblies/0/trip/return_home", json!("sure")),
+        ("/assemblies/0/trip/seconds", json!(0.1)),
+        ("/assemblies/0/velocity/1", json!(-1)),
+        ("/assemblies/0/position/2", json!(-1)),
+        ("/assemblies/0/trip", Value::Null),
+        ("/grid/next_source", Value::Null),
+        ("/version", json!(5)),
+    ] {
+        let mut bad = active.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(
+            player
+                .call_json("world.restore", &json!({"state":bad}))
+                .is_err(),
+            "{path}"
+        );
+        assert_eq!(snapshot(), active);
+    }
+    let mut missing = active.clone();
+    missing["grid"]
+        .as_object_mut()
+        .unwrap()
+        .remove("next_source");
+    assert!(
+        player
+            .call_json("world.restore", &json!({"state":missing}))
+            .is_err()
+    );
+    assert_eq!(snapshot(), active);
+    call(
+        &player,
+        "assembly_motion",
+        json!({"id":id,"vx":0,"vy":0,"vz":0}),
+    );
+    let parked = snapshot();
+    assert!(parked["assemblies"][0].get("trip").is_none());
+    ticks(&player, 50, 0.1);
+    assert_eq!(snapshot(), parked);
+    call(&player, "assembly_trip", trip.clone());
+    call(
+        &player,
+        "assembly_place",
+        json!({"id":id,"x":1,"y":3,"z":5,"yaw":0}),
+    );
+    ticks(&player, 20, 0.1);
+    assert_eq!(snapshot()["assemblies"][0]["position"], json!([1., 3., 5.]));
+    call(&player, "assembly_trip", trip);
+    ticks(&player, 7, 0.17);
+    let state = snapshot();
+    assert_eq!(state["assemblies"][0]["position"], json!([2., 5., 8.]));
+    assert_eq!(state["assemblies"][0]["velocity"], json!([0., 0., 0.]));
+    assert!(ticks(&player, 4, 0.17).is_empty());
+}

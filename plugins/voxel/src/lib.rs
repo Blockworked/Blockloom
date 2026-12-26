@@ -84,6 +84,7 @@ const CHECKPOINT_VERSION: u64 = 3;
 const CHECKPOINT_VERSION_PAINT: u64 = 4;
 const CHECKPOINT_VERSION_SOLIDS: u64 = 5;
 const CHECKPOINT_VERSION_SOURCES: u64 = 6;
+const CHECKPOINT_VERSION_TRIP: u64 = 7;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -460,7 +461,9 @@ impl World {
     }
 
     pub fn checkpoint(&self) -> Value {
-        let version = if self.grid.next_source_id() > 1 {
+        let version = if self.assemblies.values().any(assembly::Assembly::traveling) {
+            CHECKPOINT_VERSION_TRIP
+        } else if self.grid.next_source_id() > 1 {
             CHECKPOINT_VERSION_SOURCES
         } else if self.registry.has_solids() || self.grid.has_forced_cubes() {
             CHECKPOINT_VERSION_SOLIDS
@@ -475,6 +478,9 @@ impl World {
             "ticks":self.ticks,"entities":self.entities});
         if version >= CHECKPOINT_VERSION_SOLIDS {
             value["solids"] = self.registry.solid_dictionary();
+        }
+        if version >= CHECKPOINT_VERSION_SOURCES {
+            value["grid"]["next_source"] = json!(self.grid.next_source_id());
         }
         value
     }
@@ -520,12 +526,15 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
                 | CHECKPOINT_VERSION_PAINT
                 | CHECKPOINT_VERSION_SOLIDS
                 | CHECKPOINT_VERSION_SOURCES
+                | CHECKPOINT_VERSION_TRIP
         )
     ) {
         return Err(Error::new("unsupported voxel checkpoint version"));
     }
     let owned_sources = value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOURCES);
-    let modern = owned_sources || value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOLIDS);
+    let traveling = value["version"].as_u64() == Some(CHECKPOINT_VERSION_TRIP);
+    let modern =
+        traveling || owned_sources || value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOLIDS);
     if modern != value.get("solids").is_some() {
         return Err(Error::new(
             "Checkpoint solid metadata is incomplete: restore a compatible save",
@@ -554,12 +563,14 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
         return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
     }
     let grid = Grid::restore_for(snapshot, world).map_err(Error::new)?;
-    if owned_sources != (grid.next_source_id() > 1) {
+    if (traveling && value["grid"]["next_source"].as_u64().is_none())
+        || (!traveling && owned_sources != (grid.next_source_id() > 1))
+    {
         return Err(Error::new(
             "Checkpoint source IDs are incomplete: restore a compatible save",
         ));
     }
-    if owned_sources {
+    if grid.next_source_id() > 1 {
         grid.check_source_bindings(&water::Levels::new(&world.registry))
             .map_err(Error::new)?;
     }
@@ -611,6 +622,11 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
         return Err(Error::new("voxel checkpoint holds too many block entities"));
     }
     let assemblies = assembly::decode(world, &value)?;
+    if traveling != assemblies.values().any(assembly::Assembly::traveling) {
+        return Err(Error::new(
+            "Checkpoint trip metadata is incomplete: restore a matching save",
+        ));
+    }
     let (joints, _) = assembly::decode_joints(&assemblies, &value)?;
     Ok((
         grid,
@@ -3915,6 +3931,7 @@ impl Plugin for Voxel {
                 let actor = args.get("actor").and_then(Value::as_str);
                 Ok(pilot::blocked_status(self.world()?, actor))
             }
+            "assembly_trip" => assembly::travel::begin(self.world()?, assembly_id(&args)?, &args),
             "assembly_motion" => {
                 let id = assembly_id(&args)?;
                 let velocity = triple(&args, ["vx", "vy", "vz"])?.map(|v| v as f32);
@@ -4831,6 +4848,7 @@ impl Plugin for Voxel {
                     | "fragment_sphere"
                     | "assemble"
                     | "assembly_set"
+                    | "assembly_trip"
                     | "assembly_seat"
                     | "assembly_seat_remove"
                     | "dock"

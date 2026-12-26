@@ -480,6 +480,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   carved cell or outside the world). Extraction, growth and docking keep
   carved masks, parts and settled fluid, turn subcell masks with the dock
   rotation, keep plain densities, and respect signed grid bounds.
+  `assembly_trip` moves a kinematic assembly by a world offset and yaw
+  over a fixed time with an optional return. Checkpoint v7 saves both
+  the initial pose and the trip clock and verifies the current pose and
+  velocities on restore. A fresh motion, placement or authority change
+  cancels the trip. Stop before splitting, docking or starting a second trip.
   `assemble` moves only ticks in selected cells, leaving unselected ticks
   inside the box in place. Docking remaps any part ID that collides with an
   existing part in the world grid to a fresh world ID before the first

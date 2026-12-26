@@ -2,6 +2,8 @@
 //! as one kinematic body, like a ferry. Riders stand on its exact surface,
 //! edits and rays work in its local cells, block entities ride along, and
 //! docking writes it back into the main grid at the nearest quarter turn.
+pub(crate) mod travel;
+
 use crate::entities::BlockEntity;
 use crate::fracture::{rotate, surface_with};
 use crate::pilot::Seat;
@@ -187,6 +189,8 @@ pub struct Assembly {
     pub velocity: [f32; 3],
     /// Radians a second about each world axis.
     pub angular_velocity: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trip: Option<travel::Trip>,
     /// The point it turns about, in metres from its grid's low corner.
     pub pivot: [f32; 3],
     /// Block entities by local cell.
@@ -511,6 +515,10 @@ impl Assembly {
         [0, 1, 2].map(|a| r[a] + self.pivot[a])
     }
 
+    pub(crate) fn traveling(&self) -> bool {
+        self.trip.is_some()
+    }
+
     fn summary(&self, world: &World) -> Value {
         let (yaw, _) = yaw_and_lean(self.rotation);
         json!({"id":self.id,"label":self.label,"position":self.position,"rotation":self.rotation,
@@ -519,7 +527,7 @@ impl Assembly {
             "size":self.grid.size,"cells":self.cells(world),"entities":self.entities.len(),
             "authority":self.authority.name(),"incarnation":self.incarnation,
             "shape_revision":self.shape_revision,"sockets":self.sockets.len(),
-            "seats":self.seats.len(),"solver_tick":self.solver_tick})
+            "seats":self.seats.len(),"solver_tick":self.solver_tick,"trip":self.trip})
     }
 }
 
@@ -647,6 +655,7 @@ pub fn assemble(
         shape_revision: 1,
         sockets: Vec::new(),
         seats: Vec::new(),
+        trip: None,
         moved: false,
         solver_tick: 0,
     };
@@ -675,6 +684,7 @@ pub fn motion(world: &mut World, id: u64, velocity: [f32; 3], turn: f32) -> Resu
         ));
     }
     let assembly = world.assemblies.get_mut(&id).unwrap();
+    assembly.trip = None;
     assembly.velocity = velocity;
     assembly.angular_velocity = [0.0, turn.to_radians(), 0.0];
     assembly.moved = true;
@@ -690,6 +700,10 @@ pub fn place(world: &mut World, id: u64, at: [f32; 3], yaw: f32) -> Result<Value
         ));
     }
     let assembly = world.assemblies.get_mut(&id).unwrap();
+    if assembly.trip.take().is_some() {
+        assembly.velocity = [0.; 3];
+        assembly.angular_velocity = [0.; 3];
+    }
     assembly.position = at;
     assembly.rotation = yaw_rotation(yaw.to_radians());
     assembly.moved = true;
@@ -723,6 +737,7 @@ pub fn authority(world: &mut World, id: u64, next: Authority) -> Result<Value, E
     }
     let incarnation = {
         let assembly = world.assemblies.get_mut(&id).unwrap();
+        assembly.trip = None;
         assembly.authority = next;
         assembly.incarnation = assembly.incarnation.wrapping_add(1).max(1);
         assembly.velocity = [0.0; 3];
@@ -747,7 +762,11 @@ pub fn tick(world: &mut World, dt: f32) -> Vec<Value> {
             continue;
         }
         let spin = assembly.angular_velocity;
-        if dt > 0. && assembly.velocity.iter().chain(&spin).any(|v| *v != 0.0) {
+        if let Some(trip) = assembly.trip
+            && dt > 0.
+        {
+            trip.advance(assembly, dt);
+        } else if dt > 0. && assembly.velocity.iter().chain(&spin).any(|v| *v != 0.0) {
             for a in 0..3 {
                 assembly.position[a] += assembly.velocity[a] * dt;
             }
@@ -1307,6 +1326,11 @@ pub fn set(
 /// Writes it back into the main grid at the nearest quarter turn, or changes
 /// nothing and says what is in the way.
 pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
+    if get(world, id)?.traveling() {
+        return Err(Error::bad_argument(
+            "Assembly in transit: wait for its trip or stop it first",
+        ));
+    }
     let assembly = get(world, id)?.clone();
     if world
         .pilot
@@ -1460,6 +1484,11 @@ pub fn split(
         return Err(Error::bad_argument(format!(
             "A world moves at most {MAX_ASSEMBLIES} assemblies: dock one first"
         )));
+    }
+    if get(world, id)?.traveling() {
+        return Err(Error::bad_argument(
+            "Assembly in transit: wait for its trip or stop it first",
+        ));
     }
     let old = get(world, id)?.clone();
     let source = old.restore(world)?;
@@ -1669,6 +1698,7 @@ pub fn split(
         shape_revision: old.shape_revision.wrapping_add(1).max(1),
         sockets: sockets_low,
         seats: seats_low,
+        trip: None,
         moved: false,
         solver_tick: 0,
     };
@@ -1688,6 +1718,7 @@ pub fn split(
         shape_revision: 1,
         sockets: sockets_high,
         seats: seats_high,
+        trip: None,
         moved: false,
         solver_tick: 0,
     };
@@ -1786,6 +1817,9 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                 .any(|v| !v.is_finite())
         {
             return Err(Error::new("invalid checkpoint assembly"));
+        }
+        if let Some(trip) = assembly.trip {
+            trip.check(&assembly)?;
         }
         let mut assembly = assembly;
         assembly.rotation = normalized(assembly.rotation);
