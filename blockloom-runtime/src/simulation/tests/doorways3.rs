@@ -1333,17 +1333,26 @@ fn a_stationary_floor_can_start_moving_and_retire() {
     );
 }
 
-fn rotor(reverse: bool, y: f32, z: f32) -> Project {
-    let mut p = rooms(RoomFace::Back);
-    let (pivot, block) = if reverse {
-        ([20. - z, 0., 0.28], [-0.21, y, z])
-    } else {
-        ([-0.28, 0., z], [20. - z, y, 0.21])
+fn rotor(face: RoomFace, reverse: bool, y: f32, z: f32) -> Project {
+    let mut p = rooms(face);
+    let vault = |x: f32, y: f32| {
+        if face == RoomFace::Bottom {
+            [20. - z, x, -y]
+        } else {
+            [20. - z, y, x]
+        }
     };
-    for (name, at, size) in [
-        ("bar", pivot, [0.08, 1.96, 0.08]),
-        ("block", block, [0.2; 3]),
-    ] {
+    let (pivot, block) = if reverse {
+        (vault(0.28, 0.), [-0.21, y, z])
+    } else {
+        ([-0.28, 0., z], vault(0.21, y))
+    };
+    let bar = if face == RoomFace::Bottom && reverse {
+        [0.08, 0.08, 1.96]
+    } else {
+        [0.08, 1.96, 0.08]
+    };
+    for (name, at, size) in [("bar", pivot, bar), ("block", block, [0.2; 3])] {
         let mut actor = cuboid(name, at, size, BodyKind::Dynamic);
         actor.components.set_physics(Physics {
             mass: Some(1.),
@@ -1364,8 +1373,13 @@ fn spin(app: &mut App, name: &str, omega: Vec3) {
 
 #[test]
 fn a_spinning_bar_hits_between_ticks_from_either_room() {
-    for reverse in [false, true] {
-        let mut app = run(rotor(reverse, 0.79, 0.));
+    for (face, reverse) in [
+        (RoomFace::Back, false),
+        (RoomFace::Back, true),
+        (RoomFace::Bottom, false),
+        (RoomFace::Bottom, true),
+    ] {
+        let mut app = run(rotor(face, reverse, 0.79, 0.));
         let block = id(&app, "block");
         let start = pos(&app, "block");
         app.world_mut().entity_mut(block).insert(rp::Sleeping {
@@ -1386,8 +1400,15 @@ fn a_spinning_bar_hits_between_ticks_from_either_room() {
         } else {
             (bar.linear, block_speed.linear)
         };
-        let impulse = Vec3::new(b.z, b.y, -b.x);
-        assert!(impulse.x > 1., "reverse {reverse}: {bar:?} {block_speed:?}");
+        let impulse = if face == RoomFace::Bottom {
+            Vec3::new(b.y, -b.z, -b.x)
+        } else {
+            Vec3::new(b.z, b.y, -b.x)
+        };
+        assert!(
+            impulse.x > 1.,
+            "{face:?}, reverse {reverse}: {bar:?} {block_speed:?}"
+        );
         assert!((a + impulse).length() < 0.001, "{a:?} {impulse:?}");
         assert!(!app.world().get::<rp::Sleeping>(block).unwrap().sleeping);
         let events = app
@@ -1399,13 +1420,22 @@ fn a_spinning_bar_hits_between_ticks_from_either_room() {
         let hit = events[0].seen_by("bar").unwrap().payload.unwrap();
         assert!((hit.impulse - impulse.length()).abs() < 0.001, "{hit:?}");
         assert_eq!(hit.points.len(), 2);
+        assert!(
+            hit.points.iter().all(|p| p.separation.abs() < 0.0001),
+            "{face:?}, reverse {reverse}: {hit:?}"
+        );
         // At first touch the top near corner is one bar half-width from its axis.
         let corner = Vec2::new(0.39, 0.89);
         let angle = corner.x.atan2(corner.y) - (0.04 / corner.length()).asin();
         let remaining = (1. - angle / std::f32::consts::FRAC_PI_4) / 60.;
         let end = start + block_speed.linear * remaining;
         assert!(pos(&app, "block").distance(end) < 0.005, "{end:?}");
-        assert!((Vec3::from(hit.normal).y + angle.sin()).abs() < 0.001);
+        let up = if face == RoomFace::Bottom && reverse {
+            -Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        assert!((Vec3::from(hit.normal).dot(up) + angle.sin()).abs() < 0.001);
         assert!(
             Vec3::from(hit.normal).dot(hit.relative_velocity.into()) < -10.,
             "{hit:?}"
@@ -1413,7 +1443,7 @@ fn a_spinning_bar_hits_between_ticks_from_either_room() {
         assert!(
             hit.points
                 .iter()
-                .all(|p| p.point[1] > 0.68 && p.point[1] < 0.90),
+                .all(|p| (0.68..0.90).contains(&Vec3::from(p.point).dot(up))),
             "{hit:?}"
         );
     }
@@ -1429,7 +1459,7 @@ fn a_rotational_bound_alone_cannot_generate_contacts() {
         // The free spin would reach this block, but the 45-degree step cap stops it.
         (-64., 0.15, 0.),
     ] {
-        let mut app = run(rotor(false, y, z));
+        let mut app = run(rotor(RoomFace::Back, false, y, z));
         spin(&mut app, "bar", omega * Vec3::Z);
         app.update();
         assert_eq!(speed(&app, "block").linear, Vec3::ZERO);
@@ -1509,7 +1539,7 @@ fn a_child_sweeps_about_the_compound_mass_centre() {
 
 #[test]
 fn a_torque_impulse_can_start_a_sweep_in_the_same_tick() {
-    let mut app = run(rotor(false, 0.79, 0.));
+    let mut app = run(rotor(RoomFace::Back, false, 0.79, 0.));
     let bar = id(&app, "bar");
     app.world_mut().entity_mut(bar).insert(rp::ExternalImpulse {
         torque_impulse: -Vec3::Z * 14.,

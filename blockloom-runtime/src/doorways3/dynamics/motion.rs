@@ -1,5 +1,11 @@
 use super::*;
-use bevy_rapier3d::rapier::parry::query::{self, NonlinearRigidMotion};
+use bevy_rapier3d::rapier::parry::query::{
+    self, NonlinearRigidMotion,
+    sat::{
+        cuboid_cuboid_find_local_separating_edge_twoway as edge_gap,
+        cuboid_cuboid_find_local_separating_normal_oneway as face_gap,
+    },
+};
 
 // All positions and velocities in a sweep use the first room's frame.
 pub(super) struct Sweep<'a> {
@@ -68,12 +74,24 @@ impl<'a> Sweep<'a> {
         }
         let speed = spin + (self.motion.linvel - other.motion.linvel).length();
         let (a, b) = (self.shape.shape(), other.shape.shape());
+        let boxes = a.as_cuboid().zip(b.as_cuboid());
         let mut t = 0.;
         for _ in 0..64 {
-            let Ok(distance) = query::distance(&self.pose(t), a, &other.pose(t), b) else {
+            let (pa, pb) = (self.pose(t), other.pose(t));
+            let distance = if let Some((a, b)) = boxes {
+                // A closest corner pair can overestimate the gap along parallel edges.
+                // Advance by a separating plane instead, as in the box manifold.
+                let ab = pa.inverse() * pb;
+                face_gap(a, b, &ab)
+                    .0
+                    .max(face_gap(b, a, &ab.inverse()).0)
+                    .max(edge_gap(a, b, &ab).0)
+            } else if let Ok(distance) = query::distance(&pa, a, &pb, b) {
+                distance.distance
+            } else {
                 break;
             };
-            let gap = distance.distance - skin;
+            let gap = distance - skin;
             if gap <= SLOP * 0.1 || (t == 0. && gap <= SLOP) {
                 return Some(t);
             }
