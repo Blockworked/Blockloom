@@ -7,6 +7,8 @@
 
 pub(crate) mod patch;
 mod sync;
+#[cfg(test)]
+mod wet;
 pub(crate) use sync::GridClock;
 
 pub use crate::shape::Shape;
@@ -1863,11 +1865,21 @@ impl Grid {
 
     /// The first carved cell from `lo` to `hi` (inclusive) that holds water.
     pub fn wet_in(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<[i32; 3]> {
+        let inside = |cell: &[i32; 3]| (0..3).all(|a| (lo[a]..=hi[a]).contains(&cell[a]));
+        let (&first, contents) = self.contents.first_key_value()?;
+        if contents.water.is_some() && inside(&first) {
+            return Some(first);
+        }
+        if lo == hi {
+            return self.contents.get(&lo)?.water.map(|_| lo);
+        }
+        if (0..3).any(|a| lo[a] > hi[a]) {
+            return None;
+        }
+        // Lexicographic bounds skip distant keys but still include other y and z rows.
         self.contents
-            .iter()
-            .find(|(cell, contents)| {
-                contents.water.is_some() && (0..3).all(|a| (lo[a]..=hi[a]).contains(&cell[a]))
-            })
+            .range(lo..=hi)
+            .find(|(cell, contents)| contents.water.is_some() && inside(cell))
             .map(|(&cell, _)| cell)
     }
 

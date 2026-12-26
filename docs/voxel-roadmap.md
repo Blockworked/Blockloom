@@ -747,3 +747,40 @@ case went from 4 ns for skipped work to 314 ns to schedule three
 cells. The oversized guard took 6 ns. Full plugin Fill including
 mesh effects took 0.240 ms p95 for one cell and 0.243 ms for the
 clipped equivalent, measured separately from the scheduling loop.
+
+## Protecting water during distant edits
+
+The legacy set, fill, sphere and break operations refuse a whole-cell
+edit that could spill pocket water. The sphere guard covers every
+corner of its bounding box. A single-cell check now looks up that
+key. Larger boxes search the ordered interval and check all three
+coordinates. The first wet cell in x, y, z order still wins.
+No water index needs updating after a transfer, a flow step or a restore.
+
+```sh
+cargo test --locked -p blockloom-voxel --release --lib -- grid::wet:: --include-ignored --test-threads 1 --nocapture
+cargo test --locked -p blockloom-voxel --test subvoxels -- water_in_a_carved_channel
+```
+
+For study 370, compare the scan in `8fdc8f87` with the new check.
+The trial prints first, p50 and p95 times in ns. Four alternating
+release runs per build on Linux, Core Ultra 9 275HX, used both x and z
+insertion orders and 30 timed pairs after warmup. These are medians
+of the eight runs for a distant point with lighting off. Full edits
+include building mesh effects inside the plugin.
+
+| Carved cells | Wet | Full edit p50 in ms, before / after | Full edit p95 in ms, before / after |
+| ---: | ---: | ---: | ---: |
+| 0 | 0% | 0.338 / 0.323 | 0.518 / 0.502 |
+| 1,000 | 1% | 0.637 / 0.623 | 0.822 / 0.811 |
+| 10,000 | 1% | 0.757 / 0.712 | 0.948 / 0.901 |
+| 100,000 | 0% | 1.856 / 0.800 | 2.161 / 0.976 |
+| 100,000 | 1% | 1.829 / 0.799 | 2.116 / 0.983 |
+| 100,000 | 100% | 2.210 / 0.793 | 2.493 / 0.975 |
+
+With 100,000 cells and 1% wet, the point check alone took 948,864 /
+313 ns p95. A first-key hit took 6.90 / 7.34 ns p50. A thin stripe
+spanning the whole x range still visited most entries and took 0.427 /
+0.445 ms p95. Tests compare exact hits with the scan across signed
+seams, reversed bounds, flow, eviction, section replacement and reload.
+Rejected edits leave the saved state unchanged.

@@ -418,6 +418,7 @@ fn water_in_a_carved_channel_splits_and_joins_without_loss() {
     assert_eq!(volume(&m), [(48, 24)]);
 
     // Writing over the cell, or filling the channel, would spill it.
+    let saved = call(&m, "world.save", json!({}));
     assert!(refused(&m, "set", at(json!({"material":"air"}))));
     assert!(refused(&m, "uncarve", at(json!({}))));
     assert!(refused(
@@ -425,6 +426,21 @@ fn water_in_a_carved_channel_splits_and_joins_without_loss() {
         "fill",
         json!({"x1":3,"y1":3,"z1":3,"x2":5,"y2":5,"z2":5,"material":"stone"})
     ));
+    // The sphere guard protects the entire bounding box, including corners.
+    assert!(refused(
+        &m,
+        "sphere",
+        json!({"x":3,"y":3,"z":3,"radius":1,"material":"air"})
+    ));
+    assert!(refused(
+        &m,
+        "break",
+        json!({"x":4.25,"y":6,"z":4.25,"dx":0,"dy":-1,"dz":0,"reach":3})
+    ));
+    assert_eq!(call(&m, "world.save", json!({})), saved);
+    let neighbor = call(&m, "set", json!({"x":4,"y":4,"z":5,"material":"stone"}));
+    assert_eq!(neighbor["changed"], 1);
+    assert_eq!(volume(&m), [(48, 24)]);
     // Draining it first lets the edit through.
     let drained = call(&m, "drain", at(json!({"sx":2,"sy":1,"sz":3})));
     assert_eq!(drained["volume"], 24);
