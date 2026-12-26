@@ -1307,6 +1307,8 @@ A 2D world starts it with its own defaults.
 | `grabbable.enabled` | switch | `true` | Whether a hand can pick it up right now. |
 | `grabbable.hold` | one of `Physics`, `Exact` | `Physics` | **Follows** |
 | `grabbable.reach` | number 0 to 2 (m) | `0.07999999821186066` | How close the hand has to come to its surface. |
+| `grabbable.far` | number 0 to 100 (m) | `0.0` | **Comes from** How far away a hand can point at it and squeeze to have it fly there. At 0 it takes a touch. |
+| `grabbable.other_hand` | one of `Takes`, `Steers`, `Shares` | `Takes` |  |
 | `grabbable.snap` | switch | `false` | Sit in the hand at the grip point instead of where the hand closed on it: tools, handles, guns. |
 | `grabbable.grip_position` | x y z (m) | `[0.0,0.0,0.0]` | **Grip at** Used when `snap` is set. The point the hand holds, in the actor's own frame. |
 | `grabbable.grip_rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Grip turn** Used when `snap` is set. How it turns in the hand. At 0 its -Z points out of the front of the fist, the way a held sword does. |

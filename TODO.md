@@ -2062,7 +2062,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       How it gets around is the game's, in blocks or scripts, or the optional
       `VrSticks` component's: walking, snap or smooth turns and teleport (see
       Getting around in `docs/architecture/vr.md`).
-      Open: two-handed holds, a LAN guest's head and hands.
+      Two hands can hold one thing, and things can be called from afar.
+      Open: a LAN guest's head and hands.
 - [ ] Blocks and scripts (sampled on the fixed tick so VM and codegen
       agree, same rule as other reporters): `is headset connected?`,
       `headset x/y/z`, `controller _ pressed?`, `controller _ position`,
@@ -2076,6 +2077,7 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       `recenter VR player`. Buttons come through input actions. Teleporting is
       blocks (`aim VR teleport`, `make the aimed VR teleport`) or the optional
       `VrSticks` component, with `set VR player's _ to _` for comfort menus.
+      Grabbing adds `this VR _ can grab` and `make VR _ call _`.
       The `vr-starter` template has all of it.
 - [ ] Performance and comfort (numbers on existing machinery, no new
       pipeline): the XR runtime owns frame pacing (72/90/120 Hz by

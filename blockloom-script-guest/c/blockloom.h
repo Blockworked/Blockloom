@@ -11,7 +11,7 @@
 typedef unsigned int u32;
 typedef int i32;
 
-#define BL_ABI_VERSION 55u
+#define BL_ABI_VERSION 56u
 #define BL_OK 0u
 #define BL_TOO_LONG 2u
 

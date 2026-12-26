@@ -163,3 +163,45 @@ fn the_vr_starters_gloves_sit_on_the_hands_and_close_with_the_grip() {
     assert_eq!(sight(&left), Visibility::Hidden);
     assert_eq!(sight(&game.named("Left fingers")), Visibility::Hidden);
 }
+
+#[test]
+fn the_vr_starters_toys_come_when_called_and_the_bat_points_ahead() {
+    let mut game = starter(0.0, 0.0);
+    let cube = game.named("Cube");
+    // From up and behind, looking down at the cube over the bare table edge.
+    let from = game.place(&cube) - game.origin() + Vec3::new(-0.6, 0.9, 1.4);
+    let way = (game.place(&cube) - game.origin() - from).normalize();
+    let call = |grip: f32| Headset {
+        hand: from.to_array(),
+        points: way.to_array(),
+        grip,
+        ..RESTING
+    };
+    game.tick(call(0.0));
+    let picked = blockloom_core::grab::reachable((0, blockloom_core::grab::Hand::Right));
+    assert_eq!(picked, cube);
+    for _ in 0..90 {
+        game.tick(call(1.0));
+    }
+    let held = || blockloom_core::grab::held((0, blockloom_core::grab::Hand::Right));
+    assert_eq!(held(), cube);
+    game.tick(call(0.0));
+
+    let bat = game.named("Bat");
+    let lying = game.place(&bat) - game.origin();
+    let take = |hand: Vec3, grip: f32| Headset {
+        hand: hand.to_array(),
+        grip,
+        ..RESTING
+    };
+    game.tick(take(lying, 0.0));
+    game.tick(take(lying, 1.0));
+    assert_eq!(held(), bat);
+    let up = Vec3::new(0.0, 1.5, -0.4);
+    for _ in 0..40 {
+        game.tick(take(up, 1.0));
+    }
+    // Its far end stands out of the front of the fist.
+    let middle = game.place(&bat) - game.origin();
+    assert!(middle.distance(up - Vec3::Z * 0.32) < 0.05, "{middle}");
+}

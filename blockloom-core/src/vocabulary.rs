@@ -491,13 +491,13 @@ pub const BLOCKS: &[BlockSpec] = &[
     BlockSpec {
         r#type: "WhenGrabbed",
         category: "Events",
-        purpose: "Runs in this actor each time a VR hand picks it up (Grabbed) or lets it go (Released). Needs a Grabbable component. `actor in VR hand` says which hand holds it. Raised on the fixed tick the hand closes or opens.",
+        purpose: "Runs in this actor each time a VR hand picks it up (Grabbed), lets it go (Released), or could pick it up if it closed (InReach, then OutOfReach): glow or rumble then to show what a hand would take. Needs a Grabbable component. `actor in VR hand` says which hand holds it. Raised on the fixed tick; a second hand on the same actor is not news.",
         header: true,
         three_d: true,
         slots: NO_SLOTS,
         dropdowns: &[Dropdown {
             field: "phase",
-            options: &["Grabbed", "Released"],
+            options: &["Grabbed", "Released", "InReach", "OutOfReach"],
         }],
         strings: NO_STRINGS,
         bools: NO_BOOLS,

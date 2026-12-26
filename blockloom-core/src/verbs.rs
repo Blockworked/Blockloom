@@ -769,7 +769,30 @@ pub static VERBS: &[VerbSpec] = &[
         label: "make VR {hand} grab {actor}",
         category: "events",
         section: "VR",
-        purpose: "Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens. Does nothing without a headset.",
+        purpose: "Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens, and nobody else's does any more. Does nothing without a headset.",
+        icon: "hand",
+        args: &[VR_HAND, ACTOR],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "vr_reachable",
+        label: "actor VR {hand} can grab",
+        category: "events",
+        section: "VR",
+        purpose: "The id of the Grabbable actor a VR hand would pick up if it closed now, by touch or from afar, or empty for none.",
+        icon: "hand",
+        args: &[VR_HAND],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_vr_reachable,
+        },
+    },
+    VerbSpec {
+        name: "vr_call",
+        label: "make VR {hand} call {actor}",
+        category: "events",
+        section: "VR",
+        purpose: "Has a Grabbable actor fly to a VR hand from wherever it is, colliding on the way. The hand catches it by closing its grip; it falls when it can't get there or nobody catches it. For calling things with a flick, a word or a button.",
         icon: "hand",
         args: &[VR_HAND, ACTOR],
         shape: Shape::Statement,
@@ -1077,9 +1100,18 @@ fn read_vr_setting(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     )))
 }
 
-fn read_vr_holding(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    let hand = crate::grab::Hand::parse(&args[0].as_text());
-    Ok(Evaluated::Text(crate::grab::held(hand)))
+/// The hand of the player whose blocks these are.
+fn whose(me: &str, hand: &Evaluated) -> crate::grab::Whose {
+    let hand = crate::grab::Hand::parse(&hand.as_text());
+    (crate::vr_player::seat_of(me), hand)
+}
+
+fn read_vr_reachable(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Text(crate::grab::reachable(whose(me, &args[0]))))
+}
+
+fn read_vr_holding(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Text(crate::grab::held(whose(me, &args[0]))))
 }
 
 fn read_vr_held(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
@@ -1089,8 +1121,10 @@ fn read_vr_held(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
 }
 
 fn read_vr_holder(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    let hand = crate::grab::holder(&args[0].as_text());
-    Ok(Evaluated::Text(hand.map_or("", |h| h.name()).to_owned()))
+    let holder = crate::grab::holder(&args[0].as_text());
+    Ok(Evaluated::Text(
+        holder.map_or("", |(_, hand)| hand.name()).to_owned(),
+    ))
 }
 
 fn read_lan_game_count(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {

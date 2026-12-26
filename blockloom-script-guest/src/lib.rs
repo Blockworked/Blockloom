@@ -54,7 +54,7 @@ pub const WIT_PACKAGE: &str = "blockloom:script@0.2.0";
 
 /// The numeric ABI this binding lowers to. Matches `abi::ABI_VERSION`; the
 /// core drift test refuses a mismatch.
-pub const ABI_VERSION: u32 = 55;
+pub const ABI_VERSION: u32 = 56;
 
 /// What a host call answered. Anything but `OK` leaves the out-parameter
 /// untouched.

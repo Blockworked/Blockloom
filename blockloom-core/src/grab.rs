@@ -58,6 +58,9 @@ pub enum GrabPhase {
     #[default]
     Grabbed,
     Released,
+    /// A hand could pick it up now, by touch or from afar.
+    InReach,
+    OutOfReach,
 }
 
 impl GrabPhase {
@@ -65,6 +68,8 @@ impl GrabPhase {
         match self {
             GrabPhase::Grabbed => "grabbed",
             GrabPhase::Released => "let go",
+            GrabPhase::InReach => "in reach",
+            GrabPhase::OutOfReach => "out of reach",
         }
     }
 
@@ -72,6 +77,8 @@ impl GrabPhase {
         match word.trim().to_ascii_lowercase().as_str() {
             "grabbed" => Some(GrabPhase::Grabbed),
             "let go" | "released" => Some(GrabPhase::Released),
+            "in reach" => Some(GrabPhase::InReach),
+            "out of reach" => Some(GrabPhase::OutOfReach),
             _ => None,
         }
     }
@@ -88,6 +95,18 @@ pub enum HoldMode {
     Exact,
 }
 
+/// What the player's other hand does to an actor the first one holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
+pub enum OtherHand {
+    /// Takes it from the first.
+    #[default]
+    Takes,
+    /// Turns it while the first keeps hold: a rifle, a bat, a broom.
+    Steers,
+    /// Carries it as much as the first does: a box, a wheel, a big sword.
+    Shares,
+}
+
 /// Lets a VR hand pick the actor up with its grip and throw it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(default)]
@@ -99,6 +118,11 @@ pub struct GrabbableSpec {
     /// How close the hand has to come to its surface.
     #[schema(unit = "m", min = 0, max = 2, step = 0.01)]
     pub reach: f32,
+    /// How far away a hand can point at it and squeeze to have it fly there.
+    /// At 0 it takes a touch.
+    #[schema(label = "Comes from", unit = "m", min = 0, max = 100, step = 0.5)]
+    pub far: f32,
+    pub other_hand: OtherHand,
     /// Sit in the hand at the grip point instead of where the hand closed on
     /// it: tools, handles, guns.
     pub snap: bool,
@@ -120,6 +144,8 @@ impl Default for GrabbableSpec {
             enabled: true,
             hold: HoldMode::Physics,
             reach: 0.08,
+            far: 0.0,
+            other_hand: OtherHand::Takes,
             snap: false,
             grip_position: [0.0; 3],
             grip_rotation: [0.0; 3],
@@ -135,6 +161,7 @@ fn finite(value: f32, fallback: f32) -> f32 {
 impl GrabbableSpec {
     pub fn normalize(&mut self) {
         self.reach = finite(self.reach, 0.08).clamp(0.0, 2.0);
+        self.far = finite(self.far, 0.0).clamp(0.0, 100.0);
         self.throw = finite(self.throw, 1.0).clamp(0.0, 5.0);
         for v in self.grip_position.iter_mut().chain(&mut self.grip_rotation) {
             *v = finite(*v, 0.0);
@@ -238,6 +265,70 @@ impl Pose {
     pub fn relative(&self, world: &Pose) -> Pose {
         self.inverse().then(world)
     }
+}
+
+/// Two hands this close on an actor say nothing about which way it points;
+/// by the second number they decide it wholly.
+const TOO_CLOSE: (f32, f32) = (0.03, 0.12);
+
+/// Where an actor held by both of a player's hands goes. Each is where the
+/// hand is and where the actor sat in it when it closed; `first` is the one
+/// that had it first.
+///
+/// The two places they hold can only be brought onto the line between the
+/// hands, since hands move apart and the actor doesn't stretch.
+pub fn between_hands(how: OtherHand, first: (&Pose, &Pose), second: (&Pose, &Pose)) -> Pose {
+    let one = first.0.then(first.1);
+    if how == OtherHand::Takes {
+        return second.0.then(second.1);
+    }
+    let two = second.0.then(second.1);
+    // The two holds in the actor's own frame.
+    let (here, there) = (first.1.inverse().position, second.1.inverse().position);
+    let (rotation, held, hand) = match how {
+        OtherHand::Shares => (
+            one.rotation.slerp(two.rotation, 0.5),
+            here.midpoint(there),
+            first.0.position.midpoint(second.0.position),
+        ),
+        _ => (one.rotation, here, first.0.position),
+    };
+    let along = there - here;
+    let wanted = second.0.position - first.0.position;
+    let sure = (along.length().min(wanted.length()) - TOO_CLOSE.0) / (TOO_CLOSE.1 - TOO_CLOSE.0);
+    let swing = match ((rotation * along).try_normalize(), wanted.try_normalize()) {
+        (Some(from), Some(to)) => {
+            Quat::IDENTITY.slerp(Quat::from_rotation_arc(from, to), sure.clamp(0.0, 1.0))
+        }
+        _ => Quat::IDENTITY,
+    };
+    let rotation = (swing * rotation).normalize();
+    Pose::new(hand - rotation * held, rotation)
+}
+
+/// How far off its pointing line a hand still means an actor, as the sine of
+/// the angle: about 12 degrees, plus the actor's own size.
+const POINT_SPREAD: f32 = 0.2;
+
+/// How well a hand at `from` pointing `along` (one long) picks out something
+/// at `centre`, `size` across from its middle: lower is better, `None` when
+/// it doesn't.
+pub fn pointed_at(from: Vec3, along: Vec3, centre: Vec3, size: f32, far: f32) -> Option<f32> {
+    let to = centre - from;
+    let ahead = to.dot(along);
+    if ahead <= 0.0 || ahead - size > far {
+        return None;
+    }
+    let aside = (to - along * ahead).length();
+    let off = (aside - size).max(0.0) / to.length();
+    // Of two on the line, the one nearer its middle, then the nearer one.
+    (off <= POINT_SPREAD).then(|| off + 0.1 * aside / to.length() + 0.001 * ahead)
+}
+
+/// How fast something called from afar comes, metres a second: slower as it
+/// arrives, so it can be seen and caught.
+pub fn come_speed(distance: f32) -> f32 {
+    (distance * 8.0).clamp(1.5, 12.0)
 }
 
 /// The fastest a held body is pulled towards the hand, so a hand that
@@ -363,38 +454,49 @@ pub fn throw_velocity(
     ((linear + angular.cross(arm)) * scale, angular * scale)
 }
 
+/// Whose hand: the player's seat (0 is this machine's own) and which one.
+pub type Whose = (u8, Hand);
+
+/// What the players' hands hold and could pick up, by actor id. The hand
+/// that had an actor first comes first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Holding {
+    pub held: Vec<(Whose, String)>,
+    pub reachable: Vec<(Whose, String)>,
+}
+
 thread_local! {
-    // What each hand holds, by actor id: the authority sets it each tick and
-    // the reporters read it, on the simulation's own thread.
-    static HELD: RefCell<[String; 2]> = const { RefCell::new([String::new(), String::new()]) };
+    // The authority sets it each tick and the reporters read it, on the
+    // simulation's own thread.
+    static HOLDING: RefCell<Holding> = RefCell::default();
 }
 
-/// Notes what the two hands hold now.
-pub fn publish_held(left: &str, right: &str) {
-    HELD.with(|held| {
-        let mut held = held.borrow_mut();
-        if held[0] != left {
-            held[0] = left.to_owned();
-        }
-        if held[1] != right {
-            held[1] = right.to_owned();
-        }
-    });
+/// Notes what the hands hold now.
+pub fn publish(now: Holding) {
+    HOLDING.with(|slot| *slot.borrow_mut() = now);
 }
 
-/// The id of what `hand` holds, empty for nothing.
-pub fn held(hand: Hand) -> String {
-    HELD.with(|held| held.borrow()[hand.index()].clone())
+fn of(list: &[(Whose, String)], whose: Whose) -> String {
+    let found = list.iter().find(|(who, _)| *who == whose);
+    found.map(|(_, id)| id.clone()).unwrap_or_default()
 }
 
-/// The hand holding actor `id`, if one is.
-pub fn holder(id: &str) -> Option<Hand> {
-    if id.is_empty() {
-        return None;
-    }
-    HELD.with(|held| {
-        let held = held.borrow();
-        Hand::BOTH.into_iter().find(|hand| held[hand.index()] == id)
+/// The id of what a hand holds, empty for nothing.
+pub fn held(whose: Whose) -> String {
+    HOLDING.with(|slot| of(&slot.borrow().held, whose))
+}
+
+/// The id of what a hand would pick up if it closed, empty for nothing.
+pub fn reachable(whose: Whose) -> String {
+    HOLDING.with(|slot| of(&slot.borrow().reachable, whose))
+}
+
+/// The hand holding actor `id`, if one is: the first, of two.
+pub fn holder(id: &str) -> Option<Whose> {
+    HOLDING.with(|slot| {
+        let slot = slot.borrow();
+        let found = slot.held.iter().find(|(_, held)| held == id);
+        found.map(|(whose, _)| *whose)
     })
 }
 
@@ -510,12 +612,18 @@ mod tests {
 
     #[test]
     fn reporters_know_who_holds_what() {
-        publish_held("a1", "");
-        assert_eq!(held(Hand::Left), "a1");
-        assert_eq!(holder("a1"), Some(Hand::Left));
+        let left = (0, Hand::Left);
+        publish(Holding {
+            held: vec![(left, "a1".into()), ((1, Hand::Left), "a2".into())],
+            reachable: vec![((0, Hand::Right), "a3".into())],
+        });
+        assert_eq!(held(left), "a1");
+        assert_eq!(held((1, Hand::Left)), "a2");
+        assert_eq!(holder("a1"), Some(left));
         assert_eq!(holder(""), None);
-        assert_eq!(holder("a2"), None);
-        publish_held("", "");
+        assert_eq!(reachable((0, Hand::Right)), "a3");
+        assert_eq!(reachable(left), "");
+        publish(Holding::default());
     }
 
     #[test]
@@ -524,5 +632,78 @@ mod tests {
         assert_eq!(Hand::parse("right hand"), Hand::Right);
         assert_eq!(GrabPhase::parse("let go"), Some(GrabPhase::Released));
         assert_eq!(GrabPhase::parse("Grabbed"), Some(GrabPhase::Grabbed));
+    }
+
+    /// A stick along z held near its end by the first hand and further along
+    /// by the second, as each closed on it.
+    fn stick(first: Vec3, second: Vec3) -> (Pose, Pose, Pose) {
+        let actor = Pose::IDENTITY;
+        let hands = [first, second].map(|at| Pose::new(at, Quat::from_rotation_y(0.4)));
+        (actor, hands[0].relative(&actor), hands[1].relative(&actor))
+    }
+
+    #[test]
+    fn a_second_hand_changes_nothing_until_it_moves() {
+        let (a, b) = (Vec3::new(0.0, 0.0, 0.3), Vec3::new(0.0, 0.0, -0.3));
+        let (actor, one, two) = stick(a, b);
+        let turn = Quat::from_rotation_y(0.4);
+        for how in [OtherHand::Steers, OtherHand::Shares] {
+            let at = between_hands(
+                how,
+                (&Pose::new(a, turn), &one),
+                (&Pose::new(b, turn), &two),
+            );
+            assert!(close(at.position, actor.position), "{how:?} {at:?}");
+            assert!(at.rotation.abs_diff_eq(actor.rotation, 1e-4));
+        }
+    }
+
+    #[test]
+    fn a_steering_hand_points_it_and_the_first_keeps_its_hold() {
+        let (a, b) = (Vec3::new(0.0, 0.0, 0.3), Vec3::new(0.0, 0.0, -0.3));
+        let (_, one, two) = stick(a, b);
+        let turn = Quat::from_rotation_y(0.4);
+        // The second hand goes up and further off than the stick is long.
+        let up = a + Vec3::new(0.0, 0.8, 0.0);
+        let at = between_hands(
+            OtherHand::Steers,
+            (&Pose::new(a, turn), &one),
+            (&Pose::new(up, turn), &two),
+        );
+        assert!(close(at.rotation * Vec3::NEG_Z, Vec3::Y), "{at:?}");
+        assert!(close(at.then(&one.inverse()).position, a));
+    }
+
+    #[test]
+    fn a_shared_box_sits_midway_between_the_hands() {
+        let (a, b) = (Vec3::new(-0.3, 0.0, 0.0), Vec3::new(0.3, 0.0, 0.0));
+        let (_, one, two) = stick(a, b);
+        let turn = Quat::from_rotation_y(0.4);
+        let lift = Vec3::new(0.0, 1.0, 0.0);
+        let at = between_hands(
+            OtherHand::Shares,
+            (&Pose::new(a + lift, turn), &one),
+            (&Pose::new(b + lift + Vec3::X * 0.2, turn), &two),
+        );
+        assert!(close(at.position, Vec3::new(0.1, 1.0, 0.0)), "{at:?}");
+        // Hands brought together don't spin it.
+        let together = between_hands(
+            OtherHand::Shares,
+            (&Pose::new(lift, turn), &one),
+            (&Pose::new(lift + Vec3::Y * 0.01, turn), &two),
+        );
+        assert!(together.rotation.abs_diff_eq(Quat::IDENTITY, 1e-3));
+    }
+
+    #[test]
+    fn a_hand_picks_out_what_it_points_at() {
+        let from = Vec3::Y;
+        let ahead = |at: Vec3| pointed_at(from, Vec3::NEG_Z, at, 0.1, 5.0);
+        let on = ahead(Vec3::new(0.0, 1.0, -3.0)).unwrap();
+        let beside = ahead(Vec3::new(0.4, 1.0, -3.0)).unwrap();
+        assert!(on < beside);
+        assert_eq!(ahead(Vec3::new(2.0, 1.0, -3.0)), None);
+        assert_eq!(ahead(Vec3::new(0.0, 1.0, 3.0)), None, "behind the hand");
+        assert_eq!(ahead(Vec3::new(0.0, 1.0, -6.0)), None, "too far");
     }
 }

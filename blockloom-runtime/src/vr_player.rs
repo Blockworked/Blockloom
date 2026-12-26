@@ -164,7 +164,7 @@ fn rebase(
         }
         part.velocity = path.velocity().0.to_array();
     }
-    blockloom_core::sense::publish_vr(vr);
+    blockloom_core::sense::publish_vr(0, vr);
 }
 
 /// Takes the settings a comfort menu changed, on the simulation and on the
@@ -278,7 +278,7 @@ pub fn aim(
     let filter = QueryFilter {
         triggers: TriggerPolicy::Ignore,
         // Not what the player carries.
-        exclude_actors: held.0.iter().flatten().map(|h| h.actor.clone()).collect(),
+        exclude_actors: held.actors().map(str::to_owned).collect(),
         ..QueryFilter::as_actor(actor)
     };
     let ray = |from: Vec3, to: Vec3| {

@@ -669,10 +669,12 @@ impl Walls<'_, '_> {
         let hits = self.queries.scope(engine.contact_ticks, || {
             query::dispatch(&request, &filter, 16).hits
         });
-        let held = self.held.as_ref().map(|held| &held.0);
         let theirs = |id: &str| {
             id == space.actor
-                || held.is_some_and(|held| held.iter().flatten().any(|hold| hold.actor == id))
+                || self
+                    .held
+                    .as_ref()
+                    .is_some_and(|held| held.actors().any(|held| held == id))
                 || engine.actor(id).is_some_and(|actor| {
                     let parts = &actor.components;
                     parts.character_controller().is_some()

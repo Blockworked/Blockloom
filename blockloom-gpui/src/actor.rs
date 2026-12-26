@@ -223,7 +223,7 @@ fn effect_rows(registry: &mut Registry) {
         "hand",
         vec![
             label("WHEN I'M"),
-            dropdown("phase", &["Grabbed", "Released"]),
+            dropdown("phase", &["Grabbed", "Released", "InReach", "OutOfReach"]),
             label("IN VR"),
         ],
     );

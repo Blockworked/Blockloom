@@ -339,23 +339,41 @@ authority, after forces. It reads each hand from `Sensors.vr`, which the
 client sends like any other input: position, grip rotation, and how far the
 grip and trigger are squeezed. A grip past 0.7 closes the hand and below 0.35
 opens it. Closing picks up the nearest enabled grabbable within its reach,
-measured to its colliders (or its look's box with none); the other hand drops
-it first if it held it. Opening throws it with the hand's velocity over the
+measured to its colliders (or its look's box with none). Opening throws it with the hand's velocity over the
 last 0.1 s, fitted by least squares (`HandPath`), and the hand's spin, which
 also swings the body's centre around the wrist (`throw_velocity`). Losing
 tracking, a disabled or detached component, or a deleted actor drops it
 without a throw. A held child of another actor is placed in its parent's
 frame.
 
-`HeldNow` says what each hand holds and where it sits in the grip. The
+**Both hands on one actor** (`other_hand`). `Takes` moves it to the second hand
+and is what a game gets without asking. `Steers` keeps it in the first and turns
+it towards the second: a rifle, a bat, a broom. `Shares` carries it midway
+between them: a box, a wheel. `between_hands` puts the two places they hold on the
+line between the hands, which it can't always meet exactly, since hands move
+apart and the actor doesn't stretch. When one lets go the other keeps it where it
+is, and the last one throws it.
+
+**From afar** (`far`, off at 0). A hand that touches nothing and closes while it
+points at such an actor, with nothing solid between, calls it: it flies there,
+collides on the way, and the hand has it once it arrives. Opening the grip lets
+it fall. `make VR [hand] call [actor]` does the same for anything, to an open hand
+as well, so a flick, a word or a button of the game's own can do the calling.
+
+**What a hand would take** if it closed now is `actor VR [hand] can grab`, and
+actors hear `when I'm [InReach / OutOfReach] in VR`. The engine shows nothing by
+itself; a game glows, grows or rumbles there.
+
+`HeldNow` says whose hands are on what, and where it sits in each grip. The
 server sends it in `ServerTick.held` when it changes. A headset's drawing
 world draws a held actor in the hand from the hand's newest pose
 (`xr/held.rs`), so it never trails by the tick and the server's
 interpolation; where the simulation's body is held back by more than 5 cm
 (against a wall), the drawing slides to the body, wholly at 25 cm.
 
-Games hear `when I'm [grabbed / let go] in VR` (`Event::Grab`, scripts'
-`EVENT_GRAB`, subject `grabbed`/`let go`, detail the hand) and read `actor in
+Games hear `when I'm [Grabbed / Released] in VR` (`Event::Grab`, scripts'
+`EVENT_GRAB`, the phase's name as subject, the hand as detail), once for two
+hands on one actor, and read `actor in
 VR [hand]`, `is [actor] held in VR?` and `VR hand holding [actor]`
 (`grab::held`, `grab::holder`, kept per thread on the authority). `make VR [hand] grab [actor]` puts one in a hand
 from anywhere; `make VR [hand] let go` drops it, and that hand picks nothing
@@ -377,7 +395,7 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 
 - Speech bubbles are flat, so they are on the flat panel rather than over their
   actor. The keyboard has one layout (US letters and common signs).
-- Hand tracking. Two hands on one held actor (the second takes it).
+- Hand tracking.
 - Only the local player's hands: a LAN guest in VR sends none yet.
 - Transparent meshes are drawn for each eye, and a browser draws every mesh
   twice: WebGPU has no multiview.

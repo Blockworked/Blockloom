@@ -10,7 +10,7 @@ use super::spec::{BodyType, CollisionDetection, MassSource, RigidbodySpec};
 use super::{controller::MoveMode, motor, query};
 use crate::blocks::{InstructionKind as K, Strand, VariableDef};
 use crate::components::ActorComponent;
-use crate::grab::{GrabbableSpec, Hand, VrHandSpec};
+use crate::grab::{GrabPhase, GrabbableSpec, Hand, OtherHand, VrHandSpec};
 use crate::project::{Actor, Project};
 use crate::scene::{BodyKind, Mode, Visual};
 use crate::ui::{UiAnchor, UiBinding, UiConverter, UiKind, UiProp, UiSource};
@@ -351,9 +351,32 @@ fn grabbable(actor: &mut Actor, grabbable: GrabbableSpec) {
         .insert(ActorComponent::Grabbable { grabbable });
 }
 
+/// A thing to pick up: from across the room as well, and it lights up while
+/// a hand would take it.
 fn prop(actor: &mut Actor, at: [f32; 3]) {
-    grabbable(actor, GrabbableSpec::default());
-    give(actor, vec![on_message(0, "tidy up", back_to(at))]);
+    grabbable(
+        actor,
+        GrabbableSpec {
+            far: 6.0,
+            ..GrabbableSpec::default()
+        },
+    );
+    let glow = |phase, strength| {
+        vec![
+            K::WhenGrabbed { phase },
+            K::SetEmissiveStrength {
+                strength: num(strength),
+            },
+        ]
+    };
+    give(
+        actor,
+        vec![
+            on_message(0, "tidy up", back_to(at)),
+            strand(700, glow(GrabPhase::InReach, 0.4)),
+            strand(1000, glow(GrabPhase::OutOfReach, 0.0)),
+        ],
+    );
 }
 
 fn tune(scene: &mut crate::project::Scene, id: &str, change: impl Fn(&mut RigidbodySpec)) {
@@ -483,6 +506,36 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
         let id = place(scene, &library, ball, Some(BodyType::Dynamic), false)?;
         swift(scene, &id);
     }
+
+    // A bat, held near its end, that the other hand helps to swing.
+    let at = [0.0, top + 0.04, -1.12];
+    let mut bat = actor_at("Bat", cuboid("#DDA15E", [0.8, 0.05, 0.05]), at);
+    prop(&mut bat, at);
+    grabbable(
+        &mut bat,
+        GrabbableSpec {
+            snap: true,
+            grip_position: [-0.32, 0.0, 0.0],
+            grip_rotation: [0.0, -90.0, 0.0],
+            other_hand: OtherHand::Steers,
+            ..GrabbableSpec::default()
+        },
+    );
+    let bat = place(scene, &library, bat, Some(BodyType::Dynamic), false)?;
+    swift(scene, &bat);
+
+    // A crate that takes both hands to carry well.
+    let at = [-1.6, 0.2, -1.4];
+    let mut crate_ = actor_at("Crate", cuboid("#BC6C25", [0.45, 0.4, 0.4]), at);
+    prop(&mut crate_, at);
+    grabbable(
+        &mut crate_,
+        GrabbableSpec {
+            other_hand: OtherHand::Shares,
+            ..GrabbableSpec::default()
+        },
+    );
+    place(scene, &library, crate_, Some(BodyType::Dynamic), false)?;
 
     // The dart popper: held like a sword, its barrel points past the knuckles.
     let at = [0.45, top + 0.03, -0.85];
@@ -776,6 +829,8 @@ pub fn sign() -> UiScreen {
                 "sign grab",
                 "Squeeze the grip to pick things up, open it to throw",
             ),
+            label("sign far", "Point at a toy and squeeze to call it over"),
+            label("sign both", "Hold the bat or the crate with both hands"),
             label("sign popper", "Hold the popper and pull its trigger"),
             label("sign walk", "Left stick walks, right stick turns"),
             label("sign teleport", "Push the right stick forward to teleport"),

@@ -212,9 +212,19 @@ impl Actor {
         self.verb_text("vr_holder", &[PluginArg::from(actor)])
     }
 
-    /// Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens. Does nothing without a headset.
+    /// Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens, and nobody else's does any more. Does nothing without a headset.
     pub fn vr_grab(&self, hand: &str, actor: &str) {
         self.verb("vr_grab", &[PluginArg::from(hand), PluginArg::from(actor)]);
+    }
+
+    /// The id of the Grabbable actor a VR hand would pick up if it closed now, by touch or from afar, or empty for none.
+    pub fn vr_reachable(&self, hand: &str) -> Option<String> {
+        self.verb_text("vr_reachable", &[PluginArg::from(hand)])
+    }
+
+    /// Has a Grabbable actor fly to a VR hand from wherever it is, colliding on the way. The hand catches it by closing its grip; it falls when it can't get there or nobody catches it. For calling things with a flick, a word or a button.
+    pub fn vr_call(&self, hand: &str, actor: &str) {
+        self.verb("vr_call", &[PluginArg::from(hand), PluginArg::from(actor)]);
     }
 
     /// Makes a VR hand drop what it holds, moving at the hand's speed. It can't pick anything up again until its grip opens.

@@ -3,7 +3,7 @@
 //! held, so they are where everybody else sees them, touch what they touch,
 //! and answer to blocks.
 
-use super::{Bodies, Hold, carry, pose_of, put};
+use super::{Bodies, carry, pose_of, put};
 use crate::engine::{ActorId, Engine};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -66,17 +66,11 @@ pub(super) fn wear(
         if !seen {
             continue;
         }
-        let hold = Hold {
-            actor: String::new(),
-            entity,
-            offset: spec.grip(),
-            was: None,
-        };
-        let grip = pose_of(&sense);
+        let target = pose_of(&sense).then(&spec.grip());
         if leapt {
-            put(&hold, grip, &mut bodies);
+            put(entity, &target, &mut bodies);
         } else {
-            carry(&hold, grip, time.timestep().as_secs_f32(), &mut bodies);
+            carry(entity, &target, time.timestep().as_secs_f32(), &mut bodies);
         }
     }
     if hands.is_empty() {

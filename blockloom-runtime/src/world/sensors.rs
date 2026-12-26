@@ -908,6 +908,7 @@ pub fn publish_sensors(
         gamepad_connected: pad_count > 0,
         guest_players: crate::lan::guest_players(&engine),
         guest_keys: Default::default(),
+        vr_seats: Vec::new(),
         // Set once a tick by `publish_lan`, where the blocks run.
         lan_games: Vec::new(),
         lan_hosting: false,

@@ -284,6 +284,9 @@ pub struct Sensors {
     /// The VR headset and its controllers.
     #[serde(default)]
     pub vr: VrSense,
+    /// The headsets of players in other seats, by seat.
+    #[serde(skip)]
+    pub vr_seats: Vec<(u8, VrSense)>,
     /// Every interface element the blocks have made, by id.
     pub ui: HashMap<String, UiSense>,
     /// The text input holding the keyboard, by id, or empty for none.
@@ -855,9 +858,41 @@ pub fn publish_run(time: f64, wall_time: f64, paused: bool, scene: &str, scenes:
     });
 }
 
-/// Puts a headset's snapshot in place of the one there.
-pub fn publish_vr(vr: VrSense) {
-    SENSORS.with(|slot| slot.borrow_mut().vr = vr);
+/// Puts the headset of the player in `seat` in place of what was there.
+pub fn publish_vr(seat: u8, vr: VrSense) {
+    SENSORS.with(|slot| {
+        let mut sensors = slot.borrow_mut();
+        if seat == 0 {
+            sensors.vr = vr;
+            return;
+        }
+        match sensors.vr_seats.iter_mut().find(|(who, _)| *who == seat) {
+            Some((_, there)) => *there = vr,
+            None => {
+                sensors.vr_seats.push((seat, vr));
+                sensors.vr_seats.sort_by_key(|(who, _)| *who);
+            }
+        }
+    });
+}
+
+/// The headset of the player in `seat`: seat 0 is this machine's own.
+pub fn vr(seat: u8) -> VrSense {
+    read(|sensors| {
+        if seat == 0 {
+            return sensors.vr;
+        }
+        let there = sensors.vr_seats.iter().find(|(who, _)| *who == seat);
+        there.map(|(_, vr)| *vr).unwrap_or_default()
+    })
+}
+
+/// Every seat that could have a headset, this machine's own first.
+pub fn vr_seats() -> Vec<u8> {
+    read(|sensors| {
+        let others = sensors.vr_seats.iter().map(|(seat, _)| *seat);
+        std::iter::once(0).chain(others).collect()
+    })
 }
 
 /// Sets the players LAN guests hold and their seats' actions (`Jump P2`),

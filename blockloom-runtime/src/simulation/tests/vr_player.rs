@@ -829,7 +829,7 @@ fn a_held_actor_goes_along_on_a_teleport_without_being_thrown() {
     for _ in 0..3 {
         game.tick(holding);
     }
-    assert_eq!(held(blockloom_core::grab::Hand::Right), "toy");
+    assert_eq!(held((0, blockloom_core::grab::Hand::Right)), "toy");
     game.app
         .world_mut()
         .resource_mut::<PendingEffects>()

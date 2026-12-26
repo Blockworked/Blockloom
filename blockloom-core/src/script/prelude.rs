@@ -4835,9 +4835,9 @@ pub enum Event {
     /// This actor's character motor jumped, landed, left the ground, hit its
     /// head or changed stance.
     Motor(MotorEvent),
-    /// A VR hand picked this actor up (`grabbed` true) or let it go. `left`
-    /// says which hand.
-    Grab { grabbed: bool, left: bool },
+    /// A VR hand picked this actor up, let it go, or could pick it up now.
+    /// `left` says which hand.
+    Grab { phase: GrabPhase, left: bool },
     /// This actor's particles spawned, died or collided this frame: how many,
     /// and where the last one did.
     Particles {
@@ -4955,6 +4955,16 @@ pub enum MotorEvent {
     StanceChanged,
 }
 
+/// What a VR hand did, as [`Event::Grab`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrabPhase {
+    Grabbed,
+    Released,
+    /// A hand could pick it up now, by touch or from afar.
+    InReach,
+    OutOfReach,
+}
+
 /// Which particle event an [`Event::Particles`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
@@ -5004,7 +5014,13 @@ impl Event {
                 _ => return None,
             }),
             EVENT_GRAB => Event::Grab {
-                grabbed: subject == "grabbed",
+                phase: match subject.as_str() {
+                    "grabbed" => GrabPhase::Grabbed,
+                    "let go" => GrabPhase::Released,
+                    "in reach" => GrabPhase::InReach,
+                    "out of reach" => GrabPhase::OutOfReach,
+                    _ => return None,
+                },
                 left: word("detail") == "left hand",
             },
             EVENT_PARTICLES => Event::Particles {

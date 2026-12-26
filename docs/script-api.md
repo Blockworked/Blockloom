@@ -191,8 +191,9 @@ Physics and effects: `set_body`, `set_gravity`, `set_density`, `set_mass`,
 `spawn_decal`, `fade_decals`. `Event::Motor(MotorEvent)` is the motor hat
 (`jump`, `land`, `leave ground`, `head hit`, `stance change`), and
 `camera_position`/`camera_direction` read the world camera. `Event::Grab
-{ grabbed, left }` (ABI 55) is `when I'm grabbed in VR`: a hand picked this
-Grabbable actor up or let it go. On an
+{ phase, left }` (ABI 56) is `when I'm grabbed in VR`: a hand picked this
+Grabbable actor up (`GrabPhase::Grabbed`), let it go (`Released`), or could
+pick it up now (`InReach`, then `OutOfReach`). On an
 `ActorRef`, `set_body`, `set_density` and `set_mass` act for that actor.
 
 ## Screens and widgets (ABI 54)

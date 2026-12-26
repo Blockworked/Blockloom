@@ -55,23 +55,28 @@ pub fn hold_in_hand(
     } else {
         Vec3::ZERO
     };
-    let held = held.0.iter().zip(Hand::BOTH).filter_map(|(hold, hand)| {
-        let hold = hold.as_ref()?;
-        Some((hold.actor.as_str(), hand, hold.pose()))
-    });
-    let worn = worn(&engine).map(|(id, _, spec)| (id, spec.hand, spec.grip()));
-    let mut moved: HashMap<&str, Affine3A> = HashMap::default();
-    for (id, hand, offset) in held.chain(worn) {
+    let grip = |hand: Hand| {
         let hand = player.hand(hand);
-        let (true, Some(&entity)) = (hand.tracked, engine.entities.get(id)) else {
+        let grip = player.root * hand.grip;
+        let pose = pose_of_transform(grip.translation, grip.rotation);
+        hand.tracked.then_some(pose)
+    };
+    // Only this player's own hands are newer here than the simulation's.
+    let held = held.0.iter().filter_map(|held| {
+        let at = held.target(|(seat, hand)| grip(hand).filter(|_| seat == 0))?;
+        Some((held.actor.as_str(), at))
+    });
+    let worn =
+        worn(&engine).filter_map(|(id, _, spec)| Some((id, grip(spec.hand)?.then(&spec.grip()))));
+    let mut moved: HashMap<&str, Affine3A> = HashMap::default();
+    for (id, in_hand) in held.chain(worn) {
+        let Some(&entity) = engine.entities.get(id) else {
             continue;
         };
         let Ok(mut transform) = actors.get_mut(entity) else {
             continue;
         };
         let was = transform.compute_affine();
-        let grip = player.root * hand.grip;
-        let in_hand = pose_of_transform(grip.translation, grip.rotation).then(&offset);
         transform.translation -= ahead;
         *transform = drawn(&transform, &in_hand);
         moved.insert(id, transform.compute_affine() * was.inverse());

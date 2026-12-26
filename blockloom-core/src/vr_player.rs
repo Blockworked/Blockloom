@@ -13,6 +13,7 @@ use blockloom_schema_derive::Schema;
 pub use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Plays this actor from a VR headset: the player's own steps, leans and
 /// ducks move its body. A flat game ignores it.
@@ -238,6 +239,7 @@ impl Play {
 }
 
 thread_local! {
+    static SEATS: RefCell<HashMap<String, u8>> = RefCell::default();
     /// What the player chose this run, in order. It is theirs, not the
     /// actor's, so it holds through scene switches and respawns.
     static CHOSEN: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
@@ -285,6 +287,20 @@ pub fn setting(name: &str) -> f64 {
     LIVE.with(|live| *live.borrow())
         .unwrap_or_default()
         .get(name)
+}
+
+/// Notes which players' seats the actors that are theirs belong to.
+pub fn publish_seats(seats: HashMap<String, u8>) {
+    SEATS.with(|slot| *slot.borrow_mut() = seats);
+}
+
+/// The seat of the player whose headset an actor's blocks mean: the one it
+/// plays or is worn by, else whoever holds it, else this machine's own.
+pub fn seat_of(actor: &str) -> u8 {
+    SEATS
+        .with(|slot| slot.borrow().get(actor).copied())
+        .or_else(|| crate::grab::holder(actor).map(|(seat, _)| seat))
+        .unwrap_or(0)
 }
 
 pub fn publish_landing(at: Option<[f32; 3]>) {
