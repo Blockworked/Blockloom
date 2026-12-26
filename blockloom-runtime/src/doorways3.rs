@@ -106,7 +106,8 @@ pub struct Doorways3 {
     pub contacts: dynamics::Contacts,
     pub triggers: crate::contacts::TriggerPairs,
     pub previous_triggers: crate::contacts::TriggerPairs,
-    candidates: Vec<[Vec<dynamics::Candidate>; 2]>,
+    sources: Vec<[Vec<dynamics::Source>; 2]>,
+    projected: [Vec<dynamics::Candidate>; 2],
     copies: HashMap<DoorProxy, CopyState>,
     pub retired: EntityHashMap<Entity>,
     spans: EntityHashMap<(usize, Side)>,
@@ -321,8 +322,6 @@ pub fn sync(
         Option<&rp::RigidBody>,
         Has<rp::RigidBodyDisabled>,
     )>,
-    time: Res<Time>,
-    velocities: Query<&rp::Velocity>,
     hooks: Query<&rp::ActiveHooks>,
     sensors: Query<(), With<rp::Sensor>>,
     shapes: Query<
@@ -355,9 +354,9 @@ pub fn sync(
     doors.links_changed = links != doors.links;
     doors.links = links;
     doors
-        .candidates
+        .sources
         .resize_with(doors.links.len(), Default::default);
-    for list in doors.candidates.iter_mut().flatten() {
+    for list in doors.sources.iter_mut().flatten() {
         list.clear();
     }
     let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
@@ -387,13 +386,6 @@ pub fn sync(
                 (entity, local, kind, *local)
             };
             let dynamic = kind == Some(&rp::RigidBody::Dynamic);
-            let travel = if dynamic {
-                velocities
-                    .get(body)
-                    .map_or(Vec3::ZERO, |v| v.linear * time.delta_secs())
-            } else {
-                Vec3::ZERO
-            };
             let size = match scale {
                 Some(rp::ColliderScale::Absolute(s)) => *s,
                 Some(rp::ColliderScale::Relative(s)) => *s * pose.scale,
@@ -420,15 +412,16 @@ pub fn sync(
                         && !(0..3).any(|axis| {
                             bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
                         });
-                    if (dynamic && owned) || (has_sensors && scenery) {
-                        let pad = skin.map_or(0., |s| s.0) + dynamics::SLOP;
-                        if let Some(candidate) = dynamics::Candidate::new(
-                            entity, body, side, opening, &bounds, travel, pad, dynamic, sensor,
-                        ) {
-                            doors.candidates[index][side as usize].push(candidate);
-                        }
+                    let overlaps = opening.overlaps(centre, half);
+                    if (dynamic && owned) || (has_sensors && scenery && overlaps) {
+                        doors.sources[index][side as usize].push(dynamics::Source {
+                            entity,
+                            body,
+                            bounds,
+                            dynamic,
+                        });
                     }
-                    if !opening.overlaps(centre, half) {
+                    if !overlaps {
                         continue;
                     }
                     let distance = opening.depth(centre);

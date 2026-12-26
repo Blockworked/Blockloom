@@ -1,11 +1,14 @@
 //! Solve a pair once, with the two lever arms and impulses in their own rooms.
+mod motion;
+
+use self::motion::{ImpactBody, Sweep};
 use super::*;
 use crate::physics_install::{
     PhysicsLayers, PlannedBody, PlannedCollider, STICK_SPEED, Surface3, depenetration_cap,
     pair_allowed,
 };
 use bevy::platform::collections::HashMap;
-use bevy_rapier3d::rapier::geometry::{Collider, SharedShape};
+use bevy_rapier3d::rapier::geometry::{Collider, ColliderHandle, SharedShape};
 use bevy_rapier3d::rapier::parry::bounding_volume::Aabb;
 use bevy_rapier3d::rapier::{
     dynamics::{
@@ -19,7 +22,7 @@ use blockloom_core::physics::{ContactPayload, ContactPoint};
 use std::sync::Arc;
 
 // Allow one millimetre of movement between resting faces.
-pub(super) const SLOP: f32 = 0.001;
+const SLOP: f32 = 0.001;
 
 fn normal_count(contact: &MappedContact) -> usize {
     usize::from(contact.len)
@@ -27,7 +30,15 @@ fn normal_count(contact: &MappedContact) -> usize {
 
 crate::doorways::shared::mapped_contacts!();
 
+pub(super) struct Source {
+    pub entity: Entity,
+    pub body: Entity,
+    pub bounds: Aabb,
+    pub dynamic: bool,
+}
+
 pub(super) struct Candidate {
+    handle: ColliderHandle,
     entity: Entity,
     body: Entity,
     min: Vec2,
@@ -38,17 +49,29 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
-    pub(super) fn new(
-        entity: Entity,
-        body: Entity,
+    fn project(
+        source: &Source,
         side: Side,
         opening: Opening3,
-        bounds: &Aabb,
-        travel: Vec3,
-        pad: f32,
-        dynamic: bool,
-        sensor: bool,
+        handle: ColliderHandle,
+        collider: &Collider,
+        bodies: &RigidBodySet,
+        dt: f32,
     ) -> Option<Self> {
+        let bounds = &source.bounds;
+        let sensor = collider.is_sensor();
+        let mut pad = collider.contact_skin() + SLOP;
+        let mut travel = Vec3::ZERO;
+        if source.dynamic && !sensor {
+            let body = &bodies[collider.parent()?];
+            travel = body.linvel() * dt;
+            if body.angvel() != Vec3::ZERO {
+                // Bound every child corner's chord about the body's centre of mass.
+                let pivot = *body.position() * body.local_center_of_mass();
+                let radius = (bounds.center() - pivot).abs() + bounds.half_extents();
+                pad += radius.length() * (body.angvel().length() * dt).min(2.);
+            }
+        }
         let centre = bounds.center() + travel * 0.5 - Vec3::from_array(opening.centre.to_array());
         let radius = bounds.half_extents() + travel.abs() * 0.5 + Vec3::splat(pad);
         let mut right = Vec3::from_array(opening.right.to_array());
@@ -66,9 +89,10 @@ impl Candidate {
             return None;
         }
         Some(Self {
-            entity,
-            body,
-            dynamic,
+            handle,
+            entity: source.entity,
+            body: source.body,
+            dynamic: source.dynamic,
             sensor,
             min: at - extent,
             max: at + extent,
@@ -246,41 +270,44 @@ impl Scratch {
     }
 }
 
-struct ContactPair<'a> {
-    bodies: [&'a RigidBody; 2],
+struct ContactPair {
+    bodies: [ImpactBody; 2],
     door: Doorway3,
     pose_a: Pose,
     skin: f32,
-    dt: f32,
+    impact_time: f32,
+    prediction_dt: f32,
     bounce: f32,
     friction: [f32; 2],
     cap: f32,
 }
 
-impl ContactPair<'_> {
+impl ContactPair {
     fn constraint(
         &self,
         manifold: &ContactManifold<(), ()>,
         hit: &mut ContactPayload,
         poly: &mut Polygon,
     ) -> Option<GenericJoint> {
-        let [ra, rb] = self.bodies;
+        let [ra, rb] = &self.bodies;
         let normal = poly.face(manifold, self.pose_a, self.door.openings[0], self.skin)?;
-        let map = self.door.map(Side::A);
         let inverse = self.door.map(Side::B);
         let mut contact = MappedContact {
             normal,
             friction: self.friction[0],
             max_correction: self.cap,
+            impact_time: self.impact_time,
             points: default(),
             len: 0,
         };
         let points = &mut poly.points;
         points.retain(|p| {
+            if p.w <= SLOP {
+                return true;
+            }
             let at = p.truncate();
-            let v = rotate(inverse, rb.velocity_at_point(map_point(map, at)))
-                - ra.velocity_at_point(at);
-            p.w <= SLOP || p.w + v.dot(normal) * self.dt <= SLOP
+            let v = rb.velocity(at) - ra.velocity(at);
+            p.w + v.dot(normal) * self.prediction_dt <= SLOP
         });
         if points.is_empty() {
             return None;
@@ -306,8 +333,7 @@ impl ContactPair<'_> {
         }
         for &p in points.iter().take(contact.points.len()) {
             let at = p.truncate();
-            let v = rotate(inverse, rb.velocity_at_point(map_point(map, at)))
-                - ra.velocity_at_point(at);
+            let v = rb.velocity(at) - ra.velocity(at);
             let speed = v.dot(normal);
             if contact.len == 0 {
                 hit.normal = normal.to_array();
@@ -322,9 +348,8 @@ impl ContactPair<'_> {
             });
             let offset = normal * (p.w * 0.5);
             contact.points[contact.len as usize] = (
-                ra.position().inverse_transform_point(at - offset),
-                rb.position()
-                    .inverse_transform_point(map_point(map, at + offset)),
+                ra.pose.inverse_transform_point(at - offset),
+                rb.pose.inverse_transform_point(at + offset),
                 -speed.min(0.) * self.bounce,
             );
             contact.len += 1;
@@ -373,7 +398,7 @@ pub fn solve(
         .set_stitch_static_contacts(!doors.spans.is_empty());
     if doors.contacts.slots.is_empty()
         && doors
-            .candidates
+            .sources
             .iter()
             .all(|[a, b]| a.is_empty() || b.is_empty())
     {
@@ -387,21 +412,33 @@ pub fn solve(
     let bodies = &world.rigidbody_set.bodies;
     let joints = &mut world.joints.impulse_joints;
     let shapes = &world.colliders;
-    for (link, candidates) in doors.links.iter().zip(&mut doors.candidates) {
-        if candidates.iter().any(Vec::is_empty) {
+    for (link, sources) in doors.links.iter().zip(&doors.sources) {
+        if sources.iter().any(Vec::is_empty) {
             continue;
         }
         let map = link.door.map(Side::A);
         let to_a = link.door.map(Side::B);
-        for (a, b) in sweep(candidates) {
+        // Read velocity after SyncBackend has applied impulses and attached child colliders.
+        for side in [Side::A, Side::B] {
+            let k = side as usize;
+            let list = &mut doors.projected[k];
+            list.clear();
+            list.extend(sources[k].iter().filter_map(|src| {
+                let h = *shapes.entity2collider().get(&src.entity)?;
+                Candidate::project(
+                    src,
+                    side,
+                    link.door.openings[k],
+                    h,
+                    &shapes.colliders[h],
+                    bodies,
+                    dt,
+                )
+            }));
+        }
+        for (a, b) in sweep(&mut doors.projected) {
             let pair = (a.entity, b.entity);
-            let (Some(&ia), Some(&ib)) = (
-                shapes.entity2collider().get(&a.entity),
-                shapes.entity2collider().get(&b.entity),
-            ) else {
-                continue;
-            };
-            let (ca, cb) = (&shapes.colliders[ia], &shapes.colliders[ib]);
+            let (ca, cb) = (&shapes.colliders[a.handle], &shapes.colliders[b.handle]);
             let sensor = ca.is_sensor() || cb.is_sensor();
             let body_type = |handle: Option<RigidBodyHandle>| {
                 handle.map_or(RigidBodyType::Fixed, |h| bodies[h].body_type())
@@ -460,8 +497,16 @@ pub fn solve(
             };
             let (ra, rb) = (&bodies[ha], &bodies[hb]);
             let skin = ca.contact_skin() + cb.contact_skin();
+            let first = Sweep::new(ca, pose_a, ra, None, dt);
+            let second = Sweep::new(cb, pose_b, rb, Some(to_a), dt);
+            let Some(impact) = first.impact(&second, skin, dt) else {
+                continue;
+            };
+            let (pose_a, pose_b) = (first.pose(impact), second.pose(impact));
+            // A swept manifold is already at impact. Do not predict its travel twice.
+            let prediction_dt = if impact == 0. { dt } else { 0. };
             let relative = rotate(to_a, rb.linvel()) - ra.linvel();
-            let prediction = skin + SLOP + relative.length() * dt;
+            let prediction = skin + SLOP + relative.length() * prediction_dt;
             let manifolds = scratch.manifold(
                 tested,
                 ca.shared_shape(),
@@ -507,11 +552,12 @@ pub fn solve(
                 ..default()
             };
             let contact = ContactPair {
-                bodies: [ra, rb],
+                bodies: [first.at(pose_a), second.at(pose_b)],
                 door: link.door,
                 pose_a,
                 skin,
-                dt,
+                impact_time: impact,
+                prediction_dt,
                 bounce,
                 friction,
                 cap,

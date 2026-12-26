@@ -49,8 +49,10 @@ The integration test uses isolated local archives and does not access the networ
 - rapier3d 0.36.1 maps scalar impulse joints between room faces. Mapped
   contacts use up to four normal rows and a pair of friction rows per point.
   The second patch lets a pair filter opt in to joining stationary rectangular
-  supports and reusing uncut contacts. Check both floor loads, hook invalidation
-  and the timing gate with the runtime's `doorways3` tests and the release
+  supports and reusing uncut contacts. The third patch delays swept contacts
+  until their impact substep and rotates the lever arms to the predicted hit.
+  Check floor loads, hook invalidation, grazing hits and the timing gate
+  with the runtime's `doorways3` tests and the release
   `doorway_3d` probe after an upgrade.
 
 ## Preserved Workarounds

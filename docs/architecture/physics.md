@@ -633,16 +633,25 @@ groups and layers, ignores solver groups and never creates a joint. Crossing
 while inside a trigger keeps the same pair until separation. Trigger checks
 are discrete, so a body can pass through a thin zone between ticks.
 
-For two dynamic bodies, `doorways3/dynamics.rs` sweeps projected bounds along
-the opening, then asks Parry for manifolds in the first room. It clips each
-face to the four opening edges and keeps up to four points spread over the
-face. Prediction covers linear travel during the tick. It does not sweep
-rotation. A persistent Rapier joint per manifold solves normal impulses and
-two friction directions with a shared friction limit at each point. Local
-contacts and other joints participate in the same solve, so a stack can
-transmit a load through several openings. Sleeping bodies wake when a
-support goes away. The runtime reports one contact per collider pair and
-preserves it when both bodies end up in one room.
+For two dynamic bodies, `doorways3/dynamics.rs` projects swept bounds into
+the opening after Rapier attaches colliders and applies impulses. Each
+child sweeps around the body's centre of mass. For a spinning pair the
+runtime advances by the separation divided by an upper bound on the
+closing speed. This catches a tip that passes through a target between
+two clear poses. The sweep assumes constant velocity over the tick,
+includes contact skins and respects Rapier's rotation limit. Ordinary
+linear motion uses speculative contacts.
+
+Parry builds manifolds in the first room. The runtime clips each face to
+the four opening edges and keeps up to four points spread over the face.
+A persistent Rapier joint per manifold solves normal impulses and two
+friction directions with a shared friction limit at each point. A swept
+contact waits until its impact substep and uses both lever arms at the
+predicted hit. Local contacts and other joints participate in the same
+solve, so a stack can transmit a load through several openings. Sleeping
+bodies wake when a support goes away or an opening they span changes.
+The runtime reports one contact per collider pair and preserves it when
+both bodies end up in one room.
 
 3D constraints use the same shortest route and endpoint crossing rules as
 2D. Rapier maps the second body's pose, velocities, locked axes and inertia

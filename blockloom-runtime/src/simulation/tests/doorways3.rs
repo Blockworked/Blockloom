@@ -1332,3 +1332,272 @@ fn a_stationary_floor_can_start_moving_and_retire() {
             .is_touching("cube", "remote")
     );
 }
+
+fn rotor(reverse: bool, y: f32, z: f32) -> Project {
+    let mut p = rooms(RoomFace::Back);
+    let (pivot, block) = if reverse {
+        ([20. - z, 0., 0.28], [-0.21, y, z])
+    } else {
+        ([-0.28, 0., z], [20. - z, y, 0.21])
+    };
+    for (name, at, size) in [
+        ("bar", pivot, [0.08, 1.96, 0.08]),
+        ("block", block, [0.2; 3]),
+    ] {
+        let mut actor = cuboid(name, at, size, BodyKind::Dynamic);
+        actor.components.set_physics(Physics {
+            mass: Some(1.),
+            ..actor.physics()
+        });
+        p.add_actor(actor);
+    }
+    p
+}
+
+fn spin(app: &mut App, name: &str, omega: Vec3) {
+    let entity = id(app, name);
+    app.world_mut()
+        .get_mut::<rp::Velocity>(entity)
+        .unwrap()
+        .angular = omega;
+}
+
+#[test]
+fn a_spinning_bar_hits_between_ticks_from_either_room() {
+    for reverse in [false, true] {
+        let mut app = run(rotor(reverse, 0.79, 0.));
+        let block = id(&app, "block");
+        let start = pos(&app, "block");
+        app.world_mut().entity_mut(block).insert(rp::Sleeping {
+            sleeping: true,
+            ..default()
+        });
+        // The tip starts inside its room and swings past the block in a single tick.
+        spin(
+            &mut app,
+            "bar",
+            -64. * if reverse { Vec3::X } else { Vec3::Z },
+        );
+        app.update();
+        let bar = speed(&app, "bar");
+        let block_speed = speed(&app, "block");
+        let (a, b) = if reverse {
+            (block_speed.linear, bar.linear)
+        } else {
+            (bar.linear, block_speed.linear)
+        };
+        let impulse = Vec3::new(b.z, b.y, -b.x);
+        assert!(impulse.x > 1., "reverse {reverse}: {bar:?} {block_speed:?}");
+        assert!((a + impulse).length() < 0.001, "{a:?} {impulse:?}");
+        assert!(!app.world().get::<rp::Sleeping>(block).unwrap().sleeping);
+        let events = app
+            .world_mut()
+            .non_send_mut::<Engine>()
+            .contacts
+            .deliver(u64::MAX);
+        assert_eq!(events.len(), 1, "{events:?}");
+        let hit = events[0].seen_by("bar").unwrap().payload.unwrap();
+        assert!((hit.impulse - impulse.length()).abs() < 0.001, "{hit:?}");
+        assert_eq!(hit.points.len(), 2);
+        // At first touch the top near corner is one bar half-width from its axis.
+        let corner = Vec2::new(0.39, 0.89);
+        let angle = corner.x.atan2(corner.y) - (0.04 / corner.length()).asin();
+        let remaining = (1. - angle / std::f32::consts::FRAC_PI_4) / 60.;
+        let end = start + block_speed.linear * remaining;
+        assert!(pos(&app, "block").distance(end) < 0.005, "{end:?}");
+        assert!((Vec3::from(hit.normal).y + angle.sin()).abs() < 0.001);
+        assert!(
+            Vec3::from(hit.normal).dot(hit.relative_velocity.into()) < -10.,
+            "{hit:?}"
+        );
+        assert!(
+            hit.points
+                .iter()
+                .all(|p| p.point[1] > 0.68 && p.point[1] < 0.90),
+            "{hit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rotational_bound_alone_cannot_generate_contacts() {
+    for (omega, y, z) in [
+        (64., 0.7, 0.),
+        (-64., 1.2, 0.),
+        (-64., 0.7, 1.2),
+        (-12., 0.7, 0.),
+        // The free spin would reach this block, but the 45-degree step cap stops it.
+        (-64., 0.15, 0.),
+    ] {
+        let mut app = run(rotor(false, y, z));
+        spin(&mut app, "bar", omega * Vec3::Z);
+        app.update();
+        assert_eq!(speed(&app, "block").linear, Vec3::ZERO);
+        assert!(
+            !app.world()
+                .non_send::<Engine>()
+                .contacts
+                .is_touching("bar", "block")
+        );
+    }
+}
+
+fn add_compound_bar(p: &mut Project) -> blockloom_core::physics::ColliderId {
+    use blockloom_core::physics::{ColliderShape, ColliderSpec, RigidbodySpec};
+    p.add_actor(cuboid("bar", [-0.28, 0.9, 0.], [0.1; 3], BodyKind::None));
+    let library = p.physics.materials.clone();
+    let scene = p.active_scene_mut();
+    scene
+        .set_rigidbody(
+            "bar",
+            RigidbodySpec {
+                max_angular_velocity: 60.,
+                ..default()
+            },
+            &library,
+        )
+        .unwrap();
+    let mut add = |y| {
+        let mut point = ColliderSpec::new(ColliderShape::Sphere { radius: 0.08 });
+        point.center[1] = y;
+        scene.add_collider("bar", point, &library).unwrap()
+    };
+    let tip = add(0.);
+    let _ = add(-1.8);
+    tip
+}
+
+#[test]
+fn a_child_sweeps_about_the_compound_mass_centre() {
+    let mut p = rooms(RoomFace::Back);
+    p.add_actor(cuboid(
+        "block",
+        [20., 0.79, 0.21],
+        [0.2; 3],
+        BodyKind::Dynamic,
+    ));
+    let tip = add_compound_bar(&mut p);
+    let mut app = run(p);
+    app.update();
+    let mass = app
+        .world()
+        .get::<rp::ReadMassProperties>(id(&app, "bar"))
+        .unwrap();
+    assert!(
+        (mass.local_center_of_mass.y + 0.9).abs() < 0.001,
+        "{mass:?}"
+    );
+    spin(&mut app, "bar", -45. * Vec3::Z);
+    app.update();
+    assert!(
+        speed(&app, "block").linear.z > 0.1,
+        "{:?}",
+        speed(&app, "block")
+    );
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = &events[0];
+    assert!(event.a.collider == tip || event.b.collider == tip);
+    let hit = event.seen_by("bar").unwrap().payload.unwrap();
+    assert!(hit.impulse > 0.);
+    assert!(hit.relative_velocity[0] < -30., "{hit:?}");
+}
+
+#[test]
+fn a_torque_impulse_can_start_a_sweep_in_the_same_tick() {
+    let mut app = run(rotor(false, 0.79, 0.));
+    let bar = id(&app, "bar");
+    app.world_mut().entity_mut(bar).insert(rp::ExternalImpulse {
+        torque_impulse: -Vec3::Z * 14.,
+        ..default()
+    });
+    app.update();
+    assert!(
+        speed(&app, "block").linear.z > 1.,
+        "{:?}",
+        speed(&app, "bar")
+    );
+    assert!(
+        app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("bar", "block")
+    );
+}
+
+#[test]
+fn two_bars_swing_into_one_another_through_the_opening() {
+    let mut p = rooms(RoomFace::Back);
+    for (name, at) in [("a", [-0.28, 0., 0.]), ("b", [20., 0., 0.28])] {
+        p.add_actor(cuboid(name, at, [0.08, 1.96, 0.08], BodyKind::Dynamic));
+    }
+    let mut app = run(p);
+    spin(&mut app, "a", -30. * Vec3::Z);
+    spin(&mut app, "b", -30. * Vec3::X);
+    app.update();
+    let (a, b) = (speed(&app, "a"), speed(&app, "b"));
+    assert!(a.linear.x < -1. && b.linear.z > 1., "{a:?} {b:?}");
+    assert!((a.linear + Vec3::new(b.linear.z, b.linear.y, -b.linear.x)).length() < 0.001);
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert_eq!(events.len(), 1);
+    assert!(events[0].payload.as_ref().unwrap().impulse > 0.);
+}
+
+#[test]
+fn a_glancing_hit_late_in_the_arc_transfers_an_impulse_only_on_contact() {
+    let angle = 0.69_f32;
+    for (r, skin) in [(0.716_f32, 0.), (0.7215, 0.), (0.716, 0.006)] {
+        let mut p = rooms(RoomFace::Back);
+        add_compound_bar(&mut p);
+        let at = [20., r * angle.cos(), r * angle.sin() - 0.28];
+        let mut ball = cuboid("ball", at, [0.2; 3], BodyKind::Dynamic);
+        ball.components.set_visual(Visual::Sphere {
+            color: "#ffffff".into(),
+            radius: 0.1,
+        });
+        ball.components.set_physics(Physics {
+            mass: Some(1.),
+            ..ball.physics()
+        });
+        p.add_actor(ball);
+        let mut app = run(p);
+        let ball = id(&app, "ball");
+        app.world_mut()
+            .entity_mut(ball)
+            .insert(rp::ContactSkin(skin));
+        app.update();
+        spin(&mut app, "bar", -45. * Vec3::Z);
+        app.update();
+        let v = speed(&app, "ball").linear;
+        let delta = pos(&app, "ball") - Vec3::from_array(at);
+        let events = app
+            .world_mut()
+            .non_send_mut::<Engine>()
+            .contacts
+            .deliver(u64::MAX);
+        if r + skin < 0.72 {
+            assert!(events.is_empty() && v == Vec3::ZERO, "{events:?}");
+            continue;
+        }
+        assert_eq!(events.len(), 1, "r {r} skin {skin}");
+        let hit = events[0].seen_by("bar").unwrap().payload.unwrap();
+        assert!(
+            hit.impulse > 0.1 && v.length() > 0.1,
+            "v {v:?} delta {delta:?} {hit:?}"
+        );
+        let entry = angle - ((0.9 * 0.9 + r * r - (0.18 + skin).powi(2)) / (1.8 * r)).acos();
+        let after = 1. / 60. - entry / 45.;
+        assert!(
+            (delta - v * after).length() < 0.001,
+            "v {v:?} delta {delta:?} {hit:?}"
+        );
+    }
+}
