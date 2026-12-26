@@ -90,6 +90,14 @@ type Surface = (
     rp::ContactSkin,
 );
 
+// A table row can move or acquire a new parent without a local pose change.
+#[derive(Clone, Copy, PartialEq)]
+struct Distant {
+    collider: Entity,
+    body: Entity,
+    scale: Option<rp::ColliderScale>,
+}
+
 struct CopyState {
     entity: Entity,
     pose: Transform,
@@ -109,6 +117,8 @@ pub struct Doorways3 {
     sources: Vec<[Vec<dynamics::Source>; 2]>,
     projected: [Vec<dynamics::Candidate>; 2],
     copies: HashMap<DoorProxy, CopyState>,
+    distant: Vec<Option<Distant>>,
+    had_sensors: bool,
     pub retired: EntityHashMap<Entity>,
     spans: EntityHashMap<(usize, Side)>,
     prior_spans: EntityHashMap<(usize, Side)>,
@@ -116,6 +126,26 @@ pub struct Doorways3 {
 }
 
 impl Doorways3 {
+    fn retire_unseen(&mut self, commands: &mut Commands, hooks: &Query<&rp::ActiveHooks>) {
+        self.copies.retain(|key, copy| {
+            if std::mem::take(&mut copy.seen) {
+                return true;
+            }
+            self.retired.insert(copy.entity, key.source);
+            commands.entity(copy.entity).despawn();
+            false
+        });
+        self.hooked.retain(|&id, (added, seen)| {
+            if std::mem::take(seen) {
+                return true;
+            }
+            if let Ok(flags) = hooks.get(id) {
+                commands.entity(id).insert(*flags - *added);
+            }
+            false
+        });
+    }
+
     pub fn active(&self) -> bool {
         !self.links.is_empty()
     }
@@ -318,7 +348,7 @@ pub fn sync(
     mut doors: ResMut<Doorways3>,
     poses: Query<&Transform>,
     parents: Query<(
-        &Transform,
+        Ref<Transform>,
         Option<&rp::RigidBody>,
         Has<rp::RigidBodyDisabled>,
     )>,
@@ -330,14 +360,14 @@ pub fn sync(
             Ref<rp::Collider>,
             Option<&ChildOf>,
             Option<&rp::ColliderScale>,
-            &Transform,
+            Ref<Transform>,
             Option<&rp::RigidBody>,
             Option<&rp::CollisionGroups>,
             Option<&rp::SolverGroups>,
             Option<&rp::Friction>,
             Option<&rp::Restitution>,
             Option<&rp::ContactSkin>,
-            Has<rp::Sensor>,
+            Option<&rp::Sensor>,
         ),
         (
             Without<DoorProxy>,
@@ -353,6 +383,11 @@ pub fn sync(
     let links = resolve(&level, &engine, &poses);
     doors.links_changed = links != doors.links;
     doors.links = links;
+    let has_sensors = !sensors.is_empty();
+    if doors.links_changed || doors.had_sensors != has_sensors {
+        doors.distant.clear();
+        doors.had_sensors = has_sensors;
+    }
     doors
         .sources
         .resize_with(doors.links.len(), Default::default);
@@ -360,42 +395,80 @@ pub fn sync(
         list.clear();
     }
     let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
-    if !doors.links.is_empty() {
-        let has_sensors = !sensors.is_empty();
-        for (
-            entity,
-            collider,
-            child,
-            scale,
-            local,
-            kind,
-            groups,
-            solver,
-            friction,
-            bounce,
-            skin,
-            sensor,
-        ) in &shapes
-        {
-            let (body, root, kind, pose) = if let Some(child) = child {
-                let Ok((root, kind, false)) = parents.get(child.parent()) else {
+    if doors.links.is_empty() {
+        doors.retire_unseen(&mut commands, &hooks);
+        return;
+    }
+    let mut rows = 0;
+    for (
+        entities,
+        colliders,
+        children,
+        scales,
+        poses,
+        kinds,
+        groups,
+        solver,
+        friction,
+        bounce,
+        skin,
+        sensors,
+    ) in shapes
+        .contiguous_iter()
+        .expect("doorway components use table storage")
+    {
+        let start = rows;
+        rows += entities.len();
+        if rows > doors.distant.len() {
+            doors.distant.resize(rows, None);
+        }
+        let table = &mut doors.distant[start..rows];
+        let (colliders, shape_ticks) = ContiguousRef::split(colliders);
+        let (poses, pose_ticks) = ContiguousRef::split(poses);
+        let changes = shape_ticks
+            .is_changed_iter()
+            .zip(pose_ticks.is_changed_iter());
+        for (i, (distant, (new_shape, moved))) in table.iter_mut().zip(changes).enumerate() {
+            let entity = entities[i];
+            let local = &poses[i];
+            let (body, root, root_changed, kind) = if let Some(children) = children {
+                let body = children[i].parent();
+                let Ok((root, kind, false)) = parents.get(body) else {
+                    *distant = None;
                     continue;
                 };
-                (child.parent(), root, kind, root.mul_transform(*local))
+                (body, root.into_inner(), root.is_changed(), kind)
             } else {
-                (entity, local, kind, *local)
+                (entity, local, false, kinds.map(|v| &v[i]))
             };
             let dynamic = kind == Some(&rp::RigidBody::Dynamic);
+            let scale = scales.map(|v| v[i]);
+            let key = Distant {
+                collider: entity,
+                body,
+                scale,
+            };
+            if !dynamic && !new_shape && !moved && !root_changed && *distant == Some(key) {
+                continue;
+            }
+            *distant = None;
+            let collider = &colliders[i];
+            let pose = if children.is_some() {
+                root.mul_transform(*local)
+            } else {
+                *local
+            };
+            let mut needed = dynamic;
             let size = match scale {
-                Some(rp::ColliderScale::Absolute(s)) => *s,
-                Some(rp::ColliderScale::Relative(s)) => *s * pose.scale,
+                Some(rp::ColliderScale::Absolute(s)) => s,
+                Some(rp::ColliderScale::Relative(s)) => s * pose.scale,
                 None => pose.scale,
             };
             let mut scaled;
             let shape = if collider.scale() == size {
-                &*collider
+                collider
             } else {
-                scaled = (*collider).clone();
+                scaled = collider.clone();
                 scaled.set_scale(size, 10);
                 &scaled
             };
@@ -414,6 +487,7 @@ pub fn sync(
                         });
                     let overlaps = opening.overlaps(centre, half);
                     if (dynamic && owned) || (has_sensors && scenery && overlaps) {
+                        needed = true;
                         doors.sources[index][side as usize].push(dynamics::Source {
                             entity,
                             body,
@@ -444,13 +518,14 @@ pub fn sync(
                         }
                         continue;
                     }
-                    if sensor
+                    if sensors.is_some()
                         || !scenery
                         || distance > radius + PLANE_EPSILON
                         || -distance > radius + 2. * opening.half.max_element()
                     {
                         continue;
                     }
+                    needed = true;
                     let key = DoorProxy {
                         source: entity,
                         link: index,
@@ -463,15 +538,15 @@ pub fn sync(
                     };
                     let surface = (
                         rp::ColliderScale::Absolute(size),
-                        groups.copied().unwrap_or_default(),
-                        solver.copied().unwrap_or_default(),
-                        friction.copied().unwrap_or_default(),
-                        bounce.copied().unwrap_or_default(),
-                        skin.copied().unwrap_or_default(),
+                        groups.map(|v| v[i]).unwrap_or_default(),
+                        solver.map(|v| v[i]).unwrap_or_default(),
+                        friction.map(|v| v[i]).unwrap_or_default(),
+                        bounce.map(|v| v[i]).unwrap_or_default(),
+                        skin.map(|v| v[i]).unwrap_or_default(),
                     );
                     if let Some(copy) = doors.copies.get_mut(&key) {
                         copy.seen = true;
-                        if collider.is_changed() {
+                        if new_shape {
                             commands.entity(copy.entity).insert(shape.clone());
                         }
                         if copy.kind != proxy_kind {
@@ -514,25 +589,13 @@ pub fn sync(
                     }
                 }
             }
+            if !needed {
+                *distant = Some(key);
+            }
         }
     }
-    doors.copies.retain(|key, copy| {
-        if std::mem::take(&mut copy.seen) {
-            return true;
-        }
-        doors.retired.insert(copy.entity, key.source);
-        commands.entity(copy.entity).despawn();
-        false
-    });
-    doors.hooked.retain(|&id, (added, seen)| {
-        if std::mem::take(seen) {
-            return true;
-        }
-        if let Ok(flags) = hooks.get(id) {
-            commands.entity(id).insert(*flags - *added);
-        }
-        false
-    });
+    doors.distant.truncate(rows);
+    doors.retire_unseen(&mut commands, &hooks);
 }
 
 pub fn cross(

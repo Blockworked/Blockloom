@@ -618,6 +618,13 @@ continues under world gravity. A body crosses at most once per tick.
 into the other room. Copies of fixed scenery stay fixed. A moving platform
 has a position-driven kinematic copy. A spanning dynamic body uses one
 opening at a time.
+
+Sync skips unchanged scenery outside the copy and trigger regions. Each
+cached row checks the collider, its parent, shape, scale and both transforms.
+Editing a link, adding the first sensor or removing the last one clears the
+cache. The `doorway_3d_sync_cost` probe measures this system alone with 0,
+128 and 1,024 distant boxes.
+
 `Hooks3` clips at the scenery anchor within the rectangle and uses the
 original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
@@ -676,4 +683,5 @@ median step cost. It measures Rapier alone, excluding Bevy synchronization.
 ```sh
 cargo test --release -p blockloom-physics-probes --test doorway_3d -- --test-threads=1 --nocapture
 cargo test -p blockloom-runtime --lib doorways3
+cargo test -p blockloom-runtime --lib doorway_3d_sync_cost -- --ignored --nocapture
 ```

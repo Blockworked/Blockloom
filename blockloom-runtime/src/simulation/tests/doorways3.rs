@@ -1601,3 +1601,141 @@ fn a_glancing_hit_late_in_the_arc_transfers_an_impulse_only_on_contact() {
         );
     }
 }
+
+#[test]
+#[ignore = "timing probe, run alone with --ignored --nocapture"]
+fn doorway_3d_sync_cost() {
+    use std::time::Instant;
+    for count in [0, 128, 1024] {
+        let mut p = split_floor();
+        for i in 0..count {
+            let y = ((i % 32) as f32 - 16.) * 0.18;
+            let z = ((i / 32) as f32 - 16.) * 0.18;
+            p.add_actor(cuboid(
+                &format!("tile{i}"),
+                [-6., y, z],
+                [0.15; 3],
+                BodyKind::Static,
+            ));
+        }
+        let mut app = run(p);
+        app.update();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(crate::doorways3::sync);
+        let world = app.world_mut();
+        schedule.run(world);
+        let mut samples = Vec::new();
+        for _ in 0..21 {
+            let start = Instant::now();
+            for _ in 0..50 {
+                schedule.run(world);
+            }
+            samples.push(start.elapsed().as_secs_f64() * 1e6 / 50.);
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "{count} distant boxes, median 3D sync {:.2} us",
+            samples[10]
+        );
+        assert_eq!(world.query::<&DoorProxy>().iter(world).count(), 2);
+    }
+}
+
+#[test]
+fn distant_scenery_rechecks_changed_children_and_openings() {
+    let mut app = run(rooms(RoomFace::Back));
+    let world = app.world_mut();
+    let parent = |world: &mut World, x| {
+        world
+            .spawn((Transform::from_xyz(x, 0., 0.), rp::RigidBody::Fixed))
+            .id()
+    };
+    let far = parent(world, -6.);
+    let near = parent(world, -1.);
+    let small = || rp::Collider::cuboid(0.2, 0.2, 0.2);
+    let tile = world
+        .spawn((Transform::IDENTITY, small(), ChildOf(far)))
+        .id();
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::doorways3::sync);
+    let mut copies = world.query::<&DoorProxy>();
+    let mut check = |world: &mut World, expected| {
+        for _ in 0..2 {
+            schedule.run(world);
+            assert_eq!(
+                copies.iter(world).filter(|key| key.source == tile).count(),
+                expected
+            );
+        }
+    };
+    check(world, 0);
+    world.entity_mut(tile).insert(ChildOf(near));
+    check(world, 1);
+    world.entity_mut(tile).insert(ChildOf(far));
+    check(world, 0);
+    world.get_mut::<Transform>(far).unwrap().translation.x = -1.;
+    check(world, 1);
+    world.get_mut::<Transform>(far).unwrap().translation.x = -6.;
+    check(world, 0);
+    world
+        .entity_mut(tile)
+        .insert(rp::ColliderScale::Absolute(Vec3::splat(16.)));
+    check(world, 1);
+    world.entity_mut(tile).remove::<rp::ColliderScale>();
+    check(world, 0);
+    world
+        .entity_mut(tile)
+        .insert(rp::Collider::cuboid(3.5, 0.1, 0.1));
+    check(world, 1);
+    world.entity_mut(tile).insert(small());
+    check(world, 0);
+    for (height, expected) in [(8., 1), (3., 0)] {
+        world
+            .resource_mut::<crate::tiles::Level>()
+            .rooms
+            .get_mut("hall")
+            .unwrap()
+            .doorway_3d
+            .size[1] = height;
+        check(world, expected);
+    }
+}
+
+#[test]
+fn adding_a_sensor_can_reach_previously_distant_scenery() {
+    let mut p = rooms(RoomFace::Back);
+    p.add_actor(cuboid("remote", [-6., 0., 0.], [0.2; 3], BodyKind::Static));
+    p.add_actor(cuboid(
+        "arm",
+        [20., 0., 0.2],
+        [0.2, 0.2, 14.],
+        BodyKind::Dynamic,
+    ));
+    let mut app = run(p);
+    for _ in 0..3 {
+        app.update();
+    }
+    let arm = id(&app, "arm");
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("arm", "remote")
+    );
+    app.world_mut().entity_mut(arm).insert(rp::Sensor);
+    app.update();
+    assert!(
+        app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("arm", "remote")
+    );
+    app.world_mut().entity_mut(arm).remove::<rp::Sensor>();
+    app.update();
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("arm", "remote")
+    );
+}
