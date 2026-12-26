@@ -615,7 +615,9 @@ travel, rotates its pose, linear velocity and angular velocity, then
 continues under world gravity. A body crosses at most once per tick.
 
 `blockloom-runtime/src/doorways3.rs` copies nearby fixed and kinematic solids
-into the other room. A spanning dynamic body uses one opening at a time.
+into the other room. Copies of fixed scenery stay fixed. A moving platform
+has a position-driven kinematic copy. A spanning dynamic body uses one
+opening at a time.
 `Hooks3` clips at the scenery anchor within the rectangle and uses the
 original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
@@ -648,14 +650,21 @@ into the first room, then returns the solved velocities to the owning room.
 Automatic anchors, motors, limits and joint reporters use the mapped frames.
 Once the map is identity, the ordinary joint solver takes over.
 
-The raw 3D test compares a cube resting on a turned split floor with two
-floor sections in one room. It also places an obstructing wall behind the
-opening. The separate timing diagnostic compares the awake cube on one
-floor, a shared split floor and the turned split floor. The 2D timing gate
-does not apply to this diagnostic.
+When two stationary rectangular supports meet along a full edge, the solver
+can use their four outer corners in one constraint. It returns the loads to
+the original pairs before reporting contacts. Gaps, different friction,
+bounce, conveyors or moving supports keep separate constraints. The pair
+filter checks the opening and the surface on each active step. A full
+four-point face can reuse its anchors within 0.00001 world units of drift.
+A changed link, material, skin or collision filter forces a fresh check.
+
+The raw 3D probe checks load sharing, pushes in both directions and a wall
+behind the opening. It times an awake cube at five positions on a single
+floor, a shared split floor and a turned split floor with a stationary
+kinematic copy. The release gate allows 1.15 times either reference's
+median step cost. It measures Rapier alone, excluding Bevy synchronization.
 
 ```sh
-cargo test --release -p blockloom-physics-probes --test doorway_3d
-cargo test --release -p blockloom-physics-probes --test doorway_3d -- --ignored --nocapture
+cargo test --release -p blockloom-physics-probes --test doorway_3d -- --test-threads=1 --nocapture
 cargo test -p blockloom-runtime --lib doorways3
 ```

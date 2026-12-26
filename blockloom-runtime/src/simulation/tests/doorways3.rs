@@ -1216,3 +1216,119 @@ fn overlapping_pair_changes_kind_when_a_sensor_is_toggled() {
         assert_eq!(engine.contacts.pairs_between("a", "b"), 1);
     }
 }
+
+fn split_floor() -> Project {
+    let mut p = rooms(RoomFace::Back);
+    p.world.gravity = [0., -9.81, 0.];
+    p.add_actor(cuboid("cube", [-0.1, 0., 0.], [1.; 3], BodyKind::Dynamic));
+    p.add_actor(cuboid(
+        "local",
+        [-4., -0.75, 0.],
+        [8., 0.5, 8.],
+        BodyKind::Static,
+    ));
+    p.add_actor(cuboid(
+        "remote",
+        [20., -0.75, 4.],
+        [8., 0.5, 8.],
+        BodyKind::Static,
+    ));
+    p
+}
+
+#[test]
+fn stationary_proxy_shares_the_load_with_the_local_floor() {
+    let mut app = run(split_floor());
+    for _ in 0..40 {
+        app.update();
+    }
+    let sim = app
+        .world_mut()
+        .query::<&bevy_rapier3d::plugin::context::RapierContextSimulation>()
+        .single(app.world())
+        .unwrap();
+    let mut loads = Vec::new();
+    for pair in sim
+        .narrow_phase
+        .contact_pairs()
+        .filter(|p| p.has_any_active_contact())
+    {
+        let m = &pair.manifolds()[0];
+        assert_eq!(m.data.solver_contacts.len(), 4);
+        assert_eq!(
+            m.points.iter().filter(|p| p.data.impulse > 0.).count(),
+            2,
+            "{m:?}"
+        );
+        loads.push(pair.total_impulse_magnitude());
+    }
+    assert_eq!(loads.len(), 2);
+    assert!((loads[0] / loads[1] - 1.).abs() < 0.01, "{loads:?}");
+    let engine = app.world().non_send::<Engine>();
+    for floor in ["local", "remote"] {
+        assert!(engine.contacts.is_touching("cube", floor));
+    }
+}
+
+#[test]
+fn resizing_an_opening_reclips_stationary_contacts_that_tick() {
+    let mut app = run(split_floor());
+    for _ in 0..90 {
+        app.update();
+    }
+    // A narrow opening excludes all four remote corners. The proxy pose is unchanged.
+    for (width, touching) in [(0.5, false), (2., true)] {
+        app.world_mut()
+            .resource_mut::<crate::tiles::Level>()
+            .rooms
+            .get_mut("hall")
+            .unwrap()
+            .doorway_3d
+            .size[0] = width;
+        app.update();
+        let engine = app.world().non_send::<Engine>();
+        assert!(engine.contacts.is_touching("cube", "local"));
+        assert_eq!(engine.contacts.is_touching("cube", "remote"), touching);
+    }
+}
+
+#[test]
+fn a_stationary_floor_can_start_moving_and_retire() {
+    let mut app = run(split_floor());
+    for _ in 0..30 {
+        app.update();
+    }
+    let source = id(&app, "remote");
+    let mut query = app.world_mut().query::<(&DoorProxy, &rp::RigidBody)>();
+    let mut kind = |app: &App| {
+        query
+            .iter(app.world())
+            .find(|(key, _)| key.source == source)
+            .map(|(_, kind)| *kind)
+    };
+    assert_eq!(kind(&app), Some(rp::RigidBody::Fixed));
+    app.world_mut()
+        .entity_mut(source)
+        .insert(rp::RigidBody::KinematicPositionBased);
+    app.update();
+    assert_eq!(kind(&app), Some(rp::RigidBody::KinematicPositionBased));
+    app.world_mut()
+        .get_mut::<PhysicsPose>(source)
+        .unwrap()
+        .0
+        .translation
+        .y += 0.04;
+    app.update();
+    assert!(speed(&app, "cube").linear.y > 0.1);
+    app.world_mut()
+        .entity_mut(source)
+        .insert(rp::ColliderDisabled);
+    app.update();
+    assert!(kind(&app).is_none());
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("cube", "remote")
+    );
+}

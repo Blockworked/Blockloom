@@ -359,6 +359,18 @@ pub fn solve(
     let Ok(mut world) = context.single_mut() else {
         return;
     };
+    // An opening can change which anchors survive even if neither collider moved.
+    if doors.links_changed {
+        for entity in doors.spans.keys().chain(doors.prior_spans.keys()) {
+            if let Some(&h) = world.rigidbody_set.entity2body().get(entity) {
+                world.rigidbody_set.bodies[h].wake_up(true);
+            }
+        }
+    }
+    world
+        .simulation
+        .pipeline
+        .set_stitch_static_contacts(!doors.spans.is_empty());
     if doors.contacts.slots.is_empty()
         && doors
             .candidates

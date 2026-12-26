@@ -538,12 +538,37 @@ pub mod d3 {
             &self,
             context: rp::PairFilterContextView,
         ) -> Option<rp::SolverFlags> {
-            pair_allowed(
+            let a = self.source(context.collider1());
+            let b = self.source(context.collider2());
+            if !pair_allowed(
                 &self.layers,
-                self.colliders.get(self.source(context.collider1())).ok(),
-                self.colliders.get(self.source(context.collider2())).ok(),
-            )
-            .then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
+                self.colliders.get(a).ok(),
+                self.colliders.get(b).ok(),
+            ) {
+                return None;
+            }
+            let mut flags = rp::SolverFlags::COMPUTE_RIGID_IMPULSES;
+            let stable_surface = |c| {
+                self.surfaces
+                    .get(c)
+                    .map_or(true, |s| s.0.static_friction == s.0.dynamic_friction)
+            };
+            let ordinary_cap = |body: Option<Entity>| {
+                body.and_then(|e| self.planned.get(e).ok())
+                    .is_none_or(|p| p.max_depenetration >= RAPIER_CORRECTIVE_VELOCITY)
+            };
+            if self
+                .doors
+                .as_ref()
+                .is_some_and(|d| d.stable_support(&context, &self.proxies))
+                && stable_surface(a)
+                && stable_surface(b)
+                && ordinary_cap(context.rigid_body1())
+                && ordinary_cap(context.rigid_body2())
+            {
+                flags |= rp::SolverFlags::STITCH_SUPPORT;
+            }
+            Some(flags)
         }
 
         fn filter_intersection_pair(&self, context: rp::PairFilterContextView) -> bool {

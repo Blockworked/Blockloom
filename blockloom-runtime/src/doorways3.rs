@@ -13,7 +13,7 @@ use blockloom_core::tilemap::RoomBounds;
 pub use dynamics::solve;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Link {
     rooms: [RoomBounds; 2],
     door: Doorway3,
@@ -93,6 +93,7 @@ type Surface = (
 struct CopyState {
     entity: Entity,
     pose: Transform,
+    kind: rp::RigidBody,
     surface: Surface,
     seen: bool,
 }
@@ -100,6 +101,7 @@ struct CopyState {
 #[derive(Resource, Default)]
 pub struct Doorways3 {
     links: Vec<Link>,
+    links_changed: bool,
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
     pub triggers: crate::contacts::TriggerPairs,
@@ -108,6 +110,7 @@ pub struct Doorways3 {
     copies: HashMap<DoorProxy, CopyState>,
     pub retired: EntityHashMap<Entity>,
     spans: EntityHashMap<(usize, Side)>,
+    prior_spans: EntityHashMap<(usize, Side)>,
     hooked: EntityHashMap<(rp::ActiveHooks, bool)>,
 }
 
@@ -235,6 +238,31 @@ impl Doorways3 {
             || !opening.overlaps(centre, -half)
     }
 
+    // A changed link, a moving support or a new overhang needs fresh clipping.
+    pub fn stable_support(
+        &self,
+        ctx: &rp::PairFilterContextView,
+        proxies: &Query<&DoorProxy>,
+    ) -> bool {
+        let raw = ctx.raw;
+        let (body, support, other) = if raw.rigid_body1.is_some_and(|h| raw.bodies[h].is_dynamic())
+        {
+            (ctx.rigid_body1(), raw.rigid_body2, ctx.collider2())
+        } else {
+            (ctx.rigid_body2(), raw.rigid_body1, ctx.collider1())
+        };
+        let Some(body) = body else { return false };
+        let Some(span) = self.spans.get(&body) else {
+            return false;
+        };
+        !self.links_changed
+            && self.prior_spans.get(&body) == Some(span)
+            && !support.is_some_and(|h| raw.bodies[h].is_dynamic() || raw.bodies[h].is_moving())
+            && proxies
+                .get(other)
+                .map_or(true, |p| (p.link, p.region) == *span)
+    }
+
     pub fn clip(&self, ctx: &mut rp::ContactModificationContextView, proxies: &Query<&DoorProxy>) {
         if self.links.is_empty() {
             return;
@@ -321,8 +349,11 @@ pub fn sync(
 ) {
     let doors = &mut *doors;
     doors.retired.clear();
+    std::mem::swap(&mut doors.spans, &mut doors.prior_spans);
     doors.spans.clear();
-    doors.links = resolve(&level, &engine, &poses);
+    let links = resolve(&level, &engine, &poses);
+    doors.links_changed = links != doors.links;
+    doors.links = links;
     doors
         .candidates
         .resize_with(doors.links.len(), Default::default);
@@ -406,7 +437,9 @@ pub fn sync(
                         if owned && distance + radius > 0. {
                             doors.spans.entry(body).or_insert((index, side));
                             let flags = hooks.get(entity).copied().unwrap_or_default();
-                            let required = modify | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
+                            let required = modify
+                                | rp::ActiveHooks::FILTER_INTERSECTION_PAIR
+                                | rp::ActiveHooks::FILTER_CONTACT_PAIRS;
                             let missing = required - flags;
                             if !missing.is_empty() {
                                 commands.entity(entity).insert(flags | required);
@@ -431,6 +464,10 @@ pub fn sync(
                         region: side.other(),
                     };
                     let transform = mapped(pose, link.door.map(side));
+                    let proxy_kind = match kind {
+                        None | Some(rp::RigidBody::Fixed) => rp::RigidBody::Fixed,
+                        _ => rp::RigidBody::KinematicPositionBased,
+                    };
                     let surface = (
                         rp::ColliderScale::Absolute(size),
                         groups.copied().unwrap_or_default(),
@@ -443,6 +480,10 @@ pub fn sync(
                         copy.seen = true;
                         if collider.is_changed() {
                             commands.entity(copy.entity).insert(shape.clone());
+                        }
+                        if copy.kind != proxy_kind {
+                            commands.entity(copy.entity).insert(proxy_kind);
+                            copy.kind = proxy_kind;
                         }
                         if copy.pose != transform {
                             commands.entity(copy.entity).insert(transform);
@@ -459,7 +500,7 @@ pub fn sync(
                                 transform,
                                 shape.clone(),
                                 surface,
-                                rp::RigidBody::KinematicPositionBased,
+                                proxy_kind,
                                 rp::ControllerIgnored,
                                 rp::ActiveEvents::COLLISION_EVENTS,
                                 modify
@@ -472,6 +513,7 @@ pub fn sync(
                             CopyState {
                                 entity,
                                 pose: transform,
+                                kind: proxy_kind,
                                 surface,
                                 seen: true,
                             },
