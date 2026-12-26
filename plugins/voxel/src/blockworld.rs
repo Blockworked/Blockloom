@@ -261,6 +261,22 @@ mod tests {
             assert_eq!(grid.get([1, 0, 0]), 0);
         }
         regions.shapes[1].1 = "Top_Slab".into();
+        let mut invalid = vec![regions.clone(); 9];
+        invalid[0].pages.push(regions.pages[0].clone());
+        invalid[1].pages[0].chunk = [i32::MIN; 3];
+        invalid[2].shapes.push(([1, 0, 0], "post".into()));
+        invalid[3].densities.push(([0; 3], 1));
+        invalid[4].shapes.push(([32, 0, 0], "post".into()));
+        invalid[5].densities.push(([4, 0, 0], 0));
+        invalid[6].densities.push(([4, 0, 0], -5));
+        invalid[7].pages[0].runs.push((1, 1));
+        invalid[8].pages[0].runs.pop();
+        for bad in invalid {
+            assert!(grid.apply_regions(&bad, 3).is_err());
+            assert_eq!(grid.revision(), before);
+            assert!(grid.take_dirty().is_empty());
+            assert_eq!(grid.shape_at([0; 3]), Shape::Post);
+        }
         assert_eq!(grid.apply_regions(&regions, 3).unwrap(), 2);
         assert_eq!(grid.shape_at([0; 3]).name(), "stair west");
         assert_eq!(grid.shape_at([1, 0, 0]), Shape::TopSlab);

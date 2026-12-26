@@ -644,8 +644,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   preset, seed and size, then 32-cell sections as `(count, material)` runs where
   65535 keeps the generated cell, plus shapes and densities), read through
   `assets.read` and laid over the terrain before the `edits` lines. A file made
-  over another preset or seed is refused. `Grid::apply_regions` validates material
-  runs and resolves in-bounds shape names before writing any cells.
+  over another preset, seed or bounds stops startup. `Grid::apply_regions`
+  checks the section runs, coordinates, duplicates, shape names and final
+  host materials before writing any cells. Persistent Play stops on a bad
+  edit line or unreadable save. A failed reload of the active slot blocks
+  autosaves, including on stop. Explicit save, clear or successful load of
+  that slot resumes them. Legacy nonpersistent edit lists still report and
+  skip bad lines.
   `blockloom-voxel-convert <project>`
   (`tools/convert.rs`, over `convert_edits`) moves a 0.3.x world's edit lines
   into one; infinite worlds keep their lines.

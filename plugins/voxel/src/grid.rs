@@ -1998,7 +1998,7 @@ impl Grid {
             || snapshot
                 .min
                 .iter()
-                .any(|m| m.rem_euclid(SECTION) != 0 || m.abs() > MAX_MIN)
+                .any(|m| m.rem_euclid(SECTION) != 0 || m.unsigned_abs() > MAX_MIN as u32)
             || snapshot.pages.len() > 262144
             || snapshot.densities.len() > 4194304
         {
@@ -2061,15 +2061,17 @@ impl Grid {
                 return Err("incomplete checkpoint page".into());
             }
         }
+        seen.clear();
         for (cell, shape) in snapshot.shapes {
             let shape = Shape::from_name(&shape)?;
-            if !grid.contains(cell) || grid.get(cell) == 0 {
+            if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
                 return Err("invalid checkpoint shape".into());
             }
             grid.reshape(cell, shape);
         }
         for (cell, density) in snapshot.densities {
-            if !grid.contains(cell)
+            if !seen.insert(cell)
+                || !grid.contains(cell)
                 || density == 0
                 || density.unsigned_abs() > 256
                 || grid.shape_at(cell) != Shape::Cube
@@ -2086,6 +2088,9 @@ impl Grid {
         }
         let mut ids = BTreeSet::new();
         for saved in &snapshot.carved {
+            if !seen.insert(saved.cell) {
+                return Err("Conflicting checkpoint shapes: restore a valid checkpoint".into());
+            }
             let contents = grid
                 .check_saved(saved, palette_len)
                 .map_err(|why| format!("invalid checkpoint carving: {why}"))?;
@@ -2097,15 +2102,17 @@ impl Grid {
             grid.store_contents(saved.cell, contents);
         }
         grid.next_part = snapshot.next_part.max(1);
+        seen.clear();
         for (cell, rgb) in snapshot.paint_tints {
-            if !grid.contains(cell) || grid.get(cell) == 0 {
+            if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
                 return Err("invalid checkpoint paint tint".into());
             }
             grid.paint_tints.insert(cell, rgb);
             grid.paint_versions.entry(cell).or_insert(1);
         }
+        seen.clear();
         for (cell, ver) in snapshot.paint_versions {
-            if !grid.contains(cell) {
+            if !seen.insert(cell) || !grid.contains(cell) {
                 return Err("invalid checkpoint paint version".into());
             }
             let entry = grid.paint_versions.entry(cell).or_insert(0);
@@ -2178,22 +2185,74 @@ impl Grid {
         regions: &crate::blockworld::Regions,
         palette_len: Block,
     ) -> Result<usize, String> {
-        // Resolve every fallible record before edits can drop parts or dirty sections.
-        for page in &regions.pages {
-            for &(_, material) in &page.runs {
-                if material != KEEP && material > palette_len {
-                    return Err(format!(
-                        "material {material} is not in the palette: load the matching block set"
-                    ));
-                }
+        // Check the final host of each shape and density before any mutation.
+        let mut hosts = BTreeMap::new();
+        let mut shapes = Vec::with_capacity(regions.shapes.len());
+        for (cell, name) in &regions.shapes {
+            if !self.contains(*cell) || hosts.insert(*cell, None).is_some() {
+                return Err(
+                    "Invalid or duplicate shape cell: check the world bounds and records".into(),
+                );
+            }
+            shapes.push((*cell, Shape::from_name(name)?));
+        }
+        for &(cell, density) in &regions.densities {
+            if !self.contains(cell)
+                || density == 0
+                || density.unsigned_abs() > 256
+                || hosts.insert(cell, None).is_some()
+            {
+                return Err(
+                    "Invalid or conflicting density: check the world bounds and records".into(),
+                );
             }
         }
-        let shapes = regions
-            .shapes
-            .iter()
-            .filter(|(cell, _)| self.contains(*cell))
-            .map(|(cell, name)| Shape::from_name(name).map(|shape| (*cell, shape)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = BTreeSet::new();
+        for page in &regions.pages {
+            if self.slot(page.chunk).is_none() || !seen.insert(page.chunk) {
+                return Err(
+                    "Invalid or duplicate section: check the world bounds and records".into(),
+                );
+            }
+            let mut offset = 0;
+            for &(count, material) in &page.runs {
+                let end = offset + usize::from(count);
+                if count == 0 || end > SECTION_CELLS {
+                    return Err("Invalid section run: rebuild the .blockworld".into());
+                }
+                if material != KEEP {
+                    if material > palette_len {
+                        return Err(format!(
+                            "material {material} is not in the palette: load the matching block set"
+                        ));
+                    }
+                    for i in offset..end {
+                        let cell = decoded_cell(page.chunk, i, SECTION);
+                        if !self.contains(cell) {
+                            return Err(
+                                "Edit outside the world: restore the matching bounds".into()
+                            );
+                        }
+                        if let Some(host) = hosts.get_mut(&cell) {
+                            *host = Some(material);
+                        }
+                    }
+                }
+                offset = end;
+            }
+            if offset != SECTION_CELLS {
+                return Err("Incomplete section: rebuild the .blockworld".into());
+            }
+        }
+        let material = |c| hosts[&c].unwrap_or_else(|| self.get(c));
+        if shapes.iter().any(|&(c, _)| material(c) == 0)
+            || regions
+                .densities
+                .iter()
+                .any(|&(c, d)| (material(c) != 0) != (d < 0))
+        {
+            return Err("Shape or density disagrees with its host: rebuild the .blockworld".into());
+        }
         let mut written = 0usize;
         for page in &regions.pages {
             let mut offset = 0usize;
@@ -2202,10 +2261,8 @@ impl Grid {
                 if material != KEEP {
                     for i in offset..offset + count {
                         let cell = decoded_cell(page.chunk, i, SECTION);
-                        if self.contains(cell) {
-                            self.set(cell, material);
-                            written += 1;
-                        }
+                        self.set(cell, material);
+                        written += 1;
                     }
                 }
                 offset += count;
@@ -2215,9 +2272,7 @@ impl Grid {
             self.reshape(cell, shape);
         }
         for &(cell, density) in &regions.densities {
-            if self.contains(cell) && density != 0 && density.unsigned_abs() <= 256 {
-                self.set_density(cell, density, self.get(cell));
-            }
+            self.set_density(cell, density, self.get(cell));
         }
         Ok(written)
     }

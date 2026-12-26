@@ -3,7 +3,7 @@ use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{
     native::NativeModule,
     services::HostServices,
-    storage::{BlobOp, BlobStore, MemoryStore},
+    storage::{BlobOp, BlobStore, DiskStore, MemoryStore},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
@@ -20,12 +20,12 @@ fn module(store: Arc<dyn BlobStore>) -> NativeModule {
     }
     .unwrap()
 }
+fn resources(payload: Value) -> Value {
+    json!({"resources":[{"type_id":"world","payload":payload}]})
+}
 fn start(module: &NativeModule, payload: Value) -> Value {
     module
-        .call_json(
-            "world.start",
-            &json!({"resources":[{"type_id":"world","payload":payload}]}),
-        )
+        .call_json("world.start", &resources(payload))
         .unwrap()
 }
 fn material(module: &NativeModule, cell: [i32; 3]) -> Value {
@@ -106,6 +106,90 @@ fn damaged_or_incompatible_checkpoints_leave_live_terrain_unchanged() {
     start(&a, json!({"size":[16,16,16],"preset":"flat"}));
     assert!(a.call_json("load", &json!({"slot":"mine"})).is_err());
 }
+#[test]
+fn a_rejected_disk_save_survives_start_reload_edits_and_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DiskStore::new(dir.path(), false));
+    let key = format!("{ID}/voxel/world.json");
+    let settings = json!({"size":[16,16,16],"preset":"empty","persistent":true});
+    let args = resources(settings.clone());
+    let write = |data: &[u8]| {
+        store
+            .commit(&[BlobOp::Write {
+                key: key.clone(),
+                data: data.to_vec(),
+            }])
+            .unwrap()
+    };
+    let read = || store.read(&key).unwrap().unwrap();
+    let world = module(store.clone());
+    start(&world, settings.clone());
+    world
+        .call_json("set", &json!({"x":1,"y":1,"z":1,"material":"wood"}))
+        .unwrap();
+    world.call_json("world.stop", &json!({})).unwrap();
+    let valid = read();
+    let mut foreign: Value = serde_json::from_slice(&valid).unwrap();
+    foreign["settings"]["seed"] = json!(123456);
+    for bytes in [
+        b"{".to_vec(),
+        br#"{"version":999}"#.to_vec(),
+        foreign.to_string().into_bytes(),
+    ] {
+        write(&bytes);
+        let fresh = module(store.clone());
+        fresh.call_json("world.start", &args).unwrap_err();
+        let reason = fresh.take_logs();
+        assert!(
+            format!("{reason:?}").contains("select another save slot"),
+            "{reason:?}"
+        );
+        assert!(fresh.call_json("get", &json!({"x":1,"y":1,"z":1})).is_err());
+        fresh.call_json("world.stop", &json!({})).unwrap();
+        assert_eq!(read(), bytes);
+        write(&valid);
+        let running = module(store.clone());
+        start(&running, settings.clone());
+        write(&bytes);
+        assert!(running.call_json("load", &json!({})).is_err());
+        assert_eq!(material(&running, [1; 3])["material"], 5);
+        running
+            .call_json("set", &json!({"x":1,"y":1,"z":1,"material":"air"}))
+            .unwrap();
+        running.call_json("save", &json!({"slot":"copy"})).unwrap();
+        assert!(
+            store
+                .read(&format!("{ID}/voxel/copy.json"))
+                .unwrap()
+                .is_some()
+        );
+        running.call_json("world.stop", &json!({})).unwrap();
+        assert_eq!(read(), bytes);
+    }
+    write(&valid);
+    let recovered = module(store);
+    start(&recovered, settings);
+    assert_eq!(material(&recovered, [1; 3])["material"], 5);
+}
+
+#[test]
+fn persistent_projects_never_save_a_partial_edit_list() {
+    let store = Arc::new(MemoryStore::new());
+    let world = module(store.clone());
+    let input = resources(json!({"size":[16,16,16],"preset":"empty","persistent":true,
+        "edits":["set 1 1 1 wood","set 1 2 3 missing"]}));
+    world.call_json("world.start", &input).unwrap_err();
+    let reason = world.take_logs();
+    assert!(format!("{reason:?}").contains("edit 2"));
+    world.call_json("world.stop", &json!({})).unwrap();
+    assert!(
+        store
+            .read(&format!("{ID}/voxel/world.json"))
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[test]
 fn streamed_pages_stay_bounded_and_unloaded_edits_survive_teleports_and_saves() {
     let store = Arc::new(MemoryStore::new());
@@ -1052,12 +1136,14 @@ fn converted_edit_lines_load_from_a_blockworld_as_they_applied() {
             )
         }
         .unwrap();
-        let answer = start(&m, payload);
+        let answer = m.call_json("world.start", &resources(payload));
         (m, answer)
     };
-    let (a, _) = load(lines.clone());
-    let mut file = json!({"preset":"flat","seed":3,"size":[64,16,40],"world_file":"assets/worlds/w.blockworld"});
+    let (a, result) = load(lines.clone());
+    result.unwrap();
+    let file = json!({"preset":"flat","seed":3,"size":[64,16,40],"world_file":"assets/worlds/w.blockworld"});
     let (b, answer) = load(file.clone());
+    let answer = answer.unwrap();
     assert!(!answer.to_string().contains("\"error\""), "{answer}");
     for x in 0..64 {
         for y in 0..16 {
@@ -1071,9 +1157,19 @@ fn converted_edit_lines_load_from_a_blockworld_as_they_applied() {
         }
     }
     // Another seed is refused rather than laid over the wrong terrain.
-    file["seed"] = json!(4);
-    let (_, answer) = load(file);
-    assert!(answer.to_string().contains("not this world's"), "{answer}");
+    for (field, value, reason) in [
+        ("seed", json!(4), "not this world's"),
+        ("size", json!([32, 16, 40]), "bounds"),
+        ("min_cell", json!([-32, 0, 0]), "min_cell"),
+    ] {
+        let mut changed = file.clone();
+        changed[field] = value;
+        let (m, result) = load(changed);
+        result.unwrap_err();
+        let error = m.take_logs();
+        assert!(format!("{error:?}").contains(reason), "{error:?}");
+        assert!(m.call_json("get", &json!({"x":0,"y":0,"z":0})).is_err());
+    }
 }
 
 #[test]

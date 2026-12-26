@@ -248,7 +248,7 @@ impl Settings {
     fn identity(&self) -> Value {
         json!({"seed":self.seed,"min_cell":self.min_cell,"size":self.size,
             "voxel_size":self.voxel_size,"origin":self.origin,"preset":self.preset,
-            "surface":self.surface,"edits":self.edits,"streamed":self.streamed})
+            "surface":self.surface,"world_file":self.world_file,"edits":self.edits,"streamed":self.streamed})
     }
 }
 
@@ -279,6 +279,7 @@ pub struct World {
     pub seed: i64,
     pub settings: Settings,
     preview: bool,
+    autosave_blocked: bool,
     pub visible: BTreeSet<[i32; 3]>,
     centres: Vec<[i32; 3]>,
     invocation: Option<(i32, i32, usize)>,
@@ -462,6 +463,15 @@ impl World {
             "ticks":self.ticks,"entities":self.entities})
     }
 
+    fn autosave(&self, host: &Host) -> Result<(), Error> {
+        if self.autosave_blocked {
+            return Err(Error::new(
+                "The active slot failed to load: reopen a compatible save or explicitly save to a different slot",
+            ));
+        }
+        self.save(host, &self.settings.save_slot)
+    }
+
     fn save(&self, host: &Host, slot: &str) -> Result<(), Error> {
         if self.preview {
             return Err(Error::new("player saves are unavailable in preview"));
@@ -574,8 +584,14 @@ fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Chec
         "save.read",
         &json!({"key":save_key(slot)?, "as":"text"}),
     )?;
-    if answer["found"] != true {
-        return Ok(None);
+    match answer["found"].as_bool() {
+        Some(false) => return Ok(None),
+        Some(true) => {}
+        None => {
+            return Err(Error::new(
+                "Invalid save response: check the storage service",
+            ));
+        }
     }
     let value = blockloom_plugin_sdk::serde_json::from_str(
         answer["text"]
@@ -814,6 +830,7 @@ impl World {
             last_removed: Value::Null,
             settings: settings.clone(),
             preview: false,
+            autosave_blocked: false,
             serial: 0,
             fragments: BTreeMap::new(),
             next_fragment: 1,
@@ -2723,7 +2740,7 @@ impl Voxel {
     }
 
     fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
-        self.render_enabled = args["mode"].as_str() != Some("TwoD");
+        let render_enabled = args["mode"].as_str() != Some("TwoD");
         let settings = settings_of(host, args)?;
         let mut world = World::new(&settings).map_err(Error::new)?;
         if world.worldgen.highlands() {
@@ -2746,22 +2763,25 @@ impl Voxel {
         world
             .generate(&settings.preset, settings.seed)
             .map_err(Error::new)?;
-        // A bad saved edit is reported and skipped; the rest still apply.
-        let mut problems = Vec::new();
-        if !settings.world_file.is_empty()
-            && let Err(why) = load_world_file(host, &mut world, &settings)
-        {
-            problems.push(json!({
-                "effect": "error",
-                "message": format!("voxel world file {}: {why}", settings.world_file),
-            }));
+        if !settings.world_file.is_empty() {
+            load_world_file(host, &mut world, &settings).map_err(|why| {
+                Error::new(format!(
+                    "Voxel world file {} ({why}): restore the matching file and world settings",
+                    settings.world_file
+                ))
+            })?;
         }
+        // Legacy nonpersistent projects can still preview the valid lines.
+        let mut problems = Vec::new();
         for (n, line) in settings.edits.iter().enumerate() {
             if let Err(why) = world.apply_edit(line) {
-                problems.push(json!({
-                    "effect": "error",
-                    "message": format!("voxel edit {} ({line}): {why}", n + 1),
-                }));
+                let message = format!("Voxel edit {} ({line}): {why}", n + 1);
+                if settings.persistent {
+                    return Err(Error::new(format!(
+                        "{message}. Fix this edit before playing"
+                    )));
+                }
+                problems.push(json!({"effect": "error", "message": message}));
             }
         }
         world.preview = args["preview"].as_bool().unwrap_or(false);
@@ -2773,7 +2793,7 @@ impl Voxel {
         {
             world.coverage.epoch = info["epoch"].as_u64().unwrap_or_default();
         }
-        self.invokers = args["records"]
+        let invokers = args["records"]
             .as_array()
             .map(|r| {
                 r.iter()
@@ -2804,12 +2824,20 @@ impl Voxel {
                 }
                 Ok(None) => {}
                 Err(why) => {
-                    problems.push(json!({"effect":"error", "message":format!("voxel save: {why}")}))
+                    if let Some(previous) = &mut self.world
+                        && previous.settings.save_slot == settings.save_slot
+                    {
+                        previous.autosave_blocked = true;
+                    }
+                    return Err(Error::new(format!(
+                        "Cannot load voxel save '{}' ({why}): restore a compatible save or select another save slot",
+                        settings.save_slot
+                    )));
                 }
             }
         }
         let mut effects = Vec::new();
-        if self.render_enabled {
+        if render_enabled {
             let mut centres: Vec<_> = args["records"]
                 .as_array()
                 .into_iter()
@@ -2847,6 +2875,8 @@ impl Voxel {
             self.driver = driver::make(&world);
         }
         self.world = Some(world);
+        self.invokers = invokers;
+        self.render_enabled = render_enabled;
         effects.push(json!({"effect": "say", "text": line}));
         Ok(json!({ "effects": effects }))
     }
@@ -3457,13 +3487,15 @@ fn load_world_file(host: &Host, world: &mut World, settings: &Settings) -> Resul
             header["preset"], header["seed"], settings.preset, settings.seed
         ));
     }
+    if header["min"] != json!(world.grid.min()) || header["size"] != json!(world.grid.size()) {
+        return Err("the saved bounds differ from this world".into());
+    }
     world.grid.apply_regions(&regions, world.palette.len())
 }
 
 /// A 0.3.x world's saved `edits` lines as a `.blockworld`: the world is
 /// generated twice, the lines laid over one, and only what differs is kept.
-/// A bad line is skipped as `start` skips it. Answers the file's bytes, how
-/// many sections it holds and the skipped lines' reasons.
+/// Return file bytes, section count and the reasons for any skipped lines.
 pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), String> {
     let settings: Settings = serde_json_from(settings.clone())?;
     if settings.preset == "infinite" {
@@ -3618,7 +3650,7 @@ impl Plugin for Voxel {
                     && !(world.fragments.is_empty() && world.assemblies.is_empty())
                     && args["tick"].as_u64().is_some_and(|tick| tick % 300 == 0)
                 {
-                    world.save(host, &world.settings.save_slot)?;
+                    world.autosave(host)?;
                 }
                 Ok(Value::Null)
             }
@@ -3910,6 +3942,9 @@ impl Plugin for Voxel {
                 let world = self.world()?;
                 let slot = args["slot"].as_str().unwrap_or(&world.settings.save_slot);
                 world.save(host, slot)?;
+                if slot == world.settings.save_slot {
+                    world.autosave_blocked = false;
+                }
                 Ok(json!({"saved":true}))
             }
             "load" => {
@@ -3918,9 +3953,18 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
                 }
+                let current = slot == world.settings.save_slot;
+                let checkpoint = read_checkpoint(host, world, slot);
+                if current && checkpoint.is_err() {
+                    world.autosave_blocked = true;
+                }
                 let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
-                    read_checkpoint(host, world, slot)?
-                        .ok_or_else(|| Error::new("no voxel save in this slot"))?;
+                    checkpoint?.ok_or_else(|| {
+                        Error::new("No voxel save in this slot: select a saved slot")
+                    })?;
+                if current {
+                    world.autosave_blocked = false;
+                }
                 let mut effects = world.replace_fragments(fragments)?;
                 effects.extend(world.replace_assemblies(assemblies)?);
                 let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
@@ -3950,6 +3994,9 @@ impl Plugin for Voxel {
                 }
                 let slot = args["slot"].as_str().unwrap_or(&world.settings.save_slot);
                 save_service(host, "save.delete", &json!({"key":save_key(slot)?}))?;
+                if slot == world.settings.save_slot {
+                    world.autosave_blocked = false;
+                }
                 Ok(json!({"cleared":true}))
             }
             "stream" => {
@@ -4051,7 +4098,7 @@ impl Plugin for Voxel {
                     if world.settings.persistent
                         && self.render_enabled
                         && !world.preview
-                        && let Err(why) = world.save(host, &world.settings.save_slot)
+                        && let Err(why) = world.autosave(host)
                     {
                         effects.push(json!({"effect":"error","message":format!("voxel stop save failed: {why}")}));
                     }
@@ -4669,7 +4716,7 @@ impl Plugin for Voxel {
         ) && let Some(world) = &self.world
             && world.settings.persistent
             && !world.preview
-            && let Err(why) = world.save(host, &world.settings.save_slot)
+            && let Err(why) = world.autosave(host)
         {
             answer["effects"]
                 .as_array_mut()

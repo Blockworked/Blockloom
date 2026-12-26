@@ -50,3 +50,34 @@ its gravity velocity and descends the following tick. This test deliberately
 isolates support loss from the height at which an earlier free fall settled.
 In a separate 120 Hz drop from y = 3 the controller came to rest at y = 2.02581,
 about 0.046 higher than the 60 Hz case.
+
+## Protecting player data
+
+```sh
+BLOCKLOOM_REQUIRE_WASM=1 cargo test --locked -p blockloom-voxel --lib --test live_world --test voxel -- blockworld checkpoint persistent_ rejected_disk_save runtime_saves saved_edits
+```
+
+The disk-store test starts with a saved wood cell. It tries truncated
+JSON, an unknown checkpoint version and an incompatible seed, once
+at startup and once during play. After rejection the test edits the
+live world, saves to a second slot and stops. The first slot must still
+match its input bytes. The original compatible save must reopen.
+Other cases check malformed records after a sentinel cell, the converted
+world's preset, seed and extent, and the older nonpersistent edit list.
+
+## Installed player
+
+```sh
+python3 scripts/test-package-release.py
+cargo test --locked -p blockloom-app --lib -- project_runtime:: engine_kit:: runtime_builds::
+```
+
+To stage a local test player with the exact sealed adapter, point
+`BLOCKLOOM_STOCK_TEST_DIR` at a fresh directory under an existing parent.
+Run `cargo test --locked -p blockloom-app --lib stage_development_player_for_installed_smoke -- --ignored`.
+The developer build runs Cargo. Put the matching editor, shell, runtime
+and plugin worker in the generated `editor/` folder and use the generated
+`adapter/` package. Run this copy in a clean profile with the checkout,
+kit compiler and Rust tools unavailable. The release packager links the
+player from its kit instead. Treat a catalog install, trust review, native
+Play, standalone Build and other targets as separate checks.
