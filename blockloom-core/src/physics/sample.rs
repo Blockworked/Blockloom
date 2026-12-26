@@ -392,7 +392,8 @@ fn physics_playground(name: &str, mode: Mode) -> Result<Project, String> {
                 name: "Door",
                 visual: Visual::Cuboid {
                     color: "#8D6E63".into(),
-                    size: [1.2, 2.0, 0.1],
+                    // Clear the ground collider by 2 cm so it cannot fight the hinge.
+                    size: [1.2, 1.76, 0.1],
                 },
                 at: [6.0, 1.0, -2.0],
                 body: Some(BodyType::Dynamic),
@@ -484,6 +485,23 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, FIGURE);
         assert_eq!(&files[0].1[..4], b"glTF");
+    }
+
+    #[test]
+    fn the_playground_door_clears_the_floor() {
+        use crate::physics::{geometry::Solid3, plan::PlannedShape};
+
+        let project = build("physics-playground", "Playground", Mode::ThreeD).unwrap();
+        let plan = plan(&project);
+        let edge = |name: &str, side: f32| {
+            let actor = project.actors.iter().find(|a| a.name == name).unwrap();
+            let collider = plan.colliders.iter().find(|c| c.actor == actor.id).unwrap();
+            let PlannedShape::Three(Solid3::Cuboid { half }) = collider.shape else {
+                panic!("Expected a box collider for {name}");
+            };
+            actor.components.placement().position[1] + collider.position[1] + side * half[1]
+        };
+        assert!(edge("Door", -1.) > edge("Ground", 1.));
     }
 
     #[test]
