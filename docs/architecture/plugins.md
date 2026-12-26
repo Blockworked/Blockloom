@@ -747,7 +747,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `contents` text and an `items` list of optional item/count records. An
   unused block has empty data and one null per declared slot even at the
   entity limit. Missing definitions and conflicting kinds return an error.
-  Slots, data and pending ticks ride the checkpoint.
+  Slots, data and pending ticks ride the checkpoint. Replacing a block
+  with one of the same entity kind keeps the recorded slots, even on
+  assemblies. Their width and stack counts must fit a definition of
+  that kind in the saved palette. New additions also respect the active
+  block's stack limit. Use distinct kinds for independent inventories.
   `graphgen.rs` is the `graph` preset: a `worldgen_file`
   (`.blockgen`, after Hytale's Worldgen V2, `docs/voxel-worldgen.md`) of
   biomes picked by `biome_map` ranges (or, in version 2, the nearest

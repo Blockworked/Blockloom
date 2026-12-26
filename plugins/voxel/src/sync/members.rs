@@ -122,7 +122,8 @@ impl Layout {
         {
             return Err(invalid());
         }
-        let assemblies = assembly::decode_members(world, data, false).map_err(|e| e.to_string())?;
+        let assemblies = assembly::decode_members(world, data, false, &world.registry)
+            .map_err(|e| e.to_string())?;
         let fragments = decode_fragments(world, data, false).map_err(|e| e.to_string())?;
         let (joints, _) = assembly::decode_joints(&assemblies, data).map_err(|e| e.to_string())?;
         let ids: NextIds = serde_json_from(data["next_ids"].clone()).map_err(|_| invalid())?;

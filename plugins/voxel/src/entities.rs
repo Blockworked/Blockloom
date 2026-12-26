@@ -143,10 +143,6 @@ impl Entities {
             .or_insert_with(|| BlockEntity::empty(def)))
     }
 
-    pub fn stack_of(&self, block: Block) -> u32 {
-        self.defs.get(&block).map_or(64, |d| d.stack)
-    }
-
     /// Drops entities in the box whose block no longer carries their kind.
     pub fn reconcile(
         &mut self,
@@ -199,14 +195,27 @@ impl BlockEntity {
         }
     }
 
+    fn limit(&self, registry: &Registry, block: Block) -> Option<(u32, u32)> {
+        let def = registry.get(block)?.entity.as_ref()?;
+        let limit = registry.inventory_limit(&self.kind, self.items.len())?;
+        (def.kind == self.kind).then_some((def.stack, limit))
+    }
+
+    pub(crate) fn stack_limit(&self, registry: &Registry, block: Block) -> Result<u32, String> {
+        self.limit(registry, block)
+            .map(|(current, layout)| current.min(layout))
+            .ok_or_else(|| {
+                "Unknown inventory layout: restore the matching block definitions".into()
+            })
+    }
+
     pub(crate) fn check(
         &self,
         registry: &Registry,
         grid: &Grid,
         cell: [i32; 3],
     ) -> Result<(), String> {
-        let def = registry.get(grid.get(cell)).and_then(|b| b.entity.as_ref());
-        let Some(def) = def.filter(|d| d.kind == self.kind && d.slots == self.items.len()) else {
+        let Some((_, limit)) = self.limit(registry, grid.get(cell)) else {
             return Err(format!(
                 "Invalid entity at {cell:?}: restore its block, kind and slots"
             ));
@@ -219,10 +228,9 @@ impl BlockEntity {
             ));
         }
         for stack in self.items.iter().flatten() {
-            if item_name(&stack.item).is_err() || !(1..=def.stack).contains(&stack.count) {
+            if item_name(&stack.item).is_err() || !(1..=limit).contains(&stack.count) {
                 return Err(format!(
-                    "Invalid inventory at {cell:?}: restore named stacks of 1 to {} items",
-                    def.stack
+                    "Invalid inventory at {cell:?}: restore named stacks of 1 to {limit} items"
                 ));
             }
         }
@@ -369,10 +377,10 @@ mod tests {
 
     #[test]
     fn a_chest_fills_its_stacks_then_its_slots_and_gives_back_what_it_held() {
-        let (_, mut entities) = chest();
+        let (reg, mut entities) = chest();
         assert!(entities.at([1, 1, 1], 1).is_err(), "stone carries nothing");
-        let stack = entities.stack_of(40);
         let chest = entities.at([1, 1, 1], 40).unwrap();
+        let stack = chest.stack_limit(&reg, 40).unwrap();
         assert_eq!(chest.add("apple", 15, stack).unwrap(), 0);
         assert_eq!(
             chest.add("stick", 20, stack).unwrap(),

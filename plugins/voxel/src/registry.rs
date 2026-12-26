@@ -331,6 +331,7 @@ pub struct Registry {
     pub pack: crate::pack::Pack,
     by_id: BTreeMap<crate::grid::Block, BlockDef>,
     types: BTreeMap<String, BlockType>,
+    inventory_limits: BTreeMap<String, BTreeMap<usize, u32>>,
 }
 
 impl Registry {
@@ -447,7 +448,21 @@ impl Registry {
                 reg.types.insert(ty.name.clone(), ty);
             }
         }
+        for def in reg.by_id.values().filter_map(|b| b.entity.as_ref()) {
+            let n = reg
+                .inventory_limits
+                .entry(def.kind.clone())
+                .or_default()
+                .entry(def.slots)
+                .or_default();
+            *n = (*n).max(def.stack);
+        }
         Ok(reg)
+    }
+
+    // Same-kind replacements retain their original slot count.
+    pub(crate) fn inventory_limit(&self, kind: &str, slots: usize) -> Option<u32> {
+        self.inventory_limits.get(kind)?.get(&slots).copied()
     }
 
     pub fn get(&self, id: crate::grid::Block) -> Option<&BlockDef> {

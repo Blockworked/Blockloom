@@ -1752,13 +1752,14 @@ pub fn list(world: &World) -> Value {
 
 /// Checks assemblies read from a save against this world's limits.
 pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, Error> {
-    decode_members(world, value, true)
+    decode_members(world, value, true, &world.registry)
 }
 
 pub(crate) fn decode_members(
     world: &World,
     value: &Value,
     check_mesh: bool,
+    layouts: &crate::registry::Registry,
 ) -> Result<BTreeMap<u64, Assembly>, Error> {
     let list: Vec<Assembly> =
         crate::serde_json_from(value.get("assemblies").cloned().unwrap_or(json!([])))
@@ -1819,9 +1820,7 @@ pub(crate) fn decode_members(
                     "Duplicate assembly entity: keep one inventory per cell",
                 ));
             }
-            entity
-                .check(&world.registry, &grid, *cell)
-                .map_err(Error::new)?;
+            entity.check(layouts, &grid, *cell).map_err(Error::new)?;
         }
         seen.clear();
         for &(cell, left) in &assembly.ticks {

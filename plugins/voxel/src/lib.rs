@@ -630,15 +630,19 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
             "voxel checkpoint belongs to different world settings",
         ));
     }
-    if settings.blocks != world.settings.blocks {
+    let saved;
+    let layouts = if settings.blocks != world.settings.blocks {
         if settings.blocks.len() > MAX_BLOCK_LINES {
             return Err(Error::new(
                 "Too many saved blocks: restore a smaller palette",
             ));
         }
-        let saved = registry::Registry::parse(&settings.blocks).map_err(Error::new)?;
+        saved = registry::Registry::parse(&settings.blocks).map_err(Error::new)?;
         world.registry.check_bindings(&saved).map_err(Error::new)?;
-    }
+        &saved
+    } else {
+        &world.registry
+    };
     if value["worldgen"] != world.saved_worldgen() {
         return Err(Error::new(
             "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
@@ -713,8 +717,8 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
             .unwrap_or(json!({"by_cell":[]})),
     )
     .map_err(Error::new)?;
-    entities.check(&world.registry, &grid).map_err(Error::new)?;
-    let assemblies = assembly::decode(world, &value)?;
+    entities.check(layouts, &grid).map_err(Error::new)?;
+    let assemblies = assembly::decode_members(world, &value, true, layouts)?;
     if version <= CHECKPOINT_VERSION_TRIP
         && (version == CHECKPOINT_VERSION_TRIP)
             != assemblies.values().any(assembly::Assembly::traveling)
@@ -4283,12 +4287,16 @@ impl Plugin for Voxel {
                 let count = args["count"].as_f64().unwrap_or(1.0).clamp(0.0, 1e9) as u32;
                 let world = self.world()?;
                 let block = world.grid.get(at);
-                let stack = world.entities.stack_of(block);
                 let entity = world.entities.at(at, block).map_err(Error::bad_argument)?;
                 let value = match op {
-                    "add_items" => entity
-                        .add(item, count, stack)
-                        .map_err(Error::bad_argument)?,
+                    "add_items" => {
+                        let stack = entity
+                            .stack_limit(&world.registry, block)
+                            .map_err(Error::bad_argument)?;
+                        entity
+                            .add(item, count, stack)
+                            .map_err(Error::bad_argument)?
+                    }
                     "take_items" => entity.take(item, count),
                     _ => entity.count(item),
                 };

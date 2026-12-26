@@ -180,7 +180,7 @@ impl<'a> Draft<'a> {
                 .registry
                 .get(data.block)
                 .and_then(|d| d.entity.as_ref())
-                .is_some_and(|d| d.kind == e.kind && d.slots == e.items.len())
+                .is_some_and(|d| d.kind == e.kind)
         });
         change.after.data = data;
     }

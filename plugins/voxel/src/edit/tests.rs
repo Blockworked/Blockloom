@@ -14,6 +14,7 @@ fn dock(streamed: bool) -> World {
             r#"{"name":"water","id":20,"layer":"translucent","fluid":{"rate":1}}"#.into(),
             r#"{"name":"lamp","id":30,"embed":{"into":["*"]}}"#.into(),
             r#"{"name":"chest","id":50,"entity":{"kind":"chest","slots":4}}"#.into(),
+            r#"{"name":"locker","id":51,"entity":{"kind":"chest","slots":1,"stack":2}}"#.into(),
         ],
         ..Settings::default()
     })
@@ -468,6 +469,32 @@ fn member_edit(w: &mut World, ops: Value) -> Value {
         json!({"assembly":1,"expected":version,"ops":ops}),
         |_| None,
     )
+}
+
+#[test]
+fn a_different_locker_on_a_member_keeps_its_original_slots_through_docking() {
+    let mut w = ferry();
+    let cell = [0, 1, 3];
+    let entity = w.assemblies[&1].entities[0].1.clone();
+    accepted(member_edit(
+        &mut w,
+        json!([{"op":"set","cell":[1,0,0],"material":"locker"}]),
+    ));
+    let state = w.checkpoint();
+    let restored = decode_checkpoint(&w, state.clone()).unwrap();
+    assert_eq!(restored.4[&1].entities[0].1, entity);
+    let mut broken = state;
+    broken["assemblies"][0]["entities"][0][1]["items"][0]["count"] = json!(65);
+    assert!(decode_checkpoint(&w, broken).is_err());
+    for action in ["undo", "redo"] {
+        accepted(history(&mut w, action));
+        assert_eq!(w.assemblies[&1].entities[0].1, entity);
+    }
+    crate::assembly::dock(&mut w, 1).unwrap();
+    assert_eq!(w.grid.get(cell), 51);
+    assert_eq!(w.entities.peek(cell), Some(&entity));
+    let (_, _, _, (_, rows), _, _) = decode_checkpoint(&w, w.checkpoint()).unwrap();
+    assert_eq!(rows.peek(cell), Some(&entity));
 }
 
 #[test]

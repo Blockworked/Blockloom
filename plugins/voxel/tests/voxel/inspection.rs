@@ -53,6 +53,106 @@ fn saved(m: &NativeModule) -> Value {
     m.call_json("world.save", &json!({})).unwrap()
 }
 
+#[test]
+fn a_new_locker_cannot_legitimize_a_damaged_older_save() {
+    let m = setup();
+    m.call_json(
+        "add_items",
+        &json!({"x":1,"y":1,"z":1,"item":"pear","count":3}),
+    )
+    .unwrap();
+    let good = saved(&m);
+    let mut options = markers();
+    options["blocks"].as_array_mut().unwrap().push(json!(
+        r#"{"name":"large","id":42,"entity":{"kind":"chest","slots":2,"stack":10}}"#
+    ));
+    let other = module();
+    other
+        .call_json("world.start", &resources(options)(ID))
+        .unwrap();
+    other.call_json("world.restore", &good).unwrap();
+    let before = saved(&other);
+    let mut invalid = good;
+    invalid["state"]["entities"]["by_cell"][0][1]["items"][0]["count"] = json!(8);
+    assert!(other.call_json("world.restore", &invalid).is_err());
+    assert_eq!(saved(&other), before);
+}
+
+#[test]
+fn switching_locker_design_preserves_the_record_through_reload() {
+    let mut options = markers();
+    for spec in [
+        r#"{"name":"narrow","id":42,"entity":{"kind":"chest","slots":1,"stack":8}}"#,
+        r#"{"name":"shallow","id":43,"entity":{"kind":"chest","slots":2,"stack":2}}"#,
+    ] {
+        options["blocks"].as_array_mut().unwrap().push(json!(spec));
+    }
+    let start = || {
+        let m = module();
+        m.call_json("world.start", &resources(options.clone())(ID))
+            .unwrap();
+        m
+    };
+    for (op, material) in [
+        ("set", "narrow"),
+        ("edit_batch", "shallow"),
+        ("edit_batch", "narrow"),
+        ("set", "shallow"),
+    ] {
+        let m = start();
+        m.call_json(
+            "add_items",
+            &json!({"x":1,"y":1,"z":1,"item":"rope","count":6}),
+        )
+        .unwrap();
+        let before = inspect(&m, 1);
+        let args = if op == "set" {
+            json!({"x":1,"y":1,"z":1,"material":material})
+        } else {
+            json!({"ops":[{"op":"set","cell":[1,1,1],"material":material}]})
+        };
+        let receipt = m.call_json(op, &args).unwrap();
+        assert_eq!(receipt["changed"], 1, "{op} {material}");
+        assert_eq!(inspect(&m, 1), before, "{op} {material}");
+        if op == "edit_batch" {
+            for direction in ["undo", "redo"] {
+                let r = m
+                    .call_json("edit_history", &json!({"direction":direction}))
+                    .unwrap();
+                assert_eq!(r["status"], "accepted");
+                assert_eq!(inspect(&m, 1), before);
+            }
+        }
+        let state = saved(&m);
+        let other = start();
+        other
+            .call_json("world.restore", &state)
+            .unwrap_or_else(|why| panic!("{op} {material}: {why}"));
+        assert_eq!(inspect(&other, 1), before);
+        assert_eq!(saved(&other), state);
+        let spare = other
+            .call_json(
+                "add_items",
+                &json!({"x":1,"y":1,"z":1,"item":"rope","count":5}),
+            )
+            .unwrap();
+        // The retained two slots allow four each. The shallow design caps new writes at two.
+        assert_eq!(spare["value"], if material == "narrow" { 3 } else { 5 });
+        let updated = saved(&other);
+        m.call_json("world.restore", &updated).unwrap();
+        assert_eq!(inspect(&m, 1), inspect(&other, 1));
+        for value in [
+            json!([null, null, null]),
+            json!([{"item":"rope","count":5},null]),
+        ] {
+            let mut broken = state.clone();
+            broken["state"]["entities"]["by_cell"][0][1]["items"] = value;
+            assert!(m.call_json("world.restore", &broken).is_err());
+            assert_eq!(saved(&m), updated);
+        }
+    }
+}
+
 fn inspect(m: &NativeModule, x: i32) -> Value {
     m.call_json("inspect_block_entity", &json!({"x":x,"y":1,"z":1}))
         .unwrap()["value"]

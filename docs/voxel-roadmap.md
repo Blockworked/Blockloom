@@ -800,3 +800,11 @@ both and saved one locker. After clearing the lights and exporting,
 the installed player and the export shared the same hash prefix
 `9d7625a72f3f`. Scanning and clearing in the export reproduced both
 Play saves byte for byte (20,410 and 20,376 bytes respectively).
+
+The locker replacement regression starts with stacks of four and two.
+With a one-slot replacement of the same kind, direct set used to keep
+both in memory and then fail to reload. A batch could lose both.
+Direct and batch edits now preserve them through reload. The assembly
+test also changes the locker on board, checks the save, reverses the
+change and docks. A new design added after saving cannot make an
+oversized stack in an older save valid.
