@@ -202,7 +202,7 @@ pub struct Assembly {
     /// Radians a second about each world axis.
     pub angular_velocity: [f32; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    trip: Option<travel::Trip>,
+    pub(crate) trip: Option<travel::Trip>,
     /// The point it turns about, in metres from its grid's low corner.
     pub pivot: [f32; 3],
     /// Block entities by local cell.
@@ -393,7 +393,7 @@ impl Assembly {
         )
     }
 
-    fn pose(&self) -> Value {
+    pub(crate) fn pose(&self) -> Value {
         json!({"effect":"mesh_pose","name":name(self.id),"position":self.position,
             "rotation":self.rotation,"velocity":self.velocity,"angular_velocity":self.angular_velocity})
     }
@@ -1753,6 +1753,14 @@ pub fn list(world: &World) -> Value {
 
 /// Checks assemblies read from a save against this world's limits.
 pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, Error> {
+    decode_members(world, value, true)
+}
+
+pub(crate) fn decode_members(
+    world: &World,
+    value: &Value,
+    check_mesh: bool,
+) -> Result<BTreeMap<u64, Assembly>, Error> {
     let list: Vec<Assembly> =
         crate::serde_json_from(value.get("assemblies").cloned().unwrap_or(json!([])))
             .map_err(Error::new)?;
@@ -1866,7 +1874,9 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                 return Err(Error::new("invalid checkpoint assembly seat"));
             }
         }
-        assembly.mesh_from(world, &grid)?;
+        if check_mesh {
+            assembly.mesh_from(world, &grid)?;
+        }
         table.insert(assembly.id, assembly);
     }
     Ok(table)

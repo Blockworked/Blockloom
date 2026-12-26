@@ -360,6 +360,7 @@ pub struct SectionSync {
     revision: u64,
     /// Each edited section and the revision it last changed in.
     sections: BTreeMap<[i32; 3], u64>,
+    members: sync::Tracker,
     preset: String,
     restored: bool,
     /// A guest's copy: the generation it last laid the host's sections over.
@@ -377,6 +378,7 @@ impl SectionSync {
         self.generation += 1;
         self.restored = true;
         self.sections.clear();
+        self.members = sync::Tracker::default();
     }
 }
 
@@ -538,6 +540,52 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
     parse_checkpoint(world, value).map(|save| save.data)
 }
 
+fn decode_fragments(
+    world: &World,
+    value: &Value,
+    check_mesh: bool,
+) -> Result<BTreeMap<u64, fracture::Fragment>, Error> {
+    let fragments: Vec<fracture::Fragment> =
+        serde_json_from(value.get("fragments").cloned().unwrap_or(json!([])))
+            .map_err(Error::new)?;
+    if fragments.len() > world.settings.max_fragments {
+        return Err(Error::new("voxel checkpoint exceeds fragment budget"));
+    }
+    let mut table = BTreeMap::new();
+    for mut fragment in fragments {
+        if fragment.grid.generator.is_some()
+            || fragment.grid.min != [0; 3]
+            || !fragment.grid.sources.is_empty()
+            || fragment.grid.next_source != 1
+            || fragment
+                .rotation
+                .iter()
+                .chain(&fragment.origin)
+                .chain(&fragment.velocity)
+                .chain(&fragment.angular_velocity)
+                .any(|x| !x.is_finite())
+            || (fragment.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
+            || fragment.id == 0
+            || fragment.id >= fracture::ID_LIMIT
+            || !(1..=assembly::MAX_ID).contains(&fragment.shape_revision)
+            || table.contains_key(&fragment.id)
+            || fragment.grid.size.iter().any(|s| *s > 128)
+        {
+            return Err(Error::new("invalid checkpoint fragment"));
+        }
+        let fragment_grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
+        if !(1..=world.settings.max_fragment_cells as u64).contains(&fragment_grid.solid_count()) {
+            return Err(Error::new("checkpoint fragment cell budget exceeded"));
+        }
+        fragment.grid = fragment_grid.snapshot();
+        if check_mesh {
+            fragment.mesh(world)?;
+        }
+        table.insert(fragment.id, fragment);
+    }
+    Ok(table)
+}
+
 fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     let format = value["version"].as_u64().unwrap_or(0);
     let version = match (format, value.get("payload_version")) {
@@ -630,42 +678,7 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
             "Unversioned cube overrides: restore a compatible save",
         ));
     }
-    let fragments: Vec<fracture::Fragment> =
-        serde_json_from(value.get("fragments").cloned().unwrap_or(json!([])))
-            .map_err(Error::new)?;
-    if fragments.len() > world.settings.max_fragments {
-        return Err(Error::new("voxel checkpoint exceeds fragment budget"));
-    }
-    let mut table = BTreeMap::new();
-    for mut fragment in fragments {
-        if fragment.grid.generator.is_some()
-            || fragment.grid.min != [0; 3]
-            || !fragment.grid.sources.is_empty()
-            || fragment.grid.next_source != 1
-            || fragment
-                .rotation
-                .iter()
-                .chain(&fragment.origin)
-                .chain(&fragment.velocity)
-                .chain(&fragment.angular_velocity)
-                .any(|x| !x.is_finite())
-            || (fragment.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
-            || fragment.id == 0
-            || fragment.id >= fracture::ID_LIMIT
-            || !(1..=assembly::MAX_ID).contains(&fragment.shape_revision)
-            || table.contains_key(&fragment.id)
-            || fragment.grid.size.iter().any(|s| *s > 128)
-        {
-            return Err(Error::new("invalid checkpoint fragment"));
-        }
-        let fragment_grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
-        if !(1..=world.settings.max_fragment_cells as u64).contains(&fragment_grid.solid_count()) {
-            return Err(Error::new("checkpoint fragment cell budget exceeded"));
-        }
-        fragment.grid = fragment_grid.snapshot();
-        fragment.mesh(world)?;
-        table.insert(fragment.id, fragment);
-    }
+    let table = decode_fragments(world, &value, true)?;
     let ticks: ticks::Ticks =
         serde_json_from(value.get("ticks").cloned().unwrap_or(json!({}))).map_err(Error::new)?;
     ticks.check(&grid).map_err(Error::new)?;

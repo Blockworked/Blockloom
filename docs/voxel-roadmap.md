@@ -377,3 +377,14 @@ The native headless loopback case `lan_guests_get_the_hosts_voxel_edits`
 checks a carved island on join, an edit after admission, drawn glowing
 faces and material agreement on a three-cell grid over all 24 heights.
 Both host actions run through the effect path and fail on a rejected edit.
+
+## Moving guests
+
+Run the `motion` cases of the VOXEL sync suite. The host lifts a wet lamp
+and a turned corner across the x = 0 seam, travels for 60 fixed ticks
+and docks. One guest joins during travel. The ten updates each contain
+one pose record and yield one pose effect without resending the grid.
+The tests compare visible payloads, reserve retired IDs and check
+both halves of a split. A chest aboard the bar holds seven pears only
+on the host. Corrupt pose, clock, shape or terrain data leaves both
+grids unchanged. These cases use linked modules in one process.

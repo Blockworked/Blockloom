@@ -3,9 +3,9 @@
 use super::{Assembly, Authority, Error, Value, World, get, json, mul, normalized, yaw_rotation};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Trip {
+pub(crate) struct Trip {
     start: [f32; 3],
     rotation: [f32; 4],
     offset: [f32; 3],
@@ -75,23 +75,38 @@ impl Trip {
     }
 
     pub(super) fn check(&self, body: &Assembly) -> Result<(), Error> {
+        self.check_pose(
+            body.authority,
+            body.position,
+            body.rotation,
+            body.velocity,
+            body.angular_velocity,
+        )
+    }
+
+    pub(crate) fn check_pose(
+        &self,
+        authority: Authority,
+        at: [f32; 3],
+        orientation: [f32; 4],
+        velocity: [f32; 3],
+        spin: [f32; 3],
+    ) -> Result<(), Error> {
         let fail = || {
             Error::new(
                 "Invalid assembly trip: restore a checkpoint with its original pose and clock",
             )
         };
-        if body.authority != Authority::Kinematic || !self.valid() {
+        if authority != Authority::Kinematic || !self.valid() {
             return Err(fail());
         }
         let (position, rotation, speed) = self.sample();
         let close = |a: f32, b: f32| (a - b).abs() <= 1.0e-4;
-        if (0..3).any(|a| {
-            !close(position[a], body.position[a])
-                || !close(self.offset[a] * speed, body.velocity[a])
-        }) || (0..4).any(|a| !close(rotation[a], body.rotation[a]))
-            || body.angular_velocity[0] != 0.
-            || body.angular_velocity[2] != 0.
-            || !close((self.turn * speed).to_radians(), body.angular_velocity[1])
+        if (0..3).any(|a| !close(position[a], at[a]) || !close(self.offset[a] * speed, velocity[a]))
+            || (0..4).any(|a| !close(rotation[a], orientation[a]))
+            || spin[0] != 0.
+            || spin[2] != 0.
+            || !close((self.turn * speed).to_radians(), spin[1])
         {
             return Err(fail());
         }

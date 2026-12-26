@@ -1,6 +1,9 @@
 //! Replicate complete, revisioned sections. A malformed batch changes nothing.
+mod members;
+mod poses;
 use crate::{World, grid, serde_json_from, ticks, water};
 use blockloom_plugin_sdk::{Value, json};
+pub(crate) use members::Tracker;
 use std::collections::BTreeMap;
 
 impl World {
@@ -8,7 +11,7 @@ impl World {
         let mut value = json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
             "preset":self.sync.preset,"generation":self.sync.generation,
             "revision":self.sync.revision,"restored":self.sync.restored,"pages":self.sync.sections.len(),
-            "clock":self.grid.sync_clock(),"blocks":self.settings.blocks});
+            "clock":self.grid.sync_clock(),"members":self.sync.members.stamps(),"blocks":self.settings.blocks});
         if self.registry.has_solids() {
             value["solids"] = self.registry.solid_dictionary();
         }
@@ -22,7 +25,7 @@ impl World {
             self.grid.mark_saved_sections();
         }
         let edited = self.grid.take_edited();
-        if !edited.is_empty() {
+        if members::sample(self) || !edited.is_empty() {
             self.sync.revision += 1;
             for chunk in edited {
                 self.sync.sections.insert(chunk, self.sync.revision);
@@ -33,7 +36,7 @@ impl World {
         } else {
             0
         };
-        let sections: Vec<Value> = self
+        let mut sections: Vec<Value> = self
             .sync
             .sections
             .iter()
@@ -43,6 +46,7 @@ impl World {
                     "data":self.grid.section_record(*c)})
             })
             .collect();
+        self.sync.members.append(self, since, &mut sections);
         json!({"atomic":true,"generation":self.sync.generation,"revision":self.sync.revision,
             "identity":self.sync_identity(),"sections":sections})
     }
@@ -107,6 +111,9 @@ impl World {
         let mut records = Vec::new();
         let mut updates = BTreeMap::new();
         for entry in args["sections"].as_array().ok_or_else(bad)? {
+            if matches!(entry["key"].as_str(), Some("members" | "poses")) {
+                continue;
+            }
             let stamp = entry["revision"]
                 .as_u64()
                 .filter(|&v| v > 0 && v <= revision)
@@ -141,6 +148,7 @@ impl World {
         if identity["pages"].as_u64() != Some((known + added) as u64) {
             return Err("Incomplete terrain snapshot: wait for all host sections".into());
         }
+        let update = members::Update::prepare(self, args, reset, revision)?;
         let levels = water::Levels::new(&self.registry);
         let mut baseline = reset
             .then(|| self.replica_base(preset, seed, restored))
@@ -168,6 +176,8 @@ impl World {
             let v = self.sync.sections.entry(key).or_default();
             *v = (*v).max(stamp);
         }
-        Ok(self.flush())
+        let mut effects = update.install(self);
+        effects.extend(self.flush());
+        Ok(effects)
     }
 }

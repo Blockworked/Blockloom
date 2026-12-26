@@ -18,15 +18,35 @@ fn following<T>(live: &BTreeMap<u64, T>) -> u64 {
 }
 
 impl NextIds {
-    pub(super) fn retired(world: &World) -> Option<Self> {
-        let retired = world.next_assembly > following(&world.assemblies)
-            || world.next_joint > following(&world.joints)
-            || world.next_fragment > following(&world.fragments);
-        retired.then_some(Self {
+    pub(super) fn live(world: &World) -> Self {
+        Self {
             assembly: world.next_assembly,
             joint: world.next_joint,
             fragment: world.next_fragment,
-        })
+        }
+    }
+
+    pub(super) fn minimum(
+        assemblies: &BTreeMap<u64, assembly::Assembly>,
+        joints: &BTreeMap<u64, assembly::AssemblyJoint>,
+        fragments: &BTreeMap<u64, fracture::Fragment>,
+    ) -> Self {
+        Self {
+            assembly: following(assemblies),
+            joint: following(joints),
+            fragment: following(fragments),
+        }
+    }
+
+    pub(super) fn valid(self, first: Self) -> bool {
+        (first.assembly..=assembly::MAX_ID).contains(&self.assembly)
+            && (first.joint..=assembly::MAX_ID).contains(&self.joint)
+            && (first.fragment..=fracture::ID_LIMIT).contains(&self.fragment)
+    }
+
+    pub(super) fn retired(world: &World) -> Option<Self> {
+        let ids = Self::live(world);
+        (ids != Self::minimum(&world.assemblies, &world.joints, &world.fragments)).then_some(ids)
     }
 
     pub(super) fn install(self, world: &mut World) {
@@ -43,22 +63,14 @@ pub(super) struct Restored {
 
 impl Restored {
     pub(super) fn check(data: Checkpoint, version: u64, value: &Value) -> Result<Self, Error> {
-        let first = NextIds {
-            assembly: following(&data.4),
-            joint: following(&data.5),
-            fragment: following(&data.1),
-        };
+        let first = NextIds::minimum(&data.4, &data.5, &data.1);
         let invalid =
             || Error::new("Inconsistent voxel ID counters: restore a matching checkpoint");
         let ids = match (version >= CHECKPOINT_VERSION_IDS, value.get("next_ids")) {
             (false, None) => first,
             (true, Some(encoded)) => {
                 let ids: NextIds = serde_json_from(encoded.clone()).map_err(|_| invalid())?;
-                if !(first.assembly..=assembly::MAX_ID).contains(&ids.assembly)
-                    || !(first.joint..=assembly::MAX_ID).contains(&ids.joint)
-                    || !(first.fragment..=fracture::ID_LIMIT).contains(&ids.fragment)
-                    || ids == first
-                {
+                if !ids.valid(first) || ids == first {
                     return Err(invalid());
                 }
                 ids

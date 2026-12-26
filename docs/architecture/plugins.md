@@ -634,6 +634,17 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   side. The guest ignores duplicate and older revisions. It can query
   cells, stream and draw, with gameplay commands, ticks and saves disabled.
 
+  VOXEL publishes two additional records once a body exists. `members`
+  carries assembly and fragment grids, socket and seat definitions,
+  joints and reserved IDs. Inventories, scheduled ticks, pilot leases
+  and solver handles stay on the host. `poses` carries ordered member IDs,
+  incarnations, shape revisions, transforms, velocities, solver ticks
+  and trip clocks. `sync/members.rs` checks both stamps and prepares the
+  replacement meshes before touching terrain. A later motion sample
+  changes poses alone. Docking publishes a removal in the same batch
+  as the restored terrain. Late joiners get the current pose even when
+  the stored grid was published at an earlier point along the trip.
+
   Plugins that return `atomic: true` use the LAN transport in
   `lan/native/regions.rs`. It splits large JSON records at the region
   budget. A batch marker identifies the complete set of piece names and

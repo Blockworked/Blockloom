@@ -5,6 +5,9 @@ use blockloom_plugin_host::{native::NativeModule, services::HostServices};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+#[path = "sync/motion.rs"]
+mod motion;
+
 fn module() -> NativeModule {
     unsafe {
         NativeModule::from_entry(
