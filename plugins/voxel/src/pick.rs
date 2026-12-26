@@ -273,9 +273,20 @@ impl World {
         let tile = cell.map(|c| c.div_euclid(TILE));
         let section = cell.map(|c| c.div_euclid(SECTION));
         let body = target.owner.and_then(|id| self.assemblies.get(&id));
-        let fixed = body.is_none()
-            && self.coverage.epoch != 0
-            && self.coverage.ready(tile, (cell, cell), &mut read);
+        let (fixed, collision) = if let Some(body) = body {
+            let epoch = self.coverage.epoch;
+            let request = json!({"group":crate::assembly::name(body.id),"epoch":epoch,"incarnation":body.incarnation,
+                "revision":body.shape_revision,"count":1});
+            let receipt = (epoch != 0)
+                .then(|| read(&request))
+                .flatten()
+                .unwrap_or_default();
+            (body.installed(&request, &receipt, self.voxel), receipt)
+        } else {
+            let ready =
+                self.coverage.epoch != 0 && self.coverage.ready(tile, (cell, cell), &mut read);
+            (ready, self.coverage.status(tile))
+        };
         let distance = f64::from(hit.distance) * f64::from(self.voxel);
         let normal = body.map_or(hit.normal, |b| rotate(b.rotation, hit.normal));
         let defined=self.registry.get(target.host).and_then(|def| match &def.model {
@@ -294,8 +305,14 @@ impl World {
             .placement_face
             .map(|d| [0, 1, 2].map(|a| cell[a] + d[a]));
         let revision = body.map_or(self.grid.revision(), |b| b.shape_revision);
-        let version = json!({"generation":self.lod_generation,"epoch":self.coverage.epoch,
-            "revision":revision,"contents":hit.contents_revision,"incarnation":body.map(|b|b.incarnation)});
+        let mut version = body.map_or_else(
+            || {
+                json!({"generation":self.lod_generation,"epoch":self.coverage.epoch,
+            "revision":revision,"incarnation":null})
+            },
+            |b| b.version(self),
+        );
+        version["contents"] = json!(hit.contents_revision);
         let ready = !aim.collision || fixed;
         let mut request = json!({"x":aim.origin[0],"y":aim.origin[1],"z":aim.origin[2],
             "reach":aim.reach,"fluids":aim.fluids,"collision":aim.collision,"assembly":aim.assembly});
@@ -306,12 +323,12 @@ impl World {
             json!({"status":if ready {"hit"}else{"not_ready"},"hit":ready,
             "kind":kind,"cell":cell,"tile":tile,"section":section,
             "space":if body.is_some() {"assembly"} else {"world"},"assembly":target.owner,
-            "pose":body.map(|b|json!({"position":b.position,"rotation":b.rotation,"pivot":b.pivot,"tick":b.solver_tick})),
+            "pose":body.map(Assembly::pose_stamp),
             "distance":distance,"point":aim.point(distance),"cell_point":target.local,
             "normal":normal,"local_normal":hit.normal,"placement_face":hit.placement_face,"placement_cell":place,
             "subcell":target.subcell(),"part":hit.part,"fluid":fluid,"shape":hit.shape.name(),"model":defined,
             "material":hit.material,"block":self.registry.get(hit.material).map(|b|&b.name),"host_material":target.host,
-            "version":version,"collision_ready":fixed,"collision":body.is_none().then(||self.coverage.status(tile)),
+            "version":version,"collision_ready":fixed,"collision":collision,
             "request":request}),
         )
     }

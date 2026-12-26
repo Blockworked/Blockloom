@@ -111,9 +111,14 @@ impl Grid {
 
     /// Apply admitted data only. Recording an explicit override avoids regenerating a base page.
     pub(crate) fn install(&mut self, cell: Cell, data: &Payload) {
+        let watched = self.tracked_change(cell);
+        self.replace_payload(cell, data);
+        self.watched_edits.insert(cell, watched);
+    }
+
+    pub(crate) fn replace_payload(&mut self, cell: Cell, data: &Payload) {
         debug_assert!(self.contains(cell) && self.resident_at(cell));
         let chunk = cell.map(|c| c.div_euclid(SECTION));
-        let watched = self.tracked_change(cell);
         if self.generator.is_some() {
             let prior = if data.authored {
                 self.edits.insert(cell, data.block)
@@ -130,7 +135,6 @@ impl Grid {
         }
         self.invalidate_paint_cell(cell);
         self.dirty_sample(cell);
-        self.watched_edits.insert(cell, watched);
         self.write_shape(cell, data.shape);
         self.contents.remove(&cell);
         if let Some(mut c) = data.contents.clone() {
@@ -143,10 +147,32 @@ impl Grid {
         }
         if let Some(rgb) = data.color {
             self.paint_tints.insert(cell, rgb);
+            self.paint_versions.entry(cell).or_insert(1);
         }
         self.sources.remove(&cell);
         if let Some(id) = data.source {
             self.sources.insert(cell, id);
+        }
+    }
+
+    pub(crate) fn local_grid(&self, size: Cell) -> Self {
+        let mut grid = Self::new(size);
+        grid.block_shapes = self.block_shapes.clone();
+        grid.solids = self.solids.clone();
+        grid.passable = self.passable.clone();
+        grid
+    }
+
+    pub(crate) fn copy_local(&mut self, to: Cell, grid: &Grid, from: Cell) {
+        let data = grid.capture(from);
+        if let Some(contents) = &data.contents {
+            for part in &contents.parts {
+                self.next_part = self.next_part.max(part.id + 1);
+            }
+        }
+        self.replace_payload(to, &data);
+        if let Some(&version) = grid.paint_versions.get(&from) {
+            self.paint_versions.insert(to, version);
         }
     }
 

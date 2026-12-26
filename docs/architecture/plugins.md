@@ -418,7 +418,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   the exact name or its slash-delimited children. They must share the revision
   and match the requested count. Zero confirms removal. The post-physics
   readback checks the actual shape and generational Rapier handle, including
-  an old handle still awaiting retirement. Only changed names need checking.
+  an old handle still awaiting retirement. Only changed shapes need checking.
+  For a moving body, send its own `incarnation` in addition to the scene
+  epoch. A matching single body returns its fixed collider position and
+  rotation. A pose update can invalidate a pick without replacing the shape.
 - **Voxel plugin** (`plugins/voxel`, `com.blockworked.voxel`, phase 3's first
   slice): a finite world of cubes, SDK-built. Since 0.4.0 it is engine-tier
   only (adapter, no portable module, so desktop builds only): the workspace
@@ -479,7 +482,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   block entity back or none (it refuses when any would land on a solid or
   carved cell or outside the world). Extraction, growth and docking keep
   carved masks, parts and settled fluid, turn subcell masks with the dock
-  rotation, keep plain densities, and respect signed grid bounds.
+  rotation, keep cosmetic tints and plain densities, and respect signed bounds
+  and origin shifts. `edit/transfer.rs` runs terrain admission before moving
+  owned cells, including capacity for scheduled updates. It publishes only
+  affected pages alongside the body change. Unloaded cells, fluid, inventories
+  and occupied destinations block docking. A member tilted more than 10
+  degrees must be levelled first. Pass a member's `version` as `expected` on
+  an edit, split or dock. Add `expected_pose` to reject a pose change too.
   `assembly_trip` moves a kinematic assembly by a world offset and yaw
   over a fixed time with an optional return. Checkpoint v7 saves both
   the initial pose and the trip clock and verifies the current pose and
@@ -704,9 +713,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `solid_geometry.rs` and `solid.rs`. Each namespaced ID has a positive revision, normalized boxes
   or one wedge, and a fixed facing or facing property. Registry states
   share the four compiled orientations. The limit is 256 IDs per registry.
-  The grid looks up the bound geometry for the material. Static terrain,
-  ray clipping and box carving use it directly. Wedge carving, smooth
-  worlds, assembly extraction and fracture of these solids are refused.
+  The grid looks up the bound geometry for the material. Terrain,
+  kinematic assemblies, ray clipping and box carving use it directly.
+  At dock the facing property selects the rotated state. Other properties
+  stay fixed. A missing facing refuses the whole dock. Wedge carving, smooth
+  worlds, solver-owned bodies and fracture of these solids are refused.
   The `solids` panel declares an asset item for `world.block_set`.
   When that field is empty the editor uses the world's inline blocks.
   With a selected set, a new block goes into its index as an object and

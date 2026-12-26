@@ -270,3 +270,21 @@ The third compares a second native module with the uninterrupted
 spill after each of 40 fixed steps and after another 600. It also checks
 that invalid outlets or a pool using stone for its water leave both
 channels intact. The fully drained fixture saves as version 3 again.
+
+## Moving custom solids
+
+`assembly::transfer_tests` moves a corner, a wedge, a forced cube and
+paint through a shifted grid with negative addresses. The five-cell
+structure grows at the low end, rotates, reloads, splits, docks and lifts
+again. Separate cases check missing pages, invalid mesh data, a full
+transfer budget, fluid at the destination, a missing facing, a distant
+anchor and an old undo stamp. A 41 by 41 footprint with 16 occupied cells
+adds exactly 16 journal entries per transfer. A suspended 97-step deadline
+resumes at step 107 after ten steps aboard.
+
+Run `guarded_dock` in the assemblies integration tests for stale poses,
+revisions and generations. The runtime test `moving_solid_picks_require`
+checks actual Rapier ray heights and the collision-qualified pick at
+30 Hz on finite terrain and 60 Hz on streamed terrain. It expects
+`not_ready` just after lifting, turning, growth and docking, then checks
+the installed pose, material owner and heights within 0.0001 m.

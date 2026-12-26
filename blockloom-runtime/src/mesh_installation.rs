@@ -1,6 +1,6 @@
 //! Fixed-step collider receipts for versioned plugin meshes.
 
-use crate::plugin_meshes::{PluginMemberTag, PluginMeshes};
+use crate::plugin_meshes::{MemberAuthority, PluginMemberTag, PluginMeshes};
 use bevy::prelude::*;
 use bevy_rapier3d::{prelude as rp, rapier::geometry::ColliderHandle};
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ struct Receipts {
     tick: u64,
     pending: BTreeMap<Key, bool>,
     installed: BTreeMap<Key, Installed>,
+    moving: BTreeMap<Key, Option<([f32; 3], [f32; 4])>>,
 }
 
 thread_local! {
@@ -76,16 +77,39 @@ pub(crate) fn query(plugin: &str, input: &Value) -> Result<Value, String> {
         let revision = input["revision"]
             .as_u64()
             .ok_or("Missing shape revision: supply the submitted revision")?;
+        let expected = match input.get("incarnation") {
+            None => r.epoch,
+            Some(n) => n
+                .as_u64()
+                .filter(|&v| v > 0)
+                .ok_or("Invalid incarnation: supply a positive member ID")?,
+        };
         let mut actual = 0;
         let ready = r.tick != 0
             && input["epoch"].as_u64() == Some(r.epoch)
             && group(&r.pending, plugin, name).next().is_none()
             && group(&r.installed, plugin, name).all(|installed| {
                 actual += 1;
-                installed.tag.incarnation == r.epoch && installed.tag.shape_revision == revision
+                installed.tag.incarnation == expected && installed.tag.shape_revision == revision
             })
             && actual == count;
-        Ok(json!({"epoch":r.epoch, "tick":r.tick,"revision":revision,"group":name,"ready":ready}))
+        let mut answer =
+            json!({"epoch":r.epoch, "tick":r.tick,"revision":revision,"group":name,"ready":ready});
+        if let Some(value) = input.get("incarnation") {
+            answer["incarnation"] = value.clone();
+            if ready
+                && count == 1
+                && let Some(pose) = r.moving.get(&(plugin.to_string(), name.to_string()))
+            {
+                if let Some((position, rotation)) = pose {
+                    answer["position"] = json!(position);
+                    answer["rotation"] = json!(rotation);
+                } else {
+                    answer["ready"] = json!(false);
+                }
+            }
+        }
+        Ok(answer)
     })
 }
 
@@ -103,6 +127,7 @@ pub(crate) fn publish(
                     return true;
                 }
                 r.installed.remove(key);
+                r.moving.remove(key);
                 return false;
             }
             let Some(member) = meshes.members.get(key) else {
@@ -127,6 +152,11 @@ pub(crate) fn publish(
             {
                 return true;
             }
+            if member.authority != MemberAuthority::Fixed {
+                r.moving.insert(key.clone(), None);
+            } else {
+                r.moving.remove(key);
+            }
             r.installed.insert(
                 key.clone(),
                 Installed {
@@ -136,5 +166,18 @@ pub(crate) fn publish(
             );
             false
         });
+        for (key, pose) in &mut r.moving {
+            *pose = r
+                .installed
+                .get(key)
+                .and_then(|info| context.colliders.get(info.handle))
+                .filter(|c| c.is_enabled() && !c.is_sensor())
+                .map(|c| {
+                    (
+                        c.position().translation.to_array(),
+                        c.position().rotation.to_array(),
+                    )
+                });
+        }
     });
 }

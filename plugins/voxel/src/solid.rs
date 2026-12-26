@@ -281,6 +281,46 @@ impl Registry {
             .is_some_and(|d| matches!(d.model, BlockModel::Solid(_)))
     }
 
+    /// Rebind the declared facing property, keeping all other state values.
+    pub(crate) fn turned_solid(&self, id: Block, quarters: i32) -> Result<Block, String> {
+        if quarters.rem_euclid(4) == 0 {
+            return Ok(id);
+        }
+        let Some(def) = self.get(id) else {
+            return Ok(id);
+        };
+        let BlockModel::Solid(binding) = &def.model else {
+            return Ok(id);
+        };
+        let crate::Shape::Defined(facing) = crate::Shape::Defined(binding.facing).yawed(quarters)
+        else {
+            unreachable!()
+        };
+        let missing = || {
+            format!(
+                "{} has no {} state: dock at the original angle or define that facing",
+                def.name,
+                facing.name()
+            )
+        };
+        let prop = binding.spec.facing_property.as_ref().ok_or_else(missing)?;
+        let ty = self.type_of(id).ok_or_else(missing)?;
+        let mut state = def.state.clone();
+        state
+            .iter_mut()
+            .find(|(k, _)| k == prop)
+            .ok_or_else(missing)?
+            .1 = facing.name().to_owned();
+        let turned = ty.id_for(&state).map_err(|_| missing())?;
+        if !self.get(turned).is_some_and(|other| {
+            matches!(&other.model, BlockModel::Solid(m)
+            if m.facing == facing && m.recipe() == binding.recipe())
+        }) {
+            return Err(missing());
+        }
+        Ok(turned)
+    }
+
     pub(crate) fn check_moving_snapshot(
         &self,
         snapshot: &crate::grid::Snapshot,
@@ -299,7 +339,7 @@ impl Registry {
     ) -> Result<(), blockloom_plugin_sdk::Error> {
         if self.is_solid_model(block) {
             return Err(blockloom_plugin_sdk::Error::bad_argument(
-                "Data-defined solids require static terrain: keep this block in the world or choose a stock shape",
+                "Dynamic fragments need stock shapes: use terrain or a kinematic assembly for this block",
             ));
         }
         Ok(())

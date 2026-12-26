@@ -43,8 +43,9 @@ the host's authored binding, if present.
 
 `version` identifies the data generation, revision, contents and assembly
 incarnation. The optional `collision` input requires confirmation from
-native streamed terrain for this cell. It stays unready for subjects or
-players without this readback. Physical installation does not establish
+native physics for this tile or assembly. A moving surface also needs
+the same member incarnation, shape revision and fixed collider pose.
+It stays unready for players without this readback. Physical installation does not establish
 GPU visibility. The `request` object lets the caller repeat the query.
 The gameplay surface query requires a cubic world. Smooth worlds keep
 their existing density ray.

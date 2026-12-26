@@ -2018,13 +2018,19 @@ impl World {
     }
 
     fn flush(&mut self) -> Vec<Value> {
+        self.flush_pages(None)
+    }
+
+    fn flush_pages(&mut self, handoff: Option<&BTreeMap<[i32; 3], u8>>) -> Vec<Value> {
         self.collect_dirty();
         let mut effects = Vec::new();
         if self.packed_terrain() && !self.solid {
             return effects;
         }
         let mut work: Vec<_> = self.pending.iter().copied().collect();
-        if self.settings.streamed {
+        if let Some(pages) = handoff {
+            work.retain(|page| pages.contains_key(page));
+        } else if self.settings.streamed {
             work.sort_by_cached_key(|c| {
                 (
                     !self.collision_needed.contains(c),
@@ -2924,8 +2930,7 @@ impl Voxel {
         let (mut world, problems) = self.project_world(host, args)?;
         let settings = world.settings.clone();
         world.preview = args["preview"].as_bool().unwrap_or(false);
-        if settings.streamed
-            && world.solid
+        if world.solid
             && !world.preview
             && !cfg!(target_arch = "wasm32")
             && let Ok(info) = host.call_json("world.mesh_installation", &json!({}))
@@ -3732,10 +3737,33 @@ impl Plugin for Voxel {
                 | "assemblies"
                 | "assembly_joints"
                 | "assembly_split"
+                | "dock"
+                | "assembly_cast"
+                | "assembly_set"
+                | "surface_edit"
+                | "surface_pick"
         ) && let Some(world) = &mut self.world
         {
             fracture::poses(world, host);
             assembly::poses(world, host);
+        }
+        if matches!(
+            op,
+            "assemble"
+                | "dock"
+                | "assembly_set"
+                | "assembly_split"
+                | "assembly_authority"
+                | "assembly_socket"
+                | "assembly_socket_remove"
+                | "assembly_trip"
+                | "assembly_motion"
+                | "assembly_place"
+                | "assembly_seat"
+                | "assembly_seat_remove"
+        ) {
+            let id = (op != "assemble").then(|| assembly_id(&args)).transpose()?;
+            assembly::validate_expected(self.world()?, id, &args)?;
         }
         let mut answer = match op {
             "editor.check" => {

@@ -1669,3 +1669,51 @@ fn malformed_inventory_and_member_payloads_never_replace_live_cells() {
     call(&m, "world.restore", json!({"state":seed}));
     assert_eq!(save()["entities"]["by_cell"][0][1]["items"][0]["count"], 2);
 }
+
+#[test]
+fn guarded_dock_rejects_old_member_shape_pose_and_world_versions() {
+    let m = start(Arc::new(MemoryStore::new()));
+    let id = deck(&m);
+    let member = || call(&m, "assemblies", json!({}))["assemblies"][0].clone();
+    let initial = member();
+    let edit = |expected: &Value| json!({"id":id,"expected":expected,"x":2,"y":2,"z":2,"material":"stone"});
+    let placed = call(&m, "assembly_set", edit(&initial["version"]));
+    assert_eq!(placed["version"]["revision"], 2);
+    let now = member();
+    call(
+        &m,
+        "assembly_place",
+        json!({"id":id,"x":8,"y":4,"z":8,"yaw":0}),
+    );
+    let snapshot = || call(&m, "world.save", json!({}))["state"].clone();
+    let before = snapshot();
+    for (op, args) in [
+        ("assembly_set", edit(&initial["version"])),
+        (
+            "assembly_split",
+            json!({"id":id,"expected":initial["version"],"axis":"x","plane":2}),
+        ),
+        ("dock", json!({"id":id,"expected":initial["version"]})),
+        (
+            "dock",
+            json!({"id":id,"expected":now["version"],"expected_pose":now["pose"]}),
+        ),
+        ("dock", json!({"id":id,"expected_pose":member()["pose"]})),
+    ] {
+        assert!(m.call_json(op, &args).is_err(), "{op}");
+        assert_eq!(snapshot(), before);
+    }
+    let last = member();
+    call(&m, "world.restore", json!({"state":before}));
+    assert!(
+        m.call_json("dock", &json!({"id":id,"expected":last["version"]}))
+            .is_err()
+    );
+    let live = member();
+    let docked = call(
+        &m,
+        "dock",
+        json!({"id":id,"expected":live["version"],"expected_pose":live["pose"]}),
+    );
+    assert_eq!(docked["docked"], 34);
+}

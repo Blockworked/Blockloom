@@ -494,3 +494,100 @@ fn window_exit_saves_the_last_fixed_pose_before_the_periodic_save() {
     app.update();
     assert_eq!(stored(), last);
 }
+
+#[test]
+fn moving_solid_picks_require_the_installed_member_shape_and_pose() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude as rp;
+    const CORNER: &str =
+        include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/corner.blockdef");
+    const WEDGE: &str =
+        include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/wedge.blockdef");
+    let pick = |app: &App, x: f32, z: f32| {
+        query(
+            app,
+            "surface_pick",
+            json!({
+                "x":x,"y":4,"z":z,"dx":0,"dy":-1,"dz":0,"reach":5,"collision":true
+            }),
+        )
+    };
+    let check = |app: &mut App, x: f32, z: f32, y: f32, owner: Value| {
+        let hit = pick(app, x, z);
+        assert_eq!(hit["status"], "hit", "{hit}");
+        assert_eq!(hit["assembly"], owner, "{hit}");
+        let height = app
+            .world_mut()
+            .run_system_once(move |context: rp::ReadRapierContext| {
+                context
+                    .single()
+                    .unwrap()
+                    .with_query_pipeline(rp::QueryFilter::default(), |q| {
+                        let (_, h) = q
+                            .cast_ray_and_get_normal(Vec3::new(x, 4., z), Vec3::NEG_Y, 5., true)
+                            .unwrap();
+                        h.point.y
+                    })
+            })
+            .unwrap();
+        assert!((height - y).abs() < 0.0001, "{height} vs {y} at ({x}, {z})");
+        assert!(
+            (hit["point"][1].as_f64().unwrap() as f32 - y).abs() < 0.0001,
+            "{hit}"
+        );
+    };
+    for (rate, streamed) in [(30., false), (60., true)] {
+        let (mut app, player, _) = play(
+            [-0.5, 1.98, 6.5],
+            json!({
+                "preset":"empty","min_cell":[-32,0,0],"size":[64,32,32],"stream_radius":2,
+                "streamed":streamed,"solid":true,"pages_per_tick":8,"lighting":false,"ticks":false,"blocks":[CORNER,WEDGE],
+                "edits":["fill -4 0 0 4 0 9 stone","set -1 1 2 corner[facing=south]","set 0 1 2 roof[facing=south]"]
+            }),
+            rate,
+        );
+        let step = |app: &mut App| {
+            for _ in 0..5 {
+                app.update();
+                assert!(motor::state_of(&player).unwrap().grounded);
+            }
+        };
+        check(&mut app, -0.5, 2.5, 1.25, Value::Null);
+        act_for_test_scoped(
+            &mut app,
+            ID,
+            "assemble",
+            json!({"x1":-1,"y1":1,"z1":2,"x2":0,"y2":1,"z2":2}),
+        );
+        assert_eq!(pick(&app, -0.5, 2.5)["status"], "not_ready");
+        step(&mut app);
+        check(&mut app, -0.5, 2.5, 1.25, json!(1));
+        check(&mut app, 0.5, 2.75, 1.75, json!(1));
+        act_for_test_scoped(
+            &mut app,
+            ID,
+            "assembly_place",
+            json!({"id":1,"x":2.5,"y":1,"z":5,"yaw":90}),
+        );
+        assert_eq!(pick(&app, 2.5, 5.5)["status"], "not_ready");
+        step(&mut app);
+        check(&mut app, -0.5, 2.5, 1., Value::Null);
+        check(&mut app, 2.5, 5.5, 1.25, json!(1));
+        check(&mut app, 2.9, 5.5, 2., json!(1));
+        check(&mut app, 2.25, 4.5, 1.25, json!(1));
+        act_for_test_scoped(
+            &mut app,
+            ID,
+            "assembly_set",
+            json!({"id":1,"x":2,"y":0,"z":0,"material":"wood"}),
+        );
+        assert_eq!(pick(&app, 2.5, 5.5)["status"], "not_ready");
+        step(&mut app);
+        check(&mut app, 2.5, 3.5, 2., json!(1));
+        act_for_test_scoped(&mut app, ID, "dock", json!({"id":1}));
+        assert_eq!(pick(&app, 2.5, 5.5)["status"], "not_ready");
+        step(&mut app);
+        check(&mut app, 2.5, 5.5, 1.25, Value::Null);
+        check(&mut app, 2.25, 4.5, 1.25, Value::Null);
+    }
+}

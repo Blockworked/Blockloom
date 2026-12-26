@@ -2,6 +2,7 @@
 
 mod plan;
 mod request;
+pub(crate) mod transfer;
 
 use crate::{
     Surface, Value, World,
@@ -268,6 +269,24 @@ impl Plan {
 }
 
 impl Plan {
+    fn write(world: &mut World, cell: Cell, from: &Full, to: &Full, history: bool) {
+        if history {
+            world.grid.install(cell, &to.data);
+        } else {
+            world.grid.replace_payload(cell, &to.data);
+        }
+        world.ticks.set_spout(cell, to.spout);
+        if let Some(journal) = &mut world.sync.journal {
+            journal.push([cell[0], cell[1], cell[2], i32::from(to.data.block)]);
+        }
+        if from.entity != to.entity {
+            world.entities.take_at(cell);
+            if let Some(e) = &to.entity {
+                world.entities.put_at(cell, e.clone());
+            }
+        }
+    }
+
     fn apply(&mut self, world: &mut World, mode: &str) -> Result<Value, Failure> {
         let forward = mode != "undo";
         self.check(world, forward)?;
@@ -299,17 +318,7 @@ impl Plan {
         for (&cell, change) in &self.cells {
             let (from, to) = change.sides(forward);
             changes.push(json!({"cell":cell,"before":from.record(cell),"after":to.record(cell)}));
-            world.grid.install(cell, &to.data);
-            world.ticks.set_spout(cell, to.spout);
-            if let Some(journal) = &mut world.sync.journal {
-                journal.push([cell[0], cell[1], cell[2], i32::from(to.data.block)]);
-            }
-            if from.entity != to.entity {
-                world.entities.take_at(cell);
-                if let Some(e) = &to.entity {
-                    world.entities.put_at(cell, e.clone());
-                }
-            }
+            Self::write(world, cell, from, to, true);
         }
         if !forward {
             for &page in &self.empty_pages {
