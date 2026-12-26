@@ -3334,6 +3334,102 @@ mod controller_tests {
         scenery(project, &id, ColliderShape::Box { size });
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[test]
+    fn ground_snap_only_commits_a_walkable_native_endpoint() {
+        use bevy::ecs::system::RunSystemOnce;
+        use blockloom_core::physics::{controller as api, motor};
+        use blockloom_core::{sense, value::Evaluated};
+
+        for (slope, withheld, accepted) in [
+            (None, false, false),
+            (Some(0.0_f32), false, true),
+            (Some(30.0), false, true),
+            (Some(60.0), false, false),
+            (Some(0.0), true, false),
+        ] {
+            let mut project = super::tests::project();
+            let drop = 0.18;
+            let y = 1.08 + drop;
+            let id = player(&mut project, [0.0, y, 0.0], |_| {});
+            let support = slope.map(|angle| {
+                let normal = Quat::from_rotation_z(angle.to_radians()) * Vec3::Y;
+                let center = normal * (0.58 * normal.y - 0.58 - 0.2);
+                let floor = add(&mut project, "Lower step", center.to_array());
+                project
+                    .active_scene_mut()
+                    .actors
+                    .iter_mut()
+                    .find(|a| a.id == floor)
+                    .unwrap()
+                    .components
+                    .placement_mut()
+                    .rotation = [0.0, 0.0, angle];
+                scenery(
+                    &mut project,
+                    &floor,
+                    ColliderShape::Box {
+                        size: [6.0, 0.4, 6.0],
+                    },
+                );
+                floor
+            });
+            let (mut app, _) = start(&project);
+            motor::register(&id, motor::CharacterMotorSpec::for_mode(Mode::ThreeD));
+            let state = motor::MotorState {
+                grounded: true,
+                ..Default::default()
+            };
+            let mut bytes = Vec::new();
+            state.encode(None, &mut bytes);
+            motor::restore_state(&id, &bytes, Mode::ThreeD).unwrap();
+            if withheld {
+                // Only the supplemental sweep reaches the missing section.
+                sense::set_plugin_reader(Some(Box::new(|_, _, args| {
+                    let Evaluated::Number(bottom) = args[2] else {
+                        unreachable!()
+                    };
+                    Ok(Evaluated::Bool(bottom > 0.0))
+                })));
+            }
+            let actor = id.clone();
+            let driven = app
+                .world_mut()
+                .run_system_once(move |access: controller::ControllerAccess| {
+                    access.scope(7, || motor::drive(&actor, 0.0, [0.0; 3], None).unwrap())
+                })
+                .unwrap();
+            sense::set_plugin_reader(None);
+            let last = api::last_move(&id).unwrap();
+            let state = motor::state_of(&id).unwrap();
+            let pending = api::take_pending_of(&id);
+            let expected = if accepted { -drop } else { -9.81 / 3600.0 };
+            let eps = if accepted { 0.005 } else { 1e-5 };
+            assert!(
+                (pending[1] - expected).abs() < eps,
+                "slope {slope:?} withheld {withheld}: {pending:?} {last:?}"
+            );
+            assert_eq!(state.grounded, accepted, "{slope:?} {withheld}: {state:?}");
+            assert_eq!(last.grounded, accepted);
+            assert_eq!(api::take_moved(), [id]);
+            assert!(api::take_hits().is_empty());
+            assert!((last.velocity[1] - pending[1] * 60.0).abs() < 1e-4);
+            assert_eq!(
+                driven.events.contains(&motor::MotorEvent::LeftGround),
+                !accepted
+            );
+            assert!(!driven.events.contains(&motor::MotorEvent::Land));
+            if accepted {
+                assert_eq!(state.support, support);
+                assert!((state.slope - slope.unwrap()).abs() < 0.1);
+                assert_eq!(state.velocity[1], 0.0);
+            } else {
+                assert_eq!(state.support, None);
+                assert!((state.velocity[1] + 9.81 / 60.0).abs() < 1e-5);
+            }
+        }
+    }
+
     #[test]
     fn a_walker_stays_on_the_floor_and_reports_it() {
         let mut p = super::tests::project();

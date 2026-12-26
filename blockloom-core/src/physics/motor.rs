@@ -1234,6 +1234,30 @@ pub struct Driven {
     pub events: Vec<MotorEvent>,
 }
 
+type Support = (Option<String>, [f32; 3], f32);
+
+fn legacy_snap(actor: &str, distance: f32, env: &MotorEnv, held: Support) -> Option<Support> {
+    let up = env.up;
+    let down = controller::move_call(actor, MoveMode::Move, scale(up, -distance));
+    if !down.grounded || down.error.is_some() {
+        return None;
+    }
+    let hit = down
+        .hits
+        .into_iter()
+        .filter(|h| CollisionFlags::classify(h.normal, up, env.slope_limit) == Surface::Floor)
+        .max_by(|a, b| dot(a.normal, up).total_cmp(&dot(b.normal, up)));
+    Some(match hit {
+        Some(hit) => (
+            Some(hit.actor),
+            hit.normal,
+            dot(hit.normal, up).clamp(-1.0, 1.0).acos().to_degrees(),
+        ),
+        None if held.0.is_some() => held,
+        None => (None, up, 0.0),
+    })
+}
+
 /// Runs one fixed tick of `actor`'s motor through its controller. Needs the
 /// controller service in scope. `yaw` and `carry` come from the world.
 pub fn drive(
@@ -1297,8 +1321,8 @@ pub fn drive(
         let mut events = std::mem::take(&mut plan.events);
         let held_support = (
             t.state.support.clone(),
-            t.state.slope,
             t.state.ground_normal,
+            t.state.slope,
         );
         let lift = if plan.displacement == carry {
             lift_for(&t.state, carry, up)
@@ -1329,8 +1353,20 @@ pub fn drive(
                 t.state.slope = dot(floor.normal, up).clamp(-1., 1.).acos().to_degrees();
             }
             if let Some(distance) = snap {
-                let down = controller::move_call(actor, MoveMode::Move, scale(up, -distance));
-                if down.grounded && down.error.is_none() {
+                use controller::GroundSnap;
+                let floor = match controller::ground_snap(actor, &result, distance) {
+                    GroundSnap::Floor { actor, normal, .. } => {
+                        t.state.vertical = t.state.vertical.max(0.0);
+                        Some((
+                            actor,
+                            normal,
+                            dot(normal, up).clamp(-1.0, 1.0).acos().to_degrees(),
+                        ))
+                    }
+                    GroundSnap::Unavailable | GroundSnap::NoFloor => None,
+                    GroundSnap::Legacy => legacy_snap(actor, distance, &env, held_support),
+                };
+                if let Some((support, normal, slope)) = floor {
                     t.state.grounded = true;
                     t.state.jumps_used = 0;
                     t.state.carrier = [0.0; 3];
@@ -1343,28 +1379,9 @@ pub fn drive(
                     if into < 0.0 {
                         t.state.velocity = sub(t.state.velocity, scale(up, into));
                     }
-                    if let Some((hit, cosine)) = down
-                        .hits
-                        .iter()
-                        .filter_map(|hit| {
-                            let surface = CollisionFlags::classify(
-                                hit.normal,
-                                up,
-                                controller_spec.slope_limit,
-                            );
-                            (surface == Surface::Floor)
-                                .then(|| (hit, dot(hit.normal, up).clamp(-1.0, 1.0)))
-                        })
-                        .max_by(|a, b| a.1.total_cmp(&b.1))
-                    {
-                        t.state.slope = cosine.acos().to_degrees();
-                        t.state.support = Some(hit.actor.clone());
-                        t.state.ground_normal = hit.normal;
-                    } else if let (Some(support), slope, normal) = held_support.clone() {
-                        t.state.support = Some(support);
-                        t.state.slope = slope;
-                        t.state.ground_normal = normal;
-                    }
+                    t.state.support = support;
+                    t.state.slope = slope;
+                    t.state.ground_normal = normal;
                 }
             }
         } else {

@@ -407,9 +407,28 @@ pub struct StepOutcome {
     pub hits: Vec<RawHit>,
 }
 
+/// A supplemental descent from the end of the ordinary motor sweep.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GroundSnap {
+    /// Services without endpoint queries keep their existing move contract.
+    Legacy,
+    Unavailable,
+    NoFloor,
+    /// Contact at the proposed endpoint, separate from traversal hit events.
+    Floor {
+        distance: f32,
+        actor: Option<String>,
+        normal: [f32; 3],
+    },
+}
+
 /// Moves a controller's capsule through the simulation's world.
 pub trait ControllerService {
     fn step(&self, request: &StepRequest) -> Result<StepOutcome, String>;
+    /// Verify a walkable endpoint against the same immutable world as the sweep.
+    fn ground_snap(&self, _request: &StepRequest) -> GroundSnap {
+        GroundSnap::Legacy
+    }
     /// The world's gravity as a vector, world units a second squared.
     fn gravity(&self) -> [f32; 3];
     /// The fixed step, in seconds.
@@ -709,6 +728,76 @@ pub(super) fn probe(actor: &str, vector: [f32; 3]) -> Option<StepOutcome> {
         dt: service.timestep(),
     };
     service.step(&request).ok()
+}
+
+/// Only a qualified descent amends the base move. A probe never queues hits
+/// or a second move, and cannot be committed by a later service scope.
+pub(super) fn ground_snap(actor: &str, base: &MoveResult, reach: f32) -> GroundSnap {
+    let Some((service, tick)) = SERVICE.with(|slot| slot.get()) else {
+        return GroundSnap::Unavailable;
+    };
+    // SAFETY: the enclosing with_service scope holds the world for this call.
+    let service = unsafe { &*service };
+    let Some((spec, pending)) = REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        let tracked = registry.controllers.get(actor)?;
+        Some((tracked.spec.clone(), tracked.pending))
+    }) else {
+        return GroundSnap::Unavailable;
+    };
+    let dt = service.timestep();
+    let up = spec.up_unit(service.mode());
+    if !spec.enabled || !reach.is_finite() || reach < spec.min_move_distance {
+        return GroundSnap::NoFloor;
+    }
+    let proposal = service.ground_snap(&StepRequest {
+        actor,
+        spec: &spec,
+        displacement: up.map(|v| -v * reach),
+        lift: None,
+        pending,
+        dt,
+    });
+    let GroundSnap::Floor {
+        distance, normal, ..
+    } = proposal
+    else {
+        return proposal;
+    };
+    if !(0.0..=reach).contains(&distance)
+        || !normal.iter().all(|n| n.is_finite())
+        || (normal.iter().map(|n| n * n).sum::<f32>() - 1.0).abs() > 1e-3
+        || CollisionFlags::classify(normal, up, spec.slope_limit) != Surface::Floor
+    {
+        return GroundSnap::NoFloor;
+    }
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(tracked) = registry.controllers.get_mut(actor) else {
+            return GroundSnap::Unavailable;
+        };
+        if tick != base.tick
+            || tracked.pending != pending
+            || tracked.spec != spec
+            || tracked.last.as_ref() != Some(base)
+        {
+            return GroundSnap::Unavailable;
+        }
+        let last = tracked.last.as_mut().unwrap();
+        for (i, component) in up.into_iter().enumerate() {
+            let delta = -component * distance;
+            tracked.pending[i] += delta;
+            last.effective[i] += delta;
+            if dt > 0.0 {
+                last.velocity[i] = last.effective[i] / dt;
+            }
+        }
+        last.grounded = true;
+        last.flags.below = true;
+        tracked.grounded = Some(true);
+        tracked.fall_speed = 0.0;
+        proposal
+    })
 }
 
 /// The actors whose controllers made a move since the last call.
@@ -1085,6 +1174,98 @@ mod tests {
     fn run<R>(f: impl FnOnce() -> R) -> R {
         reset();
         with_service(&Flat, 7, f)
+    }
+
+    #[test]
+    fn ground_snap_amends_only_the_original_move_and_keeps_contact_events() {
+        struct Landing {
+            normal: [f32; 3],
+            stale: bool,
+        }
+        impl ControllerService for Landing {
+            fn step(&self, request: &StepRequest) -> Result<StepOutcome, String> {
+                Ok(StepOutcome {
+                    effective: [0.0, 0.0, 0.1],
+                    recovered: [0.03, 0.0, 0.0],
+                    hits: vec![RawHit {
+                        actor: "wall".into(),
+                        body: None,
+                        collider: ColliderId::from("panel"),
+                        point: [1.0; 3],
+                        normal: [0.0, -1.0, 0.0],
+                        applied: request.displacement,
+                    }],
+                    ..Default::default()
+                })
+            }
+            fn ground_snap(&self, request: &StepRequest) -> GroundSnap {
+                assert_eq!(request.pending, [0.03, 0.0, 0.1]);
+                assert_eq!(request.displacement, [-0.3, 0.0, 0.0]);
+                if self.stale {
+                    take_pending_of(request.actor);
+                }
+                GroundSnap::Floor {
+                    distance: 0.18,
+                    actor: Some("deck".into()),
+                    normal: self.normal,
+                }
+            }
+            fn gravity(&self) -> [f32; 3] {
+                [-9.81, 0.0, 0.0]
+            }
+            fn timestep(&self) -> f32 {
+                0.1
+            }
+            fn mode(&self) -> Mode {
+                Mode::ThreeD
+            }
+        }
+        for (normal, stale, accepted) in [
+            ([1.0, 0.0, 0.0], false, true),
+            ([0.5, 0.8660254, 0.0], false, false),
+            ([1.0, 0.0, 0.0], true, false),
+            ([1.0, f32::NAN, 0.0], false, false),
+        ] {
+            reset();
+            register(
+                "rider",
+                CharacterControllerSpec {
+                    up: [1.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            );
+            with_service(&Landing { normal, stale }, 4, || {
+                let base = move_call("rider", MoveMode::Move, [0.0, 0.1, 0.1]);
+                let outcome = ground_snap("rider", &base, 0.3);
+                let last = last_move("rider").unwrap();
+                assert_eq!(matches!(outcome, GroundSnap::Floor { .. }), accepted);
+                if accepted {
+                    assert_eq!(last.requested, base.requested);
+                    assert_eq!(last.recovered, base.recovered);
+                    assert_eq!(last.effective, [-0.18, 0.0, 0.1]);
+                    assert!((last.velocity[0] + 1.8).abs() < 1e-5);
+                    assert!(last.flags.sides && last.flags.below);
+                    assert_eq!(last.hits, base.hits);
+                } else {
+                    assert_eq!(last, base);
+                }
+                let pending = take_pending_of("rider");
+                assert!(
+                    (pending[0]
+                        - if accepted {
+                            -0.15
+                        } else if stale {
+                            0.0
+                        } else {
+                            0.03
+                        })
+                    .abs()
+                        < 1e-5
+                );
+                assert_eq!(take_hits(), vec![("rider".into(), base.hits[0].clone())]);
+                assert_eq!(take_moved(), ["rider"]);
+            });
+        }
     }
 
     #[test]

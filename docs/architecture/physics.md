@@ -257,17 +257,22 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
 - **Split**: `MotorState::plan` is pure (intent and environment in, displacement and
   events out) and `settle` takes the move's hits back (landing, head hits, slope,
   sliding, support). `motor::drive` is the glue that calls the controller service
-  (`probe_move` for crouch headroom, `move_call(Move)` for the displacement, a second
-  call for ground snap). It lives in core so the runtime stays thin.
+  (`probe` for crouch headroom and `sweep` for the displacement).
+- **Ground snap**. On native desktop 3D, `View3::ground_snap` casts the actual
+  capsule down from the resolved pose, including recovery. It checks contact
+  against the same Rapier handle at the endpoint. Only a walkable normal within
+  skin and reach can amend the original pending motion, velocity and floor flags.
+  An unavailable extension, steep slope or miss preserves the base move and its
+  leave-ground event. The probe emits neither a second move nor extra hits.
+  Services without endpoint queries retain the two-move behavior.
 - **Moving support**: while grounded, `env.carry` moves the rider by the support's
   rigid pose delta. `env.support_sample` carries the support episode, fixed tick and
   point velocity for that same interval. The first resolved ground-to-air transition
   seeds `MotorState::carrier` once; air steering stays relative to it, gravity and
   sweeps see total motion, and walls clip the carrier with the other velocity channels
   so blocked motion cannot reappear. Landing rebases the preserved velocity onto the
-  new floor once. A ground snap that re-grounds the capsule takes its floor support from
-  the snap hit (or keeps the held support when the solver reports grounded without a
-  hit), so the next true separation still has a continuous episode. Stale samples,
+  new floor once. A successful native snap takes its support identity from the
+  endpoint. A legacy service can retain held support on a hitless landing. Stale samples,
   support swaps, teleports and replacement start a new episode and do not seed a
   departure. An explicit `go to` breaks carry even below the distance limit.
   For purely vertical carry with no relative movement, the sweep excludes

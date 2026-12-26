@@ -551,6 +551,96 @@ pub mod d3 {
             }))
         }
 
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        fn ground_snap(&self, r: &StepRequest) -> blockloom_core::physics::controller::GroundSnap {
+            use bevy_rapier3d::rapier::parry::query::{ShapeCastOptions, contact};
+            use blockloom_core::physics::controller::GroundSnap;
+
+            let world = self.0;
+            let Some(&entity) = world
+                .entities
+                .as_ref()
+                .and_then(|map| map.actors.get(r.actor))
+            else {
+                return GroundSnap::Unavailable;
+            };
+            let (Ok(transform), Ok(context)) = (world.poses.get(entity), world.context.single())
+            else {
+                return GroundSnap::Unavailable;
+            };
+            let spec = r.spec;
+            let up = Vec3::from(spec.up_unit(Mode::ThreeD));
+            let start = self.1.unwrap_or(transform.translation)
+                + Vec3::from(r.pending)
+                + transform.rotation * Vec3::from(spec.center);
+            let delta = Vec3::from(r.displacement);
+            if !streamed_collision_ready(r.actor, start, delta, spec) {
+                return GroundSnap::Unavailable;
+            }
+            let filter = sweep_filter(r.actor);
+            let admits = |entity, raw: &bevy_rapier3d::rapier::geometry::Collider| {
+                raw.is_enabled()
+                    && !raw.is_sensor()
+                    && world.lookups.admits(
+                        &world.lookups.ident(entity, false, raw.parent().is_some()),
+                        true,
+                        &filter,
+                    )
+            };
+            context.with_query_pipeline(rp::QueryFilter::default().predicate(&admits), |pipeline| {
+                let shape = Capsule::new_y(spec.half_segment(), spec.radius);
+                let tilt = Quat::from_rotation_arc(Vec3::Y, up);
+                let options = ShapeCastOptions {
+                    target_distance: spec.skin_width,
+                    max_time_of_impact: delta.length(),
+                    stop_at_penetration: false,
+                    ..Default::default()
+                };
+                let Some((handle, hit)) = pipeline.query_pipeline.cast_shape(
+                    &Pose::from_parts(start, tilt),
+                    -up,
+                    &shape,
+                    options,
+                ) else {
+                    return GroundSnap::NoFloor;
+                };
+                // Resolve the same generational handle at the final capsule pose.
+                let Some(collider) = context.colliders.colliders.get(handle) else {
+                    return GroundSnap::Unavailable;
+                };
+                let Some(entity) = context.colliders.collider_entity(handle) else {
+                    return GroundSnap::Unavailable;
+                };
+                let distance = hit.time_of_impact;
+                let end = Pose::from_parts(start - up * distance, tilt);
+                let tolerance = 1e-4;
+                let Ok(Some(floor)) = contact(
+                    collider.position(),
+                    collider.shape(),
+                    &end,
+                    &shape,
+                    spec.skin_width + tolerance,
+                ) else {
+                    return GroundSnap::NoFloor;
+                };
+                if !floor.dist.is_finite()
+                    || floor.dist < -tolerance
+                    || floor.dist > spec.skin_width + tolerance
+                {
+                    return GroundSnap::NoFloor;
+                }
+                let owner = world
+                    .lookups
+                    .ident(entity, false, collider.parent().is_some())
+                    .actor;
+                GroundSnap::Floor {
+                    distance,
+                    actor: (!owner.is_empty()).then_some(owner),
+                    normal: floor.normal1.to_array(),
+                }
+            })
+        }
+
         fn gravity(&self) -> [f32; 3] {
             self.0
                 .config
