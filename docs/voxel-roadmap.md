@@ -42,6 +42,12 @@ The tests use the installed Rapier shape and a fixed-step readback. They
 exercise a multi-material group, removal of its last solid, scene reset,
 out-of-order replies and page eviction.
 
+The walking comparison at 30, 60 and 120 Hz opens two holes on opposite
+sides of the player, undoes both and reapplies both. Each step must keep
+moving, stay grounded and remain within 0.002 of y = 1.98 and the matching
+step on an untouched dock. The largest height differences from that control
+were 0.00085, 0.00030 and 0.00077 respectively, rounded up.
+
 A separate case removes the cell underfoot at 30, 60 and 120 Hz, starting
 from the same supported pose. Both still and moving controllers lose support
 on the first tick with confirmed removal. At 120 Hz the stationary request

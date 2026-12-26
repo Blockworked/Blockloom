@@ -434,6 +434,59 @@ pub mod d3 {
         }
     }
 
+    /// A grazing capsule cast can nudge a walker up on a flat triangle.
+    /// Only recover the skin distance on the same verified horizontal plane.
+    fn level_step(
+        queries: &bevy_rapier3d::rapier::pipeline::QueryPipeline<'_>,
+        spec: &CharacterControllerSpec,
+        pose: Pose,
+        up: Vec3,
+        moved: Vec3,
+        hits: &[bevy_rapier3d::rapier::control::CharacterCollision],
+    ) -> Option<Vec3> {
+        use bevy_rapier3d::rapier::parry::query::Ray;
+        let rise = moved.dot(up);
+        let limit = spec.skin_width.min(spec.radius) * 0.5;
+        if !(0.0002..=limit).contains(&rise) {
+            return None;
+        }
+        let handle = hits.first()?.handle;
+        if hits
+            .iter()
+            .any(|h| h.handle != handle || h.hit.normal1.dot(up) < 0.99)
+        {
+            return None;
+        }
+        let raw = queries.colliders.get(handle)?;
+        if !queries.bodies.get(raw.parent()?)?.is_fixed() || raw.shape().as_trimesh().is_none() {
+            return None;
+        }
+        let offset = spec.half_segment() + spec.radius + spec.skin_width;
+        let height = |at| {
+            let (id, hit) =
+                queries.cast_ray_and_get_normal(&Ray::new(at, -up), offset + limit, true)?;
+            (id == handle && (hit.normal - up).length_squared() < 1e-10)
+                .then_some(hit.time_of_impact)
+        };
+        let from = height(pose.translation)?;
+        if (from - offset).abs() > 0.001 {
+            return None;
+        }
+        let to = height(pose.translation + moved)?;
+        let excess = to - (offset + 1.0e-4);
+        if !(0.0..=limit).contains(&excess) || (to - from - rise).abs() > 1.0e-5 {
+            return None;
+        }
+        let resolved = moved - up * excess;
+        let end = Pose::from_parts(pose.translation + resolved, pose.rotation);
+        let padded = Capsule::new_y(spec.half_segment(), spec.radius + spec.skin_width);
+        queries
+            .intersect_shape(end, &padded)
+            .next()
+            .is_none()
+            .then_some(resolved)
+    }
+
     impl ControllerService for View3<'_, '_, '_> {
         fn step(&self, r: &StepRequest) -> Result<StepOutcome, String> {
             let world = self.0;
@@ -518,7 +571,23 @@ pub mod d3 {
                         controller.move_shape(dt, queries, &shape, &pose, displacement, |c| {
                             collisions.push(c)
                         });
-                    outcome.effective = moved.translation.to_array();
+                    let mut effective = moved.translation;
+                    if moved.grounded
+                        && recovered == Vec3::ZERO
+                        && displacement.dot(up) < 0.
+                        && displacement.cross(up).length_squared() > 1e-10
+                        && let Some(level) = level_step(
+                            &pipeline.query_pipeline,
+                            spec,
+                            pose,
+                            up,
+                            effective,
+                            &collisions,
+                        )
+                    {
+                        effective = level;
+                    }
+                    outcome.effective = effective.to_array();
                     outcome.grounded = moved.grounded;
                 } else if !spec.overlap_recovery {
                     let probe =

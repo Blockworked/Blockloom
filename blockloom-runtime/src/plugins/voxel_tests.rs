@@ -82,7 +82,8 @@ fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity)
     });
     let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
     app.init_resource::<Assets<StandardMaterial>>()
-        .add_systems(Update, crate::plugin_meshes::sync);
+        .add_systems(Update, crate::plugin_meshes::sync)
+        .add_systems(Last, super::stage(super::Stage::Presentation));
     for _ in 0..90 {
         app.update();
     }
@@ -337,5 +338,72 @@ fn installed_solid_colliders_follow_the_model_at_a_signed_seam() {
             }
             check(&mut app, [2., y, 2., 1.25, 1.75]);
         }
+    }
+}
+
+fn dock_walk(rate: f32, edit: bool) -> Vec<Vec3> {
+    let (mut app, player, entity) = dock(rate, 1.98);
+    let pose = |app: &App| app.world().get::<Transform>(entity).unwrap().translation;
+    let mut path = vec![pose(&app)];
+    let args = json!({"ops":[{"op":"remove","cell":[-6,0,4]},{"op":"remove","cell":[2,0,4]}]});
+    for (op, action) in [
+        ("edit_batch", args),
+        ("edit_history", json!({"direction":"undo"})),
+        ("edit_history", json!({"direction":"redo"})),
+    ] {
+        let prior = status(&app, -6, 4);
+        if edit {
+            act_for_test_scoped(&mut app, ID, op, action);
+            let last = query(&app, "last_edit", json!({}))["receipt"].clone();
+            assert_eq!(last["status"], "accepted", "{last}");
+            assert_eq!(last["changed"], 2);
+            for x in [-6, 2] {
+                assert_eq!(status(&app, x, 4)["ready"], false);
+            }
+            assert_eq!(status(&app, -1, 4)["ready"], true);
+        }
+        for _ in 0..5 {
+            motor::submit_input(&player, [0., 0., 1.], false, false, false, false);
+            app.update();
+            let next = pose(&app);
+            let state = motor::state_of(&player).unwrap();
+            assert!(
+                state.grounded
+                    && state.velocity[1].abs() < 0.001
+                    && next.z > path.last().unwrap().z,
+                "{op} at {rate}: {next:?} {state:?}"
+            );
+            path.push(next);
+        }
+        for x in [-6, 2] {
+            let current = status(&app, x, 4);
+            assert_eq!(current["ready"], true, "{op} at {rate} x={x}: {current}");
+        }
+        assert_eq!(
+            status(&app, -6, 4)["collision"]["installed"] != prior["collision"]["installed"],
+            edit
+        );
+    }
+    path
+}
+
+#[test]
+fn stroke_and_inverse_publish_only_their_two_holes_while_walking() {
+    for rate in [30., 60., 120.] {
+        let control = dock_walk(rate, false);
+        let edited = dock_walk(rate, true);
+        let peak = control
+            .iter()
+            .zip(&edited)
+            .map(|(a, b)| (a.y - b.y).abs())
+            .fold(0., f32::max);
+        assert!(
+            control
+                .iter()
+                .chain(&edited)
+                .all(|p| (p.y - 1.98).abs() < 0.002),
+            "{rate}: {control:?} {edited:?}"
+        );
+        assert!(peak < 0.002, "{rate}: {control:?} {edited:?}");
     }
 }

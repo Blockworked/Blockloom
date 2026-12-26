@@ -265,6 +265,11 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   An unavailable extension, steep slope or miss preserves the base move and its
   leave-ground event. The probe emits neither a second move nor extra hits.
   Services without endpoint queries retain the two-move behavior.
+- **Level ground**. A grazing triangle hit while walking can push a capsule up
+  by a fraction of its skin width. On native 3D a grounded step can shed this
+  excess when both center rays find the same fixed mesh at the same level.
+  All contacts must point up and the padded capsule must fit at the result.
+  Recovery moves, slopes, steps and moving bodies keep their swept motion.
 - **Moving support**: while grounded, `env.carry` moves the rider by the support's
   rigid pose delta. `env.support_sample` carries the support episode, fixed tick and
   point velocity for that same interval. The first resolved ground-to-air transition
