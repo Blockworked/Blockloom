@@ -619,11 +619,12 @@ into the other room. Copies of fixed scenery stay fixed. A moving platform
 has a position-driven kinematic copy. A spanning dynamic body uses one
 opening at a time.
 
-Sync skips unchanged scenery outside the copy and trigger regions. Each
-cached row checks the collider, its parent, shape, scale and both transforms.
-Editing a link, adding the first sensor or removing the last one clears the
-cache. The `doorway_3d_sync_cost` probe measures this system alone with 0,
-128 and 1,024 distant boxes.
+Sync skips unchanged scenery outside the copy and trigger regions. A
+stationary shape with one copy can reuse its placement. The body type,
+surface and collision groups still update each tick. Each cached row checks
+the collider, its parent, shape, scale and both transforms. Editing a link,
+adding the first sensor or removing the last one clears the cache.
+The `doorway_3d_sync_cost` probe times sync with 0, 128 and 1,024 distant boxes.
 
 `Hooks3` clips at the scenery anchor within the rectangle and uses the
 original collider's layers and surface. Contacts keep the source id through

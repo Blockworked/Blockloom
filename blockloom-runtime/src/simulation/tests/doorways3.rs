@@ -1247,6 +1247,89 @@ fn resizing_an_opening_reclips_stationary_contacts_that_tick() {
 }
 
 #[test]
+fn stationary_copies_track_surface_changes_and_replaced_shapes() {
+    let mut app = run(split_floor());
+    let source = id(&app, "remote");
+    let mut copies = app.world_mut().query::<(Entity, &DoorProxy)>();
+    let mut copy = |app: &App| {
+        copies
+            .iter(app.world())
+            .find(|(_, key)| key.source == source)
+            .unwrap()
+            .0
+    };
+    app.update();
+    app.update();
+    let proxy = copy(&app);
+    for (friction, mask) in [(0.7, rp::Group::NONE), (0.1, rp::Group::ALL)] {
+        let mat = rp::Friction::coefficient(friction);
+        let groups = rp::CollisionGroups::new(rp::Group::ALL, mask);
+        let skin = rp::ContactSkin(friction * 0.001);
+        app.world_mut()
+            .entity_mut(source)
+            .insert((mat, groups, skin));
+        app.update();
+        assert_eq!(copy(&app), proxy);
+        let world = app.world();
+        assert_eq!(world.get::<rp::Friction>(proxy), Some(&mat));
+        assert_eq!(world.get::<rp::CollisionGroups>(proxy), Some(&groups));
+        assert_eq!(world.get::<rp::ContactSkin>(proxy).unwrap().0, skin.0);
+        assert_eq!(
+            world
+                .non_send::<Engine>()
+                .contacts
+                .is_touching("cube", "remote"),
+            mask == rp::Group::ALL
+        );
+    }
+    app.world_mut()
+        .entity_mut(source)
+        .insert(rp::Collider::cuboid(0.1, 0.1, 0.1));
+    app.update();
+    assert!(!app.world().entities().contains(proxy));
+    app.world_mut()
+        .entity_mut(source)
+        .insert(rp::Collider::cuboid(4., 0.25, 4.));
+    app.update();
+    assert_ne!(copy(&app), proxy);
+}
+
+#[test]
+fn one_floor_keeps_its_copies_in_two_other_rooms() {
+    let mut p = split_floor();
+    let mut loft = cuboid("loft", [40., 0., 4.], [1.; 3], BodyKind::None);
+    loft.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [8.; 2],
+            depth: 8.,
+            doorway_3d: RoomDoorway3 {
+                face: RoomFace::Back,
+                to: "hall".into(),
+                to_face: RoomFace::Right,
+                to_offset: [2.5, 0.],
+                ..default()
+            },
+            ..default()
+        },
+    });
+    p.add_actor(loft);
+    let mut app = run(p);
+    let floor = id(&app, "local");
+    let mut copies = app.world_mut().query::<(&DoorProxy, &Transform)>();
+    for _ in 0..6 {
+        app.update();
+        let mut positions = copies
+            .iter(app.world())
+            .filter(|(key, _)| key.source == floor)
+            .map(|(_, pose)| pose.translation.x)
+            .collect::<Vec<_>>();
+        positions.sort_by(f32::total_cmp);
+        assert_eq!(positions.len(), 2, "{positions:?}");
+        assert!((positions[0] - 20.).abs() < 0.01 && positions[1] > 37.);
+    }
+}
+
+#[test]
 fn a_stationary_floor_can_start_moving_and_retire() {
     let mut app = run(split_floor());
     for _ in 0..30 {
