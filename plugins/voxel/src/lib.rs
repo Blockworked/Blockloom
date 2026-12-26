@@ -1080,7 +1080,9 @@ impl World {
             [0, 1, 2].map(|a| lo[a].min(hi[a])),
             [0, 1, 2].map(|a| lo[a].max(hi[a])),
         );
-        if let Some(edits) = &mut self.sync.journal {
+        if let Some(edits) = &mut self.sync.journal
+            && let Some((lo, hi)) = self.grid.clip_box(lo, hi)
+        {
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
                     for z in lo[2]..=hi[2] {
@@ -1567,9 +1569,11 @@ impl World {
         b: [i32; 3],
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let (min, max) = self.grid.play_bounds();
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
+        let lo = [0, 1, 2].map(|i| a[i].min(b[i]));
+        let hi = [0, 1, 2].map(|i| a[i].max(b[i]));
+        let Some((lo, hi)) = self.grid.clip_box(lo, hi) else {
+            return Ok(0);
+        };
         check_edit_bounds(lo, hi)?;
         let mut changed = 0;
         for z in lo[2]..=hi[2] {
@@ -1589,10 +1593,13 @@ impl World {
         radius: f64,
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let (min, max) = self.grid.play_bounds();
         let reach = radius.ceil() as i32 + i32::from(self.surface == Surface::Smooth);
-        let lo = [0, 1, 2].map(|i| (centre[i] - reach).max(min[i]));
-        let hi = [0, 1, 2].map(|i| (centre[i] + reach).min(max[i] - 1));
+        let Some((lo, hi)) = self
+            .grid
+            .clip_box(centre.map(|c| c - reach), centre.map(|c| c + reach))
+        else {
+            return Ok(0);
+        };
         check_edit_bounds(lo, hi)?;
         let mut changed = 0;
         for z in lo[2]..=hi[2] {

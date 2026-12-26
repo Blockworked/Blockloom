@@ -10,6 +10,8 @@ use crate::registry::{Condition, Registry, RuleAct};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+mod clipped;
 mod flow;
 pub(crate) mod patch;
 mod schedule;
@@ -311,6 +313,10 @@ impl Ticks {
         if !grid.contains(cell) {
             return;
         }
+        self.wake_inside(rules, grid, cell);
+    }
+
+    fn wake_inside(&mut self, rules: &TickRules, grid: &Grid, cell: Cell) {
         let delay = if grid.resident_at(cell) {
             rules
                 .scheduled(grid.get(cell))
@@ -360,18 +366,24 @@ impl Ticks {
         if rules.fluid_of.is_empty() && rules.falls.is_empty() {
             return;
         }
-        let lo = lo.map(|c| c - 1);
-        let hi = hi.map(|c| c + 1);
-        let cells: i64 = (0..3)
-            .map(|a| i64::from(hi[a] - lo[a] + 1).max(0))
-            .product();
-        if cells > MAX_TOUCH {
+        // Even an outside edit can wake a neighbor on the boundary.
+        let Some((lo, hi)) = grid.clip_box(
+            lo.map(|c| c.saturating_sub(1)),
+            hi.map(|c| c.saturating_add(1)),
+        ) else {
             return;
+        };
+        let mut cells = 1i64;
+        for i in 0..3 {
+            cells *= i64::from(hi[i]) - i64::from(lo[i]) + 1;
+            if cells > MAX_TOUCH {
+                return;
+            }
         }
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
-                    self.wake(rules, grid, [x, y, z]);
+                    self.wake_inside(rules, grid, [x, y, z]);
                 }
             }
         }

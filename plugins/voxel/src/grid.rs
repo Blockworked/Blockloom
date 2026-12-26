@@ -417,6 +417,14 @@ impl Grid {
         }
     }
 
+    /// Intersect an ordered, inclusive cell box with the playable world.
+    pub(crate) fn clip_box(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<([i32; 3], [i32; 3])> {
+        let (min, max) = self.play_bounds();
+        let lo = [0, 1, 2].map(|a| lo[a].max(min[a]));
+        let hi = [0, 1, 2].map(|a| hi[a].min(max[a] - 1));
+        (0..3).all(|a| lo[a] <= hi[a]).then_some((lo, hi))
+    }
+
     /// The first section on each axis and one past the last.
     pub fn section_bounds(&self) -> ([i32; 3], [i32; 3]) {
         let (min, max) = self.play_bounds();

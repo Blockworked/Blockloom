@@ -716,3 +716,34 @@ The tests cover signed world limits, edits at 39 cells, a filter at
 64, a miss at 65, exact and near corner ties and palette overflow.
 Skipping the first tied crossing changes the measured color. All
 traversal counts, tint tables and mesh effects matched with it intact.
+
+## Falling sand at a world edge
+
+Fill from (-120000, 4, 1) to (0, 4, 1) over a stone floor in a
+32 by 8 by 32 empty world. One cell changes. The old scheduler
+counted 1,080,027 candidates, skipped the scan and left a suspended
+block. Rapier rays still hit its top at 5 after 12 fixed steps, while
+the single-cell control settled at 2. The clipped scan visits 18 cells.
+Both fills now schedule step 2 and descend one cell every two steps.
+The linked runtime compares both collider heights on every update,
+then checks the surface pick and readiness, in finite and streamed modes.
+
+```sh
+cargo test --locked -p blockloom-voxel --release --lib -- ticks::clipped:: --include-ignored --nocapture --test-threads 1
+cargo test --locked -p blockloom-runtime --release --lib -- clipped_sand_brush
+```
+
+Plugin checks include reversed corners, reopening after step 1,
+signed edges, wet pockets, the last slot in the queue and unrequested
+pages at the endless boundary. A disjoint brush produced 120,000 outside
+entries in an enabled edit journal and now produces zero. The adjacent
+in-world sand still wakes. A genuinely oversized in-world scan still
+schedules nothing through this legacy path.
+
+Linux, Core Ultra 9 275HX, median of five runs. Each compares 60 pairs
+of 512 scheduling calls in alternating order. Interior p95 was 474 ns
+before and 473 ns after. Edge p95 was 326 and 316 ns. The clipped
+case went from 4 ns for skipped work to 314 ns to schedule three
+cells. The oversized guard took 6 ns. Full plugin Fill including
+mesh effects took 0.240 ms p95 for one cell and 0.243 ms for the
+clipped equivalent, measured separately from the scheduling loop.

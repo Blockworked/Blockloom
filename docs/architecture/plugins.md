@@ -715,7 +715,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `falls`, and `random_tick_speed` random picks per 16-cell cube for its
   `random` rules (`becomes`, `grow` a property, `spreads_to`, with `when`
   covered/open and `unless_near`), all hashed from seed, step and cell. Only
-  edits schedule (`World::touch`), so generated water rests. A scheduled
+  edits schedule (`World::touch`), so generated water rests. The edit
+  journal records only in-world cells. Scheduling expands the original
+  brush by one cell before clipping it to playable bounds and applying
+  the 1,048,576-cell scan limit. This includes neighbors just inside
+  the edge even when the brush itself misses the world. A scheduled
   update that needs unloaded terrain waits for the first missing page.
   `ticks` reports `waiting` as part of `queued`. Deadlines survive the wait
   and the checkpoint. Each fixed step resumes at most `tick_budget` jobs

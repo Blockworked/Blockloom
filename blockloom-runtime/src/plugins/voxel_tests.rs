@@ -263,6 +263,81 @@ fn an_underfoot_edit_falls_on_the_first_covered_tick() {
 }
 
 #[test]
+fn clipped_sand_brush_moves_the_installed_floor_like_a_single_cell() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude as rp;
+
+    for streamed in [false, true] {
+        let (mut app, _, _) = play(
+            [8.5, 3., 8.5],
+            json!({
+                "preset":"empty","size":[32,8,32],"streamed":streamed,
+                "solid":true,"voxel_size":1.,"origin":[0,0,0],
+                "lighting":false,"ticks":true,"random_tick_speed":0,
+                "blocks":[r#"{"name":"sand","falls":true}"#],
+                "edits":["fill 0 0 0 31 0 31 stone"]
+            }),
+            60.,
+        );
+        for (start, end) in [(-120000, 0), (4, 4)] {
+            act_for_test_scoped(
+                &mut app,
+                ID,
+                "fill",
+                json!({
+                    "x1":start,"x2":end,"y1":4,"y2":4,"z1":1,"z2":1,"material":"sand"
+                }),
+            );
+        }
+        let mut installed = Vec::new();
+        for _ in 0..12 {
+            app.update();
+            installed.push(
+                app.world_mut()
+                    .run_system_once(|ctx: rp::ReadRapierContext| {
+                        ctx.single()
+                            .unwrap()
+                            .with_query_pipeline(rp::QueryFilter::default(), |q| {
+                                [0.5, 4.5].map(|x| {
+                                    q.cast_ray_and_get_normal(
+                                        Vec3::new(x, 7., 1.5),
+                                        Vec3::NEG_Y,
+                                        8.,
+                                        true,
+                                    )
+                                    .expect("floor at the map edge")
+                                    .1
+                                    .point
+                                    .y
+                                })
+                            })
+                    })
+                    .unwrap(),
+            );
+        }
+        assert!(
+            installed.iter().all(|[a, b]| (a - b).abs() < 0.001),
+            "{streamed}: {installed:?}"
+        );
+        assert!(
+            (installed.last().unwrap()[0] - 2.).abs() < 0.001,
+            "{installed:?}"
+        );
+        for x in [0.5, 4.5] {
+            let hit = query(
+                &app,
+                "surface_pick",
+                json!({
+                    "x":x,"y":7,"z":1.5,"dx":0,"dy":-1,"dz":0,"reach":8,"collision":true
+                }),
+            );
+            assert_eq!(hit["cell"][1], 1, "{hit}");
+            assert_eq!(status(&app, x as i32, 1)["ready"], true);
+        }
+    }
+}
+
+#[test]
 fn installed_solid_colliders_follow_the_model_at_a_signed_seam() {
     use bevy::ecs::system::RunSystemOnce;
     use bevy_rapier3d::prelude as rp;
