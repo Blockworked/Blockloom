@@ -33,6 +33,15 @@ left top light at (7, 11, -11). Only the right light should remain at that
 height. Press G once in a new save to lift the 4 by 4 patch on the right.
 Press M to translate it two units and turn it 36 degrees, then return.
 
+In the custom world, Fire and Interact use surface picks with fixed collision
+checks. Aim at a block boundary to place. C chips one eighth-cell cube.
+J places a cut stone block with a lamp and 96 subcells of water at
+(-2, 1, 2). B places a source in an empty adjacent cell. N drains a
+targeted source. Water stays still unless you create the project with
+`--ticks`. K opens two holes on opposite sides of the path at z = 4.
+Press U to undo a stroke and Y to redo it during this run. Deck actions
+use the assembly controls and have separate state.
+
 Stop, reopen and build the same project. The standalone game should show the
 same edited beacon and respond to M without another G. Use a fresh name for
 each independent trial. An exported game starts a new save on a clean device.

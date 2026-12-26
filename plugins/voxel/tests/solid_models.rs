@@ -195,15 +195,39 @@ fn solid_world_matches_portable_geometry_and_reload() {
             "surface_pick",
             json!({"x":1.5,"y":4,"z":2.5,"dx":0,"dy":-1,"dz":0,"reach":6}),
         ),
+        (
+            "edit_batch",
+            json!({"ops":[
+                {"op":"set","cell":[-2,1,2],"material":"corner[facing=north]"},
+                {"op":"shape","cell":[1,1,2],"shape":"force_cube"},
+                {"op":"chip","cell":[1,1,2],"region":[[0,4,0],[8,8,8]]}
+            ]}),
+        ),
+        ("last_edit", json!({})),
+        ("edit_history", json!({"direction":"undo"})),
+        ("edit_history", json!({"direction":"redo"})),
+        (
+            "edit_batch",
+            json!({"ops":[{"op":"set","cell":[-3,1,0],"material":0},{"op":"place","cell":[0,1,2],"material":"wood"}]}),
+        ),
         ("save", json!({})),
         ("load", json!({})),
         ("get", json!({"x":1,"y":1,"z":2})),
         ("world.save", json!({})),
     ] {
         let expected = player.call_json(op, &args).unwrap();
+        if op == "edit_batch" || op == "edit_history" {
+            let status = if args["ops"][1]["op"] == "place" {
+                "occupied"
+            } else {
+                "accepted"
+            };
+            assert_eq!(expected["status"], status, "{op} {expected}");
+        }
         assert_eq!(guest.call_json(op, &args).unwrap(), expected, "{op}");
     }
     assert_eq!(get(&player, -1)["shape"], "dock:corner south");
+    assert_eq!(get(&player, -2)["shape"], "dock:corner north");
     assert_eq!(
         read(&root.join("portable").join(ID).join("voxel/world.json")),
         read(&root.join("native").join(ID).join("voxel/world.json"))

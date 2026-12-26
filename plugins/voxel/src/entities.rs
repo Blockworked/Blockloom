@@ -135,6 +135,10 @@ impl Entities {
         self.by_cell.clear();
     }
 
+    pub(crate) fn peek(&self, cell: [i32; 3]) -> Option<&BlockEntity> {
+        self.by_cell.get(&cell)
+    }
+
     /// Lifts the entity at a cell out, to ride elsewhere.
     pub fn take_at(&mut self, cell: [i32; 3]) -> Option<BlockEntity> {
         self.by_cell.remove(&cell)

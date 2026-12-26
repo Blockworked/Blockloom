@@ -52,3 +52,7 @@ their existing density ray.
 The scene paint and ball tools require a free adjacent cell. Erase and
 shape target the first occupied cell. A moving body cannot produce an
 edit in the static grid. A partially occupied destination stays intact.
+
+Use the returned object or its JSON text in a [surface edit](voxel-edits.md).
+A tracked whole source carries `fluid.source_id`. A pocket or an older
+untracked source has no ID.

@@ -10,6 +10,25 @@ use std::collections::BTreeMap;
 type Cell = [i32; 3];
 pub(super) type Bounds = (Cell, Cell);
 
+/// One bit per changed cell while a tile waits for physics.
+struct Sites([u16; 256]);
+
+impl Sites {
+    fn mark(&mut self, cell: Cell) {
+        let [x, y, z] = cell.map(|v| v.rem_euclid(TILE) as usize);
+        self.0[z * 16 + y] |= 1 << x;
+    }
+
+    fn intersects(&self, tile: Cell, (lo, hi): Bounds) -> bool {
+        let local =
+            |cell: Cell| [0, 1, 2].map(|a| (cell[a] - tile[a] * TILE).clamp(0, TILE - 1) as usize);
+        let a = local(lo);
+        let b = local(hi);
+        let mask = (u16::MAX << a[0]) & (u16::MAX >> (15 - b[0]));
+        (a[2]..=b[2]).any(|z| (a[1]..=b[1]).any(|y| self.0[z * 16 + y] & mask != 0))
+    }
+}
+
 #[derive(Default)]
 struct Tile {
     data: u64,
@@ -19,6 +38,7 @@ struct Tile {
     solids: u32,
     queued: bool,
     changed: Option<Bounds>,
+    sites: Option<Box<Sites>>,
 }
 
 #[derive(Default)]
@@ -43,7 +63,13 @@ impl Coverage {
         }
     }
 
-    pub fn invalidate(&mut self, dirty: &[(Cell, u8)], changes: Option<Bounds>, revision: u64) {
+    pub fn invalidate(
+        &mut self,
+        dirty: &[(Cell, u8)],
+        changes: Option<Bounds>,
+        sites: Option<&[Cell]>,
+        revision: u64,
+    ) {
         if self.epoch == 0 {
             return;
         }
@@ -62,11 +88,22 @@ impl Coverage {
                     let base = at.map(|c| c * TILE);
                     (base, base.map(|c| c + TILE - 1))
                 });
+                if sites.is_none() {
+                    tile.sites = None;
+                } else if tile.changed.is_none() {
+                    tile.sites = Some(Box::new(Sites([0; 256])));
+                }
                 let (a, b) = tile.changed.get_or_insert((lo, hi));
                 for axis in 0..3 {
                     a[axis] = a[axis].min(lo[axis]);
                     b[axis] = b[axis].max(hi[axis]);
                 }
+            }
+        }
+        for &cell in sites.unwrap_or_default() {
+            let at = cell.map(|c| c.div_euclid(TILE));
+            if let Some(bits) = self.tiles.get_mut(&at).and_then(|t| t.sites.as_mut()) {
+                bits.mark(cell);
             }
         }
     }
@@ -138,14 +175,19 @@ impl Coverage {
                 tile.installed = tile.submitted;
                 tile.fixed_tick = tick;
                 tile.changed = None;
+                tile.sites = None;
                 return true;
             }
         }
         // An edit outside the swept capsule cannot invalidate its old support.
         tile.installed != 0
-            && tile
-                .changed
-                .is_some_and(|(lo, hi)| (0..3).any(|a| hi[a] < sweep.0[a] || lo[a] > sweep.1[a]))
+            && (tile
+                .sites
+                .as_ref()
+                .is_some_and(|s| !s.intersects(at, sweep))
+                || tile.changed.is_some_and(|(lo, hi)| {
+                    (0..3).any(|a| hi[a] < sweep.0[a] || lo[a] > sweep.1[a])
+                }))
     }
 
     pub fn status(&self, at: Cell) -> Value {
@@ -189,14 +231,14 @@ mod tests {
         let old = coverage.submit(right, 0, 1);
         assert!(coverage.covers(right, sweep, &mut ack));
         let far = [12, 0, 4];
-        coverage.invalidate(&[(right, 1)], Some((far, far)), 2);
+        coverage.invalidate(&[(right, 1)], Some((far, far)), Some(&[far]), 2);
         assert!(coverage.covers(right, sweep, &mut |_| panic!("still queued")));
         assert!(!coverage.covers(right, (far, far), &mut ack));
         let replacement = coverage.submit(right, 0, 2);
         assert!(replacement > old);
         assert!(coverage.covers(right, sweep, &mut |_| None));
         let near = [0, 0, 4];
-        coverage.invalidate(&[(right, 1)], Some((near, near)), 3);
+        coverage.invalidate(&[(right, 1)], Some((near, near)), Some(&[near]), 3);
         coverage.submit(right, 0, 3);
         assert!(!coverage.covers(right,sweep,&mut |r| {
             assert_ne!(r["revision"],replacement);

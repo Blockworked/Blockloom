@@ -20,6 +20,7 @@ mod blockworld;
 mod coverage;
 #[cfg(feature = "engine")]
 pub mod driver;
+mod edit;
 mod entities;
 pub mod pack;
 mod pick;
@@ -82,6 +83,7 @@ const CHECKPOINT_VERSION: u64 = 3;
 /// Checkpoint version carrying non-destructive cosmetic paint tints.
 const CHECKPOINT_VERSION_PAINT: u64 = 4;
 const CHECKPOINT_VERSION_SOLIDS: u64 = 5;
+const CHECKPOINT_VERSION_SOURCES: u64 = 6;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -267,6 +269,7 @@ pub enum Surface {
 
 pub struct World {
     pub grid: Grid,
+    history: edit::History,
     lod_meshes: lod_mesh::Cache,
     lod_selector: lod_select::Selector,
     lod_publisher: lod_publish::Publisher,
@@ -457,7 +460,9 @@ impl World {
     }
 
     pub fn checkpoint(&self) -> Value {
-        let version = if self.registry.has_solids() || self.grid.has_forced_cubes() {
+        let version = if self.grid.next_source_id() > 1 {
+            CHECKPOINT_VERSION_SOURCES
+        } else if self.registry.has_solids() || self.grid.has_forced_cubes() {
             CHECKPOINT_VERSION_SOLIDS
         } else if self.grid.has_paint_tints() {
             CHECKPOINT_VERSION_PAINT
@@ -468,7 +473,7 @@ impl World {
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "joints":self.joints.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities});
-        if version == CHECKPOINT_VERSION_SOLIDS {
+        if version >= CHECKPOINT_VERSION_SOLIDS {
             value["solids"] = self.registry.solid_dictionary();
         }
         value
@@ -510,11 +515,17 @@ type Checkpoint = (
 pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
     if !matches!(
         value["version"].as_u64(),
-        Some(CHECKPOINT_VERSION | CHECKPOINT_VERSION_PAINT | CHECKPOINT_VERSION_SOLIDS)
+        Some(
+            CHECKPOINT_VERSION
+                | CHECKPOINT_VERSION_PAINT
+                | CHECKPOINT_VERSION_SOLIDS
+                | CHECKPOINT_VERSION_SOURCES
+        )
     ) {
         return Err(Error::new("unsupported voxel checkpoint version"));
     }
-    let modern = value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOLIDS);
+    let owned_sources = value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOURCES);
+    let modern = owned_sources || value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOLIDS);
     if modern != value.get("solids").is_some() {
         return Err(Error::new(
             "Checkpoint solid metadata is incomplete: restore a compatible save",
@@ -543,6 +554,15 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
         return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
     }
     let grid = Grid::restore_for(snapshot, world).map_err(Error::new)?;
+    if owned_sources != (grid.next_source_id() > 1) {
+        return Err(Error::new(
+            "Checkpoint source IDs are incomplete: restore a compatible save",
+        ));
+    }
+    if owned_sources {
+        grid.check_source_bindings(&water::Levels::new(&world.registry))
+            .map_err(Error::new)?;
+    }
     if !modern && grid.has_forced_cubes() {
         return Err(Error::new(
             "Unversioned cube overrides: restore a compatible save",
@@ -838,6 +858,7 @@ impl World {
         }
         let mut world = World {
             grid,
+            history: Default::default(),
             lod_meshes: lod_mesh::Cache::default(),
             lod_selector: lod_select::Selector::default(),
             lod_publisher: lod_publish::Publisher::default(),
@@ -1009,6 +1030,7 @@ impl World {
     }
 
     pub fn reset_lod_meshes(&mut self) {
+        self.history = Default::default();
         self.partial_mesh = None;
         self.coverage.reset();
         self.lod_meshes = lod_mesh::Cache::default();
@@ -1878,15 +1900,18 @@ impl World {
             let pad = i32::from(self.surface == Surface::Smooth);
             (lo.map(|c| c - pad), hi.map(|c| c + pad))
         });
+        let sites = self
+            .grid
+            .take_dirty_sites()
+            .filter(|_| self.surface == Surface::Cubes);
         let dirty = self.grid.take_dirty_tiles();
         self.coverage
-            .invalidate(&dirty, bounds, self.grid.revision());
+            .invalidate(&dirty, bounds, sites.as_deref(), self.grid.revision());
         dirty
     }
 
-    fn flush(&mut self) -> Vec<Value> {
+    fn collect_dirty(&mut self) {
         self.invalidate_lod_changes();
-        let mut effects = Vec::new();
         let dirty = self.take_dirty_tiles();
         if self.settings.lighting && !dirty.is_empty() {
             // The tiles an edit reached redraw now with fresh light. Light
@@ -1920,7 +1945,7 @@ impl World {
         if self.packed_terrain() && !self.solid {
             self.pending.clear();
             self.partial.clear();
-            return effects;
+            return;
         }
         // A section queued whole will be lit anyway; one queued for a few
         // tiles still needs the rest relit, on a later frame.
@@ -1930,6 +1955,14 @@ impl World {
             self.pending.retain(|c| self.visible.contains(c));
         }
         self.partial.retain(|c, _| self.pending.contains(c));
+    }
+
+    fn flush(&mut self) -> Vec<Value> {
+        self.collect_dirty();
+        let mut effects = Vec::new();
+        if self.packed_terrain() && !self.solid {
+            return effects;
+        }
         let mut work: Vec<_> = self.pending.iter().copied().collect();
         if self.settings.streamed {
             work.sort_by_cached_key(|c| {
@@ -4597,6 +4630,15 @@ impl Plugin for Voxel {
                     self.world()?.tool_pick(args, op == "tool_place")
                 }
             }
+            "edit_batch" | "surface_edit" | "edit_history" => {
+                Ok(self.world()?.transact(op, args, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                }))
+            }
+            "last_edit" => {
+                let last = &self.world()?.history.last;
+                Ok(json!({"value":last.to_string(),"receipt":last}))
+            }
             "surface_pick" => {
                 let mut answer = self.world()?.surface_pick(&args, |req| {
                     host.call_json("world.mesh_installation", req).ok()
@@ -4767,30 +4809,33 @@ impl Plugin for Voxel {
             .world
             .as_ref()
             .map_or(self.lod_generation, |w| w.lod_generation);
-        if matches!(
-            op,
-            "set"
-                | "fill"
-                | "sphere"
-                | "shape"
-                | "carve"
-                | "uncarve"
-                | "embed"
-                | "remove_part"
-                | "set_part"
-                | "generate"
-                | "break"
-                | "place"
-                | "fracture"
-                | "fragment_set"
-                | "fragment_shape"
-                | "fragment_sphere"
-                | "assemble"
-                | "assembly_set"
-                | "assembly_seat"
-                | "assembly_seat_remove"
-                | "dock"
-        ) && let Some(world) = &self.world
+        if ((matches!(op, "edit_batch" | "surface_edit" | "edit_history")
+            && answer["status"] == "accepted")
+            || matches!(
+                op,
+                "set"
+                    | "fill"
+                    | "sphere"
+                    | "shape"
+                    | "carve"
+                    | "uncarve"
+                    | "embed"
+                    | "remove_part"
+                    | "set_part"
+                    | "generate"
+                    | "break"
+                    | "place"
+                    | "fracture"
+                    | "fragment_set"
+                    | "fragment_shape"
+                    | "fragment_sphere"
+                    | "assemble"
+                    | "assembly_set"
+                    | "assembly_seat"
+                    | "assembly_seat_remove"
+                    | "dock"
+            ))
+            && let Some(world) = &self.world
             && world.settings.persistent
             && !world.preview
             && let Err(why) = world.autosave(host)

@@ -161,3 +161,34 @@ page and a missing upper fluid neighbor. At x = -16777216 and +16777216
 an eighth-cell offset still chooses the expected surface. The native
 and portable guests compare JSON through the module boundary. See
 [Picking a VOXEL surface](voxel-picks.md) for the result fields.
+
+## Transaction checks
+
+```sh
+cargo test --locked -p blockloom-voxel --lib -- edit:: coverage:: pick::
+BLOCKLOOM_REQUIRE_WASM=1 cargo test --locked -p blockloom-voxel --test solid_models
+cargo test --locked -p blockloom-voxel --test voxel -- a_surface_reporter
+```
+
+Use [edit receipts](voxel-edits.md) with the Signed dock project. The
+streamed test reduces 31 final cell changes across x = 0 to two queued
+tile updates and one edit event. Eviction blocks undo until the missing
+page is back. Further checks cover a full queue, a forged subcell, an
+inventory and a cell overwritten twice outside the history.
+
+On Linux, a sealed 0.10.0 development package with hash prefix
+`c4f9a6a05887` used installed player `b690bd3eba33` for GPUI and export.
+In first person at far radius 6, K opened two holes. J installed a lamp
+and 96 wet subcells. U then Y reproduced the checkpoint byte for byte.
+A ray placed and drained source 1. Interact placed the east corner, C
+reduced its 296 occupied subcells to 295, and U recovered material 43
+without a carving. Reopening Play, breaking that corner and undoing
+restored the chipped checkpoint exactly. L removed one light. A second
+source received ID 2. The standalone game resumed that save on the
+same profile. Its grid matched after moving the deck.
+
+One 26 second windowed export capture at 960 by 720, Vulkan, RTX 5080
+Laptop GPU, VSync on, recorded 18.21 ms p95 and 19.10 ms p99 wall time.
+Fixed steps measured 1.23 ms p95 and 1.74 ms p99. This was a smoke test
+with an idle interval, camera movement and a jump. Use matched routes
+and a control before changing any distance defaults.

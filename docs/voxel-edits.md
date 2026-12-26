@@ -1,0 +1,76 @@
+# Voxel edit receipts
+
+Use **pick surface** as the input to **edit surface** in a running cubic
+world. Choose remove or chip for the hit itself. Choose place or source for
+the cell across an outer face. To drain a source, include water in the pick.
+Removing a part leaves the surrounding host in place. Read **last voxel edit
+receipt** after any of these actions. The [pick fields](voxel-picks.md)
+distinguish the placement cell from the point on the surface.
+
+The **apply voxel edits** block takes a JSON list. This stroke cuts a pocket,
+fits a lamp and adds a measured volume of water in one step. It uses the
+[Signed dock](../plugins/voxel/samples/signed-dock) definitions.
+
+```json
+[
+  {"op":"place","cell":[-2,1,2],"material":"stone"},
+  {"op":"chip","cell":[-2,1,2],"region":[[1,2,1],[7,8,7]]},
+  {"op":"embed","cell":[-2,1,2],"region":[[3,2,3],[5,8,5]],"material":"lamp"},
+  {"op":"pour","cell":[-2,1,2],"sub":[1,2,1],"material":"water","amount":96}
+]
+```
+
+Every operation has a signed `cell` in the static world. Coordinates are
+in X, Y, Z order. A material can be a name, a state such as
+`corner[facing=west]`, or a numeric ID in this world's palette.
+
+| Operation | Additional fields | Behavior |
+| --- | --- | --- |
+| `place` | `material` | Requires air. |
+| `set`, `remove` | `material` for set | Replace a block or clear it. Remove parts and water first. |
+| `shape` | `shape` | Stock shape, `force_cube` or `default` to use the authored model. |
+| `box` | `end`, `material` | Both corners are inclusive. |
+| `sphere` | `radius`, `material` | Integer radius centered at the cell. Use air to remove. |
+| `stamp` | `blocks` | List of `[[dx,dy,dz],material]` pairs with unique offsets. |
+| `chip`, `fill` | `region` | Cut or refill an eighth-cell box. Slopes need an explicit reshape first. |
+| `embed`, `unembed` | `region` and `material` to embed, `part` ID to unembed | Attach or remove one part. |
+| `source`, `drain` | Level zero `material` to place, `source` ID to drain a tracked source | Each new source gets a unique ID. A legacy source has no ID. |
+| `pour`, `scoop` | `sub` and, for pour, `material` and `amount` | Add a volume in eighth-cell cubes or empty a connected pocket within the cell. |
+
+A `region` is `[low,high]`, in eighths from 0 to 8 with the upper corner
+excluded. A `sub` address is in 0 through 7. The operations run in order on
+temporary cells. A refused step leaves the world, IDs, tick queue and edit
+history untouched. Only the final change to each cell is published.
+
+## Module calls
+
+- `surface_edit` takes `pick` (the object or its reporter text), `action`
+  and, for placement, `material`. It repeats the ray and checks identity,
+  state and revision. An assembly hit cannot write a static cell.
+- `edit_batch` takes `ops` as an array or its JSON text. Optional `expected`
+  accepts `generation`, `revision` and an optional fixed physics `epoch`.
+- `edit_history` takes `direction` set to `undo` or `redo`. An optional
+  `edit` ID guards the top of the stack. Undo and redo require the cells
+  to be loaded and unchanged. Simulation can make an undo stale.
+- `last_edit` returns `receipt` and the same summary as JSON text in
+  `value`. It omits the mesh effects, payloads and tick schedule.
+
+An `accepted` receipt includes the edit ID, changed cell count, inclusive
+bounds, affected cell tiles, generation, revisions and next undo and redo
+IDs. The full module response also contains `changes` in coordinate order,
+with the before and after payloads, and `ticks` with old and new due times.
+Use the single `voxel_edit` event (edit ID, direction, revision, count) to
+react. The project decides inventory, permissions, drops and audio.
+
+A `no_change` creates no step. Check `status` for `stale`, `unloaded`,
+`outside`, `occupied`, `empty`, `missing`, `not_ready`, `no_placement_face`,
+`busy` or `rejected`. Read `reason` for the next action. The edit admits up
+to 2048 visits in a span of 256 cells per axis, with up to 64 mesh tiles
+including their boundary work. A streamed edit can merge with already
+queued tiles. New partial updates have a 256-tile queue budget.
+
+An accepted edit commits cell data. In streamed worlds, check `tile_status`
+at each relevant cell for collision readiness and relighting. A pending
+mesh may still be on screen. History holds up to 32 steps or 4096 changed
+cells in this run. A checkpoint saves results, including assigned source
+IDs and the high water mark in version 6. Restoring starts fresh history.

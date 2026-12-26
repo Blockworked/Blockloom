@@ -5,6 +5,8 @@
 //! world reaches down there) for `size` cells, and anything outside it reads
 //! as air and ignores writes.
 
+pub(crate) mod patch;
+
 pub use crate::shape::Shape;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,6 +241,10 @@ pub struct Grid {
     /// Carved cells' host subcells and parts (their shape is `Carved`).
     contents: BTreeMap<[i32; 3], Contents>,
     next_part: PartId,
+    sources: BTreeMap<[i32; 3], u64>,
+    next_source: u64,
+    /// Only cells in undo history watch for out-of-band edits.
+    watched_edits: BTreeMap<[i32; 3], u64>,
     /// Parts whose host went away, each listed once, for the world to drop.
     dropped: Vec<([i32; 3], Part)>,
     /// Water whose carved cell was written over, for the world to report.
@@ -258,6 +264,7 @@ pub struct Grid {
     /// reason has all eight bits set.
     dirty_tiles: BTreeMap<[i32; 3], u8>,
     dirty_bounds: Option<([i32; 3], [i32; 3])>,
+    dirty_sites: Option<Vec<[i32; 3]>>,
     /// Non-destructive cosmetic tint overrides (quantized sRGB) per solid cube
     /// cell, separate from block ids, shapes, densities and colliders.
     paint_tints: BTreeMap<[i32; 3], [u8; 3]>,
@@ -337,6 +344,9 @@ impl Grid {
             shapes: BTreeMap::new(),
             contents: BTreeMap::new(),
             next_part: 1,
+            sources: BTreeMap::new(),
+            next_source: 1,
+            watched_edits: BTreeMap::new(),
             dropped: Vec::new(),
             spilled: Vec::new(),
             block_shapes: Default::default(),
@@ -346,6 +356,7 @@ impl Grid {
             dirty: BTreeSet::new(),
             dirty_tiles: BTreeMap::new(),
             dirty_bounds: None,
+            dirty_sites: Some(Vec::new()),
             paint_tints: BTreeMap::new(),
             paint_versions: BTreeMap::new(),
             paint_watched: BTreeSet::new(),
@@ -996,6 +1007,7 @@ impl Grid {
     }
 
     fn invalidate_models(&mut self) {
+        self.dirty_sites = None;
         // Only resident sections can have an installed mesh.
         self.dirty.extend(self.sections.keys().copied());
         self.dirty.extend(self.resident.iter().copied());
@@ -1099,6 +1111,10 @@ impl Grid {
     /// Include the density-gradient halo and diagonal neighbours.
     fn dirty_sample(&mut self, cell: [i32; 3]) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(observed) = self.watched_edits.get_mut(&cell) {
+            *observed = observed.wrapping_add(1);
+        }
+        self.sources.remove(&cell);
         self.edited.insert(cell.map(|v| v.div_euclid(SECTION)));
         if let Some(walks) = &mut self.walk_edits {
             walks.insert(cell.map(|v| v.div_euclid(crate::walk::CLUSTER)));
@@ -1111,11 +1127,28 @@ impl Grid {
             lo[a] = lo[a].min(at[a]);
             hi[a] = hi[a].max(at[a]);
         }
+        if let Some(sites) = &mut self.dirty_sites {
+            if sites.len() < 2048 {
+                sites.push(cell);
+            } else {
+                self.dirty_sites = None;
+            }
+        }
         let (lo, hi) = self.dirty_bounds.get_or_insert((cell, cell));
         for a in 0..3 {
             lo[a] = lo[a].min(cell[a]);
             hi[a] = hi[a].max(cell[a]);
         }
+        Self::mesh_tiles(cell, |chunk, bit| {
+            if self.slot(chunk).is_some() {
+                self.dirty.insert(chunk);
+                *self.dirty_tiles.entry(chunk).or_default() |= bit;
+            }
+        });
+    }
+
+    /// One halo for admission and publication, including signed page corners.
+    pub(crate) fn mesh_tiles(cell: [i32; 3], mut visit: impl FnMut([i32; 3], u8)) {
         let lo = cell.map(|v| (v - 2).div_euclid(TILE));
         let hi = cell.map(|v| (v + 1).div_euclid(TILE));
         for z in lo[2]..=hi[2] {
@@ -1123,12 +1156,8 @@ impl Grid {
                 for x in lo[0]..=hi[0] {
                     let tile = [x, y, z];
                     let chunk = tile.map(|t| t.div_euclid(SECTION / TILE));
-                    if self.slot(chunk).is_some() {
-                        self.dirty.insert(chunk);
-                        let [bx, by, bz] = tile.map(|t| t.rem_euclid(SECTION / TILE));
-                        *self.dirty_tiles.entry(chunk).or_default() |=
-                            1 << ((bz * 2 + by) * 2 + bx);
-                    }
+                    let [bx, by, bz] = tile.map(|t| t.rem_euclid(SECTION / TILE));
+                    visit(chunk, 1 << ((bz * 2 + by) * 2 + bx));
                 }
             }
         }
@@ -1317,6 +1346,9 @@ impl Grid {
             }
         }
         self.paint_versions.insert(cell, next_ver);
+        if let Some(observed) = self.watched_edits.get_mut(&cell) {
+            *observed = observed.wrapping_add(1);
+        }
         let chunk = cell.map(|c| c.div_euclid(SECTION));
         let tile = cell.map(|c| c.rem_euclid(SECTION) / TILE);
         let bit = 1u8 << ((tile[2] * 2 + tile[1]) * 2 + tile[0]);
@@ -2117,6 +2149,8 @@ impl Grid {
                 .map(|(&cell, contents)| SavedContents::of(cell, contents))
                 .collect(),
             next_part: self.next_part,
+            sources: self.sources.iter().map(|(&c, &id)| (c, id)).collect(),
+            next_source: self.next_source,
             paint_tints: self
                 .paint_tints
                 .iter()
@@ -2263,6 +2297,22 @@ impl Grid {
             grid.store_contents(saved.cell, contents);
         }
         grid.next_part = snapshot.next_part.max(1);
+        grid.next_source = snapshot.next_source;
+        if !(1..=9_007_199_254_740_991).contains(&grid.next_source) {
+            return Err("Invalid source counter: restore a valid checkpoint".into());
+        }
+        let mut source_ids = BTreeSet::new();
+        for (cell, id) in snapshot.sources {
+            if !grid.contains(cell)
+                || id == 0
+                || id >= grid.next_source
+                || !source_ids.insert(id)
+                || (grid.generator.is_some() && !grid.edits.contains_key(&cell))
+                || grid.sources.insert(cell, id).is_some()
+            {
+                return Err("Invalid source ID or cell: restore a valid checkpoint".into());
+            }
+        }
         seen.clear();
         for (cell, rgb) in snapshot.paint_tints {
             if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
@@ -2443,7 +2493,12 @@ impl Grid {
     pub fn take_dirty(&mut self) -> Vec<[i32; 3]> {
         self.dirty_tiles.clear();
         self.dirty_bounds = None;
+        self.dirty_sites = Some(Vec::new());
         std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    pub(crate) fn take_dirty_sites(&mut self) -> Option<Vec<[i32; 3]>> {
+        self.dirty_sites.take()
     }
 
     pub(crate) fn dirty_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
@@ -2453,6 +2508,7 @@ impl Grid {
     /// The dirty sections, each with the mesh tiles that need redrawing.
     pub fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
         self.dirty_bounds = None;
+        self.dirty_sites = Some(Vec::new());
         let mut tiles = std::mem::take(&mut self.dirty_tiles);
         std::mem::take(&mut self.dirty)
             .into_iter()
@@ -2461,6 +2517,7 @@ impl Grid {
     }
 
     pub fn mark_all_dirty(&mut self) {
+        self.dirty_sites = None;
         self.dirty_bounds = Some((self.min, self.max().map(|c| c - 1)));
         let all: Vec<_> = self.section_addresses().collect();
         for chunk in &all {
@@ -2487,10 +2544,14 @@ impl Grid {
         self.shapes.clear();
         self.contents.clear();
         self.dropped.clear();
+        self.spilled.clear();
+        self.sources.clear();
+        self.watched_edits.clear();
         self.densities.clear();
         self.dirty.clear();
         self.dirty_tiles.clear();
         self.dirty_bounds = None;
+        self.dirty_sites = Some(Vec::new());
         self.paint_tints.clear();
         self.paint_versions.clear();
         self.paint_watched.clear();
@@ -2880,12 +2941,20 @@ pub struct Snapshot {
     /// The next part id, so ids stay unique across a reload.
     #[serde(default = "first_part")]
     pub next_part: PartId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<([i32; 3], u64)>,
+    #[serde(default = "first_part", skip_serializing_if = "first_source")]
+    pub next_source: u64,
     /// Non-destructive cosmetic tint overrides per cell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paint_tints: Vec<([i32; 3], [u8; 3])>,
     /// Monotonic per-cell paint versions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paint_versions: Vec<([i32; 3], u64)>,
+}
+
+fn first_source(v: &u64) -> bool {
+    *v == 1
 }
 
 fn first_part() -> PartId {

@@ -282,7 +282,7 @@ impl World {
             BlockModel::Solid(binding)=>Some(json!({"id":binding.recipe().id,"revision":binding.recipe().revision,"facing":binding.facing})),
             _=>None,
         });
-        let fluid=hit.fluid.map(|v|json!({"family":v.family,"level":v.level,"source":v.level==Some(0),"pocket":v.level.is_none()}));
+        let fluid=hit.fluid.map(|v|json!({"family":v.family,"level":v.level,"source":v.level==Some(0),"source_id":if v.level==Some(0) && body.is_none(){self.grid.source_id(cell)}else{None},"pocket":v.level.is_none()}));
         let kind = if hit.part.is_some() {
             "part"
         } else if fluid.is_some() {
@@ -476,6 +476,7 @@ mod tests {
         world.coverage.invalidate(
             &[([0; 3], 1)],
             Some(([0, 1, 0], [0, 1, 0])),
+            None,
             world.grid.revision(),
         );
         assert_eq!(pick(&mut world, 8)["status"], "not_ready");

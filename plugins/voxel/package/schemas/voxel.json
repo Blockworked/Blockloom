@@ -1494,6 +1494,38 @@
       "action": {"do": "module", "op": "surface_pick"}
     },
     {
+      "name": "voxel_surface_edit",
+      "summary": "Edit a picked surface after checking that it still matches the ray and revision.",
+      "args": [
+        {"name": "action", "type": "choice", "default": "remove", "options": ["remove", "chip", "place", "source", "drain"]},
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "material", "type": "text", "default": "stone"}
+      ],
+      "action": {"do": "module", "op": "surface_edit"}
+    },
+    {
+      "name": "voxel_stroke",
+      "summary": "Apply a JSON list of voxel operations as one undoable edit.",
+      "args": [
+        {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "edit_batch"}
+    },
+    {
+      "name": "voxel_history",
+      "summary": "Undo or redo the latest voxel edit if its cells are unchanged.",
+      "args": [
+        {"name": "direction", "type": "choice", "default": "undo", "options": ["undo", "redo"]}
+      ],
+      "action": {"do": "module", "op": "edit_history"}
+    },
+    {
+      "name": "voxel_edit_receipt",
+      "summary": "Read the status, change count, bounds and revision of the last voxel edit as JSON.",
+      "args": [],
+      "action": {"do": "module", "op": "last_edit"}
+    },
+    {
       "name": "voxel_distance",
       "summary": "Answer how far along a ray the first solid cube is, or -1.",
       "args": [
@@ -4126,6 +4158,51 @@
       "returns": {"type": "text"},
       "command": "voxel_surface",
       "help": "Use the result for a surface edit. An empty or unloaded ray cannot edit. A collision check needs native streamed terrain."
+    },
+    {
+      "type_id": "voxel_surface_edit",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "{action} on surface {pick} with {material}",
+      "slots": [
+        {"name": "action", "type": "choice", "default": "remove", "options": ["remove", "chip", "place", "source", "drain"]},
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "material", "type": "choice", "source": "blocks", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"], "default": "stone"}
+      ],
+      "command": "voxel_surface_edit",
+      "help": "Use a pick surface block. Place and source use the empty cell across a boundary. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_stroke",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "apply voxel edits {ops}",
+      "slots": [
+        {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288}
+      ],
+      "command": "voxel_stroke",
+      "help": "Use a list of operations on loaded cells. A failed operation cancels the entire list. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_history",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "{direction} voxel edit",
+      "slots": [
+        {"name": "direction", "type": "choice", "default": "undo", "options": ["undo", "redo"]}
+      ],
+      "command": "voxel_history",
+      "help": "History belongs to this run. If another action changed a cell, the edit is refused."
+    },
+    {
+      "type_id": "voxel_edit_receipt",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "last voxel edit receipt",
+      "slots": [],
+      "returns": {"type": "text"},
+      "command": "voxel_edit_receipt",
+      "help": "Read this after a surface, batch or history edit. A failed edit includes the reason."
     },
     {
       "type_id": "voxel_distance",

@@ -138,7 +138,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 49);
+    assert_eq!(blocks().len(), 53);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -150,6 +150,10 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "height",
         "cast",
         "surface_pick",
+        "surface_edit",
+        "edit_batch",
+        "edit_history",
+        "last_edit",
         "break",
         "place",
         "render",
@@ -326,6 +330,45 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
             .unwrap(),
         json!(-1)
     );
+}
+
+#[test]
+fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let mut ray = vec![
+        json!(12.2),
+        json!(6),
+        json!(0.2),
+        json!(0),
+        json!(-1),
+        json!(0),
+        json!(10),
+    ];
+    ray.extend([json!(false), json!(false)]);
+    let pick = world.read(ID, "voxel_surface", &ray, "me").unwrap();
+    let edit = [json!("remove"), pick, json!("stone")];
+    let mut run = |name: &str, args: &[Value], status: &str| {
+        let outcomes = world.run_block(ID, name, args, "me");
+        let events=outcomes.iter().filter(|o|matches!(o,Outcome::Effect{effect:Effect::Event{name,..},..} if name=="voxel_edit")).count();
+        let receipt = world.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
+        let reply: Value = serde_json::from_str(receipt.as_str().unwrap()).unwrap();
+        assert_eq!(reply["status"], status, "{reply} {outcomes:?}");
+        assert_eq!(events, usize::from(status == "accepted"), "{outcomes:?}");
+        assert!(reply.get("effects").is_none() && reply.get("changes").is_none());
+        reply
+    };
+    let first = run("voxel_surface_edit", &edit, "accepted");
+    assert_eq!(first["bounds"], json!([[4, 4, 8], [4, 4, 8]]));
+    run("voxel_surface_edit", &edit, "stale");
+    assert_eq!(
+        run("voxel_history", &[json!("undo")], "accepted")["redo"],
+        first["edit"]
+    );
+    run("voxel_history", &[json!("redo")], "accepted");
+    let ops = json!([{"op":"place","cell":[4,4,8],"material":"wood"}]);
+    run("voxel_stroke", &[json!(ops.to_string())], "accepted");
+    run("voxel_stroke", &[json!(ops.to_string())], "occupied");
 }
 
 #[test]

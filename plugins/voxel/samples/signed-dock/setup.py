@@ -27,6 +27,20 @@ def run(name, *args):
             "args": [slot(x) for x in args]}
 
 
+def stroke(*operations):
+    return run("voxel_stroke", json.dumps(operations, separators=(",", ":")))
+
+
+def lamp():
+    cell = [-2, 1, 2]
+    return stroke(
+        {"op": "place", "cell": cell, "material": "stone"},
+        {"op": "chip", "cell": cell, "region": [[1, 2, 1], [7, 8, 7]]},
+        {"op": "embed", "cell": cell, "region": [[3, 2, 3], [5, 8, 5]], "material": "lamp"},
+        {"op": "pour", "cell": cell, "sub": [1, 2, 1], "material": "water", "amount": 96},
+    )
+
+
 def command(process, command_name, **args):
     line = command_name + "".join(f" {k}={json.dumps(v)}" for k, v in args.items())
     process.stdin.write(line + "\n")
@@ -98,6 +112,13 @@ def make(process, args):
     }
     if not args.control:
         settings["block_set"] = "assets/blocks/dock.blockset"
+        settings["blocks"] = [
+            json.dumps({"name": "lamp", "id": 30, "color": "#ffd069", "emission": 6,
+                        "embed": {"into": ["*"]}}),
+            json.dumps({"name": "water", "id": 20, "color": "#457be7",
+                        "layer": "translucent", "fluid": {"rate": 4}}),
+        ]
+        settings["ticks"] = args.ticks
     sh("set-plugin-resource", resource=f"{PLUGIN}/world", payload=settings)
     result = sh("add-actor", shape="Capsule", name="Walker")
     actor = result["id"] if isinstance(result, dict) else result
@@ -120,17 +141,39 @@ def make(process, args):
             sh("add-instruction", strandId=sid, path=[{"index": index, "slot": None}], instruction=instruction)
 
     aim = [op("CameraPosition", a) for a in "XYZ"] + [op("CameraDirection", a) for a in "XYZ"] + [9]
-    strand(0, "Fire", run("break_voxel", *aim))
-    strand(1, "Interact", run("place_voxel", *aim, "wood" if args.control else "corner[facing=east]"))
-    for index, (name, key, script) in enumerate([
-        ("Edit landmark", "L", [run("set_voxel", 7, 11, -11, "air")]),
+    if args.control:
+        strand(0, "Fire", run("break_voxel", *aim))
+        strand(1, "Interact", run("place_voxel", *aim, "wood"))
+        beacon = run("set_voxel", 7, 11, -11, "air")
+    else:
+        def pick(fluids=False):
+            return op("PluginRead", PLUGIN, "voxel_surface", *aim,
+                      op("True" if fluids else "False"), op("True"))
+
+        strand(0, "Fire", run("voxel_surface_edit", "remove", pick(), "stone"))
+        strand(1, "Interact", run("voxel_surface_edit", "place", pick(), "corner[facing=east]"))
+        beacon = stroke({"op": "remove", "cell": [7, 11, -11]})
+    bindings = [
+        ("Edit landmark", "L", [beacon]),
         ("Launch deck", "G", [run("assemble_voxels", 5, 1, 4, 8, 1, 7, "deck", "kinematic")]),
         ("Move deck", "M", [run("move_voxel_assembly", 1, 0, 0, 1, 18),
                              {"type": "Wait", "duration": slot(2)},
                              run("move_voxel_assembly", 1, 0, 0, -1, -18),
                              {"type": "Wait", "duration": slot(2)},
                              run("move_voxel_assembly", 1, 0, 0, 0, 0)]),
-    ], 2):
+    ]
+    if not args.control:
+        bindings.extend([
+            ("Undo stroke", "U", [run("voxel_history", "undo")]),
+            ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+            ("Place pocket lamp", "J", [lamp()]),
+            ("Chip surface", "C", [run("voxel_surface_edit", "chip", pick(), "stone")]),
+            ("Place source", "B", [run("voxel_surface_edit", "source", pick(), "water")]),
+            ("Drain source", "N", [run("voxel_surface_edit", "drain", pick(True), "water")]),
+            ("Cut two holes", "K", [stroke({"op": "remove", "cell": [-6, 0, 4]},
+                                             {"op": "remove", "cell": [2, 0, 4]})]),
+        ])
+    for index, (name, key, script) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
         strand(index, name, *script)
@@ -147,6 +190,7 @@ def main():
     parser.add_argument("--shell", default=os.getenv("BLOCKLOOM_SHELL", "blockloom-shell"))
     parser.add_argument("--name", default="Signed dock")
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
+    parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
     parser.add_argument("--camera", choices=["first", "third"], default="first")
     parser.add_argument("--far", type=int, choices=range(0, 9), default=0)
     args = parser.parse_args()

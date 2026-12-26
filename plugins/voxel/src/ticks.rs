@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod flow;
+pub(crate) mod patch;
 mod seek;
 
 /// Steps a falling block waits before dropping a cell.
