@@ -187,6 +187,14 @@ fn solid_world_matches_portable_geometry_and_reload() {
             "set",
             json!({"x":-1,"y":1,"z":2,"material":"corner[facing=south]"}),
         ),
+        (
+            "surface_pick",
+            json!({"x":-0.5,"y":4,"z":2.5,"dx":0,"dy":-1,"dz":0,"reach":6}),
+        ),
+        (
+            "surface_pick",
+            json!({"x":1.5,"y":4,"z":2.5,"dx":0,"dy":-1,"dz":0,"reach":6}),
+        ),
         ("save", json!({})),
         ("load", json!({})),
         ("get", json!({"x":1,"y":1,"z":2})),

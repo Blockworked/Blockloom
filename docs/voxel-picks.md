@@ -1,0 +1,54 @@
+# Picking a VOXEL surface
+
+Use **pick surface** in the Voxels palette to get a JSON string. Plugins
+can call `surface_pick` to read the same object directly. Keep the original
+`voxel_distance`, `break_voxel` and `place_voxel` blocks for games that
+target the bounding cell of a named shape.
+
+Use a world origin, any nonzero direction and a positive reach in metres.
+The reach limit is 1024 cells. For example, aim down over the corner in
+[Signed dock](../plugins/voxel/samples/signed-dock/README.md).
+
+```json
+{"x":-0.5,"y":4,"z":-0.5,"dx":0,"dy":-1,"dz":0,"reach":6,"fluids":true,"collision":false}
+```
+
+Check `status` before using a hit.
+
+| Result | Meaning |
+| --- | --- |
+| `hit` | The first occupied surface meets every requested check. |
+| `empty` | The ray crossed no target within reach. |
+| `unloaded` | A page needed for the ray is unavailable. Try again after streaming. |
+| `not_ready` | The required fixed physics readback is missing or stale. Wait or use a supported target. |
+| `missing` | A requested assembly no longer exists. |
+| `occluded` | The nearest surface belongs to a different subject than the requested assembly. |
+
+`point`, `normal` and `distance` are in world space. `cell`, `section`,
+`tile`, `subcell`, `local_normal`, `placement_face` and `placement_cell`
+use the subject's grid. Each section spans 32 cells and each tile spans 16.
+Negative addresses round down. `cell_point` measures from the cell's low
+corner in cell units. A ray starting inside a solid can have no normal.
+Slopes and recessed surfaces have no adjacent placement cell. Inspect
+`space`, `assembly` and `pose` before using a local coordinate. An optional
+`assembly` ID restricts the result while retaining nearer occluders.
+
+`kind` distinguishes a solid, an embedded part and fluid. `material` and
+`block` identify the hit. `host_material` identifies the surrounding block.
+An embedded part carries a stable `part` ID. With fluids enabled, a level
+of zero identifies a source. Held pocket water has no level. With fluids
+disabled, a ray can pass through water to the surface beneath it.
+`shape` describes the realized cell, including overrides. `model` describes
+the host's authored binding, if present.
+
+`version` identifies the data generation, revision, contents and assembly
+incarnation. The optional `collision` input requires confirmation from
+native streamed terrain for this cell. It stays unready for subjects or
+players without this readback. Physical installation does not establish
+GPU visibility. The `request` object lets the caller repeat the query.
+The gameplay surface query requires a cubic world. Smooth worlds keep
+their existing density ray.
+
+The scene paint and ball tools require a free adjacent cell. Erase and
+shape target the first occupied cell. A moving body cannot produce an
+edit in the static grid. A partially occupied destination stays intact.

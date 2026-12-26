@@ -110,6 +110,7 @@ pub struct SurfaceHit {
     pub normal: [f32; 3],
     /// Offset across a cell boundary. Slopes and inset faces have no hint.
     pub placement_face: Option<[i32; 3]>,
+    pub fluid: Option<FluidHit>,
 }
 
 /// Cast against occupied portions of static cubic cells, in cell units.
@@ -120,24 +121,92 @@ pub fn cast_surface(
     dir: [f32; 3],
     reach: f32,
 ) -> Option<SurfaceHit> {
-    use crate::grid::Shape;
-    let (lo, hi) = grid.play_bounds();
-    walk(
+    SurfaceRay {
+        shift: [0; 3],
         origin,
         dir,
         reach,
-        lo,
-        hi,
-        |cell, start, end, entry, dir| {
-            if !grid.stops(cell) {
+    }
+    .trace(grid, None, |_| true)
+    .ok()
+    .flatten()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FluidHit {
+    pub family: crate::grid::Block,
+    /// A held pocket has no flow level and is never a source block.
+    pub level: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unloaded {
+    pub cell: [i32; 3],
+    pub distance: f32,
+}
+
+/// The origin stays close to zero even when the signed address is large.
+#[derive(Debug, Clone, Copy)]
+pub struct SurfaceRay {
+    pub shift: [i32; 3],
+    pub origin: [f32; 3],
+    pub dir: [f32; 3],
+    pub reach: f32,
+}
+
+impl SurfaceRay {
+    pub fn resident(
+        &self,
+        grid: &Grid,
+        fluids: Option<&crate::water::Levels>,
+    ) -> Result<Option<SurfaceHit>, Unloaded> {
+        self.trace(grid, fluids, |at| grid.resident_at(at))
+    }
+
+    fn trace(
+        &self,
+        grid: &Grid,
+        fluids: Option<&crate::water::Levels>,
+        ready: impl Fn([i32; 3]) -> bool,
+    ) -> Result<Option<SurfaceHit>, Unloaded> {
+        use crate::grid::Shape;
+        let Self {
+            shift,
+            origin,
+            dir,
+            reach,
+        } = *self;
+        let (lo, hi) = grid.play_bounds();
+        let relative = |xyz: [i32; 3]| [0, 1, 2].map(|a| xyz[a].saturating_sub(shift[a]));
+        let (lo, hi) = (relative(lo), relative(hi));
+        if (0..3).any(|i| lo[i] >= hi[i]) {
+            return Ok(None);
+        }
+        walk(origin, dir, reach, lo, hi, |at, start, end, entry, dir| {
+            if end <= start && start < reach {
+                return None;
+            }
+            let cell = [
+                at[0].checked_add(shift[0])?,
+                at[1].checked_add(shift[1])?,
+                at[2].checked_add(shift[2])?,
+            ];
+            if !ready(cell) {
+                return Some(Err(Unloaded {
+                    cell,
+                    distance: start,
+                }));
+            }
+            let material = grid.get(cell);
+            if material == 0 {
                 return None;
             }
             let shape = grid.shape_at(cell);
-            let local = [0, 1, 2].map(|a| origin[a] - cell[a] as f32);
+            let local = [0, 1, 2].map(|a| origin[a] - at[a] as f32);
             let mut hit = SurfaceHit {
                 cell,
                 shape,
-                material: grid.get(cell),
+                material,
                 grid_revision: grid.revision(),
                 contents_revision: None,
                 part: None,
@@ -145,29 +214,86 @@ pub fn cast_surface(
                 distance: start,
                 normal: entry.map(|v| v as f32),
                 placement_face: (entry != [0; 3]).then_some(entry),
+                fluid: None,
             };
+            if let Some(levels) = fluids.filter(|l| l.is_fluid(material)) {
+                let above = [cell[0], cell[1] + 1, cell[2]];
+                if grid.contains(above) && !ready(above) {
+                    return Some(Err(Unloaded {
+                        cell: above,
+                        distance: start,
+                    }));
+                }
+                let water = levels.at(grid, cell)?;
+                hit.fluid = Some(FluidHit {
+                    family: water.family,
+                    level: Some(water.level),
+                });
+                if local[1] + dir[1] * start > water.height + 1e-5 {
+                    if dir[1] >= 0.0 {
+                        return None;
+                    }
+                    let t = (water.height - local[1]) / dir[1];
+                    if t > end + 1e-5 || t > reach {
+                        return None;
+                    }
+                    hit.distance = t.max(start);
+                    hit.normal = [0., 1., 0.];
+                    hit.placement_face = None;
+                }
+                return Some(Ok(hit));
+            }
+            if !grid.stops(cell) {
+                return None;
+            }
             match shape {
                 Shape::Cube => {}
                 Shape::Carved => {
                     let contents = grid.contents(cell)?;
-                    let inner = cast_carved(contents, cell, local, dir, reach, entry)?;
-                    let sub = inner.sub?;
-                    let part = contents.at(sub)?;
-                    if let Some(id) = part {
-                        hit.material = contents.part(id)?.block;
+                    let wet = fluids.and(contents.water);
+                    let occupied = contents.filled();
+                    let n = N as f32;
+                    let (sub, dist, inner, water) = walk(
+                        local.map(|v| v * n),
+                        dir,
+                        reach * n,
+                        [0; 3],
+                        [N as i32; 3],
+                        |s, t, finish, inner, _| {
+                            if finish <= t && t < reach * n {
+                                return None;
+                            }
+                            let [x, y, z] = s.map(|v| v as usize);
+                            let water = wet.filter(|pool| pool.wet.get(x, y, z));
+                            (water.is_some() || occupied.get(x, y, z)).then_some((
+                                s.map(|v| v as u8),
+                                t / n,
+                                inner,
+                                water,
+                            ))
+                        },
+                    )?;
+                    if let Some(water) = water {
+                        hit.fluid = Some(FluidHit {
+                            family: water.family,
+                            level: None,
+                        });
+                        hit.material = water.family;
+                    } else {
+                        hit.part = contents.at(sub)?;
+                        if let Some(id) = hit.part {
+                            hit.material = contents.part(id)?.block;
+                        }
                     }
                     hit.contents_revision = Some(contents.revision);
-                    hit.part = part;
                     hit.sub = Some(sub);
-                    hit.distance = inner.distance;
-                    hit.normal = inner.normal.map(|v| v as f32);
-                    hit.placement_face = (0..3).find_map(|a| {
-                        let edge = match inner.normal[a] {
-                            -1 => sub[a] == 0,
-                            1 => usize::from(sub[a]) == N - 1,
-                            _ => false,
-                        };
-                        edge.then_some(inner.normal)
+                    hit.distance = dist;
+                    let face = if inner == [0; 3] { entry } else { inner };
+                    hit.normal = face.map(|v| v as f32);
+                    hit.placement_face = (0..3).find_map(|a| match face[a] {
+                        -1 if sub[a] == 0 => Some(face),
+                        1 if usize::from(sub[a]) == N - 1 => Some(face),
+                        _ => None,
                     });
                 }
                 _ => {
@@ -175,13 +301,14 @@ pub fn cast_surface(
                         .geometry(hit.material, shape)?
                         .cast(local, dir, start, end, reach)?;
                     hit.distance = distance;
-                    hit.normal = face.map_or([0.0; 3], |f| f.normal);
+                    hit.normal = face.map_or([0.; 3], |f| f.normal);
                     hit.placement_face = face.and_then(|f| f.edge);
                 }
             }
-            Some(hit)
-        },
-    )
+            Some(Ok(hit))
+        })
+        .transpose()
+    }
 }
 
 /// Which subcell of a carved cell a surface hit landed in: just behind the
@@ -467,6 +594,136 @@ mod tests {
             }
         }
         grid
+    }
+
+    #[test]
+    fn surface_queries_stop_before_a_missing_page_or_fluid_neighbour() {
+        use crate::water::{Levels, tests::registry};
+        let levels = Levels::new(&registry());
+        let mut grid = Grid::with_bounds([-32, 0, 0], [64, 64, 32]);
+        grid.stream("empty", 99);
+        let ray = SurfaceRay {
+            shift: [-1, 31, 1],
+            origin: [0.5, 0.5, 0.5],
+            dir: [1., 0., 0.],
+            reach: 3.,
+        };
+        assert_eq!(ray.resident(&grid, None).unwrap_err().cell, [-1, 31, 1]);
+        grid.load_page([-1, 0, 0]);
+        grid.set([0, 31, 1], 20);
+        assert_eq!(
+            ray.resident(&grid, Some(&levels)).unwrap_err().cell,
+            [0, 31, 1]
+        );
+        grid.load_page([0, 0, 0]);
+        assert_eq!(
+            ray.resident(&grid, Some(&levels)).unwrap_err().cell,
+            [0, 32, 1]
+        );
+        assert_eq!(grid.resident_pages(), 2);
+        grid.load_page([0, 1, 0]);
+        let source = ray.resident(&grid, Some(&levels)).unwrap().unwrap();
+        assert_eq!(
+            source.fluid,
+            Some(FluidHit {
+                family: 20,
+                level: Some(0)
+            })
+        );
+        assert_eq!(source.placement_face, Some([-1, 0, 0]));
+        grid.set([0, 31, 1], 23);
+        let down = SurfaceRay {
+            shift: [0, 32, 1],
+            dir: [0., -1., 0.],
+            ..ray
+        };
+        let flow = down.resident(&grid, Some(&levels)).unwrap().unwrap();
+        assert_eq!(
+            flow.fluid,
+            Some(FluidHit {
+                family: 20,
+                level: Some(3)
+            })
+        );
+        assert_eq!(flow.normal, [0., 1., 0.]);
+        assert_eq!(flow.placement_face, None);
+        let height = levels.at(&grid, flow.cell).unwrap().height;
+        assert!((1.5 - height - flow.distance).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pocket_fluid_and_embedded_material_have_different_owners() {
+        use crate::grid::{Mask, Pool};
+        let levels = crate::water::Levels::new(&crate::water::tests::registry());
+        let cell = [1, 1, 1];
+        let mut grid = Grid::new([8; 3]);
+        grid.set(cell, STONE);
+        grid.carve(cell, Mask::block([0, 3, 0], [8; 3]), None)
+            .unwrap();
+        let id = grid
+            .place_part(cell, 7, Mask::block([0, 3, 0], [4, 6, 8]), None)
+            .unwrap();
+        grid.set_water(
+            cell,
+            Some(Pool {
+                family: 20,
+                wet: Mask::block([4, 3, 0], [8, 5, 8]),
+            }),
+        );
+        let down = SurfaceRay {
+            shift: cell,
+            origin: [0.25, 2., 0.5],
+            dir: [0., -1., 0.],
+            reach: 4.,
+        };
+        let lamp = down.resident(&grid, Some(&levels)).unwrap().unwrap();
+        assert_eq!(
+            (lamp.material, lamp.part, lamp.sub, lamp.fluid),
+            (7, Some(id), Some([2, 5, 4]), None)
+        );
+        let down = SurfaceRay {
+            origin: [0.75, 2., 0.5],
+            ..down
+        };
+        let held = down.resident(&grid, Some(&levels)).unwrap().unwrap();
+        assert_eq!(
+            (held.part, held.sub, held.placement_face),
+            (None, Some([6, 4, 4]), None)
+        );
+        assert_eq!(
+            held.fluid,
+            Some(FluidHit {
+                family: 20,
+                level: None
+            })
+        );
+        assert_eq!(held.contents_revision, lamp.contents_revision);
+        let floor = down.resident(&grid, None).unwrap().unwrap();
+        assert_eq!(
+            (floor.material, floor.sub, floor.distance),
+            (STONE, Some([6, 2, 4]), 1.625)
+        );
+    }
+
+    #[test]
+    fn a_shift_keeps_eighths_when_the_absolute_origin_rounds_to_a_whole_cell() {
+        use crate::grid::{MAX_MIN, Shape};
+        for x in [-MAX_MIN, MAX_MIN] {
+            let mut grid = Grid::with_bounds([x, 0, 0], [32; 3]);
+            grid.set_shaped([x + 1, 1, 1], STONE, Shape::Slab);
+            grid.set([x + 2, 1, 1], STONE);
+            for (height, step) in [(0.375, 1), (0.625, 2)] {
+                let ray = SurfaceRay {
+                    shift: [x, 1, 1],
+                    origin: [0.125, height, 0.5],
+                    dir: [3., 0., 0.],
+                    reach: 3.,
+                };
+                let hit = ray.resident(&grid, None).unwrap().unwrap();
+                assert_eq!(hit.cell, [x + step, 1, 1]);
+                assert_eq!(hit.distance, step as f32 - 0.125);
+            }
+        }
     }
 
     #[test]

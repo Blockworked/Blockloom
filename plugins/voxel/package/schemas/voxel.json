@@ -1478,6 +1478,22 @@
       }
     },
     {
+      "name": "voxel_surface",
+      "summary": "Pick the first occupied cubic surface. Return its cell, material, point, normal, optional placement cell and revision as JSON.",
+      "args": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false},
+        {"name": "collision", "type": "bool", "default": false}
+      ],
+      "action": {"do": "module", "op": "surface_pick"}
+    },
+    {
       "name": "voxel_distance",
       "summary": "Answer how far along a ray the first solid cube is, or -1.",
       "args": [
@@ -3588,7 +3604,7 @@
       "name": "paint",
       "title": "Voxel paint",
       "description": "Click a surface to save a cube of the chosen material against it.",
-      "cast": "cast",
+      "cast": "tool_place",
       "outline": "before_box",
       "drag": true,
       "reach": 200,
@@ -3622,7 +3638,7 @@
       "name": "erase",
       "title": "Voxel erase",
       "description": "Click a cube to save it as air.",
-      "cast": "cast",
+      "cast": "tool_cell",
       "outline": "cell_box",
       "drag": true,
       "reach": 200,
@@ -3638,7 +3654,7 @@
       "name": "ball",
       "title": "Voxel ball",
       "description": "Click a surface to save a ball of the chosen material centred on the cell against it.",
-      "cast": "cast",
+      "cast": "tool_place",
       "outline": "before_box",
       "drag": false,
       "reach": 200,
@@ -3680,7 +3696,7 @@
       "name": "shape",
       "title": "Voxel shape",
       "description": "Click a cube to save it as a slab, stair, ramp or other shape.",
-      "cast": "cast",
+      "cast": "tool_cell",
       "outline": "cell_box",
       "drag": true,
       "reach": 200,
@@ -4090,6 +4106,26 @@
       ],
       "command": "place_voxel",
       "help": "Builds in the empty cell in front of the first solid cube the ray meets."
+    },
+    {
+      "type_id": "voxel_surface",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "pick surface from x {x} y {y} z {z} toward x {dx} y {dy} z {dz} within {reach} include water {fluids} require collision {collision}",
+      "slots": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false},
+        {"name": "collision", "type": "bool", "default": false}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_surface",
+      "help": "Use the result for a surface edit. An empty or unloaded ray cannot edit. A collision check needs native streamed terrain."
     },
     {
       "type_id": "voxel_distance",

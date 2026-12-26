@@ -244,20 +244,27 @@ fn installed_solid_colliders_follow_the_model_at_a_signed_seam() {
         include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/corner.blockdef");
     const WEDGE: &str =
         include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/wedge.blockdef");
+    const RAYS: [(f32, f32); 5] = [
+        (-0.9, 2.5),
+        (-0.5, 2.5),
+        (-0.5, 2.9),
+        (0.5, 2.25),
+        (0.5, 2.75),
+    ];
+    let pick = |app: &App, x: f32, z: f32| {
+        query(
+            app,
+            "surface_pick",
+            json!({"x":x,"y":4,"z":z,"dx":0,"dy":-1,"dz":0,"reach":5,"collision":true}),
+        )
+    };
     let measure = |app: &mut App| {
         app.world_mut()
             .run_system_once(|context: rp::ReadRapierContext| {
                 context.single().unwrap().with_query_pipeline(
                     rp::QueryFilter::default(),
                     |pipeline| {
-                        [
-                            (-0.9, 2.5),
-                            (-0.5, 2.5),
-                            (-0.5, 2.9),
-                            (0.5, 2.25),
-                            (0.5, 2.75),
-                        ]
-                        .map(|(x, z)| {
+                        RAYS.map(|(x, z)| {
                             let (_, hit) = pipeline
                                 .cast_ray_and_get_normal(Vec3::new(x, 4., z), Vec3::NEG_Y, 5., true)
                                 .expect("installed terrain");
@@ -294,6 +301,14 @@ fn installed_solid_colliders_follow_the_model_at_a_signed_seam() {
                 } else {
                     Vec3::new(0., 1., -1.).normalize()
                 };
+                let (x, z) = RAYS[i];
+                let hit = pick(app, x, z);
+                assert_eq!(hit["status"], "hit", "{hit}");
+                assert_eq!(hit["collision_ready"], true);
+                assert!((hit["point"][1].as_f64().unwrap() as f32 - y).abs() < 1e-4);
+                let picked = serde_json::from_value::<[f32; 3]>(hit["normal"].clone()).unwrap();
+                assert!(Vec3::from_array(picked).dot(n) > 0.9999);
+                assert_eq!(hit["placement_face"].is_null(), target < 2.);
                 assert!(n.dot(normal) > 0.9999, "{rate} {i} {hits:?}");
             }
         };
@@ -307,6 +322,10 @@ fn installed_solid_colliders_follow_the_model_at_a_signed_seam() {
             );
             assert_eq!(status(&app, -1, 2)["ready"], true);
             let pending = shape_status(&app, -1);
+            let waiting = pick(&app, -0.5, 2.5);
+            assert_eq!(waiting["status"], "not_ready", "{waiting}");
+            assert_eq!(waiting["hit"], false);
+            assert_eq!(pick(&app, 0.5, 2.25)["status"], "hit");
             assert_eq!(pending["ready"], false, "{pending}");
             for _ in 0..4 {
                 app.update();

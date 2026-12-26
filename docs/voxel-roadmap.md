@@ -142,3 +142,22 @@ The walk used keyboard input. Audio and pointer capture were not qualified.
 Before the trial, changing a coordinate in box 3 to 0.333 prevented Play
 and Build, named the box and suggested the 0.125 step. No output directory
 was created and saved files compared equal. Restoring the file passed.
+
+## Surface queries
+
+```sh
+cargo test --locked -p blockloom-voxel --lib -- ray:: pick::
+BLOCKLOOM_REQUIRE_WASM=1 cargo test --locked -p blockloom-voxel --test solid_models --test voxel -- solid_world_matches_portable rays_measure a_scene_tool the_package_schema the_sealed_package
+cargo test --locked -p blockloom-runtime --lib -- installed_solid_colliders
+```
+
+The same five native probes above compare the collision-qualified
+`surface_pick` against the installed height and normal, including both
+model overrides. Before writeback, the changed corner returns
+`not_ready` while the wedge remains pickable. Other fixtures target six
+outer faces, the empty half of a slab, a rotated assembly behind an
+occluder, a lamp beside pocket water, flow and source levels, a missing
+page and a missing upper fluid neighbor. At x = -16777216 and +16777216
+an eighth-cell offset still chooses the expected surface. The native
+and portable guests compare JSON through the module boundary. See
+[Picking a VOXEL surface](voxel-picks.md) for the result fields.

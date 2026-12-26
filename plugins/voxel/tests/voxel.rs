@@ -138,7 +138,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 48);
+    assert_eq!(blocks().len(), 49);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -149,6 +149,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "get",
         "height",
         "cast",
+        "surface_pick",
         "break",
         "place",
         "render",
@@ -350,6 +351,12 @@ fn rays_measure_break_and_build_in_world_units() {
         .as_f64()
         .unwrap();
     assert!((distance - 3.5).abs() < 0.01, "{distance}");
+    let mut surface = ray(10.).to_vec();
+    surface.extend([json!(false), json!(false)]);
+    let answer = world.read(ID, "voxel_surface", &surface, "me").unwrap();
+    let hit: Value = serde_json::from_str(answer.as_str().unwrap()).unwrap();
+    assert_eq!(hit["cell"], json!([4, 4, 8]));
+    assert_eq!(hit["placement_cell"], json!([4, 5, 8]));
     let short = world.read(ID, "voxel_distance", &ray(2.0), "me").unwrap();
     assert_eq!(short.as_f64().unwrap(), -1.0);
 
@@ -468,7 +475,12 @@ fn a_scene_tool_casts_a_ray_and_its_command_saves_an_edit() {
     scene.apply(world.start(&resources(small_flat())));
     // Straight down onto the floor's top cell (4, 4, 8).
     let ray = json!({"x": 12.25, "y": 6.0, "z": 0.25, "dx": 0, "dy": -1, "dz": 0, "reach": 200});
-    let hit = world.query(ID, "cast", &ray).unwrap();
+    let tool = contributions
+        .tools
+        .iter()
+        .find(|tool| tool.name == "paint")
+        .unwrap();
+    let hit = world.query(ID, &tool.cast, &ray).unwrap();
     assert_eq!(hit["cell"], json!([4, 4, 8]));
     assert_eq!(hit["before"], json!([4, 5, 8]));
     // A ray into the sky is a miss, and an op the module lacks an error.
@@ -622,7 +634,17 @@ fn the_sealed_package_is_an_engine_plugin() {
     package::seal(&root).unwrap();
     let package = Package::load(&root).unwrap();
     assert_eq!(package.manifest.id, ID);
-    assert_eq!(package.contributions.blocks.len(), 49);
+    assert_eq!(
+        package.contributions.blocks.len(),
+        contributions().blocks.len()
+    );
+    assert!(
+        package
+            .contributions
+            .blocks
+            .iter()
+            .any(|b| b.type_id == "voxel_surface")
+    );
     assert!(package.manifest.runtime.portable.is_none());
     let adapter = package.manifest.runtime.adapter.clone().unwrap();
     assert!(root.join(&adapter.crate_dir).join("Cargo.toml").is_file());

@@ -22,6 +22,7 @@ mod coverage;
 pub mod driver;
 mod entities;
 pub mod pack;
+mod pick;
 mod pilot;
 
 /// How many `blocks` definition lines a world may hold.
@@ -4588,6 +4589,20 @@ impl Plugin for Voxel {
                 let actor = args["actor"].as_str().unwrap_or_default().to_string();
                 let height = args["height"].as_f64();
                 Ok(self.world()?.walk_step(&actor, from, to, height))
+            }
+            "tool_place" | "tool_cell" => {
+                if self.world()?.surface == Surface::Smooth {
+                    self.cast(&args)
+                } else {
+                    self.world()?.tool_pick(args, op == "tool_place")
+                }
+            }
+            "surface_pick" => {
+                let mut answer = self.world()?.surface_pick(&args, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                })?;
+                answer["value"] = Value::String(answer.to_string());
+                Ok(answer)
             }
             "cast" => self.cast(&args),
             "water_cast" => self.water_cast(&args),

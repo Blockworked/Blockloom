@@ -702,8 +702,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   intersect the surface. The separate Rust query `ray::cast_surface` clips
   rays against occupied cubic geometry and reports the geometric normal,
   an optional cell boundary offset, material, part and data revisions.
-  These revisions do not certify mesh or physics readiness. The query is
-  not yet exposed as a gameplay action.
+  The `voxel_surface` reporter returns the JSON text of `surface_pick`.
+  A `SurfaceRay` walks in cell units around an integer origin. Residency is
+  checked before reading a page, including the cell above a fluid. Terrain
+  and local assembly grids compete by distance. The nearest unknown page
+  occludes more distant subjects. See [VOXEL picks](../voxel-picks.md).
+  Scene tools use `tool_place` and `tool_cell` for occupied surfaces.
+  They keep the existing smooth ray and the single undo step per stroke.
   A solid cell can also be carved (`Shape::Carved`): its block keeps an
   8x8x8 mask of subcells (`subcell.rs`) and up to 8 parts, each a block with
   its own mask and an id the world never reuses (`grid::Contents`). `carve`

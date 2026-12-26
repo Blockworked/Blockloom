@@ -1964,6 +1964,11 @@ impl Grid {
         self.generator = Some((preset.to_string(), seed));
     }
 
+    /// A query may read finite data or a fully loaded page, never its generator.
+    pub fn resident_at(&self, cell: [i32; 3]) -> bool {
+        self.generator.is_none() || self.resident.contains(&cell.map(|c| c.div_euclid(SECTION)))
+    }
+
     pub fn resident_pages(&self) -> usize {
         self.resident
             .union(&self.sections.keys().copied().collect())
