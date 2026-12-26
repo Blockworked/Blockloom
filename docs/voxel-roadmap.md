@@ -524,3 +524,18 @@ groups switched within six updates. A fresh process repeated F with
 the tree still absent at both distances. All 20 handoffs completed.
 The 19,959-byte checkpoint after each flight had the same SHA-256
 prefix, `21a8b0bb6b7c`.
+
+## Stream ranges
+
+The `full_detail_scales` fixture keeps one loaded simulation page at
+voxel size 0.5 with a negative world origin. Under a stationary camera,
+three full and three reduced sections change to one full and five
+reduced. With distant reach off, two requested detail sections stay.
+Automatic detail at reach 256 draws all seven other sections at reduced
+resolution. None add a collider. A sweep still waits for its own page.
+
+The `extra_sweep_pages` regression checks both sides of a seam, then
+moves back inside the original section. With the old selection cache a
+second page remained loaded. The new selector releases it even with the
+viewer still in the original section. `an_impossible_sweep` checks the
+one-page limit, the reason for refusal and the original ready floor.

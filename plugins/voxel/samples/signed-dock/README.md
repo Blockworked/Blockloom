@@ -24,6 +24,10 @@ It prints the chosen runtime and project folder. Open that folder in the
 matching editor. Use `--camera third` for a third-person run or `--far 6`
 for the distant view. Both runs keep the near radius at one section.
 The control uses a stock stair and ramp in place of the two custom shapes.
+Use `--simulation 1 --detail 3 --far 6` to set the three
+[streaming distances](../../../../docs/voxel-distant-terrain.md#set-the-three-distances)
+explicitly. The dock is only 256 cells wide. Its edited sections always
+keep full geometry, even at the maximum `--far 256`.
 
 ## Check the distant view
 

@@ -471,8 +471,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and rays in world units (`ray.rs`, a cell-grid walk: `cast` reports the cell,
   the empty cell before it, the face normal and distance; `break` and `place`
   edit along one); edits last for the run. The package schema declares the
-  resource, commands and nine blocks (a material is a dropdown of the built-in names; ids work
-  too). Measured: the default 64x32x64 island is drawn from the wasm module in
+  resource, commands and blocks. Choose a material by name or ID.
+  The default 64x32x64 island is drawn from the wasm module in
   under a second, inside its 10 s call budget. `surface=smooth` selects the
   CPU density mesher (`smooth.rs`): fixed tetrahedra, shared vertices and
   central-gradient normals across chunk halos. Signed density overrides in
@@ -485,7 +485,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `invoker`) or `stream_voxels`, with
   horizontal column radius, vertical radius and a dense-cell byte budget; canonical
   queries and sparse edits survive eviction. A render distance change keeps
-  all active viewers. Native streamed solids use `coverage.rs` to track
+  all active viewers. `distances.rs` resolves `simulation_chunks` from the
+  preset when it is -1. Otherwise the override sets the horizontal radius.
+  Movement checks reserve space within the same page budget. A seam stays
+  available for eight stream updates after the last check. An impossible
+  sweep returns false and a reason. `voxel_stream_status` exposes it in
+  `ranges.movement_limit`. Native streamed solids use `coverage.rs` to track
   submitted and installed revisions by 16-cell mesh tile. A swept region waits
   for every intersecting tile. If previously covered, it can still move
   outside outstanding edit bounds. `tile_status` takes cell coordinates and
@@ -880,8 +885,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees
   and rocks, all canonical per cell so paging never changes the world.
-  `render_distance` (default 256 blocks, steps of 32) drives the streamed
-  radius, `distant_chunks` (default 128) drives the LOD reach, `pregen_distant`
+  `render_distance` (default 256 blocks, steps of 32) drives the default
+  simulation radius. In ordinary streamed cubes `detail_chunks` adds a
+  full resolution visual band without adding simulation pages. Zero
+  keeps automatic selection. `set_voxel_ranges` changes simulation,
+  detail and distant reach together. `voxel_stream_stat` reports the
+  measurements separately. The visual search reaches the larger of
+  `detail_chunks` and `distant_chunks` (default 128). `pregen_distant`
   warms far tiles in budgeted slices. `pages_per_tick` limits nearest-first
   page work per call; portable infinite cube worlds process at most one
   8-cell mesh tile, skipping empty tiles.

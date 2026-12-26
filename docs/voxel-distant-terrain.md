@@ -122,7 +122,33 @@ reads a wider halo than the page it stands for, so it sits about even.
 The presentation hook now draws a distant section as soon as it is ready.
 The simulation stream keeps its own near meshes and colliders. The camera
 can see a build outside the resident window without loading a physics page.
-The distance in chunks scales with voxel size. Zero removes the far meshes.
+The distance in chunks scales with voxel size. Setting both visual
+radii to zero removes distant meshes.
+
+### Set the three distances
+
+One chunk spans 32 cells. Enable streaming and use ordinary cube meshes
+to control all three radii. The defaults keep the existing world settings.
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `simulation_chunks` | -1 or 0 to 64 | Horizontal radius around each viewer. At -1 the infinite preset follows `render_distance` in cells and other presets follow `stream_radius`. |
+| `detail_chunks` | 0 to 64 | Request full resolution within this distance of the camera. Zero leaves selection to projected size. |
+| `distant_chunks` | 0 to 256 | Search for visual terrain out to this distance or the detail radius, whichever is larger. |
+
+For example, use `set_voxel_ranges` with 1, 3 and 6 to simulate one
+chunk out, request full resolution through three and draw reduced
+terrain through six. Full resolution uses the same cell geometry as
+nearby terrain. The distant lighting approximation still applies.
+The vertical simulation radius stays independent. A movement sweep
+can temporarily request adjacent pages within the page budget.
+
+Use the voxel stream reporter to check loaded simulation pages, pending
+work, visual bytes, full and reduced sections outside the simulation
+window and whether the current selection has hit a budget. A requested
+distance is a search limit. At capacity, a resolution upgrade that
+cannot fit keeps the current valid geometry. An edit invalidates that
+geometry and takes priority over generated terrain.
 
 As in Architect, saved and live edits take priority over terrain generation.
 The grid counts block and shape overrides by signed 32³ section, including

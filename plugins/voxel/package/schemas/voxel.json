@@ -273,7 +273,23 @@
           "min": 32,
           "max": 2048,
           "default": 256,
-          "description": "Near render distance in blocks; steps by 32, one chunk. The infinite preset streams this far."
+          "description": "Near distance in blocks, in steps of 32. The infinite preset uses this when simulation chunks is -1."
+        },
+        {
+          "name": "simulation_chunks",
+          "type": "int",
+          "min": -1,
+          "max": 64,
+          "default": -1,
+          "description": "Horizontal simulation radius in 32-cell chunks. Use -1 to follow the preset. Movement can request extra pages within the page budget."
+        },
+        {
+          "name": "detail_chunks",
+          "type": "int",
+          "min": 0,
+          "max": 64,
+          "default": 0,
+          "description": "Full detail around the camera in streamed cube worlds. Zero uses projected size. Uses the visual budget only."
         },
         {
           "name": "distant_chunks",
@@ -603,7 +619,23 @@
           "min": 32,
           "max": 2048,
           "default": 256,
-          "description": "Near render distance in blocks; steps by 32, one chunk. The infinite preset streams this far."
+          "description": "Near distance in blocks, in steps of 32. The infinite preset uses this when simulation chunks is -1."
+        },
+        {
+          "name": "simulation_chunks",
+          "type": "int",
+          "min": -1,
+          "max": 64,
+          "default": -1,
+          "description": "Horizontal simulation radius in 32-cell chunks. Use -1 to follow the preset. Movement can request extra pages within the page budget."
+        },
+        {
+          "name": "detail_chunks",
+          "type": "int",
+          "min": 0,
+          "max": 64,
+          "default": 0,
+          "description": "Full detail around the camera in streamed cube worlds. Zero uses projected size. Uses the visual budget only."
         },
         {
           "name": "distant_chunks",
@@ -856,6 +888,22 @@
         "resource": "world",
         "field": "render_distance"
       }
+    },
+    {
+      "name": "set_simulation_chunks",
+      "summary": "Set the simulation radius for streamed worlds. Use -1 to keep the preset's radius.",
+      "args": [
+        {"name": "value", "type": "int", "min": -1, "max": 64, "default": -1}
+      ],
+      "action": {"do": "set_resource_field", "resource": "world", "field": "simulation_chunks"}
+    },
+    {
+      "name": "set_detail_chunks",
+      "summary": "Set the full detail radius for streamed cubes. Zero uses projected size.",
+      "args": [
+        {"name": "value", "type": "int", "min": 0, "max": 64, "default": 0}
+      ],
+      "action": {"do": "set_resource_field", "resource": "world", "field": "detail_chunks"}
     },
     {
       "name": "set_distant_chunks",
@@ -3316,6 +3364,24 @@
       }
     },
     {
+      "name": "set_voxel_ranges",
+      "summary": "Set the simulation, full detail and distant radii together in chunks.",
+      "args": [
+        {"name": "simulation", "type": "number", "min": -1, "max": 64, "default": -1},
+        {"name": "detail", "type": "number", "min": 0, "max": 64, "default": 0},
+        {"name": "distant", "type": "number", "min": 0, "max": 256, "default": 128}
+      ],
+      "action": {"do": "module", "op": "ranges"}
+    },
+    {
+      "name": "voxel_stream_stat",
+      "summary": "Read a current voxel stream measurement.",
+      "args": [
+        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached"]}
+      ],
+      "action": {"do": "module", "op": "stream_stat"}
+    },
+    {
       "name": "set_render",
       "summary": "Change near render distance in blocks while running (steps by 32).",
       "args": [
@@ -5125,6 +5191,31 @@
       ]
     },
     {
+      "type_id": "set_voxel_ranges",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "set voxel chunks simulation {simulation} detail {detail} distant {distant}",
+      "slots": [
+        {"name": "simulation", "type": "number", "min": -1, "max": 64, "default": -1},
+        {"name": "detail", "type": "number", "min": 0, "max": 64, "default": 0},
+        {"name": "distant", "type": "number", "min": 0, "max": 256, "default": 128}
+      ],
+      "command": "set_voxel_ranges",
+      "help": "Simulation uses -1 for the preset. Detail uses 0 for automatic detail. The larger visual radius sets the search limit. Both use the same visual budget."
+    },
+    {
+      "type_id": "voxel_stream_stat",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "voxel stream {stat}",
+      "slots": [
+        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached"]}
+      ],
+      "command": "voxel_stream_stat",
+      "returns": {"type": "number"},
+      "help": "Read current simulation pages and visual work. Budget reached is 1 when the current view has hit a visual limit."
+    },
+    {
       "type_id": "set_render",
       "kind": "statement",
       "category": "Voxels",
@@ -5139,7 +5230,7 @@
         }
       ],
       "command": "set_render",
-      "help": "Streams nearer or farther chunks while the game runs; steps by 32 blocks, one chunk."
+      "help": "Change the infinite preset's near distance in steps of 32 blocks. An explicit simulation radius takes precedence."
     },
     {
       "type_id": "set_distant",

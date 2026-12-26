@@ -36,6 +36,8 @@ pub struct Far {
     pub handoffs: bool,
     pub(super) trace: crate::trace::Costs,
     holding: BTreeSet<Page>,
+    detail_chunks: i32,
+    pub limited: bool,
     pub revision: u64,
     pub(crate) highlands: bool,
     generation: u64,
@@ -66,6 +68,12 @@ fn project(world: &World, camera: &Camera, page: Page, span: i32) -> Option<(f64
 impl Far {
     pub fn bytes(&self) -> usize {
         self.words * 4
+    }
+    pub fn detailed(&self) -> usize {
+        self.drawn.values().filter(|draw| draw.stride == 1).count()
+    }
+    pub fn reduced(&self) -> usize {
+        self.drawn.values().filter(|draw| draw.stride > 1).count()
     }
     pub fn active(&self) -> bool {
         self.highlands || self.view.is_some()
@@ -148,11 +156,14 @@ impl Far {
         };
         self.queue.insert(job);
         if self.queue.len() > MAX_PAGES * 2 {
+            self.limited = true;
             self.queue.pop_last();
         }
     }
 
     fn select(&mut self, world: &World, camera: &Camera, view: View, effects: &mut Vec<Value>) {
+        self.limited = false;
+        self.detail_chunks = world.settings.detail_chunks;
         self.trace.cancelled = self.queue.len();
         self.queue.clear();
         let (lo, hi) = world.grid.section_bounds();
@@ -261,7 +272,7 @@ impl Far {
                         || (old.up[a] - view.up[a]).abs() >= 0.025
                 })
         });
-        if moved {
+        if moved || self.detail_chunks != world.settings.detail_chunks {
             self.select(world, &camera, view, &mut effects);
         }
         for page in std::mem::take(&mut self.changed) {
@@ -293,7 +304,7 @@ impl Far {
             if world.visible.contains(&page) || self.empty.contains(&page) {
                 continue;
             }
-            let Some((_, area)) = project(world, &camera, page, 1) else {
+            let Some((distance_squared, area)) = project(world, &camera, page, 1) else {
                 continue;
             };
             let authored = world.grid.authored(page);
@@ -318,7 +329,9 @@ impl Far {
                     world.settings.lod_split_pixels
                 }
             };
-            let stride = if authored || area >= threshold(1).powi(2) {
+            let detail = f64::from(self.detail_chunks * SECTION) * f64::from(world.voxel);
+            let full = detail > 0.0 && distance_squared <= detail * detail;
+            let stride = if authored || full || area >= threshold(1).powi(2) {
                 1
             } else if area >= threshold(2).powi(2) / 4.0 {
                 2
@@ -382,6 +395,53 @@ impl Far {
         Ok(effects)
     }
 
+    fn make_room(
+        &mut self,
+        world: &World,
+        camera: &Camera,
+        page: Page,
+        words: usize,
+        effects: &mut Vec<Value>,
+    ) -> bool {
+        let replaced = self.drawn.get(&page).map_or(0, |draw| draw.words);
+        let mut needed = (self.words - replaced + words).saturating_sub(MAX_WORDS);
+        let extra = words > 0 && self.drawn.len() >= MAX_PAGES && !self.drawn.contains_key(&page);
+        if needed == 0 && !extra {
+            return true;
+        }
+        self.limited = true;
+        let priority = |p: Page| {
+            let build = world.grid.authored(p);
+            let support = world.grid.procedural_infinite() && world.grid.authored_above(p);
+            (
+                !build,
+                !support && !build,
+                project(world, camera, p, 1).map_or(u64::MAX, |(d, _)| d.to_bits()),
+            )
+        };
+        // Plan all evictions first. A failed upgrade must leave valid draws intact.
+        let candidate = priority(page);
+        let mut victims: Vec<_> = self
+            .drawn
+            .keys()
+            .copied()
+            .filter(|&p| p != page)
+            .map(|p| (priority(p), p))
+            .filter(|(rank, _)| *rank > candidate)
+            .collect();
+        victims.sort_unstable_by(|a, b| b.cmp(a));
+        for (index, &(_, victim)) in victims.iter().enumerate() {
+            needed = needed.saturating_sub(self.drawn[&victim].words);
+            if needed == 0 {
+                for &(_, old) in &victims[..=index] {
+                    self.retire(old, effects);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     fn publish(
         &mut self,
         world: &World,
@@ -414,40 +474,18 @@ impl Far {
                     + m.layers.len()
             })
             .sum::<usize>();
-        let replaced = self.drawn.get(&page).map_or(0, |draw| draw.words);
-        if words > MAX_WORDS {
-            self.retire(page, effects);
-            effects.push(json!({"effect":"error","message":"Distant section too large: reduce the number of exposed faces"}));
+        if !self.make_room(world, camera, page, words, effects) {
+            if self.drawn.get(&page).is_some_and(|d| d.stride == 0) || self.holding.contains(&page)
+            {
+                self.retire(page, effects);
+            }
+            if words > MAX_WORDS {
+                effects.push(json!({"effect":"error","message":"Distant section too large: reduce the number of exposed faces"}));
+            } else if job.generated {
+                self.queue.clear();
+                self.revision = world.grid.revision();
+            }
             return;
-        }
-        while self.words - replaced + words > MAX_WORDS
-            || (words > 0 && self.drawn.len() >= MAX_PAGES && !self.drawn.contains_key(&page))
-        {
-            let priority = |p: Page| {
-                let below_build = world.grid.procedural_infinite() && world.grid.authored_above(p);
-                (
-                    !world.grid.authored(p),
-                    !below_build && !world.grid.authored(p),
-                    project(world, camera, p, 1).map_or(u64::MAX, |(d, _)| d.to_bits()),
-                )
-            };
-            let victim = self
-                .drawn
-                .keys()
-                .copied()
-                .filter(|p| *p != page)
-                .max_by_key(|p| priority(*p));
-            let Some(victim) = victim.filter(|p| priority(*p) > priority(page)) else {
-                if replaced > 0 || self.holding.contains(&page) {
-                    self.retire(page, effects);
-                }
-                if job.generated {
-                    self.queue.clear();
-                    self.revision = world.grid.revision();
-                }
-                return;
-            };
-            self.retire(victim, effects);
         }
         let names = meshes.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         let held = self.handoffs
@@ -1115,6 +1153,125 @@ mod tests {
         saved.attach_generator();
         assert_eq!(frame(&mut saved), effects);
         assert_eq!(saved.grid.height_at(x, z), None);
+    }
+
+    #[test]
+    fn full_detail_scales_with_the_world_and_does_not_grant_residency() {
+        let mut world = World::new(&Settings {
+            size: [32., 32., 256.],
+            streamed: true,
+            simulation_chunks: 0,
+            stream_radius: 4,
+            vertical_radius: 0,
+            detail_chunks: 3,
+            distant_chunks: 6,
+            preset: "flat".into(),
+            voxel_size: 0.5,
+            origin: [-32., 1., -125.],
+            lod_split_pixels: 100_000.,
+            lod_merge_pixels: 50_000.,
+            ..Default::default()
+        })
+        .unwrap();
+        world.generate("flat", 7).unwrap();
+        world.invoke(&[[0, 0, 7]]);
+        world.flush();
+        let mut view = camera();
+        view["position"] = json!([-24., 9., -5.]);
+        let settle = |w: &mut World| {
+            for _ in 0..32 {
+                let effects = w.visual_frame(&view, &Value::Null);
+                for e in effects {
+                    assert_ne!(e["effect"], "error", "{e}");
+                    if e["effect"] == "mesh" {
+                        assert!(!crate::unpack(&e).collider);
+                    }
+                }
+                if w.distant.pending() == 0 {
+                    break;
+                }
+            }
+            assert_eq!(w.distant.pending(), 0);
+            assert_eq!(w.grid.loaded_pages().collect::<Vec<_>>(), [[0, 0, 7]]);
+            assert_eq!(w.visible, BTreeSet::from([[0, 0, 7]]));
+            assert_eq!(
+                w.collision_ready.keys().copied().collect::<Vec<_>>(),
+                [[0, 0, 7]]
+            );
+        };
+        settle(&mut world);
+        assert_eq!(world.distant.drawn.len(), 6);
+        for z in 1..=6 {
+            assert_eq!(
+                world.distant.drawn[&[0, 0, z]].stride,
+                if z >= 4 { 1 } else { 4 }
+            );
+        }
+        world
+            .ranges(&json!({"simulation":0,"detail":1,"distant":6}))
+            .unwrap();
+        settle(&mut world);
+        assert_eq!(world.distant.detailed(), 1);
+        assert_eq!(world.range_status()["reduced_sections"], 5);
+        world
+            .ranges(&json!({"simulation":0,"detail":2,"distant":0}))
+            .unwrap();
+        settle(&mut world);
+        assert_eq!(world.distant.drawn.len(), 2);
+        assert_eq!(world.distant.detailed(), 2);
+        world
+            .ranges(&json!({"simulation":0,"detail":0,"distant":256}))
+            .unwrap();
+        settle(&mut world);
+        assert_eq!(world.distant.drawn.len(), 7);
+        assert_eq!(world.distant.detailed(), 0);
+        assert!(!world.collision_region_ready([-24., 5., -26.], [-24., 6., -26.]));
+        assert!(world.collision_needed.contains(&[0, 0, 6]));
+    }
+
+    #[test]
+    fn a_failed_detail_upgrade_cannot_spend_a_different_sections_geometry() {
+        let mut world = streamed("flat");
+        let mut view = camera();
+        view["render_distance"] = json!(4096.);
+        view["split_pixels"] = json!(160.);
+        view["merge_pixels"] = json!(120.);
+        let camera = Camera::new(&crate::serde_json_from(view).unwrap()).unwrap();
+        let mut far = Far::default();
+        let page = [0, 0, 80];
+        for (z, words) in [(70, 17), (80, 32), (90, MAX_WORDS - 49)] {
+            far.drawn.insert(
+                [0, 0, z],
+                Draw {
+                    names: vec![format!("draw/{z}")],
+                    words,
+                    stride: 4,
+                },
+            );
+            far.words += words;
+        }
+        let mut effects = Vec::new();
+        assert!(!far.make_room(&world, &camera, page, 50, &mut effects));
+        assert!(far.limited);
+        assert!(effects.is_empty());
+        assert_eq!(far.drawn.len(), 3);
+        assert_eq!(far.words, MAX_WORDS);
+        let job = Job {
+            page,
+            span: 1,
+            generated: true,
+            unedited: true,
+            distance: 0,
+        };
+        far.publish(&world, &camera, job, 1, &mut effects);
+        assert!(effects.is_empty());
+        assert_eq!(far.drawn[&page].stride, 4);
+        world.grid.set([0, 9, 80 * SECTION], 8);
+        far.drawn.get_mut(&page).unwrap().stride = 0;
+        far.publish(&world, &camera, job, 1, &mut effects);
+        assert_eq!(far.drawn[&page].stride, 1);
+        assert!(effects.iter().any(|e| e["effect"] == "mesh"));
+        assert!(far.words <= MAX_WORDS);
     }
 
     #[test]

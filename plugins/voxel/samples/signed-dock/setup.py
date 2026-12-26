@@ -211,6 +211,10 @@ def make(process, args):
         settings["max_pages"] = 36
     if args.survey:
         settings["size"][1] = 160
+    if args.simulation is not None:
+        settings["simulation_chunks"] = args.simulation
+    if args.detail is not None:
+        settings["detail_chunks"] = args.detail
     if args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
@@ -322,7 +326,9 @@ def main():
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
     parser.add_argument("--camera", choices=["first", "third"], default="first")
-    parser.add_argument("--far", type=int, choices=range(0, 9), default=0)
+    parser.add_argument("--far", type=int, choices=range(257), metavar="0..256", default=0)
+    parser.add_argument("--simulation", type=int, choices=range(65), metavar="0..64")
+    parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     args = parser.parse_args()
     if args.lan and args.control:
         parser.error("The LAN placement uses authored shapes: omit --control")

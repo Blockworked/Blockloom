@@ -20,6 +20,7 @@ mod blockworld;
 mod checkpoint;
 use checkpoint::{NextIds, Restored};
 mod coverage;
+mod distances;
 #[cfg(feature = "engine")]
 pub mod driver;
 mod edit;
@@ -158,6 +159,10 @@ pub struct Settings {
     /// Near render distance in blocks; steps by 32, one chunk.
     #[serde(default = "default_render_distance")]
     pub render_distance: i32,
+    /// Horizontal simulation radius, or -1 to keep the preset's existing selector.
+    pub simulation_chunks: i32,
+    /// Full resolution outside the simulation window. Zero uses projected size.
+    pub detail_chunks: i32,
     /// Far LOD reach in chunks; 128 chunks is 4096 blocks.
     #[serde(default = "default_distant_chunks")]
     pub distant_chunks: i32,
@@ -244,6 +249,8 @@ impl Default for Settings {
             features: Vec::new(),
             landmarks: Vec::new(),
             render_distance: default_render_distance(),
+            simulation_chunks: -1,
+            detail_chunks: 0,
             distant_chunks: default_distant_chunks(),
             pregen_distant: false,
             chunk_workers: default_chunk_workers(),
@@ -312,6 +319,8 @@ pub struct World {
     coverage: coverage::Coverage,
     collision_ready: BTreeMap<[i32; 3], u64>,
     collision_needed: BTreeSet<[i32; 3]>,
+    sweep_pages: BTreeMap<[i32; 3], u64>,
+    sweep_limit: Option<&'static str>,
     stream_frame: u64,
     partial_mesh: Option<([i32; 3], usize, BTreeSet<String>)>,
     pending_fragments: BTreeMap<u64, (BTreeSet<[i32; 3]>, Value)>,
@@ -839,7 +848,12 @@ impl World {
         }
         validate_save_slot(&settings.save_slot)?;
         worldgen::stream_radius_for(settings.render_distance)?;
-        worldgen::lod_distance_for(settings.distant_chunks)?;
+        distances::validate(
+            settings,
+            settings.simulation_chunks,
+            settings.detail_chunks,
+            settings.distant_chunks,
+        )?;
         if settings.blocks.len() > MAX_BLOCK_LINES {
             return Err(format!(
                 "a world holds at most {MAX_BLOCK_LINES} block definitions"
@@ -1011,6 +1025,8 @@ impl World {
             coverage: coverage::Coverage::default(),
             collision_ready: BTreeMap::new(),
             collision_needed: BTreeSet::new(),
+            sweep_pages: BTreeMap::new(),
+            sweep_limit: None,
             stream_frame: 0,
             partial_mesh: None,
             pending_fragments: BTreeMap::new(),
@@ -1136,6 +1152,10 @@ impl World {
         self.history = Default::default();
         self.partial_mesh = None;
         self.coverage.reset();
+        self.sweep_pages.clear();
+        self.collision_needed.clear();
+        self.sweep_limit = None;
+        self.invocation = None;
         self.lod_meshes = lod_mesh::Cache::default();
         self.lod_selector = lod_select::Selector::default();
         self.lod_publisher.reset_jobs();
@@ -1357,6 +1377,7 @@ impl World {
         hi: [f64; 3],
         mut check: impl FnMut(&Value) -> Option<Value>,
     ) -> bool {
+        self.sweep_limit = None;
         if !self.settings.streamed || !self.solid {
             return true;
         }
@@ -1381,6 +1402,12 @@ impl World {
             .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
             .product();
         if count > 64 {
+            self.sweep_limit = Some("Movement crosses over 64 sections: shorten the movement step");
+            return false;
+        }
+        let capacity = self.settings.page_capacity();
+        if count > capacity as i64 {
+            self.sweep_limit = Some(distances::MORE_PAGES);
             return false;
         }
         let mut ready = true;
@@ -1388,6 +1415,10 @@ impl World {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
                     let page = [x, y, z];
+                    if !self.reserve_sweep(page, capacity) {
+                        ready = false;
+                        continue;
+                    }
                     let installed = if self.coverage.epoch != 0 {
                         self.coverage.covers(page, sweep, &mut check)
                     } else {
@@ -1400,9 +1431,12 @@ impl World {
                     };
                     if !installed || !self.visible.contains(&page) {
                         self.collision_needed.insert(page);
-                        if self.visible.insert(page) {
-                            self.pending.insert(page);
+                        if !self.visible.contains(&page) {
                             self.invocation = None;
+                            if self.visible.len() < capacity {
+                                self.visible.insert(page);
+                                self.pending.insert(page);
+                            }
                         }
                         ready = false;
                     }
@@ -1414,6 +1448,10 @@ impl World {
 
     fn set_render_distance(&mut self, distance: i32) -> Vec<Value> {
         self.settings.render_distance = distance;
+        self.refresh_viewers()
+    }
+
+    fn refresh_viewers(&mut self) -> Vec<Value> {
         // Collision requests can invalidate the selection without moving any viewers.
         let centres = self.centres.clone();
         if centres.is_empty() {
@@ -1428,17 +1466,9 @@ impl World {
             return Vec::new();
         }
         let (first, last) = self.grid.section_bounds();
-        // Near render distance steps by chunk: 256 blocks is 8 sections.
-        let radius = if self.settings.preset == "infinite" {
-            worldgen::stream_radius_for(self.settings.render_distance)
-                .unwrap_or(self.settings.stream_radius)
-        } else {
-            self.settings.stream_radius
-        };
-        let capacity = self
-            .settings
-            .max_pages
-            .min(self.settings.max_resident_bytes / grid::SECTION_CELLS);
+        let radius = self.settings.simulation_radius();
+        let capacity = self.settings.page_capacity();
+        self.expire_sweeps();
         let request = (radius, self.settings.vertical_radius, capacity);
         if self.invocation == Some(request) && self.centres == centres {
             return Vec::new();
@@ -1459,6 +1489,7 @@ impl World {
                 }
             }
         }
+        candidates.extend(self.sweep_pages.keys().copied());
         let mut candidates: Vec<_> = candidates.into_iter().collect();
         candidates.sort_by_cached_key(|c| {
             // Compare both distances to the same viewer, including on stacked floors.
@@ -1470,14 +1501,8 @@ impl World {
                     (dx * dx + dz * dz, (c[1] - at[1]).abs())
                 })
                 .min();
-            (nearest, *c)
+            (!self.sweep_pages.contains_key(c), nearest, *c)
         });
-        for page in &self.collision_needed {
-            if !candidates.contains(page) {
-                candidates.push(*page);
-            }
-        }
-        candidates.sort_by_key(|c| !self.collision_needed.contains(c));
         candidates.truncate(capacity);
         let next: BTreeSet<_> = candidates.into_iter().collect();
         for chunk in next.difference(&self.visible) {
@@ -1693,21 +1718,21 @@ impl World {
                 self.distant = distant;
                 return Vec::new();
             }
-            if view.is_null() || self.settings.distant_chunks == 0 {
-                let effects = if self.distant.active() || self.settings.distant_chunks == 0 {
+            let radius = self.settings.visual_radius();
+            if view.is_null() || radius == 0 {
+                let effects = if self.distant.active() || radius == 0 {
                     self.distant.clear()
                 } else {
                     Vec::new()
                 };
-                if self.settings.pregen_distant && self.settings.distant_chunks > 0 {
+                if self.settings.pregen_distant && radius > 0 {
                     self.distant
                         .warm(&self.grid, self.centre, self.lod_generation);
                 }
                 return effects;
             }
             let mut input = Value::Object(view.as_object().cloned().unwrap_or_default());
-            input["render_distance"] =
-                json!(self.settings.distant_chunks as f64 * SECTION as f64 * f64::from(self.voxel));
+            input["render_distance"] = json!(f64::from(radius * SECTION) * f64::from(self.voxel));
             input["split_pixels"] = json!(self.settings.lod_split_pixels);
             input["merge_pixels"] = json!(self.settings.lod_merge_pixels);
             let mut distant = std::mem::take(&mut self.distant);
@@ -3724,13 +3749,14 @@ impl Plugin for Voxel {
             match op {
                 "hook.poses" | "hook.tick" => return Ok(json!({"effects":[]})),
                 "sync.apply" | "world.preview" | "world.save" | "world.stop" | "hook.stream"
-                | "stream" | "render" | "distant" | "get" | "contents" | "ticks" | "blocks"
-                | "height" | "count" | "surface_pick" | "cast" | "water_cast" | "water_at"
-                | "submerged" | "tool_cell" | "tool_place" | "collision_ready" | "tile_status"
-                | "walk_step" | "paint_preview" | "lod_sample" | "lod_select" | "lod_mesh"
-                | "assemblies" | "assembly_id" | "assembly_cast" | "assembly_joints"
-                | "fragments" | "fragment_cast" | "pilot_status" | "pilot_blocked"
-                | "edit_batch" | "member_edit" | "surface_edit" | "edit_history" | "last_edit" => {}
+                | "stream" | "render" | "distant" | "ranges" | "stream_stat" | "get"
+                | "contents" | "ticks" | "blocks" | "height" | "count" | "surface_pick"
+                | "cast" | "water_cast" | "water_at" | "submerged" | "tool_cell" | "tool_place"
+                | "collision_ready" | "tile_status" | "walk_step" | "paint_preview"
+                | "lod_sample" | "lod_select" | "lod_mesh" | "assemblies" | "assembly_id"
+                | "assembly_cast" | "assembly_joints" | "fragments" | "fragment_cast"
+                | "pilot_status" | "pilot_blocked" | "edit_batch" | "member_edit"
+                | "surface_edit" | "edit_history" | "last_edit" => {}
                 _ => {
                     return Err(Error::bad_argument(
                         "This copy follows a host: run changes on the host",
@@ -4198,6 +4224,8 @@ impl Plugin for Voxel {
                     json!({"effects":effects,"pending":world.pending.len(),"resident":world.grid.resident_pages()}),
                 )
             }
+            "ranges" => self.world()?.ranges(&args),
+            "stream_stat" => self.world()?.stream_stat(&args),
             "render" => {
                 // Live near render distance in blocks; steps by chunk.
                 let distance = number(&args, "distance")? as i32;
@@ -4222,7 +4250,10 @@ impl Plugin for Voxel {
                     world.settings.pregen_distant = pregen;
                 }
                 let mut effects = world.flush();
-                if chunks == 0 || !args["view"].is_null() || !world.distant.active() {
+                if world.settings.visual_radius() == 0
+                    || !args["view"].is_null()
+                    || !world.distant.active()
+                {
                     effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
                 }
                 Ok(
@@ -4255,7 +4286,9 @@ impl Plugin for Voxel {
                     .iter()
                     .map(|point| world.invoker_section(*point))
                     .collect();
-                let mut effects = if centres.is_empty() {
+                let mut effects = if centres.is_empty() && !world.sweep_pages.is_empty() {
+                    world.refresh_viewers()
+                } else if centres.is_empty() {
                     Vec::new()
                 } else {
                     world.invoke(&centres)
@@ -4707,9 +4740,13 @@ impl Plugin for Voxel {
                     number(&args, "y1")?,
                     number(&args, "z1")?,
                 ];
-                let ready = self.world()?.check_collision(lo, hi, |request| {
+                let world = self.world()?;
+                let ready = world.check_collision(lo, hi, |request| {
                     host.call_json("world.mesh_installation", request).ok()
                 });
+                if let Some(reason) = world.sweep_limit {
+                    return Ok(json!({"value":false,"reason":reason}));
+                }
                 Ok(json!({"value":ready}))
             }
             "height" => {
@@ -4789,6 +4826,7 @@ impl Plugin for Voxel {
                     "pending": world.pending.len(),
                     "preset": world.settings.preset,
                     "render_distance": world.settings.render_distance,
+                    "ranges":world.range_status(),
                     "distant_chunks": world.settings.distant_chunks,
                     "pregen_distant": world.settings.pregen_distant,
                     "chunk_workers": world.settings.chunk_workers,
@@ -5067,6 +5105,44 @@ mod collision_safety_tests {
             !world.collision_region_ready(lo, hi),
             "evicted collision must be rebuilt"
         );
+    }
+
+    #[test]
+    fn extra_sweep_pages_protect_the_seam_then_retire_without_moving_the_viewer() {
+        let mut world = World::new(&Settings {
+            streamed: true,
+            preset: "flat".into(),
+            simulation_chunks: 0,
+            max_pages: 2,
+            vertical_radius: 0,
+            size: [192., 32., 32.],
+            ..Default::default()
+        })
+        .unwrap();
+        world.generate("flat", 7).unwrap();
+        let step = |world: &mut World| {
+            world.stream_frame += 1;
+            world.invoke(&[[0; 3]]);
+            world.flush();
+            world.collision_needed.clear();
+            assert!(world.grid.resident_pages() <= 2);
+        };
+        step(&mut world);
+        for i in 0..12 {
+            let ready = world.collision_region_ready([31., 8., 1.], [33., 10., 1.]);
+            if i >= 3 {
+                assert!(ready, "seam lost at {i}");
+            }
+            step(&mut world);
+        }
+        for _ in 0..12 {
+            assert!(world.collision_region_ready([16., 8., 1.], [17., 10., 1.]));
+            step(&mut world);
+        }
+        assert_eq!(world.visible, BTreeSet::from([[0; 3]]));
+        assert_eq!(world.grid.resident_pages(), 1);
+        assert!(!world.collision_region_ready([0., 8., 1.], [191., 10., 1.]));
+        assert_eq!(world.visible, BTreeSet::from([[0; 3]]));
     }
 
     #[test]
