@@ -549,6 +549,7 @@ pub fn drive_camera(
     )>,
     mut facing: ResMut<crate::player_camera::BodyFacing>,
     mut state: Local<crate::player_camera::RigState>,
+    rooms: Option<ResMut<crate::doorways3::camera::RoomViews>>,
     mut rigs: Query<(&mut CameraRig, &Transform, Option<&ActorId>), Without<WorldCamera>>,
     bodies: Query<&Transform, Without<WorldCamera>>,
     following: Option<Res<crate::server::Following>>,
@@ -624,6 +625,7 @@ pub fn drive_camera(
     crate::player_camera::pose_3d(
         &engine,
         &access,
+        rooms.as_ref().map(|v| &v.geometry),
         spec.as_ref(),
         &mut state,
         &mut edited,
@@ -636,6 +638,9 @@ pub fn drive_camera(
     );
     if edited != live_rig {
         rig.0 = edited;
+    }
+    if let Some(mut rooms) = rooms {
+        next = rooms.route_eye(target.translation, next);
     }
     write_camera(&mut sets.p1(), next, Some(edited.fov));
 }

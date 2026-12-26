@@ -9,10 +9,14 @@ use bevy_rapier3d::rapier::{
 };
 use blockloom_core::physics::doorway::MAX_CROSSINGS;
 
-impl Doorways3 {
-    pub fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
-        self.rooms
-            .links
+impl RoomLinks {
+    pub(super) fn exit(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        length: f32,
+    ) -> Option<(f32, Frame3, &RoomBounds)> {
+        self.links
             .iter()
             .flat_map(|link| {
                 link.sides().into_iter().filter_map(move |(side, room)| {
@@ -25,10 +29,22 @@ impl Doorways3 {
                         dir.to_array().into(),
                         length,
                     )?;
-                    Some((distance, link.door.map(side)))
+                    Some((
+                        distance,
+                        link.door.map(side),
+                        &link.rooms[side.other() as usize],
+                    ))
                 })
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+impl Doorways3 {
+    pub fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
+        self.rooms
+            .exit(origin, dir, length)
+            .map(|(distance, map, _)| (distance, map))
     }
 
     pub fn overhangs(

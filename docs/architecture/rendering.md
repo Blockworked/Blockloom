@@ -50,6 +50,36 @@ source when the cut ends. The render test in `doorways3::view` compares
 the silhouettes on either side of handover. Set `BLOCKLOOM_DOORWAY_3D_FRAME`
 and `BLOCKLOOM_DOORWAY_3D_CUT` to PNG paths to save the start and midpoint.
 
+## Doorway views
+
+From inside a [linked 3D room](physics.md#3d-room-faces),
+the perspective world camera sees a live view through each opening in sight.
+Leave a gap in the wall. A depth-tested rectangle fills the opening, so
+nearer scenery and the local half of a crossing object cover the view.
+The rectangle has no collider and casts no shadow. Only the world camera
+sees it, so each view shows one link without recursion.
+
+`doorways3/camera/window.rs` clips the opening against the sides of the
+viewport before dividing by depth. It maps the eye through the link and
+points a second camera straight into the exit. An off-centre perspective
+projection puts the cropped rectangle on its near plane. This keeps
+parallax as the viewer moves and clips scenery between the mapped eye and
+the exit. Close to the door, the world camera temporarily shortens its
+near distance to keep the rectangle in view.
+
+The renderer keeps up to four views, preferring larger projected openings.
+It rounds render targets up in steps of 128 pixels per axis, up to 1536.
+Shrinking waits an extra step to prevent flicker at size boundaries.
+Each pass reuses its camera, panel and material. Linear HDR colour passes
+through the world camera's tone mapper once. Level of detail uses the
+nearer eye for objects visible through an exit. Looking away, closing a
+link or leaving a room releases unused passes.
+
+Set `BLOCKLOOM_DOORWAY_VIEWS` to an existing directory to save the GPU
+test's views from both rooms, the sideways shift, the crossing and the
+foreground occlusion check. Run the ignored `doorways3::view` test on a
+machine with a graphics adapter.
+
 ## Plugin texture sampling
 
 In `plugin_arrays.rs`, meshes with `tile_texture` share a copy of the
@@ -208,13 +238,14 @@ skips that configuration.
 
 ## Loading and streaming
 
-`blockloom-runtime/src/streaming.rs`. `StreamingCells` is the one cell system:
-XZ cells around the world camera with a hysteresis band, admitted nearest
-first under a per-frame budget and announced as `CellEntered`/`CellLeft`
-messages (a rebuild sends every cell as left). Content streams by being a
-payload: it reacts to those messages and does its work through `CellTasks`,
-which runs on the async compute pool and holds the cell as loading until the
-task lands. Terrain chunks and the like belong there, not in a second system.
+In `blockloom-runtime/src/streaming.rs`, `StreamingCells` tracks XZ cells
+around the world camera and visible 3D doorway exits. It admits the nearest
+cells first under a shared per-frame budget. Each cell stays loaded while
+any view is within its exit radius. A rebuild sends `CellLeft` for every cell.
+
+Payloads react to `CellEntered` and `CellLeft` through `CellTasks`, which runs
+on the async compute pool and keeps the cell marked as loading until its
+tasks finish. Terrain chunks use the same system.
 
 A look whose files are still loading gets `Loading`: a flat `Placeholder`
 child in 3D (Bevy draws nothing for a material whose texture isn't in yet),

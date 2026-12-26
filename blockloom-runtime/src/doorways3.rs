@@ -1,4 +1,5 @@
 //! 3D room links, mapped scenery and centre crossings.
+pub(crate) mod camera;
 mod draw;
 mod dynamics;
 mod queries;
@@ -35,6 +36,27 @@ pub(crate) struct RoomLinks {
 }
 
 impl RoomLinks {
+    pub(crate) fn transition(&self, from: Vec3, to: Vec3) -> Option<Frame3> {
+        if from == to {
+            return None;
+        }
+        // Two rooms can share several openings. Prefer the shortest step in one frame.
+        let travel = |map| map_point(map, from).distance_squared(to);
+        self.links
+            .iter()
+            .flat_map(|link| {
+                link.sides()
+                    .into_iter()
+                    .filter(move |(side, room)| {
+                        room.contains(from.to_array())
+                            && !room.contains(to.to_array())
+                            && link.rooms[side.other() as usize].contains(to.to_array())
+                    })
+                    .map(|(side, _)| link.door.map(side))
+            })
+            .min_by(|a, b| travel(*a).total_cmp(&travel(*b)))
+    }
+
     // Compare in level order. Resolve and sort reciprocal links only after edits.
     fn refresh(&mut self, level: &Level, engine: &Engine, poses: &Query<&Transform>) -> bool {
         let bounds = |id: &str, room: &RoomSpec| {
@@ -698,20 +720,14 @@ pub fn follow_crossings(
 ) {
     let Some(level) = level else { return };
     rooms.refresh(&level, &engine, &poses);
-    let links = &rooms.links;
-    if links.is_empty() {
+    if rooms.links.is_empty() {
         return;
     }
     for (current, mut previous) in &mut actors {
-        let from = previous.0.translation.to_array();
-        let to = current.0.translation.to_array();
-        if links.iter().any(|link| {
-            link.sides().into_iter().any(|(side, room)| {
-                room.contains(from)
-                    && !room.contains(to)
-                    && link.rooms[side.other() as usize].contains(to)
-            })
-        }) {
+        if rooms
+            .transition(previous.0.translation, current.0.translation)
+            .is_some()
+        {
             previous.0 = current.0;
         }
     }

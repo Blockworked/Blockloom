@@ -3,7 +3,7 @@ mod split;
 use super::*;
 use crate::batching::InstancedMaterial;
 use crate::culling::LodGroup;
-use crate::engine::{ActorId, Dimension};
+use crate::engine::ActorId;
 use crate::materials::{BoxMaterial, GraphMaterial3d};
 use bevy::camera::primitives::MeshAabb;
 use bevy::mesh::MeshTag;
@@ -45,7 +45,6 @@ struct Cut {
 
 #[derive(Default)]
 pub(crate) struct Drawings {
-    rooms: RoomLinks,
     cuts: EntityHashMap<Cut>,
 }
 
@@ -73,9 +72,8 @@ fn through(links: &[Link], pose: &Transform, half: Vec3) -> Option<(Doorway3, Si
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn draw(
     mut commands: Commands,
-    dimension: Res<Dimension>,
+    views: Res<camera::RoomViews>,
     engine: NonSend<Engine>,
-    level: Res<Level>,
     mut state: Local<Drawings>,
     mut meshes: ResMut<Assets<Mesh>>,
     poses: Query<&Transform>,
@@ -92,12 +90,8 @@ pub(crate) fn draw(
         Option<&MeshMaterial3d<GraphMaterial3d>>,
     )>,
 ) {
-    let Drawings { rooms, cuts } = &mut *state;
-    if dimension.0.is_3d() {
-        rooms.refresh(&level, &engine, &poses);
-    } else {
-        *rooms = RoomLinks::default();
-    }
+    let cuts = &mut state.cuts;
+    let rooms = &views.geometry;
     if !rooms.links.is_empty() {
         for (entity, id, body, visibility, lod, plain, tag, projected, graph) in &bodies {
             if *body == rp::RigidBody::Fixed

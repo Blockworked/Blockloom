@@ -1179,6 +1179,7 @@ pub fn spawn_scenery(commands: &mut Commands, camera: &blockloom_core::scene::Ca
             Vec3::Y,
         ),
         crate::world::WorldCamera,
+        crate::doorways3::camera::world_layers(),
         // The one listener positional voices pan against. It rides the
         // camera, so what the player sees is what they hear.
         bevy::audio::SpatialListener::default(),

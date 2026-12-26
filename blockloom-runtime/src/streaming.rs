@@ -74,6 +74,7 @@ pub struct CellLeft(pub Cell);
 #[derive(Resource, Default)]
 pub struct StreamingCells {
     position: Vec3,
+    exits: Vec<Vec3>,
     pub active: HashSet<Cell>,
     pub entered: Vec<Cell>,
     pub left: Vec<Cell>,
@@ -92,6 +93,7 @@ impl StreamingCells {
 
     /// Forgets every cell, telling payloads they all left.
     pub fn clear(&mut self) {
+        self.exits.clear();
         self.left.extend(self.active.drain());
         self.entered.clear();
         self.pending.retain(|cell, _| *cell == GLOBAL_CELL);
@@ -106,27 +108,42 @@ impl StreamingCells {
     }
 
     pub fn update(&mut self, position: Vec3) {
+        self.update_views(position, &[]);
+    }
+
+    fn update_views(&mut self, position: Vec3, exits: &[Vec3]) {
         self.position = position;
+        self.exits.clear();
+        self.exits.extend_from_slice(exits);
+        let eyes = std::iter::once(position).chain(exits.iter().copied());
         self.active.retain(|&cell| {
-            let keep = cell_distance(position, cell, Self::SIZE) <= Self::EXIT;
+            let keep = eyes
+                .clone()
+                .any(|eye| cell_distance(eye, cell, Self::SIZE) <= Self::EXIT);
             if !keep {
                 self.left.push(cell);
                 self.pending.remove(&cell);
             }
             keep
         });
-        let center = Self::cell_at(position);
         let mut due: Vec<(f32, Cell)> = Vec::new();
-        for x in center.0 - 4..=center.0 + 4 {
-            for z in center.1 - 4..=center.1 + 4 {
-                let cell = (x, z);
-                let distance = cell_distance(position, cell, Self::SIZE);
-                if !self.active.contains(&cell) && distance <= Self::ENTER {
-                    due.push((distance, cell));
+        for eye in eyes {
+            let center = Self::cell_at(eye);
+            for x in center.0 - 4..=center.0 + 4 {
+                for z in center.1 - 4..=center.1 + 4 {
+                    let cell = (x, z);
+                    let distance = cell_distance(eye, cell, Self::SIZE);
+                    if !self.active.contains(&cell) && distance <= Self::ENTER {
+                        due.push((distance, cell));
+                    }
                 }
             }
         }
         due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if !exits.is_empty() {
+            let mut seen = HashSet::new();
+            due.retain(|(_, cell)| seen.insert(*cell));
+        }
         self.due = due.len().saturating_sub(Self::ENTER_BUDGET);
         for (_, cell) in due.into_iter().take(Self::ENTER_BUDGET) {
             self.active.insert(cell);
@@ -175,12 +192,14 @@ fn cell_distance(position: Vec3, cell: Cell, size: f32) -> f32 {
 
 pub fn update_streaming_cells(
     camera: Query<&Transform, With<crate::world::WorldCamera>>,
+    views: Option<Res<crate::doorways3::camera::RoomViews>>,
     mut cells: ResMut<StreamingCells>,
     mut entered: MessageWriter<CellEntered>,
     mut left: MessageWriter<CellLeft>,
 ) {
     if let Ok(camera) = camera.single() {
-        cells.update(camera.translation);
+        let exits = views.as_ref().map_or(&[][..], |v| v.exits.as_slice());
+        cells.update_views(camera.translation, exits);
     }
     let cells = &mut *cells;
     left.write_batch(cells.left.drain(..).map(CellLeft));
@@ -247,7 +266,10 @@ impl<K: Eq + Hash + Clone, T: Send + 'static> CellTasks<K, T> {
             if cell == GLOBAL_CELL {
                 -1.0
             } else {
-                cell_distance(cells.position, cell, StreamingCells::SIZE)
+                std::iter::once(cells.position)
+                    .chain(cells.exits.iter().copied())
+                    .map(|eye| cell_distance(eye, cell, StreamingCells::SIZE))
+                    .fold(f32::INFINITY, f32::min)
             }
         };
         self.queued
@@ -766,6 +788,25 @@ mod tests {
         cells.update(Vec3::new(300.0, 0.0, 0.0));
         assert!(!cells.active.contains(&(0, 0)));
         assert!(cells.left.contains(&(0, 0)));
+    }
+
+    #[test]
+    fn doorway_views_share_cell_budget_and_release_the_exit_when_the_view_closes() {
+        let mut cells = StreamingCells::default();
+        let here = Vec3::splat(10.);
+        let far = here + Vec3::X * 1024.;
+        let exit = StreamingCells::cell_at(far);
+        cells.update_views(here, &[here, far, far]);
+        assert_eq!(cells.active.len(), StreamingCells::ENTER_BUDGET);
+        assert_eq!(cells.entered.len(), cells.active.len());
+        assert!(cells.active.contains(&StreamingCells::cell_at(here)));
+        assert!(cells.active.contains(&exit));
+        cells.entered.clear();
+        cells.update_views(here, &[far]);
+        assert!(cells.left.is_empty());
+        cells.update(here);
+        assert!(cells.left.contains(&exit));
+        assert!(!cells.active.contains(&exit));
     }
 
     #[test]

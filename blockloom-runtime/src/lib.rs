@@ -649,6 +649,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         batching::register(app);
         culling::register(app);
         probes::register(app);
+        doorways3::camera::register(app);
         light_probes::register(app);
         dynamic_bounce::register(app);
         pbr_patch::register(app);
@@ -671,6 +672,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 (culling::select_lod, batching::batch_meshes)
                     .chain()
                     .after(bevy::transform::TransformSystems::Propagate)
+                    .after(VisibilitySystems::UpdateFrusta)
                     .after(VisibilitySystems::VisibilityPropagate)
                     .before(VisibilitySystems::CalculateBounds)
                     .before(VisibilitySystems::CheckVisibility),

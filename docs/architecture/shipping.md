@@ -197,7 +197,11 @@ samples its own actors and level before running blocks. Sending those in
 client input would also send the infinite depth of flat rooms as JSON null.
 Run `just web-smoke <page> --doorways` on either the 2D or 3D Doorways
 sample. It checks two round trips, following the same crate past the middle
-of each track and checking that both paddles return home.
+of each track and checking that both paddles return home. In the 3D sample
+it also switches the Camera actor between the hall, shaft and overview.
+The smoke test runs headless by default. If the Vulkan driver needs a
+display surface, add `--headed`. On Linux, use
+`xvfb-run -a just web-smoke <page> --doorways --headed` for a private display.
 
 The player renders through WebGPU (Bevy's `webgpu` feature, set for wasm in
 the runtime's `Cargo.toml`; WebGL2 has no compute for the sky, fog, cloud and

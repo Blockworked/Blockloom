@@ -569,7 +569,9 @@ The [Doorways template](2d.md) exercises both directions with two paddles.
 the turned run to a shared-frame control. The release test enforces the 1.15
 ratio against both a single floor and the shared-frame straddle. It times raw
 Rapier with the crate awake, excluding Bevy proxy sync and contact tracking.
-Query shapes do not split across rooms and there is no doorway camera.
+In 2D, query shapes do not split across rooms and the camera shows both
+tracks in their authored positions. See [3D room faces](#3d-room-faces)
+for live views through openings.
 
 The probe knows its fixed slabs at construction. It rejects fully hidden slabs
 in the pair filter, clips moving and partial faces per point, and lets Rapier
@@ -606,6 +608,9 @@ Press D to push the crate through the hall's right wall and up the shaft.
 Press A to pull back the teal paddle. S sends the crate back through the
 floor, then W retracts the violet paddle for another pass. Both tracks use
 zero gravity. The two paddles use ordinary glide blocks and kinematic bodies.
+Press 2 to look through the hall wall, 3 to look back through the shaft
+floor and 1 to return to the overview. The Camera actor switches views with
+ordinary position and rotation blocks. The crate keeps moving between views.
 
 Set `room.doorway_3d.to` to another room's actor id. One link works both ways.
 The default opening is 2 m wide and 3 m high. The offsets are in metres from
@@ -652,7 +657,13 @@ An overlap can reach through the opening. A cast with no travel is an
 overlap. Queries use the original collider's id, layer, trigger and
 exclusion rules. The [renderer](rendering.md#doorway-meshes) draws the
 part of a moving primitive past the opening in the destination room.
-There is no through-door camera.
+A [perspective camera](rendering.md#doorway-views) inside either room can
+look through the opening. A head offset or camera boom that passes through
+the rectangle places the eye in the opposite room. On a room change the
+player camera maps its smoothing history and look direction into the new
+frame, keeping the rig's pitch limits. Room confinement eases the wall
+margin inside the opening. The eye uses the exit room's bounds and skips
+the normal camera blend across the gap.
 
 Trigger pairs use the original colliders on both sides. The runtime tests
 the current shapes in one frame and clips partial overlaps to the opening

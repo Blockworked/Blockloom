@@ -1,16 +1,16 @@
-// Headless smoke run of a single-file web build: opens the page straight
+// Smoke run of a single-file web build: opens the page straight
 // from disk, waits for it to unpack, clicks to play, and checks the world
 // built, its scripts opened, and the world moves. Movement is read from the
 // player's `game_actors()`, since headless Chromium can't screenshot a
 // WebGPU canvas.
 //
-//   node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR] [--doorways] [--direct]
+//   node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR] [--doorways] [--direct] [--headed]
 //
 // The game must run on its integrated server's worker unless `--direct`
 // says the page plays it itself.
 //
 // Needs Playwright (`npm i -g playwright`, found through NODE_PATH) and a
-// Chromium with WebGPU; software Vulkan (lavapipe/SwiftShader) is enough.
+// Chromium with WebGPU. Use --headed for drivers that need a display surface.
 
 const path = require("path");
 const { chromium } = require("playwright");
@@ -22,7 +22,7 @@ const option = (name) => {
   return at >= 0 ? args[at + 1] : undefined;
 };
 if (!page_file) {
-  console.error("usage: node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR]");
+  console.error("usage: node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR] [--doorways] [--direct] [--headed]");
   process.exit(2);
 }
 const want_scripts = option("--scripts");
@@ -36,6 +36,7 @@ function fail(message) {
 (async () => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || undefined,
+    headless: !args.includes("--headed"),
     // Chromium's Vulkan path (lavapipe in CI); its SwiftShader default loses
     // the device on start here.
     args: ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist", "--enable-features=Vulkan", "--use-vulkan=native", "--use-angle=vulkan"],
@@ -143,12 +144,21 @@ function fail(message) {
         near(s.Crate[0], s.Shaft[0], s.Shaft[0] - s.Hall[0]) && s.Crate[1] > s.Shaft[1], true);
       await page.keyboard.press("a", { delay: 200 });
       await waitFor("teal paddle retracted", retracted);
+      if (home.Camera && pass === 0) {
+        await page.keyboard.press("2", { delay: 200 });
+        await waitFor("view from the hall", (s) => s.Camera[0] < -1 && s.Camera[2] < 1);
+      }
       await page.keyboard.press("s", { delay: 200 });
       await waitFor("crate back in hall", (s) =>
         s.Crate[0] < s.Hall[0] && near(s.Crate[1], s.Hall[1], home.Return[1] - s.Shaft[1]));
       await page.keyboard.press("w", { delay: 200 });
       await waitFor("violet paddle retracted", (s) =>
         near(s.Return[1], home.Return[1], home.Return[1] - s.Shaft[1]));
+      if (home.Camera) {
+        await page.keyboard.press(pass === 0 ? "3" : "1", { delay: 200 });
+        await waitFor(pass === 0 ? "view from the shaft" : "overview", (s) =>
+          pass === 0 ? s.Camera[0] > 1 && s.Camera[2] < 1 : near(s.Camera[2], home.Camera[2], 1));
+      }
     }
   } else if (moves !== undefined) {
     const id = Object.keys(before).find((id) => before[id].name === moves);

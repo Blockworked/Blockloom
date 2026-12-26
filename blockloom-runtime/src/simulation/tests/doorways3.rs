@@ -1833,6 +1833,15 @@ fn the_3d_doorways_sample_sends_one_crate_both_ways_after_pack_loading() {
     let p = blockloom_core::physics::sample::build("doorways", "Relay", Mode::ThreeD).unwrap();
     let saved = serde_json::to_string(&GamePack::new(p)).unwrap();
     let p = GamePack::from_json(&saved, "3D relay").unwrap().project;
+    let camera = p
+        .actors
+        .iter()
+        .find(|a| a.name == "Camera")
+        .unwrap()
+        .id
+        .clone();
+    let overview = Transform::from_translation(p.world.camera.position.into())
+        .looking_at(p.world.camera.look_at.into(), Vec3::Y);
     let name = p
         .actors
         .iter()
@@ -1848,8 +1857,32 @@ fn the_3d_doorways_sample_sends_one_crate_both_ways_after_pack_loading() {
             .fire(blockloom_core::vm::Event::Key(key.into()));
     };
     app.update();
+    let view = |app: &App| *app.world().get::<Transform>(id(app, &camera)).unwrap();
+    let check_overview = |pose: Transform| {
+        assert!(pose.translation.abs_diff_eq(overview.translation, 0.001));
+        assert!(
+            pose.rotation.angle_between(overview.rotation).abs() < 0.002,
+            "{pose:?}"
+        );
+    };
+    check_overview(view(&app));
     for _ in 0..2 {
         for (go, retract) in [("d", "a"), ("s", "w")] {
+            let from_hall = go == "d";
+            press(&mut app, if from_hall { "2" } else { "3" });
+            for _ in 0..3 {
+                app.update();
+            }
+            let pose = view(&app);
+            let face = if from_hall {
+                Vec3::new(-0.5, 0., 0.)
+            } else {
+                Vec3::new(3., -3., 0.)
+            };
+            assert!(
+                pose.forward().dot((face - pose.translation).normalize()) > 0.99,
+                "{go}: {pose:?}"
+            );
             press(&mut app, go);
             let mut in_shaft = go == "s";
             let mut crossings = 0;
@@ -1873,8 +1906,10 @@ fn the_3d_doorways_sample_sends_one_crate_both_ways_after_pack_loading() {
             assert!(if go == "d" { p.y > 1. } else { p.x < -4.5 }, "{go} {p:?}");
             press(&mut app, retract);
         }
+        press(&mut app, "1");
         for _ in 0..80 {
             app.update();
         }
+        check_overview(view(&app));
     }
 }
