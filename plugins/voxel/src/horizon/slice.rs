@@ -7,8 +7,16 @@ use std::{cell::Cell, future::Future, pin::Pin, task::Poll, time::Duration};
 
 /// Whether the fallback runs on the game thread.
 pub const HERE: bool = cfg!(target_arch = "wasm32");
-/// How long a frame spends on tiles the player can wait for.
-pub const SLICE: Duration = Duration::from_millis(4);
+/// Spend more of the frame filling a missing view, then give time back to play.
+pub fn budget(settled: bool, resident: usize, wanted: usize) -> Duration {
+    Duration::from_millis(if settled {
+        4
+    } else if resident * 2 < wanted {
+        32
+    } else {
+        12
+    })
+}
 
 thread_local! {
     static END: Cell<Option<Instant>> = const { Cell::new(None) };

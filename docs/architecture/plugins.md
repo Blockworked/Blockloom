@@ -603,10 +603,16 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `horizon/sky_mesh.rs` draws it far away from `graphgen/runs.rs` columns.
   Distant terrain generation and meshing use the browser compute pool or
   desktop tasks. Web workers restore the registered generator, graph and
-  prefabs once per world and return packed geometry (`horizon/web.rs`,
-  `horizon/wire.rs`). The page handles visibility and GPU uploads. Browsers
-  without workers retain the sliced build (`horizon/slice.rs`).
-  `graphgen/bounds.rs` proves which boxes stay air so both can skip them.
+  prefabs once per world. After welding they send two corners per rectangle
+  plus each batch's bounds (`horizon/web.rs`, `horizon/wire.rs`). The page
+  restores the other corners and triangle order, then budgets uploads by
+  the expanded vertex and index sizes. Packed Web terrain keeps the first
+  ring hidden under exact tiles, up to four tiles of 4 MiB each. Edits
+  invalidate both versions. Browsers without workers build in slices
+  (`horizon/slice.rs`).
+  `graphgen/bounds.rs` proves which boxes stay air. When a smaller stretch
+  still needs sampling, `graphgen/cubic.rs` skips domains already proven
+  empty across the larger stretch.
   `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
   every floor, and graph worlds fill from it, streamed or whole. The

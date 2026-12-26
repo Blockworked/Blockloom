@@ -121,6 +121,8 @@ pub(super) enum Proof {
     Air { bare: bool },
     /// One domain owns every cell.
     Solid(usize),
+    /// Every earlier domain is air throughout the stretch.
+    SampleFrom(usize),
 }
 
 impl Spans<'_> {
@@ -445,7 +447,8 @@ impl Graph {
         [x, z]: [i32; 2],
         [from, to]: [i32; 2],
         cache: &mut Cache,
-    ) -> Option<Proof> {
+        first: usize,
+    ) -> Proof {
         let [x, z, lo, hi] = [x, z, from, to - 1].map(f64::from);
         let r: Region = [(x, x), (lo, hi), (z, z)];
         let mut spans = Spans {
@@ -455,8 +458,7 @@ impl Graph {
             level: Vec::new(),
             cores: Vec::new(),
         };
-        let mut owner = None;
-        for (d, (_, weights)) in plan.iter().enumerate() {
+        for (d, (_, weights)) in plan.iter().enumerate().skip(first) {
             let (mut above, mut below) = (true, true);
             for (b, w) in weights {
                 let s = spans.of(self.biomes[*b].terrain, r);
@@ -464,22 +466,22 @@ impl Graph {
                 below &= s.1 <= 0.0;
             }
             if above {
-                owner = Some(d);
-                break;
+                return if near.caves.is_empty() && near.rivers.is_empty() {
+                    Proof::Solid(d)
+                } else {
+                    Proof::SampleFrom(d)
+                };
             }
             if !below {
-                return None;
+                return Proof::SampleFrom(d);
             }
-        }
-        if let Some(d) = owner {
-            return (near.caves.is_empty() && near.rivers.is_empty()).then_some(Proof::Solid(d));
         }
         let last = plan.len() - 1;
         let mut fills = std::iter::once(plan[last].0)
             .chain(self.domains[last].overlays.iter().map(|o| o.biome));
-        Some(Proof::Air {
+        Proof::Air {
             bare: !fills.any(|b| spans.may_fill(self.biomes[b].material, r)),
-        })
+        }
     }
 
     /// Whether generation leaves every cell of columns `x0..=x1` by
@@ -700,6 +702,35 @@ mod tests {
     }"#;
 
     #[test]
+    fn a_partial_proof_preserves_domain_priority_when_split() {
+        let g = parse(
+            r#"{"version":2,"domains":[
+                {"name":"empty","priority":2,"climate":{"temperature":0,"moisture":0},
+                 "biomes":[{"name":"void","terrain":-1,"materials":"stone"}]},
+                {"name":"top","priority":1,"climate":{"temperature":0,"moisture":0},
+                 "biomes":[{"name":"hill","terrain":{"type":"y"},"materials":"stone"}]},
+                {"name":"base","priority":0,"climate":{"temperature":0,"moisture":0},
+                 "biomes":[{"name":"floor","terrain":1,"materials":"stone"}]}
+            ]}"#,
+            3,
+            &blocks,
+        )
+        .unwrap();
+        let (plan, near) = (g.plan(0, 0), g.near(0, 0));
+        let mut cache = Cache::new(g.d.len());
+        let proof = g.prove(&plan, &near, [0, 0], [-16, 17], &mut cache, 0);
+        assert!(matches!(proof, Proof::SampleFrom(1)));
+        for (range, owner) in [([-16, 1], 2), ([1, 17], 1)] {
+            let part = g.prove(&plan, &near, [0, 0], range, &mut cache, 1);
+            assert!(matches!(part, Proof::Solid(d) if d == owner));
+            for y in range[0]..range[1] {
+                let p = [0., f64::from(y), 0.];
+                assert_eq!(g.owner_from(&plan, &near, p, &mut cache, 1).0, Some(owner));
+            }
+        }
+    }
+
+    #[test]
     fn what_a_column_is_proven_to_hold_is_what_its_cells_hold() {
         let rocks = super::super::runs::tests::rocks();
         let (mut air, mut solid, mut unsure) = (0, 0, 0);
@@ -715,7 +746,7 @@ mod tests {
                 let mut cache = Cache::new(g.d.len());
                 let from = middle + r(2, 80);
                 let to = from + 1 + (hash(n, 9, 9, 9) % 24) as i32;
-                let proof = g.prove(&plan, &near, [x, z], [from, to], &mut cache);
+                let proof = g.prove(&plan, &near, [x, z], [from, to], &mut cache, 0);
                 for y in from..to {
                     let p = [x, y, z].map(f64::from);
                     // The proof's cache must also answer like a fresh one.
@@ -723,15 +754,18 @@ mod tests {
                     let owner = g.owner(&plan, &near, p, &mut Cache::new(g.d.len())).0;
                     assert_eq!(kept, owner);
                     match proof {
-                        Some(Proof::Air { .. }) => assert_eq!(owner, None, "{x} {y} {z}"),
-                        Some(Proof::Solid(d)) => assert_eq!(owner, Some(d), "{x} {y} {z}"),
-                        None => {}
+                        Proof::Air { .. } => assert_eq!(owner, None, "{x} {y} {z}"),
+                        Proof::Solid(d) => assert_eq!(owner, Some(d), "{x} {y} {z}"),
+                        Proof::SampleFrom(first) => {
+                            let found = g.owner_from(&plan, &near, p, &mut cache, first);
+                            assert_eq!(found, g.owner(&plan, &near, p, &mut Cache::new(g.d.len())));
+                        }
                     }
                 }
                 match proof {
-                    Some(Proof::Air { .. }) => air += 1,
-                    Some(Proof::Solid(_)) => solid += 1,
-                    None => unsure += 1,
+                    Proof::Air { .. } => air += 1,
+                    Proof::Solid(_) => solid += 1,
+                    Proof::SampleFrom(_) => unsure += 1,
                 }
             }
         }

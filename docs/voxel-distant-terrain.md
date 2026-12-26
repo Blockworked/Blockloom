@@ -165,10 +165,15 @@ The test prints CPU timings for local profiling. Use a release build for timing.
 Desktop builds the horizon's tiles on worker threads. The Web player uses
 the compute pool described in [Shipping](architecture/shipping.md). Each
 job samples the ground and sky graph, applies the tile's edits, welds faces
-and returns vertices, indices and bounds. Replanning drops tickets for
-obsolete tiles. Only the renderer publishes meshes, within its upload budget.
+and returns two opposite packed corners per rectangle plus batch bounds.
+The renderer restores the other two corners along horizontal edges so
+water keeps its level. It reconstructs triangle winding from the face tag
+and budgets uploads by the expanded geometry. Replanning drops obsolete
+tickets. When an exact tile covers the first ring in a packed Web world,
+up to 4 MiB of its old GPU geometry can stay hidden for reuse. At most
+four tiles qualify. A world reset or an edit discards stale geometry.
 
-### Cairnlight flight benchmark
+### Initial Cairnlight flight benchmark
 
 Cairnlight 1.2.3, local Loom sandbox, headless Chromium 159, Vulkan WebGPU,
 RTX 5080 Laptop GPU, 1280 by 720. The same release player ran four times
@@ -190,19 +195,97 @@ acquisitions measure render cadence, excluding duplicates within 1 ms.
 The counts cover 50 seconds per row. Startup and screenshots fall outside
 the measured interval. This test covers fast flight on one machine.
 
+### Compact meshes and reuse
+
+Replay the first worker build (`2273ad3a`) and this build with the same
+600 requests captured from startup and the flight above. Load each release
+player in Node 26, warm it up with 50 jobs, then alternate which player
+runs first for each tile. Reverse that order for the second pass. Compare
+the expanded result bytes after every job, outside the timed region.
+
+| Player | Seconds, pass 1 | Seconds, pass 2 | Output per pass |
+| --- | ---: | ---: | ---: |
+| First worker build | 25.52 | 26.48 | 719,472,364 bytes |
+| Compact mesh | 23.73 | 24.92 | 194,997,704 bytes |
+
+The single-worker replay took 6.4% less time on average and sent 72.9%
+fewer bytes. All expanded corners, indices, bounds and batch metadata
+matched. The smaller result changes how much data travels between threads.
+The renderer still uploads the same vertex and index formats.
+
+For live comparisons, resume the same Creative save at [0.5, 372, -1.5],
+12x speed, render distance 16, default graphics, using the same local
+sandbox and hardware as above. Start timing at W down and stop at W up
+after 25 seconds. Keep the simulation worker running even in the local
+terrain runs. Each worker row combines two flights. Each local row covers
+one flight.
+
+| Desktop, 1280 by 720 | FPS | p95 | p99 | Worst | Over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original, four workers | 59.0 | 20.8 ms | 34.4 ms | 89.5 ms | 0 |
+| Optimized, four workers | 59.0 | 22.0 ms | 34.1 ms | 65.7 ms | 0 |
+| Original, local | 39.3 | 63.3 ms | 148.9 ms | 260.1 ms | 26 |
+| Optimized, local | 53.4 | 30.9 ms | 43.5 ms | 93.6 ms | 0 |
+
+Both worker builds covered 267 distinct tile locations during travel.
+Keeping the first ring under exact tiles cut the number of results
+received during each timed flight from 513 to 470. With compact meshes,
+traffic fell from 611.7 to 148.3 MB per flight. This desktop was already
+close to its 60 Hz ceiling. The p95 frame time increased slightly, while
+the number of frames over 50 ms across both flights fell from nine to two.
+
+### Android WebGPU
+
+A Pixel 9 Pro running Android 17 and Brave 1.101.68 (Chromium 159) loaded
+the same local Loom sandbox over USB. The portrait canvas was 960 by 1701.
+The browser reported six logical CPUs and 4 GiB of device memory, so the
+pool picked two terrain workers alongside the simulation worker. Each row
+is one 25-second flight. Timing measures WebGPU canvas acquisition as above.
+
+| Pixel 9 Pro | Speed | FPS | p95 | p99 | Worst | Over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original, two workers | 12x | 43.5 | 37.7 ms | 60.8 ms | 85.4 ms | 0 |
+| Original, two workers | 12x | 29.1 | 48.5 ms | 85.1 ms | 102.5 ms | 3 |
+| Optimized, two workers | 12x | 39.2 | 43.4 ms | 83.4 ms | 151.6 ms | 5 |
+| Original, local | 12x | 5.6 | 525.9 ms | 698.7 ms | 876.4 ms | 101 |
+| Optimized, local | 12x | 15.2 | 94.6 ms | 133.5 ms | 151.6 ms | 16 |
+| Optimized, two workers | 1x | 34.8 | 56.1 ms | 85.9 ms | 100.4 ms | 1 |
+
+At 12x the optimized workers returned 318 tiles and 129.3 MB during
+travel. The original workers returned 273 tiles and 448 to 454 MB. The
+last result arrived 0.67 seconds after stopping, down from 1.51 to 1.65
+seconds. Phone frame rates varied enough between runs that the strongest
+evidence is in throughput and traffic. The phone was charging and warm.
+The original local run only covered about 2625 blocks. The others covered
+about 3300 at 12x. The optimized local run still outran visible terrain.
+
+Two 12x probes changed the pool limit in the original test page. One
+worker returned 148 tiles at 33.9 FPS and finished 8.03 seconds after
+stopping. Three returned 394 tiles at 28.9 FPS and finished after 0.41
+seconds. Extra throughput came without a clear frame rate gain.
+
+At 1x, start at Y 110 and fly about 275 blocks. The two workers returned
+45 tiles and 12.9 MB. Across both workers, 77% of their time had no job
+outstanding. Of 54 frame intervals over 50 ms, 36 overlapped no terrain
+jobs. A diagnostic run at 640 by 1134 with the same 45 jobs reached 39.0
+FPS and a 36.3 ms p95. Rendering cost deserves further measurement. The
+player keeps the original resolution and worker limits.
+
 ### Local fallback
 
 On the rendering thread a tile with sky islands took 60 to 230 ms.
 Flying over new ground could require several at once.
 
-- `horizon/slice.rs` lets a build pause between rows. In the fallback, tiles
-  get 4 ms of each frame. Workers never pause.
-- The first fill, a jump into terrain nobody has seen and tiles an edit
-  left out of date still build in one go.
+The local fallback in `horizon/slice.rs` yields between rows. Its budget
+starts at 32 ms while less than half the view is present, falls to 12 ms
+while filling the rest, and drops to 4 ms once settled. These are targets.
+A row can run past the deadline. Tiles invalidated by edits still finish
+in one go. Workers never pause.
 
-Cairnlight 1.2.2 in Chromium, flying straight for 25 seconds. Lost time is
-what frames over 25 ms took beyond a 60 fps frame. Each run includes two
-slow frames from starting and stopping the profiler.
+The initial slicing study used Cairnlight 1.2.2 in Chromium, flying
+straight for 25 seconds. For frames over 25 ms, lost time counts the time
+beyond a 60 FPS frame. Each run includes two slow frames from starting
+and stopping the profiler.
 
 | flight   |        | over 33 ms | over 100 ms | max    | lost time |
 |----------|--------|------------|-------------|--------|-----------|

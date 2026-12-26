@@ -143,9 +143,12 @@ impl Canvas {
             .then(|| self.index(x, y, z))
     }
 
-    /// A cell's block, or air when it isn't sampled.
-    pub fn get(&self, cell: [i32; 3]) -> Block {
-        self.at(cell).map_or(0, |i| self.blocks[i])
+    /// Each plane at a fixed z, with rows of x from the bottom up.
+    pub fn planes(&self) -> impl Iterator<Item = std::slice::ChunksExact<'_, Block>> {
+        let [nx, ny, _] = self.n.map(|n| n as usize);
+        self.blocks
+            .chunks_exact(nx * ny)
+            .map(move |cells| cells.chunks_exact(nx))
     }
 
     /// Runs `write` for every sampled cell of the box `lo..=hi`.
@@ -202,8 +205,7 @@ struct Strip {
     from: i32,
     below: i32,
     /// Each domain's centre biome and biome weights.
-    centres: Vec<usize>,
-    weights: Vec<Vec<(usize, f64)>>,
+    plan: super::Plan,
     owner: Vec<Option<usize>>,
     blocks: Vec<Block>,
 }
@@ -368,21 +370,22 @@ impl Graph {
         let (mut owner, mut wet) = (vec![None; n], vec![None; n]);
         // Cells no material can fill.
         let mut bare = vec![false; n];
-        let mut open = vec![[first, to + above]];
-        while let Some([a, b]) = open.pop() {
+        // Child stretches only need the domains their parent couldn't rule out.
+        let mut open = vec![(first, to + above, 0)];
+        while let Some((a, b, domain)) = open.pop() {
             let cells = (a - first) as usize..(b - first) as usize;
-            match self.prove(&plan, &near, [x, z], [a, b], &mut cache) {
-                Some(Proof::Air { bare: true }) => bare[cells].fill(true),
-                Some(Proof::Air { .. }) => {}
-                Some(Proof::Solid(d)) => owner[cells].fill(Some(d)),
-                None if b - a > PROVEN => {
+            match self.prove(&plan, &near, [x, z], [a, b], &mut cache, domain) {
+                Proof::Air { bare: true } => bare[cells].fill(true),
+                Proof::Air { .. } => {}
+                Proof::Solid(d) => owner[cells].fill(Some(d)),
+                Proof::SampleFrom(d) if b - a > PROVEN => {
                     let mid = a + (b - a) / 2;
-                    open.extend([[a, mid], [mid, b]]);
+                    open.extend([(a, mid, d), (mid, b, d)]);
                 }
-                None => {
+                Proof::SampleFrom(d) => {
                     for (y, i) in (a..b).zip(cells) {
                         let p = [f64::from(x), f64::from(y), f64::from(z)];
-                        (owner[i], wet[i]) = self.owner(&plan, &near, p, &mut cache);
+                        (owner[i], wet[i]) = self.owner_from(&plan, &near, p, &mut cache, d);
                     }
                 }
             }
@@ -405,8 +408,7 @@ impl Graph {
         Strip {
             from,
             below,
-            centres: plan.iter().map(|(c, _)| *c).collect(),
-            weights: plan.iter().map(|(_, w)| w.clone()).collect(),
+            plan,
             owner,
             blocks,
         }
@@ -464,7 +466,7 @@ impl Graph {
                         continue;
                     };
                     let floor = [ax, fy, az].map(f64::from);
-                    let centre = strip.centres[o];
+                    let centre = strip.plan[o].0;
                     let biome = self.cell_biome(o, centre, floor, &mut Cache::new(self.d.len()));
                     let h = hash(
                         props_seed ^ (fy as u32).wrapping_mul(0x9e37_79b9),
@@ -473,7 +475,7 @@ impl Graph {
                         az,
                     );
                     if unit(h) >= rule.chance
-                        || !self.grows(rule, biome, centre, &strip.weights[o], h)
+                        || !self.grows(rule, biome, centre, &strip.plan[o].1, h)
                     {
                         continue;
                     }

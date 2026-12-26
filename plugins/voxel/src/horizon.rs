@@ -161,15 +161,31 @@ pub(crate) fn submit(w: &crate::World, dirty: BTreeSet<Page>) {
     });
 }
 
-struct Piece {
+struct Piece<M = Mesh> {
     bytes: usize,
     base: i32,
     page: Option<Page>,
-    mesh: Mesh,
+    mesh: M,
     bounds: Aabb,
     face: usize,
     solid: bool,
 }
+type Batch = Piece<Vec<[u32; 4]>>;
+
+impl Batch {
+    fn render(self) -> Piece {
+        Piece {
+            bytes: self.bytes,
+            base: self.base,
+            page: self.page,
+            mesh: geometry(self.mesh),
+            bounds: self.bounds,
+            face: self.face,
+            solid: self.solid,
+        }
+    }
+}
+
 struct Part {
     page: Option<Page>,
     face: usize,
@@ -178,6 +194,7 @@ struct Part {
     solid: bool,
 }
 struct Resident {
+    bytes: usize,
     stride: i32,
     sides: Sides,
     parts: Vec<Part>,
@@ -192,6 +209,8 @@ struct Horizon {
     waiting: Vec<Tile>,
     running: BTreeMap<Tile, (i32, Sides, Job)>,
     live: BTreeMap<Tile, Resident>,
+    /// First-ring meshes temporarily covered by exact tiles.
+    covered: BTreeMap<Tile, Resident>,
     material: Handle<Blocks>,
     /// The same surface for parts without cutouts, once they stop fading.
     solid: Handle<Blocks>,
@@ -359,9 +378,49 @@ fn render(world: &mut World, mut state: Local<Horizon>) {
     INPUT.with_borrow_mut(|i| state.advance(world, i));
 }
 impl Horizon {
+    // Exact tiles cover at most two rows and two columns. Keep at most 4 MiB under each.
+    fn cover(&mut self, world: &mut World, t: Tile, old: Resident) {
+        if old.bytes > 4 * 1024 * 1024 {
+            remove(world, old);
+            return;
+        }
+        for part in &old.parts {
+            world
+                .entity_mut(part.entity)
+                .insert((Visibility::Hidden, NotShadowCaster));
+        }
+        self.covered.insert(t, old);
+    }
+
+    fn uncover(&mut self, world: &mut World, i: &Input) {
+        for (t, old) in std::mem::take(&mut self.covered) {
+            let stride = self.wanted.get(&t);
+            // Edits invalidate both meshes, including the hidden one.
+            if self.live[&t].stride != 0 || !matches!(stride, Some(0 | 1)) {
+                remove(world, old);
+            } else if stride == Some(&0) {
+                self.covered.insert(t, old);
+            } else {
+                set_mask(world, &old, 16);
+                set_solid(world, &old, &self.solid);
+                for part in &old.parts {
+                    let mut entity = world.entity_mut(part.entity);
+                    entity.insert(visibility(&i.near, part.page, t, part.face, i.centre));
+                    if caster(t, i.centre) {
+                        entity.remove::<NotShadowCaster>();
+                    }
+                }
+                remove(world, self.live.insert(t, old).unwrap());
+            }
+        }
+    }
+
     fn advance(&mut self, world: &mut World, i: &mut Input) {
         if i.stop || i.reset.is_some() {
-            for (_, old) in std::mem::take(&mut self.live) {
+            for (_, old) in std::mem::take(&mut self.live)
+                .into_iter()
+                .chain(std::mem::take(&mut self.covered))
+            {
                 remove(world, old);
             }
             for (_, (old, _)) in std::mem::take(&mut self.fading) {
@@ -422,6 +481,7 @@ impl Horizon {
             for resident in self
                 .live
                 .values()
+                .chain(self.covered.values())
                 .chain(self.fading.values().map(|(r, _)| r))
             {
                 for part in &resident.parts {
@@ -448,7 +508,9 @@ impl Horizon {
             set_mask(world, old, cut + 16);
             true
         });
-        let Some(source) = &self.source else { return };
+        let Some(source) = self.source.clone() else {
+            return;
+        };
         let region = (i.centre, i.radius);
         let previous = self.region.map_or(i.centre, |r| r.0);
         let refresh = self.region != Some(region) || !i.changes.is_empty();
@@ -470,6 +532,7 @@ impl Horizon {
                 retain_detail(&mut wanted, &self.wanted, i.centre);
             }
             self.wanted = wanted;
+            self.uncover(world, i);
             self.running.retain(|t, (s, seen, _)| {
                 self.wanted.get(t) == Some(s) && sides(*t, i.centre, *s, SIDES_KEPT) & !*seen == 0
             });
@@ -552,7 +615,7 @@ impl Horizon {
             self.near.clone_from(&i.near);
         }
         let mut ready = Vec::new();
-        let end = Instant::now() + slice::SLICE;
+        let end = Instant::now() + slice::budget(self.settled, self.live.len(), self.wanted.len());
         let mut finished: Vec<_> = self
             .running
             .iter()
@@ -563,16 +626,17 @@ impl Horizon {
         let mut bytes = 0;
         for t in finished {
             let (stride, seen, job) = self.running.get_mut(&t).unwrap();
-            let gradual = self.settled && !edited(&self.live, t);
+            let gradual = !edited(&self.live, t);
             if let Some(parts) = job.poll(gradual.then_some(end)) {
-                bytes += parts.iter().map(|piece| piece.bytes).sum::<usize>();
-                ready.push((t, *stride, *seen, parts));
+                let size = parts.iter().map(|piece| piece.bytes).sum::<usize>();
+                bytes += size;
+                ready.push((t, *stride, *seen, size, parts));
                 if bytes >= UPLOAD_BYTES {
                     break;
                 }
             }
         }
-        for (t, stride, seen, parts) in ready {
+        for (t, stride, seen, bytes, parts) in ready {
             self.running.remove(&t);
             let mut entities = Vec::new();
             let fade = self
@@ -625,6 +689,7 @@ impl Horizon {
             if let Some(old) = self.live.insert(
                 t,
                 Resident {
+                    bytes,
                     stride,
                     sides: seen,
                     parts: entities,
@@ -633,6 +698,12 @@ impl Horizon {
                 if fade {
                     set_solid(world, &old, &self.material);
                     self.fading.insert(t, (old, 0.));
+                } else if cfg!(target_arch = "wasm32")
+                    && source.packed
+                    && stride == 0
+                    && old.stride == 1
+                {
+                    self.cover(world, t, old);
                 } else {
                     remove(world, old);
                 }
@@ -712,15 +783,64 @@ impl Horizon {
 // 5 for the block and 2 for the shade. See blocks.wesl.
 #[derive(Default)]
 struct Surface {
-    corners: Vec<u32>,
-    indices: Vec<u32>,
+    quads: Vec<[u32; 4]>,
 }
+
+fn orientation(corner: u32) -> u32 {
+    let tag = corner >> 22 & 7;
+    if tag < 6 {
+        tag
+    } else {
+        ((tag & 1) * 32 + (corner >> 25 & 31)) % 6
+    }
+}
+
+fn winding(start: u32, face: u32) -> [u32; 6] {
+    let order = if face & 1 != 0 {
+        [0, 1, 2, 0, 2, 3]
+    } else {
+        [0, 2, 1, 0, 3, 2]
+    };
+    order.map(|i| start + i)
+}
+
+const SHORT_QUADS: usize = (u16::MAX as usize + 1) / 4;
+
+// Four packed vertices and six indices per rectangle on the GPU.
+fn upload_bytes(count: usize) -> usize {
+    count * (16 + if count <= SHORT_QUADS { 12 } else { 24 })
+}
+
+// Generate indices only for the final rectangles, after splitting and welding.
+fn geometry(quads: Vec<[u32; 4]>) -> Mesh {
+    let count = quads.len();
+    let orders = quads
+        .iter()
+        .enumerate()
+        .map(|(i, q)| winding(i as u32 * 4, orientation(q[0])));
+    let indices = if count <= SHORT_QUADS {
+        Indices::U16(
+            orders
+                .map(|q| q.map(|i| i as u16))
+                .collect::<Vec<_>>()
+                .into_flattened(),
+        )
+    } else {
+        Indices::U32(orders.collect::<Vec<_>>().into_flattened())
+    };
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(CORNER, quads.into_flattened())
+    .with_inserted_indices(indices)
+}
+
 impl Surface {
     fn face(&mut self, lo: [i32; 3], hi: [i32; 3], face: usize, id: Block, shade: u32) {
         let axis = face / 2;
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
-        let start = self.corners.len() as u32;
         // Face values 6 and 7 encode sixty-four material/face variants without a larger vertex.
         let tag = if id <= 32 {
             face as u32 | u32::from(id & 31) << 3
@@ -735,26 +855,18 @@ impl Surface {
         }
         let base = (p[0] + 129 * (p[1] + 129 * p[2])) as u32 | code;
         let delta = |a: usize| ((hi[a] - lo[a]) * [1, 129, 16641][a]) as u32;
-        self.corners.extend([
+        let mut quad = [
             base,
             base + delta(u),
             base + delta(u) + delta(v),
             base + delta(v),
-        ]);
+        ];
         // The top corners follow the fluid level. Bottom edges meet the cell below.
         if (WATER..=32).contains(&id) && axis != 1 {
-            self.corners[start as usize] |= 3 << 30;
-            self.corners[start as usize + if axis == 0 { 3 } else { 1 }] |= 3 << 30;
+            quad[0] |= 3 << 30;
+            quad[if axis == 0 { 3 } else { 1 }] |= 3 << 30;
         }
-        self.wind(start, face);
-    }
-    fn wind(&mut self, start: u32, face: usize) {
-        let order = if face & 1 != 0 {
-            [0, 1, 2, 0, 2, 3]
-        } else {
-            [0, 2, 1, 0, 3, 2]
-        };
-        self.indices.extend(order.map(|i| start + i));
+        self.quads.push(quad);
     }
     /// Splits into square columns `width` blocks wide.
     fn split(self, width: i32) -> Vec<Self> {
@@ -764,35 +876,25 @@ impl Surface {
         let across = (WIDTH / width) as usize;
         let mut cells: Vec<Self> = default();
         cells.resize_with(across * across, default);
-        for quad in self.corners.as_chunks::<4>().0 {
+        for quad in self.quads {
             let [x, z] = [1, 16641].map(|unit| {
                 let at = |v: u32| (v & 0x3fffff) / unit % 129;
                 // A far wall on the edge counts as the next column's.
                 ((at(quad[0]) + at(quad[2])) as i32 / 2 / width).min(across as i32 - 1) as usize
             });
-            cells[z * across + x].quad(*quad);
+            cells[z * across + x].quads.push(quad);
         }
         cells
-    }
-    fn quad(&mut self, quad: [u32; 4]) {
-        let (tag, raw) = (quad[0] >> 22 & 7, quad[0] >> 25 & 31); // See `face`.
-        let face = if tag < 6 {
-            tag
-        } else {
-            ((tag & 1) * 32 + raw) % 6
-        };
-        self.wind(self.corners.len() as u32, face as usize);
-        self.corners.extend(quad);
     }
     /// Joins quads that share a whole edge and look the same into rectangles.
     /// Color comes from the world position, so the pixels don't change.
     fn weld(&mut self) {
-        let mut quads: Vec<[u32; 4]> = self.corners.as_chunks().0.to_vec();
+        let quads = &mut self.quads;
+        let mut starts = HashMap::with_capacity(quads.len());
         // Each quad's first edge, and the opposite one that can meet another's.
         for [a, b, c, d] in [[0, 1, 3, 2], [0, 3, 1, 2]] {
-            let mut starts: HashMap<_, _> = (quads.iter().enumerate())
-                .map(|(i, q)| ((q[a], q[b]), i))
-                .collect();
+            starts.clear();
+            starts.extend(quads.iter().enumerate().map(|(i, q)| ((q[a], q[b]), i)));
             for i in 0..quads.len() {
                 if starts.get(&(quads[i][a], quads[i][b])) != Some(&i) {
                     continue;
@@ -804,11 +906,6 @@ impl Surface {
             }
             quads.retain(|q| *q != [u32::MAX; 4]);
         }
-        self.corners.clear();
-        self.indices.clear();
-        for quad in quads {
-            self.quad(quad);
-        }
     }
     fn finish(
         mut self,
@@ -816,43 +913,34 @@ impl Surface {
         page: Option<Page>,
         face: usize,
         solid: bool,
-        parts: &mut Vec<Piece>,
+        parts: &mut Vec<Batch>,
     ) {
-        if self.indices.is_empty() {
+        if self.quads.is_empty() {
             return;
         }
         self.weld();
         let mut lo = [128; 3];
         let mut hi = [0; 3];
-        for &v in &self.corners {
-            let k = v & 0x3fffff;
-            for (i, val) in [k % 129, k / 129 % 129, k / 16641].into_iter().enumerate() {
-                lo[i] = lo[i].min(val);
-                hi[i] = hi[i].max(val);
+        for &[a, _, c, _] in &self.quads {
+            let xyz = |corner: u32| {
+                let k = corner & 0x3fffff;
+                [k % 129, k / 129 % 129, k / 16641]
+            };
+            let (min, max) = (xyz(a), xyz(c));
+            for i in 0..3 {
+                lo[i] = lo[i].min(min[i]);
+                hi[i] = hi[i].max(max[i]);
             }
         }
         let bounds = Aabb::from_min_max(
             Vec3::from_array(lo.map(|n| n as f32)) - Vec3::Y,
             Vec3::from_array(hi.map(|n| n as f32)),
         );
-        let bytes = self.corners.len() * 4
-            + self.indices.len() * if self.corners.len() <= 65536 { 2 } else { 4 };
-        let indices = if self.corners.len() <= 65536 {
-            Indices::U16(self.indices.into_iter().map(|i| i as u16).collect())
-        } else {
-            Indices::U32(self.indices)
-        };
-        let mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(CORNER, self.corners)
-        .with_inserted_indices(indices);
-        parts.push(Piece {
-            bytes,
+        parts.push(Batch {
+            bytes: upload_bytes(self.quads.len()),
             base,
             page,
-            mesh,
+            mesh: self.quads,
             bounds,
             face,
             solid,
@@ -1038,6 +1126,14 @@ impl Source {
         )
     }
     async fn build(&self, t: Tile, level: i32, sides: Sides, edits: &Edits) -> Vec<Piece> {
+        self.batches(t, level, sides, edits)
+            .await
+            .into_iter()
+            .map(Batch::render)
+            .collect()
+    }
+
+    async fn batches(&self, t: Tile, level: i32, sides: Sides, edits: &Edits) -> Vec<Batch> {
         let shown = |face: usize| sides >> face & 1 != 0;
         let [x, z] = t.map(|v| v * WIDTH);
         let mut parts = Vec::new();
@@ -1346,11 +1442,11 @@ impl Source {
                                         } else {
                                             (1, 1)
                                         };
-                                        out.corners[i + 2] += stride as u32 * delta;
-                                        out.corners[i + end] += stride as u32 * delta;
+                                        out.quads[i][2] += stride as u32 * delta;
+                                        out.quads[i][end] += stride as u32 * delta;
                                         run.0 = order;
                                     } else {
-                                        *run = (order, key, out.corners.len());
+                                        *run = (order, key, out.quads.len());
                                         out.face(
                                             [px, y, pz],
                                             [px + stride, end_y, pz + stride],
@@ -1439,6 +1535,57 @@ mod tests {
     }
 
     #[test]
+    fn covered_tiles_resume_without_new_meshes_and_edits_discard_them() {
+        let mut world = World::new();
+        let mut h = Horizon::default();
+        let mut input = Input::default();
+        let t = [1, 0];
+        let tile = |world: &mut World, stride, bytes| {
+            let entity = world.spawn((Visibility::Inherited, MeshTag::new(3))).id();
+            Resident {
+                stride,
+                bytes,
+                sides: ALL_SIDES,
+                parts: vec![Part {
+                    entity,
+                    face: 3,
+                    solid: false,
+                    page: None,
+                }],
+            }
+        };
+        let old = tile(&mut world, 1, 4096);
+        let kept = old.parts[0].entity;
+        h.cover(&mut world, t, old);
+        assert_eq!(world.get::<Visibility>(kept), Some(&Visibility::Hidden));
+        assert!(world.get::<NotShadowCaster>(kept).is_some());
+        let exact = tile(&mut world, 0, 8192);
+        let replaced = exact.parts[0].entity;
+        h.live.insert(t, exact);
+        h.wanted.insert(t, 0);
+        h.uncover(&mut world, &input);
+        assert_eq!(h.covered.len(), 1);
+        input.centre = [0, 0];
+        h.wanted.insert(t, 1);
+        h.uncover(&mut world, &input);
+        assert!(h.covered.is_empty());
+        assert!(world.get_entity(replaced).is_err());
+        assert_eq!(world.get::<Visibility>(kept), Some(&Visibility::Inherited));
+        assert!(world.get::<NotShadowCaster>(kept).is_none());
+        assert_eq!(world.get::<MeshTag>(kept).unwrap().value, 16);
+        let previous = h.live.insert(t, tile(&mut world, -1, 8192)).unwrap();
+        h.cover(&mut world, t, previous);
+        h.uncover(&mut world, &input);
+        assert!(world.get_entity(kept).is_err());
+        assert_eq!(h.live[&t].stride, -1);
+        let large = tile(&mut world, 1, 5 * 1024 * 1024);
+        let discarded = large.parts[0].entity;
+        h.cover(&mut world, t, large);
+        assert!(world.get_entity(discarded).is_err());
+        assert!(h.covered.is_empty());
+    }
+
+    #[test]
     fn near_tiles_split_into_columns_without_losing_a_face() {
         let mut surface = Surface::default();
         for (x, z) in [(0, 0), (31, 31), (32, 0), (64, 96), (127, 127)] {
@@ -1446,11 +1593,11 @@ mod tests {
                 surface.face([x, 5, z], [x + 1, 6, z + 1], face, 3, 0);
             }
         }
-        let quads = |s: &Surface| s.corners.as_chunks::<4>().0.to_vec();
+        let quads = |s: &Surface| s.quads.clone();
         let mut before = quads(&surface);
         let columns = surface.split(32);
         assert_eq!(columns.len(), 16);
-        assert_eq!(columns[0].corners.len() / 4, 12 - 2);
+        assert_eq!(columns[0].quads.len(), 12 - 2);
         let mut after: Vec<_> = columns.iter().flat_map(quads).collect();
         before.sort_unstable();
         after.sort_unstable();
@@ -1478,12 +1625,10 @@ mod tests {
         }
         let cells = |surface: &Surface| {
             let mut cells = Vec::new();
-            for (quad, order) in
-                (surface.corners.as_chunks::<4>().0.iter()).zip(surface.indices.as_chunks::<6>().0)
-            {
+            for quad in &surface.quads {
                 let at = |v: u32| [0, 1, 2].map(|a| (v & 0x3fffff) / [1, 129, 16641][a] % 129);
                 let (lo, hi) = (at(quad[0]), at(quad[2]));
-                let back = order[1] % 4 == 2;
+                let back = winding(0, orientation(quad[0]))[1] == 2;
                 for x in lo[0]..hi[0].max(lo[0] + 1) {
                     for y in lo[1]..hi[1].max(lo[1] + 1) {
                         for z in lo[2]..hi[2].max(lo[2] + 1) {
@@ -1495,15 +1640,16 @@ mod tests {
             cells.sort_unstable();
             cells
         };
-        let (before, quads) = (cells(&surface), surface.corners.len() / 4);
+        let (before, quads) = (cells(&surface), surface.quads.len());
         surface.weld();
         assert_eq!(cells(&surface), before);
-        assert!(surface.corners.len() / 4 * 10 < quads);
+        assert!(surface.quads.len() * 10 < quads);
+        let mesh = geometry(surface.quads);
         assert!(
-            surface
-                .indices
+            mesh.indices()
+                .unwrap()
                 .iter()
-                .all(|&i| (i as usize) < surface.corners.len())
+                .all(|i| i < mesh.count_vertices())
         );
     }
 
@@ -1642,16 +1788,33 @@ mod tests {
         source.above = Some(graph);
         let original = built(source.build(tile, 1, ALL_SIDES, &edits));
         source.above = Some(Arc::new(restored));
-        let remote = built(source.build(tile, 1, ALL_SIDES, &edits));
-        let bytes = wire::encode(&remote).unwrap();
+        let remote = source.batches(tile, 1, ALL_SIDES, &edits);
+        let bytes = wire::encode(&check_ready(&mut std::pin::pin!(remote)).unwrap());
         assert!(!bytes.is_empty());
         assert!(wire::decode(&bytes[..bytes.len() - 1]).is_none());
         let decoded = wire::decode(&bytes).unwrap();
-        assert_eq!(wire::encode(&original), wire::encode(&decoded));
-        assert_eq!(
-            original.iter().map(|p| p.bytes).sum::<usize>(),
-            decoded.iter().map(|p| p.bytes).sum::<usize>()
-        );
+        assert_eq!(original.len(), decoded.len());
+        for (before, after) in original.iter().zip(decoded) {
+            assert_eq!(before.bytes, after.bytes);
+            assert_eq!(
+                (before.base, before.page, before.solid, before.face),
+                (after.base, after.page, after.solid, after.face)
+            );
+            assert_eq!(before.bounds.center, after.bounds.center);
+            assert_eq!(before.bounds.half_extents, after.bounds.half_extents);
+            assert_eq!(before.mesh.attribute(CORNER), after.mesh.attribute(CORNER));
+            assert_eq!(before.mesh.indices(), after.mesh.indices());
+        }
+    }
+
+    #[test]
+    fn local_slices_shorten_as_the_view_fills() {
+        let sparse = slice::budget(false, 4, 9);
+        let filling = slice::budget(false, 5, 9);
+        let steady = slice::budget(true, 9, 9);
+        assert!(sparse > filling && filling > steady && !steady.is_zero());
+        assert_eq!(slice::budget(false, 4, 8), filling);
+        assert_eq!(slice::budget(true, 1, 9), steady);
     }
 
     #[test]
@@ -1752,6 +1915,8 @@ mod tests {
         for x in 256..260 {
             for z in 256..260 {
                 let wanted = plan([x, z], 48, SIZE);
+                // Only exact tiles can hold a covered mesh.
+                assert_eq!(wanted.values().filter(|&&s| s == 0).count(), 4);
                 for dx in -2..=2 {
                     for dz in -2..=2 {
                         assert_eq!(wanted.get(&tile([x + dx, 0, z + dz])), Some(&0));
@@ -1822,7 +1987,7 @@ mod tests {
         for face in [0, 1, 4, 5] {
             let mut surface = Surface::default();
             surface.face([0, 127, 0], [1, 128, 1], face, 32, 0);
-            for v in surface.corners {
+            for v in surface.quads.into_flattened() {
                 let y = (v & 0x3fffff) / 129 % 129;
                 assert_eq!((v >> 25) & 31, 0);
                 assert_eq!(v >> 30, if y == 127 { 3 } else { 0 });

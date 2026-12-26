@@ -16,7 +16,7 @@ impl Source {
         level: i32,
         sides: Sides,
         edits: &Edits,
-        parts: &mut Vec<Piece>,
+        parts: &mut Vec<Batch>,
     ) {
         let span = [worldgen::LAND, self.size[1] - 1];
         let changed = edits.iter().any(|(p, _)| p[1] >= span[0]);

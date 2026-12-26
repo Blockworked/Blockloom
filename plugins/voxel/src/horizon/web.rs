@@ -98,8 +98,8 @@ fn run(config: Option<Vec<u8>>, input: &[u8]) -> Option<Vec<u8>> {
     let (tile, stride, sides, edits): (Tile, i32, Sides, Edits) =
         serde_json::from_slice(input).ok()?;
     SOURCE.with_borrow(|cached| {
-        let build = cached.as_ref()?.build(tile, stride, sides, &edits);
+        let build = cached.as_ref()?.batches(tile, stride, sides, &edits);
         let pieces = check_ready(&mut std::pin::pin!(build))?;
-        super::wire::encode(&pieces)
+        Some(super::wire::encode(&pieces))
     })
 }

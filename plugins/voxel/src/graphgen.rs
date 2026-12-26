@@ -761,8 +761,20 @@ impl Graph {
         p: [f64; 3],
         cache: &mut Cache,
     ) -> (Option<usize>, Option<Block>) {
-        let owner = plan.iter().position(|(_, weights)| {
-            weights
+        self.owner_from(plan, near, p, cache, 0)
+    }
+
+    fn owner_from(
+        &self,
+        plan: &Plan,
+        near: &Near,
+        p: [f64; 3],
+        cache: &mut Cache,
+        first: usize,
+    ) -> (Option<usize>, Option<Block>) {
+        let owner = (first..plan.len()).find(|&d| {
+            plan[d]
+                .1
                 .iter()
                 .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, cache))
                 .sum::<f64>()
