@@ -1,5 +1,6 @@
 mod cost;
 mod queries;
+mod view;
 
 use super::*;
 use crate::doorways::DoorProxy;
@@ -1824,4 +1825,56 @@ fn link_refresh_tracks_room_transforms_edits_and_removals() {
     check(world, shifted);
     world.despawn(vault);
     check(world, None);
+}
+
+#[test]
+fn the_3d_doorways_sample_sends_one_crate_both_ways_after_pack_loading() {
+    use blockloom_core::pack::GamePack;
+    let p = blockloom_core::physics::sample::build("doorways", "Relay", Mode::ThreeD).unwrap();
+    let saved = serde_json::to_string(&GamePack::new(p)).unwrap();
+    let p = GamePack::from_json(&saved, "3D relay").unwrap().project;
+    let name = p
+        .actors
+        .iter()
+        .find(|a| a.name == "Crate")
+        .unwrap()
+        .id
+        .clone();
+    let mut app = run(p);
+    let original = id(&app, &name);
+    let press = |app: &mut App, key: &str| {
+        app.world_mut()
+            .non_send_mut::<Engine>()
+            .fire(blockloom_core::vm::Event::Key(key.into()));
+    };
+    app.update();
+    for _ in 0..2 {
+        for (go, retract) in [("d", "a"), ("s", "w")] {
+            press(&mut app, go);
+            let mut in_shaft = go == "s";
+            let mut crossings = 0;
+            for tick in 0..165 {
+                app.update();
+                let p = pos(&app, &name);
+                assert!(p.z.abs() < 0.025, "{go} {tick} {p:?}");
+                if (p.x > 0.) != in_shaft {
+                    in_shaft = !in_shaft;
+                    crossings += 1;
+                }
+                if in_shaft {
+                    assert!((p.x - 3.).abs() < 0.025 && p.y >= -3., "{go} {tick} {p:?}");
+                } else {
+                    assert!(p.y.abs() < 0.025 && p.x <= -0.5, "{go} {tick} {p:?}");
+                }
+            }
+            assert_eq!(crossings, 1, "{go}");
+            assert_eq!(id(&app, &name), original);
+            let p = pos(&app, &name);
+            assert!(if go == "d" { p.y > 1. } else { p.x < -4.5 }, "{go} {p:?}");
+            press(&mut app, retract);
+        }
+        for _ in 0..80 {
+            app.update();
+        }
+    }
 }

@@ -600,6 +600,12 @@ cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignore
 
 ### 3D room faces
 
+Choose 3D and the Doorways template to try a wall-to-floor crossing.
+Press D to push the crate through the hall's right wall and up the shaft.
+Press A to pull back the teal paddle. S sends the crate back through the
+floor, then W retracts the violet paddle for another pass. Both tracks use
+zero gravity. The two paddles use ordinary glide blocks and kinematic bodies.
+
 Set `room.doorway_3d.to` to another room's actor id. One link works both ways.
 The default opening is 2 m wide and 3 m high. The offsets are in metres from
 each face centre, along positive world axes. Right and Left use Z and Y,

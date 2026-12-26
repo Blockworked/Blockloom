@@ -1333,7 +1333,7 @@ A 2D world starts it with its own defaults.
 | `room.doorway.to_edge` | one of `Right`, `Left`, `Top`, `Bottom` |  | The edge of the other room it comes out of. |
 | `room.doorway.to_offset` | number |  | World units along that edge from its middle, towards the right or up. |
 | `room.doorway.width` | number from 1 |  | World units across the opening. |
-| `room.doorway_3d` | record |  | **Doorway** 3D only. A rectangular opening into another room. 3D only. |
+| `room.doorway_3d` | record |  | **Doorway** 3D only. A rectangular opening into another room. |
 | `room.doorway_3d.to` | actor |  | Destination room. Leave empty to disable the link. |
 | `room.doorway_3d.face` | one of `Right`, `Left`, `Top`, `Bottom`, `Front`, `Back` |  | Face of this room. |
 | `room.doorway_3d.offset` | list of number |  | Offset from the face centre, along the horizontal and vertical world axes of the face. |

@@ -954,7 +954,7 @@ pub struct RoomSpec {
     #[schema(only_2d)]
     #[serde(skip_serializing_if = "RoomDoorway::is_default")]
     pub doorway: RoomDoorway,
-    /// A rectangular opening into another room. 3D only.
+    /// A rectangular opening into another room.
     #[schema(only_3d, label = "Doorway")]
     #[serde(skip_serializing_if = "RoomDoorway3::is_default")]
     pub doorway_3d: RoomDoorway3,
