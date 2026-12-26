@@ -819,3 +819,28 @@ read 1, 9 and 1. Redefining ID 1 in place gives 1, 1 and 1. Only the
 first project should show a warning. Check the spelling and both IDs
 in Block shapes. The registry tests also cover typed defaults, invalid
 properties, reversed order, distinct Unicode names and implicit levels.
+
+Confirmed in the installed Linux GPUI editor. Both projects saved and
+passed Problems. Only ID 9 showed the warning in Block shapes. In Play,
+an input action recorded all three IDs in a marker. The two sequences
+matched the native test, including after the warning was added. The
+graph files were identical and both used generator `14b38104645bb108`.
+
+## Generated gates and trees
+
+Use [the grove](../plugins/voxel/samples/signed-dock/README.md#generate-a-grove-and-two-gates)
+and run `cargo test --locked -p blockloom-voxel --test edit_terrain -- grove::`.
+For seed 7, compare 256 heights, 256 top materials and three 256-cell
+slices with a fresh game. The second seed changes the heights. The edit
+test combines the gate cap, tree and pit in one stroke. It checks Undo,
+Redo, a refused edit after eviction and restore in a fresh plugin instance.
+Reordering the block set and changing a color keep the old gate usable.
+Reassigning a wedge's numeric ID refuses the save without replacing land.
+
+The installed Linux GPUI editor and packaged game used generator
+`783397d8d912843e`. The Z -7 preview matched both roof slopes (47, 45),
+the corner (43), the doorway (0) and both biomes (3, 4). In Play, L and
+P removed the cap and tree, two Undos restored them and two Redos removed
+them again. After the F flight the hole and cut stayed visible. The
+standalone game reopened those edits and closed with the same 3,868
+bytes in its version 5 save, including 127 air overrides on three pages.

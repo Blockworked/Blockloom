@@ -244,7 +244,7 @@ def make(process, args):
         "max_pages": 12, "pages_per_tick": 4, "stream_center": [-0.5, 2, 6.5],
         "render_distance": 32, "distant_chunks": args.far, "visual_lod": args.far > 0,
         "lighting": False, "ticks": False, "persistent": True, "save_slot": "dock",
-        "edits": terrain(args.control),
+        "edits": [] if args.grove else terrain(args.control),
     }
     if not args.control:
         settings["block_set"] = "assets/blocks/dock.blockset"
@@ -255,6 +255,13 @@ def make(process, args):
                         "layer": "translucent", "fluid": {"rate": 4}}),
         ]
         settings["ticks"] = args.ticks
+    if args.grove:
+        world = folder / "assets/worlds/grove.blockgen"
+        world.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(HERE / "grove.blockgen", world)
+        settings.update(preset="graph", worldgen_file="assets/worlds/grove.blockgen",
+                        min_cell=[-128, -32, -128], size=[256, 64, 256], vertical_radius=1,
+                        max_pages=24, seed=args.seed, save_slot="grove")
     if args.scanner:
         settings["blocks"].extend([
             json.dumps({"name": "marker", "id": 50, "color": "#20978E",
@@ -266,7 +273,7 @@ def make(process, args):
     if args.lan:
         sh("set-multiplayer", settings={"enabled": True, "max_guests": 2, "announce": False})
         settings["max_pages"] = 36
-    if args.survey:
+    if args.survey and not args.grove:
         settings["size"][1] = 160
     if args.bridge:
         settings["edits"].extend([
@@ -351,7 +358,17 @@ def make(process, args):
             ("Cut two holes", "K", [stroke({"op": "remove", "cell": [-6, 0, 4]},
                                              {"op": "remove", "cell": [2, 0, 4]})]),
         ])
-    if args.survey:
+    if args.grove:
+        bindings = [
+            ("Edit gate", "L", [stroke({"op": "remove", "cell": [0, 7, -7]})]),
+            ("Clear tree and dig", "P", [stroke(
+                {"op": "box", "cell": [-10, -1, -11], "end": [-6, 8, -7], "material": "air"})]),
+            ("Undo stroke", "U", [run("voxel_history", "undo")]),
+            ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+            ("Survey the coast", "F", flight(False)),
+            ("Look down from above", "V", flight(True)),
+        ]
+    elif args.survey:
         bindings.extend([
             ("Survey the coast", "F", flight(False)),
             ("Look down from above", "V", flight(True)),
@@ -401,6 +418,8 @@ def main():
     parser.add_argument("--shell", default=os.getenv("BLOCKLOOM_SHELL", "blockloom-shell"))
     parser.add_argument("--name", default="Signed dock")
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
+    parser.add_argument("--grove", action="store_true", help="Generate a grove and gates from an editable terrain graph")
+    parser.add_argument("--seed", type=int, help="Set the grove seed (default 7)")
     parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
     parser.add_argument("--survey", action="store_true", help="Fly across signed sections and return to the dock")
     parser.add_argument("--bridge", action="store_true", help="Send a courier across an editable bridge")
@@ -415,6 +434,12 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.grove and (args.control or args.chart or args.lan or args.bridge or args.lighting or args.scanner):
+        parser.error("Grove needs its own project: omit other fixture modes")
+    if args.seed is not None and (not args.grove or not -(2**31) <= args.seed < 2**31):
+        parser.error("Invalid seed: use --grove and a signed 32-bit integer")
+    if args.seed is None:
+        args.seed = 7
     if args.lan and args.control:
         parser.error("The LAN placement uses authored shapes: omit --control")
     if args.bridge and args.control:

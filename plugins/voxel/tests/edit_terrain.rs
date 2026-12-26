@@ -4,6 +4,8 @@
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{native::NativeModule, services::HostServices};
 use serde_json::{Value, json};
+#[path = "edit_terrain/grove.rs"]
+mod grove;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},

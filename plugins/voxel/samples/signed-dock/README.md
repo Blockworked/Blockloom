@@ -29,6 +29,26 @@ Use `--simulation 1 --detail 3 --far 6` to set the three
 explicitly. The dock is only 256 cells wide. Its edited sections always
 keep full geometry, even at the maximum `--far 256`.
 
+## Generate a grove and two gates
+
+Add `--grove --name Grove` to the setup command. This creates a
+[terrain graph](grove.blockgen) and uses it for the whole world. Try
+`--seed 23` with another project name for a different set of tree heights.
+The default seed is 7. Enable `--far 6` to see the other gate across
+the beach.
+
+Open World generation and leave File, Text and Preview seed empty. Run a
+map from X -11 to 5 and Z -12 to 4. The upper limits are exclusive. A
+slice at Z -7 from Y -4 to 12 shows the first gate across the boundary
+between grass and sand. The wedge blocks on its roof face opposite ways.
+The second gate stands at (32, 1, 64).
+
+In Play, **L** removes the orange corner over the first gate. **P** clears
+the tree at (-8, 1, -9) and digs two layers below it. **U** and **Y** undo
+and redo one stroke. **F** flies out and back. On return and after reopening,
+the gate and pit retain the edits. A new graph preview always shows the
+original trees and gates. It samples the generator without player saves.
+
 ## Check the distant view
 
 Create a project with `--survey --far 6`. Face forward at spawn. F flies
