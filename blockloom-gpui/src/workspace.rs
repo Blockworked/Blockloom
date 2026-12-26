@@ -3,11 +3,13 @@ mod brush;
 mod dock_tree;
 mod docking;
 mod layout;
+mod menus;
 pub(crate) use dock_tree::{
     DockEdge, DockNode, DockState, FloatingWindow, Home, PanelId, PanelLocation, ResolvedDock,
     SplitAxis,
 };
 pub(crate) use docking::handle;
+use menus::Menu;
 mod diagnostics;
 mod plugin_tools;
 mod scenes;
@@ -87,7 +89,7 @@ pub struct Panels {
     code: f64,
     code_limits: (f64, f64),
     game: f64,
-    width: f64,
+    pub width: f64,
 }
 
 impl Panels {
@@ -133,7 +135,7 @@ impl Panels {
                 ws.layout
                     .widths
                     .palette
-                    .unwrap_or_else(|| (code * 0.42).round().min(304.)),
+                    .unwrap_or_else(|| (code * 0.5).round().min(304.)),
                 palette_limits.0,
                 palette_limits.1,
             )
@@ -189,6 +191,7 @@ pub(super) fn tool_with_id(
     text: bool,
 ) -> Stateful<Div> {
     let hover = kit.c("hover");
+    let focus = kit.c("accent");
     let theme = kit.clone();
     div()
         .id(id)
@@ -204,12 +207,18 @@ pub(super) fn tool_with_id(
         .cursor_pointer()
         .text_size(px(12.))
         .when(selected, |s| {
-            s.bg(kit.c("hover"))
+            s.bg(kit.c("selection"))
                 .text_color(kit.c("text"))
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .hover(move |s| s.bg(hover))
-        .child(frame::icon(kit, glyph, 16., "text"))
+        .focus_visible(move |s| s.border_1().border_color(focus))
+        .child(frame::icon(
+            kit,
+            glyph,
+            16.,
+            if selected { "accent" } else { "text" },
+        ))
         .when(text, |s| s.px_2().child(label))
         .when(!text, |s| {
             s.w(px(30.))
@@ -233,9 +242,10 @@ pub(crate) fn tab(kit: &Kit, id: impl Into<ElementId>, active: bool) -> Stateful
         .text_size(px(12.))
         .cursor_pointer()
         .text_color(kit.c(if active { "text" } else { "textDim" }))
-        .border_t_2()
+        .aria_selected(active)
+        .border_b_2()
         .border_color(if active {
-            kit.c("text")
+            kit.c("accent")
         } else {
             transparent_black().into()
         })
@@ -342,6 +352,21 @@ impl Scene {
     }
 }
 
+fn project_status(state: &Value) -> (&'static str, &'static str) {
+    let sync = &state["sync"];
+    if sync["stale"] == true {
+        ("Changed on disk", "warning")
+    } else if sync["dirty"] == true {
+        ("Unsaved changes", "textDim")
+    } else if state["coedit"]["role"] == "guest" {
+        ("Shared project", "textDim")
+    } else if sync["dirty"] == false {
+        ("Saved locally", "textDim")
+    } else {
+        ("", "textDim")
+    }
+}
+
 impl Editor {
     pub(super) fn editing_scene_field(&self, window: &Window, cx: &App) -> bool {
         let scene = &self.workspace.scene;
@@ -412,6 +437,37 @@ impl Editor {
         cx.notify();
     }
 
+    pub(crate) fn swap_sidebars(&mut self, cx: &mut Context<Self>) {
+        self.workspace.dock.state.swap_sidebars();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = !self.workspace.code_shown();
+        if hidden {
+            self.show_tab(Tab::Code, window, cx);
+        }
+        let size = window.viewport_size();
+        let layout = Panels::new(
+            f64::from(size.width) - 2. * frame::inset(window),
+            f64::from(size.height),
+            &self.workspace,
+            &self.palette_width,
+            &|panel| self.panel_available(panel),
+        );
+        self.workspace.palette = Some(hidden || layout.palette == 0.);
+        if layout.code < 370. && self.workspace.split {
+            if layout.center >= 370. + DIVIDER + 220. {
+                self.workspace.split_width = Default::default();
+                self.workspace.layout.widths.split = Some(400.);
+            } else {
+                self.workspace.split = false;
+                self.show_tab(Tab::Code, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.split = !self.workspace.split;
         let tab = if self.workspace.editor_shown() {
@@ -438,6 +494,7 @@ impl Editor {
         let coedit = &self.state["coedit"];
         let button = |label: &'static str, glyph: &str, id: &'static str| {
             tool(kit, label, glyph, false, true)
+                .tab_index(0)
                 .on_click(cx.listener(move |this, _, window, cx| this.run_action(id, window, cx)))
         };
         match coedit["role"].as_str() {
@@ -450,9 +507,13 @@ impl Editor {
                     1 => "1 editing with you",
                     _ => "Editing together",
                 };
-                row.child(tool(kit, label, "radio", true, true).on_click(cx.listener(
-                    |this, _, window, cx| this.run_action("editor.shareEdit", window, cx),
-                )))
+                row.child(
+                    tool(kit, label, "radio", true, true)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_action("editor.shareEdit", window, cx)
+                        })),
+                )
                 .child(button("Stop sharing", "unplug", "stop_edit"))
             }
             Some(_) => {
@@ -468,107 +529,182 @@ impl Editor {
         .child(divider(kit))
     }
 
+    fn search_commands(&self, room: f64, cx: &Context<Self>) -> Stateful<Div> {
+        let kit = &self.kit;
+        let binding = self
+            .shortcuts
+            .keys("editor.palette")
+            .iter()
+            .min_by_key(|s| s.len())
+            .cloned();
+        let hover = kit.c("hover");
+        let focus = kit.c("accent");
+        let button = div()
+            .id("command-search")
+            .role(Role::Button)
+            .aria_label("Search commands")
+            .tab_index(0)
+            .cursor_pointer()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(7.))
+            .h(px(31.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(kit.c("borderSoft"))
+            .bg(kit.c("field"))
+            .text_color(kit.c("textDim"))
+            .text_size(px(13.))
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(focus))
+            .child(frame::icon(kit, "search", 15., "textDim"))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.run_action("editor.palette", window, cx)),
+            );
+        if room < 750. {
+            let kit = kit.clone();
+            return button
+                .w(px(31.))
+                .tooltip(move |_, cx| cx.new(|_| Tip(kit.clone(), "Search commands")).into());
+        }
+        button
+            .px_2()
+            .child("Search commands")
+            .when_some(binding, |b, keys| {
+                b.aria_keyshortcuts(keys.clone()).when(room >= 840., |b| {
+                    b.child(
+                        div()
+                            .ml_2()
+                            .max_w(px(75.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .child(keys),
+                    )
+                })
+            })
+    }
+
     fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
         let name = self.state["project"]["name"]
             .as_str()
             .unwrap_or("Blockloom")
             .to_owned();
+        let running = self.state["running"] == true;
+        let paused = running && self.state["paused"] == true;
+        let width = f64::from(window.viewport_size().width)
+            - 2. * frame::inset(window)
+            - if frame::client(window) { 134. } else { 0. };
+        let close = self.game.is_some() && (width >= 600. || !running);
+        // Reserve the title drag area and playback before expanding optional controls.
+        let mut room =
+            width - 33. * [close, running, paused].into_iter().filter(|v| *v).count() as f64;
+        let sharing = !self.state["coedit"].is_null();
+        let collaboration = room >= if sharing { 830. } else { 1130. };
+        if collaboration {
+            room -= if sharing { 280. } else { 210. };
+        }
+        let (status, tone) = project_status(&self.state);
         let mut row = div()
             .h(px(frame::HEADER))
             .flex_none()
             .flex()
             .items_center()
             .gap(px(3.))
-            .pl_4()
+            .pl(px(if room >= 560. { 16. } else { 8. }))
             .pr_2()
             .bg(kit.c("panel"))
             .border_b_1()
             .border_color(kit.c("borderSoft"))
-            .child(frame::logo(window))
-            .child(divider(kit))
+            .when(room >= 560., |r| {
+                r.child(frame::logo(window)).child(divider(kit))
+            })
             .child(
-                tool(kit, "All projects", "folder-open", false, false).on_click(
-                    cx.listener(|this, _, _, cx| this.request("close_project", json!({}), cx)),
-                ),
+                tool(kit, "All projects", "folder-open", false, false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_action("close_project", window, cx)
+                    })),
             )
             .child(
                 frame::drag_area(window, self.moving.clone()).child(
                     div()
-                        .truncate()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                ),
-            );
-        row = row
-            .child(
-                tool(kit, "Command palette", "search", false, false).on_click(
-                    cx.listener(|this, _, window, cx| this.open_commands(false, window, cx)),
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .line_height(px(17.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .when(room >= 440., |title| {
+                            title.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(kit.c(tone))
+                                    .child(status),
+                            )
+                        }),
                 ),
             )
-            .child(
-                tool(kit, "Project settings", "settings", false, false).on_click(
-                    cx.listener(|this, _, window, cx| this.open_project_settings(window, cx)),
-                ),
-            )
+            .child(self.menu_button(Menu::Project, cx))
+            .child(self.menu_button(Menu::Create, cx))
+            .child(self.search_commands(room, cx))
             .child(divider(kit));
-        for (name, label, glyph, enabled) in [
-            ("undo", "Undo", "undo-2", self.state["can_undo"] == true),
-            ("redo", "Redo", "redo-2", self.state["can_redo"] == true),
-            ("save_project", "Save", "save", true),
+
+        for (id, label, glyph, minimum) in [
+            ("undo", "Undo", "undo-2", 500.),
+            ("redo", "Redo", "redo-2", 500.),
+            ("save_project", "Save", "save", 440.),
+            ("editor.build", "Build", "package", 645.),
+            ("editor.publish", "Publish", "upload", 645.),
         ] {
+            if room < minimum || (id == "editor.publish" && !crate::publish::enabled()) {
+                continue;
+            }
+            let enabled = crate::commands::enabled(id, &self.state, self.game.is_some());
+            let labeled = room >= 935. && matches!(id, "editor.build" | "editor.publish");
             row = row.child(
-                tool(kit, label, glyph, false, false)
+                tool(kit, label, glyph, false, labeled)
                     .when(!enabled, |b| b.opacity(0.38).cursor(CursorStyle::Arrow))
                     .when(enabled, |b| {
-                        b.on_click(
-                            cx.listener(move |this, _, _, cx| this.request(name, json!({}), cx)),
+                        b.tab_index(0).on_click(
+                            cx.listener(move |this, _, window, cx| this.run_action(id, window, cx)),
                         )
                     }),
             );
         }
-        row = row
-            .child(
-                tool(kit, "Build a game", "package", false, false)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_build(window, cx))),
-            )
-            .when(crate::publish::enabled(), |row| {
-                row.child(
-                    tool(
-                        kit,
-                        "Publish to Loom",
-                        "upload",
-                        false,
-                        window.viewport_size().width >= px(1240.),
-                    )
-                    .when(self.state["running"] == true, |b| {
-                        b.opacity(0.38).cursor(CursorStyle::Arrow)
-                    })
-                    .when(self.state["running"] != true, |b| {
-                        b.on_click(cx.listener(|this, _, window, cx| this.open_publish(window, cx)))
-                    }),
-                )
-            })
-            .child(divider(kit));
-        if window.viewport_size().width >= px(1120.) {
+        if room >= 440. {
+            row = row.child(divider(kit));
+        }
+        if collaboration {
             row = self.coedit_tools(row, cx);
         }
-        if self.game.is_some() {
-            row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.close_runtime(window, cx);
-                }),
-            ));
+        if close {
+            row = row.child(
+                tool(kit, "Close game", "monitor-x", false, false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_action("close_runtime", window, cx)
+                    })),
+            );
         }
-        let running = self.state["running"] == true;
+        if paused {
+            row = row.child(
+                tool(kit, "Step", "step-forward", false, false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_action("step_project", window, cx)
+                    })),
+            );
+        }
         if running {
-            let paused = self.state["paused"] == true;
-            if paused {
-                row = row.child(tool(kit, "Step", "step-forward", false, false).on_click(
-                    cx.listener(|this, _, _, cx| this.request("step_project", json!({}), cx)),
-                ));
-            }
             row = row.child(
                 tool(
                     kit,
@@ -577,21 +713,24 @@ impl Editor {
                     false,
                     false,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.request("pause_project", json!({"paused":!paused}), cx)
-                })),
+                .tab_index(0)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.run_action("editor.pause", window, cx)),
+                ),
             );
         }
         let label = if running { "Stop" } else { "Play" };
-        let hover = if running {
-            kit.c("dangerBorder")
+        let hover = kit.c(if running {
+            "dangerBorder"
         } else {
-            kit.c("text").opacity(0.88)
-        };
+            "accentHover"
+        });
+        let focus = kit.c("text");
         let play = div()
             .id(label)
             .role(Role::Button)
             .aria_label(label)
+            .tab_index(0)
             .flex_none()
             .flex()
             .items_center()
@@ -599,36 +738,44 @@ impl Editor {
             .gap(px(6.))
             .w(px(78.))
             .h(px(32.))
-            .rounded(px(7.))
+            .rounded(px(6.))
             .cursor_pointer()
             .text_size(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
-            .bg(kit.c(if running { "dangerBackground" } else { "text" }))
-            .text_color(if running {
-                kit.c("danger")
+            .border_1()
+            .border_color(kit.c(if running { "dangerBorder" } else { "accent" }))
+            .bg(kit.c(if running {
+                "dangerBackground"
             } else {
-                kit.c("panel")
-            })
+                "accent"
+            }))
+            .text_color(if running { kit.c("danger") } else { white() })
             .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(focus))
             .child(frame::icon(
                 kit,
                 if running { "square" } else { "play" },
                 15.,
-                if running { "danger" } else { "panel" },
+                if running { "danger" } else { "#ffffff" },
             ))
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| {
-                if running {
-                    this.request("stop_project", json!({}), cx);
-                } else {
-                    this.play(window, cx);
-                }
+                this.run_action(
+                    if running {
+                        "stop_project"
+                    } else {
+                        "run_project"
+                    },
+                    window,
+                    cx,
+                );
             }));
         frame::finish_header(row.child(play), kit, window)
     }
 
     fn tabs(&self, layout: &Panels, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
+        let width = layout.width;
         let mut row = div()
             .flex_none()
             .h(px(TABS as f32))
@@ -644,16 +791,28 @@ impl Editor {
                 || (self.workspace.split
                     && self.workspace.editor_shown()
                     && matches!(tab, Tab::Game | Tab::Code));
+            let tip = match tab {
+                Tab::Code => "Edit blocks for the selected actor",
+                Tab::Game => "Arrange actors and edit the scene",
+                Tab::Interface => "Design menus and game screens",
+                Tab::Devices => "Run on Android devices and emulators",
+            };
+            let theme = kit.clone();
             row = row.child(
                 self::tab(kit, label, active)
                     .aria_label(label)
-                    .px(px(if layout.width < 780. { 7. } else { 12. }))
-                    .child(frame::icon(
-                        kit,
-                        glyph,
-                        16.,
-                        if active { "text" } else { "textDim" },
-                    ))
+                    .aria_description(tip)
+                    .tooltip(move |_, cx| cx.new(|_| Tip(theme.clone(), tip)).into())
+                    .px(px(if width < 980. { 7. } else { 12. }))
+                    .text_size(px(13.))
+                    .when(width >= 730., |t| {
+                        t.child(frame::icon(
+                            kit,
+                            glyph,
+                            16.,
+                            if active { "accent" } else { "textDim" },
+                        ))
+                    })
                     .child(label)
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)),
@@ -661,55 +820,111 @@ impl Editor {
             );
         }
         if self.workspace.editor_shown() {
-            row = row.child(divider(kit)).child(
-                tool(
-                    kit,
-                    "Split Code and Game",
+            row = row.child(divider(kit));
+            for (id, label, glyph, active, labeled) in [
+                (
+                    "editor.split",
+                    "Split",
                     "columns-2",
                     self.workspace.split,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
-            );
+                    width >= 900.,
+                ),
+                (
+                    "editor.actors",
+                    "Actors",
+                    "panel-left",
+                    self.panel_visible_anywhere(&PanelId::Actors),
+                    width >= 1020.,
+                ),
+                (
+                    "editor.blocks",
+                    "Blocks",
+                    "panels-top-left",
+                    layout.palette > 0.,
+                    width >= 900.,
+                ),
+                (
+                    "editor.inspector",
+                    "Inspector",
+                    "sliders-horizontal",
+                    self.panel_visible_anywhere(&PanelId::Inspector),
+                    width >= 1020.,
+                ),
+            ] {
+                if id == "editor.blocks" && (!self.workspace.code_shown() || self.editor.is_none())
+                {
+                    continue;
+                }
+                let tip = match id {
+                    "editor.split" if active => "Close split view",
+                    "editor.split" => "Split Code and Game",
+                    "editor.blocks" if active => "Hide Blocks",
+                    "editor.blocks" => "Show Blocks",
+                    "editor.actors"
+                        if self.workspace.dock.windows.contains_key(&PanelId::Actors) =>
+                    {
+                        "Dock Actors"
+                    }
+                    "editor.actors" if active => "Hide Actors",
+                    "editor.actors" => "Show Actors",
+                    "editor.inspector"
+                        if self
+                            .workspace
+                            .dock
+                            .windows
+                            .contains_key(&PanelId::Inspector) =>
+                    {
+                        "Dock Inspector"
+                    }
+                    "editor.inspector" if active => "Hide Inspector",
+                    "editor.inspector" => "Show Inspector",
+                    _ => label,
+                };
+                let theme = kit.clone();
+                row = row.child(
+                    tool_with_id(
+                        kit,
+                        id,
+                        if labeled { label } else { tip },
+                        glyph,
+                        active,
+                        labeled,
+                    )
+                    .tab_index(0)
+                    .aria_label(tip)
+                    .aria_selected(active)
+                    .when(labeled, |b| {
+                        b.tooltip(move |_, cx| cx.new(|_| Tip(theme.clone(), tip)).into())
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.run_action(id, window, cx)),
+                    ),
+                );
+            }
         }
-        if self.workspace.code_shown() && layout.code >= 370. {
-            let shown = layout.palette > 0.;
-            row = row.child(
-                tool(kit, "Blocks", "panels-top-left", shown, false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.workspace.palette = Some(!shown);
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        if layout.width >= 750. {
-            row = row.child(
-                tool(kit, "AI", "plug-zap", false, layout.width >= 970.)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_mcp(window, cx))),
-            );
-        }
-        row = self.scene_selector(row, layout.width, cx);
+        row = self.scene_selector(row, width, cx);
         row.child(divider(kit))
-            .child(
-                tool(kit, "Plugins", "puzzle", false, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx))),
-            )
-            .child(
-                tool(
-                    kit,
-                    "Window",
-                    "chevron-down",
-                    self.workspace.dock.menu.is_some(),
-                    true,
+            .when(width >= 825., |r| {
+                r.child(
+                    tool(kit, "AI", "plug-zap", false, width >= 1090.)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_action("editor.ai", window, cx)
+                        })),
                 )
-                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    this.window_menu(event.position(), window, cx);
-                })),
-            )
+                .child(
+                    tool(kit, "Plugins", "puzzle", false, width >= 1090.)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_action("editor.plugins", window, cx)
+                        })),
+                )
+            })
+            .child(self.menu_button(Menu::Tools, cx))
+            .child(self.menu_button(Menu::Window, cx))
     }
 
-    pub(super) fn tray_tabs(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn tray_tabs(&self, width: f64, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
         let mut row = div()
             .flex_none()
@@ -732,7 +947,7 @@ impl Editor {
             ("editor.versionControl", PanelId::Git, "Git", "git-branch"),
         ] {
             let active = self.panel_visible_anywhere(&panel);
-            let tone = if active { "text" } else { "textDim" };
+            let tone = if active { "accent" } else { "textDim" };
             let btn = handle(
                 tab(kit, id, active)
                     .aria_label(title)
@@ -748,7 +963,10 @@ impl Editor {
             row = row.child(btn);
         }
         let declared = PanelKey::declared(&self.state);
-        if !declared.is_empty() {
+        let quick_art = width >= if declared.is_empty() { 660. } else { 930. };
+        if declared.is_empty() {
+            row = row.child(div().flex_1());
+        } else {
             let mut plugins = div()
                 .id("tray-plugin-panels")
                 .flex_1()
@@ -756,7 +974,6 @@ impl Editor {
                 .h_full()
                 .flex()
                 .items_center()
-                .justify_end()
                 .overflow_x_scroll();
             for (i, key) in declared.into_iter().enumerate() {
                 let Some(title) = key.title(&self.state).map(str::to_owned) else {
@@ -764,7 +981,7 @@ impl Editor {
                 };
                 let panel = PanelId::plugin(key);
                 let active = self.panel_visible_anywhere(&panel);
-                let tone = if active { "text" } else { "textDim" };
+                let tone = if active { "accent" } else { "textDim" };
                 let toggle = panel.clone();
                 let btn = handle(
                     tab(kit, SharedString::from(format!("tray-plugin-{i}")), active)
@@ -781,6 +998,25 @@ impl Editor {
                 plugins = plugins.child(btn);
             }
             row = row.child(plugins);
+        }
+        if quick_art && !self.panel_visible_anywhere(&PanelId::Assets) {
+            for (id, label, glyph) in [
+                ("editor.newImage", "Draw", "brush"),
+                ("editor.newModel", "Build model", "box"),
+            ] {
+                let enabled = crate::commands::enabled(id, &self.state, self.game.is_some());
+                row = row.child(
+                    tool_with_id(kit, id, label, glyph, false, true)
+                        .when(enabled, |b| {
+                            b.tab_index(0)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_action(id, window, cx)
+                                }))
+                        })
+                        .when(!enabled, |b| b.opacity(0.4).cursor(CursorStyle::Arrow)),
+                );
+            }
+            row = row.pr_2();
         }
         self.edge_drop_target(row, DockEdge::Bottom, cx)
     }
@@ -942,15 +1178,39 @@ impl Editor {
         let Some((_, editor)) = &self.editor else {
             return pane
                 .flex()
+                .flex_col()
+                .gap_2()
                 .items_center()
                 .justify_center()
-                .text_color(kit.c("textDim"))
-                .child("Select an actor to edit its blocks");
+                .child(
+                    div()
+                        .text_color(kit.c("textDim"))
+                        .text_size(px(13.))
+                        .child("Add or select an actor to edit its blocks."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(frame::button(kit, "Add actor", false).on_click(
+                            cx.listener(|this, _, window, cx| this.choose_actor_shape(window, cx)),
+                        ))
+                        .when(!self.panel_visible_anywhere(&PanelId::Actors), |d| {
+                            d.child(
+                                frame::button(kit, "Show actors", false).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.run_action("editor.actors", window, cx);
+                                    },
+                                )),
+                            )
+                        }),
+                );
         };
+        let hint = crate::first_script::hint(editor.read(cx), kit, layout.palette as f32, cx);
         if layout.palette == 0. {
-            return pane.child(editor.read(cx).canvas.clone());
+            return pane.child(editor.read(cx).canvas.clone()).children(hint);
         }
-        pane.child(editor.clone()).child(
+        pane.child(editor.clone()).children(hint).child(
             div()
                 .absolute()
                 .left_0()
@@ -1018,7 +1278,16 @@ impl Editor {
                     .child(hint),
             );
         }
-        pane.child(div().flex_1().min_h_0().child(game.clone()))
+        pane.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(game.clone())
+                .when(self.workspace.dock.menu.is_some(), |pane| {
+                    pane.child(div().absolute().inset_0().occlude())
+                }),
+        )
     }
 
     pub(super) fn project(
@@ -1042,10 +1311,21 @@ impl Editor {
         if !self.workspace.game_shown() || self.game.is_none() || self.modal.is_some() {
             self.workspace.scene.diagnostics.menu = None;
         }
+        // Native surfaces sit above GPUI. Keep the preview visible beside a menu.
+        let dock = &self.workspace.dock;
+        let covered = dock.menu.as_ref().is_some_and(|menu| {
+            let width = menu.read(cx).width;
+            let x = dock
+                .menu_x
+                .min(f64::from(window.viewport_size().width) - width)
+                .max(0.);
+            let right = frame::inset(window) + layout.dock.left_w + layout.center;
+            x + width + 1. > right - layout.game && x < right + 1.
+        });
         let visible = self.workspace.game_shown()
             && self.modal.is_none()
             && self.workspace.scene_popup.is_none()
-            && self.workspace.dock.menu.is_none()
+            && !covered
             && !cx.has_active_drag()
             && !(self.workspace.scene.diagnostics.menu.is_some()
                 && self
@@ -1237,6 +1517,19 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{DIVIDER, DockEdge, PanelId, Panels, Scene, Tab, Tool, Workspace};
+    #[test]
+    fn project_title_tracks_saves_without_claiming_stale_edits_are_saved() {
+        use super::project_status;
+        use serde_json::json;
+        assert_eq!(project_status(&json!({})).0, "");
+        let mut state = json!({"sync": {"dirty": false, "stale": false}});
+        assert_eq!(project_status(&state).0, "Saved locally");
+        state["sync"]["dirty"] = true.into();
+        assert_eq!(project_status(&state).0, "Unsaved changes");
+        state["sync"]["stale"] = true.into();
+        assert_eq!(project_status(&state).0, "Changed on disk");
+    }
+
     #[test]
     fn split_keeps_both_panes_usable_and_never_consumes_the_other_tabs() {
         let mut ws = Workspace {

@@ -72,6 +72,11 @@ pub fn studio(command: &str, data: &str) -> Result<Option<String>, JsValue> {
                         serde_json::from_str(data).map_err(|e| e.to_string())?,
                         cx,
                     ),
+                    "add_actor" => this.request(
+                        "add_actor",
+                        serde_json::from_str(data).map_err(|e| e.to_string())?,
+                        cx,
+                    ),
                     "manage_scene" => {
                         this.request(
                             "manage_scene",
@@ -190,15 +195,23 @@ impl Editor {
         }
         if layout.code > 0. {
             let pane = div()
+                .relative()
                 .h_full()
                 .w(px(layout.code))
                 .flex_none()
                 .overflow_hidden();
-            row = row.child(if layout.palette > 0. {
+            let editor = self.editor.read(cx);
+            let pane = if layout.palette > 0. {
                 pane.child(self.editor.clone())
             } else {
-                pane.child(self.editor.read(cx).canvas.clone())
-            });
+                pane.child(editor.canvas.clone())
+            };
+            row = row.child(pane.children(crate::first_script::hint(
+                editor,
+                &self.kit,
+                layout.palette,
+                cx,
+            )));
         }
         row = row.child(div().flex_1());
         if layout.inspector {

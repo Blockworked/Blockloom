@@ -80,6 +80,8 @@ pub struct Modal {
 
 pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
+    Art(Entity<crate::assets::Art>),
+    #[cfg(not(target_arch = "wasm32"))]
     Plugins(Entity<crate::plugins::Plugins>),
     #[cfg(not(target_arch = "wasm32"))]
     Scripts(Entity<crate::scripts::Scripts>),
@@ -107,6 +109,23 @@ pub(super) enum Content {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Modal {
+    pub(super) fn fit_art(&self, window: &Window, cx: &mut App) {
+        if matches!(&self.content, Content::Art(_)) {
+            let size = crate::assets::Art::size(window);
+            let spec = &self.view.read(cx).spec;
+            if size != (spec.width, spec.content_height) {
+                self.view.update(cx, |view, cx| {
+                    (view.spec.width, view.spec.content_height) = size;
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    pub(super) fn is_art(&self, source: &Entity<crate::assets::Art>) -> bool {
+        matches!(&self.content, Content::Art(body) if body == source)
+    }
+
     pub(super) fn mcp_reply(
         &self,
         token: u64,
@@ -287,6 +306,8 @@ impl Editor {
                     return;
                 };
                 match (event, &modal.content) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Art(body)) => body.update(cx, |body, cx| body.cancel(cx)),
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Publish(form)) if form.read(cx).committing() => {}
                     #[cfg(not(target_arch = "wasm32"))]
@@ -489,6 +510,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let action = match event {
+            // Remove the first-script hint while dragging over the empty canvas.
+            PaletteEvent::DragStarted { .. }
+            | PaletteEvent::DragEnded(_)
+            | PaletteEvent::DragCanceled => {
+                cx.notify();
+                return;
+            }
             PaletteEvent::Action(name) => match name.as_str() {
                 "makeBlock" => return self.open_definition(None, window, cx),
                 "makeVariable" => Action::Create("variable"),

@@ -508,7 +508,23 @@ impl Render for Game {
             }
         }
         if self.parked {
-            return div().size_full();
+            let sizing = self.viewport.sizing;
+            let preview = div().size_full().bg(rgb(0x101014));
+            let Some(frame) = &self.frame else {
+                return preview;
+            };
+            let (size, pixels) = (frame.size, frame.pixels.clone());
+            return preview.child(
+                canvas(
+                    |_, _, _| (),
+                    move |area, _, window, _| {
+                        let fitted = sizing.bounds(area, window.scale_factor(), size);
+                        let _ =
+                            window.paint_image(area, fitted, Default::default(), pixels, 0, false);
+                    },
+                )
+                .size_full(),
+            );
         }
         let mut view = div()
             .relative()

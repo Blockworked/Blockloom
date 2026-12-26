@@ -1,12 +1,12 @@
 //! Shared command routing for the native palette and the editor's keymap.
-use crate::{Editor, Tab, dialogs::Content, frame, shortcuts};
+use crate::{Editor, Tab, dialogs::Content, frame, shortcuts, workspace::PanelId};
 use blockstitch_gpui::{
     controls::{ControlEvent, Kit, StitchControl},
     popups::StitchDialog,
 };
 use blockstitch_view::{
     controls::{Control, Field},
-    popups::Dialog,
+    popups::{Dialog, MenuItem},
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -53,12 +53,33 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.showInterface", "Interface", "View", "layout-grid"),
     action("editor.showDevices", "Devices", "View", "smartphone"),
     action("editor.split", "Game beside the code", "View", "columns-2"),
+    action("editor.addActor", "Add actor", "Create", "plus"),
+    action("editor.newImage", "New drawing", "Create", "brush"),
+    action("editor.newModel", "New model", "Create", "box"),
+    action("editor.new2DScene", "New 2D scene", "Create", "layout-grid"),
+    action("editor.new3DScene", "New 3D scene", "Create", "layers"),
+    action("editor.actors", "Actors", "View", "panel-left"),
+    action(
+        "editor.inspector",
+        "Inspector",
+        "View",
+        "sliders-horizontal",
+    ),
+    action("editor.blocks", "Blocks", "View", "panels-top-left"),
+    action("editor.resetLayout", "Reset layout", "Window", "rotate-ccw"),
+    action(
+        "editor.swapSidebars",
+        "Swap sidebars",
+        "Window",
+        "arrow-right",
+    ),
+    action("editor.ai", "AI connections", "Tools", "plug-zap"),
     action("editor.assets", "Assets", "View", "folder"),
-    action("editor.scripts", "Rust scripts", "Actor", "code"),
+    action("editor.scripts", "Rust scripts", "Actor", "file-code"),
     action("editor.material", "Material", "Actor", "palette"),
-    action("editor.terrain", "Terrain", "Actor", "mountain"),
+    action("editor.terrain", "Terrain", "Actor", "map"),
     action("editor.lighting", "Lighting", "Scene", "sun"),
-    action("editor.plugins", "Plugins", "Project", "plug-zap"),
+    action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action(
         "editor.versionControl",
@@ -77,7 +98,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.palette", "Command palette", "Edit", "search"),
     action("editor.shortcuts", "Keyboard shortcuts", "Edit", "keyboard"),
     // Only expose queries that can run without arguments or an extra confirmation.
-    action("physics_check", "Check physics", INSPECT, "activity"),
+    action("physics_check", "Check physics", INSPECT, "gauge"),
     action(
         "pipeline_status",
         "Asset pipeline status",
@@ -91,32 +112,71 @@ pub(super) const ACTIONS: &[Action] = &[
         INSPECT,
         "plug-zap",
     ),
-    action("session_status", "Session status", INSPECT, "activity"),
-    action("list_locales", "List project languages", INSPECT, "globe"),
+    action("session_status", "Session status", INSPECT, "signal"),
+    action(
+        "list_locales",
+        "List project languages",
+        INSPECT,
+        "languages",
+    ),
 ];
 
-pub(crate) fn enabled(id: &str, state: &Value, game: bool) -> bool {
+fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
     let running = state["running"] == true;
-    match id {
-        "editor.publish" => crate::publish::enabled() && !running,
-        "undo" => state["can_undo"] == true,
-        "redo" => state["can_redo"] == true,
-        "run_project" => !running,
-        "editor.terrain" | "editor.material" | "editor.scripts" => {
-            !running && state["selected_actor"].is_string()
+    Some(match id {
+        "editor.publish" if !crate::publish::enabled() => "Publishing disabled",
+        "undo" if state["can_undo"] != true => "Nothing to undo",
+        "redo" if state["can_redo"] != true => "Nothing to redo",
+        "run_project" if running => "Already playing",
+        "editor.publish" | "editor.terrain" | "editor.material" | "editor.scripts"
+        | "editor.lighting" | "editor.newImage" | "editor.newModel" | "editor.new2DScene"
+        | "editor.new3DScene"
+            if running || state["paused"] == true =>
+        {
+            "Stop playback first"
         }
-        "editor.lighting" => !running,
-        "stop_project" | "editor.pause" => running,
-        "step_project" => running && state["paused"] == true,
-        "close_runtime" => game || state["runtime_open"] == true,
-        "editor.shareEdit" => state["coedit"].is_null() || state["coedit"]["invite"].is_string(),
-        "editor.joinEdit" => state["coedit"].is_null(),
-        "stop_edit" => !state["coedit"].is_null(),
-        _ => true,
-    }
+        "editor.terrain" | "editor.material" | "editor.scripts" | "editor.blocks"
+            if !state["selected_actor"].is_string() =>
+        {
+            "Select an actor"
+        }
+        "stop_project" | "editor.pause" | "step_project" if !running => "Start playback first",
+        "step_project" if state["paused"] != true => "Pause first",
+        "close_runtime" if !game && state["runtime_open"] != true => "Game closed",
+        "editor.shareEdit"
+            if !state["coedit"].is_null() && !state["coedit"]["invite"].is_string() =>
+        {
+            "Only the host can share"
+        }
+        "editor.joinEdit" if !state["coedit"].is_null() => "Already connected",
+        "stop_edit" if state["coedit"].is_null() => "No shared session",
+        _ => return None,
+    })
+}
+
+pub(crate) fn enabled(id: &str, state: &Value, game: bool) -> bool {
+    unavailable(id, state, game).is_none()
 }
 
 impl Editor {
+    pub(crate) fn command_item(&self, id: Text) -> MenuItem {
+        let command = ACTIONS
+            .iter()
+            .find(|a| a.id == id)
+            .expect("Unknown toolbar command");
+        let (title, icon) = command.label(&self.state);
+        let reason = unavailable(id, &self.state, self.game.is_some());
+        MenuItem {
+            text: title.into(),
+            icon_name: icon.into(),
+            enabled: reason.is_none(),
+            shortcut_text: reason
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.shortcuts.keys(id).first().cloned().unwrap_or_default()),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn run_action(&mut self, id: Text, window: &mut Window, cx: &mut Context<Self>) {
         if self.state["project"].is_null() || !enabled(id, &self.state, self.game.is_some()) {
             return;
@@ -131,6 +191,19 @@ impl Editor {
             "editor.projectSettings" => self.open_project_settings(window, cx),
             "editor.export" => self.export_project(cx),
             "editor.import" => self.import_project(cx),
+            "editor.addActor" => self.choose_actor_shape(window, cx),
+            "editor.newImage" | "editor.newModel" => {
+                self.new_art(id == "editor.newModel", window, cx)
+            }
+            "editor.new2DScene" | "editor.new3DScene" => {
+                self.new_scene(id == "editor.new3DScene", window, cx)
+            }
+            "editor.actors" => self.toggle_dock_panel(PanelId::Actors, window, cx),
+            "editor.inspector" => self.toggle_dock_panel(PanelId::Inspector, window, cx),
+            "editor.blocks" => self.toggle_blocks(window, cx),
+            "editor.resetLayout" => self.reset_layout(window, cx),
+            "editor.swapSidebars" => self.swap_sidebars(cx),
+            "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),
             "editor.scripts" => self.open_scripts(window, cx),
             "editor.material" | "editor.terrain" | "editor.lighting" => {
@@ -229,25 +302,49 @@ impl Editor {
     }
 }
 
+impl Action {
+    fn label(self, state: &Value) -> (Text, Text) {
+        match self.id {
+            "editor.pause" if state["paused"] == true => ("Resume", "play"),
+            "editor.shareEdit" if state["coedit"]["invite"].is_string() => ("Show invite", "radio"),
+            _ => (self.title, self.icon),
+        }
+    }
+
+    fn search(self, keys: &[String]) -> String {
+        let aliases = match self.id {
+            "editor.addActor" => "new object character sprite",
+            "editor.newImage" => "image vector paint picture sprite costume",
+            "editor.newModel" => "build 3d mesh geometry shape",
+            "editor.actors" => "tree hierarchy objects sprites",
+            "editor.inspector" => "properties components transform appearance",
+            "editor.blocks" => "palette",
+            "editor.assets" => "files images models textures sounds",
+            "editor.ai" => "mcp server",
+            "editor.resetLayout" => "restore workspace windows panels",
+            "editor.material" => "shader graph textures",
+            _ => "",
+        };
+        format!("{} {} {} {aliases}", self.title, self.id, keys.join(" ")).to_lowercase()
+    }
+}
+
 struct Entry {
     action: Action,
     keys: Vec<String>,
-    live: bool,
+    reason: Option<Text>,
     search: String,
 }
 impl Entry {
     fn new(mut action: Action, keys: &shortcuts::Shortcuts, state: &Value, game: bool) -> Self {
-        let live = enabled(action.id, state, game);
-        if action.id == "editor.pause" && state["paused"] == true {
-            action.title = "Resume";
-            action.icon = "play";
-        }
+        let reason = unavailable(action.id, state, game);
+        (action.title, action.icon) = action.label(state);
         let keys = keys.keys(action.id).to_vec();
-        let search = format!("{} {} {}", action.title, action.id, keys.join(" ")).to_lowercase();
+        let search = action.search(&keys);
         Self {
             action,
             keys,
-            live,
+            reason,
             search,
         }
     }
@@ -258,10 +355,16 @@ fn matches(entries: &[Entry], query: &str, editing: bool) -> Vec<usize> {
     let words: Vec<_> = query.split_whitespace().collect();
     let mut scored = vec![];
     for (i, entry) in entries.iter().enumerate() {
-        if !editing && (entry.action.id == "editor.palette" || (words.is_empty() && !entry.live)) {
+        if !editing
+            && (entry.action.id == "editor.palette" || (words.is_empty() && entry.reason.is_some()))
+        {
             continue;
         }
-        let mut score = if editing || entry.live { 10 } else { 0 };
+        let mut score = if editing || entry.reason.is_none() {
+            10
+        } else {
+            0
+        };
         let mut hit = true;
         for word in &words {
             score += if entry.search.starts_with(word) {
@@ -382,7 +485,7 @@ impl Picker {
             self.error.clear();
             self.capture_focus.focus(window, cx);
             cx.notify();
-        } else if entry.live {
+        } else if entry.reason.is_none() {
             cx.emit(Choice::Run(entry.action.id));
         }
     }
@@ -436,8 +539,7 @@ impl Picker {
         let map = shortcuts::bindings(&overrides);
         let entry = &mut self.entries[i];
         entry.keys = map.keys(id).to_vec();
-        entry.search =
-            format!("{} {} {}", entry.action.title, id, entry.keys.join(" ")).to_lowercase();
+        entry.search = entry.action.search(&entry.keys);
         self.results = matches(
             &self.entries,
             &self.field.read(cx).text().unwrap_or_default(),
@@ -491,7 +593,7 @@ impl Picker {
         let action = entry.action;
         let kit = &self.kit;
         let hover = kit.c("hover");
-        let live = entry.live || self.editing;
+        let live = entry.reason.is_none() || self.editing;
         div()
             .id(("action", idx))
             .w_full()
@@ -504,7 +606,7 @@ impl Picker {
             .gap_3()
             .rounded(px(5.))
             .when(idx == self.selected, |d| d.bg(kit.c("hover")))
-            .when(!live, |d| d.opacity(0.45))
+            .when(!live, |d| d.text_color(kit.c("textDim")))
             .when(live, |d| {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
@@ -516,7 +618,11 @@ impl Picker {
             .child(frame::icon(kit, action.icon, 15., "textDim"))
             .child(div().flex_1().min_w_0().truncate().child(action.title))
             .child(div().text_size(px(12.)).text_color(kit.c("textDim")).child(
-                if entry.keys.is_empty() {
+                if let Some(reason) = entry.reason
+                    && !self.editing
+                {
+                    reason.to_owned()
+                } else if entry.keys.is_empty() {
                     if self.editing {
                         "Unassigned".to_owned()
                     } else {
@@ -645,6 +751,14 @@ mod tests {
         }
         assert!(!enabled("editor.publish", &json!({"running": true}), false));
         assert_eq!(ids("git", false), ["editor.versionControl"]);
+        assert_eq!(ids("draw sprite", false), ["editor.newImage"]);
+        assert_eq!(ids("mesh", false), ["editor.newModel"]);
+        assert_eq!(ids("build model", false), ["editor.newModel"]);
+        assert_eq!(ids("mcp", false), ["editor.ai"]);
+        assert_eq!(ids("properties", false), ["editor.inspector"]);
+        assert_eq!(ids("restore workspace", false), ["editor.resetLayout"]);
+        assert_eq!(ids("actor tree", false), ["editor.actors"]);
+        assert_eq!(ids("shader graph", false), ["editor.material"]);
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
         assert_eq!(ids("ctrl+alt+,", false), ["editor.appSettings"]);
@@ -685,7 +799,30 @@ mod tests {
     fn command_gates_follow_runtime_and_pause_state() {
         let live = json!({"running":true});
         let paused = json!({"running":true,"paused":true});
+        for id in [
+            "editor.newImage",
+            "editor.newModel",
+            "editor.new2DScene",
+            "editor.new3DScene",
+        ] {
+            assert!(enabled(id, &json!({}), false));
+            assert!(!enabled(id, &live, true));
+            assert!(!enabled(id, &paused, true));
+        }
         assert!(!enabled("run_project", &live, true));
+        assert_eq!(
+            super::unavailable("editor.material", &live, true),
+            Some("Stop playback first")
+        );
+        assert_eq!(
+            super::unavailable("editor.material", &json!({}), false),
+            Some("Select an actor")
+        );
+        assert!(enabled(
+            "editor.blocks",
+            &json!({"selected_actor": "hero"}),
+            false
+        ));
         assert!(enabled("editor.pause", &live, true));
         assert!(!enabled("step_project", &live, true));
         assert!(enabled("step_project", &paused, true));

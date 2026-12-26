@@ -187,6 +187,15 @@ impl Panel {
 }
 
 impl Inspector {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reload_art(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.appearance {
+            panel.picture = None;
+            panel.refresh_preview(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_appearance(&mut self, state: &Value, cx: &mut Context<Self>) {
         let Some((scope, components)) = selected(state) else {
             if self.appearance.take().is_some() {

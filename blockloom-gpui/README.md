@@ -153,22 +153,30 @@ to keep. Reopen the project, check the startup scene and test Play and Build.
 
 ## Editor
 
-Switch between Code, Game, Interface and Devices with Ctrl+1 through
-Ctrl+4. Use the split button or `Ctrl+\` to put Game beside Code. Drag the
-divider to change the split. The game keeps its state when you change
-tabs. Stop returns to scene editing. Close game ends the runtime.
-When a project has multiple scenes, use the arrows beside the scene
-name to change scenes while stopped.
+Choose **Create** to add an actor, drawing, model or scene. In **Code**,
+select an actor, then click **Add start block** or drag an event onto
+the canvas. Snap an action below it and click **Play**. **Stop** returns
+to scene editing. **Tools > Close game** ends the runtime.
 
-The title bar groups undo, redo, save and playback. Narrow layouts fold
-panels to keep the center usable. In Code, use the panel button beside
-the tabs to toggle the blocks.
+Switch between **Code**, **Game**, **Interface** and **Devices** with
+Ctrl+1 through Ctrl+4. Use **Split** or `Ctrl+\` to put Game beside Code.
+Drag the divider to change the split. The game keeps its state when you
+change tabs. Click the scene name to switch scenes while stopped.
 
-Open the command palette with the search button, Ctrl+K or Ctrl+Shift+P.
-Type part of an action name, use the arrow keys to select a match and
-press Enter. Search for Keyboard shortcuts to record a new binding,
-clear a shortcut or restore the default. The editor flags conflicts
-before saving a new binding.
+Toggle **Actors**, **Blocks** and **Inspector** beside the view tabs.
+On a narrow screen, hover over an icon to see its action. When both
+sidebars cannot fit, the last one you open stays visible. Widen the
+window to see both again. Use **Window > Reset layout** to start over.
+
+**Project** holds settings, file, build and sharing commands. The title
+bar shows the local save status when space allows. Use **Tools** for
+actor and scene tools, plugins, AI connections and playmode tests.
+
+Open **Search commands** with the search button, Ctrl+K or Ctrl+Shift+P.
+Try an action name or a word like `sprite`, `mesh` or `properties`. Use
+the arrow keys to select a match and press Enter. Open **Tools > Keyboard
+shortcuts** to record a new binding, clear a shortcut or restore the
+default. The editor flags conflicts before saving a new binding.
 
 Open Project settings with Ctrl+, and search for a setting such as
 master volume or the startup scene. Apply saves the changes to the
@@ -177,7 +185,7 @@ or create one. Enter a binding such as `space`, `mouse:left` or
 `gamepad:south` and press Enter. For Move or Look, choose the direction
 first. Apply the changes before starting the next play session.
 
-Use the command palette to export the project or Ctrl+O to import a
+Choose **Project > Export this project** or press Ctrl+O to import a
 `.blockloom` archive.
 
 The bottom tab strip keeps **Assets**, **Run log**, **Problems**, **Profiler**, **Git**,
@@ -194,6 +202,36 @@ a `.blocklighting` asset. Double-click audio or choose **Play sound** to
 preview WAV, OGG, FLAC or MP3. Escape stops a preview. Select an HDR file
 to adjust its exposure bias from -16 to 16 EV.
 
+Choose **New drawing** or **New model** in **Create**, **Assets** or the
+command palette. When Assets is closed, wider windows also show **Draw**
+and **Build model** at the bottom right.
+Draw freehand or combine shapes. Select a shape to move it, change its
+colors or adjust its order. Use **Polygon** (P) to place corners and click
+the first corner or press Enter to close the shape. **Reshape** (A) lets
+you drag points, add corners by clicking a polygon edge or remove points
+with Alt-click. Dragging a rectangle corner in Reshape turns the rectangle
+into a polygon. **Export SVG** writes a vector copy without
+closing the drawing. An imported background stays a bitmap in the SVG.
+Build a model from up to 32 boxes, spheres, cylinders and cones. Orbit
+to inspect the result and use Move to reposition parts. Undo and redo
+inside each tool affect the open design.
+
+Save creates a PNG or GLB in the current folder. Double-click it to edit
+the shapes or parts again. For an asset already on an actor, open
+**Appearance** and choose **Edit drawing** or **Edit model** beside its preview.
+Drawing on an imported image makes a new PNG.
+Changing an existing design's name saves a copy. Outside tools can strip
+the editable data, so keep the original file when exporting elsewhere.
+Import the PNG or GLB into web Studio to keep editing the shapes or parts.
+The web size limits can flatten drawings with large bitmap backgrounds.
+The builder edits parts saved by Blockloom. Other models can still be
+imported and assigned to actors.
+
+Select a 2D actor for an image or a 3D actor for a model. Select the asset
+and choose **Use on selected actor**. If the selection changed, select
+the actor again and retry. Undo restores the previous look. Saving a file
+is separate from scene undo.
+
 Select a prefab to **Place in scene**, a material to **Use on selected
 actor**, or an environment or lighting file to **Use in open scene**.
 Stop playback first. In Project settings, open Lighting and click **Lighting
@@ -208,7 +246,7 @@ Select a PNG or JPEG to preview it. **Inspect import** shows how the
 pipeline processes it. Use **Change role** to set its purpose, then
 **Reimport** to process that image again.
 
-Click **Plugins** beside **Window** or press Ctrl+Shift+X to inspect packages, check
+Choose **Tools > Plugins** or press Ctrl+Shift+X to inspect packages, check
 diagnostics or preview a package change. For a local plugin, choose
 Add plugin and select the folder containing `plugin.json`. Review
 its identity and permissions before installing. Only add plugins
@@ -308,7 +346,8 @@ such as `idle on end` or `run if speed > 2`.
 ### Actor and scene tools
 
 Stop playback and select an actor. The inspector includes physics constraints,
-legacy joints and behavior trees. Press Ctrl+K to find the following tools.
+legacy joints and behavior trees. Open **Tools** or press Ctrl+K to find
+the following tools.
 
 - **Rust scripts** opens the actor's scripts. Press Ctrl+Space for suggestions,
   Ctrl+F to find literal, case-sensitive text or Ctrl+H to replace it.
@@ -412,7 +451,7 @@ statements and reporters use the package's labels and argument order.
 
 ## Build a game
 
-Open a project and click the package icon next to Save or press Ctrl+B
+Choose **Project > Build a standalone game** or press Ctrl+B
 (Cmd+B on macOS). Choose a platform and an output folder. Each platform
 lists the tools it needs. Enable native block compilation and HDR where
 supported. For Android release builds, the project must already have a

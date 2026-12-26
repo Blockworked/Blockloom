@@ -9,6 +9,7 @@ mod coedit;
 mod dialogs;
 #[allow(dead_code)]
 mod edits;
+mod first_script;
 #[path = "frame_controls.rs"]
 mod frame;
 mod interface;
@@ -50,6 +51,8 @@ extern "C" {
     fn studio_dark() -> bool;
     #[wasm_bindgen(js_name = openGame)]
     fn open_game();
+    #[wasm_bindgen(js_name = openInspector)]
+    fn open_inspector(section: &str);
     #[wasm_bindgen(catch)]
     fn download(project: &str) -> Result<(), JsValue>;
 }

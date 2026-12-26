@@ -1,12 +1,14 @@
 //! The worker rechecks selection and the source before editing the scene.
 use super::{AssetKind, Command, Value, json, thumbnails};
 use blockloom_app::Backend;
-use blockloom_core::assets::kind_of;
-use std::path::Path;
+use blockloom_core::{assets::kind_of, scene::Visual};
+use std::{fs::File, io::BufReader, path::Path};
 
 pub(super) fn button(kind: AssetKind) -> Option<(&'static str, &'static str)> {
     match kind {
         AssetKind::Prefab => Some(("Place in scene", "package")),
+        AssetKind::Image => Some(("Use on selected actor", "image")),
+        AssetKind::Model => Some(("Use on selected actor", "box")),
         AssetKind::Material => Some(("Use on selected actor", "palette")),
         AssetKind::Lighting => Some(("Use in open scene", "sun")),
         AssetKind::Environment => Some(("Use in open scene", "cloud")),
@@ -22,14 +24,81 @@ pub(super) fn command(state: &Value, path: &str) -> Result<Command, String> {
     let mut args = json!({
         "path":path,"project":state["project_path"],"scene":state["project"]["active_scene"]
     });
-    if kind == AssetKind::Material {
+    if matches!(
+        kind,
+        AssetKind::Material | AssetKind::Image | AssetKind::Model
+    ) {
         let actor = state["selected_actor"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or("Select an actor before assigning a material.")?;
+            .ok_or("No actor selected: select an actor before applying this asset.")?;
         args["actorId"] = actor.into();
+        args["mode"] = state["project"]["world"]["mode"].clone();
     }
     Ok(("_gpui_use_asset", args))
+}
+
+fn image_look(
+    file: File,
+    path: &str,
+    before: Option<Visual>,
+    three: bool,
+) -> Result<Visual, String> {
+    let dimensions = image::ImageFormat::from_path(path)
+        .ok()
+        .map(|format| {
+            image::ImageReader::with_format(BufReader::new(file), format).into_dimensions()
+        })
+        .transpose()
+        .map_err(|_| "Cannot read this image: check the file or use a PNG.")?;
+    if let Some(Visual::Tilemap { mut tilemap }) = before {
+        if let Some((w, h)) = dimensions
+            && (!w.is_multiple_of(tilemap.sheet_columns) || !h.is_multiple_of(tilemap.sheet_rows))
+        {
+            return Err(
+                "Tile grid mismatch: choose an image that fits the sheet rows and columns.".into(),
+            );
+        }
+        tilemap.tileset = path.into();
+        return Ok(Visual::Tilemap { tilemap });
+    }
+    if three {
+        return Err(
+            "Images need a 2D actor or a tilemap: select a tilemap or open a 2D scene.".into(),
+        );
+    }
+    let mut size = match before {
+        Some(Visual::Rect { size, .. } | Visual::Image { size, .. }) => size,
+        Some(Visual::Circle { radius, .. }) => [radius * 2.; 2],
+        _ => [80.; 2],
+    };
+    // Match Studio's image aspect ratio without changing the actor's height.
+    if let Some((w, h)) = dimensions {
+        size[0] = (size[1] * w as f32 / h as f32).min(100_000.);
+    }
+    Ok(Visual::Image {
+        path: path.into(),
+        size,
+    })
+}
+
+fn model_look(path: &str, before: Option<Visual>, three: bool) -> Result<Visual, String> {
+    if !three {
+        return Err("Models need a 3D actor: open a 3D scene.".into());
+    }
+    let (scale, tint) = match before {
+        Some(Visual::Tilemap { .. }) => {
+            return Err("Cannot replace a tilemap: select a 3D actor.".into());
+        }
+        Some(Visual::Model { scale, tint, .. }) => (scale, tint),
+        _ => ([1.; 3], "#FFFFFF".into()),
+    };
+    Ok(Visual::Model {
+        path: path.into(),
+        scale,
+        tint,
+        animation: String::new(),
+    })
 }
 
 pub(crate) fn apply(backend: &Backend, args: Value) -> Result<Value, String> {
@@ -41,10 +110,43 @@ pub(crate) fn apply(backend: &Backend, args: Value) -> Result<Value, String> {
     let root = state["project_path"]
         .as_str()
         .ok_or("Open a project first.")?;
-    thumbnails::open_media(Path::new(root), path)
+    let (file, _) = thumbnails::open_media(Path::new(root), path)
         .map_err(|_| "Cannot open that project file. Refresh Assets.")?;
     match kind_of(path) {
         AssetKind::Prefab => backend.dispatch("instantiate_prefab", json!({"path":path})),
+        kind @ (AssetKind::Image | AssetKind::Model) => {
+            let project = &state["project"];
+            let parts = project["actors"]
+                .as_array()
+                .and_then(|actors| actors.iter().find(|actor| actor["id"] == args["actorId"]))
+                .and_then(|actor| actor["components"].as_array())
+                .ok_or("Actor missing: select an actor in the current scene.")?;
+            if parts.iter().any(|c| c["component"] == "Terrain") {
+                return Err("Terrain has its own surface: select an actor without terrain.".into());
+            }
+            let look = parts
+                .iter()
+                .find(|c| c["component"] == "Look")
+                .map(|c| &c["visual"]);
+            if look.is_some_and(|v| v["path"] == path || v["tilemap"]["tileset"] == path) {
+                return Ok(Value::Null);
+            }
+            let before = look
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let three = args["mode"] == "ThreeD";
+            let visual = if kind == AssetKind::Image {
+                image_look(file, path, before, three)?
+            } else {
+                model_look(path, before, three)?
+            };
+            backend.dispatch(
+                "set_actor_visual",
+                json!({"actorId":args["actorId"],"visual":visual}),
+            )
+        }
         AssetKind::Material => backend.dispatch(
             "assign_material",
             json!({"path":path,"actorId":args["actorId"]}),
@@ -54,15 +156,15 @@ pub(crate) fn apply(backend: &Backend, args: Value) -> Result<Value, String> {
             json!({"path":path,"sceneId":args["scene"]}),
         ),
         AssetKind::Environment => backend.dispatch("assign_environment", json!({"path":path})),
-        _ => Err("Select a prefab, material, lighting or environment asset.".into()),
+        _ => Err("Unsupported asset: select a visual, prefab or scene asset.".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Backend, apply, command, json};
-    #[test]
-    fn placing_selects_an_undoable_instance_and_rejects_a_stale_selection() {
+    use super::{Backend, File, Path, Visual, apply, command, image_look, json, model_look};
+
+    fn project() -> Option<Backend> {
         const CHILD: &str = "BLOCKLOOM_ASSET_ACTIONS_TEST";
         let Some(root) = std::env::var_os(CHILD) else {
             let tmp = tempfile::tempdir().unwrap();
@@ -76,7 +178,7 @@ mod tests {
                     .unwrap()
                     .success()
             );
-            return;
+            return None;
         };
         let backend = Backend::start(blockloom_app::AppHandle::new(|_| {}));
         let run = |cmd, args| backend.dispatch(cmd, args).unwrap();
@@ -84,6 +186,13 @@ mod tests {
             "create_project",
             json!({"name":"Tray","location":std::path::Path::new(&root)}),
         );
+        Some(backend)
+    }
+
+    #[test]
+    fn placing_selects_an_undoable_instance_and_rejects_a_stale_selection() {
+        let Some(backend) = project() else { return };
+        let run = |cmd, args| backend.dispatch(cmd, args).unwrap();
         let actor = run("add_actor", json!({"name":"Box","shape":"Rect"}));
         run("select_actor", json!({"actorId":actor}));
         let file = run("create_prefab", json!({"actorId":actor}));
@@ -106,5 +215,117 @@ mod tests {
         assert!(command(&json!({"paused":true}), "sky.blockenv").is_err());
         assert!(command(&json!({}), "metal.blockmaterial").is_err());
         backend.shutdown();
+    }
+
+    #[test]
+    fn assigning_art_checks_selection_and_dimension_and_undo_restores_the_look() {
+        let Some(backend) = project() else { return };
+        let run = |cmd, args| backend.dispatch(cmd, args).unwrap();
+        let state = || run("get_state", json!({}));
+        let root = state()["project_path"].as_str().unwrap().to_owned();
+        let root = Path::new(&root);
+        image::RgbaImage::new(4, 2)
+            .save(root.join("Sprite.png"))
+            .unwrap();
+        std::fs::write(
+            root.join("Part.obj"),
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        )
+        .unwrap();
+        let actor = run("add_actor", json!({"shape":"Circle"}));
+        let look = || {
+            let state = state();
+            let actor = state["project"]["actors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == actor)
+                .unwrap();
+            let part = actor["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["component"] == "Look")
+                .unwrap();
+            part["visual"].clone()
+        };
+        let image = command(&state(), "Sprite.png").unwrap().1;
+        run("add_actor", json!({"shape":"Rect"}));
+        assert!(apply(&backend, image.clone()).is_err());
+        run("select_actor", json!({"actorId":actor}));
+        let model = command(&state(), "Part.obj").unwrap().1;
+        assert!(apply(&backend, model).is_err());
+        let circle = look();
+        apply(&backend, image.clone()).unwrap();
+        assert_eq!(
+            look(),
+            json!({"shape":"Image","path":"Sprite.png","size":[120.0,60.0]})
+        );
+        apply(&backend, image.clone()).unwrap();
+        run("undo", json!({}));
+        assert_eq!(look(), circle);
+        run("set_mode", json!({"mode":"ThreeD"}));
+        let sphere = look();
+        assert!(apply(&backend, image).is_err());
+        let image = command(&state(), "Sprite.png").unwrap().1;
+        assert!(apply(&backend, image).unwrap_err().contains("2D actor"));
+        let model = command(&state(), "Part.obj").unwrap().1;
+        apply(&backend, model).unwrap();
+        assert_eq!(look()["path"], "Part.obj");
+        run("undo", json!({}));
+        assert_eq!(look(), sphere);
+        backend.shutdown();
+    }
+
+    #[test]
+    fn changing_a_sheet_keeps_painted_tiles_and_checks_the_grid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tiles.png");
+        image::RgbaImage::new(4, 2).save(&path).unwrap();
+        let sheet = |columns| Visual::Tilemap {
+            tilemap: blockloom_core::material::Tilemap {
+                tiles: vec![1, 2],
+                width: 2,
+                height: 1,
+                sheet_columns: columns,
+                sheet_rows: 2,
+                ..Default::default()
+            },
+        };
+        let set = |columns| {
+            image_look(
+                File::open(&path).unwrap(),
+                "Tiles.png",
+                Some(sheet(columns)),
+                true,
+            )
+        };
+        assert!(set(3).is_err());
+        let Visual::Tilemap { tilemap } = set(2).unwrap() else {
+            panic!()
+        };
+        assert_eq!(tilemap.tileset, "Tiles.png");
+        assert_eq!(tilemap.tiles, [1, 2]);
+        assert!(model_look("Hero.glb", Some(sheet(2)), true).is_err());
+    }
+
+    #[test]
+    fn replacing_a_model_keeps_its_transform_and_tint_but_resets_the_clip() {
+        let old = Visual::Model {
+            path: "Old.glb".into(),
+            scale: [1., 2., 3.],
+            tint: "#88ccdd".into(),
+            animation: "Walk".into(),
+        };
+        let look = model_look("New.glb", Some(old), true).unwrap();
+        assert_eq!(
+            look,
+            Visual::Model {
+                path: "New.glb".into(),
+                scale: [1., 2., 3.],
+                tint: "#88ccdd".into(),
+                animation: String::new(),
+            }
+        );
     }
 }

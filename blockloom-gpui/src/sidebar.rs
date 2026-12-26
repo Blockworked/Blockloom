@@ -214,7 +214,7 @@ pub fn icon(kit: &Kit, name: &str) -> impl IntoElement {
     .flex_none()
 }
 
-fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
+pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
     if three_d {
         &[
             ("Box", "Cuboid"),
@@ -383,7 +383,7 @@ impl Actors {
                     .collect(),
                 current_index: usize::MAX,
                 enabled: true,
-                placeholder_text: "Add".into(),
+                placeholder_text: "Add actor".into(),
                 ..Default::default()
             };
             let mut add = StitchControl::new(Control::Combo(combo), kit.clone(), window, cx);
@@ -433,7 +433,7 @@ impl Actors {
             running: false,
         }
     }
-    fn clear_search(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
         if !self.query.is_empty() {
             self.query.clear();
             self.search.update(cx, |field, cx| field.set_text("", cx));
@@ -703,8 +703,13 @@ impl Render for Actors {
         let kit = &self.kit;
         let title = div()
             .id("actors-heading")
+            .min_w_0()
+            .truncate()
             .font_weight(FontWeight::SEMIBOLD)
-            .child("Actors");
+            .child(match self.actors.len() {
+                1 => "1 actor".to_owned(),
+                n => format!("{n} actors"),
+            });
         #[cfg(not(target_arch = "wasm32"))]
         let title =
             crate::workspace::handle(title, crate::workspace::PanelId::Actors, "Actors", kit);

@@ -5077,8 +5077,14 @@ pub(crate) fn reimport_assets(
     state: &SharedState,
     paths: Vec<String>,
 ) -> Result<Vec<pipeline::PipelineReport>, String> {
-    let s = lock(state)?;
-    pipeline::reimport(&project_dir(&s)?, &paths)
+    let mut s = lock(state)?;
+    let reports = pipeline::reimport(&project_dir(&s)?, &paths)?;
+    if !reports.is_empty() && s.runtime.is_some() {
+        // The file changed without a document edit, so no actor patch is due.
+        runtime_stale(&mut s);
+        sync_runtime(&mut s);
+    }
+    Ok(reports)
 }
 
 /// Lay images into one atlas sheet. Without `output` it is a plan the tray

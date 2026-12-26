@@ -112,6 +112,7 @@ mod v1 {
             hidden: vec![],
             auto_actors: old.actors.is_none(),
             auto_inspector: old.inspector.is_none(),
+            prefer_left: false,
         };
         let actors_edge = if old.flipped {
             DockEdge::Right
@@ -493,7 +494,7 @@ impl Editor {
         }));
     }
 
-    pub(super) fn reset_layout(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn reset_layout(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
         self.reset_dock(cx);
         self.workspace.layout.widths = Default::default();
         self.workspace.layout.restore.clear();

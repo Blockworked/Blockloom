@@ -20,6 +20,9 @@ blockloom-protocol = { path = "../blockloom-protocol" }
 anyhow = "1"
 base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
+crc32fast = "1"
+glam.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tokio = { version = "1", features = ["full"] }

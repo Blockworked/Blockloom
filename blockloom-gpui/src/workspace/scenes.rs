@@ -379,6 +379,14 @@ impl Editor {
         cx.notify();
     }
 
+    pub(crate) fn new_scene(&mut self, three_d: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.scene_dialog(
+            Action::Create(if three_d { "ThreeD" } else { "TwoD" }),
+            window,
+            cx,
+        );
+    }
+
     fn scene_dialog(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let project = &self.state["project"];
         let Some((scenes, i)) = active(project) else {

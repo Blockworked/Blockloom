@@ -4,7 +4,7 @@ mod strip;
 
 use super::{Inspector, Panel, Tab};
 use crate::{
-    assets::thumbnails::{Preview, read_image},
+    assets::thumbnails::{Preview, read_image, read_model},
     workspace::tool,
 };
 use blockloom_core::animation::{AnimationClip, ClipFrame, LoopMode};
@@ -16,6 +16,9 @@ const CACHE_SIZE: usize = 16;
 
 type Decoded = Result<Preview, &'static str>;
 
+struct EditRequested;
+impl EventEmitter<EditRequested> for Picture {}
+
 pub(super) struct Picture {
     overlay: collider::Overlay,
     strip: strip::Strip,
@@ -23,6 +26,7 @@ pub(super) struct Picture {
     kit: Rc<Kit>,
     clip: AnimationClip,
     still: bool,
+    model: bool,
     frame: usize,
     reverse: bool,
     clock: Option<Rc<Cell<bool>>>,
@@ -33,9 +37,14 @@ pub(super) struct Picture {
 impl Panel {
     fn preview_clip(&self) -> Option<AnimationClip> {
         match self.active? {
-            Tab::Look if self.source()["shape"] == "Image" => {
+            Tab::Look if self.source()["shape"] == "Image" || self.source()["shape"] == "Model" => {
                 let mut clip = AnimationClip::new("");
-                clip.frames.push(self.source()["path"].as_str()?.to_owned());
+                let path = self.source()["path"].as_str()?;
+                if self.source()["shape"] == "Model" && !path.to_ascii_lowercase().ends_with(".glb")
+                {
+                    return None;
+                }
+                clip.frames.push(path.to_owned());
                 Some(clip)
             }
             Tab::Clips => {
@@ -69,7 +78,8 @@ impl Panel {
         let overlay = self.preview_overlay(cx);
         let root = PathBuf::from(self.scope["folder"].as_str().unwrap_or_default());
         let kit = self.kit.clone();
-        self.picture = Some(cx.new(|cx: &mut Context<Picture>| {
+        let model = self.active == Some(Tab::Look) && self.source()["shape"] == "Model";
+        let picture = cx.new(|cx: &mut Context<Picture>| {
             cx.on_release(|p, cx| {
                 for (_, result) in p.images.drain(..) {
                     if let Ok(image) = result {
@@ -85,13 +95,27 @@ impl Panel {
                 kit,
                 clip,
                 still: self.active == Some(Tab::Look),
+                model,
                 frame: 0,
                 reverse: false,
                 clock: None,
                 images: VecDeque::new(),
                 loading: None,
             }
-        }));
+        });
+        if self.active == Some(Tab::Look) {
+            cx.subscribe(&picture, |inspector, view, _: &EditRequested, cx| {
+                if let Some(panel) = &inspector.appearance
+                    && panel.picture.as_ref() == Some(&view)
+                    && panel.active == Some(Tab::Look)
+                {
+                    cx.emit(("_gpui_edit_art", serde_json::json!({
+                        "scope":panel.scope, "path":panel.source()["path"], "model":view.read(cx).model
+                    })));
+                }
+            }).detach();
+        }
+        self.picture = Some(picture);
     }
 }
 
@@ -140,8 +164,13 @@ impl Picture {
         };
         let relative = path.to_owned();
         let root = self.root.clone();
+        let model = self.model;
         let read = cx.background_executor().spawn(async move {
-            let result = read_image(&root, &relative);
+            let result = if model {
+                read_model(&root, &relative)
+            } else {
+                read_image(&root, &relative)
+            };
             (relative, result)
         });
         self.loading = Some(cx.spawn(async move |player, cx| {
@@ -292,9 +321,35 @@ impl Render for Picture {
             None => preview.child("Loading…"),
         };
         if self.still {
+            if self.model && !matches!(self.image(0), Some(Ok(_))) {
+                return div();
+            }
             return match failure {
                 Some(error) => row.px_1().child(error),
-                None => row.child(preview).child(dimensions),
+                None => row.child(preview).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .when(!self.model, |column| column.child(dimensions))
+                        .child(
+                            crate::frame::button(
+                                &self.kit,
+                                if self.model {
+                                    "Edit model"
+                                } else {
+                                    "Edit drawing"
+                                },
+                                false,
+                            )
+                            .h(px(26.))
+                            .px_1()
+                            .text_size(px(12.))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditRequested))),
+                        ),
+                ),
             };
         }
         let row = row.child(preview);

@@ -251,6 +251,7 @@ pub(crate) struct DockState {
     pub(crate) hidden: Vec<(PanelId, Home)>,
     pub(crate) auto_actors: bool,
     pub(crate) auto_inspector: bool,
+    pub(crate) prefer_left: bool,
 }
 
 impl Default for DockState {
@@ -271,6 +272,7 @@ impl Default for DockState {
             hidden: vec![],
             auto_actors: true,
             auto_inspector: true,
+            prefer_left: false,
         }
     }
 }
@@ -855,7 +857,16 @@ impl DockState {
 
     pub(crate) fn reveal_panel(&mut self, panel: PanelId) {
         self.note_explicit_sidebar(&panel);
-        match self.location(&panel) {
+        let location = self.location(&panel);
+        match &location {
+            PanelLocation::Docked { edge, .. } | PanelLocation::Hidden(edge)
+                if *edge != DockEdge::Bottom =>
+            {
+                self.prefer_left = *edge == DockEdge::Left;
+            }
+            _ => {}
+        }
+        match location {
             PanelLocation::Floating => {}
             PanelLocation::Docked { edge, .. } => {
                 let region = self.region_mut(edge);
@@ -919,6 +930,7 @@ impl DockState {
 
     pub(crate) fn swap_sidebars(&mut self) {
         std::mem::swap(&mut self.left, &mut self.right);
+        self.prefer_left = !self.prefer_left;
         self.left.size = clean_size(DockEdge::Left, self.left.size);
         self.right.size = clean_size(DockEdge::Right, self.right.size);
         let flip = |edge: &mut DockEdge| {
@@ -1048,17 +1060,17 @@ impl DockState {
         let row_h = (usable_h - bottom_h).max(1.);
 
         let mut remaining = viewport_w;
-        // Reserve room for the left dock's minimum when both side docks can coexist.
+        // When only one side fits, keep the one the user just requested.
         let left_reserve = if left_filtered.is_some()
             && right_filtered.is_some()
-            && viewport_w >= min_center_w + MIN_LEFT_W + MIN_RIGHT_W
+            && (self.prefer_left || viewport_w >= min_center_w + MIN_LEFT_W + MIN_RIGHT_W)
         {
             MIN_LEFT_W
         } else {
             0.
         };
         let (right_w, right_limits) = if right_filtered.is_some()
-            && remaining >= min_center_w + MIN_RIGHT_W
+            && remaining >= min_center_w + MIN_RIGHT_W + left_reserve
         {
             let max_w = (remaining - min_center_w - left_reserve).clamp(MIN_RIGHT_W, MAX_RIGHT_W);
             let w = self
@@ -1355,6 +1367,25 @@ mod tests {
             DockNode::Tabs { .. } => 0,
             DockNode::Split { a, b, .. } => 1 + depth(a).max(depth(b)),
         }
+    }
+
+    #[test]
+    fn narrow_sidebars_favor_the_last_requested_panel_and_restore_together() {
+        let mut dock = DockState::default();
+        for wanted in [PanelId::Inspector, PanelId::Actors, PanelId::Inspector] {
+            dock.reveal_panel(wanted.clone());
+            let small = dock.resolve(620., 420., true, false, &|_| true);
+            assert!(small.is_mounted(&wanted));
+            assert!(small.center_w >= 370.);
+            let wide = dock.resolve(1120., 760., true, false, &|_| true);
+            assert!(wide.is_mounted(&PanelId::Actors));
+            assert!(wide.is_mounted(&PanelId::Inspector));
+        }
+        dock.swap_sidebars();
+        assert!(
+            dock.resolve(620., 420., true, false, &|_| true)
+                .is_mounted(&PanelId::Inspector)
+        );
     }
 
     #[test]
