@@ -410,9 +410,8 @@ pub mod d3 {
                     const MAX: usize = blockloom_core::physics::doorway::MAX_CROSSINGS;
                     for crossing in 0..=MAX {
                         let left = length - start;
-                        let exit = doors
-                            .filter(|_| crossing < MAX)
-                            .and_then(|doors| doors.exit(origin, dir, left));
+                        // Even the final leg stops at the next opening, hiding the wall beyond.
+                        let exit = doors.and_then(|doors| doors.exit(origin, dir, left));
                         let reach = exit.map_or(left, |(distance, _)| distance);
                         let make = |entity, (sensor, carried), hit: rp::RayIntersection| {
                             let distance = start + hit.time_of_impact;
@@ -466,7 +465,7 @@ pub mod d3 {
                         }
                         let Some((distance, map)) = exit else { break };
                         start += distance;
-                        if start >= length {
+                        if crossing == MAX || start >= length {
                             break;
                         }
                         origin = crate::doorways3::map_point(map, origin + dir * distance);

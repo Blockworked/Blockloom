@@ -271,7 +271,7 @@ fn a_diagonal_cast_missing_the_opening_cannot_hit_a_distant_wall_through_it() {
 }
 
 #[test]
-fn a_cast_cannot_use_its_leading_edge_to_bypass_the_two_link_limit() {
+fn rays_and_casts_stop_at_the_third_opening() {
     let mut p = rooms(RoomFace::Bottom);
     add_loft(&mut p, [20., 1., 0.], 8.);
     let loft = p.actor_mut("loft").unwrap();
@@ -292,17 +292,43 @@ fn a_cast_cannot_use_its_leading_edge_to_bypass_the_two_link_limit() {
         },
     });
     p.add_actor(attic);
+    p.add_actor(cuboid("hidden", [40., 9., 0.], [1.; 3], BodyKind::Static));
     p.add_actor(cuboid("target", [60., 2., 0.], [1.; 3], BodyKind::Static));
     let mut app = run(p);
     app.update();
-    let cast = |from, to| QueryRequest::Cast {
-        shape: QueryShape::Ball { radius: 0.1 },
-        from,
-        to,
+    let queries = |from, to| {
+        [
+            QueryRequest::Cast {
+                shape: QueryShape::Ball { radius: 0.1 },
+                from,
+                to,
+            },
+            QueryRequest::Ray {
+                from,
+                to,
+                all: false,
+            },
+            QueryRequest::Ray {
+                from,
+                to,
+                all: true,
+            },
+        ]
     };
-    let hits = ask(&mut app, cast([-2., 0., 0.], [13., 0., 0.]), default()).hits;
-    assert!(hits.is_empty(), "{hits:?}");
-    let hits = ask(&mut app, cast([20., 0.5, 0.], [20., 13., 0.]), default()).hits;
-    assert_eq!(hits.len(), 1, "{hits:?}");
-    assert_eq!(hits[0].actor, "target");
+    for q in queries([-2., 0., 0.], [13., 0., 0.]) {
+        let hits = ask(&mut app, q, default()).hits;
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+    // Starting one room closer leaves enough crossings to reach the attic.
+    for q in queries([20., 0.5, 0.], [20., 13., 0.]) {
+        let expected = if matches!(q, QueryRequest::Cast { .. }) {
+            10.9
+        } else {
+            11.
+        };
+        let hits = ask(&mut app, q, default()).hits;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].actor, "target");
+        assert!((hits[0].distance - expected).abs() < 0.001, "{hits:?}");
+    }
 }
