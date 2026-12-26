@@ -55,6 +55,7 @@ mod mesher;
 mod navigate;
 pub mod palette;
 pub mod ray;
+mod regions;
 pub mod registry;
 mod rigid;
 mod route;
@@ -361,6 +362,7 @@ pub struct World {
     last_removed: Value,
     pub sync: SectionSync,
     navigator: navigate::Navigator,
+    regions: regions::Changes,
     /// The next cave masks sent start the host's over.
     pub cull_reset: bool,
 }
@@ -1030,6 +1032,7 @@ impl World {
             relighting: None,
             sync: SectionSync::default(),
             navigator: navigate::Navigator::default(),
+            regions: Default::default(),
             cull_reset: true,
             coverage: coverage::Coverage::default(),
             collision_ready: BTreeMap::new(),
@@ -1147,12 +1150,9 @@ impl World {
             self.touch(*cell, *cell);
         }
         let mut effects = std::mem::take(&mut self.events);
-        if !stepped.cells.is_empty() {
-            // Streaming owns the page budget, even on a frame with several fixed steps.
-            if !self.settings.streamed {
-                effects.extend(self.flush());
-            }
-            effects.push(json!({"effect":"nav_dirty"}));
+        // Streaming owns the page budget, even on a frame with several fixed steps.
+        if !stepped.cells.is_empty() && !self.settings.streamed {
+            effects.extend(self.flush());
         }
         effects
     }
@@ -1160,6 +1160,7 @@ impl World {
     pub fn reset_lod_meshes(&mut self) {
         self.history = Default::default();
         self.navigator = Default::default();
+        self.regions.reset();
         self.partial_mesh = None;
         self.coverage.reset();
         self.sweep_pages.clear();
@@ -1492,6 +1493,7 @@ impl World {
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
             self.coverage.evict(*gone);
+            self.regions.evict(*gone);
             if !self.distant.highlands {
                 self.distant.dirty(*gone);
             }
@@ -1945,6 +1947,7 @@ impl World {
         let dirty = self.grid.take_dirty_tiles();
         self.coverage
             .invalidate(&dirty, bounds, sites.as_deref(), self.grid.revision());
+        self.changed_regions(&dirty, bounds, sites.as_deref());
         dirty
     }
 
@@ -2004,6 +2007,14 @@ impl World {
     }
 
     fn flush_pages(&mut self, handoff: Option<&BTreeMap<[i32; 3], u8>>) -> Vec<Value> {
+        let mut effects = self.mesh_pages(handoff);
+        if self.coverage.epoch == 0 {
+            self.publish_regions(&mut effects, |_| None);
+        }
+        effects
+    }
+
+    fn mesh_pages(&mut self, handoff: Option<&BTreeMap<[i32; 3], u8>>) -> Vec<Value> {
         self.collect_dirty();
         let mut effects = Vec::new();
         if self.packed_terrain() && !self.solid {
@@ -3017,6 +3028,7 @@ impl Voxel {
                 self.driver = driver::make(&world);
             }
         }
+        world.regions.active = render_enabled && !world.preview && args["replica"] != true;
         self.world = Some(world);
         self.invokers = invokers;
         self.render_enabled = render_enabled;
@@ -3051,9 +3063,6 @@ impl Voxel {
         }
         let mut effects = std::mem::take(&mut world.events);
         effects.extend(world.flush());
-        if changed > 0 {
-            effects.push(json!({"effect":"nav_dirty"}));
-        }
         json!({"changed": changed, "effects":effects})
     }
 
@@ -3529,12 +3538,7 @@ impl Voxel {
         world.generate(preset, seed).map_err(Error::bad_argument)?;
         world.ticks = ticks::Ticks::default();
         world.entities.clear();
-        let mut answer = Voxel::edited(world, 0);
-        answer["effects"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"effect":"nav_dirty"}));
-        Ok(answer)
+        Ok(Voxel::edited(world, 0))
     }
 }
 
@@ -3736,7 +3740,7 @@ impl Plugin for Voxel {
                 | "lod_sample" | "lod_select" | "lod_mesh" | "assemblies" | "assembly_id"
                 | "assembly_cast" | "assembly_joints" | "fragments" | "fragment_cast"
                 | "pilot_status" | "pilot_blocked" | "edit_batch" | "member_edit"
-                | "surface_edit" | "edit_history" | "last_edit" => {}
+                | "surface_edit" | "edit_history" | "last_edit" | "regions" => {}
                 _ => {
                     return Err(Error::bad_argument(
                         "This copy follows a host: run changes on the host",
@@ -3869,7 +3873,11 @@ impl Plugin for Voxel {
                 {
                     world.autosave(host)?;
                 }
-                Ok(Value::Null)
+                let mut effects = Vec::new();
+                world.publish_regions(&mut effects, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                });
+                Ok(json!({"effects":effects}))
             }
             "assemble" => {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
@@ -4756,6 +4764,12 @@ impl Plugin for Voxel {
                     host.call_json("world.mesh_installation", req).ok()
                 }))
             }
+            "regions" => {
+                let after = regions::counter(&args, "after")?.unwrap_or(0);
+                Ok(self
+                    .world()?
+                    .regions_since(after, regions::counter(&args, "generation")?))
+            }
             "last_edit" => {
                 let last = &self.world()?.history.last;
                 Ok(json!({"value":last.to_string(),"receipt":last}))
@@ -4804,6 +4818,7 @@ impl Plugin for Voxel {
                     "lod_mesh_tile_limit": lod_mesh::MAX_TILES,
                     "lod_generation": world.lod_generation,
                     "voxel_revision": world.grid.revision(),
+                    "pending_regions": world.regions.pending(),
                     "size": world.grid.size(),
                     "resident": world.grid.resident_pages(),
                     "pending": world.pending.len(),

@@ -109,6 +109,28 @@ def flight(vertical):
             enable("SetController", True), enable("SetMotor", True)]
 
 
+def add_courier(sh, script):
+    gold = "#F4AB30"
+    made = sh("add-actor", shape="Cuboid", name="Courier")
+    actor = made["id"] if isinstance(made, dict) else made
+    sh("set-actor-visual", actorId=actor,
+       visual={"shape": "Cuboid", "size": [0.8, 1, 0.8], "color": gold})
+    sh("set-actor-placement", actorId=actor, placement={"position": [-5.5, 3.5, -4.5]})
+    sh("create-input-action", name="Send courier")
+    sh("add-input-binding", name="Send courier", binding="H")
+    sh("select-actor", actorId=actor)
+    step = {"type": "NavigateTo", "x": slot(5.5), "y": slot(3.5),
+            "z": slot(-4.5), "speed": slot(2)}
+    script(0, {"type": "WhenActionPressed", "action": "Send courier"},
+           {"type": "GoTo", "x": slot(-5.5), "y": slot(3.5), "z": slot(-4.5)},
+           {"type": "Forever", "body": [{"id": uuid.uuid4().hex, "kind": step}]})
+    script(2, {"type": "WhenPlugin", "plugin": PLUGIN,
+               "block": "when_voxel_regions", "event": "voxel_regions"},
+           {"type": "SetColor", "color": slot("#2EC9B5")},
+           {"type": "Wait", "duration": slot(0.8)},
+           {"type": "SetColor", "color": slot(gold)})
+
+
 def guest(walker, seat, x, color):
     player = copy.deepcopy(walker)
     player["id"] = uuid.uuid4().hex
@@ -211,6 +233,13 @@ def make(process, args):
         settings["max_pages"] = 36
     if args.survey:
         settings["size"][1] = 160
+    if args.bridge:
+        settings["edits"].extend([
+            "fill -7 0 -7 7 1 -4 air",
+            "fill -7 0 -6 -6 2 -4 stone",
+            "fill 6 0 -6 7 2 -4 stone",
+            "fill -6 2 -5 6 2 -5 wood",
+        ])
     if args.simulation is not None:
         settings["simulation_chunks"] = args.simulation
     if args.detail is not None:
@@ -234,12 +263,14 @@ def make(process, args):
     sh("add-plugin-component", actorId=actor, component=f"{PLUGIN}/viewer", payload={})
     sh("select-actor", actorId=actor)
 
-    def strand(i, action, *body):
-        made = sh("add-strand", x=0, y=185 * i,
-                  instruction={"type": "WhenActionPressed", "action": action})
+    def script(i, hat, *body):
+        made = sh("add-strand", x=0, y=185 * i, instruction=hat)
         sid = made["id"] if isinstance(made, dict) else made
         for index, instruction in enumerate(body, 1):
             sh("add-instruction", strandId=sid, path=[{"index": index, "slot": None}], instruction=instruction)
+
+    def strand(i, action, *body):
+        script(i, {"type": "WhenActionPressed", "action": action}, *body)
 
     aim = [op("CameraPosition", a) for a in "XYZ"] + [op("CameraDirection", a) for a in "XYZ"] + [9]
     if args.control:
@@ -294,10 +325,16 @@ def make(process, args):
         bindings = [("Cut and insert", "H", [stroke(*inserts)]),
                     ("Undo stroke", "U", [run("voxel_history", "undo")]),
                     ("Redo stroke", "Y", [run("voxel_history", "redo")])]
-    for index, (name, key, script) in enumerate(bindings, 2):
+    if args.bridge:
+        bindings = [entry for entry in bindings if entry[1] != "K"]
+        bindings.append(("Cut bridge", "K", [stroke({"op": "remove", "cell": [0, 2, -5]})]))
+    for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
-        strand(index, name, *script)
+        strand(index, name, *steps)
+    if args.bridge:
+        add_courier(sh, script)
+        sh("select-actor", actorId=actor)
     if args.lan:
         sh("save-project")
         sh("close-project")
@@ -324,6 +361,7 @@ def main():
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
     parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
     parser.add_argument("--survey", action="store_true", help="Fly across signed sections and return to the dock")
+    parser.add_argument("--bridge", action="store_true", help="Send a courier across an editable bridge")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -335,8 +373,10 @@ def main():
     args = parser.parse_args()
     if args.lan and args.control:
         parser.error("The LAN placement uses authored shapes: omit --control")
-    if args.chart and (args.control or args.lan or args.survey):
-        parser.error("The test wall replaces the dock: omit --control, --lan and --survey")
+    if args.bridge and args.control:
+        parser.error("The bridge uses stroke history: omit --control")
+    if args.chart and (args.control or args.lan or args.survey or args.bridge):
+        parser.error("The test wall replaces the dock: omit --control, --lan, --survey and --bridge")
     if args.variation and not args.chart:
         parser.error("Missing test wall: choose --chart array or --chart tile")
     if not (args.package / "plugin.json").is_file():

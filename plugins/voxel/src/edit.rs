@@ -358,11 +358,6 @@ impl Plan {
             world.flush()
         };
         let revision = world.grid.revision();
-        let (lo, hi) = self.bounds.expect("nonempty stroke");
-        let point = |at: Cell| {
-            [0, 1, 2].map(|a| world.origin[a] + (at[a] - world.shift[a]) as f32 * world.voxel)
-        };
-        effects.push(json!({"effect":"nav_dirty","min":point(lo),"max":point(hi.map(|n|n+1))}));
         effects.push(json!({"effect":"event","name":"voxel_edit","args":[self.id,mode,revision,changes.len()]}));
         Ok(
             json!({"status":"accepted","edit":self.id,"direction":mode,"changed":changes.len(),

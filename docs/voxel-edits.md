@@ -79,6 +79,31 @@ mesh may still be on screen. History holds up to 32 steps or 4096 changed
 cells in this run. A checkpoint saves results, including assigned source
 IDs and the high water mark in version 6. Restoring starts fresh history.
 
+## React to local terrain changes
+
+Use **when voxel regions change** for changes to loaded terrain, including
+block ticks and moving blocks between terrain and a deck. Use **voxel
+changes after** to read batches as JSON. Start at zero, then store the
+returned `sequence` for the next call. An edit can touch several tiles.
+Edits to the same tile before publication can share one report.
+
+The module operation `regions` accepts `after` and an optional
+`generation` from a previous result. It returns the current generation,
+sequence, number of pending tiles, `reset` and up to 16 recent batches.
+If the world changes or the reader falls behind, `reset` tells it to
+refresh its local view from current cells. Start again on a new run.
+An unloaded tile leaves the queue. Check residency before using an old
+result. The host publishes events. A guest cannot use them to admit edits.
+
+The `voxel_regions` event carries the sequence, generation and batch.
+Each batch records the physics epoch and up to 32 regions. Each region
+gives its signed 16-cell tile, inclusive cell `bounds`, world `min` and
+exclusive `max`, and the latest cell `revision` for that region. Native
+solid worlds with fixed readback wait for matching collision. Their
+`installed` field gives the shape revision and fixed tick. An
+`installed` value of `null` means only mesh publication was checked.
+Use `tile_status` for later lighting or collision work.
+
 ## Editing a moving assembly
 
 Use **assembly ID named** to find an existing member by its exact label.

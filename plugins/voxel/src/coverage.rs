@@ -48,7 +48,7 @@ pub(super) struct Coverage {
     tiles: BTreeMap<Cell, Tile>,
 }
 
-fn address(section: Cell, index: usize) -> Cell {
+pub(super) fn address(section: Cell, index: usize) -> Cell {
     [0, 1, 2].map(|a| section[a] * (SECTION / TILE) + ((index >> a) & 1) as i32)
 }
 
@@ -188,6 +188,19 @@ impl Coverage {
                 || tile.changed.is_some_and(|(lo, hi)| {
                     (0..3).any(|a| hi[a] < sweep.0[a] || lo[a] > sweep.1[a])
                 }))
+    }
+
+    pub fn committed(
+        &mut self,
+        at: Cell,
+        check: &mut impl FnMut(&Value) -> Option<Value>,
+    ) -> Option<(u64, u64)> {
+        let min = at.map(|v| v * TILE);
+        self.ready(at, (min, min.map(|v| v + TILE - 1)), check);
+        // An older collider can still support a narrow sweep outside a changed cell.
+        let tile = self.tiles.get(&at)?;
+        (!tile.queued && tile.submitted != 0 && tile.submitted == tile.installed)
+            .then_some((tile.installed, tile.fixed_tick))
     }
 
     pub fn status(&self, at: Cell) -> Value {

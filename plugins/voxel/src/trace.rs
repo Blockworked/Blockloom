@@ -45,6 +45,7 @@ impl World {
         for (name, value) in [
             ("stream_tick", self.stream_frame as f64),
             ("cell_revision", self.grid.revision() as f64),
+            ("pending_regions", self.regions.pending() as f64),
             ("drawing_revision", self.distant.revision as f64),
             ("requested_pages", self.visible.len() as f64),
             ("pending_pages", self.pending.len() as f64),

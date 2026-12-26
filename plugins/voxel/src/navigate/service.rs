@@ -96,9 +96,11 @@ impl World {
         } else {
             last.insert(actor.to_owned(), here);
         }
+        // A partial path can lead down a bank with no way back to a repaired bridge.
         let Some(step) = self
             .navigator
             .step(&mut self.grid, actor, from, target, tall)
+            .filter(|step| step.reached)
         else {
             return stop("unreachable");
         };
@@ -125,6 +127,43 @@ mod tests {
         shape::{Facing, Shape},
         subcell::Mask,
     };
+
+    #[test]
+    fn an_unreachable_bridge_does_not_send_a_walker_down_a_one_way_drop() {
+        let mut w = World::new(&Settings {
+            size: [64., 32., 64.],
+            min_cell: [-32., 0., -32.],
+            preset: "empty".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        for x in -7i32..=7 {
+            w.grid.set([x, 0, -3], 1);
+            if x.abs() >= 6 {
+                for z in -6..=-4 {
+                    for y in 0..3 {
+                        w.grid.set([x, y, z], 1);
+                    }
+                }
+            }
+            if x != 0 && x.abs() < 6 {
+                w.grid.set([x, 2, -5], 1);
+            }
+        }
+        let walk = |w: &mut World| {
+            w.walk_step("courier", [-3.5, 3.5, -4.5], [5.5, 3.5, -4.5], None, |_| {
+                None
+            })
+        };
+        let first = walk(&mut w);
+        assert_eq!(first["reason"], "unreachable", "{first}");
+        for _ in 0..6 {
+            assert_eq!(walk(&mut w), first);
+        }
+        assert_eq!(w.navigator.planned, 1);
+        w.grid.set([0, 2, -5], 1);
+        assert_eq!(walk(&mut w)["cell"], json!([-3, 3, -5]));
+    }
 
     #[test]
     fn shifted_routes_use_the_centre_of_slabs_ramps_and_cut_cells() {

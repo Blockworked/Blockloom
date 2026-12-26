@@ -284,6 +284,9 @@ answer holds position, including under crowd separation, until a safe
 step is available. A missing provider or an actor off voxel ground
 keeps level navigation and its direct fallback. Goals and steering
 remain in the runtime.
+VOXEL sends scoped changes through its plugin event. The generic
+`nav_dirty` request remains available to plugins that need a full
+rebake of the level's static actors.
 
 ## Integrated server
 

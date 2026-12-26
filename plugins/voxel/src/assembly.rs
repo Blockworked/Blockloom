@@ -1718,7 +1718,6 @@ pub fn split(
     world.next_assembly = new_id + 1;
     effects.push(low_mesh);
     effects.push(high_mesh);
-    effects.push(json!({"effect":"nav_dirty"}));
     effects.push(json!({"effect":"event","name":"split","args":[id,new_id,axis_name,plane]}));
     Ok(json!({
         "id": id,

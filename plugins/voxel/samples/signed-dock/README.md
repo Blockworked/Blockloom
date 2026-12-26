@@ -116,6 +116,20 @@ Stop, reopen and build the same project. The standalone game should show the
 same edited beacon and respond to M with a deck already afloat. Use a fresh name for
 each independent trial. An exported game starts a new save on a clean device.
 
+## Check navigation after a cut
+
+Use `--bridge` and stay at the starting view. Press H to send the gold
+courier across the wood bridge. Press K before it reaches the middle.
+The centre block should disappear. The courier flashes teal when the
+terrain update arrives and should wait on the left. Press U to restore
+the block. The courier should flash again, then reach the other side.
+Press H to reset it and start another crossing.
+
+K replaces the usual two-hole test in this scene. The movement uses
+**navigate to** in a loop. A separate **when voxel regions change**
+script handles the color. On a new run the courier resets to the left,
+and the bridge keeps its saved state. Use a fresh project for a clean run.
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

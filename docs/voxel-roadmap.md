@@ -583,3 +583,28 @@ The planner also checks a sideways displacement beside a blocked
 corner, two page unload and reload cycles and a half-scale shifted
 route over a slab, slope and carved hole. Clearance and steps still
 use cells. The ground height samples the centre of a standing cell.
+
+### The lower bank and the change event
+
+Use the [signed dock](../plugins/voxel/samples/signed-dock/README.md)
+with `--bridge --camera first --far 6`. The first staged player found
+a partial path down the bank after K. A plain actor steers in the
+horizontal plane, so the courier floated off the bridge as far as
+z = -2.5. The isolated test reproduced a step with `reached: false`.
+The walk service now waits for a complete route. The lower-level search
+still exposes partial routes.
+
+With local Linux package `dbd4e148efa1`, H then K in GPUI Play held
+the courier at (-2.56667, 3.5, -4.5) through 11 samples over 3.57 s.
+After U it reached (5.5, 3.5, -4.5). Another cut persisted into the
+standalone player `f740cf94c423`. H there left it at the start. The
+20,249-byte checkpoint matched before and after standalone exit.
+A fresh standalone run produced the same cut, flashed teal on both
+removal and restoration, crossed after U and wrote the original
+20,243-byte intact checkpoint.
+
+The native test also cuts both sides of a tile boundary, undoes and
+redoes before the next fixed step. The two reported bounds carry the
+final revision and installed collider ticks. The level navigation mesh
+keeps its original change tick. A separate native and portable plugin
+test checks the same walk, cut and undo responses without fixed readback.

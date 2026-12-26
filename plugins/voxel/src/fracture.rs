@@ -246,9 +246,6 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
     }
     let mut effects = world.flush();
     if cells > 0 {
-        effects.push(json!({"effect":"nav_dirty"}));
-    }
-    if cells > 0 {
         effects.push(json!({"effect":"event","name":"fractured","args":[cells,world.fragments.len(),pending]}));
     }
     Ok(

@@ -499,9 +499,16 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `fixed_readback: false`. `walk_step` checks the next standing cell and
   clearance against the same installed tiles. See `navigate/service.rs`.
   `route: false, blocked: true` stops traversal when a route is cut,
-  a page is missing or a restored collider is still pending. Search
+  the search only gets partway, a page is missing or a restored
+  collider is still pending. Search
   reads resident cells. Each load or eviction invalidates affected
   walk clusters and lets previously blocked actors try again.
+  `regions.rs` coalesces changed cells per tile and checks up to 32
+  tiles per post-physics call. `voxel_regions` publishes their bounds
+  and revisions after matching collider readback. Without readback,
+  delivery follows mesh publication and `installed` is null. The
+  `regions` query retains 16 batches. See [voxel edits](../voxel-edits.md).
+  These updates leave the actor navigation mesh alone.
   Pending work prioritizes required collision, then
   distance to the nearest viewer. In streamed worlds `member_view.rs`
   changes draw visibility for assemblies and fragments as they cross

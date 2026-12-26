@@ -103,3 +103,70 @@ fn a_cut_bridge_stops_navigation_until_the_restored_floor_is_installed() {
         }
     }
 }
+
+#[test]
+fn changed_regions_wait_for_the_latest_collision_without_rebaking_actor_navigation() {
+    for streamed in [true, false] {
+        let (mut app, _, _) = bridge(streamed);
+        let nav = |app: &App| {
+            app.world()
+                .get_resource_ref::<crate::world::NavMesh>()
+                .unwrap()
+                .last_changed()
+        };
+        let before = nav(&app);
+        let changes = |app: &App, after: u64| query(app, "regions", json!({"after":after}));
+        assert_eq!(changes(&app, 0)["sequence"], 0);
+        let remove =
+            json!({"ops":[{"op":"remove","cell":[-1,0,4]},{"op":"remove","cell":[0,0,4]}]});
+        for (op, args) in [
+            ("edit_batch", remove),
+            ("edit_history", json!({"direction":"undo"})),
+            ("edit_history", json!({"direction":"redo"})),
+        ] {
+            act_for_test_scoped(&mut app, ID, op, args);
+            assert!(!app.world().non_send::<Engine>().plugins.nav_dirty.get());
+            let pending = changes(&app, 0);
+            assert_eq!(pending["sequence"], 0, "{pending}");
+            assert_eq!(pending["pending"], 2, "{pending}");
+        }
+        let receipt = query(&app, "last_edit", json!({}))["receipt"].clone();
+        for _ in 0..8 {
+            app.update();
+            for batch in changes(&app, 0)["batches"].as_array().unwrap() {
+                for region in batch["regions"].as_array().unwrap() {
+                    let x = region["tile"][0].as_i64().unwrap() as i32;
+                    let state = status(&app, x, 4);
+                    assert_eq!(state["ready"], true, "{state}");
+                    assert!(region["installed"]["fixed_tick"].as_u64().unwrap() > 0);
+                    assert_eq!(
+                        region["installed"]["shape_revision"],
+                        state["collision"]["installed"]
+                    );
+                    assert_eq!(region["revision"], receipt["revision"]);
+                    assert_eq!(region["bounds"], json!([[x, 0, 4], [x, 0, 4]]));
+                }
+            }
+        }
+        let result = changes(&app, 0);
+        assert_eq!(result["pending"], 0, "{result}");
+        let mut xs = result["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b["regions"].as_array().unwrap())
+            .map(|r| r["tile"][0].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        xs.sort();
+        assert_eq!(xs, [-1, 0]);
+        assert_eq!(nav(&app), before);
+        let seq = result["sequence"].as_u64().unwrap();
+        assert_eq!(changes(&app, seq)["batches"], json!([]));
+        act_for_test_scoped(&mut app, ID, "edit_history", json!({"direction":"undo"}));
+        for _ in 0..8 {
+            app.update();
+        }
+        assert!(changes(&app, seq)["sequence"].as_u64().unwrap() > seq);
+        assert_eq!(nav(&app), before);
+    }
+}

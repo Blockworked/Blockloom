@@ -1,6 +1,5 @@
 //! The voxel plugin through the real boundary: the C entry point in this
-//! process, the world host that applies its effects, and the sealed package
-//! with its WebAssembly module.
+//! process, the world host, the sealed engine package and a test wasm build.
 //!
 //! The wasm tests build the crate with the toolchain running them. A missing
 //! `wasm32-unknown-unknown` target skips them unless `BLOCKLOOM_REQUIRE_WASM`
@@ -115,9 +114,13 @@ impl Scene {
                 } => self.said.push(text),
                 Outcome::Log { .. } => {}
                 Outcome::Effect {
-                    effect: Effect::NavDirty { .. } | Effect::CullCells(_),
+                    effect: Effect::CullCells(_),
                     ..
                 } => {}
+                Outcome::Effect {
+                    effect: Effect::Event { name, .. },
+                    ..
+                } if name == "voxel_regions" => {}
                 other => panic!("unexpected outcome {other:?}"),
             }
         }
@@ -138,7 +141,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 58);
+    assert_eq!(blocks().len(), 59);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -156,6 +159,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "edit_batch",
         "edit_history",
         "last_edit",
+        "regions",
         "break",
         "place",
         "render",
@@ -254,13 +258,26 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
             .count(),
         1
     );
-    assert!(outcomes.iter().any(|o| matches!(
-        o,
-        Outcome::Effect {
-            effect: Effect::NavDirty { .. },
-            ..
-        }
-    )));
+    let event = outcomes
+        .iter()
+        .find_map(|o| match o {
+            Outcome::Effect {
+                effect: Effect::Event { name, args, .. },
+                ..
+            } if name == "voxel_regions" => Some(&args[2]),
+            _ => None,
+        })
+        .expect("the local terrain change");
+    let record = world
+        .read(ID, "voxel_regions", &[json!(0.0)], "me")
+        .unwrap();
+    let changes: Value = serde_json::from_str(record.as_str().unwrap()).unwrap();
+    assert_eq!(&changes["batches"][0], event);
+    let edit = &event["regions"][0];
+    assert_eq!(edit["bounds"], json!([[2, 5, 2], [3, 8, 3]]));
+    assert_eq!(edit["min"], json!([11., 2.5, -3.]));
+    assert_eq!(edit["max"], json!([12., 4.5, -2.]));
+    assert!(edit["installed"].is_null());
     scene.apply(outcomes);
     assert_eq!(scene.meshes.len(), 4);
     assert_ne!(scene.meshes["chunk/0/0/0"], before["chunk/0/0/0"]);
@@ -696,6 +713,65 @@ fn the_sealed_package_is_an_engine_plugin() {
     assert!(package.manifest.runtime.portable.is_none());
     let adapter = package.manifest.runtime.adapter.clone().unwrap();
     assert!(root.join(&adapter.crate_dir).join("Cargo.toml").is_file());
+}
+
+#[test]
+fn local_bridge_reports_match_native_and_portable_execution() {
+    let Some(wasm) = build_wasm() else {
+        return;
+    };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut portable = portable(&wasm, &entry);
+    let native = module();
+    let start = json!({"resources":[{"type_id":"world","payload":{
+        "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],"solid":true,
+        "edits":["fill -8 0 4 6 0 4 wood"]
+    }}]});
+    let step = json!({"actor":"walker","x":-0.5,"y":1.5,"z":4.5,"tx":5.5,"ty":1.5,"tz":4.5});
+    let mut after = 0;
+    let mut cut = false;
+    for (op, args) in [
+        ("world.start", start),
+        ("walk_step", step.clone()),
+        (
+            "edit_batch",
+            json!({"ops":[{"op":"remove","cell":[0,0,4]}]}),
+        ),
+        ("walk_step", step.clone()),
+        ("regions", json!({"after":0})),
+        ("edit_history", json!({"direction":"undo"})),
+        ("regions", json!({"after":1})),
+        ("walk_step", step),
+    ] {
+        let result = native.call_json(op, &args).unwrap();
+        assert_eq!(result, portable.call_json(op, &args).unwrap(), "{op}");
+        if op == "regions" {
+            after += 1;
+            assert_eq!(result["sequence"], after);
+            let batches = result["batches"].as_array().unwrap();
+            assert_eq!(batches.len(), 1);
+            assert_eq!(
+                batches[0]["regions"][0]["bounds"],
+                json!([[0, 0, 4], [0, 0, 4]])
+            );
+            assert!(batches[0]["regions"][0]["installed"].is_null());
+        } else if op == "edit_batch" || op == "edit_history" {
+            assert_eq!(result["status"], "accepted");
+            cut = op == "edit_batch";
+        } else if op == "walk_step" {
+            assert_eq!(result["blocked"], cut);
+            assert_eq!(result["route"], !cut);
+            if cut {
+                assert_eq!(result["reason"], "unreachable");
+            } else {
+                assert_eq!(result["cell"], json!([0, 1, 4]));
+            }
+        }
+    }
 }
 
 #[test]

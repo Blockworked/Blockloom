@@ -1605,6 +1605,12 @@
       "action": {"do": "module", "op": "last_edit"}
     },
     {
+      "name": "voxel_regions",
+      "summary": "Read recent local terrain changes by sequence, including signed bounds and collision status.",
+      "args": [{"name":"after","type":"int","default":0,"min":0}],
+      "action": {"do": "module", "op": "regions"}
+    },
+    {
       "name": "voxel_distance",
       "summary": "Answer how far along a ray the first solid cube is, or -1.",
       "args": [
@@ -4336,6 +4342,24 @@
       "returns": {"type": "text"},
       "command": "voxel_edit_receipt",
       "help": "Read this after a surface, batch or history edit. A failed edit includes the reason."
+    },
+    {
+      "type_id": "when_voxel_regions",
+      "kind": "hat",
+      "category": "Voxels",
+      "label": "WHEN VOXEL REGIONS CHANGE",
+      "slots": [],
+      "event": "voxel_regions"
+    },
+    {
+      "type_id": "voxel_regions",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "voxel changes after {after}",
+      "slots": [{"name":"after","type":"int","default":0,"min":0}],
+      "returns": {"type":"text"},
+      "command": "voxel_regions",
+      "help": "Read up to 16 batches as JSON. Start at zero. Keep the returned sequence for the next call."
     },
     {
       "type_id": "voxel_distance",

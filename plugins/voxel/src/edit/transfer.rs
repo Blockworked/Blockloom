@@ -2,7 +2,7 @@
 
 use super::{BTreeMap, Cell, Delta, Full, Payload, Plan, Wake, World};
 use crate::entities::BlockEntity;
-use blockloom_plugin_sdk::{Error, Value, json};
+use blockloom_plugin_sdk::{Error, Value};
 
 pub(crate) struct Transfer {
     plan: Plan,
@@ -60,9 +60,9 @@ impl Transfer {
         plan.finish(world)
             .and_then(|_| plan.check(world, true))
             .map_err(|failure| Error::bad_argument(failure.reason))?;
-        let Some((lo, hi)) = plan.bounds else {
+        if plan.bounds.is_none() {
             return Err(Error::bad_argument("Empty transfer: choose solid cells"));
-        };
+        }
         if world.settings.streamed && !world.packed_terrain() {
             let cost = plan
                 .mesh
@@ -124,11 +124,6 @@ impl Transfer {
             Plan::write(world, cell, &change.before, &change.after, false);
         }
         world.ticks.install(&ticks);
-        let mut effects = world.flush_pages(Some(&plan.mesh));
-        let point = |at: Cell| {
-            [0, 1, 2].map(|a| world.origin[a] + (at[a] - world.shift[a]) as f32 * world.voxel)
-        };
-        effects.push(json!({"effect":"nav_dirty","min":point(lo),"max":point(hi.map(|v|v+1))}));
-        Ok(effects)
+        Ok(world.flush_pages(Some(&plan.mesh)))
     }
 }
