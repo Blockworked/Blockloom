@@ -1,6 +1,6 @@
 //! Bounded connectivity and conservative support across page borders.
-use crate::{Grid, Surface, World, grid, mesher, rigid, smooth};
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBody, MeshData, MeshMember};
+use crate::{Grid, Surface, World, grid, mesher, rigid};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBody, MeshMember};
 use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
@@ -31,159 +31,65 @@ pub fn name(id: u64) -> String {
     format!("fragment/{id}")
 }
 
-/// A small grid's whole surface as one mesh in its own frame, with the
-/// average glow and the mass its materials weigh.
+/// Flattened preview for callers with a single untextured material.
 pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, f32) {
-    surface_with(world, grid, None)
-}
-
-pub(crate) fn surface_with(
-    world: &World,
-    grid: &Grid,
-    array: Option<&[String]>,
-) -> (mesher::Group, Option<[f32; 3]>, f32) {
-    let mut merged = mesher::Group::default();
-    let mut emission = [0.0f32; 3];
-    let mut glowing = 0usize;
-    let mut mass = 0.0;
-    for (cell, m) in grid.solid_cells() {
-        if m == 0 {
-            continue;
-        }
-        let volume = grid.solid_fraction(cell, m);
-        let density = world
-            .settings
-            .palette_density
-            .get(m as usize - 1)
-            .copied()
-            .unwrap_or(1000.0);
-        mass += density as f32 * volume * world.voxel.powi(3);
-    }
-    for [x, y, z] in grid.section_addresses() {
-        let groups = match world.surface {
-            Surface::Cubes if array.is_some() => {
-                let textured = mesher::mesh_region_with(
-                    grid,
-                    &world.palette,
-                    Some(&world.registry),
-                    mesher::Shading {
-                        array,
-                        ..Default::default()
-                    },
-                    [x, y, z].map(|n| n * grid::SECTION),
-                    [grid::SECTION; 3],
-                    world.voxel,
-                );
-                // A body is one draw. Fall back as a whole if a face lacks a layer.
-                if textured
-                    .keys()
-                    .any(|(_, t)| t.as_deref() != Some(mesher::ARRAY))
-                {
-                    return surface(world, grid);
-                }
-                textured
-                    .into_iter()
-                    .map(|((glow, _), group)| (glow, group))
-                    .collect()
+    let (mass, _) = rigid::mass_and_center(world, grid, [0.; 3]);
+    let Ok(surface) = rigid::surface(world, grid, [0.; 3]) else {
+        return (Default::default(), None, mass);
+    };
+    let mut geometry = surface.geometry;
+    geometry.uvs.clear();
+    geometry.texture = None;
+    geometry.layers.clear();
+    geometry.tile_texture = false;
+    let mut emission = [0.; 3];
+    let mut glowing = false;
+    let count = geometry.positions.len() / 3;
+    for group in surface.materials {
+        if let Some(rgb) = group.emission {
+            glowing = true;
+            for a in 0..3 {
+                emission[a] += rgb[a] * group.vertices as f32 / count as f32;
             }
-            Surface::Cubes => mesher::mesh_chunk(grid, &world.palette, [x, y, z], world.voxel),
-            Surface::Smooth => smooth::mesh_chunk(grid, &world.palette, [x, y, z], world.voxel),
-        };
-        for (glow, group) in groups {
-            let base = merged.positions.len() as u32 / 3;
-            for p in group.positions.as_chunks::<3>().0 {
-                merged.positions.extend([
-                    p[0] + (x * grid::SECTION) as f32 * world.voxel,
-                    p[1] + (y * grid::SECTION) as f32 * world.voxel,
-                    p[2] + (z * grid::SECTION) as f32 * world.voxel,
-                ]);
-            }
-            if let Some(m) = glow
-                && let Some(look) = world.palette.get(m)
-            {
-                for (a, color) in look.color.iter().enumerate() {
-                    emission[a] += color * look.emission * group.normals.len() as f32 / 3.0;
-                }
-                glowing += group.normals.len() / 3;
-            }
-            merged.normals.extend(group.normals);
-            merged.colors.extend(group.colors);
-            merged.uvs.extend(group.uvs);
-            merged.layers.extend(group.layers);
-            merged
-                .indices
-                .extend(group.indices.iter().map(|i| i + base));
         }
     }
-    let count = merged.positions.len() / 3;
-    if glowing > 0 {
-        emission = emission.map(|v| v / count as f32);
-    }
-    (merged, (glowing > 0).then_some(emission), mass)
+    (geometry, glowing.then_some(emission), mass)
 }
 
 impl Fragment {
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
         let grid = Grid::restore_for(self.grid.clone(), world).map_err(Error::new)?;
-        let (merged, emission, surface_mass) = surface(world, &grid);
-        let (mass, center_of_mass) = if world.surface == Surface::Cubes {
-            rigid::mass_and_center(world, &grid, [0.; 3])
-        } else {
-            (surface_mass, None)
-        };
+        let (mass, center) = rigid::mass_and_center(world, &grid, [0.; 3]);
         let compound = world.surface == Surface::Cubes
             && (grid.solid_count() != 1
                 || !grid.plain_cubes()
                 || grid.has_contents()
-                || grid
-                    .solid_cells()
-                    .iter()
-                    .any(|&(_, id)| !grid.block_stops(id)));
-        let pieces = if compound {
-            rigid::compound(&grid, world.voxel, [0.; 3])?
-        } else {
-            rigid::Compound::default()
-        };
-        let data = MeshData {
-            name: name(self.id),
-            positions: merged.positions,
-            normals: merged.normals,
-            colors: merged.colors,
-            indices: merged.indices,
-            origin: self.origin,
-            emission,
-            roughness: 0.9,
-            transition_ms: 0,
-            collider: true,
-            collider_kind: if compound {
-                ColliderKind::Compound
-            } else {
-                ColliderKind::ConvexHull
-            },
-            collider_boxes: pieces.boxes,
-            member: Some(MeshMember {
+                || rigid::separate_collider(world, &grid));
+        rigid::effect(
+            world,
+            &grid,
+            name(self.id),
+            self.origin,
+            MeshMember {
                 incarnation: 1,
                 shape_revision: self.shape_revision,
-                center_of_mass,
+                center_of_mass: center.filter(|_| world.surface == Surface::Cubes),
                 grid_origin: [0.; 3],
                 sockets: Default::default(),
-            }),
-            blend: Default::default(),
-            texture_layers: Vec::new(),
-            layers: Vec::new(),
-            gpu: None,
-            uvs: Vec::new(),
-            texture: None,
-            body: Some(MeshBody {
+            },
+            MeshBody {
                 mass: mass.max(0.001),
                 velocity: self.velocity,
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
                 kinematic: false,
-            }),
-            cull_cell: None,
-        };
-        rigid::effect(data, pieces.hulls, world.settings.lighting_texels)
+            },
+            if compound {
+                ColliderKind::Compound
+            } else {
+                ColliderKind::ConvexHull
+            },
+        )
     }
 }
 

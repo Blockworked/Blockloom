@@ -164,6 +164,10 @@ fn solid_world_matches_portable_geometry_and_reload() {
     };
     let temp = project();
     let root = temp.path();
+    let roof = root.join("assets/blocks/wedge.blockdef");
+    let mut def = read(&roof);
+    def["emission"] = json!(2);
+    fs::write(roof, def.to_string()).unwrap();
     convert(root).unwrap();
     let entry = PortableEntry {
         module: "portable/voxel.wasm".into(),
@@ -236,6 +240,12 @@ fn solid_world_matches_portable_geometry_and_reload() {
                 .unwrap();
             assert_eq!(body["collider_hulls"][0].as_array().unwrap().len(), 6);
             assert_eq!(body["collider_boxes"].as_array().unwrap().len(), 10);
+            assert!(body["emission"].is_null());
+            let materials = body["material_groups"].as_array().unwrap();
+            assert_eq!(materials.len(), 3);
+            assert!(materials[0]["emission"].is_null());
+            assert!(materials[1]["emission"].is_array());
+            assert!(materials[2]["emission"].is_array());
         }
         if op == "edit_batch" || op == "edit_history" {
             let status = if args["ops"][1]["op"] == "place" {

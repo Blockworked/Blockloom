@@ -336,8 +336,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   plugin_meshes.rs`): a module answers with `{"effect": "mesh", name,
   positions, normals, colors, indices, origin, emission, roughness, collider}`
   (flat arrays, so any tier builds one) or `{"effect": "remove_mesh", name}`.
-  The host checks a mesh (`MeshData::check`: array lengths agree, indices in
-  range, finite, at most `MAX_VERTICES`) and reports a bad one as an error.
+  The host checks the whole `MeshSubmission`, including matching attribute
+  lengths, indices in range, finite values and at most `MAX_VERTICES`.
   `MeshSubmission` wraps the same flat payload with an optional
   `tile_texture` flag. This gives a single texture repeating UVs and nearest
   magnification while other uses of the same file keep their own sampler.
@@ -356,7 +356,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `opaque_and_cutout_faces_show_the_filled_array` renders both on lavapipe).
   `plugins::apply` queues a `MeshOp` on `engine.plugins.meshes` (a 2D game
   reports that only 3D can show one) and `plugin_meshes::sync` (Update, 3D)
-  carries them out: one entity per (plugin, name) with `Mesh3d`, a standard
+  carries them out with one root per (plugin, name) with `Mesh3d`, a standard
   material shared by roughness and emission (vertex colors multiply the base),
   and a fixed trimesh collider when `collider` is set. A same-named mesh
   replaces the old entity. `mesh_visibility` changes drawing and retains the
@@ -378,6 +378,17 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `FixedPluginStep` and before `apply_common` to move a rider in the same tick.
   `apply_common` there names every step that reads the tick's effects, so the
   interface, saves, verbs and spawns see them too.
+
+  A moving CPU mesh can declare up to 128 `material_groups`. Each group
+  consumes the next `vertices` vertices and `indices` triangle indices,
+  with its own optional `emission`, `blend`, `texture`, `tile_texture`
+  or `array: true` for the shared texture array. Indices are global and
+  must stay inside their group's vertex range. The groups together cover
+  both buffers exactly. UV and layer streams stay aligned across groups.
+  The first group draws on the root. The rest inherit its transform and
+  visibility. All groups share the body's one collider and lifetime.
+  The native game, instances and LAN guest share the draw code in
+  `plugin_meshes/draw.rs`. With no groups the whole mesh draws as before.
 
   A mesh with `member: {incarnation, shape_revision, grid_origin?, sockets?,
   center_of_mass?}` is a stable plugin member. A later mesh with the same name
@@ -846,8 +857,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   by material and per-face texture (`top`, `bottom`, `side`, `all`). Planar
   UVs repeat once per cell at every voxel size. Partial faces show their
   portion of the tile. Custom model overlays keep their authored UVs and
-  sampler. Registry names resolve everywhere a material does. Smooth terrain, coarse LOD, GPU meshing and fracture debris
-  stay vertex-colored.
+  sampler. Registry names resolve everywhere a material does. Cubic assemblies
+  and fracture debris batch the same per-face materials across sections.
+  The lamp stays emissive and a wet pocket stays translucent. Decorative
+  triangles never add collision to the moving host cube. Smooth terrain
+  and the opaque GPU mesher use vertex colors.
 - **Importers and build hooks** (`blockloom-plugin-api/src/assets.rs`,
   `blockloom-plugin-host/src/imports.rs`): a package's schema may list
   `importers` (name, extensions, `limit_ms`) and `build` hooks (name,

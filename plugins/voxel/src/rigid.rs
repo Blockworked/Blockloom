@@ -1,12 +1,15 @@
 //! Collision pieces and material moments in a moving grid's local frame.
 
+mod surface;
+pub(crate) use surface::{effect, surface};
+
 use crate::{
     Grid, Shape, World,
     grid::{Block, Mask},
     subcell::N,
 };
-use blockloom_plugin_api::mesh::{ColliderBox, MAX_COLLIDER_HULLS, MeshData, MeshSubmission};
-use blockloom_plugin_sdk::{Error, Value, json};
+use blockloom_plugin_api::mesh::{ColliderBox, MAX_COLLIDER_HULLS};
+use blockloom_plugin_sdk::Error;
 use std::collections::BTreeSet;
 
 const MAX_PIECES: usize = 8192;
@@ -19,25 +22,18 @@ pub struct Compound {
     pub hulls: Vec<Vec<Point>>,
 }
 
-pub(crate) fn effect(
-    data: MeshData,
-    hulls: Vec<Vec<Point>>,
-    lighting: u16,
-) -> Result<Value, Error> {
-    let mesh = MeshSubmission {
-        collider_hulls: hulls,
-        lighting_texels: if data.layers.is_empty() { 0 } else { lighting },
-        ..MeshSubmission::from(data)
-    };
-    mesh.check().map_err(Error::new)?;
-    let mut value = crate::terrain_effect(&mesh.data, mesh.tile_texture);
-    if !mesh.collider_hulls.is_empty() {
-        value["collider_hulls"] = json!(mesh.collider_hulls);
-    }
-    if mesh.lighting_texels != 0 {
-        value["lighting_texels"] = json!(mesh.lighting_texels);
-    }
-    Ok(value)
+/// Custom triangles, fluid and passable materials draw outside the blocking volume.
+pub(crate) fn separate_collider(world: &World, grid: &Grid) -> bool {
+    grid.solid_cells().into_iter().any(|(cell, id)| {
+        !grid.block_stops(id)
+            || world
+                .registry
+                .get(id)
+                .is_some_and(|d| matches!(d.model, crate::registry::BlockModel::Mesh { .. }))
+            || grid.contents(cell).is_some_and(|c| {
+                c.water.is_some() || c.parts.iter().any(|p| !grid.block_stops(p.block))
+            })
+    })
 }
 
 /// Extend over whole runs, then rows, then planes. The upper corner is exclusive.
@@ -215,7 +211,8 @@ pub(crate) fn mass_and_center(world: &World, grid: &Grid, pivot: Point) -> (f32,
 mod tests {
     use super::*;
     use crate::{Settings, assembly};
-    use blockloom_plugin_sdk::json;
+    use blockloom_plugin_api::mesh::MeshSubmission;
+    use blockloom_plugin_sdk::{Value, json};
 
     #[test]
     fn cuboids_reproduce_every_bit_exactly_once() {

@@ -257,6 +257,26 @@ impl MeshBlend {
     }
 }
 
+pub const MAX_MATERIAL_GROUPS: usize = 128;
+
+/// Consecutive vertices and triangle indices sharing one surface on a body.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaterialGroup {
+    pub vertices: u32,
+    pub indices: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emission: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "MeshBlend::is_opaque")]
+    pub blend: MeshBlend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tile_texture: bool,
+    /// Read the submission's shared array and per-vertex layer numbers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub array: bool,
+}
+
 /// Optional details live outside MeshData so existing mesh literals still compile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeshSubmission {
@@ -271,6 +291,9 @@ pub struct MeshSubmission {
     /// One point cloud per convex piece of a compound, in the body frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collider_hulls: Vec<Vec<[f32; 3]>>,
+    /// When present, every triangle belongs to one group. Collision uses all groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_groups: Vec<MaterialGroup>,
 }
 
 impl From<MeshData> for MeshSubmission {
@@ -280,6 +303,7 @@ impl From<MeshData> for MeshSubmission {
             tile_texture: false,
             lighting_texels: 0,
             collider_hulls: Vec::new(),
+            material_groups: Vec::new(),
         }
     }
 }
@@ -329,7 +353,65 @@ impl MeshSubmission {
                 self.name
             ));
         }
-        self.data.check_geometry(!self.collider_hulls.is_empty())
+        self.data.check_geometry(!self.collider_hulls.is_empty())?;
+        if self.material_groups.is_empty() {
+            return Ok(());
+        }
+        if self.body.is_none()
+            || self.gpu.is_some()
+            || self.texture.is_some()
+            || self.material_groups.len() > MAX_MATERIAL_GROUPS
+        {
+            return Err(format!(
+                "Invalid groups in {}: use at most {MAX_MATERIAL_GROUPS} materials on a body with CPU geometry and per-group textures",
+                self.name
+            ));
+        }
+        let mut vertex = 0usize;
+        let mut index = 0usize;
+        let invalid = || {
+            format!(
+                "Invalid material ranges in {}: partition the vertices and triangles in order, keeping indices inside each group",
+                self.name
+            )
+        };
+        for group in &self.material_groups {
+            let end = vertex
+                .checked_add(group.vertices as usize)
+                .ok_or_else(invalid)?;
+            let next = index
+                .checked_add(group.indices as usize)
+                .ok_or_else(invalid)?;
+            if group.vertices < 3
+                || group.indices == 0
+                || !group.indices.is_multiple_of(3)
+                || end > self.vertex_count()
+                || next > self.indices.len()
+                || self.indices[index..next]
+                    .iter()
+                    .any(|&i| !(vertex..end).contains(&(i as usize)))
+            {
+                return Err(invalid());
+            }
+            if group.emission.iter().flatten().any(|v| !v.is_finite())
+                || group.array && self.texture_layers.is_empty()
+                || group.tile_texture && group.texture.is_none()
+                || group.texture.as_ref().is_some_and(|path| {
+                    group.array || path.is_empty() || path.len() > 256 || self.uvs.is_empty()
+                })
+            {
+                return Err(format!(
+                    "Invalid surface on {}: use finite emission and either one UV texture or the shared array",
+                    self.name
+                ));
+            }
+            vertex = end;
+            index = next;
+        }
+        if vertex != self.vertex_count() || index != self.indices.len() {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
 
@@ -752,6 +834,91 @@ mod tests {
             assert!(mesh.check().is_err());
         }
         mesh.collider_hulls = vec![tetra; MAX_COLLIDER_HULLS + 1];
+        assert!(mesh.check().is_err());
+    }
+
+    #[test]
+    fn material_ranges_cover_the_body_once_and_keep_local_indices() {
+        let mut mesh = MeshSubmission::from(triangle());
+        mesh.data.body = Some(MeshBody {
+            mass: 1.,
+            velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            rotation: [0., 0., 0., 1.],
+            kinematic: true,
+        });
+        mesh.data.collider = true;
+        mesh.data.positions.extend_from_within(..);
+        mesh.data.normals.extend_from_within(..);
+        mesh.data.colors.extend_from_within(..);
+        mesh.data.indices.extend([3, 4, 5]);
+        let group = MaterialGroup {
+            vertices: 3,
+            indices: 3,
+            ..Default::default()
+        };
+        mesh.material_groups = vec![
+            group.clone(),
+            MaterialGroup {
+                emission: Some([1., 2., 3.]),
+                blend: MeshBlend::Translucent,
+                ..group.clone()
+            },
+        ];
+        mesh.check().unwrap();
+        let saved = serde_json::to_value(&mesh).unwrap();
+        assert_eq!(
+            serde_json::from_value::<MeshSubmission>(saved).unwrap(),
+            mesh
+        );
+        for bad in [
+            MaterialGroup {
+                vertices: u32::MAX,
+                ..group.clone()
+            },
+            MaterialGroup {
+                indices: u32::MAX,
+                ..group.clone()
+            },
+            MaterialGroup {
+                indices: 0,
+                ..group.clone()
+            },
+            MaterialGroup {
+                vertices: 2,
+                ..group.clone()
+            },
+            MaterialGroup {
+                emission: Some([f32::NAN; 3]),
+                ..group.clone()
+            },
+            MaterialGroup {
+                array: true,
+                ..group.clone()
+            },
+            MaterialGroup {
+                texture: Some("x".into()),
+                ..group.clone()
+            },
+            MaterialGroup {
+                tile_texture: true,
+                ..group.clone()
+            },
+        ] {
+            mesh.material_groups[1] = bad;
+            assert!(mesh.check().is_err());
+        }
+        mesh.material_groups[1] = group;
+        mesh.data.indices[3] = 2;
+        assert!(mesh.check().is_err());
+        mesh.data.indices[3] = 3;
+        mesh.data.uvs = vec![0.; 12];
+        mesh.data.layers = vec![0; 6];
+        mesh.data.texture_layers = vec!["water".into()];
+        mesh.material_groups[0].texture = Some("wood".into());
+        mesh.material_groups[1].array = true;
+        mesh.check().unwrap();
+        mesh.material_groups.pop();
         assert!(mesh.check().is_err());
     }
 

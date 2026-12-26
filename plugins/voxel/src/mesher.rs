@@ -7,7 +7,9 @@
 //! Glowing materials go in a group of their own each, since the world gives
 //! emission to a whole mesh. Positions are in the chunk's own frame.
 
-use crate::grid::{Grid, SECTION};
+use crate::grid::Grid;
+#[cfg(test)]
+use crate::grid::SECTION;
 use crate::palette::Palette;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -287,6 +289,7 @@ impl Group {
 
 /// A chunk's meshes, keyed by the glowing material (`None` for the lit
 /// group). A chunk with nothing to draw gives none.
+#[cfg(test)]
 pub fn mesh_chunk(
     grid: &Grid,
     palette: &Palette,

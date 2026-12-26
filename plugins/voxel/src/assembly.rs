@@ -8,14 +8,12 @@ pub(crate) mod travel;
 
 use crate::edit::transfer::Transfer;
 use crate::entities::BlockEntity;
-use crate::fracture::{rotate, surface_with};
+use crate::fracture::rotate;
 use crate::grid::patch::Payload;
 use crate::pilot::Seat;
 use crate::rigid::{self, mass_and_center};
 use crate::{Grid, Surface, World, grid};
-use blockloom_plugin_api::mesh::{
-    ColliderBox, ColliderKind, MeshBody, MeshData, MeshMember, MeshSocket,
-};
+use blockloom_plugin_api::mesh::{ColliderBox, ColliderKind, MeshBody, MeshMember, MeshSocket};
 use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -371,77 +369,28 @@ impl Assembly {
     }
 
     pub(crate) fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
-        let mut textures = if world.settings.texture_arrays
-            && grid.plain_cubes()
-            && world.surface == Surface::Cubes
-        {
-            world.registry.texture_layers()
-        } else {
-            Vec::new()
-        };
-        let array = (!textures.is_empty()
-            && textures.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS)
-            .then_some(textures.as_slice());
-        let (mut merged, emission, _) = surface_with(world, grid, array);
-        if merged.layers.is_empty() {
-            textures.clear();
-            merged.uvs.clear();
-        }
         let (mass, center_of_mass) = mass_and_center(world, grid, self.pivot);
-        for p in merged.positions.as_chunks_mut::<3>().0 {
-            for a in 0..3 {
-                p[a] -= self.pivot[a];
-            }
-        }
         let dynamic = self.authority == Authority::Dynamic;
-        let compound = dynamic
-            || grid.solid_cells().into_iter().any(|(cell, id)| {
-                !grid.block_stops(id)
-                    || grid.contents(cell).is_some_and(|c| {
-                        c.water.is_some() || c.parts.iter().any(|p| !grid.block_stops(p.block))
-                    })
-            });
-        let pieces = if compound {
-            rigid::compound(grid, world.voxel, self.pivot)?
-        } else {
-            rigid::Compound::default()
-        };
-        let data = MeshData {
-            name: name(self.id),
-            positions: merged.positions,
-            normals: merged.normals,
-            colors: merged.colors,
-            indices: merged.indices,
-            origin: self.position,
-            emission,
-            roughness: 0.9,
-            transition_ms: 0,
-            collider: true,
-            // A visual fluid surface must never become a floor.
-            collider_kind: if compound {
-                ColliderKind::Compound
-            } else {
-                ColliderKind::Trimesh
-            },
-            collider_boxes: pieces.boxes,
-            member: Some(self.member(center_of_mass)),
-            blend: Default::default(),
-            texture_layers: textures,
-            layers: merged.layers,
-            gpu: None,
-            uvs: merged.uvs,
-            // It moves, so it sits in no cave cell.
-            cull_cell: None,
-            texture: None,
-            body: Some(MeshBody {
+        let compound = dynamic || rigid::separate_collider(world, grid);
+        rigid::effect(
+            world,
+            grid,
+            name(self.id),
+            self.position,
+            self.member(center_of_mass),
+            MeshBody {
                 mass: mass.max(0.001),
                 velocity: self.velocity,
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
                 kinematic: !dynamic,
-            }),
-        };
-        rigid::effect(data, pieces.hulls, world.settings.lighting_texels)
+            },
+            if compound {
+                ColliderKind::Compound
+            } else {
+                ColliderKind::Trimesh
+            },
+        )
     }
 
     fn pose(&self) -> Value {

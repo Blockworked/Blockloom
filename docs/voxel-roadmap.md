@@ -340,3 +340,17 @@ at 2 m. Both now hit at 2.75 m. A local stroke adds an embedded lamp,
 2.25 m, lamp and rim at 3 m, and wood below the passable block at 2 m.
 The water-enabled pick reports fluid. Undo restores the 2 m deck. The
 Bevy entity and Rapier body handle stay the same throughout.
+
+## Moving materials
+
+Run the VOXEL `rigid::surface` tests, the plugin API `material_ranges`
+test and the native `mixed_body_draws` test. The signed dock's T stroke
+previously turned the whole deck gold. Two carved lamps at x = 31 and 32
+now share one emissive group. Stone, boards and water each have a separate
+group. Both texture paths produce identical positions, UVs, indices and
+collider boxes, including after a checkpoint round trip. A model can put
+atlas triangles over a cube using the same PNG as the repeating faces.
+The model uses its own sampler and the body keeps one box.
+
+The portable comparison makes the two roof states emissive. The packed
+moving mesh carries all three material groups, ten boxes and a slope hull.

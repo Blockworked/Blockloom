@@ -1,17 +1,15 @@
 //! The mesh submission service: meshes plugins ask the world to draw.
 //!
-//! A plugin's `mesh` effect names a mesh; this turns it into one entity
-//! (`Mesh3d`, a shared standard material keyed by roughness and emission, and
-//! a fixed trimesh collider when it is solid), and a later mesh of the same
-//! name replaces it. An `instances` set is many entities sharing one of those
-//! meshes and its material, which Bevy draws as one batch. All of a plugin's
-//! meshes and sets go when the run ends. 3D only.
+//! One root per named mesh owns the collider and optional material children.
+//! Instances share the surfaces. End of play clears all draws and assets.
+
+pub(crate) mod draw;
 
 use crate::bridge;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::plugins::MeshOp;
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshSocket, MeshSubmission};
@@ -142,12 +140,9 @@ pub struct PluginMeshes {
     retired: Vec<Entity>,
     hidden: HashSet<(String, String)>,
     /// What each mesh draws with, so a set of copies can share it.
-    assets: HashMap<(String, String), (Handle<Mesh>, Handle<StandardMaterial>)>,
+    assets: HashMap<(String, String), draw::Published>,
     instances: HashMap<(String, String), Vec<Entity>>,
-    materials: HashMap<([u32; 4], Option<AssetId<Image>>, MeshBlend), Handle<StandardMaterial>>,
-    textures: HashMap<String, Handle<Image>>,
-    arrays:
-        HashMap<([u32; 4], Vec<String>, MeshBlend), Handle<crate::plugin_arrays::ArrayMaterial>>,
+    materials: draw::Materials,
     quads: HashMap<
         (String, String),
         (
@@ -170,45 +165,7 @@ impl PluginMeshes {
     }
 }
 
-pub(crate) fn bevy_mesh(data: &MeshSubmission) -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        data.positions.as_chunks::<3>().0.to_vec(),
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_NORMAL,
-        data.normals.as_chunks::<3>().0.to_vec(),
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_COLOR,
-        data.colors.as_chunks::<4>().0.to_vec(),
-    )
-    .with_inserted_indices(Indices::U32(data.indices.clone()));
-    if !data.uvs.is_empty() {
-        mesh = mesh
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs.as_chunks::<2>().0.to_vec());
-    }
-    // The second UV carries the layer and lighting grid without splitting batches.
-    if !data.layers.is_empty() {
-        let texels = f32::from(data.lighting_texels);
-        let layers: Vec<[f32; 2]> = data.layers.iter().map(|&l| [l as f32, texels]).collect();
-        mesh = mesh.with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, layers);
-    }
-    mesh
-}
-
-fn raster_mesh(data: &MeshSubmission) -> Mesh {
-    let Some(gpu) = &data.gpu else {
-        return bevy_mesh(data);
-    };
-    if gpu.quads.is_some() {
-        return bevy_mesh(data);
-    }
-    let count = gpu.vertices as usize;
+fn raster_mesh(data: &MeshSubmission, count: usize) -> Mesh {
     let mut positions = vec![[0.0; 3]; count];
     let mut normals = vec![[0.0; 3]; count];
     let mut colors = vec![[0.0; 4]; count];
@@ -397,13 +354,10 @@ pub fn sync(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     lod: Option<Res<crate::plugins::LodBridge>>,
-    images: Option<Res<AssetServer>>,
+    mut textures: draw::Textures,
     link: Option<Res<ComputeLink>>,
     mut quad_materials: Option<ResMut<Assets<crate::plugin_quads::QuadMaterial>>>,
     mut buffers: Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
-    mut arrays: Option<ResMut<crate::plugin_arrays::TextureArrays>>,
-    mut array_materials: Option<ResMut<Assets<crate::plugin_arrays::ArrayMaterial>>>,
-    mut array_images: Option<ResMut<Assets<Image>>>,
     mut caves: Option<ResMut<crate::culling::CaveCulling>>,
     mut joints: Option<ResMut<crate::plugin_joints::PluginJoints>>,
 ) {
@@ -514,58 +468,35 @@ pub fn sync(
                         );
                     }
                 }
-                let emission = mesh.emission.unwrap_or([0.0; 3]);
-                let bits = [
-                    mesh.roughness.to_bits(),
-                    emission[0].to_bits(),
-                    emission[1].to_bits(),
-                    emission[2].to_bits(),
-                ];
-                let texture_handle =
-                    mesh.texture
-                        .as_ref()
-                        .zip(images.as_ref())
-                        .map(|(path, server)| {
-                            let source = state
-                                .textures
-                                .entry(path.clone())
-                                .or_insert_with(|| {
-                                    server.load(crate::world::asset_path(
-                                        engine.project_dir.as_deref(),
-                                        path,
-                                    ))
-                                })
-                                .clone();
-                            if mesh.tile_texture
-                                && let (Some(arrays), Some(pool)) =
-                                    (arrays.as_mut(), array_images.as_ref())
-                            {
-                                arrays.tile(source, pool)
-                            } else {
-                                source
-                            }
-                        });
-                let material_key = (bits, texture_handle.as_ref().map(Handle::id), mesh.blend);
-                let material = state
-                    .materials
-                    .entry(material_key)
-                    .or_insert_with(|| {
-                        materials.add(StandardMaterial {
-                            base_color: Color::WHITE,
-                            base_color_texture: texture_handle.clone(),
-                            perceptual_roughness: mesh.roughness.clamp(0.05, 1.0),
-                            emissive: LinearRgba::rgb(emission[0], emission[1], emission[2]),
-                            alpha_mode: alpha_mode(mesh.blend),
-                            ..default()
-                        })
-                    })
-                    .clone();
-                if let Some((old, _)) = state.assets.get(&(plugin.clone(), mesh.name.clone()))
-                    && let Some(link) = &link
-                {
-                    link.unbind_mesh(old.id());
+                if let Some(old) = state.assets.remove(&key) {
+                    if let Some(link) = &link {
+                        link.unbind_mesh(old.main.mesh.id());
+                    }
+                    if reuse.is_some() {
+                        for (part, _) in old.parts {
+                            commands.entity(part).despawn();
+                        }
+                    }
                 }
-                state.quads.remove(&(plugin.clone(), mesh.name.clone()));
+                let mut draws = draw::draws(&mesh);
+                let first = draws.next().unwrap();
+                let mut material_for = |draw: &draw::Draw| {
+                    draw.material(
+                        engine.project_dir.as_deref(),
+                        &mut state.materials,
+                        &mut materials,
+                        &mut textures,
+                    )
+                };
+                let material = material_for(&first);
+                let extras = draws
+                    .map(|d| draw::Surface {
+                        mesh: meshes.add(d.geometry()),
+                        material: material_for(&d),
+                    })
+                    .collect::<Vec<_>>();
+                state.quads.remove(&key);
+                let emission = mesh.emission.unwrap_or_default();
                 let compact = mesh
                     .gpu
                     .as_ref()
@@ -597,7 +528,7 @@ pub fn sync(
                 });
                 let handle = meshes.add(
                     quad.as_ref()
-                        .map_or_else(|| raster_mesh(&mesh), |q| q.0.clone()),
+                        .map_or_else(|| first.geometry(), |q| q.0.clone()),
                 );
                 if let Some(gpu) = &mesh.gpu
                     && gpu.quads.is_none()
@@ -605,97 +536,53 @@ pub fn sync(
                 {
                     link.bind_mesh(handle.id(), &plugin, &gpu.buffer, gpu.vertices);
                 }
-                state.assets.insert(
-                    (plugin.clone(), mesh.name.clone()),
-                    (handle.clone(), material.clone()),
-                );
+                let main = draw::Surface {
+                    mesh: handle,
+                    material,
+                };
                 let previous_generation = old_member.as_ref().map_or(0, |m| m.collider_generation);
                 let collider_generation = if reuse.is_some() {
                     previous_generation + u64::from(shape_changed)
                 } else {
                     1
                 };
-                let array = (!mesh.texture_layers.is_empty())
-                    .then_some(())
-                    .and(arrays.as_mut())
-                    .zip(array_materials.as_mut())
-                    .zip(array_images.as_mut())
-                    .map(|((arrays, materials), pool)| {
-                        let key = (bits, mesh.texture_layers.clone(), mesh.blend);
-                        state
-                            .arrays
-                            .entry(key)
-                            .or_insert_with(|| {
-                                let array = arrays.array(
-                                    &mesh.texture_layers,
-                                    engine.project_dir.as_deref(),
-                                    images.as_deref(),
-                                    pool,
-                                );
-                                materials.add(crate::plugin_arrays::ArrayMaterial {
-                                    base: StandardMaterial {
-                                        base_color: Color::WHITE,
-                                        perceptual_roughness: mesh.roughness.clamp(0.05, 1.0),
-                                        emissive: LinearRgba::rgb(
-                                            emission[0],
-                                            emission[1],
-                                            emission[2],
-                                        ),
-                                        alpha_mode: alpha_mode(mesh.blend),
-                                        ..default()
-                                    },
-                                    extension: crate::plugin_arrays::ArraySurface { array },
-                                })
-                            })
-                            .clone()
-                    });
                 let quad = if let Some((_, material, bounds)) = quad {
                     state.quads.insert(key.clone(), (material.clone(), bounds));
                     Some((material, bounds))
                 } else {
                     None
                 };
-                let entity = if let Some(existing) = reuse {
-                    commands
-                        .entity(existing)
-                        .remove::<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>()
+                let mut root = if let Some(existing) = reuse {
+                    let mut old = commands.entity(existing);
+                    old.remove::<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>()
+                        .remove::<MeshMaterial3d<StandardMaterial>>()
                         .remove::<MeshMaterial3d<crate::plugin_quads::QuadMaterial>>()
-                        .remove::<bevy::camera::primitives::Aabb>()
-                        .insert(Mesh3d(handle.clone()));
-                    if let Some(array) = array.clone() {
-                        commands.entity(existing).insert(MeshMaterial3d(array));
-                    } else if let Some((material, bounds)) = quad.clone() {
-                        commands
-                            .entity(existing)
-                            .insert((MeshMaterial3d(material), bounds));
-                    } else {
-                        commands
-                            .entity(existing)
-                            .insert(MeshMaterial3d(material.clone()));
-                    }
-                    existing
+                        .remove::<bevy::camera::primitives::Aabb>();
+                    old
                 } else {
-                    let mut ec = commands.spawn((
+                    commands.spawn((
                         PluginMesh,
                         if state.hidden.contains(&key) {
                             Visibility::Hidden
                         } else {
                             Visibility::Inherited
                         },
-                        Mesh3d(handle),
-                        MeshMaterial3d(material.clone()),
                         Transform::from_translation(Vec3::from(mesh.origin)),
-                    ));
-                    if let Some(array) = array {
-                        ec.remove::<MeshMaterial3d<StandardMaterial>>()
-                            .insert(MeshMaterial3d(array));
-                    }
-                    if let Some((material, bounds)) = quad {
-                        ec.remove::<MeshMaterial3d<StandardMaterial>>()
-                            .insert((MeshMaterial3d(material), bounds));
-                    }
-                    ec.id()
+                    ))
                 };
+                if let Some((material, bounds)) = quad {
+                    root.insert((Mesh3d(main.mesh.clone()), MeshMaterial3d(material), bounds));
+                } else {
+                    main.insert(&mut root);
+                }
+                let entity = root.id();
+                let parts = extras
+                    .into_iter()
+                    .map(|surface| (surface.attach(&mut commands, entity), surface))
+                    .collect();
+                state
+                    .assets
+                    .insert(key.clone(), draw::Published { main, parts });
                 if reuse.is_some() {
                     if authority != MemberAuthority::Dynamic
                         && let Some(body) = &mesh.body
@@ -870,10 +757,10 @@ pub fn sync(
             MeshOp::Remove { plugin, name } => {
                 state.quads.remove(&(plugin.clone(), name.clone()));
                 state.hidden.remove(&(plugin.clone(), name.clone()));
-                if let Some((old, _)) = state.assets.remove(&(plugin.clone(), name.clone()))
+                if let Some(old) = state.assets.remove(&(plugin.clone(), name.clone()))
                     && let Some(link) = &link
                 {
-                    link.unbind_mesh(old.id());
+                    link.unbind_mesh(old.main.mesh.id());
                 }
                 let key = (plugin.clone(), name.clone());
                 state.members.remove(&key);
@@ -901,8 +788,7 @@ pub fn sync(
                 for old in state.instances.remove(&key).unwrap_or_default() {
                     commands.entity(old).despawn();
                 }
-                let Some((mesh, material)) = state.assets.get(&(plugin.clone(), set.mesh.clone()))
-                else {
+                let Some(assets) = state.assets.get(&(plugin.clone(), set.mesh.clone())) else {
                     bridge::send(&RuntimeMessage::Error {
                         actor: String::new(),
                         message: format!(
@@ -917,8 +803,6 @@ pub fn sync(
                         let at = &set.positions[i * 3..i * 3 + 3];
                         let mut copy = commands.spawn((
                             PluginInstance,
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(material.clone()),
                             Transform {
                                 translation: Vec3::new(at[0], at[1], at[2]),
                                 rotation: Quat::from_rotation_y(
@@ -930,10 +814,19 @@ pub fn sync(
                         if let Some((material, bounds)) =
                             state.quads.get(&(plugin.clone(), set.mesh.clone()))
                         {
-                            copy.remove::<MeshMaterial3d<StandardMaterial>>()
-                                .insert((MeshMaterial3d(material.clone()), *bounds));
+                            copy.insert((
+                                Mesh3d(assets.main.mesh.clone()),
+                                MeshMaterial3d(material.clone()),
+                                *bounds,
+                            ));
+                        } else {
+                            assets.main.insert(&mut copy);
                         }
-                        copy.id()
+                        let id = copy.id();
+                        for (_, part) in &assets.parts {
+                            part.attach(&mut commands, id);
+                        }
+                        id
                     })
                     .collect();
                 state.instances.insert(key, copies);
@@ -970,8 +863,8 @@ pub fn sync(
                     }
                 }
                 if let Some(link) = &link {
-                    for (mesh, _) in state.assets.values() {
-                        link.unbind_mesh(mesh.id());
+                    for assets in state.assets.values() {
+                        link.unbind_mesh(assets.main.mesh.id());
                     }
                 }
                 for entity in state.retired.drain(..) {
@@ -980,10 +873,8 @@ pub fn sync(
                 state.transitions.clear();
                 state.hidden.clear();
                 state.assets.clear();
-                state.materials.clear();
-                state.textures.clear();
-                state.arrays.clear();
-                if let Some(arrays) = arrays.as_mut() {
+                state.materials = default();
+                if let Some(arrays) = textures.arrays.as_mut() {
                     arrays.clear();
                 }
                 state.quads.clear();
@@ -1446,7 +1337,7 @@ mod tests {
         );
         assert_eq!(count::<With<rp::Collider>>(&mut app), 1);
         let state = app.world().resource::<PluginMeshes>();
-        let mesh = &state.assets[&("p".into(), "quad".into())].0;
+        let mesh = &state.assets[&("p".into(), "quad".into())].main.mesh;
         let mesh = app.world().resource::<Assets<Mesh>>().get(mesh).unwrap();
         assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_none());
         assert_eq!(mesh.count_vertices(), 4);
@@ -1539,7 +1430,7 @@ mod tests {
             quads: None,
         });
         mesh.check().unwrap();
-        let raster = raster_mesh(&mesh.clone().into());
+        let raster = draw::draws(&mesh.clone().into()).next().unwrap().geometry();
         assert_eq!(raster.count_vertices(), 24);
         assert!(raster.indices().is_none());
         let mut layouts = bevy::mesh::MeshVertexBufferLayouts::default();
@@ -1616,6 +1507,125 @@ mod tests {
             .map(|t| t.translation)
             .collect();
         assert_eq!(fixed, vec![Vec3::ZERO]);
+    }
+
+    #[test]
+    fn mixed_body_draws_share_one_collider_and_replace_only_their_surfaces() {
+        use blockloom_plugin_api::mesh::{MaterialGroup, MeshBody, MeshMember};
+        let mut app = app();
+        app.init_resource::<crate::plugin_arrays::TextureArrays>()
+            .init_resource::<Assets<crate::plugin_arrays::ArrayMaterial>>()
+            .init_resource::<Assets<Image>>();
+        let member = |rev: u64, multi: bool| {
+            let mut data = cube("deck", [2., 0., 3.], true);
+            data.body = Some(MeshBody {
+                mass: 1.,
+                velocity: [0.; 3],
+                angular_velocity: [0.; 3],
+                rotation: [0., 0., 0., 1.],
+                kinematic: true,
+            });
+            data.member = Some(MeshMember {
+                incarnation: 1,
+                shape_revision: rev,
+                grid_origin: [0.; 3],
+                center_of_mass: None,
+                sockets: default(),
+            });
+            let mut mesh = MeshSubmission::from(data);
+            if multi {
+                for y in [2., 3.] {
+                    for p in [[0., y, 0.], [1., y, 0.], [1., y, 1.], [0., y, 1.]] {
+                        mesh.data.positions.extend(p);
+                    }
+                    mesh.data.colors.extend([1.; 16]);
+                    mesh.data.normals.extend([0., 1., 0.].repeat(4));
+                    mesh.data
+                        .indices
+                        .extend([0, 2, 1, 0, 3, 2].map(|i| i + 4 * (y as u32 - 1)));
+                }
+                mesh.data.uvs = vec![0.; 24];
+                mesh.data.layers = vec![0; 12];
+                mesh.data.texture_layers = vec!["wood".into()];
+                let group = MaterialGroup {
+                    vertices: 4,
+                    indices: 6,
+                    ..default()
+                };
+                mesh.material_groups = vec![
+                    MaterialGroup {
+                        array: true,
+                        ..group.clone()
+                    },
+                    MaterialGroup {
+                        emission: Some([3., 2., 1.]),
+                        ..group.clone()
+                    },
+                    MaterialGroup {
+                        blend: MeshBlend::Translucent,
+                        ..group
+                    },
+                ];
+            }
+            mesh.check().unwrap();
+            MeshOp::Put {
+                plugin: "p".into(),
+                mesh,
+            }
+        };
+        let key = ("p".into(), "deck".into());
+        push(&mut app, vec![member(1, true)]);
+        let root = app.world().resource::<PluginMeshes>().live[&key];
+        let parts = app
+            .world()
+            .get::<Children>(root)
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(count::<With<rp::Collider>>(&mut app), 1);
+        for (i, &id) in parts.iter().enumerate() {
+            assert_eq!(
+                app.world().get::<Transform>(id).unwrap(),
+                &Transform::IDENTITY
+            );
+            let mesh = &app.world().get::<Mesh3d>(id).unwrap().0;
+            let mesh = app.world().resource::<Assets<Mesh>>().get(mesh).unwrap();
+            assert_eq!(mesh.count_vertices(), 4);
+            assert_eq!(
+                mesh.indices().unwrap().iter().collect::<Vec<_>>(),
+                [0, 2, 1, 0, 3, 2]
+            );
+            let mat = &app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(id)
+                .unwrap()
+                .0;
+            let mat = app
+                .world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(mat)
+                .unwrap();
+            assert_eq!(mat.emissive.red, if i == 0 { 3. } else { 0. });
+            assert_eq!(mat.alpha_mode == AlphaMode::Blend, i == 1);
+        }
+        push(
+            &mut app,
+            vec![member(2, true), member(3, false), member(2, true)],
+        );
+        assert_eq!(app.world().resource::<PluginMeshes>().live[&key], root);
+        assert_eq!(count::<With<Mesh3d>>(&mut app), 1);
+        assert!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(root)
+                .is_some()
+        );
+        assert_eq!(
+            count::<With<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>>(&mut app),
+            0
+        );
+        push(&mut app, vec![member(4, true), MeshOp::Clear]);
+        assert_eq!(count::<With<Mesh3d>>(&mut app), 0);
     }
 
     #[test]
