@@ -125,6 +125,20 @@ impl Render for Art {
 }
 
 impl Editor {
+    pub(crate) fn show_asset(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = blockloom_core::assets::normalize(path) else {
+            return;
+        };
+        self.reveal_dock_panel(PanelId::Assets, window, cx);
+        self.ensure_assets(window, cx).update(cx, |panel, cx| {
+            if !panel.busy() {
+                panel.go(blockloom_core::assets::parent_of(&path), cx);
+                panel.selected = path;
+                cx.notify();
+            }
+        });
+    }
+
     pub(crate) fn new_art(&mut self, model: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open_art(model, None, window, cx);
     }
@@ -244,12 +258,7 @@ impl Editor {
                     }
                     return;
                 }
-                this.reveal_dock_panel(PanelId::Assets, window, cx);
-                this.ensure_assets(window, cx).update(cx, |panel, cx| {
-                    panel.go(blockloom_core::assets::parent_of(path), cx);
-                    panel.selected = path.clone();
-                    cx.notify();
-                });
+                this.show_asset(path, window, cx);
             }
         })
         .detach();

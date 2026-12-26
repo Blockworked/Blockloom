@@ -53,6 +53,8 @@ extern "C" {
     fn open_game();
     #[wasm_bindgen(js_name = openInspector)]
     fn open_inspector(section: &str);
+    #[wasm_bindgen(js_name = revealAsset)]
+    fn reveal_asset(id: &str);
     #[wasm_bindgen(catch)]
     fn download(project: &str) -> Result<(), JsValue>;
 }

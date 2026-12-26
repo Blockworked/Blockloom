@@ -30,6 +30,7 @@ struct Actor {
     parent: Option<String>,
     visible: Option<bool>,
     prefab: bool,
+    asset: Option<(String, &'static str)>,
     swatch: Hsla,
     round: bool,
 }
@@ -61,6 +62,22 @@ impl Actor {
                 }
             }
         }
+        let shape = visual["shape"].as_str().unwrap_or_default();
+        terms.push('\n');
+        terms.push_str(&shape.to_lowercase());
+        let asset = visual["path"].as_str().and_then(|path| {
+            let icon = match shape {
+                "Image" => "image",
+                "Model" => "box",
+                _ => return None,
+            };
+            if path.trim().is_empty() {
+                return None;
+            }
+            terms.push('\n');
+            terms.push_str(&path.to_lowercase());
+            Some((path.to_owned(), icon))
+        });
         Self {
             id: a["id"].as_str().unwrap_or_default().to_owned(),
             name,
@@ -68,8 +85,9 @@ impl Actor {
             parent,
             visible,
             prefab,
+            asset,
             swatch: color(visual["color"].as_str().unwrap_or("#8e8e93"), 1.),
-            round: matches!(visual["shape"].as_str(), Some("Circle" | "Sphere")),
+            round: matches!(shape, "Circle" | "Sphere"),
         }
     }
 }
@@ -78,6 +96,7 @@ impl Actor {
 enum Action {
     Rename,
     Duplicate,
+    ShowAsset,
     Visible(bool),
     TopLevel,
     SavePrefab,
@@ -101,6 +120,9 @@ impl Action {
         };
         add(Self::Rename, "Rename", "pencil");
         add(Self::Duplicate, "Duplicate", "copy");
+        if actor.asset.is_some() {
+            add(Self::ShowAsset, "Show in Assets", "folder-open");
+        }
         if let Some(visible) = actor.visible {
             add(
                 Self::Visible(!visible),
@@ -125,6 +147,7 @@ impl Action {
         Some(match self {
             Self::Rename => ("rename_actor", json!({"actorId":id,"name":actor.name})),
             Self::Duplicate => ("duplicate_actor", json!({"actorId":id})),
+            Self::ShowAsset => ("_gpui_show_asset", json!({"path":actor.asset.as_ref()?.0})),
             Self::Visible(on) if actor.visible == Some(!on) => (
                 "set_property",
                 json!({
@@ -485,7 +508,7 @@ impl Actors {
     }
 
     fn activate(&mut self, id: &str, action: Action, cx: &mut Context<Self>) {
-        if self.running && action == Action::SavePrefab {
+        if self.running && matches!(action, Action::ShowAsset | Action::SavePrefab) {
             return;
         }
         let Some(command) = action.command(&self.actors, id) else {
@@ -509,7 +532,9 @@ impl Actors {
         };
         let (actions, items): (Vec<_>, _) = Action::menu(actor)
             .into_iter()
-            .filter(|(action, _)| !self.running || *action != Some(Action::SavePrefab))
+            .filter(|(action, _)| {
+                !self.running || !matches!(action, Some(Action::ShowAsset | Action::SavePrefab))
+            })
             .unzip();
         let previous = window.focused(cx);
         let menu = cx.new(|cx| {
@@ -633,15 +658,18 @@ impl Actors {
             })
             .when(!selected, |r| r.hover(move |s| s.bg(hover)))
             .child(branch)
-            .child(
+            .child(if let Some((_, glyph)) = &actor.asset {
+                icon(kit, glyph).into_any_element()
+            } else {
                 div()
                     .size(px(14.))
                     .flex_none()
                     .rounded(px(if actor.round { 7. } else { 3. }))
                     .bg(actor.swatch)
                     .border_1()
-                    .border_color(kit.c("border")),
-            )
+                    .border_color(kit.c("border"))
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex_1()
@@ -692,9 +720,13 @@ impl Actors {
                     this.open_menu(&menu_id, event.position, window, cx);
                 }),
             )
-            .on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(("select_actor", json!({"actorId":id})))),
-            )
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 && this.selected.as_ref() == Some(&id) {
+                    this.activate(&id, Action::ShowAsset, cx);
+                } else {
+                    cx.emit(("select_actor", json!({"actorId":id})));
+                }
+            }))
     }
 }
 
@@ -778,6 +810,33 @@ impl Render for Actors {
 #[cfg(test)]
 mod tests {
     use super::{Action, Actor, HashSet, Row, json, rows};
+
+    #[test]
+    fn an_actor_finds_its_current_art_by_shape_or_filename() {
+        let actor = |shape: &str, path: &str| {
+            Actor::read(&json!({
+                "id":"actor","name":"Player","components":[
+                    {"component":"Look","visual":{"shape":shape,"path":path}}
+                ]
+            }))
+        };
+        let mut actors = [actor("Image", "assets/Frog.png")];
+        for query in ["frog.png", "image"] {
+            assert_eq!(rows(&actors, query, &HashSet::new()).len(), 1);
+        }
+        assert!(
+            Action::menu(&actors[0])
+                .iter()
+                .any(|(a, _)| *a == Some(Action::ShowAsset))
+        );
+        actors[0] = actor("Model", "Rocket.glb");
+        assert_eq!(
+            Action::ShowAsset.command(&actors, "actor").unwrap().1["path"],
+            "Rocket.glb"
+        );
+        actors[0] = actor("Model", "");
+        assert!(Action::ShowAsset.command(&actors, "actor").is_none());
+    }
 
     #[test]
     fn actor_menu_tracks_the_clicked_actor_across_filtering_and_reordering() {

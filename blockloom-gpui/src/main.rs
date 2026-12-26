@@ -597,6 +597,11 @@ impl Editor {
         let actor = || args["actorId"].as_str().unwrap_or_default().to_string();
         let name = || args["name"].as_str().unwrap_or_default().to_string();
         match *cmd {
+            "_gpui_show_asset" => {
+                if let Some(path) = args["path"].as_str() {
+                    self.show_asset(path, window, cx);
+                }
+            }
             "_gpui_edit_art" => {
                 let scope = &args["scope"];
                 if scope["folder"] == self.state["project_path"]

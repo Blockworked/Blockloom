@@ -109,11 +109,9 @@ impl Panels {
         let center = dock.center_w;
         let code_limits = (220., (center - DIVIDER - 220.).max(220.));
         let code = if both {
+            let default_code = (center * 0.56).round().max((center - 326.).min(704.));
             ws.split_width.width(
-                ws.layout
-                    .widths
-                    .split
-                    .unwrap_or_else(|| (center * 0.56).round()),
+                ws.layout.widths.split.unwrap_or(default_code),
                 code_limits.0,
                 code_limits.1,
             )
@@ -130,12 +128,12 @@ impl Panels {
             0.
         };
         let palette_limits = (190., (code - 180.).clamp(190., 600.));
-        let palette = if code >= 370. && ws.palette.unwrap_or(!both || code >= 490.) {
+        let palette = if code >= 370. && ws.palette.unwrap_or(!both || code >= 560.) {
             palette.width(
                 ws.layout
                     .widths
                     .palette
-                    .unwrap_or_else(|| (code * 0.5).round().min(304.)),
+                    .unwrap_or_else(|| (code * 0.45).round().min(304.)),
                 palette_limits.0,
                 palette_limits.1,
             )
@@ -420,6 +418,12 @@ impl Editor {
                 .settings(self.state["project"]["world"]["mode"] == "ThreeD"),
             cx,
         );
+    }
+
+    // Choosing a view expands it. Play and layout restoration keep the chosen split.
+    pub(super) fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.split = false;
+        self.show_tab(tab, window, cx);
     }
 
     pub(super) fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -815,7 +819,7 @@ impl Editor {
                     })
                     .child(label)
                     .on_click(
-                        cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)),
+                        cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)),
                     ),
             );
         }
@@ -1551,6 +1555,16 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn a_wide_split_fits_an_event_and_its_inputs_beside_the_palette() {
+        let ws = Workspace {
+            split: true,
+            ..Default::default()
+        };
+        let p = Panels::new(1600., 900., &ws, &Default::default(), &|_| true);
+        assert!(p.palette >= 290. && p.canvas >= 390. && p.game >= 320.);
+    }
+
     #[test]
     fn side_docks_fold_before_crowding_the_canvas_and_keep_widths_exact() {
         let mut ws = Workspace {

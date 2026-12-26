@@ -160,8 +160,9 @@ to scene editing. **Tools > Close game** ends the runtime.
 
 Switch between **Code**, **Game**, **Interface** and **Devices** with
 Ctrl+1 through Ctrl+4. Use **Split** or `Ctrl+\` to put Game beside Code.
-Drag the divider to change the split. The game keeps its state when you
-change tabs. Click the scene name to switch scenes while stopped.
+Drag the divider to change the split or select either tab to expand it.
+The game keeps its state when you change tabs. Click the scene name to
+switch scenes while stopped.
 
 Toggle **Actors**, **Blocks** and **Inspector** beside the view tabs.
 On a narrow screen, hover over an icon to see its action. When both
@@ -202,6 +203,11 @@ a `.blocklighting` asset. Double-click audio or choose **Play sound** to
 preview WAV, OGG, FLAC or MP3. Escape stops a preview. Select an HDR file
 to adjust its exposure bias from -16 to 16 EV.
 
+To try both editors, choose **Lily Pad Launch** when creating a project.
+Start in 2D for the pond or 3D for the launch pad. Play and click the frog
+or press Space to launch. Click the rocket or press R to return. Stop the
+game and open either actor's artwork in **Appearance**.
+
 Choose **New drawing** or **New model** in **Create**, **Assets** or the
 command palette. When Assets is closed, wider windows also show **Draw**
 and **Build model** at the bottom right.
@@ -217,7 +223,9 @@ to inspect the result and use Move to reposition parts. Undo and redo
 inside each tool affect the open design.
 
 Save creates a PNG or GLB in the current folder. Double-click it to edit
-the shapes or parts again. For an asset already on an actor, open
+the shapes or parts again. Double-click an actor with an image or model
+in the tree or choose **Show in Assets** from its menu to find the file.
+For an asset already on an actor, open
 **Appearance** and choose **Edit drawing** or **Edit model** beside its preview.
 Drawing on an imported image makes a new PNG.
 Changing an existing design's name saves a copy. Outside tools can strip

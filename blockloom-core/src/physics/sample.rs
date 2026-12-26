@@ -9,8 +9,10 @@ use super::spec::{BodyType, ColliderSpec, RigidbodySpec};
 use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
+pub mod lily_pad;
+
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 8] = [
+pub const SAMPLES: [&str; 9] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -19,6 +21,7 @@ pub const SAMPLES: [&str; 8] = [
     "ui-puzzle",
     "lan-co-op",
     "doorways",
+    "lily-pad-launch",
 ];
 
 /// The dimensions a sample can be made in.
@@ -44,6 +47,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "ui-puzzle" => super::genres::ui_puzzle(name, mode),
         "lan-co-op" => super::genres::lan_co_op(name, mode),
         "doorways" => super::genres::doorways(name, mode),
+        "lily-pad-launch" => lily_pad::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")
@@ -55,6 +59,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
 pub fn files(sample: &str) -> Vec<(&'static str, Vec<u8>)> {
     match sample {
         "third-person" => vec![(FIGURE, crate::human::GLB.to_vec())],
+        "lily-pad-launch" => lily_pad::FILES
+            .map(|(name, bytes)| (name, bytes.to_vec()))
+            .into(),
         _ => Vec::new(),
     }
 }

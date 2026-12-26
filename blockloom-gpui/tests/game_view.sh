@@ -122,8 +122,9 @@ at_ball resumed 869
 spectacle --background --nonotify --fullscreen --output "$out/split.png"
 "$input" click 642 194 wait 400
 spectacle --background --nonotify --fullscreen --output "$out/create-menu.png"
-"$input" key 1 wait 250
-"$input" press 29 key 43 release 29 wait 500 press 42 key 63 release 42 wait 900
+"$input" key 1 wait 250 click 354 238
+at_ball expanded 869
+"$input" press 42 key 63 release 42 wait 900
 spectacle --background --nonotify --fullscreen --output "$out/scene.png"
 # The same controls resize the native target and the compatibility stream.
 "$input" click 865 280 wait 350 click 860 351 wait 500 click 1030 280 wait 350 click 1030 351

@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|ui-puzzle|lan-co-op|doorways",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|ui-puzzle|lan-co-op|doorways|lily-pad-launch",
                 required: false,
             },
             ArgSpec {

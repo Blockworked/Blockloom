@@ -194,6 +194,14 @@ The Director and linked environment controls live under
 `src/project_settings/`. The material editor in `src/scene_tools/` keeps
 preview generation and shader checks separate from applying scene edits.
 
+`src/assets/art.rs` opens the drawing and model editors from Create,
+Assets and the inspector. On save, `art_file.rs` checks the original file
+for changes, replaces it atomically and requests a reimport. A PNG stores
+its shapes in a private `blAr` chunk. A GLB stores its parts in
+`extras.blockloomModel`. Web Studio imports those same files and keeps the
+editable data beside the rendered pixels and mesh in its Library. Both
+editors load the Lily Pad Launch example from `physics::sample::lily_pad`.
+
 Assets, Run log, Problems, Profiler and Git each open as independent dockable
 panels, defaulting to the bottom dock and movable to any dock edge, split or
 separate window. `src/backend.rs` tags diagnostic and version-control replies
