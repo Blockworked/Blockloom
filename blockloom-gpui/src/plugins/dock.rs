@@ -220,7 +220,16 @@ impl Plugins {
         self.records.width = width;
         for entity in self.records.views().chain(self.panels.views()) {
             entity.update(cx, |view, cx| {
-                view.width = (width - 28.).max(180.);
+                view.width = if self
+                    .panels
+                    .solids
+                    .values()
+                    .any(|slot| slot.form() == Some(entity))
+                {
+                    super::solids::field_width(width)
+                } else {
+                    (width - 28.).max(180.)
+                };
                 cx.notify();
             });
         }

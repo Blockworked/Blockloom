@@ -15,7 +15,11 @@ fn qualified(record: &Value) -> String {
     format!("{}/{}", text(&record["plugin"]), text(&record["type_id"]))
 }
 
-fn record<'a>(state: &'a Value, actor_id: Option<&str>, name: &str) -> Option<&'a Value> {
+pub(super) fn record<'a>(
+    state: &'a Value,
+    actor_id: Option<&str>,
+    name: &str,
+) -> Option<&'a Value> {
     if let Some(id) = actor_id {
         rows(&actor(state, id)?["components"])
             .iter()

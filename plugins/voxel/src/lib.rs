@@ -54,6 +54,7 @@ mod shape;
 mod smooth;
 pub mod solid;
 pub mod solid_format;
+mod solid_geometry;
 mod subcell;
 mod terrain;
 mod ticks;

@@ -78,6 +78,7 @@ impl Change {
 pub(super) enum Request {
     Record(super::records::Change),
     Panel(super::panels::Call),
+    Solid(Box<super::solids::Save>),
     Create(super::create::NewPlugin),
     List,
     Check,
@@ -106,6 +107,7 @@ impl Request {
         match self {
             Self::Record(change) => change.current(state),
             Self::Panel(call) => call.current(state),
+            Self::Solid(save) => save.current(state),
             _ => true,
         }
     }
@@ -114,6 +116,7 @@ impl Request {
         match self {
             Self::Record(change) => change.command(),
             Self::Panel(call) => call.command(),
+            Self::Solid(save) => save.command(),
             Self::Create(plugin) => plugin.command(),
             Self::List => ("plugin_list", json!({})),
             Self::Check => ("plugin_check", json!({})),

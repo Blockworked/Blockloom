@@ -8,35 +8,10 @@
 //! so [`faces`] can draw exactly the boundary between them with no clipping.
 
 use crate::shape::{Face, Shape};
-
-/// Subcells along one axis.
-pub const N: usize = 8;
-const CELLS: usize = N * N * N;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Mask(pub [u64; 8]);
-
-fn index(x: usize, y: usize, z: usize) -> usize {
-    (z * N + y) * N + x
-}
+pub use crate::solid_geometry::{Mask, N};
 
 impl Mask {
-    pub const EMPTY: Mask = Mask([0; 8]);
     pub const FULL: Mask = Mask([u64::MAX; 8]);
-
-    /// The subcells in the box from `lo` (inclusive) to `hi` (exclusive),
-    /// in eighths of the cell.
-    pub fn block(lo: [usize; 3], hi: [usize; 3]) -> Mask {
-        let mut mask = Mask::EMPTY;
-        for z in lo[2]..hi[2].min(N) {
-            for y in lo[1]..hi[1].min(N) {
-                for x in lo[0]..hi[0].min(N) {
-                    mask.insert(x, y, z);
-                }
-            }
-        }
-        mask
-    }
 
     /// The subcells a built-in shape fills, or `None` for a ramp, whose
     /// slope doesn't sit on the lattice.
@@ -44,23 +19,9 @@ impl Mask {
         shape.mask()
     }
 
-    pub fn get(&self, x: usize, y: usize, z: usize) -> bool {
-        let i = index(x, y, z);
-        self.0[i / 64] >> (i % 64) & 1 == 1
-    }
-
     fn get_signed(&self, p: [i32; 3]) -> bool {
         p.iter().all(|c| (0..N as i32).contains(c))
             && self.get(p[0] as usize, p[1] as usize, p[2] as usize)
-    }
-
-    pub fn insert(&mut self, x: usize, y: usize, z: usize) {
-        let i = index(x, y, z);
-        self.0[i / 64] |= 1 << (i % 64);
-    }
-
-    pub fn or(self, other: Mask) -> Mask {
-        Mask(std::array::from_fn(|i| self.0[i] | other.0[i]))
     }
 
     pub fn and(self, other: Mask) -> Mask {
@@ -83,14 +44,6 @@ impl Mask {
         !self.and(*other).is_empty()
     }
 
-    pub fn count(&self) -> u32 {
-        self.0.iter().map(|w| w.count_ones()).sum()
-    }
-
-    /// The fraction of the cell it fills.
-    pub fn fraction(&self) -> f32 {
-        self.count() as f32 / CELLS as f32
-    }
     /// Its separate pieces, each a set of subcells joined face to face,
     /// ordered by their lowest subcell.
     pub fn pieces(&self) -> Vec<Mask> {

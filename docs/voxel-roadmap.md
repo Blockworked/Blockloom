@@ -118,3 +118,27 @@ The sorted grid JSON matched across both processes. This exercised a
 local development package, without catalog installation, release signing
 or a platform other than Linux. The portable guest test does not run
 the browser renderer.
+
+## Block shapes panel
+
+```sh
+cargo test --locked -p blockloom --bin blockloom -- plugins::solids::
+cargo test --locked -p blockloom-app --lib -- a_stale_asset adapter_check::
+```
+
+In the isolated Linux 0.10.0 development package, a third-person Signed
+dock copy used the Block shapes panel both docked and detached. Next state
+showed the west-facing collision triangles. Pick distinguished the recess
+from the outer walls. Increasing the third box's upper X bound to 3/8
+changed only that bound and the model revision. Undo and Save recovered
+the original bytes. Redo and Save restored revision 2. New block added a
+west-facing box at material 48 without changing either file reference.
+
+With the editor closed, the exported game drew the wider corner and wedge.
+The sorted JSON of both the grid and the solid dictionary matched the
+Play save after walking and closing the standalone window. On this private
+Wayland display the standalone player logged an unsupported cursor warp.
+The walk used keyboard input. Audio and pointer capture were not qualified.
+Before the trial, changing a coordinate in box 3 to 0.333 prevented Play
+and Build, named the box and suggested the 0.125 step. No output directory
+was created and saved files compared equal. Restoring the file passed.

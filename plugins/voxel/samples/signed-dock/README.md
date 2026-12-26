@@ -37,6 +37,27 @@ Stop, reopen and build the same project. The standalone game should show the
 same edited beacon and respond to M without another G. Use a fresh name for
 each independent trial. An exported game starts a new save on a clean device.
 
+## Edit a shape before Play
+
+Open Block shapes on the bottom bar. Start with a fresh project copy.
+Detach the panel or drag the top of the dock up to see all the controls.
+Use Next state to check the four facings of the corner. Turn view changes
+only the camera. Compare Surface, Collision and Pick. Pick marks a cell
+boundary in blue and an inset or slope in gold.
+
+Use Forward twice to select box 3. Raise its upper X bound from 2 to 3.
+The panel uses eighths of the block. Check the wider side, undo and redo
+the change, then Save. Only `corner.blockdef` should change. A second
+edit made before saving is part of the same revision. To revert on disk,
+use Undo and Save while the same block is open. Reload discards the local
+history. If someone else edits the assets, check their changes before
+discarding your draft.
+
+New block adds an inline definition to the set. Without a block set, it
+adds a line to the world's block list. Choose Box, Corner or Wedge and set
+a free material ID, a name, a solid ID and a color. Use Turn block to set
+a fixed facing. For independent trials keep the original project and saves.
+
 ## Define a solid
 
 The sample's [block set](assets/blocks/dock.blockset) points at an

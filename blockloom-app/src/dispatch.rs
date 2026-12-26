@@ -1114,6 +1114,7 @@ impl Backend {
                 state,
                 arg(&args, "path")?,
                 arg(&args, "text")?,
+                arg(&args, "expected")?,
             )?),
             "open_asset_location" => {
                 to_json(commands::open_asset_location(state, arg(&args, "path")?)?)

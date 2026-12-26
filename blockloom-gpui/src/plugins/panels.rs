@@ -170,6 +170,7 @@ pub(super) struct Panels {
     /// The last node board each `plugin/command` answered with.
     pub(super) boards: HashMap<String, super::board::BoardState>,
     pub(super) graphs: super::graphs::Graphs,
+    pub(super) solids: HashMap<(usize, usize), super::solids::Slot>,
 }
 
 impl Panels {
@@ -178,6 +179,7 @@ impl Panels {
             .values()
             .map(|draft| &draft.view)
             .chain(self.boards.values().flat_map(|b| b.values()))
+            .chain(self.solids.values().filter_map(super::solids::Slot::form))
     }
 
     /// An unsaved draft on a board of `plugin` other than `own`'s, which a
@@ -260,6 +262,7 @@ impl Plugins {
             .unwrap_or(0);
         panels.definitions = definitions.to_vec();
         self.load_graphs(cx);
+        self.load_solids(state, cx);
         cx.notify();
     }
 
@@ -497,6 +500,7 @@ impl Plugins {
                                 ))
                             }
                         }
+                        "asset" => row.w_full().child(self.solid_view((i, j), cx)),
                         "graph" => row
                             .when(column.is_none(), |row| row.w_full())
                             .child(self.graph_view((i, j), text(&item["resource"]).to_owned(), cx)),

@@ -2755,6 +2755,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 ty: "string",
                 required: true,
             },
+            ArgSpec {
+                name: "expected",
+                ty: "object",
+                required: false,
+            },
         ],
     },
     CommandSpec {

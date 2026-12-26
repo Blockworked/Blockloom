@@ -150,6 +150,21 @@ siblings in deterministic key order, dirty record forms edited elsewhere keep
 their local draft behind an explicit Overwrite or Revert conflict prompt, and
 absent plugins with unsaved drafts stay dormant without losing edits.
 
+The Block shapes panel (`src/plugins/solids.rs`) mounts for a declared
+`asset` item bound to a blockset field. It edits one local draft at a
+time. Save checks the resource payload, then submits one change to the
+inline list or one atomic asset write. The optional `expected` map on
+`write_text_asset` checks the index and referenced definitions under the
+project lock. A changed source leaves the draft available. Reload reads
+from disk and Discard replaces a dirty draft. Undo and Redo stay local
+to the open block. Save an undo to apply it to the game.
+
+The panel compiles the selected solid with the same pure Rust format and
+geometry modules as VOXEL. Surface projects the exposed polygons. Collision
+shows the terrain triangles. Pick casts against their clipping planes. These
+previews inspect the recipe. Play uses the selected native player to
+validate the whole block registry and install the physical terrain.
+
 `src/workspace/layout.rs` saves workspace choices, peripheral dock trees,
 region sizes, split ratios and detached window bounds under `layouts/v2` in
 the local data directory, keyed by a hash of the project path, with read-only

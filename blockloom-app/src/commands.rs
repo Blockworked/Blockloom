@@ -4956,10 +4956,14 @@ pub(crate) fn write_text_asset(
     state: &SharedState,
     path: String,
     text: String,
+    expected: Option<std::collections::BTreeMap<String, String>>,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
     let dir = project_dir(&s)?;
     let file = text_asset_path(&dir, &path)?;
+    if let Some(expected) = expected {
+        check_text_sources(&dir, &path, &expected)?;
+    }
     if text.len() as u64 > MAX_TEXT_ASSET {
         return Err(format!("{path} would be over 4 MiB"));
     }
@@ -4975,6 +4979,66 @@ pub(crate) fn write_text_asset(
     runtime_stale(&mut s);
     sync_runtime(&mut s);
     Ok(path)
+}
+
+/// Guard the file and any index which selected it under the same project lock.
+fn check_text_sources(
+    dir: &Path,
+    target: &str,
+    expected: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !expected.contains_key(target) {
+        return Err(format!(
+            "Missing original text for {target}: reload the asset before saving"
+        ));
+    }
+    let root = dir
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join("assets");
+    for (path, before) in expected {
+        let file = text_asset_path(dir, path)?;
+        let matches = || -> Option<bool> {
+            if !file.canonicalize().ok()?.starts_with(&root)
+                || file.symlink_metadata().ok()?.is_symlink()
+                || before.len() as u64 > MAX_TEXT_ASSET
+                || file.metadata().ok()?.len() != before.len() as u64
+            {
+                return Some(false);
+            }
+            Some(std::fs::read(file).ok()? == before.as_bytes())
+        };
+        if matches() != Some(true) {
+            return Err(format!(
+                "{path} has changed or is unavailable: reload the asset and reapply your edits"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stale_asset_or_index_cannot_replace_a_block_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    std::fs::create_dir(dir.join("assets")).unwrap();
+    let file = "assets/a.blockdef";
+    let index = "assets/a.blockset";
+    let original = std::collections::BTreeMap::from([
+        (file.to_string(), "old".to_string()),
+        (index.to_string(), "one".to_string()),
+    ]);
+    let check = || check_text_sources(dir, file, &original);
+    assert!(check().is_err());
+    std::fs::write(dir.join(file), "old").unwrap();
+    std::fs::write(dir.join(index), "one").unwrap();
+    check().unwrap();
+    std::fs::write(dir.join(index), "two").unwrap();
+    assert!(check().unwrap_err().contains(index));
+    std::fs::write(dir.join(index), "one").unwrap();
+    std::fs::write(dir.join(file), "new").unwrap();
+    assert!(check().unwrap_err().contains(file));
+    assert!(check_text_sources(dir, file, &Default::default()).is_err());
 }
 
 /// A path under `assets/` that names a file the document doesn't own.

@@ -9,6 +9,11 @@ mod model;
 mod panels;
 pub(crate) mod picker;
 mod records;
+#[path = "../../plugins/voxel/src/solid_format.rs"]
+mod solid_format;
+#[path = "../../plugins/voxel/src/solid_geometry.rs"]
+mod solid_geometry;
+mod solids;
 pub(crate) use records::choices as plugin_choices;
 #[cfg(test)]
 mod tests;
@@ -220,6 +225,7 @@ impl Plugins {
     pub(crate) fn has_unsaved_or_pending(&self, cx: &App) -> bool {
         !self.pending.is_empty()
             || self.records.any_unsaved(cx)
+            || self.panels.solids.values().any(solids::Slot::dirty)
             || self.panels.boards.values().any(|b| b.draft.is_some())
     }
 
@@ -231,6 +237,7 @@ impl Plugins {
                     | Request::Create(_)
                     | Request::Record(_)
                     | Request::Panel(_)
+                    | Request::Solid(_)
                     | Request::Inspect {
                         confirm: Some(_),
                         ..
@@ -500,6 +507,7 @@ impl Plugins {
                             });
                         }
                         Request::WriteText { board, path, .. } => self.board_saved(&board, &path),
+                        Request::Solid(save) => self.solid_saved(&save, cx),
                         Request::Apply(_) => {
                             self.message = model::changes(&value).join("\n");
                             self.page = Page::Installed;

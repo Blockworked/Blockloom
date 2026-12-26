@@ -3576,6 +3576,11 @@
         {"kind": "command", "command": "preview_worldgen", "label": "Preview"},
         {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
       ]
+    },
+    {
+      "name": "solids",
+      "title": "Block shapes",
+      "items": [{"kind": "asset", "resource": "world", "field": "block_set"}]
     }
   ],
   "tools": [

@@ -682,13 +682,18 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   clip shared contacts within the cell. The greedy mesher still handles
   whole cubes separately. Dynamic assemblies still use a full box for ramps
   and carved cells. A custom mesh adds decoration over the cube.
-  A `.blockdef` model of kind `solid_v1` uses `solid_format.rs` and
-  `solid.rs`. Each namespaced ID has a positive revision, normalized boxes
+  A `.blockdef` model of kind `solid_v1` uses `solid_format.rs`,
+  `solid_geometry.rs` and `solid.rs`. Each namespaced ID has a positive revision, normalized boxes
   or one wedge, and a fixed facing or facing property. Registry states
   share the four compiled orientations. The limit is 256 IDs per registry.
   The grid looks up the bound geometry for the material. Static terrain,
   ray clipping and box carving use it directly. Wedge carving, smooth
   worlds, assembly extraction and fracture of these solids are refused.
+  The `solids` panel declares an asset item for `world.block_set`.
+  When that field is empty the editor uses the world's inline blocks.
+  With a selected set, a new block goes into its index as an object and
+  existing references keep their own paths. The reader still includes
+  inline blocks after set entries in the same material namespace.
   See `plugins/voxel/samples/signed-dock` for the two data fixtures.
   The `shape` op, `shape_voxel` block and `shape X Y Z name` edit line set
   a sparse override. Writing `cube` or `default` clears it and restores
