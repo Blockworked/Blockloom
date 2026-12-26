@@ -379,3 +379,46 @@ fn an_actor_hears_that_a_hand_could_take_it_and_took_it() {
     // In reach once before the hand took it and once after it let go.
     assert_eq!(heard, [2.0, 2.0, 1.0, 1.0]);
 }
+
+/// Two people in headsets, each with hands of their own.
+#[test]
+fn two_players_hold_and_hand_over() {
+    let mut app = world(vec![
+        crate_at("mine", [0.0, 1.0, 0.0], GrabbableSpec::default()),
+        crate_at("theirs", [2.0, 1.0, 0.0], GrabbableSpec::default()),
+    ]);
+    settle(&mut app);
+    let other = |at: Vec3, grip: f32| {
+        let right = VrPoseSense {
+            tracked: true,
+            position: at.to_array(),
+            grip,
+            ..Default::default()
+        };
+        blockloom_core::sense::publish_vr(
+            1,
+            VrSense {
+                on: true,
+                right,
+                ..Default::default()
+            },
+        );
+    };
+    let (mine, theirs) = (place(&mut app, "mine").0, place(&mut app, "theirs").0);
+    hand(mine, 1.0);
+    other(theirs, 1.0);
+    app.update();
+    assert_eq!(held(Hand::Right), "mine");
+    assert_eq!(grab::held((1, Hand::Right)), "theirs");
+    assert_eq!(grab::holder("theirs"), Some((1, Hand::Right)));
+
+    // They let theirs go and take mine out of my hand.
+    hand(mine, 1.0);
+    other(mine, 0.0);
+    app.update();
+    hand(mine, 1.0);
+    other(mine, 1.0);
+    app.update();
+    assert_eq!(held(Hand::Right), "");
+    assert_eq!(grab::holder("mine"), Some((1, Hand::Right)));
+}

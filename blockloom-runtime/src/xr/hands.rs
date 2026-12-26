@@ -5,6 +5,8 @@
 use crate::engine::Engine;
 use crate::grab::worn::worn;
 use crate::panels::{Aimed, ON_TOP, aim_hands};
+use crate::vr_player::OwnSeat;
+use crate::vr_seen::Plain as Look;
 use crate::xr::{Hand, HandPad, PlayerSpace};
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::InputSystems;
@@ -77,7 +79,7 @@ fn as_gamepad(left: &Held, right: &Held) -> ([(GamepadButton, f32); 12], [(Gamep
 pub struct Feel(pub [Held; 2]);
 
 /// The plain controller drawn in a hand that wears nothing of the game's.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Plain(Hand);
 
 /// Where a controller is held, and where it points.
@@ -111,7 +113,8 @@ pub fn register(app: &mut App) {
                 point
                     .run_if(resource_exists::<PlayerSpace>)
                     .before(TransformSystems::Propagate),
-                bare.before(VisibilitySystems::VisibilityPropagate),
+                bare.run_if(resource_exists::<PlayerSpace>)
+                    .before(VisibilitySystems::VisibilityPropagate),
             ),
         );
 }
@@ -119,16 +122,10 @@ pub fn register(app: &mut App) {
 /// The two controllers, drawn as plain grips until a game draws its own.
 fn spawn(
     mut commands: Commands,
+    plain: Local<Look>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let handle = meshes.add(Capsule3d::new(0.016, 0.08));
-    let head = meshes.add(Sphere::new(0.024));
-    let dark = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.13, 0.14, 0.16),
-        perceptual_roughness: 0.6,
-        ..default()
-    });
     let light = materials.add(StandardMaterial {
         base_color: Color::srgba(1.0, 1.0, 1.0, 0.85),
         unlit: true,
@@ -161,25 +158,7 @@ fn spawn(
                 Visibility::Hidden,
             ));
             if let Tracked::Grip(side) = tracked {
-                // A grip's -Z runs up through the closed hand.
-                entity.with_children(|hand| {
-                    hand.spawn((
-                        Plain(side),
-                        Mesh3d(handle.clone()),
-                        MeshMaterial3d(dark.clone()),
-                        Transform::from_rotation(Quat::from_rotation_x(
-                            -std::f32::consts::FRAC_PI_2,
-                        )),
-                        NotShadowCaster,
-                    ));
-                    hand.spawn((
-                        Plain(side),
-                        Mesh3d(head.clone()),
-                        MeshMaterial3d(dark.clone()),
-                        Transform::from_xyz(0.0, 0.0, -0.05),
-                        NotShadowCaster,
-                    ));
-                });
+                entity.with_children(|hand| plain.hand(hand, Plain(side)));
             }
         }
     }
@@ -211,10 +190,28 @@ fn place(
     }
 }
 
-/// Puts the plain controller away while the game dresses that hand itself.
-fn bare(engine: NonSend<Engine>, mut plain: Query<(&Plain, &mut Visibility)>) {
-    let dressed = |hand| engine.running && worn(&engine).any(|(_, _, spec)| spec.hand == hand);
-    let [left, right] = Hand::BOTH.map(dressed);
+/// Puts the plain controller away while the game dresses that hand itself,
+/// and keeps what the player wears on their head out of their own eyes.
+fn bare(
+    engine: NonSend<Engine>,
+    own: Res<OwnSeat>,
+    mut plain: Query<(&Plain, &mut Visibility)>,
+    mut actors: Query<&mut Visibility, Without<Plain>>,
+) {
+    let mut dressed = [false; 2];
+    if engine.running {
+        for worn in worn(&engine).filter(|worn| worn.spec.player == own.0) {
+            match worn.spec.part.hand() {
+                Some(hand) => dressed[hand.index()] = true,
+                None => {
+                    if let Ok(mut sight) = actors.get_mut(worn.entity) {
+                        sight.set_if_neq(Visibility::Hidden);
+                    }
+                }
+            }
+        }
+    }
+    let [left, right] = dressed;
     for (Plain(hand), mut visibility) in &mut plain {
         let gone = match hand {
             Hand::Left => left,
@@ -234,6 +231,7 @@ fn press(
     feel: Res<Feel>,
     aimed: Res<Aimed>,
     time: Res<Time<Real>>,
+    player: Option<ResMut<PlayerSpace>>,
     mut connected: Local<bool>,
     mut events: MessageWriter<RawGamepadEvent>,
     mut connections: MessageWriter<GamepadConnectionEvent>,
@@ -263,6 +261,9 @@ fn press(
                 phase: TouchPhase::Moved,
             });
         }
+    }
+    if let Some(mut player) = player {
+        (player.left.stick, player.right.stick) = (left.stick, right.stick);
     }
     let on = left.on || right.on;
     if *connected != on {

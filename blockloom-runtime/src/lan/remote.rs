@@ -2,6 +2,8 @@
 //! client, fed by the host's effects and snapshots, and sends its seat's
 //! actions back.
 
+#[cfg(test)]
+mod headsets;
 mod motion;
 #[cfg(test)]
 mod oracle;
@@ -42,7 +44,18 @@ pub struct RemoteServer {
     effects_tick: u64,
     /// This world's fixed ticks of input sent, numbered from 1.
     input_tick: u64,
+    /// The epoch and host tick of the newest headset poses taken.
+    headsets: (u64, u64),
+    /// Polls since then.
+    silence: u32,
+    /// This world has said it has a headset on.
+    worn: bool,
+    /// The last held list taken.
+    held: Vec<u8>,
 }
+
+/// Polls without a word of any headset after which nobody has one on.
+const NOBODY: u32 = 30;
 
 impl RemoteServer {
     pub fn connect(target: &JoinTarget) -> Result<Self, String> {
@@ -61,6 +74,10 @@ impl RemoteServer {
             seen: 0,
             effects_tick: 0,
             input_tick: 0,
+            headsets: (0, 0),
+            silence: 0,
+            worn: false,
+            held: Vec::new(),
         })
     }
 }
@@ -143,6 +160,53 @@ fn pose_of(state: &blockloom_net::game::ActorState) -> ActorPose {
     }
 }
 
+impl RemoteServer {
+    /// What the host last said of the players' headsets, as a tick of its own.
+    fn headset_tick(&mut self) -> Option<ServerTick> {
+        let own = self.client.seat()?;
+        let mut newest = Vec::new();
+        for batch in self.client.headsets() {
+            let at = (batch.epoch, batch.tick);
+            if at < self.headsets {
+                continue;
+            }
+            if at > self.headsets {
+                newest.clear();
+            }
+            self.headsets = at;
+            newest.extend(&batch.seats);
+        }
+        if newest.is_empty() {
+            self.silence = self.silence.saturating_add(1);
+            return (self.silence == NOBODY).then(|| ServerTick {
+                tick: self.headsets.1,
+                seen: Some(Vec::new()),
+                vr: Some(Default::default()),
+                ..Default::default()
+            });
+        }
+        self.silence = 0;
+        let tick = self.headsets.1;
+        let mut seen = Vec::new();
+        let mut vr = None;
+        for (seat, bytes) in newest {
+            let Some((stand, them)) = super::headset::decode_player(*seat, tick, bytes) else {
+                continue;
+            };
+            if *seat == own {
+                vr = stand;
+            }
+            seen.push(them);
+        }
+        Some(ServerTick {
+            tick,
+            seen: Some(seen),
+            vr,
+            ..Default::default()
+        })
+    }
+}
+
 impl ServerLink for RemoteServer {
     fn ticks(&mut self) -> Vec<ServerTick> {
         if self.failed.is_some() {
@@ -172,6 +236,7 @@ impl ServerLink for RemoteServer {
                 }
             }
         }
+        ticks.extend(self.headset_tick());
         if let Some(state) = self.client.state() {
             let changed = self.client.sequence() != self.seen;
             self.motion.advance(state, changed, self.client.poses());
@@ -189,6 +254,10 @@ impl ServerLink for RemoteServer {
                     .values()
                     .map(|a| (a.id.clone(), a.template.clone()))
                     .collect(),
+            });
+            let held = (state.held != self.held).then(|| {
+                self.held.clone_from(&state.held);
+                serde_json::from_slice(&state.held).unwrap_or_default()
             });
             let seat = self.client.seat().map(|seat| {
                 let mut ack = SeatAck {
@@ -213,6 +282,7 @@ impl ServerLink for RemoteServer {
                 poses,
                 roster,
                 seat,
+                held,
                 ..Default::default()
             });
         }
@@ -258,7 +328,16 @@ impl ServerLink for RemoteServer {
             return None;
         }
         self.input_tick += 1;
+        // Once more after taking it off, which says so.
+        let vr = &sensors.vr;
+        let headset = if vr.on || self.worn {
+            super::headset::encode(vr)
+        } else {
+            Vec::new()
+        };
+        self.worn |= vr.on;
         let sample = InputSample {
+            headset,
             actions: own_actions(sensors),
             view: ViewInput {
                 yaw: view.yaw,
@@ -496,6 +575,14 @@ mod tests {
     pub(super) fn host_thread(
         project: &blockloom_core::project::Project,
     ) -> (HostThread, JoinTarget) {
+        host_playing(project, Default::default())
+    }
+
+    /// [`host_thread`] with what the host's own player does.
+    pub(super) fn host_playing(
+        project: &blockloom_core::project::Project,
+        sensors: blockloom_core::sense::Sensors,
+    ) -> (HostThread, JoinTarget) {
         let project = project.clone();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -504,6 +591,7 @@ mod tests {
             let (mut host, _editor, target) = open_host(&project);
             tx.send(target).unwrap();
             while !running.load(std::sync::atomic::Ordering::Relaxed) {
+                blockloom_core::sense::publish(sensors.clone());
                 host.update();
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }

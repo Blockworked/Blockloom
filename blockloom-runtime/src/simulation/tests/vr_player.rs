@@ -1,5 +1,5 @@
 use super::*;
-use crate::vr_player::VrStand;
+use crate::vr_player::{VrStand, VrStands};
 use blockloom_core::components::ActorComponent;
 use blockloom_core::input::ActionSense;
 use blockloom_core::physics::controller::{self, CharacterControllerSpec};
@@ -174,6 +174,8 @@ impl Game {
         ] {
             sensors.gamepad_axes.insert(name.into(), value);
         }
+        sensors.vr.left.stick = headset.left;
+        sensors.vr.right.stick = headset.right;
         sensors.actions.insert(
             "Move".into(),
             ActionSense {
@@ -211,7 +213,8 @@ impl Game {
     }
 
     fn stand(&self) -> VrStand {
-        *self.app.world().resource::<VrStand>()
+        let stands = &self.app.world().resource::<VrStands>().0;
+        stands.get(&0).copied().unwrap_or_default()
     }
 
     pub fn origin(&self) -> Vec3 {
@@ -767,11 +770,11 @@ fn a_game_can_aim_and_make_a_teleport_itself() {
     );
     game.tick(aiming);
     game.tick(aiming);
-    let landing = blockloom_core::vr_player::landing().unwrap();
+    let landing = blockloom_core::vr_player::landing(0).unwrap();
     assert!(landing[2] < -4.0 && landing[2] > -6.5, "{landing:?}");
     ask(&mut game, "vr_stop_aiming", vec![]);
     game.tick(aiming);
-    assert_eq!(blockloom_core::vr_player::landing(), None);
+    assert_eq!(blockloom_core::vr_player::landing(0), None);
     ask(&mut game, "vr_teleport", vec![]);
     game.tick(aiming);
     assert_eq!(game.stand().jumps, 0);
@@ -853,7 +856,7 @@ fn a_held_actor_goes_along_on_a_teleport_without_being_thrown() {
 fn a_player_with_smooth_turning_keeps_their_settings_from_the_menu() {
     blockloom_core::vr_player::reset();
     let game = Game::sticks();
-    blockloom_core::vr_player::choose("smooth turning", 1.0);
+    blockloom_core::vr_player::choose(0, "smooth turning", 1.0);
     let engine = game.app.world().non_send::<Engine>();
     let (_, play) = crate::vr_player::player_of(engine, 0).unwrap();
     assert_eq!(play.sticks.unwrap().turn, TurnMode::Smooth);

@@ -619,8 +619,8 @@ impl Scene {
             {
                 vr_sticks.normalize();
             }
-            if let Some(ActorComponent::VrHand { vr_hand }) = actor.components.get_mut("VrHand") {
-                vr_hand.normalize();
+            if let Some(ActorComponent::VrWorn { vr_worn }) = actor.components.get_mut("VrWorn") {
+                vr_worn.normalize();
             }
             if let Some(ActorComponent::Parallax { parallax }) =
                 actor.components.get_mut("Parallax")

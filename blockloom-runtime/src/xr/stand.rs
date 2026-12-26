@@ -7,8 +7,7 @@ use crate::engine::{ActorId, Engine, PendingEffects};
 use crate::grab::HeldNow;
 use crate::player_camera::BodyFacing;
 use crate::queries::QueryAccess;
-use crate::verbs::calls;
-use crate::vr_player::{self, VrStand, VrTrack};
+use crate::vr_player::{self, OwnSeat, VrStands, VrTrack, calls_of};
 use bevy::math::Affine3A;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -76,8 +75,12 @@ pub fn register(app: &mut App) {
         .add_systems(
             FixedPostUpdate,
             (
-                (|now: Res<VrStand>, mut track: ResMut<VrTrack>| track.push(*now))
-                    .run_if(crate::simulation::is_authority),
+                (|now: Res<VrStands>, mut track: ResMut<VrTrack>| {
+                    if let Some(own) = now.0.get(&0) {
+                        track.push(*own);
+                    }
+                })
+                .run_if(crate::simulation::is_authority),
                 |mut track: ResMut<VrTrack>| track.settle(),
             )
                 .chain()
@@ -87,22 +90,23 @@ pub fn register(app: &mut App) {
 
 fn apply_verbs(
     effects: Res<PendingEffects>,
+    own: Res<OwnSeat>,
     mut standing: ResMut<Standing>,
     mut player: ResMut<PlayerSpace>,
 ) {
     if standing.actor.is_none() {
         return;
     }
-    for (_, args) in calls(&effects, "vr_turn") {
+    for args in calls_of(&effects, "vr_turn", own.0) {
         let degrees = args.first().and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
         standing.turn(degrees.to_radians());
         player.jumps = player.jumps.wrapping_add(1);
     }
-    if calls(&effects, "vr_recenter").next().is_some() {
+    if calls_of(&effects, "vr_recenter", own.0).next().is_some() {
         standing.sat = player.head.translation.y;
     }
     // Where to is the simulation's to say.
-    if vr_player::aim_by_verbs(&effects, &mut standing.aim) {
+    if vr_player::aim_by_verbs(&effects, own.0, &mut standing.aim) {
         standing.aim = None;
     }
 }
@@ -133,6 +137,7 @@ pub fn step(
     fixed: Res<Time<Fixed>>,
     queries: QueryAccess,
     held: Res<HeldNow>,
+    own: Res<OwnSeat>,
     mut track: ResMut<VrTrack>,
     mut standing: ResMut<Standing>,
     mut player: ResMut<PlayerSpace>,
@@ -143,7 +148,7 @@ pub fn step(
     let shown = track.play(f64::from(dt) * rate, f64::from(dt));
     let playing = engine
         .running
-        .then(|| vr_player::player_of(&engine, 0))
+        .then(|| vr_player::player_of(&engine, own.0))
         .flatten();
     let (Some(shown), Some((actor, play))) = (shown, playing) else {
         if standing.actor.is_some() {
@@ -182,8 +187,7 @@ pub fn step(
     // The sticks, if the game wants them.
     let mut smooth = false;
     if let Some(sticks) = sticks.filter(|_| !engine.paused) {
-        let (stick, hand) =
-            blockloom_core::sense::read(|sensors| vr_player::free_stick(sensors, &sticks));
+        let (stick, hand) = vr_player::free_stick(&player.sense(), &sticks);
         let asked = if sticks.teleport {
             standing.aimer.step(stick)
         } else {

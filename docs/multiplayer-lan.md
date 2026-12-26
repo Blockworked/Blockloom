@@ -78,7 +78,7 @@ second. Reopening makes a new identity and admission token.
 
 ## Replication contract
 
-The LAN schema version (7) is independent of the editor protocol. A guest first passes
+The LAN schema version (8) is independent of the editor protocol. A guest first passes
 pinned TLS, then schema/content-hash and constant-time admission-token checks.
 Guests can send seat input, acknowledgements and heartbeats. They cannot
 submit administrative commands.
@@ -160,6 +160,14 @@ reads as released. `when player joins`/`when player leaves` fire on the host
 with the player number (2 and up), and `player count`/`player connected?`
 read the seats. Scripts don't see these events yet.
 
+Players in VR (schema 8) also send their headset: the newest input frame carries
+its head, hands, grips and sticks (at most 160 bytes, not repeated for older
+ticks). The host sends everyone's back as a datagram each tick (frame 9) with
+where each player's room stands, and what every hand holds in the reliable
+snapshot (`Snapshot::held`). A seat in a headset gets no motor state, so its
+client doesn't predict. See Other players in
+[architecture/vr.md](architecture/vr.md).
+
 ## Playing as a guest
 
 A guest with a local build of the same game runs that game as a client of the
@@ -210,7 +218,8 @@ a top-down arena whose Player 2 to 4 copies have motors for players 2 to 4
 and pad-only action copies, appear on `when player joins` and hide on `when
 player leaves`; a Lobby actor says what to press, H runs `open game to LAN`
 and J `join LAN game 1`, and it announces by default. A guest can't leave by itself yet: its blocks don't
-run, so closing the game is the way out.
+run, so closing the game is the way out. **VR co-op**
+(`physics::vr_starter::vr_co_op`) is the same for the VR starter in 3D.
 
 ## Verification
 

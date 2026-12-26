@@ -107,7 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "create-project",
         cmd: "create_project",
         aliases: &["create_project"],
-        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; ui-puzzle: a lights puzzle made of interface buttons).",
+        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons).",
         args: &[
             ArgSpec {
                 name: "name",
@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|ui-puzzle",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle",
                 required: false,
             },
             ArgSpec {

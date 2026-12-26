@@ -1038,12 +1038,17 @@ fn read_screen_open(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> 
     .ok_or_else(|| format!("no screen called \"{screen}\" is listed"))
 }
 
-fn read_vr_on(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(Evaluated::Bool(sense::read(|sensors| sensors.vr.on)))
+/// The headset of the player an actor's blocks mean.
+fn vr_of(me: &str) -> sense::VrSense {
+    sense::vr(crate::vr_player::seat_of(me))
 }
 
-fn vr_part(part: &Evaluated) -> sense::VrPoseSense {
-    let vr = sense::read(|sensors| sensors.vr);
+fn read_vr_on(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(vr_of(me).on))
+}
+
+fn vr_part(me: &str, part: &Evaluated) -> sense::VrPoseSense {
+    let vr = vr_of(me);
     match part.as_text().as_str() {
         "head" => vr.head,
         "left hand" => vr.left,
@@ -1059,24 +1064,24 @@ fn along(axis: &Evaluated, of: [f32; 3]) -> Evaluated {
     Evaluated::Number(f64::from(of[i]))
 }
 
-fn read_vr_tracked(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(Evaluated::Bool(vr_part(&args[0]).tracked))
+fn read_vr_tracked(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(vr_part(me, &args[0]).tracked))
 }
 
-fn read_vr_position(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(along(&args[0], vr_part(&args[1]).position))
+fn read_vr_position(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(along(&args[0], vr_part(me, &args[1]).position))
 }
 
-fn read_vr_direction(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(along(&args[0], vr_part(&args[1]).forward))
+fn read_vr_direction(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(along(&args[0], vr_part(me, &args[1]).forward))
 }
 
-fn read_vr_velocity(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(along(&args[0], vr_part(&args[1]).velocity))
+fn read_vr_velocity(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(along(&args[0], vr_part(me, &args[1]).velocity))
 }
 
-fn read_vr_squeeze(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    let hand = vr_part(&args[0]);
+fn read_vr_squeeze(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let hand = vr_part(me, &args[0]);
     let far = if args[1].as_text() == "trigger" {
         hand.trigger
     } else {
@@ -1085,17 +1090,20 @@ fn read_vr_squeeze(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Number(f64::from(far)))
 }
 
-fn read_vr_can_teleport(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(Evaluated::Bool(crate::vr_player::landing().is_some()))
+fn read_vr_can_teleport(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(
+        crate::vr_player::landing(crate::vr_player::seat_of(me)).is_some(),
+    ))
 }
 
-fn read_vr_landing(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    let at = crate::vr_player::landing().unwrap_or_default();
+fn read_vr_landing(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let at = crate::vr_player::landing(crate::vr_player::seat_of(me)).unwrap_or_default();
     Ok(along(&args[0], at))
 }
 
-fn read_vr_setting(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+fn read_vr_setting(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Number(crate::vr_player::setting(
+        crate::vr_player::seat_of(me),
         &args[0].as_text(),
     )))
 }

@@ -10,13 +10,14 @@ use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 9] = [
+pub const SAMPLES: [&str; 10] = [
     "physics-playground",
     "third-person",
     "platformer",
     "top-down",
     "first-person",
     "vr-starter",
+    "vr-co-op",
     "ui-puzzle",
     "lan-co-op",
     "doorways",
@@ -25,7 +26,7 @@ pub const SAMPLES: [&str; 9] = [
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
-        "third-person" | "first-person" | "vr-starter" => &[Mode::ThreeD],
+        "third-person" | "first-person" | "vr-starter" | "vr-co-op" => &[Mode::ThreeD],
         "platformer" | "top-down" | "lan-co-op" | "doorways" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
@@ -43,6 +44,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "top-down" => super::genres::top_down(name, mode),
         "first-person" => super::genres::first_person(name, mode),
         "vr-starter" => super::vr_starter::vr_starter(name, mode),
+        "vr-co-op" => super::vr_starter::vr_co_op(name, mode),
         "ui-puzzle" => super::genres::ui_puzzle(name, mode),
         "lan-co-op" => super::genres::lan_co_op(name, mode),
         "doorways" => super::genres::doorways(name, mode),
@@ -63,6 +65,16 @@ pub fn files(sample: &str) -> Vec<(&'static str, Vec<u8>)> {
                 screen(&super::vr_starter::wrist()),
             ),
             (super::vr_starter::SIGN, screen(&super::vr_starter::sign())),
+        ],
+        "vr-co-op" => vec![
+            (
+                super::vr_starter::WRIST,
+                screen(&super::vr_starter::wrist_co_op()),
+            ),
+            (
+                super::vr_starter::SIGN,
+                screen(&super::vr_starter::sign_co_op()),
+            ),
         ],
         _ => Vec::new(),
     }

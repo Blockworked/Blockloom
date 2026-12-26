@@ -2063,7 +2063,9 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       `VrSticks` component's: walking, snap or smooth turns and teleport (see
       Getting around in `docs/architecture/vr.md`).
       Two hands can hold one thing, and things can be called from afar.
-      Open: a LAN guest's head and hands.
+      LAN guests in headsets have hands of their own and everybody sees them
+      (see Other players in `docs/architecture/vr.md`). Open: motion the game
+      gives a guest in a headset waits for the host.
 - [ ] Blocks and scripts (sampled on the fixed tick so VM and codegen
       agree, same rule as other reporters): `is headset connected?`,
       `headset x/y/z`, `controller _ pressed?`, `controller _ position`,

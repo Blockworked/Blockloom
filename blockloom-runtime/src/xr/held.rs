@@ -41,6 +41,7 @@ pub(super) fn drawn(simulated: &Transform, in_hand: &Pose) -> Transform {
 pub fn hold_in_hand(
     engine: NonSend<Engine>,
     held: Res<HeldNow>,
+    own: Res<crate::vr_player::OwnSeat>,
     player: Res<PlayerSpace>,
     track: Res<crate::vr_player::VrTrack>,
     fixed: Res<Time<Fixed>>,
@@ -61,13 +62,19 @@ pub fn hold_in_hand(
         let pose = pose_of_transform(grip.translation, grip.rotation);
         hand.tracked.then_some(pose)
     };
-    // Only this player's own hands are newer here than the simulation's.
+    // Only this world's own player's hands are newer here than the simulation's.
     let held = held.0.iter().filter_map(|held| {
-        let at = held.target(|(seat, hand)| grip(hand).filter(|_| seat == 0))?;
+        let at = held.target(|(seat, hand)| grip(hand).filter(|_| seat == own.0))?;
         Some((held.actor.as_str(), at))
     });
-    let worn =
-        worn(&engine).filter_map(|(id, _, spec)| Some((id, grip(spec.hand)?.then(&spec.grip()))));
+    let worn = worn(&engine).filter_map(|worn| {
+        let part = worn
+            .spec
+            .part
+            .hand()
+            .filter(|_| worn.spec.player == own.0)?;
+        Some((worn.id, grip(part)?.then(&worn.spec.sits())))
+    });
     let mut moved: HashMap<&str, Affine3A> = HashMap::default();
     for (id, in_hand) in held.chain(worn) {
         let Some(&entity) = engine.entities.get(id) else {

@@ -151,17 +151,21 @@ struct Pair {
 
 /// Every player's hands, by seat.
 #[derive(Resource, Default)]
-pub struct Hands(BTreeMap<u8, Pair>);
+pub struct Hands {
+    seats: BTreeMap<u8, Pair>,
+    /// The players put somewhere else at once this tick.
+    leapt: Vec<u8>,
+}
 
 impl Hands {
     fn at(&mut self, (seat, hand): Whose) -> &mut HandState {
-        &mut self.0.entry(seat).or_default().hands[hand.index()]
+        &mut self.seats.entry(seat).or_default().hands[hand.index()]
     }
 
     /// Every hand with what it holds, the first on an actor before the second.
     fn holds(&self) -> Vec<(Whose, &Hold)> {
         let mut holds: Vec<(Whose, &Hold)> = self
-            .0
+            .seats
             .iter()
             .flat_map(|(seat, pair)| {
                 let hands = Hand::BOTH.into_iter().zip(&pair.hands);
@@ -365,7 +369,7 @@ fn sees(
             || held.iter().any(|held| held == id)
             || engine.actor(id).is_some_and(|actor| {
                 let parts = &actor.components;
-                parts.vr_hand().is_some() || parts.vr_player().is_some()
+                parts.vr_worn().is_some() || parts.vr_player().is_some()
             })
     };
     hits.iter()
@@ -385,7 +389,7 @@ fn step(
     mut engine: NonSendMut<Engine>,
     effects: Res<PendingEffects>,
     time: Res<Time<Fixed>>,
-    stand: Option<Res<crate::vr_player::VrStand>>,
+    stands: Option<Res<crate::vr_player::VrStands>>,
     mut hands: ResMut<Hands>,
     mut now: ResMut<HeldNow>,
     mut bodies: Bodies,
@@ -420,30 +424,32 @@ fn step(
 
     let seats = sense::vr_seats();
     // A player who left lets go of everything.
-    for seat in hands.0.keys().copied().collect::<Vec<_>>() {
+    for seat in hands.seats.keys().copied().collect::<Vec<_>>() {
         if !seats.contains(&seat) {
             for hand in Hand::BOTH {
                 release(&mut engine, &mut hands, (seat, hand), &mut bodies, false);
             }
-            hands.0.remove(&seat);
+            hands.seats.remove(&seat);
         }
     }
-    let mut leapt = Vec::new();
+    hands.leapt.clear();
     for &seat in &seats {
         let vr = sense::vr(seat);
         // A teleport or a snap turn takes the hands along, not at any speed.
-        let jumps = (vr.jumps, stand.as_ref().map_or(0, |stand| stand.jumps));
-        let pair = hands.0.entry(seat).or_default();
+        let stood = stands.as_ref().and_then(|stands| stands.0.get(&seat));
+        let jumps = (vr.jumps, stood.map_or(0, |stand| stand.jumps));
+        let pair = hands.seats.entry(seat).or_default();
         if std::mem::replace(&mut pair.jumps, jumps) != jumps {
-            leapt.push(seat);
+            hands.leapt.push(seat);
         }
+        let leapt = hands.leapt.contains(&seat);
         for hand in Hand::BOTH {
             let whose = (seat, hand);
             let sense = hand_of(&vr, hand);
             let tracked = vr.on && sense.tracked;
             let grip = pose_of(&sense);
             let state = hands.at(whose);
-            if leapt.contains(&seat) || !tracked {
+            if leapt || !tracked {
                 state.path.clear();
             }
             if tracked {
@@ -528,7 +534,7 @@ fn step(
             continue;
         };
         let ((seat, _), _) = held.hands[0];
-        if leapt.contains(&seat) {
+        if hands.leapt.contains(&seat) {
             put(entity, &target, &mut bodies);
         } else {
             carry(entity, &target, dt, &mut bodies);
@@ -541,7 +547,7 @@ fn step(
         .map(|(whose, hold)| (whose, hold.actor.clone()))
         .collect();
     let mut reachable = Vec::new();
-    for (&seat, pair) in &hands.0 {
+    for (&seat, pair) in &hands.seats {
         for (hand, state) in Hand::BOTH.into_iter().zip(&pair.hands) {
             if let Some(pick) = state.pick.as_ref().filter(|_| state.hold.is_none()) {
                 reachable.push(((seat, hand), pick.actor.clone()));

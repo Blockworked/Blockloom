@@ -144,6 +144,9 @@ pub struct VrPoseSense {
     pub grip: f32,
     #[serde(default)]
     pub trigger: f32,
+    /// How far its stick leans, right and up, -1 to 1.
+    #[serde(default)]
+    pub stick: [f32; 2],
     /// How fast the player moves it themselves, metres a second. What the game
     /// does to them isn't in it. The simulation works it out.
     #[serde(default)]
@@ -163,6 +166,7 @@ impl Default for VrPoseSense {
             rotation: upright(),
             grip: 0.0,
             trigger: 0.0,
+            stick: [0.0; 2],
             velocity: [0.0; 3],
         }
     }
@@ -874,6 +878,11 @@ pub fn publish_vr(seat: u8, vr: VrSense) {
             }
         }
     });
+}
+
+/// Puts the headsets of every other seat in place of those there.
+pub fn publish_vr_seats(seats: Vec<(u8, VrSense)>) {
+    SENSORS.with(|slot| slot.borrow_mut().vr_seats = seats);
 }
 
 /// The headset of the player in `seat`: seat 0 is this machine's own.

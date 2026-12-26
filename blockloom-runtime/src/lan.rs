@@ -118,6 +118,12 @@ pub mod guest;
     not(target_arch = "wasm32"),
     not(target_os = "android")
 ))]
+pub mod headset;
+#[cfg(all(
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 pub mod remote;
 
 #[cfg(not(all(

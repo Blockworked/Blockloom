@@ -16,12 +16,12 @@ use blockloom_core::grab::{Hand, HandPath, Pose};
 use blockloom_core::physics::controller::{self, CharacterControllerSpec, MoveMode};
 use blockloom_core::physics::motor::{self, Stature};
 use blockloom_core::physics::query::{self, QueryFilter, QueryRequest, QueryShape, TriggerPolicy};
-use blockloom_core::sense::{Sensors, VrPoseSense, VrSense};
+use blockloom_core::sense::{self, VrPoseSense, VrSense};
 use blockloom_core::vm::Effect;
 use blockloom_core::vr_player::{
     self as core, Aim, Aimer, Arc, Play, Room, Teleport, VrSticksSpec,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Where the simulation has a headset player, one fixed tick.
 #[derive(
@@ -44,6 +44,37 @@ pub struct VrStand {
     pub body: [f32; 3],
 }
 
+/// Where every headset player stands, by seat.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct VrStands(pub BTreeMap<u8, VrStand>);
+
+/// The seat this world's own player has: 0, or a LAN guest's.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnSeat(pub u8);
+
+/// Where a headset player's head, left and right hand are, for everybody
+/// else to see: translation then rotation (x, y, z, w), and `None` for what
+/// their headset doesn't see.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Seen {
+    pub seat: u8,
+    pub parts: [Option<[f32; 7]>; 3],
+}
+
+/// Every player in a headset now.
+pub fn everybody() -> Vec<Seen> {
+    let part = |pose: &VrPoseSense| {
+        let ([x, y, z], [a, b, c, d]) = (pose.position, pose.rotation);
+        pose.tracked.then_some([x, y, z, a, b, c, d])
+    };
+    let seen = |seat| {
+        let vr = sense::vr(seat);
+        let parts = [&vr.head, &vr.left, &vr.right].map(part);
+        vr.on.then_some(Seen { seat, parts })
+    };
+    sense::vr_seats().into_iter().filter_map(seen).collect()
+}
+
 /// The player as the simulation follows them.
 #[derive(Default)]
 struct Walker {
@@ -58,11 +89,11 @@ struct Walker {
 }
 
 #[derive(Resource, Default)]
-struct Walkers(Option<Walker>);
+struct Walkers(BTreeMap<u8, Walker>);
 
-/// The actor a headset plays now, and how its sticks drive the motor.
+/// The actors headsets play now, and how the sticks drive each one's motor.
 #[derive(Resource, Default)]
-pub struct Drives(Option<(String, Option<bool>)>);
+pub struct Drives(HashMap<String, Option<bool>>);
 
 /// What a player-owned motor may read of the project's actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,26 +109,28 @@ impl Drives {
     /// The project's actions drive a headset player's motor only through the
     /// VR sticks. Without them it is the game's to drive.
     pub fn reads(&self, actor: &str) -> Reads {
-        match &self.0 {
-            Some((who, sticks)) if who == actor => match sticks {
-                Some(true) => Reads::All,
-                Some(false) => Reads::Buttons,
-                None => Reads::Nothing,
-            },
-            _ => Reads::All,
+        match self.0.get(actor) {
+            None | Some(Some(true)) => Reads::All,
+            Some(Some(false)) => Reads::Buttons,
+            Some(None) => Reads::Nothing,
         }
     }
 }
 
 pub(crate) fn register_simulation(app: &mut App) {
-    app.init_resource::<VrStand>()
+    app.init_resource::<VrStands>()
         .init_resource::<Walkers>()
         .init_resource::<Drives>()
         .add_systems(
             FixedUpdate,
             (
+                whose.in_set(crate::simulation::SimStep::Sample),
+                // Once LAN guests' poses are in.
                 rebase
-                    .in_set(crate::simulation::SimStep::Sample)
+                    .in_set(Rebased)
+                    .after(crate::simulation::SimStep::Sample)
+                    .before(crate::simulation::SimStep::PluginInput)
+                    .in_set(crate::world::SimulationSet)
                     .run_if(crate::simulation::is_authority),
                 choose.in_set(crate::simulation::SimStep::Verbs),
                 follow
@@ -124,47 +157,95 @@ struct Paths {
     jumps: u32,
 }
 
-/// Puts the head and hands where the simulation has the player now, before
-/// any block reads them. The client worked them out from where it drew the
-/// player, a few ticks ago, and a game that pulls the player along by a hand
-/// would chase its own tail through that delay.
+/// Where the headsets' poses are put where the simulation has their players.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rebased;
+
+/// Notes whose headset each actor's blocks mean.
+fn whose(engine: NonSend<Engine>) {
+    core::publish_seats(seats_of(&engine));
+}
+
+/// The actors that are some player's own, with what hangs off them.
+fn seats_of(engine: &Engine) -> HashMap<String, u8> {
+    let mut seats = HashMap::new();
+    let mut vr = ["VrPlayer", "VrWorn"].map(|kind| engine.attached.carriers(kind).peekable());
+    if vr.iter_mut().all(|carriers| carriers.peek().is_none()) {
+        return seats;
+    }
+    let kinds = ["VrPlayer", "CharacterMotor", "PlayerCamera", "VrWorn"];
+    for id in kinds.into_iter().flat_map(|k| engine.attached.carriers(k)) {
+        let Some(parts) = engine.actor(id).map(|actor| &actor.components) else {
+            continue;
+        };
+        let seat = parts
+            .vr_worn()
+            .map(|worn| worn.player)
+            .or_else(|| parts.character_motor().map(|motor| motor.player))
+            .or_else(|| parts.vr_player().map(|player| player.player))
+            .or_else(|| parts.player_camera().map(|camera| camera.player));
+        seats.insert(id.clone(), seat.unwrap_or(0));
+    }
+    let hanging: Vec<(String, u8)> = engine
+        .parents
+        .keys()
+        .filter(|id| !seats.contains_key(*id))
+        .filter_map(|id| {
+            let seat = engine.parents_of(id).find_map(|parent| seats.get(parent))?;
+            Some((id.clone(), *seat))
+        })
+        .collect();
+    seats.extend(hanging);
+    seats
+}
+
+/// Puts each player's head and hands where the simulation has them now,
+/// before any block reads them. Their client worked them out from where it
+/// drew the player, a few ticks ago, and a game that pulls the player along
+/// by a hand would chase its own tail through that delay.
 fn rebase(
     // The snapshot is this thread's.
     _main: NonSend<Engine>,
-    now: Res<VrStand>,
+    now: Res<VrStands>,
     time: Res<Time<Fixed>>,
-    mut paths: Local<Paths>,
+    mut all: Local<BTreeMap<u8, Paths>>,
 ) {
-    let mut vr: VrSense = blockloom_core::sense::read(|sensors| sensors.vr);
-    if !vr.on {
-        *paths = Paths::default();
-        return;
-    }
-    if now.on
-        && let Some(sent) = vr.origin.replace(now.origin)
-    {
-        let shift = Vec3::from(now.origin) - Vec3::from(sent);
-        for part in [&mut vr.head, &mut vr.left, &mut vr.right] {
-            part.position = (Vec3::from(part.position) + shift).to_array();
+    let seats = sense::vr_seats();
+    all.retain(|seat, _| seats.contains(seat));
+    for seat in seats {
+        let mut vr = sense::vr(seat);
+        if !vr.on {
+            all.remove(&seat);
+            continue;
         }
-    }
-    if std::mem::replace(&mut paths.jumps, vr.jumps) != vr.jumps {
-        paths.parts = Default::default();
-    }
-    let from = Vec3::from(vr.origin.unwrap_or_default());
-    for (part, path) in [&mut vr.head, &mut vr.left, &mut vr.right]
-        .into_iter()
-        .zip(&mut paths.parts)
-    {
-        if part.tracked {
-            let at = crate::grab::to_core(Vec3::from(part.position) - from);
-            path.push(time.elapsed_secs_f64(), Pose::new(at, default()));
-        } else {
-            path.clear();
+        let paths = all.entry(seat).or_default();
+        let stand = now.0.get(&seat).filter(|stand| stand.on);
+        if let Some(stand) = stand
+            && let Some(sent) = vr.origin.replace(stand.origin)
+        {
+            let shift = Vec3::from(stand.origin) - Vec3::from(sent);
+            for part in [&mut vr.head, &mut vr.left, &mut vr.right] {
+                part.position = (Vec3::from(part.position) + shift).to_array();
+            }
         }
-        part.velocity = path.velocity().0.to_array();
+        if std::mem::replace(&mut paths.jumps, vr.jumps) != vr.jumps {
+            paths.parts = Default::default();
+        }
+        let from = Vec3::from(vr.origin.unwrap_or_default());
+        for (part, path) in [&mut vr.head, &mut vr.left, &mut vr.right]
+            .into_iter()
+            .zip(&mut paths.parts)
+        {
+            if part.tracked {
+                let at = crate::grab::to_core(Vec3::from(part.position) - from);
+                path.push(time.elapsed_secs_f64(), Pose::new(at, default()));
+            } else {
+                path.clear();
+            }
+            part.velocity = path.velocity().0.to_array();
+        }
+        sense::publish_vr(seat, vr);
     }
-    blockloom_core::sense::publish_vr(0, vr);
 }
 
 /// Takes the settings a comfort menu changed, on the simulation and on the
@@ -175,26 +256,37 @@ fn choose(engine: NonSend<Engine>, effects: Res<PendingEffects>, mut run: Local<
         *run = now;
         core::reset();
     }
-    for (_, args) in calls(&effects, "vr_set") {
+    for (me, args) in calls(&effects, "vr_set") {
         let setting = args.first().and_then(|a| a.as_str()).unwrap_or_default();
         let value = args.get(1).and_then(|a| a.as_f64()).unwrap_or(0.0);
-        core::choose(setting, value);
+        core::choose(core::seat_of(me), setting, value);
     }
+}
+
+/// The calls of a VR block that are about the player in `seat`.
+pub fn calls_of<'a>(
+    effects: &'a PendingEffects,
+    verb: &'a str,
+    seat: u8,
+) -> impl Iterator<Item = &'a [serde_json::Value]> + 'a {
+    calls(effects, verb)
+        .filter(move |(me, _)| core::seat_of(me) == seat)
+        .map(|(_, args)| args)
 }
 
 /// What a tick's blocks ask of the teleport being aimed. Says whether to
 /// make it.
-pub fn aim_by_verbs(effects: &PendingEffects, aim: &mut Option<Aim>) -> bool {
-    for (_, args) in calls(effects, "vr_aim_teleport") {
+pub fn aim_by_verbs(effects: &PendingEffects, seat: u8, aim: &mut Option<Aim>) -> bool {
+    for args in calls_of(effects, "vr_aim_teleport", seat) {
         *aim = Some(Aim {
             hand: Hand::parse(args.first().and_then(|a| a.as_str()).unwrap_or_default()),
             reach: (args.get(1).and_then(|a| a.as_f64()).unwrap_or(8.0) as f32).clamp(0.5, 100.0),
         });
     }
-    if calls(effects, "vr_stop_aiming").next().is_some() {
+    if calls_of(effects, "vr_stop_aiming", seat).next().is_some() {
         *aim = None;
     }
-    calls(effects, "vr_teleport").next().is_some()
+    calls_of(effects, "vr_teleport", seat).next().is_some()
 }
 
 /// The actor a headset at `seat` plays, and how.
@@ -208,7 +300,7 @@ pub fn player_of(engine: &Engine, seat: u8) -> Option<(String, Play)> {
             let player = *parts.vr_player().filter(|spec| spec.enabled)?;
             let theirs = parts
                 .character_motor()
-                .map_or(seat == 0, |m| m.player == seat);
+                .map_or(player.player == seat, |m| m.player == seat);
             let sticks = parts
                 .vr_sticks()
                 .filter(|sticks| sticks.enabled && engine.has_component(id, "VrSticks"))
@@ -218,23 +310,14 @@ pub fn player_of(engine: &Engine, seat: u8) -> Option<(String, Play)> {
         .collect();
     found.sort_by(|a, b| a.0.cmp(b.0));
     let (id, play) = found.first()?;
-    Some(((*id).clone(), core::chosen(*play)))
+    Some(((*id).clone(), core::chosen(seat, *play)))
 }
 
 /// The stick that turns and teleports, and whose it is: the right one, or
 /// either when the left has no walking to do.
-pub fn free_stick(sensors: &Sensors, spec: &VrSticksSpec) -> ([f32; 2], Hand) {
-    let stick = |side: &str| {
-        ["x", "y"].map(|axis| {
-            sensors
-                .gamepad_axes
-                .get(&format!("{side}stick{axis}"))
-                .copied()
-                .unwrap_or(0.0)
-        })
-    };
+pub fn free_stick(vr: &VrSense, spec: &VrSticksSpec) -> ([f32; 2], Hand) {
     let lean = |[x, y]: [f32; 2]| x.hypot(y);
-    let (left, right) = (stick("left"), stick("right"));
+    let (left, right) = (vr.left.stick, vr.right.stick);
     if !spec.walk && lean(left) > lean(right) {
         (left, Hand::Left)
     } else {
@@ -342,166 +425,193 @@ fn follow(
     transforms: Query<&Transform, With<ActorId>>,
     mut walkers: ResMut<Walkers>,
     mut drives: ResMut<Drives>,
-    mut now: ResMut<VrStand>,
+    mut stands: ResMut<VrStands>,
     mut effects: ResMut<PendingEffects>,
 ) {
-    let vr = blockloom_core::sense::read(|sensors| sensors.vr);
-    let playing = (engine.running && vr.on)
-        .then(|| player_of(&engine, 0))
-        .flatten()
-        .and_then(|(actor, play)| {
-            let entity = *engine.entities.get(&actor)?;
-            let at = transforms.get(entity).ok()?;
-            Some((actor, play, entity, *at))
-        });
-    let Some((actor, play, entity, at)) = playing else {
-        if let Some(last) = walkers.0.take() {
-            motor::set_stature(&last.actor, None);
-            core::publish_landing(None);
-            drives.0 = None;
-        }
-        return;
-    };
-    if engine.paused {
-        return;
-    }
-    let same = walkers.0.as_ref().is_some_and(|w| {
-        w.actor == actor && w.entity == Some(entity) && w.scene == engine.scene_serial
-    });
-    if !same {
-        walkers.0 = Some(Walker {
-            actor: actor.clone(),
-            entity: Some(entity),
-            scene: engine.scene_serial,
-            ..default()
-        });
-        now.epoch = now.epoch.wrapping_add(1);
-        now.yaw = at.rotation.to_euler(EulerRot::YXZ).0;
-    }
-    let walker = walkers.0.as_mut().expect("set above");
-
-    let wanted = walker.room.follow(vr.walked);
-    if wanted != [0.0; 2] {
-        let step = Vec3::new(wanted[0], 0.0, wanted[1]);
-        let went = if controller::has(&actor) {
-            let went = queries.scope(engine.contact_ticks, || {
-                controller::move_call(&actor, MoveMode::Move, step.to_array())
+    let mut seats = sense::vr_seats();
+    seats.extend(walkers.0.keys());
+    seats.sort_unstable();
+    seats.dedup();
+    for seat in seats {
+        let vr = sense::vr(seat);
+        let playing = (engine.running && vr.on)
+            .then(|| player_of(&engine, seat))
+            .flatten()
+            .and_then(|(actor, play)| {
+                let entity = *engine.entities.get(&actor)?;
+                let at = transforms.get(entity).ok()?;
+                Some((actor, play, entity, *at))
             });
-            [went.effective[0], went.effective[2]]
-        } else {
-            // Physics pushes a dynamic body back out of what it walks into.
-            commands
-                .entity(entity)
-                .queue(move |mut entity: EntityWorldMut| {
-                    if let Some(mut at) = entity.get_mut::<Transform>() {
-                        at.translation += step;
-                    }
-                });
-            wanted
-        };
-        walker.room.went(wanted, went);
-    }
-    let stature = walker.room.stature(vr.height);
-    motor::set_stature(
-        &actor,
-        stature.map(|height| Stature {
-            height,
-            crouched: walker.room.crouched(),
-        }),
-    );
-    let sticks = Some((actor.clone(), play.sticks.map(|sticks| sticks.walk)));
-    if drives.0 != sticks {
-        // Whatever the actions last asked for is over.
-        motor::reset_input_boundary(&actor);
-        drives.0 = sticks;
-    }
-
-    let mut go = aim_by_verbs(&effects, &mut walker.aim);
-    if let Some(sticks) = play.sticks {
-        let (stick, hand) = blockloom_core::sense::read(|sensors| free_stick(sensors, &sticks));
-        let asked = if sticks.teleport {
-            walker.aimer.step(stick)
-        } else {
-            Teleport::Rest
-        };
-        match asked {
-            Teleport::Aim => {
-                walker.aim = Some(Aim {
-                    hand,
-                    reach: sticks.teleport_range,
-                });
+        let Some((actor, play, entity, at)) = playing else {
+            if let Some(last) = walkers.0.remove(&seat) {
+                motor::set_stature(&last.actor, None);
+                core::publish_landing(seat, None);
+                drives.0.remove(&last.actor);
             }
-            // A stick lets go only of what it aimed.
-            Teleport::Go => {
-                go = !motor::has(&actor) || motor::read_number(&actor, "grounded") > 0.5;
-                if !go {
-                    walker.aim = None;
+            continue;
+        };
+        if engine.paused {
+            continue;
+        }
+        let now = stands.0.entry(seat).or_default();
+        let same = walkers.0.get(&seat).is_some_and(|w| {
+            w.actor == actor && w.entity == Some(entity) && w.scene == engine.scene_serial
+        });
+        if !same {
+            let started = Walker {
+                actor: actor.clone(),
+                entity: Some(entity),
+                scene: engine.scene_serial,
+                ..default()
+            };
+            if let Some(last) = walkers.0.insert(seat, started) {
+                drives.0.remove(&last.actor);
+            }
+            now.epoch = now.epoch.wrapping_add(1);
+            now.yaw = at.rotation.to_euler(EulerRot::YXZ).0;
+        }
+        let walker = walkers.0.get_mut(&seat).expect("set above");
+
+        let wanted = walker.room.follow(vr.walked);
+        if wanted != [0.0; 2] {
+            let step = Vec3::new(wanted[0], 0.0, wanted[1]);
+            let went = if controller::has(&actor) {
+                let went = queries.scope(engine.contact_ticks, || {
+                    controller::move_call(&actor, MoveMode::Move, step.to_array())
+                });
+                [went.effective[0], went.effective[2]]
+            } else {
+                // Physics pushes a dynamic body back out of what it walks into.
+                commands
+                    .entity(entity)
+                    .queue(move |mut entity: EntityWorldMut| {
+                        if let Some(mut at) = entity.get_mut::<Transform>() {
+                            at.translation += step;
+                        }
+                    });
+                wanted
+            };
+            walker.room.went(wanted, went);
+        }
+        let stature = walker.room.stature(vr.height);
+        motor::set_stature(
+            &actor,
+            stature.map(|height| Stature {
+                height,
+                crouched: walker.room.crouched(),
+            }),
+        );
+        let sticks = play.sticks.map(|sticks| sticks.walk);
+        if drives.0.insert(actor.clone(), sticks) != Some(sticks) {
+            // Whatever the actions last asked for is over.
+            motor::reset_input_boundary(&actor);
+        }
+
+        let mut go = aim_by_verbs(&effects, seat, &mut walker.aim);
+        if let Some(sticks) = play.sticks {
+            let (stick, hand) = free_stick(&vr, &sticks);
+            let asked = if sticks.teleport {
+                walker.aimer.step(stick)
+            } else {
+                Teleport::Rest
+            };
+            match asked {
+                Teleport::Aim => {
+                    walker.aim = Some(Aim {
+                        hand,
+                        reach: sticks.teleport_range,
+                    });
                 }
+                // A stick lets go only of what it aimed.
+                Teleport::Go => {
+                    go = !motor::has(&actor) || motor::read_number(&actor, "grounded") > 0.5;
+                    if !go {
+                        walker.aim = None;
+                    }
+                }
+                Teleport::Off => walker.aim = None,
+                Teleport::Rest => {}
             }
-            Teleport::Off => walker.aim = None,
-            Teleport::Rest => {}
         }
-    }
-    let landing = walker.aim.and_then(|now| {
-        let from = (actor.as_str(), at.translation);
-        aim(&engine, &queries, from, &vr, &held, &now).landing
-    });
-    if go {
-        walker.aim = None;
-        if let Some(spot) = landing {
-            let y = spot.y - feet(&engine, &actor, at.scale);
-            effects.0.push(Effect::GoTo {
-                actor,
-                position: [spot.x, y, spot.z],
-            });
+        let landing = walker.aim.and_then(|now| {
+            let from = (actor.as_str(), at.translation);
+            aim(&engine, &queries, from, &vr, &held, &now).landing
+        });
+        if go {
+            walker.aim = None;
+            if let Some(spot) = landing {
+                let y = spot.y - feet(&engine, &actor, at.scale);
+                effects.0.push(Effect::GoTo {
+                    actor,
+                    position: [spot.x, y, spot.z],
+                });
+            }
         }
+        core::publish_landing(seat, landing.filter(|_| !go).map(|spot| spot.to_array()));
     }
-    core::publish_landing(landing.filter(|_| !go).map(|spot| spot.to_array()));
 }
 
 /// How fast a crouch on the stick lowers the view, metres a second.
 const DUCK_SPEED: f32 = 3.0;
 
-/// Says where the tick left the player.
+/// Says where the tick left the players.
 fn stand(
     engine: NonSend<Engine>,
     time: Res<Time<Fixed>>,
     mut walkers: ResMut<Walkers>,
-    mut now: ResMut<VrStand>,
+    mut stands: ResMut<VrStands>,
     placed: Query<(&Transform, Option<Ref<Teleported>>), With<ActorId>>,
 ) {
-    let next = walkers.0.as_mut().and_then(|walker| {
-        let (at, moved) = placed.get(walker.entity?).ok()?;
-        let mut next = *now;
-        if moved.is_some_and(|moved| moved.is_changed()) {
-            walker.room.gather();
-            next.jumps = next.jumps.wrapping_add(1);
+    let most = DUCK_SPEED * time.timestep().as_secs_f32();
+    // This machine's own player is always told, so taking the headset off
+    // is news too.
+    stands.0.entry(0).or_default();
+    for (seat, now) in &mut stands.0 {
+        now.tick += 1;
+        let next = walkers.0.get_mut(seat).and_then(|walker| {
+            let (at, moved) = placed.get(walker.entity?).ok()?;
+            Some(stood(&engine, walker, at, moved, *now, most))
+        });
+        match next {
+            Some(next) => *now = next,
+            None => now.on = false,
         }
-        // Ducking themselves has already lowered their eyes.
-        let ducked =
-            motor::read_number(&walker.actor, "crouching") > 0.5 && !walker.room.crouched();
-        let goal = if ducked {
-            let height = |spec: Option<CharacterControllerSpec>| spec.map_or(0.0, |c| c.height);
-            let full = engine
-                .actor(&walker.actor)
-                .and_then(|a| a.components.character_controller().cloned());
-            (height(full) - height(controller_of(&engine, &walker.actor))).max(0.0)
-        } else {
-            0.0
-        };
-        let most = DUCK_SPEED * time.timestep().as_secs_f32();
-        walker.drop += (goal - walker.drop).clamp(-most, most);
-        let place = at.translation;
-        let [x, z] = walker.room.origin([place.x, place.z]);
-        let floor = place.y + feet(&engine, &walker.actor, at.scale);
-        next.on = true;
-        next.origin = [x, floor - walker.drop, z];
-        next.body = place.to_array();
-        Some(next)
-    });
-    let mut next = next.unwrap_or(VrStand { on: false, ..*now });
-    next.tick += 1;
-    *now = next;
+    }
+}
+
+/// Where a player stands with their actor at `at`.
+fn stood(
+    engine: &Engine,
+    walker: &mut Walker,
+    at: &Transform,
+    moved: Option<Ref<Teleported>>,
+    now: VrStand,
+    most: f32,
+) -> VrStand {
+    let mut next = now;
+    if moved.is_some_and(|moved| moved.is_changed()) {
+        walker.room.gather();
+        next.jumps = next.jumps.wrapping_add(1);
+    }
+    // Ducking themselves has already lowered their eyes.
+    let ducked = motor::read_number(&walker.actor, "crouching") > 0.5 && !walker.room.crouched();
+    let goal = if ducked {
+        let height = |spec: Option<CharacterControllerSpec>| spec.map_or(0.0, |c| c.height);
+        let full = engine
+            .actor(&walker.actor)
+            .and_then(|a| a.components.character_controller().cloned());
+        (height(full) - height(controller_of(engine, &walker.actor))).max(0.0)
+    } else {
+        0.0
+    };
+    walker.drop += (goal - walker.drop).clamp(-most, most);
+    let place = at.translation;
+    let [x, z] = walker.room.origin([place.x, place.z]);
+    let floor = place.y + feet(engine, &walker.actor, at.scale);
+    next.on = true;
+    next.origin = [x, floor - walker.drop, z];
+    next.body = place.to_array();
+    next
 }
 
 /// The simulation's ticks as the headset draws them: evenly, about a tick

@@ -150,6 +150,11 @@ fn seat_motor(seat: u8, input_tick: u64) -> blockloom_net::game::SeatState {
         input_tick,
         ..Default::default()
     };
+    // A headset player stands where the simulation has them (`VrStand`), and
+    // walks around their room besides: there is nothing for them to predict.
+    if blockloom_core::sense::vr(seat).on {
+        return state;
+    }
     if let Some(actor) = crate::predict::own_motor(seat)
         && let Some(bytes) = blockloom_core::physics::motor::save_state(&actor)
         && bytes.len() <= blockloom_net::game::MAX_SEAT_MOTOR
@@ -257,6 +262,7 @@ pub fn register(app: &mut App) {
         FixedUpdate,
         apply_seat_input
             .after(crate::simulation::SimStep::Sample)
+            .before(crate::vr_player::Rebased)
             .before(crate::simulation::SimStep::PluginInput)
             .in_set(crate::world::SimulationSet),
     );
@@ -288,6 +294,7 @@ fn apply_seat_input(
     mut motor_steps: ResMut<crate::motor::SeatSteps>,
 ) {
     motor_steps.0.clear();
+    let mut headsets = Vec::new();
     if !e.running || e.lan.host.is_none() {
         if !e.lan.seat_held.is_empty() {
             e.lan.seat_held.clear();
@@ -325,9 +332,12 @@ fn apply_seat_input(
             if samples.is_empty() {
                 samples.extend(host.input(seat).cloned());
             }
+            let vr = super::headset::decode(host.headset(seat));
+            headsets.extend(vr.filter(|vr| vr.on).map(|vr| (seat, vr)));
             stepped.insert(seat, samples);
         }
     }
+    blockloom_core::sense::publish_vr_seats(headsets);
     if let Some(host) = &e.lan.host {
         views.0.retain(|seat, _| *seat == 0);
         for (_, seat) in host.seats() {
@@ -524,6 +534,8 @@ fn capture(
     mut e: NonSendMut<Engine>,
     dimension: Res<Dimension>,
     time: Res<Time<Fixed>>,
+    held: Option<Res<crate::grab::HeldNow>>,
+    stands: Option<Res<crate::vr_player::VrStands>>,
     actors: Query<(
         Entity,
         Option<&LastReset>,
@@ -577,6 +589,19 @@ fn capture(
                     .collect()
             })
             .unwrap_or_default(),
+        held: held
+            .filter(|held| !held.0.is_empty())
+            .and_then(|held| serde_json::to_vec(&*held).ok())
+            .filter(|held| held.len() <= blockloom_net::game::MAX_HELD)
+            .unwrap_or_default(),
+        headsets: crate::vr_player::everybody()
+            .into_iter()
+            .map(|seen| {
+                let stand = stands.as_ref().and_then(|s| s.0.get(&seen.seat));
+                let stand = stand.filter(|stand| stand.on);
+                (seen.seat, super::headset::encode_player(stand, &seen))
+            })
+            .collect(),
         ..Default::default()
     };
     let dt = time.timestep().as_secs_f32();

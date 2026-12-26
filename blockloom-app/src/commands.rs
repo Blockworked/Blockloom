@@ -2755,8 +2755,8 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::VrSticks { vr_sticks } = &mut component {
         vr_sticks.normalize();
     }
-    if let ActorComponent::VrHand { vr_hand } = &mut component {
-        vr_hand.normalize();
+    if let ActorComponent::VrWorn { vr_worn } = &mut component {
+        vr_worn.normalize();
     }
     // Inspector actions commit complete edits. Typing into a live field still coalesces.
     let session = if separate_undo {

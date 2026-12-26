@@ -115,6 +115,10 @@ pub struct ServerTick {
     /// Where a headset player stands, every tick there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vr: Option<crate::vr_player::VrStand>,
+    /// Where every headset player's head and hands are, while there are any
+    /// and once after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Vec<crate::vr_player::Seen>>,
 }
 
 /// The newest of this world's input ticks a host applied, and the motor
@@ -341,6 +345,8 @@ struct Link {
     last_sent_trace_rev: u64,
     /// The last tick had a headset player.
     vr: bool,
+    /// The last tick told of players in headsets.
+    seen: bool,
 }
 
 /// A server stepped one fixed tick at a time by its owner: the thread
@@ -378,6 +384,7 @@ impl SteppedServer {
             last_switch_serial,
             last_sent_trace_rev: 0,
             vr: false,
+            seen: false,
         });
         app.init_resource::<Outgoing>();
         register(&mut app);
@@ -615,7 +622,7 @@ fn send_tick(
     encounters: Option<Res<crate::encounters::EncounterRuntime>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
-    vr: Option<Res<crate::vr_player::VrStand>>,
+    vr: Option<Res<crate::vr_player::VrStands>>,
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
     // Whether the last tick was sent by a running world.
@@ -673,10 +680,15 @@ fn send_tick(
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
         // Once more when they leave, which says so.
-        vr: vr.map(|vr| *vr).filter(|vr| {
+        vr: vr.and_then(|vr| vr.0.get(&0).copied()).filter(|vr| {
             let was = std::mem::replace(&mut link.vr, vr.on);
             vr.on || was
         }),
+        seen: {
+            let seen = crate::vr_player::everybody();
+            let was = std::mem::replace(&mut link.seen, !seen.is_empty());
+            (was || !seen.is_empty()).then_some(seen)
+        },
     };
     if link.outbox.send(tick).is_err() {
         link.closed = true;
@@ -808,6 +820,8 @@ pub fn register_client(app: &mut App) {
     }
     app.insert_resource(ClientSystems)
         .init_resource::<LinkRequest>()
+        .init_resource::<crate::vr_player::OwnSeat>()
+        .init_resource::<crate::vr_seen::Everybody>()
         .add_systems(
             FixedUpdate,
             take_ticks
@@ -1000,6 +1014,8 @@ fn switch_link(world: &mut World) {
                 world.remove_resource::<Following>();
                 world.non_send_mut::<Engine>().authority = true;
             }
+            world.insert_resource(crate::vr_player::OwnSeat(0));
+            world.insert_resource(crate::vr_seen::Everybody::default());
             world.non_send_mut::<Engine>().restart = true;
         }
     }
@@ -1114,6 +1130,8 @@ fn take_ticks(
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
+    mut everybody: ResMut<crate::vr_seen::Everybody>,
+    mut own: ResMut<crate::vr_player::OwnSeat>,
     transforms: Query<&Transform, With<ActorId>>,
     time: Res<Time>,
 ) {
@@ -1132,6 +1150,7 @@ fn take_ticks(
     }
     let seat = following.seat();
     following.prediction.set_seat(seat);
+    own.set_if_neq(crate::vr_player::OwnSeat(seat));
     let now = time.elapsed_secs_f64();
     for tick in ticks {
         #[cfg(test)]
@@ -1175,6 +1194,9 @@ fn take_ticks(
         }
         if let (Some(stand), Some(track)) = (tick.vr, track.as_deref_mut()) {
             track.push(stand);
+        }
+        if let Some(seen) = tick.seen {
+            everybody.0 = seen;
         }
         if let Some(mirror) = mirror.as_deref_mut() {
             if let Some(trace) = tick.encounter_trace {

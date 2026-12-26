@@ -631,28 +631,25 @@ pub(super) fn ui_puzzle(name: &str, mode: Mode) -> Result<Project, String> {
     Ok(project)
 }
 
-/// Seats past the host's in the LAN co-op template: players 2 to 4.
-const GUESTS: u8 = 3;
+/// Seats past the host's in the co-op templates: players 2 to 4.
+pub(super) const GUESTS: u8 = 3;
+/// What each of them is coloured.
+pub(super) const TINTS: [&str; 3] = ["#FFD166", "#06D6A0", "#EF476F"];
 
-/// A top-down arena for up to four players over LAN. H hosts, J joins the
-/// first game found; each guest gets the next player, who appears when they
-/// join. Everyone collects the same gems.
-pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
+/// Opens a project to friends on one network: a copy of `player` for each
+/// guest, who appears at `spawn` when somebody takes that seat, with a pad
+/// of its own and `strands` of blocks. Answers every player's name, the
+/// host's first.
+pub(super) fn add_guests(
+    project: &mut Project,
+    player: &str,
+    spawn: impl Fn(u8) -> [f32; 3],
+    strands: impl Fn() -> Vec<Strand>,
+) -> Result<Vec<String>, String> {
     use crate::components::ActorComponent;
-    if mode.is_3d() {
-        return Err("the LAN co-op template is 2D only".to_string());
-    }
-    let (mut project, library, player) = start(name, mode, PlayerPreset::TopDown2d, |scene| {
-        scene.actors.retain(|a| a.name != "Ground");
-        scene.world.gravity = [0.0; 3];
-        if let Some(player) = scene.actors.iter_mut().find(|a| a.name == "Player") {
-            player.components.placement_mut().position = [-150.0, 0.0, 0.0];
-        }
-    })?;
     project.multiplayer.enabled = true;
     project.multiplayer.max_guests = usize::from(GUESTS);
     project.multiplayer.announce = true;
-    global(&mut project, "gems", 0.0);
     // Each guest's pad: copies of every gameplay action for their player.
     let input = &mut project.settings.input;
     let bases: Vec<String> = input
@@ -677,7 +674,6 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
         .find(|a| a.id == player)
         .cloned()
         .ok_or("the player went missing")?;
-    let colors = ["#FFD166", "#06D6A0", "#EF476F"];
     let mut names = vec![host.name.clone()];
     for seat in 1..=GUESTS {
         let mut guest = host.clone();
@@ -692,34 +688,36 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
                 motor.id = super::ids::ComponentId::generate();
             }
         }
-        let tint = colors[usize::from(seat) - 1].to_string();
+        let tint = TINTS[usize::from(seat) - 1].to_string();
         let look = match guest.components.visual().cloned() {
             Some(Visual::Rect { size, .. }) => Visual::Rect { color: tint, size },
             Some(Visual::Circle { radius, .. }) => Visual::Circle {
                 color: tint,
                 radius,
             },
+            Some(Visual::Capsule { radius, height, .. }) => Visual::Capsule {
+                color: tint,
+                radius,
+                height,
+            },
             Some(other) => other,
             None => rect(&tint, 40.0, 40.0),
         };
         guest.components.set_visual(look);
-        let spawn = [-150.0 + 100.0 * f32::from(seat), 0.0, 0.0];
+        let spawn = spawn(seat);
         guest.components.placement_mut().position = spawn;
         // Hidden and out of the way until someone plays them.
         guest.components.set_visible(false);
         let number = (seat + 1).to_string();
-        guest.graph.strands = vec![
+        let [x, y, z] = spawn.map(|v| num((f64::from(v) * 1000.0).round() / 1000.0));
+        let mut all = vec![
             strand(
                 0,
                 vec![
                     K::WhenPlayerJoins {
                         player: number.clone(),
                     },
-                    K::GoTo {
-                        x: num(f64::from(spawn[0])),
-                        y: num(0.0),
-                        z: num(0.0),
-                    },
+                    K::GoTo { x, y, z },
                     K::SetVisible { visible: true },
                 ],
             ),
@@ -730,13 +728,71 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
                     K::SetVisible { visible: false },
                 ],
             ),
-        ]
-        .into_iter()
-        .map(std::sync::Arc::new)
-        .collect();
+        ];
+        all.extend(strands());
+        guest.graph.strands = all.into_iter().map(std::sync::Arc::new).collect();
         names.push(guest.name.clone());
         scene.add_actor(guest);
     }
+    Ok(names)
+}
+
+/// The blocks a co-op game's lobby answers its keys with: H opens the game to
+/// the network, J joins the first one found.
+pub(super) fn lobby_keys() -> Vec<Strand> {
+    let hosting = Value::op(
+        Op::from_name(crate::verbs::OPERATOR),
+        vec![Value::text("hosting_lan")],
+    );
+    vec![
+        strand(
+            0,
+            vec![
+                K::WhenKeyPressed {
+                    key: "h".to_string(),
+                },
+                K::If {
+                    condition: op(Op::Not, vec![hosting]),
+                    body: body(vec![K::Verb {
+                        verb: "host_lan".to_string(),
+                        args: Vec::new(),
+                    }]),
+                },
+            ],
+        ),
+        strand(
+            320,
+            vec![
+                K::WhenKeyPressed {
+                    key: "j".to_string(),
+                },
+                K::Verb {
+                    verb: "join_lan".to_string(),
+                    args: vec![Value::text("1")],
+                },
+            ],
+        ),
+    ]
+}
+
+/// A top-down arena for up to four players over LAN. H hosts, J joins the
+/// first game found; each guest gets the next player, who appears when they
+/// join. Everyone collects the same gems.
+pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
+    if mode.is_3d() {
+        return Err("the LAN co-op template is 2D only".to_string());
+    }
+    let (mut project, library, player) = start(name, mode, PlayerPreset::TopDown2d, |scene| {
+        scene.actors.retain(|a| a.name != "Ground");
+        scene.world.gravity = [0.0; 3];
+        if let Some(player) = scene.actors.iter_mut().find(|a| a.name == "Player") {
+            player.components.placement_mut().position = [-150.0, 0.0, 0.0];
+        }
+    })?;
+    global(&mut project, "gems", 0.0);
+    let spawn = |seat: u8| [-150.0 + 100.0 * f32::from(seat), 0.0, 0.0];
+    let names = add_guests(&mut project, &player, spawn, Vec::new)?;
+    let scene = project.active_scene_mut();
     scene.add_actor(actor_at(
         "Floor",
         rect("#2B2D42", 760.0, 560.0),
@@ -811,72 +867,42 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
     };
     let mut lobby = actor_at("Lobby", rect("#2B2D42", 1.0, 1.0), [0.0, 250.0, 1.0]);
     let say = |text: Value| K::Say { text };
-    lobby.graph.strands = vec![
-        strand(
-            0,
-            vec![
-                K::WhenKeyPressed {
-                    key: "h".to_string(),
-                },
-                K::If {
-                    condition: op(Op::Not, vec![verb("hosting_lan")]),
-                    body: body(vec![K::Verb {
-                        verb: "host_lan".to_string(),
-                        args: Vec::new(),
-                    }]),
-                },
-            ],
-        ),
-        strand(
-            320,
-            vec![
-                K::WhenKeyPressed {
-                    key: "j".to_string(),
-                },
-                K::Verb {
-                    verb: "join_lan".to_string(),
-                    args: vec![Value::text("1")],
-                },
-            ],
-        ),
-        strand(
-            640,
-            vec![
-                K::WhenStarted,
-                K::Forever {
-                    body: body(vec![K::IfElse {
-                        condition: verb("hosting_lan"),
+    let mut strands = lobby_keys();
+    strands.push(strand(
+        640,
+        vec![
+            K::WhenStarted,
+            K::Forever {
+                body: body(vec![K::IfElse {
+                    condition: verb("hosting_lan"),
+                    then_body: body(vec![say(op(
+                        Op::Join,
+                        vec![
+                            Value::text("Hosting on the LAN. Players: "),
+                            Value::op(Op::from_name("PlayerCount"), Vec::new()),
+                        ],
+                    ))]),
+                    else_body: body(vec![K::IfElse {
+                        condition: op(Op::Gt, vec![verb("lan_game_count"), num(0.0)]),
                         then_body: body(vec![say(op(
                             Op::Join,
                             vec![
-                                Value::text("Hosting on the LAN. Players: "),
-                                Value::op(Op::from_name("PlayerCount"), Vec::new()),
+                                Value::text("J to join "),
+                                Value::op(
+                                    Op::from_name(crate::verbs::OPERATOR),
+                                    vec![Value::text("lan_game_name"), num(1.0)],
+                                ),
                             ],
                         ))]),
-                        else_body: body(vec![K::IfElse {
-                            condition: op(Op::Gt, vec![verb("lan_game_count"), num(0.0)]),
-                            then_body: body(vec![say(op(
-                                Op::Join,
-                                vec![
-                                    Value::text("J to join "),
-                                    Value::op(
-                                        Op::from_name(crate::verbs::OPERATOR),
-                                        vec![Value::text("lan_game_name"), num(1.0)],
-                                    ),
-                                ],
-                            ))]),
-                            else_body: body(vec![say(Value::text(
-                                "H to host a LAN game, J to join one",
-                            ))]),
-                        }]),
+                        else_body: body(vec![say(Value::text(
+                            "H to host a LAN game, J to join one",
+                        ))]),
                     }]),
-                },
-            ],
-        ),
-    ]
-    .into_iter()
-    .map(std::sync::Arc::new)
-    .collect();
+                }]),
+            },
+        ],
+    ));
+    lobby.graph.strands = strands.into_iter().map(std::sync::Arc::new).collect();
     scene.add_actor(lobby);
     Ok(finish(project, library))
 }

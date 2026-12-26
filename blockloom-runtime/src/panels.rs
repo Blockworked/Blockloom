@@ -678,7 +678,7 @@ impl Walls<'_, '_> {
                 || engine.actor(id).is_some_and(|actor| {
                     let parts = &actor.components;
                     parts.character_controller().is_some()
-                        || parts.vr_hand().is_some()
+                        || parts.vr_worn().is_some()
                         || parts.vr_player().is_some()
                 })
         };

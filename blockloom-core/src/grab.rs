@@ -180,45 +180,81 @@ impl GrabbableSpec {
     }
 }
 
-/// Wears an actor on one of the player's hands: a glove, a claw, a
-/// controller. It takes the place of the plain controller, shows only while
-/// the headset sees that hand, and is an ordinary actor in everything else,
-/// so blocks can curl its fingers.
+/// A part of a headset player that a game can dress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Schema)]
+pub enum VrPart {
+    Head,
+    LeftHand,
+    #[default]
+    RightHand,
+}
+
+impl VrPart {
+    pub const ALL: [VrPart; 3] = [VrPart::Head, VrPart::LeftHand, VrPart::RightHand];
+
+    pub fn hand(self) -> Option<Hand> {
+        match self {
+            VrPart::Head => None,
+            VrPart::LeftHand => Some(Hand::Left),
+            VrPart::RightHand => Some(Hand::Right),
+        }
+    }
+}
+
+impl From<Hand> for VrPart {
+    fn from(hand: Hand) -> Self {
+        match hand {
+            Hand::Left => VrPart::LeftHand,
+            Hand::Right => VrPart::RightHand,
+        }
+    }
+}
+
+/// Wears an actor on a headset player's hand or head: a glove, a claw, a
+/// helmet. It takes the place of the plain controller or headset, shows only
+/// while they have that part in VR, and is an ordinary actor in everything
+/// else, so blocks can curl its fingers. Nobody sees what is on their own
+/// head.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(default)]
-pub struct VrHandSpec {
-    /// Whether the hand wears it right now.
+pub struct VrWornSpec {
+    /// Whether they wear it right now.
     pub enabled: bool,
-    pub hand: Hand,
-    /// Where it sits in the hand, from the middle of the closed fist: X to
-    /// the right, -Z out of the front of the fist.
+    /// Which player wears it (0 is the first).
+    #[schema(min = 0, max = 7)]
+    pub player: u8,
+    #[schema(label = "Worn on")]
+    pub part: VrPart,
+    /// Where it sits: from the middle of the closed fist, with -Z out of its
+    /// front, or from between the eyes, with -Z ahead.
     #[schema(label = "Sits at", unit = "m", step = 0.01)]
     pub position: [f32; 3],
-    /// How it turns in the hand.
+    /// How it turns there.
     #[schema(label = "Turned", unit = "°")]
     pub rotation: [f32; 3],
 }
 
-impl Default for VrHandSpec {
+impl Default for VrWornSpec {
     fn default() -> Self {
         Self {
             enabled: true,
-            hand: Hand::Right,
+            player: 0,
+            part: VrPart::RightHand,
             position: [0.0; 3],
             rotation: [0.0; 3],
         }
     }
 }
 
-impl VrHandSpec {
+impl VrWornSpec {
     pub fn normalize(&mut self) {
         for v in self.position.iter_mut().chain(&mut self.rotation) {
             *v = finite(*v, 0.0);
         }
     }
 
-    /// Where the actor sits in the hand's grip frame.
-    pub fn grip(&self) -> Pose {
+    /// Where the actor sits in the frame of the part that wears it.
+    pub fn sits(&self) -> Pose {
         Pose::new(Vec3::from(self.position), turned(self.rotation))
     }
 }

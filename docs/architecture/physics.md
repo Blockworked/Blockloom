@@ -466,6 +466,8 @@ each first pickup and click the puzzle solved; all four are corpus entries.
 first-person player with `VrPlayer` and `VrSticks`, grabbables on a table, a
 popper that shoots, a frame to climb, and two `.blockui` screens (a comfort menu
 on the left wrist, a sign). Shooting, climbing and scoring are its own blocks.
+`vr-co-op` adds three more players to it over LAN, each a copy of the first with
+a head and gloves of their own (`genres::add_guests`, shared with `lan-co-op`).
 `third-person` is not: `go limp` starts each body at the bone pose last drawn,
 so where the figure falls depends on frame timing.
 

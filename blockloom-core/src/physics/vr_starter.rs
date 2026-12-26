@@ -4,13 +4,16 @@
 //! What is particular to a game (shooting, climbing, scoring) is blocks here,
 //! to change or delete, and it plays flat with a keyboard as well.
 
-use super::genres::{actor_at, body, cuboid, finish, global, num, op, place, start, strand, var};
+use super::genres::{
+    GUESTS, TINTS, actor_at, add_guests, body, cuboid, finish, global, lobby_keys, num, op, place,
+    start, strand, var,
+};
 use super::presets::PlayerPreset;
 use super::spec::{BodyType, CollisionDetection, MassSource, RigidbodySpec};
 use super::{controller::MoveMode, motor, query};
 use crate::blocks::{InstructionKind as K, Strand, VariableDef};
 use crate::components::ActorComponent;
-use crate::grab::{GrabPhase, GrabbableSpec, Hand, OtherHand, VrHandSpec};
+use crate::grab::{GrabPhase, GrabbableSpec, Hand, OtherHand, VrPart, VrWornSpec};
 use crate::project::{Actor, Project};
 use crate::scene::{BodyKind, Mode, Visual};
 use crate::ui::{UiAnchor, UiBinding, UiConverter, UiKind, UiProp, UiSource};
@@ -279,23 +282,27 @@ fn menu_strands() -> Vec<Strand> {
 
 /// A hand to wear: a palm, a thumb, and fingers that close with the grip.
 /// Swap its look for a model of your own, or delete it for plain controllers.
-fn glove(scene: &mut crate::project::Scene, hand: Hand) {
-    let (name, side) = match hand {
-        Hand::Left => ("Left", -1.0),
-        Hand::Right => ("Right", 1.0),
+fn glove(scene: &mut crate::project::Scene, player: u8, hand: Hand, skin: &str) {
+    let (side, name) = match hand {
+        Hand::Left => (-1.0, "Left"),
+        Hand::Right => (1.0, "Right"),
     };
-    let skin = "#F2F5F7";
+    let name = match player {
+        0 => name.to_string(),
+        _ => format!("Player {} {}", player + 1, name.to_lowercase()),
+    };
     // The palm lies beside the fist's middle, the knuckles ahead of it.
     let mut palm = actor_at(
         &format!("{name} glove"),
         cuboid(skin, [0.026, 0.085, 0.08]),
         [side * 0.3, 1.0, -0.4],
     );
-    palm.components.insert(ActorComponent::VrHand {
-        vr_hand: VrHandSpec {
-            hand,
+    palm.components.insert(ActorComponent::VrWorn {
+        vr_worn: VrWornSpec {
+            player,
+            part: hand.into(),
             position: [side * 0.028, 0.02, 0.0],
-            ..VrHandSpec::default()
+            ..VrWornSpec::default()
         },
     });
     let palm = scene.add_actor(palm);
@@ -459,7 +466,7 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
     give(actor, strands);
 
     for hand in Hand::BOTH {
-        glove(scene, hand);
+        glove(scene, 0, hand, "#F2F5F7");
     }
 
     // The table, within reach of somebody who only leans.
@@ -736,6 +743,86 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
     Ok(finish(project, library))
 }
 
+/// A face for the others to look at, since nobody sees their own.
+fn visor(scene: &mut crate::project::Scene, player: u8, color: &str) {
+    let mut head = actor_at(
+        &format!("Player {} head", player + 1),
+        Visual::Sphere {
+            color: "#F2F5F7".into(),
+            radius: 0.12,
+        },
+        [0.6 * f32::from(player), 1.7, 0.6],
+    );
+    head.components.insert(ActorComponent::VrWorn {
+        vr_worn: VrWornSpec {
+            player,
+            part: VrPart::Head,
+            position: [0.0, 0.0, 0.08],
+            ..VrWornSpec::default()
+        },
+    });
+    let head = scene.add_actor(head);
+    let mut band = actor_at(
+        &format!("Player {} visor", player + 1),
+        cuboid(color, [0.18, 0.08, 0.08]),
+        [0.0; 3],
+    );
+    band.components.set_parent(&head);
+    band.components.set_parent_offset(Some([0.0, 0.0, -0.09]));
+    scene.add_actor(band);
+}
+
+/// The VR starter for up to four on one network, each in a headset or at a
+/// desk. The host's blocks run the game for all of them; a guest's hands
+/// climb, throw and shoot like the host's own.
+pub(super) fn vr_co_op(name: &str, mode: Mode) -> Result<Project, String> {
+    let mut project = vr_starter(name, mode)?;
+    let player = project
+        .actors
+        .iter()
+        .find(|actor| actor.name == "Player")
+        .map(|actor| actor.id.clone())
+        .ok_or("the player went missing")?;
+    let spawn = |seat: u8| [-1.5 + 1.0 * f32::from(seat), 0.92, 1.4];
+    add_guests(&mut project, &player, spawn, || {
+        let mut climb = climbing();
+        climb.x = 640;
+        vec![climb]
+    })?;
+    let scene = project.active_scene_mut();
+    for seat in 0..=GUESTS {
+        let color = match seat {
+            0 => "#4C97FF",
+            _ => TINTS[usize::from(seat) - 1],
+        };
+        visor(scene, seat, color);
+        if seat > 0 {
+            for hand in Hand::BOTH {
+                glove(scene, seat, hand, color);
+            }
+        }
+    }
+    let mut lobby = actor_at("Lobby", cuboid("#2B2D42", [0.01; 3]), [0.0, -1.0, 0.0]);
+    let mut strands = lobby_keys();
+    for (x, element, verb, args) in [
+        (640, "host game", "host_lan", vec![]),
+        (960, "join game", "join_lan", vec![word("1")]),
+    ] {
+        strands.push(strand(
+            x,
+            vec![
+                K::WhenUiClicked {
+                    element: element.into(),
+                },
+                act(verb, args),
+            ],
+        ));
+    }
+    give(&mut lobby, strands);
+    scene.add_actor(lobby);
+    Ok(project)
+}
+
 fn label(name: &str, text: &str) -> UiNode {
     UiNode {
         name: name.into(),
@@ -801,6 +888,34 @@ pub fn wrist() -> UiScreen {
             },
         ],
     )
+}
+
+/// The wrist menu of the game for several, which opens and joins games too.
+pub fn wrist_co_op() -> UiScreen {
+    let mut screen = wrist();
+    for (name, caption) in [
+        ("host game", "Let others join"),
+        ("join game", "Join a game nearby"),
+    ] {
+        screen.nodes[0].children.push(UiNode {
+            name: name.into(),
+            widget: Widget::Button {
+                caption: caption.into(),
+            },
+            ..UiNode::default()
+        });
+    }
+    screen
+}
+
+/// The sign of the game for several.
+pub fn sign_co_op() -> UiScreen {
+    let mut screen = sign();
+    screen.nodes[0].children.push(label(
+        "sign co-op",
+        "H lets others join, J joins: so do the wrist's buttons",
+    ));
+    screen
 }
 
 /// The sign that says what there is to do.

@@ -21,6 +21,10 @@ use std::collections::HashMap;
 #[serde(default)]
 pub struct VrPlayerSpec {
     pub enabled: bool,
+    /// Which player's headset plays it (0 is the first), when it has no
+    /// character motor to say so.
+    #[schema(min = 0, max = 7)]
+    pub player: u8,
     /// Play from a chair: the eyes start at the eye height instead of the
     /// player's own height over their floor.
     pub seated: bool,
@@ -37,6 +41,7 @@ impl Default for VrPlayerSpec {
     fn default() -> Self {
         Self {
             enabled: true,
+            player: 0,
             seated: false,
             eye_height: 1.6,
             vignette: 50.0,
@@ -240,31 +245,31 @@ impl Play {
 
 thread_local! {
     static SEATS: RefCell<HashMap<String, u8>> = RefCell::default();
-    /// What the player chose this run, in order. It is theirs, not the
-    /// actor's, so it holds through scene switches and respawns.
-    static CHOSEN: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
+    /// What each player chose this run, in order, by seat. It is theirs, not
+    /// the actor's, so it holds through scene switches and respawns.
+    static CHOSEN: RefCell<Vec<(u8, String, f64)>> = const { RefCell::new(Vec::new()) };
     /// What is in force, for reporters.
-    static LIVE: RefCell<Option<Play>> = const { RefCell::new(None) };
-    /// Where the teleport being aimed comes down.
-    static LANDING: RefCell<Option<[f32; 3]>> = const { RefCell::new(None) };
+    static LIVE: RefCell<HashMap<u8, Play>> = RefCell::default();
+    /// Where the teleport each is aiming comes down.
+    static LANDING: RefCell<HashMap<u8, [f32; 3]>> = RefCell::default();
 }
 
-/// Forgets what the last run's player chose.
+/// Forgets what the last run's players chose.
 pub fn reset() {
     CHOSEN.with(|chosen| chosen.borrow_mut().clear());
-    LIVE.with(|live| *live.borrow_mut() = None);
-    publish_landing(None);
+    LIVE.with(|live| live.borrow_mut().clear());
+    LANDING.with(|landing| landing.borrow_mut().clear());
 }
 
-/// Changes a setting for the rest of the run.
-pub fn choose(setting: &str, value: f64) {
+/// Changes a player's setting for the rest of the run.
+pub fn choose(seat: u8, setting: &str, value: f64) {
     CHOSEN.with(|chosen| {
         let mut chosen = chosen.borrow_mut();
-        chosen.retain(|(name, _)| !name.eq_ignore_ascii_case(setting));
-        chosen.push((setting.to_owned(), value));
+        chosen.retain(|(who, name, _)| *who != seat || !name.eq_ignore_ascii_case(setting));
+        chosen.push((seat, setting.to_owned(), value));
     });
     LIVE.with(|live| {
-        if let Some(live) = live.borrow_mut().as_mut() {
+        if let Some(live) = live.borrow_mut().get_mut(&seat) {
             live.set(setting, value);
         }
     });
@@ -272,19 +277,19 @@ pub fn choose(setting: &str, value: f64) {
 
 /// An actor's own settings with what the player chose on top, which reporters
 /// then read.
-pub fn chosen(mut play: Play) -> Play {
+pub fn chosen(seat: u8, mut play: Play) -> Play {
     CHOSEN.with(|chosen| {
-        for (setting, value) in chosen.borrow().iter() {
+        for (_, setting, value) in chosen.borrow().iter().filter(|(who, ..)| *who == seat) {
             play.set(setting, *value);
         }
     });
-    LIVE.with(|live| *live.borrow_mut() = Some(play));
+    LIVE.with(|live| live.borrow_mut().insert(seat, play));
     play
 }
 
-/// A setting in force now. A stick setting is 0 without the sticks.
-pub fn setting(name: &str) -> f64 {
-    LIVE.with(|live| *live.borrow())
+/// A player's setting in force now. A stick setting is 0 without the sticks.
+pub fn setting(seat: u8, name: &str) -> f64 {
+    LIVE.with(|live| live.borrow().get(&seat).copied())
         .unwrap_or_default()
         .get(name)
 }
@@ -303,13 +308,17 @@ pub fn seat_of(actor: &str) -> u8 {
         .unwrap_or(0)
 }
 
-pub fn publish_landing(at: Option<[f32; 3]>) {
-    LANDING.with(|landing| *landing.borrow_mut() = at);
+pub fn publish_landing(seat: u8, at: Option<[f32; 3]>) {
+    LANDING.with(|landing| match at {
+        Some(at) => landing.borrow_mut().insert(seat, at),
+        None => landing.borrow_mut().remove(&seat),
+    });
 }
 
-/// Where the teleport being aimed comes down, if anywhere they can stand.
-pub fn landing() -> Option<[f32; 3]> {
-    LANDING.with(|landing| *landing.borrow())
+/// Where the teleport a player is aiming comes down, if anywhere they can
+/// stand.
+pub fn landing(seat: u8) -> Option<[f32; 3]> {
+    LANDING.with(|landing| landing.borrow().get(&seat).copied())
 }
 
 /// A teleport being aimed: by the stick, or by the game.
@@ -658,24 +667,24 @@ mod tests {
             ..Play::default()
         };
         let both = with(Some(VrSticksSpec::default()));
-        choose("Vignette", 300.0);
-        choose("smooth turning", 1.0);
-        choose("snap turning", 0.0);
-        let play = chosen(both);
+        choose(0, "Vignette", 300.0);
+        choose(0, "smooth turning", 1.0);
+        choose(0, "snap turning", 0.0);
+        let play = chosen(0, both);
         assert_eq!(play.player.vignette, 100.0);
         assert_eq!(play.sticks.unwrap().turn, TurnMode::Smooth);
-        assert_eq!(setting("vignette"), 100.0);
-        assert_eq!(setting("smooth turning"), 1.0);
-        choose("vignette", 20.0);
-        assert_eq!(setting("vignette"), 20.0);
-        choose("smooth turning", 0.0);
-        assert_eq!(chosen(both).sticks.unwrap().turn, TurnMode::Off);
+        assert_eq!(setting(0, "vignette"), 100.0);
+        assert_eq!(setting(0, "smooth turning"), 1.0);
+        choose(0, "vignette", 20.0);
+        assert_eq!(setting(0, "vignette"), 20.0);
+        choose(0, "smooth turning", 0.0);
+        assert_eq!(chosen(0, both).sticks.unwrap().turn, TurnMode::Off);
         // A game without the sticks never gets them from a setting.
-        choose("stick walking", 1.0);
-        assert_eq!(chosen(with(None)).sticks, None);
-        assert_eq!(setting("stick walking"), 0.0);
+        choose(0, "stick walking", 1.0);
+        assert_eq!(chosen(0, with(None)).sticks, None);
+        assert_eq!(setting(0, "stick walking"), 0.0);
         reset();
-        assert_eq!(setting("vignette"), 50.0);
+        assert_eq!(setting(0, "vignette"), 50.0);
     }
 
     #[test]

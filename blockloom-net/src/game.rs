@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 7;
+pub const SCHEMA: u32 = 8;
 /// Seats guests can take; seat 0 is the host's own player.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
@@ -145,6 +145,63 @@ pub struct SeatState {
 
 /// Bytes a seat's motor state may take.
 pub const MAX_SEAT_MOTOR: usize = 4096;
+/// Bytes one player's headset may take, either way.
+pub const MAX_HEADSET: usize = 160;
+/// Bytes the list of what players hold may take.
+pub const MAX_HELD: usize = 32 * 1024;
+
+/// One host tick of the players' headsets, by seat, opaque here. It goes
+/// with the motion, so a missing one costs only its tick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeadsetBatch {
+    pub epoch: u64,
+    pub tick: u64,
+    pub seats: Vec<(u8, Vec<u8>)>,
+}
+
+fn headset_datagrams(state: &Snapshot) -> Result<Vec<Vec<u8>>, String> {
+    let mut packets = Vec::new();
+    let mut packet: Vec<u8> = Vec::new();
+    for (seat, bytes) in &state.headsets {
+        if *seat > MAX_SEAT || bytes.is_empty() || bytes.len() > MAX_HEADSET {
+            return Err("Invalid headset".into());
+        }
+        if packet.len() + 2 + bytes.len() > POSE_BYTES {
+            packets.push(std::mem::take(&mut packet));
+        }
+        if packet.is_empty() {
+            packet.push(9);
+            packet.extend(state.epoch.to_le_bytes());
+            packet.extend(state.tick.to_le_bytes());
+        }
+        packet.extend([*seat, bytes.len() as u8]);
+        packet.extend(bytes);
+    }
+    if !packet.is_empty() {
+        packets.push(packet);
+    }
+    Ok(packets)
+}
+
+fn read_headsets(packet: &[u8]) -> Result<HeadsetBatch, String> {
+    let mut r = Reader(packet);
+    if packet.len() > POSE_BYTES || r.byte()? != 9 {
+        return Err("Invalid headset datagram".into());
+    }
+    let mut batch = HeadsetBatch {
+        epoch: r.u64()?,
+        tick: r.u64()?,
+        seats: Vec::new(),
+    };
+    while !r.0.is_empty() {
+        let (seat, n) = (r.byte()?, usize::from(r.byte()?));
+        if seat > MAX_SEAT || n == 0 || n > MAX_HEADSET {
+            return Err("Invalid headset".into());
+        }
+        batch.seats.push((seat, r.bytes(n)?.to_vec()));
+    }
+    Ok(batch)
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -158,6 +215,11 @@ pub struct Snapshot {
     pub regions: BTreeMap<String, Region>,
     /// Each seated guest's, sent whole in every frame.
     pub seats: BTreeMap<u8, SeatState>,
+    /// What the players hold in VR, opaque here. Sent when it changes.
+    pub held: Vec<u8>,
+    /// The headsets of the players who have one on, this tick. Only
+    /// datagrams carry them.
+    pub headsets: BTreeMap<u8, Vec<u8>>,
 }
 
 /// One action as a guest's own devices read it, by its base name (`Jump`).
@@ -188,6 +250,10 @@ pub enum SeatChange {
 pub struct InputSample {
     pub actions: BTreeMap<String, ActionInput>,
     pub view: ViewInput,
+    /// The guest's headset, opaque here and empty without one. Only a
+    /// frame's newest tick carries it: poses are never the same twice, and an
+    /// old one is no use.
+    pub headset: Vec<u8>,
 }
 
 /// Ticks of input each frame repeats, so a lost datagram costs nothing.
@@ -236,7 +302,9 @@ fn input_body(tick: u64, history: &[(u64, InputSample)]) -> Result<Vec<u8>, Stri
     let mut runs: Vec<(u8, &InputSample)> = Vec::new();
     for (_, sample) in history.iter().rev().take(INPUT_HISTORY) {
         match runs.last_mut() {
-            Some((n, last)) if *last == sample => *n += 1,
+            Some((n, last)) if last.actions == sample.actions && last.view == sample.view => {
+                *n += 1;
+            }
             _ => runs.push((1, sample)),
         }
     }
@@ -245,6 +313,14 @@ fn input_body(tick: u64, history: &[(u64, InputSample)]) -> Result<Vec<u8>, Stri
         out.push(n);
         write_sample(&mut out, sample)?;
     }
+    let headset = history
+        .last()
+        .map_or(&[][..], |(_, newest)| &newest.headset);
+    if headset.len() > MAX_HEADSET {
+        return Err("Invalid headset".into());
+    }
+    out.push(headset.len() as u8);
+    out.extend(headset);
     Ok(out)
 }
 
@@ -291,7 +367,11 @@ fn read_sample(r: &mut Reader) -> Result<InputSample, String> {
         yaw: read_angle(r)?,
         facing: read_angle(r)?,
     };
-    Ok(InputSample { actions, view })
+    Ok(InputSample {
+        actions,
+        view,
+        ..Default::default()
+    })
 }
 
 /// The ticks an input frame covers, newest first.
@@ -312,6 +392,11 @@ fn read_input(r: &mut Reader) -> Result<Vec<(u64, InputSample)>, String> {
             out.push((tick - out.len() as u64, sample.clone()));
         }
     }
+    let n = usize::from(r.byte()?);
+    if n > MAX_HEADSET {
+        return Err("Invalid headset".into());
+    }
+    out[0].1.headset = r.bytes(n)?.to_vec();
     r.done()?;
     Ok(out)
 }
@@ -566,6 +651,15 @@ fn state_frame(
         out.extend((state.motor.len() as u16).to_le_bytes());
         out.extend(&state.motor);
     }
+    if next.held.len() > MAX_HELD {
+        return Err("Too much is held".into());
+    }
+    let news = base.is_none_or(|(_, s)| s.held != next.held);
+    out.push(u8::from(news));
+    if news {
+        out.extend((next.held.len() as u32).to_le_bytes());
+        out.extend(&next.held);
+    }
     framed(out)
 }
 
@@ -723,6 +817,15 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
             return Err("Duplicate seat".into());
         }
     }
+    let held = if r.flag()? {
+        let n = r.u32()? as usize;
+        if n > MAX_HELD {
+            return Err("Too much is held".into());
+        }
+        r.bytes(n)?.to_vec()
+    } else {
+        old.held.clone()
+    };
     r.done()?;
     if regions.len() > MAX_REGIONS {
         return Err("Too many plugin regions".into());
@@ -742,6 +845,8 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
             actors,
             regions,
             seats,
+            held,
+            ..Default::default()
         },
     ))
 }
@@ -895,6 +1000,14 @@ impl LanHost {
             .find(|g| g.seat == Some(seat))
             .map(|g| g.input.view)
     }
+    /// The headset of a seat's guest on the tick last applied, empty for a
+    /// guest who never had one on.
+    pub fn headset(&self, seat: u8) -> &[u8] {
+        self.guests
+            .values()
+            .find(|g| g.seat == Some(seat))
+            .map_or(&[], |g| &g.input.headset)
+    }
     /// The guest tick `seat` last applied, which a snapshot reports back so
     /// the guest can replay what came after.
     pub fn input_tick(&self, seat: u8) -> u64 {
@@ -913,8 +1026,12 @@ impl LanHost {
         let mut out = Vec::new();
         let mut take = |g: &mut Guest| {
             // A gap the history couldn't fill is skipped, not waited on.
-            if let Some((tick, sample)) = g.pending.pop_first() {
+            if let Some((tick, mut sample)) = g.pending.pop_first() {
                 g.applied = tick;
+                if sample.headset.is_empty() {
+                    // Its own frame was lost: the last one holds.
+                    sample.headset = std::mem::take(&mut g.input.headset);
+                }
                 g.input = sample.clone();
                 out.push(sample);
             }
@@ -969,7 +1086,8 @@ impl LanHost {
         let budget = check(&state)?;
         // Motion never waits for an acknowledgement or consumes stream space.
         if self.guests.values().any(|g| g.admitted) {
-            let packets = pose_datagrams(&state, &self.latest);
+            let mut packets = headset_datagrams(&state)?;
+            packets.extend(pose_datagrams(&state, &self.latest));
             for (&id, guest) in &self.guests {
                 if guest.admitted && !packets.is_empty() {
                     self.server.replace_datagrams(id, &packets, state.tick);
@@ -1158,6 +1276,7 @@ pub struct LanClient {
     history: std::collections::VecDeque<(u64, InputSample)>,
     effects: Vec<(u64, Vec<u8>)>,
     poses: Vec<PoseBatch>,
+    headsets: Vec<HeadsetBatch>,
 }
 impl LanClient {
     pub fn connect(
@@ -1181,6 +1300,7 @@ impl LanClient {
             history: std::collections::VecDeque::new(),
             effects: Vec::new(),
             poses: Vec::new(),
+            headsets: Vec::new(),
         })
     }
     /// Every tick's effects that arrived since the last call, oldest first.
@@ -1233,8 +1353,13 @@ impl LanClient {
     pub fn poses(&self) -> &[PoseBatch] {
         &self.poses
     }
+    /// The players' headsets from the last poll.
+    pub fn headsets(&self) -> &[HeadsetBatch] {
+        &self.headsets
+    }
     pub fn poll(&mut self) -> Result<bool, String> {
         self.poses.clear();
+        self.headsets.clear();
         let mut changed = false;
         for event in self.client.poll() {
             match event {
@@ -1285,6 +1410,9 @@ impl LanClient {
                             .map_err(|e| e.to_string())?;
                     }
                 }
+                Event::Datagram(data) if data.first() == Some(&9) => {
+                    self.headsets.push(read_headsets(&data)?);
+                }
                 Event::Datagram(data) => self.poses.push(read_poses(&data)?),
                 Event::Closed { reason } => return Err(reason),
                 _ => return Err("Unexpected host traffic".into()),
@@ -1330,6 +1458,63 @@ mod tests {
         assert_eq!(pose_datagrams(&state, &moving).len(), 1);
         state.tick = 6;
         assert_eq!(pose_datagrams(&state, &state).len(), 1);
+    }
+
+    #[test]
+    fn a_frame_carries_its_newest_headset_and_the_actions_before_it() {
+        let tick = |n: u8| InputSample {
+            headset: vec![n; 120],
+            ..Default::default()
+        };
+        let history: Vec<_> = (1..=8).map(|n| (u64::from(n), tick(n))).collect();
+        let body = input_body(8, &history).unwrap();
+        assert!(body.len() < 200, "{}", body.len());
+        let got = read_input(&mut Reader(&body[1..])).unwrap();
+        assert_eq!(got.len(), 8);
+        assert_eq!(got[0], (8, tick(8)));
+        assert!(got[1..].iter().all(|(_, s)| s.headset.is_empty()));
+        let big = [(
+            1,
+            InputSample {
+                headset: vec![0; MAX_HEADSET + 1],
+                ..tick(0)
+            },
+        )];
+        assert!(input_body(1, &big).is_err());
+    }
+
+    #[test]
+    fn every_headset_fits_datagrams_and_bad_ones_are_refused() {
+        let mut state = sample();
+        for seat in 0..=MAX_SEAT {
+            state.headsets.insert(seat, vec![seat + 1; 120]);
+        }
+        let packets = headset_datagrams(&state).unwrap();
+        assert!(packets.len() > 1 && packets.iter().all(|p| p.len() <= POSE_BYTES));
+        let got: BTreeMap<_, _> = packets
+            .iter()
+            .flat_map(|p| read_headsets(p).unwrap().seats)
+            .collect();
+        assert_eq!(got, state.headsets);
+        assert!(read_headsets(&packets[0][..packets[0].len() - 1]).is_err());
+        state.headsets.insert(1, Vec::new());
+        assert!(headset_datagrams(&state).is_err());
+    }
+
+    #[test]
+    fn what_players_hold_goes_out_once_until_it_changes() {
+        let mut a = sample();
+        a.held = b"[1]".to_vec();
+        let bytes = state_frame(1, None, &a).unwrap();
+        let (_, got) = apply_state(&bytes[4..], 0, &Snapshot::default()).unwrap();
+        assert_eq!(got, a);
+        let mut b = a.clone();
+        b.tick = 2;
+        let same = state_frame(2, Some((1, &a)), &b).unwrap();
+        assert_eq!(apply_state(&same[4..], 1, &got).unwrap().1, b);
+        b.held.clear();
+        let gone = state_frame(2, Some((1, &a)), &b).unwrap();
+        assert_eq!(apply_state(&gone[4..], 1, &got).unwrap().1, b);
     }
 
     #[test]
@@ -1433,7 +1618,7 @@ mod tests {
                     ..Default::default()
                 },
             )]),
-            view: ViewInput::default(),
+            ..Default::default()
         };
         let history: Vec<_> = (1..=10).map(|t| (t, held(t >= 8))).collect();
         let body = input_body(10, &history).unwrap();

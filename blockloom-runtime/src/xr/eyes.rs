@@ -5,7 +5,7 @@
 use super::{Buzz, Hand, PlayerSpace, between, level};
 use crate::engine::PendingEffects;
 use crate::post::PostStack;
-use crate::verbs::calls;
+use crate::vr_player::{OwnSeat, calls_of};
 use crate::world::WorldCamera;
 use bevy::camera::{Exposure, Hdr};
 use bevy::core_pipeline::prepass::DepthPrepass;
@@ -184,18 +184,19 @@ fn recentered(head: &Transform) -> Transform {
 
 fn apply_verbs(
     effects: Res<PendingEffects>,
+    own: Res<OwnSeat>,
     player: Res<PlayerSpace>,
     mut rig: ResMut<Rig>,
     mut commands: Commands,
 ) {
-    for (_, args) in calls(&effects, "vr_turn") {
+    for args in calls_of(&effects, "vr_turn", own.0) {
         let degrees = args.first().and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
         rig.moved = turned(&rig.moved, &player.head, degrees.to_radians());
     }
-    if calls(&effects, "vr_recenter").next().is_some() {
+    if calls_of(&effects, "vr_recenter", own.0).next().is_some() {
         rig.moved = recentered(&player.head);
     }
-    for (_, args) in calls(&effects, "vr_rumble") {
+    for args in calls_of(&effects, "vr_rumble", own.0) {
         let number = |i: usize| args.get(i).and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
         let left = args.first().and_then(|a| a.as_str()) == Some("left hand");
         commands.trigger(Buzz {

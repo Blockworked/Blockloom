@@ -307,6 +307,7 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         InputSample {
             actions: jump.clone(),
             view: look,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -315,6 +316,7 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         InputSample {
             actions: walk.clone(),
             view: ViewInput::default(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -389,6 +391,7 @@ fn malformed_input_is_refused_before_it_is_sent() {
     let bad = |a: ActionInput| InputSample {
         actions: BTreeMap::from([("Jump".to_string(), a)]),
         view: ViewInput::default(),
+        ..Default::default()
     };
     assert!(
         c.send_input(
@@ -414,6 +417,7 @@ fn malformed_input_is_refused_before_it_is_sent() {
     let only = |actions| InputSample {
         actions,
         view: ViewInput::default(),
+        ..Default::default()
     };
     assert!(c.send_input(1, only(long)).is_err());
     let many: BTreeMap<_, _> = (0..65)
@@ -426,6 +430,7 @@ fn malformed_input_is_refused_before_it_is_sent() {
             yaw: Some(f32::INFINITY),
             facing: None,
         },
+        ..Default::default()
     };
     assert!(c.send_input(1, spin).is_err());
     assert!(c.send_input(0, InputSample::default()).is_err());
@@ -466,7 +471,7 @@ fn every_input_tick_survives_a_lossy_link() {
                 ..Default::default()
             },
         )]),
-        view: ViewInput::default(),
+        ..Default::default()
     };
     let last = 200;
     let mut applied = Vec::new();

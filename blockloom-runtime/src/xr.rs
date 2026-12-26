@@ -94,6 +94,8 @@ pub struct HandPose {
     pub trigger: f32,
     /// How far its grip is squeezed, 0 to 1.
     pub squeeze: f32,
+    /// How far its stick leans, while the interface doesn't want it.
+    pub stick: Vec2,
 }
 
 /// The headset player's space, and them in it. Only with a headset.
@@ -151,6 +153,7 @@ impl PlayerSpace {
         let hand = |hand: &HandPose| VrPoseSense {
             grip: hand.squeeze,
             trigger: hand.trigger,
+            stick: hand.stick.to_array(),
             ..pose(hand.tracked, hand.grip, hand.aim)
         };
         VrSense {

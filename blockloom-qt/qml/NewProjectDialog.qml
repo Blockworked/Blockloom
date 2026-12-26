@@ -25,6 +25,8 @@ StitchDialog {
           about: "A room with orbs to collect, stairs up to a ledge and a door that slides open once you have them all." },
         { name: "vr-starter", label: "VR starter", modes: ["ThreeD"],
           about: "Things to pick up and throw, a popper that shoots cans, a frame to climb and a comfort menu on the wrist, walked with the usual sticks. Plays flat too." },
+        { name: "vr-co-op", label: "VR co-op", modes: ["ThreeD"],
+          about: "The VR starter for up to four players on one network, each in a headset or at a desk. H hosts a game, J joins one nearby, and so do two buttons on the wrist." },
         { name: "ui-puzzle", label: "Interface puzzle", modes: ["TwoD", "ThreeD"],
           about: "Nine lights made of interface buttons. Each press flips a light and its neighbours; turn them all on." },
         { name: "lan-co-op", label: "LAN co-op", modes: ["TwoD"],

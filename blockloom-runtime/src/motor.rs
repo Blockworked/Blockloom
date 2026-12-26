@@ -270,6 +270,7 @@ pub fn drive_motors(
     mut safe: Local<Invulnerable>,
     mut sample_clock: Local<u64>,
     seats: Option<Res<SeatSteps>>,
+    drives: Option<Res<crate::vr_player::Drives>>,
     #[cfg(test)] mut trace: Option<ResMut<SeatTrace>>,
     mut seat_jump: Local<HashMap<String, bool>>,
 ) {
@@ -328,7 +329,12 @@ pub fn drive_motors(
             .as_ref()
             .filter(|_| spec.owner == MotorOwner::Player && spec.player > 0)
             .and_then(|seats| seats.0.get(&spec.player));
+        let reads = drives.as_ref().map_or(Reads::All, |d| d.reads(&actor));
         let driven = match steps {
+            // The game moves this headset player, not their actions.
+            Some(_) if reads == Reads::Nothing => {
+                access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample))
+            }
             None => access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample)),
             Some(steps) => {
                 let mut last = None;
@@ -351,7 +357,11 @@ pub fn drive_motors(
                         .unwrap_or(false);
                     motor::submit_input(
                         &actor,
-                        step.direction(mode),
+                        if reads == Reads::All {
+                            step.direction(mode)
+                        } else {
+                            [0.0; 3]
+                        },
                         step.jump_held && !was,
                         step.jump_held,
                         step.sprint,

@@ -38,7 +38,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Grabbable](#grabbable)
 - [VrPlayer](#vrplayer)
 - [VrSticks](#vrsticks)
-- [VrHand](#vrhand)
+- [VrWorn](#vrworn)
 - [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
@@ -1322,6 +1322,7 @@ A 2D world starts it with its own defaults.
 |---|---|---|---|
 | `vr_player` | record |  |  |
 | `vr_player.enabled` | switch | `true` |  |
+| `vr_player.player` | whole number 0 to 7 | `0` | Which player's headset plays it (0 is the first), when it has no character motor to say so. |
 | `vr_player.seated` | switch | `false` | Play from a chair: the eyes start at the eye height instead of the player's own height over their floor. |
 | `vr_player.eye_height` | number 0.2 to 3 (m) | `1.600000023841858` | Used when `seated` is set. How far over the actor's feet a seated player's eyes are. |
 | `vr_player.vignette` | number 0 to 100 (%) | `50.0` | Darkens the edges of the view while the game moves the player, however it does, which helps against motion sickness. 0 never does. |
@@ -1342,17 +1343,18 @@ A 2D world starts it with its own defaults.
 | `vr_sticks.teleport` | switch | `true` | Pushing the right stick forward aims a jump to a spot on the ground, and letting it go makes it. |
 | `vr_sticks.teleport_range` | number 1 to 50 (m) | `8.0` | **Teleport reach** Used when `teleport` is set. |
 
-## VrHand
+## VrWorn
 
 3D worlds only.
 
 | Field | Type | Default | About |
 |---|---|---|---|
-| `vr_hand` | record |  |  |
-| `vr_hand.enabled` | switch | `true` | Whether the hand wears it right now. |
-| `vr_hand.hand` | one of `Left`, `Right` | `Right` |  |
-| `vr_hand.position` | x y z (m) | `[0.0,0.0,0.0]` | **Sits at** Where it sits in the hand, from the middle of the closed fist: X to the right, -Z out of the front of the fist. |
-| `vr_hand.rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Turned** How it turns in the hand. |
+| `vr_worn` | record |  |  |
+| `vr_worn.enabled` | switch | `true` | Whether they wear it right now. |
+| `vr_worn.player` | whole number 0 to 7 | `0` | Which player wears it (0 is the first). |
+| `vr_worn.part` | one of `Head`, `LeftHand`, `RightHand` | `RightHand` | **Worn on** |
+| `vr_worn.position` | x y z (m) | `[0.0,0.0,0.0]` | **Sits at** Where it sits: from the middle of the closed fist, with -Z out of its front, or from between the eyes, with -Z ahead. |
+| `vr_worn.rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Turned** How it turns there. |
 
 ## Moisture
 

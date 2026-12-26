@@ -167,6 +167,7 @@ mod volumes;
     allow(dead_code)
 )]
 mod vr_player;
+mod vr_seen;
 mod watched;
 mod water;
 mod weather2d;
@@ -500,6 +501,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     quality::register(app);
     panels::register(app);
     grab::register(app);
+    vr_seen::register(app);
     // Custom shader materials plus the tilemap material. Every dimension
     // registers all three, so systems can take their asset stores
     // unconditionally; an unused plugin costs nothing at runtime.

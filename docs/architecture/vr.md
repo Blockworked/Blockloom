@@ -306,8 +306,8 @@ own settings, so it survives scenes and respawns.
 
 ## Hands of the game's own
 
-Until a game dresses a hand, it is drawn as a plain controller. A `VrHand`
-component ("VR hand", `VrHandSpec` in `blockloom-core/src/grab.rs`) wears its
+Until a game dresses a hand, it is drawn as a plain controller. A `VrWorn`
+component ("VR hand", `VrWornSpec` in `blockloom-core/src/grab.rs`) wears its
 actor on one of the player's hands: a model, a glove, a claw. Position and
 rotation are from the middle of the closed fist, with -Z out of its front. A hand
 can wear any number of actors.
@@ -380,6 +380,30 @@ from anywhere; `make VR [hand] let go` drops it, and that hand picks nothing
 up until its grip opens. What a held thing does (fire, swing, open) is the
 game's: the hand's trigger still reaches it as `righttrigger2`.
 
+## Other players
+
+A LAN game can have up to 16 guests, each in a headset or at a desk
+([multiplayer](../multiplayer-lan.md)). Everything above is per player: hands,
+holding, sticks, comfort settings and where a player stands are kept by seat, 0
+for the host. A block means the headset of the player whose actor it is on: the
+`VrPlayer`, its motor or camera's player number, what a `VrWorn` is worn by, or
+whoever holds it (`vr_player::seat_of`). On anything else it means the host's.
+
+A guest's machine sends its head, hands, grips and sticks each tick
+(`lan/headset.rs`, under 128 bytes, newest tick only). The host's simulation puts
+them where it has that player (`rebase`), so a guest's hands do all that the
+host's do, and tells everyone where each player stands and holds what. A guest's
+own steps, leans and hands show at once. What the game moves them by (a stick, a
+climb, a teleport) shows once the host has answered: motors in a headset aren't
+predicted.
+
+`vr_seen.rs` draws the others: a plain head and two plain hands for each player
+in a headset, less whatever `VrWorn` actors dress. `VrWorn.player` says whose head
+or hand it is on. A player at a desk is their actor's look, as ever.
+
+The `vr-co-op` template is the VR starter with this set up: copies of the player
+for seats 1 to 3, each with a visor and gloves of its own colour.
+
 ## Checking it without a headset
 
 `BLOCKLOOM_XR_SHOT=<folder>` saves what each eye and the window saw after 240
@@ -396,7 +420,6 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 - Speech bubbles are flat, so they are on the flat panel rather than over their
   actor. The keyboard has one layout (US letters and common signs).
 - Hand tracking.
-- Only the local player's hands: a LAN guest in VR sends none yet.
 - Transparent meshes are drawn for each eye, and a browser draws every mesh
   twice: WebGPU has no multiview.
 - An app for standalone headsets (Quest without a PC). They can play web builds.
