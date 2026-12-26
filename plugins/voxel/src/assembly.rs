@@ -282,13 +282,7 @@ fn mass_and_center(world: &World, grid: &Grid, pivot: [f32; 3]) -> (f32, Option<
         if block == 0 {
             continue;
         }
-        let volume = match grid.shape_at(cell) {
-            crate::Shape::Cube => 1.0,
-            crate::Shape::Slab | crate::Shape::TopSlab | crate::Shape::Ramp(_) => 0.5,
-            crate::Shape::Post => 0.25,
-            crate::Shape::Stair(_) => 0.75,
-            crate::Shape::Carved => grid.filled_fraction(cell),
-        };
+        let volume = grid.solid_fraction(cell, block);
         let density = world
             .settings
             .palette_density

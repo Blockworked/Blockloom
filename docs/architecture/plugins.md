@@ -629,19 +629,29 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (paint, erase, ball, shape) click them into the world (see Plugin scene tools).
   A `world_file` names a `.blockworld` asset (`blockworld.rs`: a JSON header with
   preset, seed and size, then 32-cell sections as `(count, material)` runs where
-  256 keeps the generated cell, plus shapes and densities), read through
-  `assets.read` and laid over the terrain before the `edits` lines; a file made
-  over another preset or seed is refused. `blockloom-voxel-convert <project>`
+  65535 keeps the generated cell, plus shapes and densities), read through
+  `assets.read` and laid over the terrain before the `edits` lines. A file made
+  over another preset or seed is refused. `Grid::apply_regions` validates material
+  runs and resolves in-bounds shape names before writing any cells.
+  `blockloom-voxel-convert <project>`
   (`tools/convert.rs`, over `convert_edits`) moves a 0.3.x world's edit lines
   into one; infinite worlds keep their lines.
-  A solid cell may be a slab, top slab, post, stair or ramp (`Shape` in
-  `shape.rs`, a sparse table in `grid.rs`; a stair or ramp has a facing, the
-  side it rises towards): the greedy mesher takes only whole cubes, shaped
-  cells are a few boxes (and a wedge) meshed on their own from `Shape::faces`,
-  with faces on a cell's edge hidden by a whole-cube neighbour, `shape` is the op, `shape_voxel` the command and block
-  (ten blocks now), `shape X Y Z name` a saved edit line (`stair west`, `ramp north`). Writing a cube or air
-  takes a shape away; cube-world rays treat a shaped cell as the whole cell,
-  while smooth-world rays intersect its actual faces.
+  Stock slabs, top slabs, posts, stairs and ramps use named recipes in
+  `shape.rs`. Each facing compiles once from one to eight nonoverlapping
+  boxes in eighths of a cell or one wedge. The result shares exposed faces,
+  convex pieces, volume and an exact carving mask where possible. Boxes
+  clip shared contacts within the cell. The greedy mesher still handles
+  whole cubes separately. Dynamic assemblies still use a full box for ramps
+  and carved cells. Project block definitions still accept only stock names
+  for solid shapes. A custom mesh adds decoration over the cube.
+  The `shape` op, `shape_voxel` block and `shape X Y Z name` edit line set
+  a sparse override. Writing `cube` clears it and restores the block model.
+  Cubic actions still pick the whole cell for named shapes. Smooth rays
+  intersect the surface. The separate Rust query `ray::cast_surface` clips
+  rays against occupied cubic geometry and reports the geometric normal,
+  an optional cell boundary offset, material, part and data revisions.
+  These revisions do not certify mesh or physics readiness. The query is
+  not yet exposed as a gameplay action.
   A solid cell can also be carved (`Shape::Carved`): its block keeps an
   8x8x8 mask of subcells (`subcell.rs`) and up to 8 parts, each a block with
   its own mask and an id the world never reuses (`grid::Contents`). `carve`

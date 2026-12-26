@@ -56,28 +56,128 @@ pub fn cast_shifted(
                     sub: None,
                 });
             };
-            // A carved cell stops the ray only where something fills it:
-            // walk its subcells the same way, eight to the cell.
-            let filled = contents.filled();
-            let n = N as f32;
-            let local = [0, 1, 2].map(|a| (origin[a] - (cell[a] - shift[a]) as f32) * n);
-            walk(
-                local,
-                dir,
-                reach * n,
-                [0; 3],
-                [N as i32; 3],
-                |s, ts, _, inner, _| {
-                    filled
-                        .get(s[0] as usize, s[1] as usize, s[2] as usize)
-                        .then(|| Hit {
-                            cell,
-                            normal: if inner == [0; 3] { normal } else { inner },
-                            distance: ts / n,
-                            sub: Some(s.map(|c| c as u8)),
-                        })
-                },
-            )
+            let local = [0, 1, 2].map(|a| origin[a] - (cell[a] - shift[a]) as f32);
+            cast_carved(contents, cell, local, dir, reach, normal)
+        },
+    )
+}
+
+fn cast_carved(
+    contents: &crate::grid::Contents,
+    cell: [i32; 3],
+    local: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+    normal: [i32; 3],
+) -> Option<Hit> {
+    // A carved cell stops the ray only where something fills it:
+    // walk its subcells the same way, eight to the cell.
+    let filled = contents.filled();
+    let n = N as f32;
+    let local = local.map(|v| v * n);
+    walk(
+        local,
+        dir,
+        reach * n,
+        [0; 3],
+        [N as i32; 3],
+        |s, ts, _, inner, _| {
+            filled
+                .get(s[0] as usize, s[1] as usize, s[2] as usize)
+                .then(|| Hit {
+                    cell,
+                    normal: if inner == [0; 3] { normal } else { inner },
+                    distance: ts / n,
+                    sub: Some(s.map(|c| c as u8)),
+                })
+        },
+    )
+}
+
+/// A cubic grid hit. Revisions describe cell data independently of
+/// which mesh or collider the host has installed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceHit {
+    pub cell: [i32; 3],
+    pub shape: crate::grid::Shape,
+    pub material: crate::grid::Block,
+    pub grid_revision: u64,
+    pub contents_revision: Option<u64>,
+    pub part: Option<crate::grid::PartId>,
+    pub sub: Option<[u8; 3]>,
+    pub distance: f32,
+    /// Outward geometric normal, zero for a start inside the solid.
+    pub normal: [f32; 3],
+    /// Offset across a cell boundary. Slopes and inset faces have no hint.
+    pub placement_face: Option<[i32; 3]>,
+}
+
+/// Cast against occupied portions of static cubic cells, in cell units.
+/// Legacy actions still stop at a named shape's cell boundary.
+pub fn cast_surface(
+    grid: &Grid,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+) -> Option<SurfaceHit> {
+    use crate::grid::Shape;
+    let (lo, hi) = grid.play_bounds();
+    walk(
+        origin,
+        dir,
+        reach,
+        lo,
+        hi,
+        |cell, start, end, entry, dir| {
+            if !grid.stops(cell) {
+                return None;
+            }
+            let shape = grid.shape_at(cell);
+            let local = [0, 1, 2].map(|a| origin[a] - cell[a] as f32);
+            let mut hit = SurfaceHit {
+                cell,
+                shape,
+                material: grid.get(cell),
+                grid_revision: grid.revision(),
+                contents_revision: None,
+                part: None,
+                sub: None,
+                distance: start,
+                normal: entry.map(|v| v as f32),
+                placement_face: (entry != [0; 3]).then_some(entry),
+            };
+            match shape {
+                Shape::Cube => {}
+                Shape::Carved => {
+                    let contents = grid.contents(cell)?;
+                    let inner = cast_carved(contents, cell, local, dir, reach, entry)?;
+                    let sub = inner.sub?;
+                    let part = contents.at(sub)?;
+                    if let Some(id) = part {
+                        hit.material = contents.part(id)?.block;
+                    }
+                    hit.contents_revision = Some(contents.revision);
+                    hit.part = part;
+                    hit.sub = Some(sub);
+                    hit.distance = inner.distance;
+                    hit.normal = inner.normal.map(|v| v as f32);
+                    hit.placement_face = (0..3).find_map(|a| {
+                        let edge = match inner.normal[a] {
+                            -1 => sub[a] == 0,
+                            1 => usize::from(sub[a]) == N - 1,
+                            _ => false,
+                        };
+                        edge.then_some(inner.normal)
+                    });
+                }
+                _ => {
+                    let (distance, face) = shape.geometry()?.cast(local, dir, start, end, reach)?;
+                    hit.distance = distance;
+                    hit.normal = face.map_or([0.0; 3], |f| f.normal);
+                    hit.placement_face = face.and_then(|f| f.edge);
+                }
+            }
+            Some(hit)
         },
     )
 }
@@ -200,14 +300,14 @@ pub fn water_shifted(
     .filter(|hit| hit.distance.is_finite())
 }
 
-fn walk(
+fn walk<T>(
     origin: [f32; 3],
     dir: [f32; 3],
     reach: f32,
     lo: [i32; 3],
     hi: [i32; 3],
-    mut visit: impl FnMut([i32; 3], f32, f32, [i32; 3], [f32; 3]) -> Option<Hit>,
-) -> Option<Hit> {
+    mut visit: impl FnMut([i32; 3], f32, f32, [i32; 3], [f32; 3]) -> Option<T>,
+) -> Option<T> {
     let len = dir.iter().map(|d| d * d).sum::<f32>().sqrt();
     if origin.iter().any(|v| !v.is_finite())
         || !len.is_finite()
@@ -494,5 +594,141 @@ mod tests {
         assert!(cast(&floor(), [1.0, 9.0, 1.0], [0.0, -1.0, 0.0], 0.0).is_none());
         // Parallel to the floor and above it, never meets it.
         assert!(cast(&floor(), [1.0, 9.0, 1.0], [1.0, 0.0, 0.0], 100.0).is_none());
+    }
+
+    #[test]
+    fn surface_passes_empty_halves_at_signed_seams_and_keeps_legacy_casts() {
+        use crate::grid::Shape;
+        for x in [-1, 31] {
+            let mut grid = Grid::with_bounds([-32, 0, 0], [96, 16, 16]);
+            grid.set_block_shapes(std::sync::Arc::new([(STONE, Shape::Slab)].into()));
+            grid.set([x, 1, 1], STONE);
+            grid.set([x + 1, 1, 1], crate::palette::DIRT);
+            let origin = [x as f32 - 0.5, 1.75, 1.5];
+            let dir = [2.0, 0.0, 0.0];
+            assert_eq!(cast(&grid, origin, dir, 3.0).unwrap().cell, [x, 1, 1]);
+            assert!(cast_surface(&grid, origin, dir, 1.49).is_none());
+            let hit = cast_surface(&grid, origin, dir, 1.5).unwrap();
+            assert_eq!(hit.cell, [x + 1, 1, 1]);
+            assert_eq!(hit.placement_face, Some([-1, 0, 0]));
+            grid.reshape([x, 1, 1], Shape::TopSlab);
+            let changed = cast_surface(&grid, origin, dir, 3.0).unwrap();
+            assert_eq!(changed.distance, 0.5);
+            assert_ne!(changed.grid_revision, hit.grid_revision);
+            grid.reshape([x, 1, 1], Shape::Cube);
+            assert_eq!(
+                cast_surface(&grid, origin, dir, 3.0).unwrap().cell,
+                hit.cell
+            );
+            grid.set_passable(std::sync::Arc::new([crate::palette::DIRT].into()));
+            assert!(cast_surface(&grid, origin, dir, 3.0).is_none());
+        }
+    }
+
+    #[test]
+    fn surface_keeps_slopes_insets_and_inside_starts_distinct() {
+        use crate::grid::Shape;
+        let mut grid = Grid::new([16; 3]);
+        let at = [1; 3];
+        grid.set_shaped(at, STONE, Shape::from_name("ramp").unwrap());
+        let down = [0.0, -1.0, 0.0];
+        let origin = [1.5, 1.75, 1.25];
+        assert!(cast_surface(&grid, origin, down, 0.49).is_none());
+        let hit = cast_surface(&grid, origin, down, 1.0).unwrap();
+        assert!((hit.distance - 0.5).abs() < 1e-6);
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(hit.normal, [0.0, s, -s]);
+        assert_eq!(hit.placement_face, None);
+        let inside = cast_surface(&grid, [1.5, 1.1, 1.25], down, 0.01).unwrap();
+        assert_eq!(
+            (inside.distance, inside.normal, inside.placement_face),
+            (0.0, [0.0; 3], None)
+        );
+        grid.reshape(at, Shape::Slab);
+        let hit = cast_surface(&grid, origin, down, 1.0).unwrap();
+        assert_eq!(hit.normal, [0.0, 1.0, 0.0]);
+        assert_eq!(hit.placement_face, None);
+        grid.reshape(at, Shape::Cube);
+        let hole = crate::grid::Mask::block([3, 6, 3], [5, 8, 5]);
+        grid.carve(at, hole, None).unwrap();
+        let pick = |grid: &Grid| cast_surface(grid, [1.5, 3.0, 1.5], down, 2.0).unwrap();
+        let floor = pick(&grid);
+        assert_eq!((floor.distance, floor.placement_face), (1.25, None));
+        let id = grid
+            .place_part(at, crate::palette::GLOW, hole, None)
+            .unwrap();
+        let hit = pick(&grid);
+        assert_eq!((hit.part, hit.material), (Some(id), crate::palette::GLOW));
+        assert_eq!(hit.placement_face, Some([0, 1, 0]));
+        assert_ne!(hit.contents_revision, floor.contents_revision);
+        let restored = Grid::restore(grid.snapshot(), 32).unwrap();
+        assert_eq!(pick(&restored).part, Some(id));
+    }
+
+    #[test]
+    fn stock_surface_matches_terrain_trimesh_after_checkpoint() {
+        use crate::grid::Shape;
+        use rapier3d::parry::{
+            query::{Ray, RayCast},
+            shape::{TriMesh, TriMeshFlags},
+        };
+        let palette = crate::palette::Palette::new(&[], &[]).unwrap();
+        for name in [
+            "full",
+            "slab",
+            "Top-Slab",
+            "post",
+            "stairs",
+            "stair west",
+            "stairs_north",
+            "stair east",
+            "ramp",
+            "ramp west",
+            "ramp north",
+            "ramp east",
+        ] {
+            let shape = Shape::from_name(name).unwrap();
+            let mut grid = Grid::new([16; 3]);
+            grid.set_shaped([2; 3], STONE, shape);
+            let grid = Grid::restore(grid.snapshot(), palette.len()).unwrap();
+            assert_eq!(grid.shape_at([2; 3]), shape);
+            let groups = crate::mesher::mesh_chunk(&grid, &palette, [0; 3], 1.0);
+            let group = &groups[&None];
+            let terrain = TriMesh::with_flags(
+                group
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(Into::into)
+                    .collect(),
+                group.indices.as_chunks::<3>().0.to_vec(),
+                TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+            )
+            .unwrap();
+            for axis in 0..3 {
+                for sign in [-1.0, 1.0] {
+                    for u in 0..8 {
+                        for v in 0..8 {
+                            let mut origin = [0.0; 3];
+                            origin[axis] = 2.5 - sign * 1.5;
+                            origin[(axis + 1) % 3] = 2.0 + (u as f32 + 0.5) / 8.0;
+                            origin[(axis + 2) % 3] = 2.0 + (v as f32 + 0.25) / 8.0;
+                            let mut dir = [0.0; 3];
+                            dir[axis] = sign;
+                            let pick = cast_surface(&grid, origin, dir, 3.0);
+                            let ray = Ray::new(origin.into(), dir.into());
+                            let toi = terrain.cast_local_ray(&ray, 3.0, false);
+                            match (pick, toi) {
+                                (Some(hit), Some(t)) if (hit.distance - t).abs() < 1e-5 => {}
+                                (None, None) => {}
+                                _ => panic!("{name} {origin:?} {dir:?}: {pick:?} vs {toi:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

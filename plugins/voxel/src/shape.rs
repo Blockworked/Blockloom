@@ -121,94 +121,226 @@ impl Shape {
         }
     }
 
-    pub(crate) fn solids(self) -> Vec<Vec<Face>> {
-        let (parts, facing) = match self {
-            Shape::Cube => (vec![boxes_faces(&[([0.0; 3], [1.0; 3])])], Facing::South),
-            Shape::Slab => (
-                vec![boxes_faces(&[([0.0; 3], [1.0, 0.5, 1.0])])],
-                Facing::South,
-            ),
-            Shape::TopSlab => (
-                vec![boxes_faces(&[([0.0, 0.5, 0.0], [1.0; 3])])],
-                Facing::South,
-            ),
-            Shape::Post => (
-                vec![boxes_faces(&[([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])])],
-                Facing::South,
-            ),
-            Shape::Stair(f) => (
-                vec![
-                    boxes_faces(&[([0.0; 3], [1.0, 0.5, 0.5])]),
-                    boxes_faces(&[([0.0, 0.0, 0.5], [1.0; 3])]),
-                ],
-                f,
-            ),
-            Shape::Ramp(f) => (vec![wedge_faces()], f),
-            // Drawn from the cell's masks (`subcell::faces`), not from here.
-            Shape::Carved => (Vec::new(), Facing::South),
-        };
-        parts
-            .into_iter()
-            .map(|faces| {
-                faces
-                    .into_iter()
-                    .map(|face| turned(face, facing.turns()))
-                    .collect()
-            })
-            .collect()
+    fn recipe(self) -> Option<(&'static StockRecipe, Facing)> {
+        static CUBE: StockRecipe = StockRecipe::boxes(&[([0; 3], [8; 3])]);
+        static SLAB: StockRecipe = StockRecipe::boxes(&[([0; 3], [8, 4, 8])]);
+        static TOP: StockRecipe = StockRecipe::boxes(&[([0, 4, 0], [8; 3])]);
+        static POST: StockRecipe = StockRecipe::boxes(&[([2, 0, 2], [6, 8, 6])]);
+        static STAIR: StockRecipe = StockRecipe::boxes(&[([0; 3], [8, 4, 4]), ([0, 0, 4], [8; 3])]);
+        static RAMP: StockRecipe = StockRecipe::new(Primitive::Wedge);
+        Some(match self {
+            Shape::Cube => (&CUBE, Facing::South),
+            Shape::Slab => (&SLAB, Facing::South),
+            Shape::TopSlab => (&TOP, Facing::South),
+            Shape::Post => (&POST, Facing::South),
+            Shape::Stair(f) => (&STAIR, f),
+            Shape::Ramp(f) => (&RAMP, f),
+            Shape::Carved => return None,
+        })
     }
 
-    /// Boxes that approximate the filled part of a cell, for dynamic compound
-    /// colliders. They are `(low, high)` corners in cell units. Ramps and
-    /// carved cells keep their full cell box in the first slice.
-    pub(crate) fn collision_boxes(self) -> Vec<([f32; 3], [f32; 3])> {
-        let (boxes, facing) = match self {
-            Shape::Cube => (vec![([0.0; 3], [1.0; 3])], Facing::South),
-            Shape::Slab => (vec![([0.0; 3], [1.0, 0.5, 1.0])], Facing::South),
-            Shape::TopSlab => (vec![([0.0, 0.5, 0.0], [1.0; 3])], Facing::South),
-            Shape::Post => (vec![([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])], Facing::South),
-            Shape::Stair(f) => (
-                vec![([0.0; 3], [1.0, 0.5, 0.5]), ([0.0, 0.0, 0.5], [1.0; 3])],
-                f,
-            ),
-            Shape::Ramp(f) => (vec![([0.0; 3], [1.0; 3])], f),
-            Shape::Carved => (vec![([0.0; 3], [1.0; 3])], Facing::South),
-        };
-        boxes
-            .into_iter()
-            .map(|(mut lo, mut hi)| {
-                for _ in 0..facing.turns() {
-                    let next_lo = [1.0 - hi[2], lo[1], lo[0]];
-                    let next_hi = [1.0 - lo[2], hi[1], hi[0]];
-                    lo = next_lo;
-                    hi = next_hi;
-                }
-                (lo, hi)
-            })
-            .collect()
+    pub(crate) fn geometry(self) -> Option<&'static Geometry> {
+        let (recipe, facing) = self.recipe()?;
+        Some(recipe.geometry(facing))
+    }
+
+    pub(crate) fn solids(self) -> &'static [Vec<Face>] {
+        self.geometry().map_or(&[], |g| &g.parts)
+    }
+
+    /// Dynamic assemblies still approximate ramps and carved cells with a full box.
+    pub(crate) fn collision_boxes(self) -> Vec<CellBox> {
+        match self.geometry() {
+            Some(g) if !g.boxes.is_empty() => g.boxes.clone(),
+            _ => vec![([0.0; 3], [1.0; 3])],
+        }
+    }
+
+    pub(crate) fn mask(self) -> Option<crate::subcell::Mask> {
+        if self == Self::Cube {
+            return Some(crate::subcell::Mask::FULL);
+        }
+        self.geometry()?.mask
     }
 
     /// The faces to draw, before any neighbour hides one.
     pub fn faces(self) -> Vec<Face> {
-        let (faces, facing) = match self {
-            Shape::Cube => (boxes_faces(&[([0.0; 3], [1.0; 3])]), Facing::South),
-            Shape::Slab => (boxes_faces(&[([0.0; 3], [1.0, 0.5, 1.0])]), Facing::South),
-            Shape::TopSlab => (boxes_faces(&[([0.0, 0.5, 0.0], [1.0; 3])]), Facing::South),
-            Shape::Post => (
-                boxes_faces(&[([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])]),
-                Facing::South,
-            ),
-            Shape::Stair(f) => (
-                boxes_faces(&[([0.0; 3], [1.0, 0.5, 0.5]), ([0.0, 0.0, 0.5], [1.0; 3])]),
-                f,
-            ),
-            Shape::Ramp(f) => (wedge_faces(), f),
-            Shape::Carved => (Vec::new(), Facing::South),
+        self.surface().to_vec()
+    }
+
+    pub(crate) fn surface(self) -> &'static [Face] {
+        self.geometry().map_or(&[], |g| &g.faces)
+    }
+
+    pub(crate) fn volume(self) -> Option<f32> {
+        if self == Self::Cube {
+            return Some(1.0);
+        }
+        Some(self.geometry()?.volume)
+    }
+}
+
+type CellBox = ([f32; 3], [f32; 3]);
+type EighthBox = ([usize; 3], [usize; 3]);
+
+enum Primitive<'a> {
+    Boxes(&'a [EighthBox]),
+    Wedge,
+}
+
+struct StockRecipe {
+    primitive: Primitive<'static>,
+    rotations: [std::sync::OnceLock<Geometry>; 4],
+}
+
+pub(crate) struct Geometry {
+    faces: Vec<Face>,
+    parts: Vec<Vec<Face>>,
+    boxes: Vec<CellBox>,
+    mask: Option<crate::subcell::Mask>,
+    volume: f32,
+}
+
+impl Geometry {
+    pub(crate) fn cast(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        start: f32,
+        end: f32,
+        reach: f32,
+    ) -> Option<(f32, Option<&Face>)> {
+        self.parts
+            .iter()
+            .filter_map(|part| clip_solid(part, origin, dir, start, end, reach))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+/// Clip to one convex piece. Preserve its entering plane when the grid
+/// walk lands on the same boundary a few ulps late.
+fn clip_solid(
+    faces: &[Face],
+    origin: [f32; 3],
+    dir: [f32; 3],
+    start: f32,
+    end: f32,
+    reach: f32,
+) -> Option<(f32, Option<&Face>)> {
+    let mut near = 0.0;
+    let mut far = reach;
+    let mut entry = None;
+    for face in faces {
+        let dot =
+            |v: [f32; 3]| v[0] * face.normal[0] + v[1] * face.normal[1] + v[2] * face.normal[2];
+        let gap = dot([0, 1, 2].map(|a| face.points[0][a] - origin[a]));
+        let speed = dot(dir);
+        if speed == 0.0 {
+            if gap < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = gap / speed;
+        if speed < 0.0 {
+            if t > near {
+                near = t;
+                entry = Some(face);
+            }
+        } else {
+            far = far.min(t);
+        }
+        if near > far {
+            return None;
+        }
+    }
+    (near <= end + 1e-5 && far >= start - 1e-5).then_some((near, entry))
+}
+
+impl StockRecipe {
+    const fn boxes(boxes: &'static [EighthBox]) -> Self {
+        Self::new(Primitive::Boxes(boxes))
+    }
+
+    const fn new(primitive: Primitive<'static>) -> Self {
+        Self {
+            primitive,
+            rotations: [const { std::sync::OnceLock::new() }; 4],
+        }
+    }
+
+    fn geometry(&self, facing: Facing) -> &Geometry {
+        let turns = facing.turns();
+        self.rotations[turns].get_or_init(|| {
+            self.primitive
+                .compile(facing)
+                .expect("valid stock voxel geometry")
+        })
+    }
+}
+
+impl Primitive<'_> {
+    fn compile(&self, facing: Facing) -> Result<Geometry, String> {
+        let turns = facing.turns();
+        use crate::subcell::{Mask, N};
+        let rotate = |faces: Vec<Face>| -> Vec<_> {
+            faces.into_iter().map(|face| turned(face, turns)).collect()
         };
-        faces
-            .into_iter()
-            .map(|f| turned(f, facing.turns()))
-            .collect()
+        let &Primitive::Boxes(pieces) = self else {
+            let faces = rotate(wedge_faces());
+            return Ok(Geometry {
+                parts: vec![faces.clone()],
+                faces,
+                boxes: Vec::new(),
+                mask: None,
+                volume: 0.5,
+            });
+        };
+        if !(1..=8).contains(&pieces.len()) {
+            return Err("Invalid solid shape: supply one to eight boxes".into());
+        }
+        for (i, &(lo, hi)) in pieces.iter().enumerate() {
+            if (0..3).any(|a| lo[a] >= hi[a] || hi[a] > N) {
+                return Err(format!(
+                    "Invalid box {}: use increasing bounds from 0 to {N} on each axis",
+                    i + 1
+                ));
+            }
+            for (j, &(other_lo, other_hi)) in pieces[..i].iter().enumerate() {
+                if (0..3).all(|a| lo[a] < other_hi[a] && other_lo[a] < hi[a]) {
+                    return Err(format!(
+                        "Boxes {} and {} overlap: move or resize them so only their boundaries touch",
+                        j + 1,
+                        i + 1
+                    ));
+                }
+            }
+        }
+        let unit = |p: [usize; 3]| p.map(|v| v as f32 / N as f32);
+        let mut boxes: Vec<_> = pieces
+            .iter()
+            .map(|&(lo, hi)| (unit(lo), unit(hi)))
+            .collect();
+        let faces = rotate(boxes_faces(&boxes));
+        let parts = boxes
+            .iter()
+            .map(|b| rotate(boxes_faces(std::slice::from_ref(b))))
+            .collect();
+        let mut mask = Mask::EMPTY;
+        for (&(mut lo, mut hi), b) in pieces.iter().zip(&mut boxes) {
+            for _ in 0..turns {
+                (lo, hi) = ([N - hi[2], lo[1], lo[0]], [N - lo[2], hi[1], hi[0]]);
+            }
+            *b = (unit(lo), unit(hi));
+            mask = mask.or(Mask::block(lo, hi));
+        }
+        Ok(Geometry {
+            faces,
+            parts,
+            boxes,
+            mask: Some(mask),
+            volume: mask.fraction(),
+        })
     }
 }
 
@@ -227,42 +359,38 @@ fn turned(mut face: Face, n: usize) -> Face {
 
 type Rect = ([f32; 2], [f32; 2]);
 
-/// What is left of `a` once `b`, lying on the same plane, is taken away -
-/// when that is still one rectangle.
-fn without(a: Rect, b: Rect) -> Option<Rect> {
-    let covers = |d: usize| b.0[d] <= a.0[d] + EPS && b.1[d] >= a.1[d] - EPS;
-    let inside = |d: usize| b.0[d] >= a.0[d] - EPS && b.1[d] <= a.1[d] + EPS;
-    if covers(0) && covers(1) {
-        return None;
+/// Peel off up to four strips around a coplanar contact.
+fn subtract(mut rect: Rect, cut: Rect, out: &mut Vec<Rect>) {
+    if (0..2).any(|d| cut.0[d] >= rect.1[d] || cut.1[d] <= rect.0[d]) {
+        out.push(rect);
+        return;
     }
     for d in 0..2 {
-        let other = 1 - d;
-        if covers(other) && inside(d) {
-            let mut r = a;
-            if b.0[d] <= a.0[d] + EPS {
-                r.0[d] = b.1[d];
-                return Some(r);
-            }
-            if b.1[d] >= a.1[d] - EPS {
-                r.1[d] = b.0[d];
-                return Some(r);
-            }
+        if rect.0[d] < cut.0[d] {
+            let mut strip = rect;
+            strip.1[d] = cut.0[d];
+            out.push(strip);
+            rect.0[d] = cut.0[d];
+        }
+        if rect.1[d] > cut.1[d] {
+            let mut strip = rect;
+            strip.0[d] = cut.1[d];
+            out.push(strip);
+            rect.1[d] = cut.1[d];
         }
     }
-    Some(a)
 }
 
 /// Every outward face of a set of boxes that do not overlap, with the faces
 /// they press together taken out.
-fn boxes_faces(boxes: &[([f32; 3], [f32; 3])]) -> Vec<Face> {
+fn boxes_faces(boxes: &[CellBox]) -> Vec<Face> {
     let mut out = Vec::new();
     for (i, (lo, hi)) in boxes.iter().enumerate() {
         for axis in 0..3 {
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             for sign in [1i32, -1] {
                 let plane = if sign > 0 { hi[axis] } else { lo[axis] };
-                let mut rect: Rect = ([lo[u], lo[v]], [hi[u], hi[v]]);
-                let mut gone = false;
+                let mut visible = vec![([lo[u], lo[v]], [hi[u], hi[v]])];
                 for (j, (olo, ohi)) in boxes.iter().enumerate() {
                     if i == j {
                         continue;
@@ -272,13 +400,9 @@ fn boxes_faces(boxes: &[([f32; 3], [f32; 3])]) -> Vec<Face> {
                         continue;
                     }
                     let theirs: Rect = ([olo[u], olo[v]], [ohi[u], ohi[v]]);
-                    match without(rect, theirs) {
-                        Some(left) => rect = left,
-                        None => gone = true,
+                    for rect in std::mem::take(&mut visible) {
+                        subtract(rect, theirs, &mut visible);
                     }
-                }
-                if gone {
-                    continue;
                 }
                 let corner = |a: f32, b: f32| {
                     let mut p = [0.0; 3];
@@ -296,16 +420,18 @@ fn boxes_faces(boxes: &[([f32; 3], [f32; 3])]) -> Vec<Face> {
                 };
                 let mut edge = [0; 3];
                 edge[axis] = sign;
-                out.push(Face {
-                    points: vec![
-                        corner(rect.0[0], rect.0[1]),
-                        corner(rect.1[0], rect.0[1]),
-                        corner(rect.1[0], rect.1[1]),
-                        corner(rect.0[0], rect.1[1]),
-                    ],
-                    normal,
-                    edge: on_edge.then_some(edge),
-                });
+                for rect in visible {
+                    out.push(Face {
+                        points: vec![
+                            corner(rect.0[0], rect.0[1]),
+                            corner(rect.1[0], rect.0[1]),
+                            corner(rect.1[0], rect.1[1]),
+                            corner(rect.0[0], rect.1[1]),
+                        ],
+                        normal,
+                        edge: on_edge.then_some(edge),
+                    });
+                }
             }
         }
     }
@@ -462,5 +588,72 @@ mod tests {
         };
         assert_eq!(high(Shape::Ramp(Facing::South)), [0.0, 0.0, 1.0]);
         assert_eq!(high(Shape::Ramp(Facing::East)), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn l_step_clips_multiple_contacts_without_internal_faces() {
+        // Start with the corner piece so the first contact splits the base.
+        let boxes: Vec<EighthBox> = serde_json::from_str(
+            r#"[
+            [[0,0,0], [8,2,8]],
+            [[0,2,0], [2,8,2]],
+            [[0,2,2], [2,8,8]],
+            [[2,2,0], [8,8,2]]
+        ]"#,
+        )
+        .unwrap();
+        for facing in Facing::all() {
+            let g = Primitive::Boxes(&boxes).compile(facing).unwrap();
+            assert_eq!(g.mask.unwrap().count(), 128 + 6 * 28);
+            assert_eq!(g.parts.len(), 4);
+            for x in 0..8 {
+                for z in 0..8 {
+                    let origin = [(x as f32 + 0.5) / 8.0, 2.0, (z as f32 + 0.5) / 8.0];
+                    let (distance, face) = g.cast(origin, [0.0, -1.0, 0.0], 1.0, 2.0, 2.0).unwrap();
+                    let tall = g.mask.unwrap().get(x, 7, z);
+                    assert_eq!(distance, if tall { 1.0 } else { 1.75 });
+                    assert_eq!(face.unwrap().edge, tall.then_some([0, 1, 0]));
+                }
+            }
+            let inset = g
+                .faces
+                .iter()
+                .filter(|f| f.normal[1] == 1.0 && f.edge.is_none())
+                .map(area)
+                .sum::<f32>();
+            assert_eq!(inset, 36.0 / 64.0);
+            assert_eq!(g.faces.iter().map(area).sum::<f32>(), 6.0);
+        }
+    }
+
+    #[test]
+    fn an_inset_post_leaves_a_ring_on_the_base() {
+        let recipe = StockRecipe::boxes(&[([0; 3], [8, 2, 8]), ([2, 2, 2], [6, 8, 6])]);
+        let g = recipe.geometry(Facing::South);
+        let ring: Vec<_> = g
+            .faces
+            .iter()
+            .filter(|f| f.normal[1] == 1.0 && f.edge.is_none())
+            .collect();
+        assert_eq!(ring.len(), 4);
+        assert_eq!(ring.into_iter().map(area).sum::<f32>(), 0.75);
+    }
+
+    #[test]
+    fn box_validation_precedes_rotation_and_mask_generation() {
+        let check = |pieces: &[EighthBox]| Primitive::Boxes(pieces).compile(Facing::West);
+        assert!(check(&[]).is_err());
+        assert!(check(&[([0; 3], [8, 0, 8])]).is_err());
+        assert!(check(&[([2; 3], [1; 3])]).is_err());
+        assert!(check(&[([0; 3], [8, 8, 9])]).is_err());
+        assert!(check(&[([0; 3], [5; 3]), ([4; 3], [8; 3])]).is_err());
+        let strips: Vec<_> = (0..8).map(|x| ([x, 0, 0], [x + 1, 8, 8])).collect();
+        assert_eq!(check(&strips).unwrap().volume, 1.0);
+        assert!(
+            check(&[([0; 3], [1; 3]); 9])
+                .err()
+                .unwrap()
+                .contains("eight")
+        );
     }
 }

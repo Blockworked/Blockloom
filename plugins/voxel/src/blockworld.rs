@@ -227,4 +227,42 @@ mod tests {
         assert_eq!(base64("aGk=").unwrap(), b"hi");
         assert_eq!(base64("AAEC/w==").unwrap(), [0, 1, 2, 255]);
     }
+
+    #[test]
+    fn late_shape_or_palette_error_leaves_the_grid_untouched() {
+        use crate::grid::{Grid, Shape};
+        let mut grid = Grid::new([32; 3]);
+        grid.set_shaped([0; 3], 1, Shape::Post);
+        grid.take_dirty();
+        let before = grid.revision();
+        let mut cells = vec![KEEP; SECTION_CELLS];
+        cells[0] = 2;
+        cells[1] = 3;
+        let mut regions = Regions {
+            pages: vec![Page {
+                chunk: [0; 3],
+                runs: runs(&cells),
+            }],
+            shapes: vec![
+                ([0; 3], "stairs-west".into()),
+                ([1, 0, 0], "missing".into()),
+            ],
+            densities: vec![],
+        };
+        let head = header([0; 3], [32; 3], "empty", 0);
+        let bytes = encode(&regions, &head);
+        let (_, decoded) = decode(&bytes).unwrap();
+        for limit in [3, 2] {
+            assert!(grid.apply_regions(&decoded, limit).is_err());
+            assert_eq!(grid.revision(), before);
+            assert!(grid.take_dirty().is_empty());
+            assert_eq!(grid.get([0; 3]), 1);
+            assert_eq!(grid.shape_at([0; 3]), Shape::Post);
+            assert_eq!(grid.get([1, 0, 0]), 0);
+        }
+        regions.shapes[1].1 = "Top_Slab".into();
+        assert_eq!(grid.apply_regions(&regions, 3).unwrap(), 2);
+        assert_eq!(grid.shape_at([0; 3]).name(), "stair west");
+        assert_eq!(grid.shape_at([1, 0, 0]), Shape::TopSlab);
+    }
 }

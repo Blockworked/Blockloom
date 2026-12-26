@@ -39,13 +39,7 @@ pub(crate) fn surface_with(
         if m == 0 {
             continue;
         }
-        let volume = match grid.shape_at(cell) {
-            Shape::Cube => 1.0,
-            Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
-            Shape::Post => 0.25,
-            Shape::Stair(_) => 0.75,
-            Shape::Carved => grid.filled_fraction(cell),
-        };
+        let volume = grid.solid_fraction(cell, m);
         let density = world
             .settings
             .palette_density

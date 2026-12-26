@@ -22,6 +22,7 @@ blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
 serde.workspace = true
 
 [dev-dependencies]
+rapier3d = "0.36"
 blockloom-plugin-gpu = { path = "../../blockloom-plugin-gpu", features = ["engine"] }
 wgpu = "30"
 pollster = "0.4"

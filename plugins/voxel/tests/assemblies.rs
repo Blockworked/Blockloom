@@ -1431,3 +1431,52 @@ fn seats_keep_their_bearing_cell_through_growth_saves_and_checkpoint_checks() {
         1
     );
 }
+
+#[test]
+fn stock_shapes_turn_with_a_saved_assembly() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let a = start(store.clone());
+    let shapes = [
+        ("full", "cube"),
+        ("slab", "slab"),
+        ("top_slab", "top slab"),
+        ("post", "post"),
+        ("stairs", "stair east"),
+        ("stair west", "stair south"),
+        ("stair north", "stair west"),
+        ("stair east", "stair north"),
+        ("ramp", "ramp east"),
+        ("ramp west", "ramp south"),
+        ("ramp north", "ramp west"),
+        ("ramp east", "ramp north"),
+    ];
+    for (i, (name, _)) in shapes.iter().enumerate() {
+        let x = 8 + i;
+        call(&a, "set", json!({"x":x,"y":3,"z":16,"material":"stone"}));
+        call(&a, "shape", json!({"x":x,"y":3,"z":16,"shape":name}));
+    }
+    let made = call(
+        &a,
+        "assemble",
+        json!({"x1":8,"y1":3,"z1":16,"x2":19,"y2":3,"z2":16}),
+    );
+    let id = &made["id"];
+    call(
+        &a,
+        "assembly_motion",
+        json!({"id":id,"vx":0,"vy":0,"vz":0,"turn":180.0}),
+    );
+    ticks(&a, 30, 1.0 / 60.0);
+    let state = call(&a, "world.save", json!({}))["state"].clone();
+    drop(a);
+    let b = start(store);
+    call(&b, "world.restore", json!({"state":state}));
+    let docked = call(&b, "dock", json!({"id":id}));
+    assert_eq!(docked["docked"], shapes.len());
+    let x = &docked["min"][0];
+    let z = docked["max"][2].as_i64().unwrap();
+    for (i, (_, expected)) in shapes.iter().enumerate() {
+        let cell = call(&b, "get", json!({"x":x,"y":3,"z":z-i as i64}));
+        assert_eq!(cell["shape"], *expected, "cell {i} in {docked}");
+    }
+}

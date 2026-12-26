@@ -41,25 +41,7 @@ impl Mask {
     /// The subcells a built-in shape fills, or `None` for a ramp, whose
     /// slope doesn't sit on the lattice.
     pub fn of_shape(shape: Shape) -> Option<Mask> {
-        use crate::shape::Facing;
-        let half = N / 2;
-        Some(match shape {
-            Shape::Cube => Mask::FULL,
-            Shape::Slab => Mask::block([0; 3], [N, half, N]),
-            Shape::TopSlab => Mask::block([0, half, 0], [N; 3]),
-            Shape::Post => Mask::block([2, 0, 2], [6, N, 6]),
-            Shape::Stair(facing) => {
-                let low = Mask::block([0; 3], [N, half, N]);
-                let tall = match facing {
-                    Facing::South => Mask::block([0, 0, half], [N; 3]),
-                    Facing::North => Mask::block([0; 3], [N, N, half]),
-                    Facing::West => Mask::block([0; 3], [half, N, N]),
-                    Facing::East => Mask::block([half, 0, 0], [N; 3]),
-                };
-                low.or(tall)
-            }
-            Shape::Ramp(_) | Shape::Carved => return None,
-        })
+        shape.mask()
     }
 
     pub fn get(&self, x: usize, y: usize, z: usize) -> bool {

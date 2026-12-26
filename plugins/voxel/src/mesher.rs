@@ -9,6 +9,7 @@
 
 use crate::grid::{Grid, SECTION};
 use crate::palette::Palette;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// One mesh's worth of a chunk: the lit surfaces together, or one glowing
@@ -1046,7 +1047,7 @@ fn mesh_shapes_inner(
             };
             let glow = (look.emission > 0.0).then_some(id);
             let color = shading.lit(look.color, cell);
-            for face in faces {
+            for face in faces.iter() {
                 if let Some(e) = face.edge
                     && !smooth
                 {
@@ -1092,12 +1093,12 @@ fn cell_faces(
     shading: &Shading,
     cell: [i32; 3],
     shape: crate::grid::Shape,
-) -> Vec<(crate::grid::Block, Vec<crate::shape::Face>)> {
+) -> Vec<(crate::grid::Block, Cow<'static, [crate::shape::Face]>)> {
     let Some(contents) = grid
         .contents(cell)
         .filter(|_| shape == crate::grid::Shape::Carved)
     else {
-        return vec![(grid.get(cell), shape.faces())];
+        return vec![(grid.get(cell), Cow::Borrowed(shape.surface()))];
     };
     let host = grid.get(cell);
     let members: Vec<(crate::grid::Block, crate::subcell::Mask)> =
@@ -1116,7 +1117,7 @@ fn cell_faces(
                 .enumerate()
                 .filter(|&(j, &(other, _))| j != i && shading.hides(id, other))
                 .fold(crate::subcell::Mask::EMPTY, |all, (_, &(_, m))| all.or(m));
-            (id, crate::subcell::faces(&mask, &covers))
+            (id, Cow::Owned(crate::subcell::faces(&mask, &covers)))
         })
         .collect()
 }

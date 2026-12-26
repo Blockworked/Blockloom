@@ -192,7 +192,6 @@ impl Contents {
         out
     }
 
-    #[cfg(test)]
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|part| part.id == id)
     }
@@ -1251,11 +1250,19 @@ impl Grid {
 
     /// How much of the cell is solid, host and parts, 0 to 1.
     pub fn filled_fraction(&self, cell: [i32; 3]) -> f32 {
-        match self.contents.get(&cell) {
-            Some(contents) => contents.filled().fraction(),
-            None if self.get(cell) == 0 => 0.0,
-            None => Mask::of_shape(self.shape_at(cell)).map_or(0.5, |mask| mask.fraction()),
+        let block = self.get(cell);
+        if block == 0 {
+            return 0.0;
         }
+        self.solid_fraction(cell, block)
+    }
+
+    pub(crate) fn solid_fraction(&self, cell: [i32; 3], block: Block) -> f32 {
+        self.shape_of(cell, block).volume().unwrap_or_else(|| {
+            self.contents
+                .get(&cell)
+                .map_or(0.0, |contents| contents.filled().fraction())
+        })
     }
 
     /// The subcells of a solid cell its block fills, carving included.
@@ -2164,15 +2171,28 @@ impl Grid {
         regions: &crate::blockworld::Regions,
         palette_len: Block,
     ) -> Result<usize, String> {
+        // Resolve every fallible record before edits can drop parts or dirty sections.
+        for page in &regions.pages {
+            for &(_, material) in &page.runs {
+                if material != KEEP && material > palette_len {
+                    return Err(format!(
+                        "material {material} is not in the palette: load the matching block set"
+                    ));
+                }
+            }
+        }
+        let shapes = regions
+            .shapes
+            .iter()
+            .filter(|(cell, _)| self.contains(*cell))
+            .map(|(cell, name)| Shape::from_name(name).map(|shape| (*cell, shape)))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut written = 0usize;
         for page in &regions.pages {
             let mut offset = 0usize;
             for &(count, material) in &page.runs {
                 let count = usize::from(count);
                 if material != KEEP {
-                    if material > palette_len {
-                        return Err(format!("material {material} is not in the palette"));
-                    }
                     for i in offset..offset + count {
                         let cell = decoded_cell(page.chunk, i, SECTION);
                         if self.contains(cell) {
@@ -2184,10 +2204,8 @@ impl Grid {
                 offset += count;
             }
         }
-        for (cell, name) in &regions.shapes {
-            if self.contains(*cell) && self.get(*cell) != 0 {
-                self.reshape(*cell, Shape::from_name(name)?);
-            }
+        for (cell, shape) in shapes {
+            self.reshape(cell, shape);
         }
         for &(cell, density) in &regions.densities {
             if self.contains(cell) && density != 0 && density.unsigned_abs() <= 256 {
