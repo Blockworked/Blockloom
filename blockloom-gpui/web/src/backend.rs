@@ -48,6 +48,21 @@ pub fn browser_starter(three_d: bool) -> Result<String, JsValue> {
     .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+// Studio imports the same editable assets the desktop template writes to disk.
+#[wasm_bindgen]
+pub fn art_starter() -> Result<String, JsValue> {
+    let project = blockloom_core::physics::sample::lily_pad::build("Lily Pad Launch", Mode::TwoD)?;
+    serde_json::to_string(&project).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn art_starter_file(path: &str) -> Result<Vec<u8>, JsValue> {
+    blockloom_core::physics::sample::lily_pad::FILES
+        .into_iter()
+        .find_map(|(name, bytes)| (name == path).then(|| bytes.to_vec()))
+        .ok_or_else(|| JsValue::from_str("Missing sample file: reload Studio and try again."))
+}
+
 // The shortcut inserts ordinary editable blocks, just like a drag from the palette.
 fn movement_blocks(player: u8, three_d: bool) -> Vec<blockloom_core::blocks::Instruction> {
     use blockloom_core::{
@@ -76,7 +91,8 @@ fn movement_blocks(player: u8, three_d: bool) -> Vec<blockloom_core::blocks::Ins
             body: vec![Instruction::new(K::ChangePosition {
                 axis,
                 by: Value::number(by),
-            })].into(),
+            })]
+            .into(),
         })
     })
     .collect();

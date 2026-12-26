@@ -11,6 +11,7 @@ mod build_game;
 mod commands;
 mod devices;
 mod dialogs;
+mod first_script;
 mod interface;
 mod plugins;
 mod problems;
@@ -596,6 +597,29 @@ impl Editor {
         let actor = || args["actorId"].as_str().unwrap_or_default().to_string();
         let name = || args["name"].as_str().unwrap_or_default().to_string();
         match *cmd {
+            "_gpui_show_asset" => {
+                if let Some(path) = args["path"].as_str() {
+                    self.show_asset(path, window, cx);
+                }
+            }
+            "_gpui_edit_art" => {
+                let scope = &args["scope"];
+                if scope["folder"] == self.state["project_path"]
+                    && scope["scene"] == self.state["project"]["active_scene"]
+                    && scope["actorId"] == self.state["selected_actor"]
+                {
+                    let model = args["model"] == true;
+                    if let Some(path) = args["path"].as_str() {
+                        self.open_art(model, Some(path.into()), None, window, cx);
+                    } else if let Some(visual) = args.get("originalVisual") {
+                        let target = json!({
+                            "project":scope["folder"], "scene":scope["scene"], "actorId":scope["actorId"],
+                            "mode":self.state["project"]["world"]["mode"], "originalVisual":visual
+                        });
+                        self.open_art(model, None, Some(target), window, cx);
+                    }
+                }
+            }
             "_gpui_open" => {
                 if let Some(action) = commands::ACTIONS.iter().find(|a| args == a.id) {
                     self.run_action(action.id, window, cx);
@@ -1039,6 +1063,7 @@ impl Render for Editor {
             .relative()
             .text_color(self.kit.c("text"));
         if let Some(modal) = &self.modal {
+            modal.fit_art(window, cx);
             let margin = frame::inset(window);
             if modal.view.read(cx).dim_margin != margin {
                 modal.view.update(cx, |view, cx| {
@@ -1068,7 +1093,7 @@ impl Render for Editor {
                     .child(self.project(&layout, window, cx)),
             )
             .children(self.bottom_dock(&layout, cx))
-            .child(self.tray_tabs(cx))
+            .child(self.tray_tabs(layout.width, cx))
             .when(self.checkout_pending.is_some(), |page| {
                 page.child(
                     div()

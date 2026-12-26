@@ -1,6 +1,8 @@
 //! Rebuilding the world from the document.
 
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 
 // ─── Building the world ────────────────────────────────────────────────────
 /// Despawns everything and spawns it again from the project. Called on load,
@@ -47,6 +49,49 @@ pub fn last_rebuild_ms() -> Option<f64> {
     (us > 0).then(|| us as f64 / 1000.0)
 }
 
+// Bevy keeps live image handles across scene reloads. A new import can change
+// their pixels without changing a single path in the scene.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub struct ImportedImages {
+    stamp: Option<(PathBuf, std::time::SystemTime, u64)>,
+    hashes: HashMap<PathBuf, u32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ImportedImages {
+    fn refresh(&mut self, dir: &Path, server: &AssetServer) {
+        use blockloom_core::{assets, pipeline};
+        let file = dir.join(pipeline::PIPELINE_FILE);
+        let stamp = file
+            .metadata()
+            .ok()
+            .and_then(|meta| Some((file, meta.modified().ok()?, meta.len())));
+        if stamp == self.stamp {
+            return;
+        }
+        self.stamp = stamp;
+        let previous = std::mem::take(&mut self.hashes);
+        if self.stamp.is_none() {
+            return;
+        }
+        for (name, entry) in pipeline::load_manifest(dir).entries {
+            if assets::kind_of(&name) != assets::AssetKind::Image {
+                continue;
+            }
+            let Some(path) = assets::resolve(dir, &name) else {
+                continue;
+            };
+            if previous.get(&path) != Some(&entry.hash)
+                && server.get_handle::<Image>(path.clone()).is_some()
+            {
+                server.reload(path.clone());
+            }
+            self.hashes.insert(path, entry.hash);
+        }
+    }
+}
+
 pub fn rebuild_world(
     mut commands: Commands,
     mut engine: NonSendMut<Engine>,
@@ -66,11 +111,19 @@ pub fn rebuild_world(
     mut navmesh: Option<ResMut<NavMesh>>,
     mut performance: crate::performance::PerformanceStores,
     claims: Option<ResMut<crate::environment::ExposureClaims>>,
+    #[cfg(not(target_arch = "wasm32"))] server: Option<Res<AssetServer>>,
+    #[cfg(not(target_arch = "wasm32"))] mut imports: Local<ImportedImages>,
 ) {
     if !engine.rebuild {
         return;
     }
     engine.rebuild = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if !engine.running
+        && let (Some(dir), Some(server)) = (engine.project_dir.as_deref(), server)
+    {
+        imports.refresh(dir, &server);
+    }
     commands.insert_resource(engine.document());
     commands.write_message(crate::module::WorldRebuilt);
     let _timer = RebuildTimer::start(engine.project.actors.len());

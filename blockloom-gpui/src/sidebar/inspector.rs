@@ -430,16 +430,22 @@ impl Render for Inspector {
             .gap_2()
             .text_size(px(13.));
         let Some(actor) = &self.selected else {
-            return panel.child("Inspector").child(
-                div()
-                    .text_color(kit.c("textDim"))
-                    .child("Select an actor to edit its properties."),
-            );
+            return panel
+                .when(cfg!(target_arch = "wasm32"), |d| d.child("Inspector"))
+                .child(
+                    div()
+                        .text_color(kit.c("textDim"))
+                        .child("Select an actor to edit its properties."),
+                );
         };
         let dim = kit.c("textDim");
         let hover = kit.c("hover");
         let header = div()
             .id("inspector-toggle")
+            .role(Role::Button)
+            .aria_label(format!("Inspect {}", actor.name))
+            .aria_expanded(self.expanded)
+            .tab_index(0)
             .flex()
             .items_center()
             .gap_1()
@@ -455,13 +461,15 @@ impl Render for Inspector {
                     "chevron-right"
                 },
             ))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Inspector"))
+            .when(cfg!(target_arch = "wasm32"), |header| {
+                header.child(div().text_color(dim).child("Inspector"))
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(dim)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(actor.name.clone()),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -538,6 +546,10 @@ impl Render for Inspector {
             }));
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.tilemap_controls(body, window, cx);
+        #[cfg(target_arch = "wasm32")]
+        let body = body.when(crate::is_studio(), |body| {
+            body.child(studio_tool(kit, "Add component", "plus", "Components"))
+        });
         let mut body = body;
         for row in &self.rows {
             if row.fields[0].0 == Layer && actor.render.is_none() {
@@ -618,8 +630,51 @@ impl Render for Inspector {
             }
             body.when(self.components.is_some(), |b| b.child(tools))
         };
+        #[cfg(target_arch = "wasm32")]
+        let body = body.when(crate::is_studio(), |mut body| {
+            for (label, glyph) in [
+                ("Appearance", "palette"),
+                ("Physics", "box"),
+                ("World", "map"),
+                ("Assets", "folder-open"),
+            ] {
+                body = body.child(studio_tool(kit, label, glyph, label));
+            }
+            body
+        });
         panel.child(body)
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn studio_tool(
+    kit: &Kit,
+    label: &'static str,
+    glyph: &str,
+    section: &'static str,
+) -> Stateful<Div> {
+    let hover = kit.c("hover");
+    div()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .h(px(29.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(kit.c("borderSoft"))
+        .bg(kit.c("panelRaised"))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon(kit, glyph))
+        .child(div().flex_1().child(label))
+        .child(icon(kit, "chevron-right"))
+        .on_click(move |_, _, _| crate::open_inspector(section))
 }
 
 #[cfg(test)]

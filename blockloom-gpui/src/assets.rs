@@ -1,4 +1,10 @@
 //! A virtualized project folder. Listing and thumbnail I/O stay off the UI thread.
+mod art;
+mod art_file;
+mod drawing;
+mod model_builder;
+pub(crate) use art::Art;
+use art::ArtEvent;
 mod audio;
 mod image_info;
 mod imports;
@@ -38,6 +44,7 @@ enum Op {
 }
 
 enum Action {
+    Art(bool, Option<String>),
     Request(Command),
     Scene(String),
     Assign(String),
@@ -143,6 +150,9 @@ impl Editor {
                     return;
                 }
                 match action {
+                    Action::Art(model, path) => {
+                        this.open_art(*model, path.clone(), None, window, cx)
+                    }
                     Action::Close => {
                         this.hide_panel(&crate::workspace::PanelId::Assets, window, cx)
                     }
@@ -707,6 +717,8 @@ impl Assets {
         } else {
             path.clone()
         };
+        let editable = kind == AssetKind::Image
+            || (kind == AssetKind::Model && matches!(self.thumbnails.get(index), Some(Ok(_))));
         let icon = match self.thumbnails.get(index) {
             Some(Ok(preview)) => img(preview.pixels.clone())
                 .object_fit(ObjectFit::Contain)
@@ -783,6 +795,8 @@ impl Assets {
                         this.go(path.clone(), cx);
                     } else if scene {
                         cx.emit(Action::Scene(path.clone()));
+                    } else if editable {
+                        cx.emit(Action::Art(kind == AssetKind::Model, Some(path.clone())));
                     } else if kind == AssetKind::Audio {
                         this.toggle_audio(cx);
                     }
@@ -827,10 +841,10 @@ impl Assets {
             });
         }
         let recipe = kind == AssetKind::Text && entry.path.ends_with(".sfx.json");
-        let labels = !recipe || self.leaf_width == 0. || self.leaf_width >= 480.;
         if recipe {
+            let text = self.leaf_width == 0. || self.leaf_width >= 480.;
             row = row.child(
-                tool(kit, "Edit a copy", "copy", false, labels).on_click(cx.listener(
+                tool(kit, "Edit a copy", "copy", false, text).on_click(cx.listener(
                     |this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_baker(true, window, cx);
@@ -838,8 +852,33 @@ impl Assets {
                 )),
             );
         }
+        let model = kind == AssetKind::Model;
+        let width = if self.leaf_width > 0. {
+            self.leaf_width
+        } else {
+            900.
+        };
+        let text = width
+            >= match kind {
+                AssetKind::Image => 1000.,
+                _ if recipe => 480.,
+                _ => 620.,
+            };
+        if editable {
+            let (title, icon) = if model {
+                ("Edit model", "box")
+            } else {
+                ("Edit drawing", "brush")
+            };
+            row = row.child(tool(kit, title, icon, false, text).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(Action::Art(model, Some(this.selected.clone())));
+                },
+            )));
+        }
         if let Some((title, icon)) = use_asset::button(kind, &entry.path) {
-            row = row.child(tool(kit, title, icon, false, labels).on_click(cx.listener(
+            row = row.child(tool(kit, title, icon, false, text).on_click(cx.listener(
                 |this, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(Action::Assign(this.selected.clone()));
@@ -935,7 +974,7 @@ impl Assets {
 
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
-        let wide = self.view_width(window) > 1030.;
+        let wide = self.view_width(window) > 1290.;
         let mut bar = div()
             .h(px(38.))
             .flex_none()
@@ -1049,6 +1088,15 @@ impl Assets {
                 .child(label),
         );
         if self.query.trim().is_empty() {
+            for (model, title, icon) in
+                [(false, "New drawing", "brush"), (true, "New model", "box")]
+            {
+                bar = bar.child(
+                    tool(kit, title, icon, false, self.view_width(window) > 730.).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(Action::Art(model, None))),
+                    ),
+                );
+            }
             for (mode, title, icon) in [
                 (Draft::Folder, "New folder", "folder-plus"),
                 (Draft::File, "New file", "file-plus"),
@@ -1065,8 +1113,14 @@ impl Assets {
                 ),
             );
             bar = bar.child(
-                tool(kit, "Import", "upload", false, wide)
-                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+                tool(
+                    kit,
+                    "Import",
+                    "upload",
+                    false,
+                    self.view_width(window) > 760.,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
             );
         } else {
             bar = bar.child(
@@ -1160,7 +1214,15 @@ impl Render for Assets {
                 panel.child(self.baker_view(baker, window, cx))
             })
             .when(self.imports.is_none() && self.baker.is_none(), |panel| {
-                panel.child(self.toolbar(window, cx))
+                panel.child(
+                    div()
+                        .id("assets-tools")
+                        .flex()
+                        .flex_none()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .child(self.toolbar(window, cx).min_w_full()),
+                )
             })
             .when_some(self.error.as_ref(), |s, msg| {
                 s.child(
@@ -1182,14 +1244,11 @@ impl Render for Assets {
             })
             .when(self.imports.is_none() && self.baker.is_none(), |panel| {
                 panel.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .child(body)
-                        .when_some(self.selected_image, |row, index| {
-                            row.child(self.image_info(index, window, cx))
-                        }),
+                    div().flex().flex_1().min_h_0().child(body).when_some(
+                        self.selected_image
+                            .filter(|_| self.view_width(window) >= 640.),
+                        |row, index| row.child(self.image_info(index, window, cx)),
+                    ),
                 )
             })
     }

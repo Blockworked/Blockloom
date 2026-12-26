@@ -1794,10 +1794,10 @@ pub fn draw(
     let lens = lens(&editor, mode, camera, size, px_scale);
 
     if editor.view.show_grid {
-        let ink = grid_ink(environment.background);
+        let background = environment.background;
         match mode {
-            Mode::ThreeD => draw_grid_3d(&mut lines, &editor, ink),
-            Mode::TwoD => draw_grid_2d(&mut lines, &editor, size, px_scale, ink),
+            Mode::ThreeD => draw_grid_3d(&mut lines, &editor, grid_ink(background)),
+            Mode::TwoD => draw_grid_2d(&mut lines, &editor, size, px_scale, background),
         }
     }
     if mode == Mode::TwoD {
@@ -2127,7 +2127,24 @@ fn draw_grid_3d(lines: &mut Gizmos, editor: &SceneEditor, ink: Color) {
     );
 }
 
-fn draw_grid_2d(lines: &mut Gizmos, editor: &SceneEditor, size: Vec2, px_scale: f32, ink: Color) {
+fn grid_cells(reach: f32, step: f32) -> u32 {
+    // Bevy centers a cell on the origin for odd counts. Keep a line there at every zoom.
+    2 * (reach / step).ceil().max(1.) as u32
+}
+
+fn grid_opacity(background: Color, spacing_px: f32) -> (f32, f32) {
+    // Linear blending makes white lines especially bright over dark sprites.
+    let weight = (background.to_linear().luminance().sqrt() * 1.3).clamp(0.14, 1.);
+    (weight * (spacing_px / 120.).min(0.16), weight * 0.28)
+}
+
+fn draw_grid_2d(
+    lines: &mut Gizmos,
+    editor: &SceneEditor,
+    size: Vec2,
+    px_scale: f32,
+    background: Color,
+) {
     let flat = &editor.flat;
     let world_per_px = 1.0 / (flat.zoom * px_scale);
     let spacing = grid_spacing(editor.view.grid, world_per_px, 8.0 * px_scale);
@@ -2135,20 +2152,20 @@ fn draw_grid_2d(lines: &mut Gizmos, editor: &SceneEditor, size: Vec2, px_scale: 
     let half = size * world_per_px / 2.0;
     let center = Vec2::new(snap(flat.center.x, major), snap(flat.center.y, major));
     let reach = half.max_element() + major;
-    let cells = ((reach * 2.0 / spacing).ceil() as u32).max(2);
-    // Behind every actor, which all stand at z >= 0 unless told otherwise.
+    let ink = grid_ink(background);
+    let (thin, strong) = grid_opacity(background, spacing * flat.zoom);
     let at = center.extend(-900.0);
     lines.grid(
         Isometry3d::from_translation(at),
-        UVec2::splat(cells),
+        UVec2::splat(grid_cells(reach, spacing)),
         Vec2::splat(spacing),
-        ink.with_alpha(0.18),
+        ink.with_alpha(thin),
     );
     lines.grid(
         Isometry3d::from_translation(at),
-        UVec2::splat(((reach * 2.0 / major).ceil() as u32).max(2)),
+        UVec2::splat(grid_cells(reach, major)),
         Vec2::splat(major),
-        ink.with_alpha(0.4),
+        ink.with_alpha(strong),
     );
     lines.line(
         Vec3::new(center.x - reach, 0.0, -900.0),
@@ -2724,6 +2741,21 @@ mod tests {
         let live = engine.actor(&parent).unwrap().components.volume().unwrap();
         assert_eq!(live.half_extents[0], 50.0);
         assert!(pose_of(&app, &parent).abs_diff_eq(Vec3::new(100.0, 0.0, 0.0), 1e-3));
+    }
+
+    #[test]
+    fn flat_grid_keeps_snap_lines_in_place_and_fades_dense_subdivisions() {
+        for reach in [40., 41., 443.5, 650.] {
+            for step in [1., 10., 100.] {
+                let count = grid_cells(reach, step);
+                assert_eq!(count % 2, 0);
+                assert!(count as f32 * step * 0.5 >= reach);
+            }
+        }
+        let (thin, strong) = grid_opacity(Color::BLACK, 10.);
+        assert!(thin > 0. && thin < strong);
+        assert!(thin < grid_opacity(Color::BLACK, 20.).0);
+        assert!(strong < grid_opacity(Color::WHITE, 10.).1);
     }
 
     #[test]
