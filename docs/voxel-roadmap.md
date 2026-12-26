@@ -320,3 +320,23 @@ and reload before creating the next object. A stale dock and a stale
 joint removal must leave their successors alone. The deck case checks
 startup, explicit slot load and state restore. Invalid counters and
 exhausted fragment IDs must leave the checkpoint unchanged.
+
+## Dynamic ramps and open pockets
+
+Run `rigid::` in the VOXEL library, `compound_hulls` in the plugin API
+and runtime, and `dynamic_deck_keeps` in the runtime. The mask test
+reconstructs 258 patterns and checks every occupied eighth appears once.
+A 16-cube-wide solid merges to one box. The same volume filled with corner
+blocks exceeds the budget and leaves the save untouched. The transfer
+test reads the packed hull back as the host does, lifts and docks, then
+fractures and reloads a painted block beside the corner and east slope.
+A separate signed case covers wet cells, open water and inventory.
+
+The linked native 60 Hz fixture keeps gravity off while measuring a free
+dynamic body through the Rapier query pipeline. Before the packed writer
+included hulls, the pick hit the ramp at 2.75 m while physics hit the deck
+at 2 m. Both now hit at 2.75 m. A local stroke adds an embedded lamp,
+96 units of water and a passable cell. Physics sees the cut floor at
+2.25 m, lamp and rim at 3 m, and wood below the passable block at 2 m.
+The water-enabled pick reports fluid. Undo restores the 2 m deck. The
+Bevy entity and Rapier body handle stay the same throughout.

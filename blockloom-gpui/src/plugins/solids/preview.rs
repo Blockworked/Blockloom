@@ -134,6 +134,26 @@ fn raster(model: &Geometry, camera: &Camera, layer: Layer, base: [u8; 3]) -> Vec
             }
         }
     }
+    if wire {
+        let [cx, cy, _] = camera.screen(model.center);
+        for dy in -5..=5i32 {
+            for dx in -5..=5i32 {
+                let (x, y) = ((cx as i32 + dx) as usize, (cy as i32 + dy) as usize);
+                let d = dx * dx + dy * dy;
+                if x < W && y < H && (8..=25).contains(&d) {
+                    paint(
+                        &mut buf,
+                        y * W + x,
+                        if (12..=19).contains(&d) {
+                            [255, 242, 161]
+                        } else {
+                            [21, 58, 78]
+                        },
+                    );
+                }
+            }
+        }
+    }
     buf
 }
 
@@ -166,7 +186,7 @@ pub(super) fn render(
             model.volume * 100.
         ),
         Layer::Collision => format!(
-            "{} terrain triangles",
+            "{} terrain triangles. Ring marks center of mass.",
             model
                 .faces
                 .iter()

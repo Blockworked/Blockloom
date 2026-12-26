@@ -11,7 +11,7 @@ pub use crate::solid_format::Facing;
 #[cfg(test)]
 use crate::solid_geometry::EPS;
 pub use crate::solid_geometry::Face;
-use crate::solid_geometry::{CellBox, Primitive};
+use crate::solid_geometry::Primitive;
 pub(crate) use crate::solid_geometry::{Geometry, compile_solid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,14 +112,6 @@ impl Shape {
     pub(crate) fn geometry(self) -> Option<&'static Geometry> {
         let (recipe, facing) = self.recipe()?;
         Some(recipe.geometry(facing))
-    }
-
-    /// Dynamic assemblies still approximate ramps and carved cells with a full box.
-    pub(crate) fn collision_boxes(self) -> Vec<CellBox> {
-        match self.geometry() {
-            Some(g) if !g.boxes.is_empty() => g.boxes.clone(),
-            _ => vec![([0.0; 3], [1.0; 3])],
-        }
     }
 
     pub(crate) fn mask(self) -> Option<crate::subcell::Mask> {

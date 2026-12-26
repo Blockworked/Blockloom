@@ -96,6 +96,20 @@ impl Contents {
             .map(|part| Some(part.id))
     }
 
+    pub(crate) fn blocking(&self, grid: &Grid, material: Block) -> Mask {
+        let mut occupied = if grid.block_stops(material) {
+            self.host
+        } else {
+            Mask::EMPTY
+        };
+        for part in &self.parts {
+            if grid.block_stops(part.block) {
+                occupied = occupied.or(part.mask);
+            }
+        }
+        occupied
+    }
+
     /// Everything solid in the cell.
     pub fn filled(&self) -> Mask {
         self.parts
@@ -1023,7 +1037,10 @@ impl Grid {
 
     /// Whether a ray stops at this cell's block.
     pub fn stops(&self, cell: [i32; 3]) -> bool {
-        let block = self.get(cell);
+        self.block_stops(self.get(cell))
+    }
+
+    pub(crate) fn block_stops(&self, block: Block) -> bool {
         block != 0 && !self.passable.contains(&block)
     }
 

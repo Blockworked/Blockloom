@@ -52,6 +52,7 @@ mod navigate;
 pub mod palette;
 pub mod ray;
 pub mod registry;
+mod rigid;
 mod route;
 mod section;
 mod shape;
@@ -647,14 +648,14 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
             || (fragment.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
             || fragment.id == 0
             || fragment.id >= fracture::ID_LIMIT
+            || !(1..=assembly::MAX_ID).contains(&fragment.shape_revision)
             || table.contains_key(&fragment.id)
             || fragment.grid.size.iter().any(|s| *s > 128)
         {
             return Err(Error::new("invalid checkpoint fragment"));
         }
-        world.registry.check_moving_snapshot(&fragment.grid)?;
         let fragment_grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
-        if fragment_grid.solid_count() > world.settings.max_fragment_cells as u64 {
+        if !(1..=world.settings.max_fragment_cells as u64).contains(&fragment_grid.solid_count()) {
             return Err(Error::new("checkpoint fragment cell budget exceeded"));
         }
         fragment.grid = fragment_grid.snapshot();
@@ -3797,10 +3798,7 @@ impl Plugin for Voxel {
             "fracture" => {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
                 let b = [int(&args, "x2")?, int(&args, "y2")?, int(&args, "z2")?];
-                let world = self.world()?;
-                let answer = fracture::detach(world, a, b);
-                world.touch(a, b);
-                answer
+                fracture::detach(self.world()?, a, b)
             }
             "fragment_set" => {
                 let id = fragment_id(&args)?;
@@ -3809,7 +3807,11 @@ impl Plugin for Voxel {
                 let material = world
                     .material_id(&args["material"])
                     .map_err(Error::bad_argument)?;
-                world.registry.check_moving_block(material)?;
+                if material != 0 && !world.grid.block_stops(material) {
+                    return Err(Error::bad_argument(
+                        "Fragment material needs collision: use a solid block or air",
+                    ));
+                }
                 fracture::edit(world, id, |local| {
                     Ok(u64::from(local.grid.set(cell, material)))
                 })
@@ -3817,10 +3819,13 @@ impl Plugin for Voxel {
             "fragment_shape" => {
                 let id = fragment_id(&args)?;
                 let cell = cell(&args)?;
-                let shape = Shape::from_name(args["shape"].as_str().unwrap_or("cube"))
-                    .map_err(Error::bad_argument)?;
+                let shape = args["shape"].as_str().unwrap_or("cube");
                 fracture::edit(self.world()?, id, |local| {
-                    Ok(u64::from(local.grid.reshape(cell, shape)))
+                    local
+                        .grid
+                        .reshape_named(cell, shape)
+                        .map(u64::from)
+                        .map_err(Error::bad_argument)
                 })
             }
             "fragment_sphere" => {
@@ -3834,7 +3839,11 @@ impl Plugin for Voxel {
                 let material = world
                     .material_id(&args["material"])
                     .map_err(Error::bad_argument)?;
-                world.registry.check_moving_block(material)?;
+                if material != 0 && !world.grid.block_stops(material) {
+                    return Err(Error::bad_argument(
+                        "Fragment material needs collision: use a solid block or air",
+                    ));
+                }
                 fracture::edit(world, id, |local| {
                     local
                         .fill_sphere(centre, radius, material)

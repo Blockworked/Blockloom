@@ -14,7 +14,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSocket, MeshSubmission};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshSocket, MeshSubmission};
 use blockloom_protocol::RuntimeMessage;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -277,7 +277,24 @@ fn collider_mass(
     rp::ColliderMassProperties::MassProperties(rp::MassProperties::from_rapier(shifted))
 }
 
-fn collider(data: &MeshData) -> Option<rp::Collider> {
+fn collider(data: &MeshSubmission) -> Option<rp::Collider> {
+    if data.collider_kind == ColliderKind::Compound {
+        let mut parts = Vec::with_capacity(data.collider_boxes.len() + data.collider_hulls.len());
+        for b in &data.collider_boxes {
+            let [x, y, z] = b.half_extents;
+            parts.push((
+                Vec3::from(b.center),
+                Quat::IDENTITY,
+                rp::Collider::cuboid(x, y, z),
+            ));
+        }
+        for points in &data.collider_hulls {
+            let origin = Vec3::from(*points.first()?);
+            let local: Vec<_> = points.iter().map(|&p| Vec3::from(p) - origin).collect();
+            parts.push((origin, Quat::IDENTITY, rp::Collider::convex_hull(&local)?));
+        }
+        return (!parts.is_empty()).then(|| rp::Collider::compound(parts));
+    }
     let vertices: Vec<Vec3> = data
         .positions
         .as_chunks::<3>()
@@ -314,25 +331,7 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
                 rp::Collider::cuboid(half.x.max(1e-4), half.y.max(1e-4), half.z.max(1e-4)),
             )]))
         }
-        ColliderKind::Compound => {
-            let parts: Vec<_> = data
-                .collider_boxes
-                .iter()
-                .filter(|b| b.half_extents.iter().all(|h| *h > 0.0))
-                .map(|b| {
-                    (
-                        Vec3::from(b.center),
-                        Quat::IDENTITY,
-                        rp::Collider::cuboid(
-                            b.half_extents[0],
-                            b.half_extents[1],
-                            b.half_extents[2],
-                        ),
-                    )
-                })
-                .collect();
-            (!parts.is_empty()).then(|| rp::Collider::compound(parts))
-        }
+        ColliderKind::Compound => unreachable!(),
     }
 }
 
@@ -474,6 +473,19 @@ pub fn sync(
                 let shape_changed = match (&reuse, &old_member, &mesh.member) {
                     (Some(_), Some(old), Some(new)) => old.shape_revision != new.shape_revision,
                     _ => true,
+                };
+                let new_shape = if shape_changed && mesh.collider {
+                    let shape = collider(&mesh);
+                    if shape.is_none() && mesh.body.is_some() {
+                        warn!(
+                            "Invalid collider for {plugin}/{}: supply a solid moving shape",
+                            mesh.name
+                        );
+                        continue;
+                    }
+                    shape
+                } else {
+                    None
                 };
                 if reuse.is_none() {
                     if let Some(old) = state.live.remove(&key) {
@@ -710,10 +722,7 @@ pub fn sync(
                     if shape_changed && !mesh.collider {
                         commands.entity(entity).remove::<rp::Collider>();
                     }
-                    if mesh.collider
-                        && shape_changed
-                        && let Some(shape) = collider(&mesh)
-                    {
+                    if let Some(shape) = new_shape {
                         if let Some(body) = mesh.body.as_ref().filter(|b| !b.kinematic) {
                             let mass = collider_mass(
                                 &shape,
@@ -733,9 +742,7 @@ pub fn sync(
                             ..default()
                         });
                     }
-                    if mesh.collider
-                        && let Some(shape) = collider(&mesh)
-                    {
+                    if let Some(shape) = new_shape {
                         if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
                             let at = Transform {
                                 translation: Vec3::from(mesh.origin),
@@ -1059,7 +1066,7 @@ mod tests {
     use super::*;
     use crate::engine::InsertEngine;
     use blockloom_core::scene::Mode;
-    use blockloom_plugin_api::mesh::ColliderBox;
+    use blockloom_plugin_api::mesh::{ColliderBox, MeshData};
     use blockloom_plugin_api::rendering::InstanceData;
 
     fn cube(name: &str, origin: [f32; 3], collider: bool) -> MeshData {
@@ -1215,6 +1222,32 @@ mod tests {
             .query_filtered::<(), F>()
             .iter(app.world())
             .count()
+    }
+
+    #[test]
+    fn compound_hulls_include_the_slope_but_leave_the_opening() {
+        let mut data = MeshSubmission::from(cube("hold", [0.; 3], true));
+        data.data.collider_kind = ColliderKind::Compound;
+        data.data.collider_boxes.push(ColliderBox {
+            center: [-1., 0., 0.],
+            half_extents: [0.5; 3],
+        });
+        data.collider_hulls.push(vec![
+            [4., 0., 0.],
+            [4., 0., 1.],
+            [4., 1., 1.],
+            [5., 0., 0.],
+            [5., 0., 1.],
+            [5., 1., 1.],
+        ]);
+        data.check().unwrap();
+        let shape = collider(&data).unwrap();
+        let inside =
+            |point: [f32; 3]| shape.contains_point(Vec3::ZERO, Quat::IDENTITY, point.into());
+        assert!(inside([-1., 0., 0.]));
+        assert!(!inside([1., 0., 0.]));
+        assert!(inside([4.5, 0.2, 0.3]));
+        assert!(!inside([4.5, 0.4, 0.3]));
     }
 
     #[test]
@@ -1462,7 +1495,7 @@ mod tests {
     #[test]
     fn terrain_colliders_smooth_their_seams() {
         let shape = |mesh: &MeshData| {
-            let collider = collider(mesh).expect("a terrain mesh collides");
+            let collider = collider(&mesh.clone().into()).expect("a terrain mesh collides");
             let trimesh = collider.raw.as_trimesh().expect("still a trimesh");
             (
                 trimesh.flags(),

@@ -43,6 +43,11 @@ impl Payload {
 impl Grid {
     pub(crate) fn capture(&self, cell: Cell) -> Payload {
         debug_assert!(self.contains(cell) && self.resident_at(cell));
+        self.sample_payload(cell)
+    }
+
+    // A bounded fracture can also address the backing store of an evicted page.
+    fn sample_payload(&self, cell: Cell) -> Payload {
         let mut contents = self.contents.get(&cell).cloned();
         if let Some(c) = &mut contents {
             c.revision = 0;
@@ -164,7 +169,7 @@ impl Grid {
     }
 
     pub(crate) fn copy_local(&mut self, to: Cell, grid: &Grid, from: Cell) {
-        let data = grid.capture(from);
+        let data = grid.sample_payload(from);
         if let Some(contents) = &data.contents {
             for part in &contents.parts {
                 self.next_part = self.next_part.max(part.id + 1);

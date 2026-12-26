@@ -11,7 +11,8 @@ use crate::entities::BlockEntity;
 use crate::fracture::{rotate, surface_with};
 use crate::grid::patch::Payload;
 use crate::pilot::Seat;
-use crate::{Grid, Surface, World, grid, serde_value};
+use crate::rigid::{self, mass_and_center};
+use crate::{Grid, Surface, World, grid};
 use blockloom_plugin_api::mesh::{
     ColliderBox, ColliderKind, MeshBody, MeshData, MeshMember, MeshSocket,
 };
@@ -290,43 +291,6 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The material-weighted mass and body-frame centre of mass of a small grid.
-fn mass_and_center(world: &World, grid: &Grid, pivot: [f32; 3]) -> (f32, Option<[f32; 3]>) {
-    let v = world.voxel;
-    let mut mass = 0.0f32;
-    let mut moment = [0.0f32; 3];
-    for (cell, block) in grid.solid_cells() {
-        if block == 0 {
-            continue;
-        }
-        let volume = grid.solid_fraction(cell, block);
-        let density = world
-            .settings
-            .palette_density
-            .get(block as usize - 1)
-            .copied()
-            .unwrap_or(1000.0) as f32;
-        let cell_mass = density * volume * v.powi(3);
-        if !(cell_mass.is_finite() && cell_mass > 0.0) {
-            continue;
-        }
-        let center = [
-            (cell[0] as f32 + 0.5) * v - pivot[0],
-            (cell[1] as f32 + 0.5) * v - pivot[1],
-            (cell[2] as f32 + 0.5) * v - pivot[2],
-        ];
-        mass += cell_mass;
-        for a in 0..3 {
-            moment[a] += center[a] * cell_mass;
-        }
-    }
-    if mass.is_finite() && mass > 0.0 {
-        (mass, Some(moment.map(|m| m / mass)))
-    } else {
-        (0.001, None)
-    }
-}
-
 fn is_fluid(world: &World, block: grid::Block) -> bool {
     world.registry.get(block).is_some_and(|d| d.fluid.is_some())
 }
@@ -352,56 +316,13 @@ fn axis_rotation(axis: [f32; 3]) -> [f32; 4] {
     [0.0, -a[2] / scale, a[1] / scale, scale / 2.0]
 }
 
+pub use crate::rigid::{Compound, compound as compound_collider};
+
+/// Box pieces only. Use compound_collider for slopes or admission errors.
 pub fn compound_boxes(grid: &Grid, voxel: f32, pivot: [f32; 3]) -> Vec<ColliderBox> {
-    let solid = grid.solid_cells();
-    let mut cubes: BTreeSet<[i32; 3]> = solid
-        .iter()
-        .filter(|(cell, _)| grid.shape_at(*cell) == crate::Shape::Cube)
-        .map(|(cell, _)| *cell)
-        .collect();
-    let mut boxes = Vec::new();
-    while let Some(&cell) = cubes.iter().next() {
-        let mut end = cell;
-        while cubes.contains(&[end[0] + 1, end[1], end[2]]) {
-            end[0] += 1;
-        }
-        for x in cell[0]..=end[0] {
-            cubes.remove(&[x, cell[1], cell[2]]);
-        }
-        boxes.push(ColliderBox {
-            center: [
-                ((cell[0] + end[0] + 1) as f32 * 0.5) * voxel - pivot[0],
-                (cell[1] as f32 + 0.5) * voxel - pivot[1],
-                (cell[2] as f32 + 0.5) * voxel - pivot[2],
-            ],
-            half_extents: [
-                (end[0] - cell[0] + 1) as f32 * 0.5 * voxel,
-                0.5 * voxel,
-                0.5 * voxel,
-            ],
-        });
-    }
-    for (cell, _) in solid {
-        let shape = grid.shape_at(cell);
-        if shape == crate::Shape::Cube {
-            continue;
-        }
-        for (lo, hi) in shape.collision_boxes() {
-            boxes.push(ColliderBox {
-                center: [
-                    (cell[0] as f32 + (lo[0] + hi[0]) * 0.5) * voxel - pivot[0],
-                    (cell[1] as f32 + (lo[1] + hi[1]) * 0.5) * voxel - pivot[1],
-                    (cell[2] as f32 + (lo[2] + hi[2]) * 0.5) * voxel - pivot[2],
-                ],
-                half_extents: [
-                    (hi[0] - lo[0]) * 0.5 * voxel,
-                    (hi[1] - lo[1]) * 0.5 * voxel,
-                    (hi[2] - lo[2]) * 0.5 * voxel,
-                ],
-            });
-        }
-    }
-    boxes
+    rigid::compound(grid, voxel, pivot)
+        .map(|c| c.boxes)
+        .unwrap_or_default()
 }
 
 impl Assembly {
@@ -473,13 +394,17 @@ impl Assembly {
             }
         }
         let dynamic = self.authority == Authority::Dynamic;
-        if dynamic {
-            world.registry.check_moving_snapshot(&self.grid)?;
-        }
-        let collision_boxes = if dynamic {
-            compound_boxes(grid, world.voxel, self.pivot)
+        let compound = dynamic
+            || grid.solid_cells().into_iter().any(|(cell, id)| {
+                !grid.block_stops(id)
+                    || grid.contents(cell).is_some_and(|c| {
+                        c.water.is_some() || c.parts.iter().any(|p| !grid.block_stops(p.block))
+                    })
+            });
+        let pieces = if compound {
+            rigid::compound(grid, world.voxel, self.pivot)?
         } else {
-            Vec::new()
+            rigid::Compound::default()
         };
         let data = MeshData {
             name: name(self.id),
@@ -492,14 +417,13 @@ impl Assembly {
             roughness: 0.9,
             transition_ms: 0,
             collider: true,
-            // Kinematic keeps the exact trimesh; dynamic uses compound cell
-            // boxes so a hollow cabin stays open.
-            collider_kind: if dynamic {
+            // A visual fluid surface must never become a floor.
+            collider_kind: if compound {
                 ColliderKind::Compound
             } else {
                 ColliderKind::Trimesh
             },
-            collider_boxes: collision_boxes,
+            collider_boxes: pieces.boxes,
             member: Some(self.member(center_of_mass)),
             blend: Default::default(),
             texture_layers: textures,
@@ -517,13 +441,7 @@ impl Assembly {
                 kinematic: !dynamic,
             }),
         };
-        data.check().map_err(Error::new)?;
-        let mut value = serde_value(&data);
-        if !data.layers.is_empty() && world.settings.lighting_texels != 0 {
-            value["lighting_texels"] = json!(world.settings.lighting_texels);
-        }
-        value["effect"] = json!("mesh");
-        Ok(value)
+        rigid::effect(data, pieces.hulls, world.settings.lighting_texels)
     }
 
     fn pose(&self) -> Value {

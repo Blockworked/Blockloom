@@ -1,6 +1,6 @@
 //! Bounded connectivity and conservative support across page borders.
-use crate::{Grid, Shape, Surface, World, grid, mesher, serde_value, smooth};
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBody, MeshData};
+use crate::{Grid, Surface, World, grid, mesher, rigid, smooth};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBody, MeshData, MeshMember};
 use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
@@ -10,12 +10,21 @@ pub(crate) const ID_LIMIT: u64 = 1_000_000_000;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Fragment {
     pub id: u64,
+    #[serde(default = "initial_revision", skip_serializing_if = "is_initial")]
+    pub shape_revision: u64,
     pub grid: grid::Snapshot,
     pub origin: [f32; 3],
     pub rotation: [f32; 4],
     pub velocity: [f32; 3],
     #[serde(default)]
     pub angular_velocity: [f32; 3],
+}
+
+fn initial_revision() -> u64 {
+    1
+}
+fn is_initial(value: &u64) -> bool {
+    *value == 1
 }
 
 pub fn name(id: u64) -> String {
@@ -115,8 +124,26 @@ pub(crate) fn surface_with(
 
 impl Fragment {
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
-        let grid = Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)?;
-        let (merged, emission, mass) = surface(world, &grid);
+        let grid = Grid::restore_for(self.grid.clone(), world).map_err(Error::new)?;
+        let (merged, emission, surface_mass) = surface(world, &grid);
+        let (mass, center_of_mass) = if world.surface == Surface::Cubes {
+            rigid::mass_and_center(world, &grid, [0.; 3])
+        } else {
+            (surface_mass, None)
+        };
+        let compound = world.surface == Surface::Cubes
+            && (grid.solid_count() != 1
+                || !grid.plain_cubes()
+                || grid.has_contents()
+                || grid
+                    .solid_cells()
+                    .iter()
+                    .any(|&(_, id)| !grid.block_stops(id)));
+        let pieces = if compound {
+            rigid::compound(&grid, world.voxel, [0.; 3])?
+        } else {
+            rigid::Compound::default()
+        };
         let data = MeshData {
             name: name(self.id),
             positions: merged.positions,
@@ -128,9 +155,19 @@ impl Fragment {
             roughness: 0.9,
             transition_ms: 0,
             collider: true,
-            collider_kind: ColliderKind::ConvexHull,
-            collider_boxes: Vec::new(),
-            member: None,
+            collider_kind: if compound {
+                ColliderKind::Compound
+            } else {
+                ColliderKind::ConvexHull
+            },
+            collider_boxes: pieces.boxes,
+            member: Some(MeshMember {
+                incarnation: 1,
+                shape_revision: self.shape_revision,
+                center_of_mass,
+                grid_origin: [0.; 3],
+                sockets: Default::default(),
+            }),
             blend: Default::default(),
             texture_layers: Vec::new(),
             layers: Vec::new(),
@@ -146,10 +183,7 @@ impl Fragment {
             }),
             cull_cell: None,
         };
-        data.check().map_err(Error::new)?;
-        let mut value = serde_value(&data);
-        value["effect"] = json!("mesh");
-        Ok(value)
+        rigid::effect(data, pieces.hulls, world.settings.lighting_texels)
     }
 }
 
@@ -158,7 +192,7 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
     let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
     let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
     let volume: i64 = (0..3)
-        .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
+        .map(|i| (i64::from(hi[i]) - i64::from(lo[i]) + 1).max(0))
         .product();
     if volume > 262144 {
         return Err(Error::bad_argument(
@@ -170,8 +204,7 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
         for y in lo[1]..=hi[1] {
             for x in lo[0]..=hi[0] {
                 let block = world.grid.get([x, y, z]);
-                world.registry.check_moving_block(block)?;
-                if block != 0 {
+                if world.grid.block_stops(block) {
                     unseen.insert([x, y, z]);
                 }
             }
@@ -199,7 +232,7 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
                 if unseen.remove(&next) {
                     queue.push_back(next);
                 } else if (0..3).any(|i| next[i] < lo[i] || next[i] > hi[i])
-                    && world.grid.get(next) != 0
+                    && world.grid.stops(next)
                 {
                     anchored = true;
                 }
@@ -228,24 +261,29 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
             pending += 1;
             continue;
         }
-        let mut grid = Grid::new([0, 1, 2].map(|i| max[i] - min[i] + 1));
+        if region
+            .iter()
+            .any(|cell| world.entities.peek(*cell).is_some())
+        {
+            return Err(Error::bad_argument(
+                "Fragment contains inventory: lift it as an assembly to carry its contents",
+            ));
+        }
+        let mut grid = world
+            .grid
+            .local_grid([0, 1, 2].map(|i| max[i] - min[i] + 1));
         // Preserve a smooth fragment's positive interpolation halo too.
         if world.surface == Surface::Smooth {
             // Use one-cell padding so the fragment retains surface positions.
-            grid = Grid::new([0, 1, 2].map(|i| max[i] - min[i] + 3));
+            grid = world
+                .grid
+                .local_grid([0, 1, 2].map(|i| max[i] - min[i] + 3));
         }
         let offset = min.map(|v| v - i32::from(world.surface == Surface::Smooth));
         let region_set: BTreeSet<_> = region.iter().copied().collect();
         for &cell in &region {
             let local = [0, 1, 2].map(|i| cell[i] - offset[i]);
-            grid.set_shaped(local, world.grid.get(cell), world.grid.shape_at(cell));
-            // A carved cell goes whole, with whatever is set into it.
-            if let Some(contents) = world.grid.contents(cell) {
-                grid.put_contents(local, contents.clone());
-            }
-            if world.grid.shape_at(cell) == Shape::Cube {
-                grid.set_density(local, world.grid.density(cell), world.grid.get(cell));
-            }
+            grid.copy_local(local, &world.grid, cell);
             if world.surface == Surface::Smooth {
                 for z in -1..=1 {
                     for y in -1..=1 {
@@ -266,8 +304,10 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
         }
         let fragment = Fragment {
             id,
+            shape_revision: 1,
             grid: grid.snapshot(),
-            origin: [0, 1, 2].map(|i| world.origin[i] + offset[i] as f32 * world.voxel),
+            origin: [0, 1, 2]
+                .map(|i| world.origin[i] + (offset[i] - world.shift[i]) as f32 * world.voxel),
             rotation: [0.0, 0.0, 0.0, 1.0],
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
@@ -280,8 +320,8 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
         let mut pages = BTreeSet::new();
         for cell in region {
             // Wait for every old source collider, including the smooth halo.
-            let lo = cell.map(|v| (v - 2).max(0) / grid::SECTION);
-            let hi = cell.map(|v| (v + 1) / grid::SECTION);
+            let lo = cell.map(|v| (v - 2).div_euclid(grid::SECTION));
+            let hi = cell.map(|v| (v + 1).div_euclid(grid::SECTION));
             for z in lo[2]..=hi[2] {
                 for y in lo[1]..=hi[1] {
                     for x in lo[0]..=hi[0] {
@@ -292,6 +332,7 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
             // Its parts left with the fragment, so none drop here.
             world.grid.take_contents(cell);
             world.grid.set(cell, 0);
+            world.touch(cell, cell);
         }
         world.next_fragment = fragment.id + 1;
         world.pending_fragments.insert(fragment.id, (pages, mesh));
@@ -341,11 +382,18 @@ pub fn edit(
     let mut settings = world.settings.clone();
     settings.size = fragment.grid.size.map(f64::from);
     settings.streamed = false;
+    settings.min_cell = [0.; 3];
+    settings.preset = "empty".into();
     settings.gpu_meshing = false;
     let mut local = World::new(&settings).map_err(Error::new)?;
-    local.grid = Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
+    local.grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
     local.attach_blocks();
     let changed = change(&mut local)?;
+    if !local.grid.take_spilled().is_empty() {
+        return Err(Error::bad_argument(
+            "This change would spill held water: keep the pocket or scoop it before detaching",
+        ));
+    }
     if local.grid.solid_count() > world.settings.max_fragment_cells as u64 {
         return Err(Error::bad_argument("fragment cell budget exceeded"));
     }
@@ -371,6 +419,12 @@ pub fn edit(
             effects.push(json!({"effect":"remove_mesh","name":name(id)}));
         } else {
             fragment.grid = local.grid.snapshot();
+            if fragment.shape_revision >= crate::assembly::MAX_ID {
+                return Err(Error::bad_argument(
+                    "Fragment revisions exhausted: replace the fragment",
+                ));
+            }
+            fragment.shape_revision += 1;
             let mesh = fragment.mesh(world)?;
             if let Some((_, queued)) = world.pending_fragments.get_mut(&id) {
                 *queued = mesh;
@@ -416,7 +470,7 @@ pub fn cast(
     )
     .map(|v| v / world.voxel);
     let direction = rotate(inverse, direction.map(|v| v as f32));
-    let grid = Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
+    let grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
     let hit = if world.surface == Surface::Smooth {
         crate::ray::cast_smooth(
             &grid,

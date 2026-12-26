@@ -92,7 +92,8 @@ make a ramp, replace the boxes with `"wedge": true`. It rises toward +Z
 (south). Use `facing_property` to read a state, or `facing` to fix the
 orientation to south, west, north or east. Omitting both selects south.
 
-The model collides in terrain and on a kinematic deck in a cube world. Use `shape X Y Z
+The model collides in terrain, on moving bodies and in cubic fragments.
+The Collision preview marks the center of mass for a single material. Use `shape X Y Z
 force_cube` to override it with a full cube. Use `shape X Y Z default` or
 the older `cube` spelling to clear the override. An analytic wedge cannot
-be chipped. Dynamic bodies and fracture still reject these custom solids.
+be chipped. Use a matching native player for compound colliders with slopes.

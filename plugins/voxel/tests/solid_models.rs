@@ -210,12 +210,33 @@ fn solid_world_matches_portable_geometry_and_reload() {
             "edit_batch",
             json!({"ops":[{"op":"set","cell":[-3,1,0],"material":0},{"op":"place","cell":[0,1,2],"material":"wood"}]}),
         ),
+        (
+            "set",
+            json!({"x":2,"y":1,"z":2,"material":"roof[facing=east]"}),
+        ),
+        (
+            "assemble",
+            json!({"x1":-2,"y1":1,"z1":2,"x2":2,"y2":1,"z2":2,"label":"shapes","authority":"dynamic"}),
+        ),
+        ("save", json!({})),
+        ("load", json!({})),
+        ("dock", json!({"id":1})),
         ("save", json!({})),
         ("load", json!({})),
         ("get", json!({"x":1,"y":1,"z":2})),
         ("world.save", json!({})),
     ] {
         let expected = player.call_json(op, &args).unwrap();
+        if op == "assemble" {
+            let body = expected["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == "assembly/1")
+                .unwrap();
+            assert_eq!(body["collider_hulls"][0].as_array().unwrap().len(), 6);
+            assert_eq!(body["collider_boxes"].as_array().unwrap().len(), 10);
+        }
         if op == "edit_batch" || op == "edit_history" {
             let status = if args["ops"][1]["op"] == "place" {
                 "occupied"

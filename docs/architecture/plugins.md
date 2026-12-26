@@ -387,7 +387,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   An explicit `center_of_mass` is applied to the dynamic body's mass
   properties, shifting the principal inertia to that body-frame point.
   `collider_kind: "compound"` builds one body from `collider_boxes` (centres
-  and positive half extents in the body frame), keeping hollow interiors open.
+  and positive half extents) and optional `MeshSubmission.collider_hulls`.
+  Each hull is a list of 4 to 32 finite body-frame XYZ points spanning
+  three dimensions. A mesh may supply up to 4096 hulls. The native runtime
+  builds each convex piece separately and keeps the previous member if
+  collider construction fails. This needs a player with hull support.
   `mesh_joint` installs or updates a fixed or hinge joint between two member
   sockets (`a`/`b` carry `body`, `socket`, `incarnation`, `shape_revision`;
   optional angle limits and a bounded `motor`), and `remove_mesh_joint` drops
@@ -470,10 +474,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `fixed_readback: false`. Pending work prioritizes required collision, then
   distance to the nearest viewer. `gpu_meshing: true` adds GPU vertex
   generation with CPU collision and fallback meshes. `fracture_voxels` detaches
-  unsupported six-connected regions into editable convex bodies, retaining cells
-  when fragment budgets are exhausted. `assembly.rs` (study 037) lifts a box of
+  unsupported six-connected regions into editable bodies, retaining cells
+  when fragment budgets are exhausted. Cubic fragments preserve carved
+  payloads, facing, paint, analytic shapes and local mass. A single plain
+  cube and smooth fragments use a convex hull. Open water stays behind.
+  Lift inventory as an assembly. Fracture refuses to discard it. `assembly.rs` (study 037) lifts a box of
   blocks (fluids stay) into a moving assembly, a local grid with its block
-  entities and pending ticks, drawn as one kinematic trimesh
+  entities and pending ticks, initially a kinematic mesh
   (`assembly/<id>`): `assemble`, `assembly_motion` (m/s and degrees/s about
   up, integrated in `hook.tick` with its `dt`, each step a `mesh_pose`),
   `assembly_place`, `assembly_set` (local cells, one just outside grows the
@@ -508,8 +515,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   existing part in the world grid to a fresh world ID before the first
   write, so merging two grids keeps part IDs unique. Assemblies can be
   switched with `assembly_authority` between kinematic motion and a dynamic
-  Rapier body (`compound` cell-box collider, stable incarnation and shape
-  revision). `assembly_split` cuts an assembly along a local cell plane into
+  Rapier body (compound collider, stable incarnation and shape revision). `assembly_split` cuts an assembly along a local cell plane into
   a low piece that keeps the original id and a new high piece; cells, carved
   contents, parts, fluid, densities, entities, ticks and sockets follow their
   bearing cells, with socket anchors staying in the same body frame. Both
@@ -712,17 +718,23 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   boxes in eighths of a cell or one wedge. The result shares exposed faces,
   convex pieces, volume and an exact carving mask where possible. Boxes
   clip shared contacts within the cell. The greedy mesher still handles
-  whole cubes separately. Dynamic assemblies still use a full box for ramps
-  and carved cells. A custom mesh adds decoration over the cube.
+  whole cubes separately. A custom mesh adds decoration over the cube.
+  `rigid.rs` merges whole cells in three axes. It uses the exact boxes of
+  a model, convex pieces for slopes and merged eighth boxes for carved
+  cells. Dynamic members and kinematic ones with passable surfaces use
+  this compound. Above 8192 pieces the edit fails before transferring any
+  cells. Material moments include held water and parts at their own density.
+  Decorative parts and water stay out of collision. The solver uses the
+  requested balance point and a shifted uniform-density inertia tensor.
   A `.blockdef` model of kind `solid_v1` uses `solid_format.rs`,
   `solid_geometry.rs` and `solid.rs`. Each namespaced ID has a positive revision, normalized boxes
   or one wedge, and a fixed facing or facing property. Registry states
   share the four compiled orientations. The limit is 256 IDs per registry.
   The grid looks up the bound geometry for the material. Terrain,
-  kinematic assemblies, ray clipping and box carving use it directly.
+  assemblies, cubic fragments, ray clipping and box carving use it directly.
   At dock the facing property selects the rotated state. Other properties
-  stay fixed. A missing facing refuses the whole dock. Wedge carving, smooth
-  worlds, solver-owned bodies and fracture of these solids are refused.
+  stay fixed. A missing facing refuses the whole dock. Wedge carving and
+  smooth worlds with these solids are refused.
   The `solids` panel declares an asset item for `world.block_set`.
   When that field is empty the editor uses the world's inline blocks.
   With a selected set, a new block goes into its index as an object and

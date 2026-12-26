@@ -591,3 +591,121 @@ fn moving_solid_picks_require_the_installed_member_shape_and_pose() {
         check(&mut app, 2.25, 4.5, 1.25, Value::Null);
     }
 }
+
+#[test]
+fn dynamic_deck_keeps_the_open_pocket_and_sloped_collider_through_edits() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude as rp;
+    const CORNER: &str =
+        include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/corner.blockdef");
+    const WEDGE: &str =
+        include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/wedge.blockdef");
+    let (mut app, _, _) = play(
+        [-0.5, 1.98, 6.5],
+        json!({
+            "preset":"empty","min_cell":[-32,0,0],"size":[64,32,32],
+            "solid":true,"lighting":false,"ticks":false,
+            "blocks":[CORNER,WEDGE,
+                r#"{"name":"lamp","id":30,"emission":6,"embed":{"into":["*"]}}"#,
+                r#"{"name":"water","id":20,"layer":"translucent","fluid":{"rate":4}}"#,
+                r#"{"name":"ghost","id":60,"collide":false}"#],
+            "edits":["fill -4 0 0 4 0 9 stone","fill -1 1 2 2 1 2 wood","set -1 2 2 corner[facing=south]","set 0 2 2 roof[facing=south]"]
+        }),
+        60.,
+    );
+    // Keep a free dynamic body clear of the ground while checking exact heights.
+    for mut config in app
+        .world_mut()
+        .query::<&mut rp::RapierConfiguration>()
+        .iter_mut(app.world_mut())
+    {
+        config.gravity = Vec3::ZERO;
+    }
+    let step = |app: &mut App| {
+        for _ in 0..6 {
+            app.update();
+        }
+        let mut members = app.world_mut().query::<(
+            Entity,
+            &crate::plugin_meshes::PluginBody,
+            &rp::RigidBody,
+            &rp::RapierRigidBodyHandle,
+            &rp::Collider,
+        )>();
+        let (e, _, body, handle, collider) = members
+            .iter(app.world())
+            .find(|(_, p, ..)| p.0.ends_with("/assembly/1"))
+            .unwrap();
+        assert_eq!(*body, rp::RigidBody::Dynamic);
+        assert!(collider.raw.as_compound().is_some());
+        (e, handle.0)
+    };
+    let check = |app: &mut App, x: f32, z: f32, y: f32| {
+        let hit = query(
+            app,
+            "surface_pick",
+            json!({"x":x,"y":5,"z":z,"dx":0,"dy":-1,"dz":0,"reach":6,"collision":true}),
+        );
+        assert_eq!(hit["status"], "hit", "{hit}");
+        assert_eq!(hit["assembly"], 1, "{hit}");
+        let height = app
+            .world_mut()
+            .run_system_once(move |context: rp::ReadRapierContext| {
+                context
+                    .single()
+                    .unwrap()
+                    .with_query_pipeline(rp::QueryFilter::default(), |q| {
+                        q.cast_ray_and_get_normal(Vec3::new(x, 5., z), Vec3::NEG_Y, 6., true)
+                            .unwrap()
+                            .1
+                            .point
+                            .y
+                    })
+            })
+            .unwrap();
+        assert!(
+            (hit["point"][1].as_f64().unwrap() as f32 - y).abs() < 0.0002,
+            "{hit}"
+        );
+        assert!((height - y).abs() < 0.0002, "{height} vs {y} at {x} {z}");
+    };
+    act_for_test_scoped(
+        &mut app,
+        ID,
+        "assemble",
+        json!({"x1":-1,"y1":1,"z1":2,"x2":2,"y2":2,"z2":2,"authority":"dynamic"}),
+    );
+    let member = step(&mut app);
+    check(&mut app, -0.5, 2.5, 2.25);
+    check(&mut app, 0.5, 2.75, 2.75);
+    check(&mut app, 1.5, 2.5, 2.);
+    let version = query(&app, "assemblies", json!({}))["assemblies"][0]["version"].clone();
+    act_for_test_scoped(
+        &mut app,
+        ID,
+        "edit_batch",
+        json!({"assembly":1,"expected":version,"ops":[
+            {"op":"place","cell":[2,1,0],"material":"stone"},
+            {"op":"chip","cell":[2,1,0],"region":[[1,2,1],[7,8,7]]},
+            {"op":"embed","cell":[2,1,0],"material":"lamp","region":[[3,2,3],[5,8,5]]},
+            {"op":"pour","cell":[2,1,0],"material":"water","sub":[1,2,1],"amount":96},
+            {"op":"place","cell":[3,1,0],"material":"ghost"}
+        ]}),
+    );
+    assert_eq!(step(&mut app), member);
+    check(&mut app, 1.3125, 2.4375, 2.25);
+    check(&mut app, 1.5, 2.5, 3.);
+    check(&mut app, 1.05, 2.05, 3.);
+    check(&mut app, 2.5, 2.5, 2.);
+    check(&mut app, 0.5, 2.25, 2.25);
+    let wet = query(
+        &app,
+        "surface_pick",
+        json!({"x":1.3125,"y":5,"z":2.4375,"dx":0,"dy":-1,"dz":0,"reach":6,"fluids":true,"collision":true}),
+    );
+    assert_eq!(wet["kind"], "fluid", "{wet}");
+    act_for_test_scoped(&mut app, ID, "edit_history", json!({"direction":"undo"}));
+    assert_eq!(step(&mut app), member);
+    check(&mut app, 1.5, 2.5, 2.);
+    check(&mut app, 0.5, 2.75, 2.75);
+}

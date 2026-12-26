@@ -243,7 +243,7 @@ impl SurfaceRay {
                 }
                 return Some(Ok(hit));
             }
-            if !grid.stops(cell) {
+            if shape != Shape::Carved && !grid.stops(cell) {
                 return None;
             }
             match shape {
@@ -251,7 +251,7 @@ impl SurfaceRay {
                 Shape::Carved => {
                     let contents = grid.contents(cell)?;
                     let wet = fluids.and(contents.water);
-                    let occupied = contents.filled();
+                    let occupied = contents.blocking(grid, material);
                     let n = N as f32;
                     let (sub, dist, inner, water) = walk(
                         local.map(|v| v * n),

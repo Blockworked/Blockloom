@@ -28,7 +28,7 @@ pub enum ColliderKind {
     ConvexHull,
     /// The mesh's axis-aligned bounding box.
     Aabb,
-    /// A compound of boxes from `MeshData::collider_boxes` in the body frame.
+    /// Boxes and optional convex pieces in the body frame.
     /// Keeps hollow interiors and openings that one convex hull would close.
     Compound,
 }
@@ -257,7 +257,7 @@ impl MeshBlend {
     }
 }
 
-/// Draw options live outside MeshData so existing engine plugin literals still compile.
+/// Optional details live outside MeshData so existing mesh literals still compile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeshSubmission {
     #[serde(flatten)]
@@ -268,6 +268,9 @@ pub struct MeshSubmission {
     /// Forward lighting samples per texture-array UV tile. Zero keeps continuous lighting.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub lighting_texels: u16,
+    /// One point cloud per convex piece of a compound, in the body frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collider_hulls: Vec<Vec<[f32; 3]>>,
 }
 
 impl From<MeshData> for MeshSubmission {
@@ -276,7 +279,57 @@ impl From<MeshData> for MeshSubmission {
             data,
             tile_texture: false,
             lighting_texels: 0,
+            collider_hulls: Vec::new(),
         }
+    }
+}
+
+/// Bound convex construction even for an untrusted mesh.
+pub const MAX_COLLIDER_HULLS: usize = 4096;
+pub const MAX_HULL_POINTS: usize = 32;
+
+fn solid_hull(points: &[[f32; 3]]) -> bool {
+    if !(4..=MAX_HULL_POINTS).contains(&points.len())
+        || points.iter().flatten().any(|n| !n.is_finite())
+    {
+        return false;
+    }
+    // Measure width, area and thickness relative to the longest edge from p0.
+    let delta = |p: &[f32; 3]| [0, 1, 2].map(|a| f64::from(p[a]) - f64::from(points[0][a]));
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let longest = |a: &[f64; 3], b: &[f64; 3]| dot(*a, *a).total_cmp(&dot(*b, *b));
+    let u = points.iter().map(delta).max_by(longest).unwrap();
+    let cross = |v: [f64; 3]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let n = points.iter().map(delta).map(cross).max_by(longest).unwrap();
+    let scale = dot(u, u);
+    let area = dot(n, n);
+    area > scale * scale * 1e-12
+        && points
+            .iter()
+            .map(delta)
+            .any(|v| dot(n, v).powi(2) > area * scale * 1e-12)
+}
+
+impl MeshSubmission {
+    pub fn check(&self) -> Result<(), String> {
+        if !self.collider_hulls.is_empty()
+            && (!self.collider
+                || self.collider_kind != ColliderKind::Compound
+                || self.collider_hulls.len() > MAX_COLLIDER_HULLS
+                || !self.collider_hulls.iter().all(|p| solid_hull(p)))
+        {
+            return Err(format!(
+                "Invalid convex pieces in {}: use a compound with up to {MAX_COLLIDER_HULLS} solid hulls of 4 to {MAX_HULL_POINTS} finite points",
+                self.name
+            ));
+        }
+        self.data.check_geometry(!self.collider_hulls.is_empty())
     }
 }
 
@@ -466,6 +519,10 @@ impl MeshData {
 
     /// Whether the arrays agree with each other and the world can draw them.
     pub fn check(&self) -> Result<(), String> {
+        self.check_geometry(false)
+    }
+
+    fn check_geometry(&self, has_hulls: bool) -> Result<(), String> {
         let name = &self.name;
         if self.transition_ms > 500
             || (self.transition_ms > 0 && (self.collider || self.body.is_some()))
@@ -529,9 +586,10 @@ impl MeshData {
         if self.collider_kind == ColliderKind::Compound
             && self.collider
             && self.collider_boxes.is_empty()
+            && !has_hulls
         {
             return Err(format!(
-                "mesh {name}: a compound collider needs at least one box"
+                "Empty compound on {name}: supply a box or solid hull"
             ));
         }
         if self.collider_kind != ColliderKind::Compound && !self.collider_boxes.is_empty() {
@@ -656,6 +714,46 @@ impl MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compound_hulls_have_volume_and_limits() {
+        let mut mesh = MeshSubmission::from(triangle());
+        mesh.data.collider = true;
+        let tetra = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        mesh.collider_hulls = vec![tetra.clone()];
+        assert!(mesh.check().is_err());
+        mesh.data.collider_kind = ColliderKind::Compound;
+        mesh.check().unwrap();
+        assert!(mesh.data.check().is_err());
+        let saved = serde_json::to_value(&mesh).unwrap();
+        assert_eq!(
+            serde_json::from_value::<MeshSubmission>(saved).unwrap(),
+            mesh
+        );
+        mesh.data.collider_boxes.push(ColliderBox {
+            center: [0.; 3],
+            half_extents: [0.5; 3],
+        });
+        mesh.check().unwrap();
+        for bad in [
+            vec![],
+            tetra[..3].to_vec(),
+            vec![[1.; 3]; 4],
+            vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [2., 2., 0.]],
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [0., 1., 0.],
+                [0., 0., f32::INFINITY],
+            ],
+            vec![[1.; 3]; MAX_HULL_POINTS + 1],
+        ] {
+            mesh.collider_hulls = vec![tetra.clone(), bad];
+            assert!(mesh.check().is_err());
+        }
+        mesh.collider_hulls = vec![tetra; MAX_COLLIDER_HULLS + 1];
+        assert!(mesh.check().is_err());
+    }
 
     #[test]
     fn texture_lighting_is_opt_in() {

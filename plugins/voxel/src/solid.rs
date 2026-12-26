@@ -320,30 +320,6 @@ impl Registry {
         }
         Ok(turned)
     }
-
-    pub(crate) fn check_moving_snapshot(
-        &self,
-        snapshot: &crate::grid::Snapshot,
-    ) -> Result<(), blockloom_plugin_sdk::Error> {
-        if self.has_solids() {
-            for &(_, block) in snapshot.pages.iter().flat_map(|page| &page.runs) {
-                self.check_moving_block(block)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn check_moving_block(
-        &self,
-        block: Block,
-    ) -> Result<(), blockloom_plugin_sdk::Error> {
-        if self.is_solid_model(block) {
-            return Err(blockloom_plugin_sdk::Error::bad_argument(
-                "Dynamic fragments need stock shapes: use terrain or a kinematic assembly for this block",
-            ));
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

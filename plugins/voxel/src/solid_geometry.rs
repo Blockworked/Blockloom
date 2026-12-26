@@ -76,6 +76,7 @@ pub(crate) struct Geometry {
     pub boxes: Vec<CellBox>,
     pub mask: Option<Mask>,
     pub volume: f32,
+    pub center: [f32; 3],
 }
 
 impl Geometry {
@@ -152,7 +153,12 @@ impl Primitive<'_> {
         };
         let &Primitive::Boxes(pieces) = self else {
             let faces = rotate(wedge_faces());
+            let mut center = [0.5, 1. / 3., 2. / 3.];
+            for _ in 0..turns {
+                center = [1. - center[2], center[1], center[0]];
+            }
             return Ok(Geometry {
+                center,
                 parts: vec![faces.clone()],
                 faces,
                 boxes: Vec::new(),
@@ -179,7 +185,15 @@ impl Primitive<'_> {
             *b = (unit(lo), unit(hi));
             mask = mask.or(Mask::block(lo, hi));
         }
+        let mut center = [0.; 3];
+        for &(lo, hi) in &boxes {
+            let volume = (0..3).map(|a| hi[a] - lo[a]).product::<f32>();
+            for a in 0..3 {
+                center[a] += volume * (lo[a] + hi[a]) * 0.5;
+            }
+        }
         Ok(Geometry {
+            center: center.map(|m| m / mask.fraction()),
             faces,
             parts,
             boxes,
