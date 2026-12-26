@@ -628,9 +628,16 @@ cache. The `doorway_3d_sync_cost` probe measures this system alone with 0,
 `Hooks3` clips at the scenery anchor within the rectangle and uses the
 original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
-Queries and controller sweeps exclude the copies. Rays follow up to two
-links and test the protruding part of a dynamic body from the far side.
-Other query shapes stay local. Meshes draw once in the owning room.
+Queries and controller sweeps exclude the copies. Rays and casts of balls,
+boxes and capsules follow up to two links. A cast rotates the shape with
+the path and reports the total distance travelled by its centre. The hit
+point and normal use the room the centre was in at impact. A leading edge
+can touch a support through the opening before the centre crosses.
+
+Point, overlap and nearest-point queries can also find a protruding dynamic
+body in the caller's room. An overlap can reach through the opening. A cast
+with no travel is an overlap. Queries use the original collider's id, layer,
+trigger and exclusion rules. Meshes draw once in the owning room.
 There is no through-door camera or mesh cut.
 
 Trigger pairs use the original colliders on both sides. The runtime tests

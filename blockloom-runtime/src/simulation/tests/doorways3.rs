@@ -1,3 +1,5 @@
+mod queries;
+
 use super::*;
 use crate::doorways::DoorProxy;
 use crate::engine::{PhysicsPose, PrevPose};
@@ -209,55 +211,6 @@ fn first_step_clips_local_wall_and_reports_remote_contact_in_both_frames() {
     assert!(a.normal[0] > 0.99 && b.normal[2] < -0.99, "{a:?} {b:?}");
     assert!((a.points[0].point[0] - 0.4).abs() < 0.005);
     assert!((b.points[0].point[2] - 0.4).abs() < 0.005);
-}
-
-#[test]
-fn ray_legs_report_total_distance_and_ignore_proxy_and_hidden_wall() {
-    let mut p = rooms(RoomFace::Back);
-    p.add_actor(cuboid("wall", [20., 0., 2.], [1.; 3], BodyKind::Static));
-    p.add_actor(cuboid("hidden", [0.75, 0., 0.], [0.5; 3], BodyKind::Static));
-    p.add_actor(cuboid("near", [-1., 0., 0.], [0.5; 3], BodyKind::Static));
-    let mut app = run(p);
-    app.update();
-    let ray = |all| QueryRequest::Ray {
-        from: [-2., 0., 0.],
-        to: [3., 0., 0.],
-        all,
-    };
-    let hits = ask(&mut app, ray(true), default()).hits;
-    assert_eq!(
-        hits.iter().map(|h| h.actor.as_str()).collect::<Vec<_>>(),
-        ["near", "wall"]
-    );
-    let h = &ask(&mut app, ray(false), QueryFilter::as_actor("near")).hits[0];
-    assert_eq!(h.actor, "wall");
-    assert!((h.distance - 3.5).abs() < 0.001 && (h.fraction - 0.7).abs() < 0.001);
-    assert_eq!(h.point, [20., 0., 1.5]);
-    assert!(h.normal[2] < -0.99 && !h.started_inside);
-    let q = QueryRequest::Overlap {
-        shape: QueryShape::Ball { radius: 0.05 },
-        at: [2., 0., 0.],
-    };
-    assert!(ask(&mut app, q, default()).hits.is_empty());
-}
-
-#[test]
-fn vault_ray_hits_the_protruding_face_of_one_hall_cube_once() {
-    let mut p = rooms(RoomFace::Back);
-    p.add_actor(cuboid("cube", [-0.1, 0., 0.], [1.; 3], BodyKind::Dynamic));
-    let mut app = run(p);
-    app.update();
-    for all in [true, false] {
-        let ray = QueryRequest::Ray {
-            from: [20., 0., 2.],
-            to: [20., 0., -2.],
-            all,
-        };
-        let hits = ask(&mut app, ray, default()).hits;
-        assert_eq!(hits.len(), 1, "{hits:?}");
-        assert_eq!(hits[0].actor, "cube");
-        assert!((hits[0].distance - 1.6).abs() < 0.001 && hits[0].normal[2] > 0.99);
-    }
 }
 
 #[test]

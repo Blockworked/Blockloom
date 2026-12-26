@@ -1,5 +1,6 @@
 //! 3D room links, mapped scenery and centre crossings.
 mod dynamics;
+mod queries;
 use crate::doorways::DoorProxy;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
@@ -188,67 +189,6 @@ impl Doorways3 {
 
     pub fn source_frame(&self, proxy: &DoorProxy) -> Frame3 {
         self.links[proxy.link].door.map(proxy.region)
-    }
-
-    pub fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
-        self.links
-            .iter()
-            .flat_map(|link| {
-                link.sides().into_iter().filter_map(move |(side, room)| {
-                    if !room.contains(origin.to_array()) {
-                        return None;
-                    }
-                    let opening = link.door.openings[side as usize];
-                    let distance = opening.exit_distance(
-                        origin.to_array().into(),
-                        dir.to_array().into(),
-                        length,
-                    )?;
-                    Some((distance, link.door.map(side)))
-                })
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-    }
-
-    pub fn overhangs(
-        &self,
-        context: &rp::RapierContext,
-        pipeline: &rp::RapierQueryPipeline,
-        origin: Vec3,
-        dir: Vec3,
-        reach: f32,
-        mut report: impl FnMut(Entity, rp::RayIntersection),
-    ) {
-        for link in &self.links {
-            for (side, room) in link.sides() {
-                if !room.contains(origin.to_array()) {
-                    continue;
-                }
-                let map = link.door.map(side);
-                let owner = side.other() as usize;
-                let opening = link.door.openings[owner];
-                for (entity, shape, mut hit) in
-                    pipeline.intersect_ray(map_point(map, origin), rotate(map, dir), reach, true)
-                {
-                    let Some(parent) = shape.parent() else {
-                        continue;
-                    };
-                    let body = &context.rigidbody_set.bodies[parent];
-                    let point = hit.point.to_array().into();
-                    if !body.is_dynamic()
-                        || shape.is_sensor()
-                        || !link.rooms[owner].contains(body.translation().to_array())
-                        || opening.depth(point) <= PLANE_EPSILON
-                        || !opening.overlaps(point, Default::default())
-                    {
-                        continue;
-                    }
-                    hit.point = origin + dir * hit.time_of_impact;
-                    hit.normal = rotate(map.inverse(), hit.normal);
-                    report(entity, hit);
-                }
-            }
-        }
     }
 
     // A local sensor behind the open face must not see the part in the other room.
