@@ -449,7 +449,7 @@ fn render(world: &World, page: Page, stride: usize) -> Result<Vec<MeshSubmission
     let rules = crate::light::LightRules::new(&world.registry, &world.palette);
     let levels = crate::water::Levels::new(&world.registry);
     let family = world.registry.families();
-    let looks = world.registry.looks();
+    let looks = world.registry.looks_at(world.seed);
     let layers = world
         .settings
         .texture_arrays

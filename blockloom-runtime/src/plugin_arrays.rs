@@ -10,6 +10,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use std::collections::HashMap;
+mod mips;
 
 pub type ArrayMaterial = ExtendedMaterial<StandardMaterial, ArraySurface>;
 
@@ -142,6 +143,7 @@ fn fill_tiles(
         }
         if let Some(mut image) = images.get(source).cloned() {
             image.sampler = tile_sampler();
+            mips::generate(&mut image);
             images.insert(tile.id(), image).unwrap();
             if ready {
                 replaced.push(tile.id());
@@ -193,6 +195,7 @@ fn from_bytes(w: u32, h: u32, count: u32, bytes: Vec<u8>) -> Image {
         ..default()
     });
     image.sampler = tile_sampler();
+    mips::generate(&mut image);
     image
 }
 
@@ -219,7 +222,7 @@ fn layer_texels(source: Option<&Image>, w: u32, h: u32) -> Vec<u8> {
 // Bound cross-axis expansion when a wide layer meets a tall one.
 fn stack_size(sizes: impl Iterator<Item = (u32, u32)>, count: usize) -> (u32, u32) {
     let (mut w, mut h) = sizes.fold((1u32, 1u32), |(w, h), (x, y)| (w.max(x), h.max(y)));
-    let pixels = (256 * 1024 * 1024 / 4 / count.max(1)).max(1) as u64;
+    let pixels = (mips::BYTE_LIMIT / 4 / count.max(1)).max(1) as u64;
     if u64::from(w) * u64::from(h) > pixels {
         warn!(
             "Plugin texture array exceeds 256 MiB: reduce tile dimensions or disable texture arrays to keep full resolution"
@@ -244,10 +247,20 @@ fn fill_arrays(
     server: Option<Res<AssetServer>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: Option<ResMut<Assets<ArrayMaterial>>>,
+    mut events: MessageReader<AssetEvent<Image>>,
 ) {
     let Some(server) = server else {
         return;
     };
+    for event in events.read() {
+        if let AssetEvent::Modified { id } | AssetEvent::Added { id } = event {
+            for stack in arrays.stacks.values_mut() {
+                if stack.filled && stack.sources.iter().any(|s| s.id() == *id) {
+                    stack.filled = false;
+                }
+            }
+        }
+    }
     for stack in arrays.stacks.values_mut().filter(|s| !s.filled) {
         let settled = stack.sources.iter().all(|h| {
             matches!(
@@ -403,7 +416,7 @@ mod tests {
     }
 
     #[cfg(feature = "plugins")]
-    fn voxel_and_smooth_copy(app: &mut App, path: &str) {
+    fn voxel_and_smooth_copy(app: &mut App, path: &str, guard: &str) {
         use crate::engine::{Engine, InsertEngine};
         use crate::plugins::MeshOp;
         use blockloom_plugin_host::{native::NativeModule, services::HostServices, world::Effect};
@@ -419,10 +432,11 @@ mod tests {
         .unwrap();
         let block = json!({"name":"tile","id":8,"color":"#ffffff","textures":{"all":path}});
         let part = json!({"name":"inset","id":9,"color":"#ffffff","textures":{"all":path},"embed":{"into":["*"]}});
+        let guard = json!({"name":"guard","id":10,"color":"#ffffff","textures":{"all":guard}});
         let row = |array: bool, inset: bool| {
             let mut reply = module.call_json("world.start", &json!({"resources":[{"type_id":"world","payload":{
                 "size":[4,4,4],"preset":"empty","solid":false,"lighting":false,"voxel_size":0.5,
-                "texture_arrays":array,"blocks":[block.to_string(),part.to_string()],
+                "texture_arrays":array,"blocks":[block.to_string(),part.to_string(),guard.to_string()],
                 "edits":["fill 0 0 0 1 0 0 tile"]
             }}]})).unwrap();
             if inset {
@@ -442,6 +456,10 @@ mod tests {
             };
             assert_eq!(mesh.tile_texture, !array);
             assert_eq!(!mesh.texture_layers.is_empty(), array);
+            if array {
+                assert_eq!(mesh.texture_layers.len(), 2);
+                assert!(mesh.layers.iter().all(|&layer| layer == 1));
+            }
             mesh.check().unwrap();
             mesh
         };
@@ -468,7 +486,7 @@ mod tests {
     }
 
     /// Render the normal VOXEL path or two array materials bound before upload.
-    fn render_filled_arrays(ordinary: bool) -> Vec<u8> {
+    fn render_filled_arrays(ordinary: bool, size: u32) -> Vec<u8> {
         use bevy::asset::RenderAssetUsages;
         use bevy::mesh::{Indices, PrimitiveTopology};
         use bevy::render::gpu_readback::{Readback, ReadbackComplete};
@@ -524,13 +542,20 @@ mod tests {
         .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
         let quad = app.world_mut().resource_mut::<Assets<Mesh>>().add(quad);
         let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
-        let checker = [red, blue, blue, red].concat();
-        let path = std::env::temp_dir().join(format!("blockloom-voxel-{}.png", std::process::id()));
+        let checker: Vec<u8> = (0..size)
+            .flat_map(|y| (0..size).flat_map(move |x| if (x + y) % 2 == 0 { red } else { blue }))
+            .collect();
+        let path =
+            std::env::temp_dir().join(format!("blockloom-voxel-{}-{size}.png", std::process::id()));
+        let guard = path.with_extension("guard.png");
         if ordinary {
             #[cfg(feature = "plugins")]
             {
-                image::save_buffer(&path, &checker, 2, 2, image::ColorType::Rgba8).unwrap();
-                voxel_and_smooth_copy(&mut app, path.to_str().unwrap());
+                let green = [0, 255, 0, 255].repeat((size * size) as usize);
+                for file in [&path, &guard] {
+                    image::save_buffer(file, &green, size, size, image::ColorType::Rgba8).unwrap();
+                }
+                voxel_and_smooth_copy(&mut app, path.to_str().unwrap(), guard.to_str().unwrap());
             }
         } else {
             for (x, alpha_mode) in [(-1.1, AlphaMode::Opaque), (0.1, AlphaMode::Mask(0.5))] {
@@ -584,8 +609,20 @@ mod tests {
             app.update();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        if !ordinary {
-            let filled = from_bytes(2, 2, 1, checker);
+        if ordinary {
+            // Same extent on reload. The second layer and every mip must change.
+            let arrays = app.world().resource::<TextureArrays>();
+            let stack = arrays.stacks.values().next().unwrap();
+            assert!(stack.filled);
+            let source = stack.sources[1].id();
+            assert!(arrays.tiles.contains_key(&source));
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .get_mut(source)
+                .unwrap()
+                .data = Some(checker);
+        } else {
+            let filled = from_bytes(size, size, 1, checker);
             *app.world_mut()
                 .resource_mut::<Assets<Image>>()
                 .get_mut(array.id())
@@ -619,6 +656,7 @@ mod tests {
         }
         if ordinary {
             std::fs::remove_file(path).unwrap();
+            std::fs::remove_file(guard).unwrap();
         }
 
         pixels.lock().unwrap().clone()
@@ -628,7 +666,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU or lavapipe"]
     fn repeated_tiles_have_sharp_edges_beside_a_smooth_copy() {
-        let pixels = render_filled_arrays(true);
+        let pixels = render_filled_arrays(true, 2);
         let row = |start, y: usize| {
             (start..start + 24)
                 .map(|x: usize| {
@@ -658,10 +696,41 @@ mod tests {
         assert!(smooth.iter().any(|c| c.abs() > 60), "{smooth:?}");
     }
 
+    #[cfg(feature = "plugins")]
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn minified_tiles_and_inserts_average_the_checker_on_both_materials() {
+        let pixels = render_filled_arrays(true, 94);
+        let spread = |x0: usize, y: usize| {
+            (x0..x0 + 24)
+                .map(|x| {
+                    let i = (y * 128 + x) * 4;
+                    i16::from(pixels[i]) - i16::from(pixels[i + 2])
+                })
+                .collect::<Vec<_>>()
+        };
+        let smooth = spread(70, 27);
+        assert!(
+            smooth.iter().any(|n| n.abs() > 45),
+            "smooth control: {smooth:?}"
+        );
+        for (x, y) in [(34, 27), (34, 43), (70, 43)] {
+            let row = spread(x, y);
+            assert!(row.iter().all(|n| n.abs() < 30), "{x},{y}: {row:?}");
+            for col in x..x + 24 {
+                let i = (y * 128 + col) * 4;
+                assert!(
+                    pixels[i] > pixels[i + 1].saturating_add(20),
+                    "missing surface at {col},{y}"
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "needs a GPU or lavapipe"]
     fn opaque_and_cutout_faces_show_the_filled_array() {
-        let pixels = render_filled_arrays(false);
+        let pixels = render_filled_arrays(false, 2);
         assert_eq!(pixels.len(), 128 * 64 * 4);
         // Each half holds one quad: both must show red and blue texels.
         for (name, xs) in [("opaque", 0..64), ("cutout", 64..128)] {

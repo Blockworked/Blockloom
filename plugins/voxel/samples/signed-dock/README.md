@@ -25,6 +25,21 @@ matching editor. Use `--camera third` for a third-person run or `--far 6`
 for the distant view. Both runs keep the near radius at one section.
 The control uses a stock stair and ramp in place of the two custom shapes.
 
+## Compare texture sampling
+
+Create fresh projects with `--chart array` and `--chart tile`. Each opens
+on the same wall. The top checker is 64 by 64, the middle one is 16 by 16
+and the bottom row has solid color boundaries. The stairs and ramp show
+the same scale. Press H once to cut two recesses on opposite sides of
+x = 0. The right recess gets a matching insert. Its colors should line
+up with the face, including after U and Y. Saves are disabled on the wall.
+
+Compare the close view, then walk backwards down the center. For an
+oblique view, walk right and turn left to look along the wall. Watch
+the fine checker fade to a steady gray. Add `--variation` to both builds
+to compare marked tiles with four possible colors and four turns. The
+mark on each block should stay put through the cut, undo and rebuild.
+
 ## Play
 
 Walk with WASD. Fire breaks the targeted cell. Interact places an east-facing

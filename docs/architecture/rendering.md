@@ -40,8 +40,15 @@ UVs. `BatchPolicy` holds every threshold. Counts reach the profiler as
 In `plugin_arrays.rs`, meshes with `tile_texture` share a copy of the
 source image with a repeat sampler. The copy refreshes on image changes.
 Both tiles and texture arrays use nearest magnification for sharp pixel
-edges and linear minification for distant faces. Materials key on the
-image handle so smooth and tiled uses of one file can coexist.
+edges and trilinear minification for distant faces. For RGBA8 artwork
+`plugin_arrays/mips.rs` averages linear light with alpha weighting. It
+includes odd edge texels, filters each layer independently and leaves
+authored tile mipmaps intact. Stacks size each axis to the largest
+source, bounded to 256 MiB of base pixels. Skip generated mipmaps if
+the complete image would exceed that limit. Reload rebuilds the complete
+GPU image. A level-zero write would misread a layer-major mip chain.
+Materials key on the image handle so smooth and tiled uses of one file
+can coexist.
 
 ## LOD and occlusion
 

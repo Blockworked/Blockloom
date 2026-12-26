@@ -120,7 +120,11 @@ impl Shading<'_> {
         let Some(looks) = self.looks else {
             return 0;
         };
-        let Some((connect, kind)) = looks.rule(m, face_name(axis, sign)) else {
+        let face = face_name(axis, sign);
+        if let Some(key) = looks.variation(m, cell, face) {
+            return key;
+        }
+        let Some((connect, kind)) = looks.rule(m, face) else {
             return 0;
         };
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -162,8 +166,17 @@ pub(crate) struct Quad {
     pub(crate) at: [i32; 2],
     pub(crate) size: [i32; 2],
     pub(crate) color: [f32; 3],
-    /// The appearance mask its faces share; 0 for blocks without a look.
+    /// The connected mask or variation index shared by all faces of this quad.
     pub(crate) look: u8,
+}
+
+fn turn_uv([u, v]: [f32; 2], key: u8) -> [f32; 2] {
+    match key & 3 {
+        1 => [-v, u],
+        2 => [-u, -v],
+        3 => [v, -u],
+        _ => [u, v],
+    }
 }
 
 impl Group {
@@ -180,11 +193,13 @@ impl Group {
         color: [f32; 3],
         at: [f32; 3],
         voxel: f32,
+        turn: u8,
     ) {
         if self.texture.is_some() {
             let axis = face_axis(normal);
             for p in points {
-                self.uvs.extend([p[(axis + 1) % 3], p[(axis + 2) % 3]]);
+                self.uvs
+                    .extend(turn_uv([p[(axis + 1) % 3], p[(axis + 2) % 3]], turn));
             }
         }
         let points: Vec<_> = points
@@ -550,11 +565,13 @@ pub(crate) fn mesh_cubes_with(
                 };
                 quad.color = quad.color.map(|c| c * sky);
             }
+            let variation = def.and_then(|d| d.texture_variation.as_ref());
             let texture = def.and_then(|def| {
                 def.appearance
                     .as_ref()
                     .filter(|_| shading.looks.is_some())
                     .and_then(|a| a.tile(face, quad.look))
+                    .or_else(|| variation.and_then(|v| v.tile(quad.look)))
                     .or_else(|| def.texture_face(face))
             });
             let g = face_group(
@@ -576,15 +593,15 @@ pub(crate) fn mesh_cubes_with(
                     if quad.axis != 1 {
                         uv[1] = -uv[1];
                     }
-                    if shading.texture_seed.is_some() {
-                        let (u, v) = (uv[0], uv[1]);
-                        uv.copy_from_slice(&match quad.look {
-                            1 => [-v, u],
-                            2 => [-u, -v],
-                            3 => [v, -u],
-                            _ => [u, v],
-                        });
-                    }
+                }
+            }
+            if texture.is_some()
+                && (variation.is_some() || shading.texture_seed.is_some())
+                && quad.look & 3 != 0
+            {
+                let start = g.uvs.len() - 8;
+                for uv in g.uvs[start..].chunks_exact_mut(2) {
+                    uv.copy_from_slice(&turn_uv([uv[0], uv[1]], quad.look));
                 }
             }
         },
@@ -718,7 +735,7 @@ fn water_faces(
                         shading.array,
                         points.len(),
                     )
-                    .push_face(&points, normal, color, at, voxel);
+                    .push_face(&points, normal, color, at, voxel, 0);
                 }
             }
         }
@@ -1062,12 +1079,19 @@ fn mesh_shapes_inner(
                         continue;
                     }
                 }
+                let mut turn = 0;
                 let group = match &mut *groups {
                     TupleGroups::Plain(groups) => groups.entry(glow).or_default(),
                     TupleGroups::Textured(groups) => {
                         let def = registry.and_then(|reg| reg.get(id));
-                        let texture =
-                            def.and_then(|d| d.texture_face(face_for_normal(face.normal)));
+                        let side = face_for_normal(face.normal);
+                        let texture = def.and_then(|def| {
+                            let tile = def.texture_variation.as_ref().and_then(|v| {
+                                turn = shading.looks?.variation(id, cell, side)?;
+                                v.tile(turn)
+                            });
+                            tile.or_else(|| def.texture_face(side))
+                        });
                         face_group(
                             groups,
                             palette,
@@ -1079,7 +1103,7 @@ fn mesh_shapes_inner(
                         )
                     }
                 };
-                group.push_face(&face.points, face.normal, color, at, voxel);
+                group.push_face(&face.points, face.normal, color, at, voxel, turn);
             }
         }
     }
@@ -1830,6 +1854,150 @@ mod tests {
         let top = &groups[&(None, Some("top.png".into()))];
         assert_eq!(top.indices.len(), 6);
         assert_eq!(top.uvs, [0., 0., 1., 0., 1., 4., 0., 4.]);
+    }
+
+    #[test]
+    fn only_adjacent_cells_with_the_same_selected_art_merge() {
+        use blockloom_plugin_sdk::json;
+        let reg = crate::registry::Registry::parse(&[
+            json!({"name":"rock","id":8,"textures":{"all":"rock"},
+                "texture_variation":{"turns":true,"tiles":["a","b","c"]}})
+            .to_string(),
+        ])
+        .unwrap();
+        let looks = reg.looks_at(21);
+        let mut top = Vec::new();
+        let mut others = Vec::new();
+        cube_quads(
+            &textured_palette(),
+            Shading {
+                looks: Some(&looks),
+                ..Default::default()
+            },
+            [-64, 5, -33],
+            [128, 1, 1],
+            |[x, y, z]| {
+                if y == 5 && z == -33 && (-64..64).contains(&x) {
+                    8
+                } else {
+                    0
+                }
+            },
+            |_, _, _, _| false,
+            |quad, _| {
+                if (quad.axis, quad.sign) == (1, 1) {
+                    top.push((quad.at[1], quad.size[1], quad.look));
+                } else {
+                    others.push(quad.look);
+                }
+            },
+        );
+        assert_eq!(others, [0; 5]);
+        let mut keys = Vec::new();
+        for (x, width, key) in top {
+            assert_eq!(x as usize, keys.len());
+            assert_ne!(keys.last(), Some(&key));
+            keys.extend(std::iter::repeat_n(key, width as usize));
+        }
+        assert_eq!(
+            keys,
+            (-64..64)
+                .map(|x| looks.variation(8, [x, 5, -33], "top").unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn variation_stays_on_the_signed_cell_through_shapes_cuts_and_inserts() {
+        use crate::subcell::Mask;
+        use blockloom_plugin_sdk::json;
+        let rule = json!({"faces":["top","side","bottom"],"turns":true,"tiles":["a","b","c"]});
+        let reg = crate::registry::Registry::parse(&[
+            json!({"name":"rock","id":8,"textures":{"all":"rock"},"texture_variation":rule})
+                .to_string(),
+            json!({"name":"inset","id":9,"textures":{"all":"inset"},"texture_variation":rule})
+                .to_string(),
+        ])
+        .unwrap();
+        let layers = reg.texture_layers();
+        let looks = reg.looks_at(-1234);
+        let mut visited = [false; 16];
+        for x in -48..48 {
+            let at = [x, -1, -32];
+            let mut grid = Grid::with_bounds([-64, -32, -32], [128, 32, 32]);
+            grid.set(at, 8);
+            let key = looks.variation(8, at, "top").unwrap();
+            visited[key as usize] = true;
+            for mode in 0..3 {
+                if mode == 1 {
+                    let hole = Mask::block([1, 6, 2], [5, 8, 5]);
+                    grid.carve(at, hole, None).unwrap();
+                    grid.place_part(at, 9, Mask::block([1, 6, 2], [3, 8, 5]), None)
+                        .unwrap();
+                } else if mode == 2 {
+                    assert!(grid.set_shaped(at, 8, Shape::Ramp(crate::shape::Facing::East)));
+                }
+                for array in [None, Some(layers.as_slice())] {
+                    let groups = mesh_region_with(
+                        &grid,
+                        &textured_palette(),
+                        Some(&reg),
+                        Shading {
+                            looks: Some(&looks),
+                            array,
+                            ..Default::default()
+                        },
+                        at,
+                        [1; 3],
+                        1.,
+                    );
+                    assert!(!groups.is_empty());
+                    let mut seen = [false; 6];
+                    let (mut insert, mut slope) = (false, false);
+                    for g in groups.values() {
+                        for tri in g.indices.chunks_exact(3) {
+                            let mut phase = None;
+                            for &vertex in tri {
+                                let i = vertex as usize;
+                                let n = std::array::from_fn(|j| g.normals[3 * i + j]);
+                                slope |= n[1] > 0. && n[1] < 1.;
+                                let axis = face_axis(n);
+                                seen[axis * 2 + usize::from(n[axis] > 0.)] = true;
+                                let path = array.map_or_else(
+                                    || g.texture.as_deref().unwrap(),
+                                    |layers| &layers[g.layers[i] as usize],
+                                );
+                                insert |= path == "inset";
+                                match key >> 2 {
+                                    0 => assert!(path == "rock" || mode == 1 && path == "inset"),
+                                    index => assert_eq!(path, ["", "a", "b", "c"][index as usize]),
+                                }
+                                let [u, v] = [1, 2].map(|d| g.positions[3 * i + (axis + d) % 3]);
+                                let want = match key & 3 {
+                                    1 => [-v, u],
+                                    2 => [-u, -v],
+                                    3 => [v, -u],
+                                    _ => [u, v],
+                                };
+                                let delta = [0, 1].map(|a| g.uvs[2 * i + a] - want[a]);
+                                assert!(delta.iter().all(|d| d.fract() == 0.));
+                                assert_eq!(
+                                    *phase.get_or_insert(delta),
+                                    delta,
+                                    "{at:?} mode {mode}"
+                                );
+                            }
+                        }
+                    }
+                    assert_eq!(slope, mode == 2);
+                    assert_eq!(insert, mode == 1 && key >> 2 == 0);
+                    if mode < 2 {
+                        assert!(seen.into_iter().all(|drawn| drawn));
+                    }
+                }
+            }
+        }
+        assert!(visited.into_iter().all(|v| v));
     }
 
     #[test]

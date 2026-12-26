@@ -847,6 +847,14 @@ impl World {
             return Err("too many noise, biome or feature lines".into());
         }
         let registry = registry::Registry::parse(&settings.blocks)?;
+        if (settings.surface != Surface::Cubes || settings.packed_terrain)
+            && registry.defs().any(|def| def.texture_variation.is_some())
+        {
+            return Err(
+                "Texture variation requires tiled faces: choose cubes and disable packed_terrain"
+                    .into(),
+            );
+        }
         if registry.has_solids() && settings.surface != Surface::Cubes {
             return Err(
                 "Data-defined solids require cubic terrain: choose cubes for the world surface"
@@ -2056,7 +2064,7 @@ impl World {
         let rules = light::LightRules::new(&self.registry, &self.palette);
         let levels = water::Levels::new(&self.registry);
         let family = self.registry.families();
-        let looks = Some(self.registry.looks()).filter(|l| !l.is_empty());
+        let looks = Some(self.registry.looks_at(self.seed)).filter(|l| !l.is_empty());
         let filters = self.registry.filters();
         let sun = self.settings.sun_direction.map(|c| c as f32);
         let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
@@ -2415,7 +2423,7 @@ impl World {
         let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
         let levels = water::Levels::new(&self.registry);
         let family = self.registry.families();
-        let looks = self.registry.looks();
+        let looks = self.registry.looks_at(self.seed);
         let looks = (!looks.is_empty()).then_some(looks);
         let array = (self.settings.texture_arrays && self.surface == Surface::Cubes)
             .then(|| self.registry.texture_layers())
@@ -4855,6 +4863,7 @@ impl Plugin for Voxel {
                     json!({"id": def.id, "name": def.name, "type": def.type_name,
                         "state": def.state.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json_map::Map<String, Value>>(),
                         "tags": def.tags, "layer": def.layer.name(), "textures": def.textures,
+                        "texture_variation": def.texture_variation,
                         "model": format!("{:?}", def.model)})
                 }).collect();
                 let types: Vec<Value> = world.registry.types().map(|t| {

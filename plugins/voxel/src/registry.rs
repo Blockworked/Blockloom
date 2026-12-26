@@ -15,6 +15,8 @@
 
 use blockloom_plugin_sdk::Value;
 use std::collections::BTreeMap;
+mod variation;
+pub use variation::Variation;
 
 /// A custom model for one block.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +69,8 @@ pub struct BlockDef {
     pub entity: Option<EntityDef>,
     /// Face textures picked by which neighbours join each face.
     pub appearance: Option<Appearance>,
+    /// Independent, isotropic art chosen at each cell from the world seed.
+    pub texture_variation: Option<Variation>,
     /// Linear color a see-through block tints sunlight with; light levels
     /// stay as they are, so this is only a look.
     pub transmit: Option<[f32; 3]>,
@@ -113,11 +117,22 @@ pub struct Looks {
     /// top, 2 bottom, 4 side).
     by_id: BTreeMap<crate::grid::Block, (Connect, u32, u8)>,
     types: BTreeMap<crate::grid::Block, u32>,
+    seed: u32,
+    varied: BTreeMap<crate::grid::Block, variation::Rule>,
 }
 
 impl Looks {
     pub fn is_empty(&self) -> bool {
-        self.by_id.is_empty()
+        self.by_id.is_empty() && self.varied.is_empty()
+    }
+
+    pub(crate) fn variation(
+        &self,
+        id: crate::grid::Block,
+        cell: [i32; 3],
+        face: &str,
+    ) -> Option<u8> {
+        Some(self.varied.get(&id)?.key(self.seed, cell, face))
     }
 
     /// The rule for one block's face, if it has a look there.
@@ -343,6 +358,7 @@ impl Registry {
         for def in self.by_id.values_mut() {
             if let Some(textures) = self.pack.textures(&def.name) {
                 def.textures = textures;
+                def.texture_variation = None;
             }
         }
     }
@@ -373,6 +389,7 @@ impl Registry {
                 random: Vec::new(),
                 entity: None,
                 appearance: None,
+                texture_variation: None,
                 transmit: None,
                 embed: None,
             })
@@ -411,6 +428,10 @@ impl Registry {
                 ));
             }
             for mut def in states {
+                if let Some(rule) = &def.texture_variation {
+                    rule.check(&def)
+                        .map_err(|why| format!("block {}: {why}", n + 1))?;
+                }
                 crate::solid::Binding::resolve(&mut def)
                     .map_err(|why| format!("block {}: {why}", n + 1))?;
                 if def.id == 0 {
@@ -485,6 +506,7 @@ impl Registry {
                 d.textures
                     .values()
                     .chain(d.appearance.iter().flat_map(|a| &a.tiles))
+                    .chain(d.texture_variation.iter().flat_map(|a| &a.tiles))
             })
             .collect();
         set.into_iter().cloned().collect()
@@ -501,7 +523,14 @@ impl Registry {
 
     /// The blocks with an appearance, for the mesher.
     pub fn looks(&self) -> Looks {
-        let mut looks = Looks::default();
+        self.looks_at(0)
+    }
+
+    pub(crate) fn looks_at(&self, seed: i64) -> Looks {
+        let mut looks = Looks {
+            seed: crate::worldgen::seed32(seed),
+            ..Default::default()
+        };
         let kinds: BTreeMap<&str, u32> = self
             .types
             .keys()
@@ -512,6 +541,9 @@ impl Registry {
             .zip(0..)
             .collect();
         for def in self.by_id.values() {
+            if let Some(rule) = &def.texture_variation {
+                looks.varied.insert(def.id, rule.rule());
+            }
             let Some(look) = &def.appearance else {
                 continue;
             };
@@ -609,6 +641,12 @@ fn parse_look(
     }
     if let Some(look) = v.get("appearance").filter(|a| !a.is_null()) {
         def.appearance = Some(parse_appearance(look)?);
+    }
+    if let Some(rule) = v.get("texture_variation") {
+        def.texture_variation = blockloom_plugin_sdk::serde_json::from_value(rule.clone())
+            .map_err(|why| {
+                format!("Invalid texture_variation ({why}): use faces, turns and tiles")
+            })?;
     }
     if v.get("model").is_some_and(|m| !m.is_null()) {
         def.model = parse_model(v, catalog)?;
@@ -861,6 +899,7 @@ fn parse_one(
         random: Vec::new(),
         entity: None,
         appearance: None,
+        texture_variation: None,
         transmit: None,
         embed: None,
     };

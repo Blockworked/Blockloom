@@ -437,3 +437,35 @@ restored the parked 20,795-byte checkpoint byte for byte.
 
 These checks used one machine and a staged development package. Test
 latency on a real network, dedicated hosting and distribution separately.
+
+## Tiled textures and seeded variation
+
+Use the signed dock [wall instructions](../plugins/voxel/samples/signed-dock/README.md#compare-texture-sampling).
+The Linux x64 development export with VOXEL `851659a7a3f2` used player
+`bfdc95bbd10d` for all four runs. Captures were at 960 by 720 under
+Vulkan with the same first-person camera, lighting and display settings.
+For the control, the same artwork ran in the earlier `69022df59e31`
+player without mipmaps. The view crosses x = 0.
+
+Mean absolute RGB change per consecutive frame on the 64 by 64 checker
+is in 8-bit channel values. The face-on window covered pixels [408,552)
+by [294,306) at 2.10 to 2.95 seconds into the retreat. The oblique
+window covered [512,569) by [281,298) at 0.12 to 1.22 seconds. Each
+window stayed within the gray art. Capture intervals averaged 16.7 to
+21.7 ms, so use these as motion checks, not a frame time benchmark.
+
+| Material | Face-on control | Face-on filtered | Oblique control | Oblique filtered |
+| --- | ---: | ---: | ---: | ---: |
+| Tile | 17.92 | 3.58 | 8.81 | 0.24 |
+| Array | 18.99 | 3.19 | 8.55 | 0.26 |
+
+The close fine-checker contrast stayed at 73.33 levels of standard
+deviation on both paths. H changed the empty recess by 103.5 levels
+and left the matching insert pixel-identical. On the seeded walls U
+and Y each reproduced the entire original or cut frame byte for byte.
+The CPU checks cover all 16 choices, every face, a slope, a cut and a
+part. The Vulkan readback tests reload a same-size green texture as a
+checker in layer one beside a green guard layer. This caught the
+level-zero-only refresh that striped the array and left stale mips.
+The stock sampler keeps nearest magnification. The pinned wgpu requires
+linear magnification for hardware anisotropy.

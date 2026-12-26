@@ -34,7 +34,7 @@ pub(crate) fn surface(world: &World, grid: &Grid, pivot: Point) -> Result<Surfac
     let rules = light::LightRules::new(&world.registry, &world.palette);
     let levels = water::Levels::new(&world.registry);
     let family = world.registry.families();
-    let looks = world.registry.looks();
+    let looks = world.registry.looks_at(world.seed);
     let textures = (world.settings.texture_arrays && world.surface == Surface::Cubes)
         .then(|| world.registry.texture_layers())
         .filter(|t| !t.is_empty() && t.len() <= MAX_TEXTURE_LAYERS);

@@ -187,6 +187,9 @@ def make(process, args):
     if args.lan:
         sh("set-multiplayer", settings={"enabled": True, "max_guests": 2, "announce": False})
         settings["max_pages"] = 36
+    if args.chart:
+        from chart import wall
+        inserts = wall(folder, settings, args.chart == "array", args.variation)
     sh("set-plugin-resource", resource=f"{PLUGIN}/world", payload=settings)
     result = sh("add-actor", shape="Capsule", name="Walker")
     actor = result["id"] if isinstance(result, dict) else result
@@ -249,6 +252,10 @@ def make(process, args):
             ("Cut two holes", "K", [stroke({"op": "remove", "cell": [-6, 0, 4]},
                                              {"op": "remove", "cell": [2, 0, 4]})]),
         ])
+    if args.chart:
+        bindings = [("Cut and insert", "H", [stroke(*inserts)]),
+                    ("Undo stroke", "U", [run("voxel_history", "undo")]),
+                    ("Redo stroke", "Y", [run("voxel_history", "redo")])]
     for index, (name, key, script) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -278,12 +285,18 @@ def main():
     parser.add_argument("--name", default="Signed dock")
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
     parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
+    parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
+    parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
     parser.add_argument("--camera", choices=["first", "third"], default="first")
     parser.add_argument("--far", type=int, choices=range(0, 9), default=0)
     args = parser.parse_args()
     if args.lan and args.control:
         parser.error("The LAN placement uses authored shapes: omit --control")
+    if args.chart and (args.control or args.lan):
+        parser.error("The test wall replaces the dock: omit --control and --lan")
+    if args.variation and not args.chart:
+        parser.error("Missing test wall: choose --chart array or --chart tile")
     if not (args.package / "plugin.json").is_file():
         parser.error("Missing sealed VOXEL package: point --package at the folder containing plugin.json")
     with subprocess.Popen([args.shell, "--no-state"], stdin=subprocess.PIPE,

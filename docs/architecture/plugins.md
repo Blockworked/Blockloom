@@ -890,7 +890,17 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `blocks` op lists blocks and types. The cube mesher groups faces
   by material and per-face texture (`top`, `bottom`, `side`, `all`). Planar
   UVs repeat once per cell at every voxel size. Partial faces show their
-  portion of the tile. Custom model overlays keep their authored UVs and
+  portion of the tile. For isotropic art on tiled cubic blocks, set
+  `"texture_variation":{"turns":true,"tiles":["rock2.png","rock3.png"]}`
+  in a block definition. The selector defaults to `"faces":["top"]`.
+  Include `"side"` or `"bottom"` explicitly. Use quarter turns, up to
+  three alternate paths in addition to the base, or both. The seed and
+  signed cell address set a four-bit key shared by the full face, cuts
+  and shaped pieces. An insert with the same rule gets the same choice.
+  A moving grid uses its local addresses. Only matching choices merge.
+  Keep directional art, connected edges, custom UVs, fluid, smooth terrain
+  and terrain packs on their own paths. A state can clear a rule with
+  `"texture_variation":null`. Custom model overlays keep their authored UVs and
   sampler. Registry names resolve everywhere a material does. Cubic assemblies
   and fracture debris batch the same per-face materials across sections.
   The lamp stays emissive and a wet pocket stays translucent. Decorative
