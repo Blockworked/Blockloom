@@ -4,6 +4,12 @@ Desktop builds, the web player, on-screen touch controls and Android devices. Sp
 
 ## Building a game
 
+An adapter can request a [project asset check](plugins.md) at build
+admission. Blockloom runs it in the matching trusted native player before
+writing an export. For a cross-build the check receives the destination
+triple. Execution and rendering on that destination still need separate
+verification.
+
 Build is not Export. Export writes a `.blockloom` file for somebody else's
 editor; Build makes a runnable folder and a ZIP somebody can share without
 Blockloom at all. Windows keeps the player and `game/` together. Linux adds a

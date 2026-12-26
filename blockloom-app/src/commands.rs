@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
+mod adapter_check;
 pub(crate) mod coedit;
 pub(crate) mod environments;
 pub(crate) mod materials;
@@ -2965,6 +2966,8 @@ pub(crate) fn run_project(
     };
     // Missing plugin data is a report, not a game that quietly does less.
     plugins::preflight_run(&s)?;
+    let checked_player =
+        adapter_check::validate(&s, build::host().map_or("unknown", |t| t.triple))?;
     physics::preflight(&project, s.project_dir(), "Play")?;
     flush_save(&mut s);
     // Built before the world is handed over, so a script that won't compile
@@ -2988,7 +2991,10 @@ pub(crate) fn run_project(
             project.world.mode,
             backend.clone(),
             s.embedded.clone(),
-            project_runtime_for(&s)?,
+            match checked_player {
+                Some(player) => Some(player),
+                None => project_runtime_for(&s)?,
+            },
             isolate_runtime(&s),
         )?);
         greet(&mut s);
@@ -3777,8 +3783,12 @@ pub(crate) fn prepare_build_game(
     if params.device.is_some() && !target.is_android() {
         return Err("Deploying to a device requires an Android target".to_string());
     }
+    let checked_player = adapter_check::validate(&s, target.triple)?;
     let engine_player = if build::is_host(target) {
-        project_runtime_for(&s)?
+        match checked_player {
+            Some(player) => Some(player),
+            None => project_runtime_for(&s)?,
+        }
     } else if let Some(open) = s.open.as_ref()
         && !crate::project_runtime::engine_crates(&open.plugins)?.is_empty()
     {

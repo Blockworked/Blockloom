@@ -2776,8 +2776,8 @@ impl Voxel {
             .ok_or_else(|| Error::new("the voxel world starts with the game; press Play first"))
     }
 
-    fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
-        let render_enabled = args["mode"].as_str() != Some("TwoD");
+    /// Reads project data without opening player saves or publishing a mesh.
+    fn project_world(&self, host: &Host, args: &Value) -> Result<(World, Vec<Value>), Error> {
         let settings = settings_of(host, args)?;
         let mut world = World::new(&settings).map_err(Error::new)?;
         if world.worldgen.highlands() {
@@ -2813,7 +2813,7 @@ impl Voxel {
         for (n, line) in settings.edits.iter().enumerate() {
             if let Err(why) = world.apply_edit(line) {
                 let message = format!("Voxel edit {} ({line}): {why}", n + 1);
-                if settings.persistent {
+                if settings.persistent || world.registry.has_solids() {
                     return Err(Error::new(format!(
                         "{message}. Fix this edit before playing"
                     )));
@@ -2821,6 +2821,13 @@ impl Voxel {
                 problems.push(json!({"effect": "error", "message": message}));
             }
         }
+        Ok((world, problems))
+    }
+
+    fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
+        let render_enabled = args["mode"].as_str() != Some("TwoD");
+        let (mut world, problems) = self.project_world(host, args)?;
+        let settings = world.settings.clone();
         world.preview = args["preview"].as_bool().unwrap_or(false);
         if settings.streamed
             && world.solid
@@ -3636,6 +3643,12 @@ impl Plugin for Voxel {
             assembly::poses(world, host);
         }
         let mut answer = match op {
+            "editor.check" => {
+                let (world, warnings) = self.project_world(host, &args)?;
+                return Ok(
+                    json!({"valid":true,"warnings":warnings,"solid_v1":world.registry.has_solids()}),
+                );
+            }
             "fracture" => {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
                 let b = [int(&args, "x2")?, int(&args, "y2")?, int(&args, "z2")?];

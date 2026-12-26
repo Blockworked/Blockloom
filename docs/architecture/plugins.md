@@ -57,6 +57,19 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `plugin_call`) and through the MCP `plugin-call` tool. A command's action is
   `add_component`, `set_field`, `set_resource`, `set_resource_field` or
   `module`. `StateDto.plugins` is the snapshot slot.
+- **Adapter checks**. A schema can opt in with `"preflight": ["world"]`,
+  naming resource IDs. When one of those resources exists,
+  `commands/adapter_check.rs` obtains the same trusted host player used
+  by Play and asks the adapter to check its own project resources. The
+  request includes the requested target triple. The child gets asset
+  reads only with the declared project storage capability. Its
+  `editor.check` must acknowledge `{"valid":true}` within 20 seconds.
+  VOXEL uses the same `project_world` loader as world startup, without
+  opening a checkpoint, ticking, generating meshes or installing bodies.
+  A data-defined solid also makes bad edit lines fatal on a nonpersistent
+  world. Other nonpersistent edit lists keep their legacy warnings.
+  A panel can name a typed asset widget with
+  `{"kind":"asset","resource":"world","field":"block_set"}`.
 - **Catalog and plugins panel**: every project can reach the Blockworked
   Community plugin catalog as the `blockworked` registry
   (`https://community.blockworked.com/api/catalog/v1/plugins`,

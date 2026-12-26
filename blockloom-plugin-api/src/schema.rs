@@ -1303,6 +1303,9 @@ impl BuildHookSchema {
 /// Everything one package contributes, as read from its `schemas/` files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Contributions {
+    /// Resources whose presence requests a read-only project check by this adapter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preflight: Vec<String>,
     #[serde(default)]
     pub hooks: Vec<HookSchema>,
     #[serde(default)]
@@ -1508,6 +1511,8 @@ pub enum PanelItem {
     /// A node canvas over a resource field holding a `GraphDef`, with the
     /// package's `nodes` as its catalogue.
     Graph { resource: String, field: String },
+    /// A project asset edited with the host widget for its declared kind.
+    Asset { resource: String, field: String },
     /// A form for a command's arguments with a button that runs it.
     Command {
         command: String,
@@ -1537,6 +1542,19 @@ impl PanelSchema {
                 }
                 PanelItem::Command { command, .. } if all.command(command).is_none() => {
                     return Err(format!("panel {}: unknown command {command}", self.name));
+                }
+                PanelItem::Asset { resource, field } => {
+                    let ty = all
+                        .resource(resource)
+                        .and_then(|r| r.fields.iter().find(|f| f.name == *field))
+                        .map(|f| &f.ty);
+                    if !matches!(ty,Some(FieldType::Asset{kind}) if kind!="any" && !kind.is_empty())
+                    {
+                        return Err(format!(
+                            "Invalid panel {}: choose a typed asset field for {resource}.{field}",
+                            self.name
+                        ));
+                    }
                 }
                 PanelItem::Graph { resource, field } => {
                     let Some(schema) = all.resource(resource) else {
@@ -1574,6 +1592,7 @@ impl PanelSchema {
 impl Contributions {
     /// Folds another schema file into this one.
     pub fn merge(&mut self, other: Contributions) {
+        self.preflight.extend(other.preflight);
         self.components.extend(other.components);
         self.resources.extend(other.resources);
         self.blocks.extend(other.blocks);
@@ -1614,6 +1633,14 @@ impl Contributions {
             schema.check_definition()?;
             if !records.insert(schema.type_id.as_str()) {
                 return Err(format!("two record types named {}", schema.type_id));
+            }
+        }
+        let mut checked = BTreeSet::new();
+        for name in &self.preflight {
+            if self.resource(name).is_none() || !checked.insert(name) {
+                return Err(format!(
+                    "Invalid preflight resource {name}: list each declared resource at most once"
+                ));
             }
         }
         let mut names = BTreeSet::new();
@@ -2450,5 +2477,41 @@ pub mod __private {
     /// A `show_if = "field=value"` value: JSON when it parses, else text.
     pub fn parse_value(text: &str) -> serde_json::Value {
         serde_json::from_str(text).unwrap_or_else(|_| serde_json::Value::String(text.to_string()))
+    }
+}
+
+#[test]
+fn preflight_and_asset_panels_require_declared_resources() {
+    use serde_json::json;
+    let mut base: Contributions = serde_json::from_value(json!({
+        "resources":[{"type_id":"map","display_name":"World","fields":[
+            {"name":"set","type":"asset","kind":"blockset"},
+            {"name":"title","type":"text"}
+        ]}]
+    }))
+    .unwrap();
+    assert!(
+        serde_json::to_value(&base)
+            .unwrap()
+            .get("preflight")
+            .is_none()
+    );
+    let extra = serde_json::from_value(json!({
+        "preflight":["map"],
+        "panels":[{"name":"models","title":"Models","items":[{"kind":"asset","resource":"map","field":"set"}]}]
+    })).unwrap();
+    base.merge(extra);
+    base.check_definition().unwrap();
+    for name in ["missing", "map"] {
+        base.preflight.push(name.into());
+        assert!(base.check_definition().unwrap_err().contains("preflight"));
+        base.preflight.pop();
+    }
+    for name in ["missing", "title"] {
+        base.panels[0].items[0] = PanelItem::Asset {
+            resource: "map".into(),
+            field: name.into(),
+        };
+        assert!(base.check_definition().unwrap_err().contains("typed asset"));
     }
 }

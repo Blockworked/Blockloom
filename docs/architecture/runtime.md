@@ -2,6 +2,15 @@
 
 The Game and scene views, simulation registration, per-frame cost, sound and cinematics. Split out of `CLAUDE.md`; the index there lists every page.
 
+## Project data checks
+
+The native player accepts `--test --check-adapter` for a read-only check
+before Play or Build. It registers only the engine modules linked at build
+time, reads one bounded JSON request on stdin and writes the result to
+stdout. It accepts no library or module paths. The host supplies project
+assets without a project or save store. This runs before world or renderer
+startup. See [Adapter checks](plugins.md).
+
 ## Game view
 
 `Backend::start_embedded` takes an `EmbeddedRuntime` host, and

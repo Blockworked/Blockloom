@@ -22,6 +22,11 @@
 // Bevy system queries and params are long by nature.
 #![allow(clippy::type_complexity)]
 
+#[cfg(all(
+    feature = "plugins",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+mod adapter_check;
 mod ai;
 #[cfg(target_os = "android")]
 pub mod android;
@@ -270,6 +275,13 @@ pub fn run_process() {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let args: Vec<String> = std::env::args().collect();
+            #[cfg(feature = "plugins")]
+            if args.get(1).is_some_and(|a| a == "--test")
+                && args.get(2).is_some_and(|a| a == "--check-adapter")
+            {
+                adapter_check::run();
+                return;
+            }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));
             }

@@ -1943,6 +1943,10 @@ fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
     let project = s
         .project()
         .ok_or("No project is open: open or create one on the Dashboard")?;
+    Ok(project_resources(project, plugin))
+}
+
+pub(super) fn project_resources(project: &Project, plugin: &str) -> Value {
     let resources: Vec<Value> = project
         .plugin_resources
         .iter()
@@ -1955,7 +1959,7 @@ fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({ "resources": resources }))
+    json!({ "resources": resources })
 }
 
 /// Runs `f` against `plugin`'s module, loading it on first use, then puts

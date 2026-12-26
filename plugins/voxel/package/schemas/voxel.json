@@ -1,4 +1,5 @@
 {
+  "preflight": ["world"],
   "resources": [
     {
       "type_id": "world",
