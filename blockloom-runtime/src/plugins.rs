@@ -958,6 +958,14 @@ fn choice_messages(world: &mut WorldPlugins, plugins: &[&str]) -> Vec<RuntimeMes
         .collect()
 }
 
+/// A player closing its window can bypass the editor's Stop command.
+#[cfg(feature = "plugins")]
+pub(crate) fn end_on_exit(mut exit: MessageReader<AppExit>, mut engine: NonSendMut<Engine>) {
+    if exit.read().next().is_some() {
+        end(&mut engine);
+    }
+}
+
 /// The run ends: tell the modules, then unload them.
 pub fn end(engine: &mut Engine) {
     #[cfg(feature = "plugins")]

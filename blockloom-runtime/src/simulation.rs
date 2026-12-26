@@ -78,7 +78,14 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     #[cfg(feature = "plugins")]
     app.init_resource::<crate::plugin_meshes::PluginMeshes>()
         .init_resource::<crate::plugin_joints::PluginJoints>()
-        .init_resource::<crate::pilot::PluginPilots>();
+        .init_resource::<crate::pilot::PluginPilots>()
+        .add_systems(
+            Last,
+            plugins::end_on_exit
+                .in_set(bevy::app::OnAppExitSystems)
+                .after(crate::performance::publish_update_split)
+                .after(crate::profile::sample),
+        );
     crate::module::register(app);
     crate::workbench::register_simulation(app);
     crate::encounters::register_simulation(app);

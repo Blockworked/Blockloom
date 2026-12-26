@@ -407,3 +407,90 @@ fn stroke_and_inverse_publish_only_their_two_holes_while_walking() {
         assert!(peak < 0.002, "{rate}: {control:?} {edited:?}");
     }
 }
+
+#[test]
+fn window_exit_saves_the_last_fixed_pose_before_the_periodic_save() {
+    use blockloom_plugin_api::manifest::Capability;
+    use blockloom_plugin_host::{
+        module::CodeModule,
+        native::NativeModule,
+        services::HostServices,
+        storage::{BlobStore, MemoryStore},
+        world::{Preloaded, WorldPlugins},
+    };
+    use std::{collections::BTreeSet, sync::Arc};
+    let store = Arc::new(MemoryStore::new());
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(rx, Mode::ThreeD);
+    engine.project.set_plugin_resource(PluginRecord::new(
+        ID,
+        "world",
+        1,
+        json!({
+            "preset":"empty","size":[16,16,16],"persistent":true,
+        }),
+    ));
+    let module = unsafe {
+        NativeModule::from_entry(
+            blockloom_voxel::blockloom_plugin_entry_v1,
+            BTreeSet::from([Capability::ProjectStorage]),
+            HostServices::new("0.0.1")
+                .with_save_store(store.clone())
+                .for_plugin(ID),
+        )
+    }
+    .unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../plugins/voxel/package/schemas/voxel.json"
+    ))
+    .unwrap();
+    let modules = WorldPlugins::with_modules(vec![Preloaded {
+        id: ID.into(),
+        module: CodeModule::Native(module),
+        hooks: serde_json::from_value(schema["hooks"].clone()).unwrap(),
+        blocks: vec![],
+    }])
+    .unwrap();
+    let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
+    app.update();
+    super::install(&mut app.world_mut().non_send_mut::<Engine>(), modules);
+    for (op, args) in [
+        ("set", json!({"x":3,"y":1,"z":4,"material":"stone"})),
+        (
+            "assemble",
+            json!({"x1":3,"y1":1,"z1":4,"x2":3,"y2":1,"z2":4,"label":"deck"}),
+        ),
+        (
+            "assembly_trip",
+            json!({"id":1,"dx":0,"dy":0,"dz":2,"turn":36,"seconds":2,"return_home":true}),
+        ),
+    ] {
+        act_for_test_scoped(&mut app, ID, op, args);
+    }
+    let stored = || -> Value {
+        let keys = store.list("").unwrap();
+        assert_eq!(keys.len(), 1);
+        serde_json::from_slice(&store.read(&keys[0].0).unwrap().unwrap()).unwrap()
+    };
+    let initial = stored();
+    assert_eq!(initial["assemblies"][0]["trip"]["elapsed"], 0.);
+    for _ in 0..20 {
+        app.update();
+    }
+    let last = query(&app, "world.save", json!({}))["state"].clone();
+    assert!(last["assemblies"][0]["trip"]["elapsed"].as_f64().unwrap() > 0.2);
+    assert_eq!(stored(), initial);
+    app.world_mut().non_send_mut::<Engine>().paused = true;
+    app.add_systems(
+        Last,
+        (|mut exit: MessageWriter<AppExit>| {
+            exit.write(AppExit::Success);
+        })
+        .before(bevy::app::OnAppExitSystems),
+    );
+    app.update();
+    assert!(!app.world().non_send::<Engine>().plugins.active());
+    assert_eq!(stored(), last);
+    app.update();
+    assert_eq!(stored(), last);
+}

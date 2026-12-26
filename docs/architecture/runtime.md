@@ -121,6 +121,12 @@ anyway.
 `BLOCKLOOM_RUNTIME=process` forces the child process and MJPEG preview on
 Linux and Windows too. macOS has no embedded world yet.
 
+A normal player exit runs `plugins::end_on_exit` in Bevy's
+`OnAppExitSystems` after presentation and profiling. Closing the last
+window or ending a timed run calls `world.stop` on any remaining modules.
+This gives persistent worlds their final poses even between autosaves.
+An editor Stop that already unloaded them leaves no second run to save.
+
 ## Scene view
 
 While nothing runs, the Game view is a scene view over the same world:

@@ -242,3 +242,18 @@ flow into x = 0 has level 1. Draining the original ID works once, and every
 cell in the 64 by 16 floor is dry within 256 single-update steps. A split
 test rejects two saved deadlines for the same pocket, then checks both
 halves of a valid deck keep the deadlines assigned to their own cells.
+
+## Closing the standalone window
+
+The native runtime test in `plugins/voxel_tests.rs` closes a paused
+game before the first periodic save. It checks storage from the same
+frame, including the moving assembly. It exercises the real VOXEL hook.
+
+In a fresh signed dock on Linux x64, GPUI Stop saved a trip 1.1 seconds
+out at z = 7.1. The export used the same prelinked player (SHA-256 prefix
+`e42aa10ed263`, adapter `7417ed6ac1d9`). A short profile exit saved the
+return leg at z = 7.2, velocity -1. After reopening and closing the
+window at home, the parked checkpoint again matched all 20,717 bytes.
+Starting a new trip and closing the window during the return leg saved
+z = 6.68333 and velocity -1 before the first 300-step autosave.
+This covers normal exits. A crash can still lose unsaved steps.
