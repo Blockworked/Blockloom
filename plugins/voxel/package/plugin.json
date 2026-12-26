@@ -3,7 +3,7 @@
   "id": "com.blockworked.voxel",
   "name": "Voxel",
   "web_assets": { "shared": ["assets/blocks", "assets/prefabs", "assets/textures", "assets/worlds", "assets/.local-pack"] },
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Infinite procedural worlds with editable noise, biomes and modular features, a JSON block registry with textures and custom models, chunk-stepped render distance with far LOD and pre-gen, and budgeted chunk generation. Optional Highlands terrain, and other engine plugins can run their own game on the world. An engine-tier plugin linked into the project's runtime.",
   "license": "AGPL-3.0-or-later",
   "engine": ">=0.0.1",
