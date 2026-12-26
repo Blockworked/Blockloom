@@ -613,6 +613,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `graphgen/bounds.rs` proves which boxes stay air. When a smaller stretch
   still needs sampling, `graphgen/cubic.rs` skips domains already proven
   empty across the larger stretch.
+  For synchronous collision checks, `Grid::generates_air` first reads any
+  cached page. On a miss, a box within eight aligned columns on each
+  horizontal axis can use `Graph::occupied_heights`. It generates those
+  64 columns with structures and props, caching one bit per height in
+  the section. A clear bit rules out every block at that height. Larger
+  queries and possible hits use exact pages. Edits stay separate and
+  changing the graph or seed clears both caches.
   `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
   every floor, and graph worlds fill from it, streamed or whole. The

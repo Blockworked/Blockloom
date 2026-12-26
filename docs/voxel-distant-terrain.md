@@ -325,6 +325,41 @@ sixth frame when a query slot was free, recording 145 baseline frames
 and 178 with the mobile renderer. Reads of WebGPU device limits fell
 from 419 to 45 per frame on average.
 
+### Collision checks during mobile rendering
+
+The terrain workers build distant meshes. A moving body still needs an
+immediate answer about the cells in its path. At 1x, even with the player
+at Y 110, the airships circling the sky islands were asking for terrain.
+An 8 by 8 by 8 box could generate a whole 32 by 32 by 32 page on the
+main thread. In an 18-second Pixel CPU profile, 10 of 13 game callbacks
+over 50 ms spent most of their samples in `Grid::generates_air`.
+
+A narrow query now checks 8 by 8 columns using the same generator as a
+full page. It caches a 32-bit [height mask](architecture/plugins.md)
+and falls back to the full page if a block could be in the box. A local
+check compared 16,265 boxes against 628 full pages around the three ship
+routes and nearby islands. It used the same seed, graph ID, 28 block
+definitions and 18 prefabs as the worker. All answers matched, including
+1,760 occupied boxes.
+
+In a repeat profile, all 393 air-query samples used the smaller fill.
+No game callback took over 50 ms. Two canvas frame intervals still did.
+These profiles use a 700 microsecond sampling interval and omit the
+first 100 ms of callbacks after starting the profiler. The initial
+profile preceded bloom binding reuse. Compare the unprofiled runs below
+to isolate the collision change.
+
+| Pixel 9 Pro, 1x | FPS | p95 | p99 | Worst | Over 50 ms | Over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Renderer only | 41.8 | 37.5 ms | 65.7 ms | 101.0 ms | 47 | 1 |
+| Renderer and height masks | 40.3 | 33.6 ms | 40.9 ms | 53.5 ms | 4 | 0 |
+
+Each row pools two more 25-second flights using the same 1x protocol.
+Both renderer-only runs preceded the mask runs. The four terrain workers
+finished 51 jobs per flight. Three replies fell just outside the timing
+window on the second renderer-only run. Individual averages ranged from
+38.4 to 44.8 FPS. The clearest gain here was fewer long gaps.
+
 ### Local fallback
 
 On the rendering thread a tile with sky islands took 60 to 230 ms.

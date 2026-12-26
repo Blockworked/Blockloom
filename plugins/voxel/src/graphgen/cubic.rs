@@ -278,6 +278,10 @@ impl Graph {
 
     /// One signed 32-cell page, props included.
     pub fn page(&self, seed: u32, page: [i32; 3]) -> Result<Page, String> {
+        self.page_with(seed, page, self.page_bounds()?)
+    }
+
+    fn page_bounds(&self) -> Result<Bounds, String> {
         let reach = self.reach();
         let far = reach.above().max(reach.below());
         if far > MAX_REACH {
@@ -292,13 +296,31 @@ impl Graph {
                 "a prop reaches {tall} cells up or down: keep props within {MAX_PROP_HEIGHT} cells of their anchor"
             ));
         }
-        let bounds = Bounds {
+        Ok(Bounds {
             reach,
             props: (lo as i32, hi as i32),
             pad: 0,
             with_props: true,
+        })
+    }
+
+    /// One bit per height where a square of columns holds any generated block.
+    pub(crate) fn occupied_heights(&self, seed: u32, origin: [i32; 3], width: i32) -> u32 {
+        const { assert!(SECTION == u32::BITS as i32) };
+        let Ok(bounds) = self.page_bounds() else {
+            return u32::MAX;
         };
-        self.page_with(seed, page, bounds)
+        let mut canvas = Canvas::new(origin, [width, SECTION, width], 1);
+        self.fill(seed, &mut canvas, bounds, &mut 0);
+        let mut mask = 0;
+        for plane in canvas.planes() {
+            for (y, row) in plane.enumerate() {
+                if row.iter().any(|id| *id != 0) {
+                    mask |= 1 << y;
+                }
+            }
+        }
+        mask
     }
 
     /// `page` with explicit bounds, so tests can pad or starve them.
@@ -763,6 +785,23 @@ mod tests {
         "props": [{"positions": {"type": "list", "points": [[1, 0]]}, "on": ["grass"], "chance": 1,
                    "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": 4, "radius": 2}}]}]
     }"#;
+
+    #[test]
+    fn occupied_heights_match_full_pages_across_a_tree_and_its_floor() {
+        let graph = parse(FLAT_TREE, 1, &blocks).unwrap();
+        for origin in [[-8i32, 0, -8], [0, 0, 0], [8, 0, 0], [-8, -32, 0]] {
+            let [x, y, z] = origin;
+            let page = graph
+                .page(1, origin.map(|v| v.div_euclid(SECTION)))
+                .unwrap();
+            let mask = graph.occupied_heights(1, origin, 8);
+            for h in 0..SECTION {
+                let occupied =
+                    (z..z + 8).any(|z| (x..x + 8).any(|x| page.get([x, y + h, z]).unwrap() != 0));
+                assert_eq!(mask & (1 << h) != 0, occupied, "{origin:?} at {h}");
+            }
+        }
+    }
 
     /// A tree across the corner of eight pages comes out the same from
     /// isolated pages as from a padded search, and a starved one misses it.
