@@ -739,10 +739,16 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   the `water_cast`, `water_at` and `submerged` ops (`water_distance`,
   `water_depth`, `submerged_fraction`) answer a ray, a point's depth and how
   much of a box is under. Streamed cube LODs draw fluid levels. The complete-cut path draws fluids as cubes.
-  `entities.rs` keeps block entities (`entity: {kind, slots, stack}`): made on
-  first use, dropped when their block changes with an `entity_broken` event
-  (`when a {kind} block is broken`); slots, data and pending ticks ride the
-  checkpoint. `graphgen.rs` is the `graph` preset: a `worldgen_file`
+  `entities.rs` keeps block entities (`entity: {kind, slots, stack}`).
+  Writes and the legacy `block_entity`, `block_data` and `item_count` queries
+  create a saved record on first use. Only recorded cells can report
+  `entity_broken` when they lose their kind. For hover or targeting, use
+  `inspect_block_entity` on the host. Its record holds `kind`, `data`,
+  `contents` text and an `items` list of optional item/count records. An
+  unused block has empty data and one null per declared slot even at the
+  entity limit. Missing definitions and conflicting kinds return an error.
+  Slots, data and pending ticks ride the checkpoint.
+  `graphgen.rs` is the `graph` preset: a `worldgen_file`
   (`.blockgen`, after Hytale's Worldgen V2, `docs/voxel-worldgen.md`) of
   biomes picked by `biome_map` ranges (or, in version 2, the nearest
   temperature by moisture rectangle) and blended over `transition`, each a

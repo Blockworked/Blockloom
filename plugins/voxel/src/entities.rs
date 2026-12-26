@@ -1,11 +1,11 @@
 //! Block entities: data that lives in one cell, such as a chest's slots.
 //!
-//! An entity is made the first time its cell is asked about and goes when
-//! the block under it changes, handing back what it held.
+//! Legacy queries and writes create a record. Inspection can read the
+//! declared slots before a record exists.
 
 use crate::grid::{Block, Grid};
 use crate::registry::{EntityDef, Registry};
-use blockloom_plugin_sdk::Value;
+use blockloom_plugin_sdk::{Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -100,6 +100,29 @@ impl Entities {
         self.by_cell.len()
     }
 
+    /// A snapshot must never reserve a row or repair a conflicting one.
+    pub(super) fn inspect(&self, cell: [i32; 3], block: Block) -> Result<Value, String> {
+        let def = self
+            .defs
+            .get(&block)
+            .ok_or("No block entity at this cell: choose a block with an entity definition")?;
+        let empty;
+        let entity = match self.peek(cell) {
+            Some(row) if row.kind == def.kind => row,
+            Some(_) => return Err(
+                "Block entity kind conflicts with the saved record: restore the matching block definition".into()
+            ),
+            None => {
+                empty = BlockEntity::empty(def);
+                &empty
+            }
+        };
+        Ok(
+            json!({"kind":entity.kind, "data":entity.data, "items":entity.items,
+            "contents":entity.contents()}),
+        )
+    }
+
     /// The entity at a cell, made fresh when the block there carries one.
     pub fn at(&mut self, cell: [i32; 3], block: Block) -> Result<&mut BlockEntity, String> {
         let def = self
@@ -114,11 +137,10 @@ impl Entities {
                 "a world holds at most {MAX_ENTITIES} block entities"
             ));
         }
-        Ok(self.by_cell.entry(cell).or_insert_with(|| BlockEntity {
-            kind: def.kind.clone(),
-            data: BTreeMap::new(),
-            items: vec![None; def.slots],
-        }))
+        Ok(self
+            .by_cell
+            .entry(cell)
+            .or_insert_with(|| BlockEntity::empty(def)))
     }
 
     pub fn stack_of(&self, block: Block) -> u32 {
@@ -169,6 +191,14 @@ impl Entities {
 }
 
 impl BlockEntity {
+    fn empty(def: &EntityDef) -> Self {
+        Self {
+            kind: def.kind.clone(),
+            data: BTreeMap::new(),
+            items: vec![None; def.slots],
+        }
+    }
+
     pub(crate) fn check(
         &self,
         registry: &Registry,
@@ -296,6 +326,45 @@ mod tests {
         let mut e = Entities::default();
         e.attach(&reg);
         (reg, e)
+    }
+
+    #[test]
+    fn inspection_at_capacity_can_read_both_stored_and_unclaimed_slots() {
+        let (_, mut e) = chest();
+        for i in 0..MAX_ENTITIES {
+            e.at([(i % 128) as i32, 0, (i / 128) as i32], 40).unwrap();
+        }
+        let next = [128, 0, 0];
+        let empty = e.inspect(next, 40).unwrap();
+        assert_eq!(empty["items"], json!([null, null, null]));
+        assert_eq!(empty["data"], json!({}));
+        assert_eq!(e.len(), MAX_ENTITIES);
+        assert!(e.at(next, 40).is_err());
+        e.at([0; 3], 40).unwrap().add("stick", 7, 10).unwrap();
+        assert_eq!(e.inspect([0; 3], 40).unwrap()["contents"], "stick x7");
+        assert_eq!(e.len(), MAX_ENTITIES);
+    }
+
+    #[test]
+    fn inspection_preserves_saved_slots_and_does_not_repair_or_expose_a_conflict() {
+        let (_, mut e) = chest();
+        let at = [-1, 0, 0];
+        e.at(at, 40)
+            .unwrap()
+            .set_data("label", "private".into())
+            .unwrap();
+        let before = e.peek(at).unwrap().clone();
+        let def = e.defs.get_mut(&40).unwrap();
+        def.slots = 1;
+        assert_eq!(
+            e.inspect(at, 40).unwrap()["items"],
+            json!([null, null, null])
+        );
+        e.defs.get_mut(&40).unwrap().kind = "other".into();
+        let why = e.inspect(at, 40).unwrap_err();
+        assert!(why.contains("conflicts") && !why.contains("private"));
+        assert!(e.inspect(at, 1).is_err());
+        assert_eq!(e.peek(at), Some(&before));
     }
 
     #[test]

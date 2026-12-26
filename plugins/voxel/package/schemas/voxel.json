@@ -3659,6 +3659,16 @@
       }
     },
     {
+      "name": "inspect_block_entity",
+      "summary": "Read data and slots without creating a saved record. Choose a terrain block with an entity.",
+      "args": [
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0}
+      ],
+      "action": {"do": "module", "op": "inspect_block_entity"}
+    },
+    {
       "name": "block_entity",
       "summary": "Answer a block entity's kind, data and slots.",
       "args": [
@@ -5478,6 +5488,33 @@
         }
       ],
       "command": "set_block_data"
+    },
+    {
+      "type_id": "inspect_block_entity",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "inspect block entity at x {x} y {y} z {z}",
+      "slots": [
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0}
+      ],
+      "command": "inspect_block_entity",
+      "returns": {
+        "type": "struct",
+        "fields": [
+          {"name": "kind", "type": "text"},
+          {"name": "data", "type": "map", "value": {"type": "opaque"}},
+          {"name": "contents", "type": "text"},
+          {"name": "items", "type": "list", "max_len": 256, "item": {
+            "type": "optional", "inner": {"type": "struct", "fields": [
+              {"name": "item", "type": "text"},
+              {"name": "count", "type": "int", "min": 1}
+            ]}
+          }}
+        ]
+      },
+      "help": "Read kind, data, contents and items with record fields. An untouched block has empty slots. Inspecting it leaves the save and break events alone. Use this on the host."
     },
     {
       "type_id": "block_data",

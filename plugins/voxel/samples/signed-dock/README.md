@@ -145,6 +145,19 @@ game, excluding the window frame. Compare each patch with its own
 midpoint between lit and unlit brightness. Check for samples in which
 only one side crossed its midpoint. Record the largest sample interval.
 
+## Inspect the locker
+
+Create a single-player copy with `--scanner --camera first --far 6`.
+Press Q. Only the teal marker should light up. The scanner checks
+the marker's kind and the orange locker's label with **inspect block
+entity**. Neither block needs a saved record yet.
+
+Press X once to label the locker `Pier` and put six ropes inside.
+Press Q again. Both lights should be on. The locker is the only
+saved entity, with four ropes in one slot and two in the other.
+Press Z to clear the lights. Stop, build the game and run it under
+the same user profile. Q should light both blocks again without X.
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

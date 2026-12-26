@@ -784,3 +784,19 @@ spanning the whole x range still visited most entries and took 0.427 /
 0.445 ms p95. Tests compare exact hits with the scan across signed
 seams, reversed bounds, flow, eviction, section replacement and reload.
 Rejected edits leave the saved state unchanged.
+
+## Inspecting a block
+
+Run `cargo test --locked -p blockloom-voxel --test voxel -- inspection::`.
+Compare the prior break, saved records and events after removing an
+untouched twin. Each legacy getter creates one record. Repeated inspection
+creates none. The native and portable modules return the same snapshots
+and saves before and after adding a label and six ropes. The unit test
+in `entities` also reads a new cell at the 16,384 record limit.
+
+With the signed dock scanner on Linux, GPUI Play lit just the marker
+and saved zero records on the first scan. Stocking and scanning lit
+both and saved one locker. After clearing the lights and exporting,
+the installed player and the export shared the same hash prefix
+`9d7625a72f3f`. Scanning and clearing in the export reproduced both
+Play saves byte for byte (20,410 and 20,376 bytes respectively).

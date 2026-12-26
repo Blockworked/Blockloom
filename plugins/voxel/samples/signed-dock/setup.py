@@ -87,6 +87,33 @@ def terrain(control):
     return edits
 
 
+def scanner():
+    def field(key, record):
+        return op("RecordField", key, record)
+
+    def when(condition, *body):
+        return {"type": "If", "condition": condition,
+                "body": [{"id": uuid.uuid4().hex, "kind": step} for step in body]}
+
+    marker = op("PluginRead", PLUGIN, "inspect_block_entity", -3, 1, 1)
+    locker = op("PluginRead", PLUGIN, "inspect_block_entity", 1, 1, 1)
+    data = field("data", locker)
+    scan = [
+        when(op("Eq", field("kind", marker), "sign"), run("set_voxel", -3, 2, 1, "glow")),
+        when(op("RecordHasField", "label", data),
+             when(op("Eq", field("label", data), "Pier"),
+                  run("set_voxel", 1, 2, 1, "glow")),
+             {"type": "Say", "text": op("Join", field("label", data),
+                                        op("Join", " holds ", field("contents", locker)))}),
+    ]
+    return [
+        ("Scan marker and locker", "Q", scan),
+        ("Label and stock locker", "X", [run("set_block_data", "label", 1, 1, 1, "Pier"),
+                                          run("add_items", 6, "rope", 1, 1, 1)]),
+        ("Clear scanner lights", "Z", [run("set_voxel", x, 2, 1, "air") for x in (-3, 1)]),
+    ]
+
+
 def flight(vertical):
     def enable(kind, active):
         return {"type": kind, "property": "Enabled", "value": slot(int(active))}
@@ -228,6 +255,14 @@ def make(process, args):
                         "layer": "translucent", "fluid": {"rate": 4}}),
         ]
         settings["ticks"] = args.ticks
+    if args.scanner:
+        settings["blocks"].extend([
+            json.dumps({"name": "marker", "id": 50, "color": "#20978E",
+                        "entity": {"kind": "sign", "slots": 0}}),
+            json.dumps({"name": "locker", "id": 51, "color": "#D76424",
+                        "entity": {"kind": "chest", "slots": 2, "stack": 4}}),
+        ])
+        settings["edits"].extend(["set -3 1 1 marker", "set 1 1 1 locker"])
     if args.lan:
         sh("set-multiplayer", settings={"enabled": True, "max_guests": 2, "announce": False})
         settings["max_pages"] = 36
@@ -333,6 +368,8 @@ def make(process, args):
         bindings.append(("Cut bridge", "K", [stroke({"op": "remove", "cell": [0, 2, -5]})]))
     if args.lighting:
         bindings.append(("Light the seam", "I", [stroke(*lamp([-1, 1, 2]))]))
+    if args.scanner:
+        bindings.extend(scanner())
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -368,6 +405,7 @@ def main():
     parser.add_argument("--survey", action="store_true", help="Fly across signed sections and return to the dock")
     parser.add_argument("--bridge", action="store_true", help="Send a courier across an editable bridge")
     parser.add_argument("--lighting", action="store_true", help="Test an embedded lamp across a seam at dusk")
+    parser.add_argument("--scanner", action="store_true", help="Inspect a marker and a locker without creating records")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -383,6 +421,8 @@ def main():
         parser.error("The bridge uses stroke history: omit --control")
     if args.lighting and (args.control or args.chart):
         parser.error("The lamp uses the custom dock: omit --control and --chart")
+    if args.scanner and (args.control or args.chart or args.lan):
+        parser.error("The locker needs a free dock cell: omit --control, --chart and --lan")
     if args.chart and (args.control or args.lan or args.survey or args.bridge):
         parser.error("The test wall replaces the dock: omit --control, --lan, --survey and --bridge")
     if args.variation and not args.chart:

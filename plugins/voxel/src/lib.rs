@@ -3548,6 +3548,11 @@ impl Plugin for Voxel {
             .is_some_and(|w| w.sync.replica.is_some());
         if replica {
             match op {
+                "inspect_block_entity" => {
+                    return Err(Error::bad_argument(
+                        "Block inventories live on the host: inspect this cell there",
+                    ));
+                }
                 "hook.poses" | "hook.tick" => return Ok(json!({"effects":[]})),
                 "sync.apply" | "world.preview" | "world.save" | "world.stop" | "hook.stream"
                 | "stream" | "render" | "distant" | "ranges" | "stream_stat" | "get"
@@ -4233,6 +4238,15 @@ impl Plugin for Voxel {
                     json!({"step":world.ticks.now,"queued":world.ticks.len(),"waiting":world.ticks.waiting(),
                     "entities":world.entities.len(),"value":world.ticks.len()}),
                 )
+            }
+            "inspect_block_entity" => {
+                let at = cell(&args)?;
+                let world = self.world()?;
+                let snapshot = world
+                    .entities
+                    .inspect(at, world.grid.get(at))
+                    .map_err(Error::bad_argument)?;
+                Ok(json!({"value":snapshot}))
             }
             "block_entity" => {
                 let at = cell(&args)?;

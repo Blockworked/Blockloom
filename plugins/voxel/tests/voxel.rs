@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 
 const ID: &str = "com.blockworked.voxel";
 mod common;
+#[path = "voxel/inspection.rs"]
+mod inspection;
 use common::build_wasm;
 
 fn package_dir() -> PathBuf {
@@ -141,7 +143,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 59);
+    assert_eq!(blocks().len(), 60);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -169,6 +171,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "add_items",
         "take_items",
         "item_count",
+        "inspect_block_entity",
         "set_block_data",
         "block_data",
         "last_broken_entity",
