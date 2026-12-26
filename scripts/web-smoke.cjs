@@ -102,18 +102,34 @@ function fail(message) {
   };
   const before = await actors();
   if (args.includes("--doorways")) {
+    // The same relay runs in pixels in 2D and metres in 3D.
+    let home;
+    let crate;
+    const near = (value, target, span) => Math.abs(value - target) < Math.abs(span) * 0.05;
+    const retracted = (s) => near(s.Player[0], home.Player[0], home.Hall[0] - home.Player[0]);
     const waitFor = async (where, reached, start = false) => {
       const deadline = Date.now() + 60000;
       let retry = 0;
       while (Date.now() < deadline && !errors().length) {
         await checkPlayer();
-        const state = Object.fromEntries(Object.values(await actors()).map((a) => [a.name, a.position]));
+        const all = await actors();
+        const crates = Object.keys(all).filter((id) => all[id].name === "Crate");
+        if (crates.length > 1 || (crate !== undefined && crates[0] !== crate)) {
+          fail("expected the same single crate at " + where + ", got " + JSON.stringify(crates));
+        }
+        const state = Object.fromEntries(Object.values(all).map((a) => [a.name, a.position]));
+        if (!state.Hall || !state.Shaft || !state.Player || !state.Return || !state.Crate) {
+          await page.waitForTimeout(100);
+          continue;
+        }
+        home ??= state;
+        crate ??= crates[0];
         if (reached(state)) {
           console.log("web smoke: " + where, state.Crate);
           return;
         }
         // Warm-up may still hold the green flag when the first press arrives.
-        if (start && state.Player?.[0] < -323 && Date.now() >= retry) {
+        if (start && retracted(state) && Date.now() >= retry) {
           await page.keyboard.press("d", { delay: 200 });
           retry = Date.now() + 3000;
         }
@@ -122,11 +138,18 @@ function fail(message) {
       dump();
       fail("never reached " + where);
     };
-    await waitFor("crate in shaft", (s) => s.Crate?.[0] > 190 && s.Crate[1] > -100, true);
-    await page.keyboard.press("a", { delay: 200 });
-    await waitFor("teal paddle retracted", (s) => s.Player?.[0] < -300);
-    await page.keyboard.press("s", { delay: 200 });
-    await waitFor("crate back in hall", (s) => s.Crate?.[0] < -100);
+    for (let pass = 0; pass < 2; pass++) {
+      await waitFor("crate in shaft", (s) =>
+        near(s.Crate[0], s.Shaft[0], s.Shaft[0] - s.Hall[0]) && s.Crate[1] > s.Shaft[1], true);
+      await page.keyboard.press("a", { delay: 200 });
+      await waitFor("teal paddle retracted", retracted);
+      await page.keyboard.press("s", { delay: 200 });
+      await waitFor("crate back in hall", (s) =>
+        s.Crate[0] < s.Hall[0] && near(s.Crate[1], s.Hall[1], home.Return[1] - s.Shaft[1]));
+      await page.keyboard.press("w", { delay: 200 });
+      await waitFor("violet paddle retracted", (s) =>
+        near(s.Return[1], home.Return[1], home.Return[1] - s.Shaft[1]));
+    }
   } else if (moves !== undefined) {
     const id = Object.keys(before).find((id) => before[id].name === moves);
     if (!id) fail(`no actor called ${moves}: ${JSON.stringify(before)}`);
