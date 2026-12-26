@@ -257,6 +257,13 @@ impl Plugins {
         self.source = fresh.source;
         self.id = fresh.id;
         self.draft = fresh.draft;
+        self.rebind_forms(cx);
+        self.panels.graphs.clear();
+        self.load_graphs(cx);
+    }
+
+    // Property controls subscribe to focus events in the window that first drew them.
+    fn rebind_forms(&self, cx: &mut Context<Self>) {
         for entity in self.records.views().chain(self.panels.views()) {
             entity.update(cx, |view, cx| {
                 *view = picker::form(
@@ -268,11 +275,13 @@ impl Plugins {
                 cx.notify();
             });
         }
-        self.panels.graphs.clear();
-        self.load_graphs(cx);
     }
 
     pub(super) fn panel_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let id = window.window_handle().window_id();
+        if self.panel_window.replace(id).is_some_and(|old| old != id) {
+            self.rebind_forms(cx);
+        }
         let width = if self.leaf_width > 0. {
             self.leaf_width
         } else {

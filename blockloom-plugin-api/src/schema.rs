@@ -1521,10 +1521,45 @@ pub enum PanelItem {
         command: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         label: String,
+        /// Pair this preview with one board command on the same panel.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        preview_of: String,
     },
 }
 
 impl PanelSchema {
+    fn check_preview(&self, all: &Contributions, preview: &str, board: &str) -> Result<(), String> {
+        let pair = [preview, board].map(|name| {
+            let command = all.command(name)?;
+            let mut items = self
+                .items
+                .iter()
+                .filter(|item| matches!(item, PanelItem::Command {command,..} if command == name));
+            let PanelItem::Command { preview_of, .. } = items.next()? else {
+                return None;
+            };
+            if items.next().is_some()
+                || (name == board && !preview_of.is_empty())
+                || !matches!(command.action, CommandAction::Module { .. })
+                || !command
+                    .args
+                    .iter()
+                    .any(|arg| arg.name == "text" && matches!(arg.ty, FieldType::Text { .. }))
+            {
+                return None;
+            }
+            command.args.iter().find_map(|arg| match &arg.ty {
+                FieldType::Asset { kind } if arg.name == "file" => Some(kind),
+                _ => None,
+            })
+        });
+        if pair[0].is_none() || pair[0] != pair[1] || self.items.iter().filter(|item|
+            matches!(item, PanelItem::Command {preview_of,..} if preview_of == board)).count()!=1 {
+            return Err(format!("Invalid preview {preview} on {}: pair two unique module commands with matching file and text fields",self.name));
+        }
+        Ok(())
+    }
+
     fn check_definition(&self, all: &Contributions) -> Result<(), String> {
         validate_type_id(&self.name)?;
         if self.title.trim().is_empty() {
@@ -1545,6 +1580,13 @@ impl PanelSchema {
                 }
                 PanelItem::Command { command, .. } if all.command(command).is_none() => {
                     return Err(format!("panel {}: unknown command {command}", self.name));
+                }
+                PanelItem::Command {
+                    command,
+                    preview_of,
+                    ..
+                } if !preview_of.is_empty() => {
+                    self.check_preview(all, command, preview_of)?;
                 }
                 PanelItem::Asset { resource, field } => {
                     let ty = all
@@ -2524,6 +2566,43 @@ fn editor_queries_opt_in_by_declared_module_command() {
         );
         base.editor_queries.pop();
     }
+}
+
+#[test]
+fn preview_pairs_belong_to_one_board_and_one_form() {
+    use serde_json::json;
+    let command = |name: &str| {
+        json!({"name":name,"summary":"Query","args":[
+        {"name":"file","type":"asset","kind":"blockgen"},{"name":"text","type":"text"}
+    ],"action":{"do":"module","op":name}})
+    };
+    let doc = json!({"commands":[command("map"),command("graph"),command("other")],
+        "panels":[{"name":"tools","title":"Tools","items":[
+            {"kind":"command","command":"map","preview_of":"graph"},
+            {"kind":"command","command":"graph"}]}]});
+    let check = |input| {
+        serde_json::from_value::<Contributions>(input)
+            .unwrap()
+            .check_definition()
+    };
+    check(doc.clone()).unwrap();
+    for (pointer, bad) in [
+        ("/panels/0/items/0/preview_of", json!("other")),
+        ("/panels/0/items/0/preview_of", json!("map")),
+        ("/panels/0/items/1/command", json!("map")),
+        ("/commands/0/args/0/kind", json!("png")),
+        ("/commands/1/args/1/name", json!("draft")),
+    ] {
+        let mut data = doc.clone();
+        *data.pointer_mut(pointer).unwrap() = bad;
+        assert!(check(data).unwrap_err().contains("Invalid preview"));
+    }
+    let mut data = doc;
+    data["panels"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"command","command":"other","preview_of":"graph"}));
+    assert!(check(data).unwrap_err().contains("Invalid preview"));
 }
 
 #[test]

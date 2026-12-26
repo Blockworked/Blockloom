@@ -844,3 +844,39 @@ P removed the cap and tree, two Undos restored them and two Redos removed
 them again. After the F flight the hole and cut stayed visible. The
 standalone game reopened those edits and closed with the same 3,868
 bytes in its version 5 save, including 127 air overrides on three pages.
+
+### Saved graphs and unsaved edits
+
+Three files named `hills.blockgen` live in Beach, Meadow and Twin. The
+project uses Beach. Twin is a byte copy of Meadow. For seed 7, sample
+X and Z from -4 through 3 and a slice at Z 0 from Y 8 through 15.
+
+| Selection | Generator | Heights | Top |
+| --- | --- | --- | --- |
+| World default or saved Beach | `d26527ac60758874` | 10 to 13 | sand (4) |
+| Meadow or Twin | `39a1936240aab20c` | 18 to 21 | grass (3) |
+| Meadow with base 25, draft or pasted | `2f0c7f6927b09ebd` | 23 to 26 | grass (3) |
+
+In the original editor, selecting Beach after changing Meadow still
+drew grass. Opening the other graph also let Undo put a Meadow value
+under Beach. In the updated Linux editor with packaged player
+`f8f0da0e7200`, detach World generation, change Meadow's base from 20
+to 25 and click Set values without pressing Enter. Blank and explicit
+Beach previews both drew sand. Preview this draft drew grass and
+identified Meadow. Pasting the same text into Graph allowed inspection
+only. Removing Twin between selection and Run cleared the old picture.
+
+Opening Beach while the edit was pending was refused. Undo restored
+Meadow's 20. Adding one newline to Meadow on disk blocked Save draft.
+After restoring the original bytes and repeating the edit, only
+Meadow's base changed, even with Beach selected in the File picker.
+The queries left all seven assets and the save directory unchanged.
+Play still used Beach. The 64 heights, 64 surface materials and all
+64 slice cells agreed with the preview and the earlier installed game.
+
+The first enlarged slice blurred the one-cell sand layer. With player
+`c851bf2abe9f` and the matching editor, the picture requests nearest
+sampling. In the same 753-pixel-wide view, a vertical sample 82 pixels
+from the left (rows 8 through 669) went from 188 colors to five. The
+two boundary pixels still blend. All 64 centers matched the three
+materials in Play and all 192 readings matched the earlier run.

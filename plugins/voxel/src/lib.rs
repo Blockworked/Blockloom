@@ -3366,9 +3366,9 @@ impl Voxel {
 
 /// The `.blockgen` draft a worldgen op works on: the editor's unsaved
 /// `text`, else the named `file` (or the world's `worldgen_file`) as saved.
-fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<String, Error> {
+fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<(String, Value), Error> {
     if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
-        return Ok(text.to_string());
+        return Ok((text.to_string(), json!({"kind":"text"})));
     }
     let file = args["file"]
         .as_str()
@@ -3379,7 +3379,8 @@ fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<String, 
             "name a .blockgen file: this world has no worldgen_file",
         ));
     }
-    read_asset(host, file).map_err(Error::bad_argument)
+    let text = read_asset(host, file).map_err(Error::bad_argument)?;
+    Ok((text, json!({"kind":"file","file":file})))
 }
 
 fn read_asset(host: &Host, path: &str) -> Result<String, String> {
@@ -4695,9 +4696,12 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                let (text, source) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
                 let prefabs = load_prefabs(host, &text).map_err(Error::bad_argument)?;
-                graph_preview::answer(world, &text, &prefabs, &args).map_err(Error::bad_argument)
+                let mut answer = graph_preview::answer(world, &text, &prefabs, &args)
+                    .map_err(Error::bad_argument)?;
+                answer["source"] = source;
+                Ok(answer)
             }
             "worldgen.catalog" => Ok(graph_catalog::to_json()),
             "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
@@ -4710,7 +4714,7 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let mut text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                let (mut text, origin) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
                 if op == "worldgen.set" {
                     let path = args["path"].as_str().unwrap_or("");
                     let spelled = args["value"]
@@ -4757,8 +4761,12 @@ impl Plugin for Voxel {
                     }
                 }
                 if op != "worldgen.outline" {
-                    answer["text"] = json!(text);
+                    answer["text"] = text.into();
+                } else if origin["kind"] == "file" {
+                    // Save compares these exact bytes against the asset under the project lock.
+                    answer["source_text"] = text.into();
                 }
+                answer["source"] = origin;
                 // How the editor sets a value on a card, and where it saves.
                 let file = args["file"]
                     .as_str()

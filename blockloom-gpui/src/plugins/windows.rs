@@ -115,7 +115,7 @@ impl Editor {
                         "Unsaved edits to {record} in {label}: save or revert before running this command."
                     ));
                 }
-                if !call.is_edit()
+                if call.inherits_draft()
                     && args["args"]["text"] == ""
                     && let Some(draft) = panel.panels.draft_of(plugin, &name)
                 {

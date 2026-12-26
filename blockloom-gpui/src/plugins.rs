@@ -10,6 +10,7 @@ mod graphs;
 mod model;
 mod panels;
 pub(crate) mod picker;
+mod preview;
 mod records;
 #[path = "../../plugins/voxel/src/solid_format.rs"]
 mod solid_format;
@@ -78,6 +79,7 @@ pub(crate) struct Plugins {
     assets: Option<Entity<crate::assets::Assets>>,
     dialog_width: f64,
     leaf_width: f64,
+    panel_window: Option<WindowId>,
     panels: panels::Panels,
     mode: Mode,
     panel_locations: HashMap<PanelKey, crate::workspace::PanelLocation>,
@@ -174,6 +176,7 @@ impl Plugins {
             assets: None,
             dialog_width: width,
             leaf_width: 0.,
+            panel_window: None,
             kit,
             records: records::Records::new(width, cx),
             panels: panels::Panels::default(),
@@ -292,6 +295,11 @@ impl Plugins {
 
     fn send(&mut self, request: Request, cx: &mut Context<Self>) {
         let (command, args) = tagged(&mut self.pending, request);
+        if let Some(token) = args["_plugins"].as_u64()
+            && let Some(Request::Panel(call)) = self.pending.get(&token)
+        {
+            self.panels.submitted(call, token);
+        }
         cx.emit(Action::Request(command, args));
     }
 
@@ -410,6 +418,15 @@ impl Plugins {
         let Some(request) = self.pending.remove(&token) else {
             return;
         };
+        if let Request::Panel(call) = &request
+            && !self.panels.accepts(call, token, &self.folder)
+        {
+            if call.is_edit() {
+                self.board_failed(&call.name());
+            }
+            cx.notify();
+            return;
+        }
         let edit = match &request {
             Request::Panel(call) if call.is_edit() => Some(call.name()),
             _ => None,
@@ -471,7 +488,8 @@ impl Plugins {
                         Request::Create(plugin) => self.created(plugin, &value, cx)?,
                         Request::Panel(call) => {
                             match panels::picture(&value)? {
-                                Some(picture) => {
+                                Some(mut picture) => {
+                                    picture.caption = call.caption(token, &value)?;
                                     self.panels.pictures.insert(call.name(), picture);
                                 }
                                 None => {

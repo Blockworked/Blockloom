@@ -601,10 +601,26 @@ them by compiling the graph once without each member and comparing, up to
 1024 trial compiles per graph (past that, the rest count). Array order and
 seed spelling still count: `"seed": 1` and `"seed": 1.0` fold differently.
 
-A live view takes a fresh request token for every edit, undo or teleport,
-and installs a reply only if its token and generator id are the newest, so
-a slow reply to an older graph never replaces a newer picture, even when
-undo brings the same graph back.
+### Choose what to preview
+
+In the desktop World generation panel, choose a file under **Preview**.
+Leave File empty for the world's saved graph. Run samples that file even
+if **Graph** has unsaved edits. Pasting nonempty Text overrides File.
+Clear Text to go back to the saved file. A graph opened from pasted text
+is read-only because it has no verified save target.
+
+To try an edit, open a saved file under **Graph**, choose a card, change
+its fields and click **Set values**. Choose **Preview this draft** on the
+board. It uses the Preview settings without changing File or Text. Look
+under Preview for the new picture and its caption. The caption records
+the run number, source, actual bounds, seed and generator. The last
+picture can still describe earlier settings. Running Preview again clears
+it, including when the requested asset is missing.
+
+Save or discard edits before opening another graph. Undo belongs to the
+file you opened. If another editor changes or moves that file, Save draft
+leaves the file alone and keeps your draft. Record the changes you need,
+discard the draft and open the current file to reapply them.
 
 `sample_box` and `sample_map` build preview boxes, vertical slices and
 overhead maps from the same cubic pages, so they agree with generation
@@ -618,7 +634,11 @@ height and top block of every column in `x0..x1` by `z0..z1`) or a `slice`
 (the cells of `x0..x1` by `y0..y1` at `z`, rows top down), plus a color and
 name for every block it shows. It samples a fresh grid with the world's
 own bounds, so it works below zero, and never touches the live world or its
-saves. An answer holds at most 65,536 columns or cells. The test
+saves. The answer identifies the actual source in `source.kind` (`file`
+with a resolved `source.file`, or `text`). The inclusive `bounds` label
+describes the clipped region. Editor run numbers are independent of the
+plugin's caller-supplied token. Cell pictures ask for nearest sampling
+when enlarged. An answer holds at most 65,536 columns or cells. The test
 `plugins/voxel/tests/edit_terrain.rs` checks that a draft with taller
 meadow hills previews exactly what Play then builds, that the dunes stay
 put, that undo and a layout-only reformat give back the old generator id,

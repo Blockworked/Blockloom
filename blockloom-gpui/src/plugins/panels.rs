@@ -1,5 +1,5 @@
 //! Host declared text, resource forms and command buttons without loading plugin UI code.
-use super::{Page, Plugins, Request, frame, records, rows, text, view::heading};
+use super::{Page, Plugins, Request, frame, preview, records, rows, text, view::heading};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
@@ -14,6 +14,7 @@ const MAX_PICTURE_EDGE: u64 = 1024;
 
 /// A picture a command answered with, drawn under its Run button.
 pub(super) struct Picture {
+    pub(super) caption: Option<String>,
     image: Arc<RenderImage>,
     width: u32,
     height: u32,
@@ -27,11 +28,27 @@ pub(super) fn picture(answer: &Value) -> Result<Option<Picture>, String> {
     };
     let bad = "The command answered with a picture the editor can't draw.";
     let frame = image::RgbaImage::from_raw(width, height, bgra).ok_or(bad)?;
+    let frame = if answer["picture"]["sampling"] == "nearest" {
+        cell_image(frame)
+    } else {
+        frame
+    };
     Ok(Some(Picture {
+        caption: None,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(frame)])),
         width,
         height,
     }))
+}
+
+// GPUI filters enlarged images. Repeat each cell at an integer scale before fitting the panel.
+fn cell_image(frame: image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = frame.dimensions();
+    let scale = MAX_PICTURE_EDGE as u32 / w.max(h);
+    if scale < 2 {
+        return frame;
+    }
+    image::imageops::resize(&frame, w * scale, h * scale, image::imageops::Nearest)
 }
 
 /// A picture's size and its pixels as GPUI takes them, in BGRA.
@@ -92,6 +109,12 @@ fn command_form(state: &Value, panel: &Value, index: usize) -> Option<PropertyFo
     Some(PropertyForm::new(fields, args))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Restore {
+    Undo,
+    Discard,
+}
+
 #[derive(Debug)]
 pub(super) struct Call {
     panel: Value,
@@ -99,6 +122,8 @@ pub(super) struct Call {
     args: Value,
     /// Another command of the same plugin, run for this item's board.
     command: Option<String>,
+    scope: Option<Box<preview::Scope>>,
+    pub(super) restore: Option<Restore>,
 }
 
 impl Call {
@@ -108,6 +133,8 @@ impl Call {
             index,
             args,
             command: None,
+            scope: None,
+            restore: None,
         }
     }
 
@@ -125,6 +152,26 @@ impl Call {
         self.command.is_some()
     }
 
+    pub(super) fn inherits_draft(&self) -> bool {
+        !self.is_edit() && !preview::paired(&self.panel, self.index)
+    }
+
+    pub(super) fn board_preview(&self) -> Option<usize> {
+        preview::preview_for(&self.panel, self.index)
+    }
+
+    pub(super) fn source<'a>(&self, value: &'a Value) -> Result<Option<&'a str>, String> {
+        preview::source(&self.args, value)
+    }
+
+    pub(super) fn caption(&self, token: u64, answer: &Value) -> Result<Option<String>, String> {
+        if preview::board_for(&self.panel, self.index).is_none() {
+            return Ok(None);
+        }
+        let revision = self.scope.as_ref().and_then(|s| s.draft.as_ref());
+        preview::caption(token, &self.args, answer, revision).map(Some)
+    }
+
     pub(super) fn origin(&self) -> (Value, usize) {
         (self.panel.clone(), self.index)
     }
@@ -139,6 +186,10 @@ impl Call {
 
     pub(super) fn current(&self, state: &Value) -> bool {
         state["running"] != true
+            && self
+                .scope
+                .as_ref()
+                .is_none_or(|s| s.project == std::path::Path::new(text(&state["project_path"])))
             && state["paused"] != true
             && rows(&state["plugins"]["panels"]).contains(&self.panel)
             && command_form(state, &self.panel, self.index).is_some()
@@ -154,6 +205,8 @@ impl Call {
 }
 
 struct Draft {
+    version: u64,
+    latest: u64,
     view: Entity<StitchPropertyForm>,
     _edits: Subscription,
 }
@@ -174,11 +227,41 @@ pub(super) struct Panels {
 }
 
 impl Panels {
+    pub(super) fn submitted(&mut self, call: &Call, token: u64) {
+        if let Some(scope) = &call.scope
+            && let Some(draft) = self.drafts.get_mut(&(scope.panel, call.index))
+        {
+            draft.latest = token;
+            self.pictures.remove(&call.name());
+        }
+    }
+
+    pub(super) fn accepts(&self, call: &Call, token: u64, folder: &std::path::Path) -> bool {
+        let Some(scope) = &call.scope else {
+            return true;
+        };
+        let Some(form) = self.drafts.get(&(scope.panel, call.index)) else {
+            return false;
+        };
+        !self.playing
+            && self.selected == scope.panel
+            && self.definitions.get(scope.panel) == Some(&call.panel)
+            && scope.matches(folder, form.version, form.latest, token, |rev| {
+                self.boards
+                    .get(&rev.board)
+                    .is_some_and(|board| board.matches(rev))
+            })
+    }
+
     pub(super) fn views(&self) -> impl Iterator<Item = &Entity<StitchPropertyForm>> {
         self.drafts
             .values()
             .map(|draft| &draft.view)
             .chain(self.boards.values().flat_map(|b| b.values()))
+            .chain(self.graphs.values().filter_map(|slot| match slot {
+                super::graphs::Slot::Ready(graph) => graph.params.as_ref(),
+                super::graphs::Slot::Broken(_) => None,
+            }))
             .chain(self.solids.values().filter_map(super::solids::Slot::form))
     }
 
@@ -239,8 +322,16 @@ impl Plugins {
                         self.records.width - 28.,
                     )
                 });
-                let edits = cx.subscribe(&view, |_, source, event: &PropertyEvent, cx| {
+                let edits = cx.subscribe(&view, |this, source, event: &PropertyEvent, cx| {
                     let PropertyEvent::Changed(after) = event;
+                    if let Some(form) = this
+                        .panels
+                        .drafts
+                        .values_mut()
+                        .find(|form| form.view == source)
+                    {
+                        form.version = preview::next_version();
+                    }
                     source.update(cx, |view, cx| {
                         view.form.value = after.clone();
                         cx.notify();
@@ -249,6 +340,8 @@ impl Plugins {
                 panels.drafts.insert(
                     (i, j),
                     Draft {
+                        version: preview::next_version(),
+                        latest: 0,
                         view,
                         _edits: edits,
                     },
@@ -267,6 +360,30 @@ impl Plugins {
     }
 
     fn run_panel(&mut self, i: usize, j: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_form(i, j, None, window, cx);
+    }
+
+    pub(super) fn preview_draft(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.panels.boards.get(key) else {
+            return;
+        };
+        let i = self.panels.selected;
+        let Some(panel) = self.panels.definitions.get(i) else {
+            return;
+        };
+        if let Some((j, rev)) = board.preview(key, panel) {
+            self.run_form(i, j, Some(rev), window, cx);
+        }
+    }
+
+    fn run_form(
+        &mut self,
+        i: usize,
+        j: usize,
+        revision: Option<preview::Revision>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.flush_graphs(cx);
         let Some(draft) = self.panels.drafts.get(&(i, j)) else {
             return;
@@ -296,19 +413,39 @@ impl Plugins {
                     cx.notify();
                     return;
                 }
-                let mut args = form.read(cx).form.value.clone();
-                let own = format!(
-                    "{}/{}",
-                    text(&panel["plugin"]),
-                    text(&items(panel)[j]["command"])
-                );
-                // An empty draft box runs on the board's unsaved draft.
-                if args["text"] == ""
-                    && let Some(draft) = this.panels.draft_of(text(&panel["plugin"]), &own)
+                let mut call = Call::new(panel, j, form.read(cx).form.value.clone());
+                if call.board_preview().is_some()
+                    && let Some(board) = panels.boards.get(&call.name())
+                    && let Some(file) = board.unsaved_file()
                 {
-                    args["text"] = draft.into();
+                    this.message.clear();
+                    this.error = format!(
+                        "Unsaved changes to {file}: save or discard the draft before opening a graph."
+                    );
+                    cx.notify();
+                    return;
                 }
-                let call = Call::new(panel, j, args);
+                if let Some(rev) = &revision {
+                    let Some(board) = panels.boards.get(&rev.board).filter(|board| board.matches(rev))
+                    else {
+                        return;
+                    };
+                    call.args["file"] = rev.file.clone().into();
+                    call.args["text"] = board.draft.clone().into();
+                } else if call.inherits_draft()
+                    && call.args["text"] == ""
+                    && let Some(draft) = panels.draft_of(text(&panel["plugin"]), &call.name())
+                {
+                    call.args["text"] = draft.into();
+                }
+                if preview::paired(panel, j) {
+                    call.scope = Some(Box::new(preview::Scope {
+                        project: this.folder.clone(),
+                        panel: i,
+                        form: panels.drafts[&(i,j)].version,
+                        draft: revision,
+                    }));
+                }
                 this.start(Request::Panel(call), cx);
             });
         });
@@ -551,7 +688,10 @@ impl Plugins {
                                         let width = (self.records.width - 28.).max(64.) as f32;
                                         let height =
                                             width * picture.height as f32 / picture.width as f32;
-                                        row.child(
+                                        row.when_some(picture.caption.clone(), |row, label| {
+                                            row.child(self.note(label, false))
+                                        })
+                                        .child(
                                             img(picture.image.clone())
                                                 .object_fit(ObjectFit::Contain)
                                                 .w(px(width))
@@ -579,8 +719,23 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, bgra, command_form};
+    use super::{Call, bgra, cell_image, command_form};
     use serde_json::json;
+
+    #[test]
+    fn a_cell_picture_keeps_crisp_boundaries_at_an_integer_scale() {
+        let mut input = image::RgbaImage::new(3, 2);
+        for (x, y, pixel) in input.enumerate_pixels_mut() {
+            *pixel = image::Rgba([x as u8, y as u8, 0, 255]);
+        }
+        let frame = cell_image(input);
+        assert_eq!(frame.dimensions(), (1023, 682));
+        for (x, y, pixel) in frame.enumerate_pixels() {
+            assert_eq!(pixel.0, [(x / 341) as u8, (y / 341) as u8, 0, 255]);
+        }
+        let tall = image::RgbaImage::new(1, 513);
+        assert_eq!(cell_image(tall).dimensions(), (1, 513));
+    }
 
     #[test]
     fn a_command_answer_can_carry_a_picture_to_draw() {

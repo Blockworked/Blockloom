@@ -99,6 +99,7 @@ pub(super) enum Request {
         board: String,
         path: String,
         text: String,
+        expected: Option<String>,
     },
 }
 
@@ -107,6 +108,7 @@ impl Request {
         match self {
             Self::Record(change) => change.current(state),
             Self::Panel(call) => call.current(state),
+            Self::WriteText { .. } => state["running"] != true && state["paused"] != true,
             Self::Solid(save) => save.current(state),
             _ => true,
         }
@@ -129,8 +131,17 @@ impl Request {
             Self::Inspect { path, .. } => ("plugin_inspect", json!({"path":path})),
             Self::Preview(change) => change.command(true),
             Self::Apply(change) => change.command(false),
-            Self::WriteText { path, text, .. } => {
-                ("write_text_asset", json!({"path": path, "text": text}))
+            Self::WriteText {
+                path,
+                text,
+                expected,
+                ..
+            } => {
+                let mut args = json!({"path": path, "text": text});
+                if let Some(original) = expected {
+                    args["expected"] = json!({(path):original});
+                }
+                ("write_text_asset", args)
             }
         }
     }

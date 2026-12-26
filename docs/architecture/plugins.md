@@ -294,7 +294,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   In the GPUI editor (`blockloom-gpui/src/plugins/panels.rs`), a command whose
   answer carries a `picture` (`width`, `height`, each 1 to 1024, and `rgb`, six
   hex digits a pixel, rows top down) has it drawn under its Run button until
-  the next answer. A `module` command run from the editor has no running
+  the next answer. For diagrams and cell maps, set `picture.sampling` to
+  `nearest`. GPUI repeats the samples up to the same 1024-pixel limit
+  before fitting the form. Omit it for ordinary pictures.
+  A `module` command run from the editor has no running
   world, so `plugin_call` also hands it the plugin's own resources as
   `$project.resources`, shaped as `world.start` takes them; no argument name
   can start with `$`. An answer with `nodes` (cards, each with an `id`, `type`,
@@ -309,12 +312,22 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   per changed box with `text` (the draft so far), `file`, `path` and `value`.
   Its answers carry the new `text`, which the board keeps as an unsaved draft
   with Undo, Discard draft and Save draft (`write_text_asset` over `file`),
-  and other items of the same plugin get the draft as their empty `text`
-  argument. With `expose`, each number on the selected card has an Expose
+  and unpaired items of the same plugin get a sibling draft as their empty
+  `text` argument. With `expose`, each number on the selected card has an Expose
   button that calls that command with `path` and a fresh `name`; an answer's
   `parameters` (`name`, `path`, `value`, `unit`) are boxes above the card
   that Set parameters sets the same way. The voxel plugin's World generation panel uses
   these to draw a `.blockgen` preview and its graph.
+  A command item with `preview_of` names another command on its panel.
+  Each command must occur once, run a module and take a matching asset
+  `file` and a `text` field. Both forms use explicit input. The board
+  can also submit its draft to the preview while keeping the form intact.
+  Both replies report `source` with `kind` set to `text` or to `file` with
+  the resolved `file`. File outlines include the original `source_text`
+  for guarded saves. Pictures include a `view`, an inclusive `bounds`
+  label, a numeric `seed` and a `generator` string. The GPUI host checks
+  the project, panel, latest request, form version and any draft revision
+  before displaying a reply.
 - **Plugin scene tools** (`ToolSchema`, `Contributions::tools`): a package's
   `tools` name a `cast` module op, a `reach`, a `command`, that command's `args`
   (`$hit.cell.0` reads the cast's answer, `$option.name` an option, anything

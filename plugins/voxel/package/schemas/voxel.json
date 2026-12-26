@@ -1388,7 +1388,7 @@
     },
     {
       "name": "preview_worldgen",
-      "summary": "Answer an overhead map or a vertical slice of a .blockgen draft, generated exactly as Play would, with its generator id.",
+      "summary": "Sample a saved graph or pasted text. Leave File and Text empty to use the world's graph.",
       "args": [
         {
           "name": "file",
@@ -1443,7 +1443,7 @@
     },
     {
       "name": "outline_worldgen",
-      "summary": "Answer a .blockgen draft as cards: every object with its fields and the cards wired into it, by JSON pointer, plus its generator id or what stops it from generating.",
+      "summary": "Open a saved graph to edit its cards. Pasted text opens for inspection.",
       "args": [
         {
           "name": "file",
@@ -3749,9 +3749,9 @@
     {
       "name": "worldgen",
       "title": "World generation",
-      "description": "Preview the world's .blockgen graph, or a draft of it, as Play would build it: an overhead map or a vertical slice. Graph shows it as a node board: pick a card to set its values, then save the draft or discard it. Preview shows the unsaved draft.",
+      "description": "Preview a map or a vertical slice. Use Preview this draft on the graph to sample unsaved changes.",
       "items": [
-        {"kind": "command", "command": "preview_worldgen", "label": "Preview"},
+        {"kind": "command", "command": "preview_worldgen", "label": "Preview", "preview_of": "outline_worldgen"},
         {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
       ]
     },
