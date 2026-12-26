@@ -6,6 +6,8 @@
 //! as air and ignores writes.
 
 pub(crate) mod patch;
+mod sync;
+pub(crate) use sync::GridClock;
 
 pub use crate::shape::Shape;
 use serde::{Deserialize, Serialize};
@@ -1576,6 +1578,10 @@ impl Grid {
         if !self.contains(saved.cell) || self.get(saved.cell) == 0 {
             return Err("its cell isn't solid".into());
         }
+        Self::decode_contents(saved, palette_len)
+    }
+
+    fn decode_contents(saved: &SavedContents, palette_len: Block) -> Result<Contents, String> {
         if saved.parts.len() > MAX_PARTS {
             return Err(format!("more than {MAX_PARTS} parts"));
         }
@@ -2658,6 +2664,24 @@ impl Grid {
                 .filter(|(c, _)| inside(c))
                 .map(|(&c, contents)| SavedContents::of(c, contents))
                 .collect(),
+            content_versions: self
+                .contents
+                .range(span.clone())
+                .filter(|(c, _)| inside(c))
+                .map(|(_, contents)| contents.revision)
+                .collect(),
+            sources: self
+                .sources
+                .range(span.clone())
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, &id)| (c, id))
+                .collect(),
+            paint_versions: self
+                .paint_versions
+                .range(span.clone())
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, &version)| (c, version))
+                .collect(),
             paint_tints: self
                 .paint_tints
                 .range(span)
@@ -2665,112 +2689,6 @@ impl Grid {
                 .map(|(&c, &rgb)| (c, rgb))
                 .collect(),
         }
-    }
-
-    /// Lays a [`Grid::section_record`] over this grid; the section ends up
-    /// exactly as the record says.
-    pub fn apply_section(
-        &mut self,
-        record: &SectionRecord,
-        palette_len: Block,
-    ) -> Result<(), String> {
-        let chunk = record.chunk;
-        if self.slot(chunk).is_none() {
-            return Err("a synced section is outside the world".into());
-        }
-        let streamed = self.generator.is_some();
-        // The record says what is carved here; nothing already carved in
-        // this copy drops, since the host dropped it already if it went.
-        let lo = chunk.map(|c| c * SECTION);
-        let mine: Vec<_> = self
-            .contents
-            .range(lo..[lo[0] + SECTION, 0, 0])
-            .map(|(&c, _)| c)
-            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
-            .collect();
-        for cell in mine {
-            self.contents.remove(&cell);
-        }
-        let mut shapes = BTreeMap::new();
-        for (cell, name) in &record.shapes {
-            if cell.map(|v| v.div_euclid(SECTION)) != chunk {
-                return Err("a synced shape is outside its section".into());
-            }
-            shapes.insert(*cell, parse_override(name)?);
-        }
-        let mut offset = 0usize;
-        for &(count, material) in &record.runs {
-            let count = count as usize;
-            if count == 0
-                || offset + count > SECTION_CELLS
-                || (material != KEEP && material > palette_len)
-                || (material == KEEP && !streamed)
-            {
-                return Err("invalid synced section run".into());
-            }
-            for i in offset..offset + count {
-                let cell = decoded_cell(chunk, i, SECTION);
-                if !self.contains(cell) {
-                    continue;
-                }
-                let m = if material == KEEP {
-                    self.base(cell)
-                } else {
-                    material
-                };
-                let shape = shapes.get(&cell).copied().flatten();
-                self.write_cell(cell, m, shape);
-            }
-            offset += count;
-        }
-        if offset != SECTION_CELLS {
-            return Err("incomplete synced section".into());
-        }
-        for &(cell, density) in &record.densities {
-            if cell.map(|v| v.div_euclid(SECTION)) != chunk
-                || density == 0
-                || density.unsigned_abs() > 256
-            {
-                return Err("invalid synced density".into());
-            }
-            self.set_density(cell, density, self.get(cell));
-        }
-        if record.carved.len() > SECTION_CELLS {
-            return Err("invalid synced carving".into());
-        }
-        for saved in &record.carved {
-            if saved.cell.map(|v| v.div_euclid(SECTION)) != chunk {
-                return Err("a synced carved cell is outside its section".into());
-            }
-            let contents = self
-                .check_saved(saved, palette_len)
-                .map_err(|why| format!("invalid synced carving: {why}"))?;
-            if let Some(last) = contents.parts.iter().map(|p| p.id).max() {
-                self.next_part = self.next_part.max(last + 1);
-            }
-            self.store_contents(saved.cell, contents);
-        }
-        // Apply synced cosmetic paint tints for this section.
-        let stale_tints: Vec<_> = self
-            .paint_tints
-            .range(lo..[lo[0] + SECTION, 0, 0])
-            .map(|(&c, _)| c)
-            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
-            .collect();
-        for cell in stale_tints {
-            self.paint_tints.remove(&cell);
-        }
-        for &(cell, rgb) in &record.paint_tints {
-            if cell.map(|v| v.div_euclid(SECTION)) != chunk || !self.contains(cell) {
-                return Err("a synced paint tint is outside its section".into());
-            }
-            if self.get(cell) != 0 {
-                self.paint_tints.insert(cell, rgb);
-                let v = self.paint_versions.entry(cell).or_insert(0);
-                *v = v.saturating_add(1);
-            }
-        }
-        Ok(())
     }
 
     pub fn solid_count(&self) -> u64 {
@@ -3048,6 +2966,13 @@ pub struct SectionRecord {
     pub carved: Vec<SavedContents>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paint_tints: Vec<([i32; 3], [u8; 3])>,
+    /// The host revision for each entry of `carved`, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_versions: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<([i32; 3], u64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paint_versions: Vec<([i32; 3], u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

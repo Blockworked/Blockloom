@@ -617,18 +617,35 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   neighbouring chunks and every chunk below them (a block tick that changes
   no light, such as growth or water levels, remeshes only its own chunk).
   `set_daylight` (op `daylight`) relights at run time one chunk a stream
-  frame, and only when the 0-15 step changes. LAN sync (M5): `sync.sections
-  {generation, since}` answers the world's identity and every section edited
-  since (`Grid::take_edited`, `section_record`: runs with `KEEP` for a
-  streamed world's generated cells, shapes, densities); a regenerate, load or
-  restore starts a new generation. A guest's own copy, started from the same
-  settings, takes them with `sync.apply` (`apply_section`), regenerating
-  first for a new generation, and stops its own block ticks. The LAN guest
-  view (`lan/guest.rs`, `GuestPlugins`) hosts a local build's plugins (`--game`,
-  or the build's own player; `BlockloomModule::link` links engine-tier code
-  without a world) and draws what `sync.apply` answers. It resolves tiles
-  and arrays from that build with the same samplers as the host.
-  `tests/sync.rs` holds a copy to the host cell for cell. Cutout and translucent
+  frame, and only when the 0-15 step changes.
+
+  LAN hosts poll `sync.sections {generation, since}` for changed pages.
+  Each record has a signed address, revision, material runs and the page's
+  shapes, densities, carved contents, source IDs, paint and revisions.
+  Streamed cells use `KEEP` to recover the procedural base. A load or
+  regeneration starts a new generation. A restored host republishes
+  backing edits including air in evicted pages. A finite checkpoint starts
+  from empty space, so a completely cleared section stays empty.
+
+  `sync.apply` checks the host identity, version counters, section keys,
+  runs, geometry, part ownership and water before committing the batch.
+  `grid/sync.rs` validates against one scratch page at a time and retains
+  sparse metadata. A generation change builds a fresh baseline off to the
+  side. The guest ignores duplicate and older revisions. It can query
+  cells, stream and draw, with gameplay commands, ticks and saves disabled.
+
+  Plugins that return `atomic: true` use the LAN transport in
+  `lan/native/regions.rs`. It splits large JSON records at the region
+  budget. A batch marker identifies the complete set of piece names and
+  transport revisions. Guests wait for all pieces, pass the original
+  logical revisions through and only advance their cursor after success.
+  `GuestPlugins` in `lan/guest.rs` runs the local build's plugins in preview
+  mode. It resolves tiles and arrays from that build with the same samplers
+  as the host. A response with `preview_pending: true` requests another
+  `world.preview` frame even when no actors or regions have changed.
+  The cross-section fixtures are in `plugins/voxel/tests/sync.rs`.
+
+  Cutout and translucent
   blocks let light and hidden faces through and mesh as their own groups with
   `MeshData.blend` (translucent vertex alpha is the definition's `opacity`,
   0.6 by default); GPU meshing stays opaque only. `texture_arrays` draws

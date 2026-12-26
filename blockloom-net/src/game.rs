@@ -593,6 +593,39 @@ fn stage(base: Option<&Snapshot>, latest: &Arc<Snapshot>, budget: usize) -> Arc<
     latest.clone()
 }
 
+/// Finish a large join even when a low-sorting region changes every tick.
+#[derive(Default)]
+struct Transfer(Option<(Arc<Snapshot>, usize)>);
+
+impl Transfer {
+    fn frame(
+        &mut self,
+        seq: u64,
+        base: Option<(u64, &Snapshot)>,
+        latest: &Arc<Snapshot>,
+        budget: usize,
+    ) -> Result<(Arc<Snapshot>, Vec<u8>), String> {
+        let (source, limit) = self
+            .0
+            .take()
+            .filter(|(s, _)| s.epoch == latest.epoch)
+            .unwrap_or_else(|| (latest.clone(), budget));
+        let mut target = stage(base.map(|(_, s)| s), &source, limit);
+        // A long list of removals can exceed a frame even when the new baseline fits.
+        let bytes = match state_frame(seq, base, &target) {
+            Err(_) if base.is_some() => {
+                target = stage(None, &source, limit);
+                state_frame(seq, None, &target)?
+            }
+            other => other?,
+        };
+        if !Arc::ptr_eq(&target, &source) {
+            self.0 = Some((source, limit));
+        }
+        Ok((target, bytes))
+    }
+}
+
 fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapshot), String> {
     let mut r = Reader(body);
     if r.byte()? != 2 {
@@ -753,6 +786,7 @@ struct Guest {
     sent: u64,
     acked: Option<(u64, Arc<Snapshot>)>,
     flight: Option<(u64, Arc<Snapshot>)>,
+    transfer: Transfer,
     deadline: Instant,
     seat: Option<u8>,
     /// Ticks of input that came ahead of the one applied.
@@ -1010,6 +1044,7 @@ impl LanHost {
                             sent: 0,
                             acked: None,
                             flight: None,
+                            transfer: Transfer::default(),
                             deadline: Instant::now() + TIMEOUT,
                             seat: None,
                             pending: BTreeMap::new(),
@@ -1055,9 +1090,14 @@ impl LanHost {
                 .as_ref()
                 .filter(|(_, s)| s.epoch == self.latest.epoch)
                 .map(|(seq, s)| (*seq, s.as_ref()));
-            let target = stage(base.map(|b| b.1), &self.latest, self.region_budget);
             let seq = g.sent + 1;
-            let bytes = state_frame(seq, base, &target).expect("validated state");
+            let Ok((target, bytes)) = g
+                .transfer
+                .frame(seq, base, &self.latest, self.region_budget)
+            else {
+                failed.push(*id);
+                continue;
+            };
             if self.server.send_stream(*id, STREAM, &bytes, false).is_err() {
                 failed.push(*id);
                 continue;
@@ -1504,6 +1544,68 @@ mod tests {
         assert_eq!(second.regions.len(), 4);
         let third = stage(Some(&second), &latest, 250);
         assert!(Arc::ptr_eq(&third, &latest));
+    }
+
+    #[test]
+    fn a_changing_prefix_cannot_starve_a_large_join_or_outlive_an_epoch() {
+        let mut live = Arc::new(sample());
+        for i in 0..4u8 {
+            Arc::make_mut(&mut live).regions.insert(
+                format!("p/{i}"),
+                Region {
+                    revision: 1,
+                    data: vec![i; 100].into(),
+                },
+            );
+        }
+        let first = live.clone();
+        let mut transfer = Transfer::default();
+        let mut guest = Snapshot::default();
+        for seq in 1..=5 {
+            let base = (seq > 1).then_some((seq - 1, &guest));
+            let (target, bytes) = transfer.frame(seq, base, &live, 125).unwrap();
+            guest = apply_state(&bytes[4..], seq - 1, &guest).unwrap().1;
+            assert_eq!(guest, *target);
+            if seq <= 4 {
+                assert_eq!(guest.regions.len(), seq as usize);
+                if seq == 4 {
+                    assert_eq!(guest, *first);
+                }
+            } else {
+                assert_eq!(guest, *live);
+            }
+            let state = Arc::make_mut(&mut live);
+            state.tick += 1;
+            state.regions.get_mut("p/0").unwrap().revision += 1;
+        }
+        transfer.frame(6, None, &live, 125).unwrap();
+        let next = Arc::new(Snapshot {
+            epoch: live.epoch + 1,
+            ..sample()
+        });
+        let (target, _) = transfer.frame(7, None, &next, 125).unwrap();
+        assert!(Arc::ptr_eq(&target, &next));
+    }
+
+    #[test]
+    fn bulk_removal_restarts_from_a_bounded_baseline() {
+        let mut large = sample();
+        for n in 0..5000 {
+            large.regions.insert(
+                format!("plugin/{n:0240}"),
+                Region {
+                    revision: 1,
+                    data: Vec::new().into(),
+                },
+            );
+        }
+        let latest = Arc::new(sample());
+        let base = Some((1, &large));
+        assert!(state_frame(2, base, &latest).is_err());
+        let (_, bytes) = Transfer::default()
+            .frame(2, base, &latest, check(&latest).unwrap())
+            .unwrap();
+        assert_eq!(apply_state(&bytes[4..], 1, &large).unwrap().1, *latest);
     }
     #[test]
     fn new_epoch_requires_a_full_baseline() {

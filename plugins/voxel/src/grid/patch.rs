@@ -47,7 +47,7 @@ impl Grid {
     }
 
     // A bounded fracture can also address the backing store of an evicted page.
-    fn sample_payload(&self, cell: Cell) -> Payload {
+    pub(super) fn sample_payload(&self, cell: Cell) -> Payload {
         let mut contents = self.contents.get(&cell).cloned();
         if let Some(c) = &mut contents {
             c.revision = 0;
@@ -122,7 +122,12 @@ impl Grid {
     }
 
     pub(crate) fn replace_payload(&mut self, cell: Cell, data: &Payload) {
-        debug_assert!(self.contains(cell) && self.resident_at(cell));
+        debug_assert!(self.resident_at(cell));
+        self.write_payload(cell, data);
+    }
+
+    pub(super) fn write_payload(&mut self, cell: Cell, data: &Payload) {
+        debug_assert!(self.contains(cell));
         let chunk = cell.map(|c| c.div_euclid(SECTION));
         if self.generator.is_some() {
             let prior = if data.authored {
@@ -132,7 +137,7 @@ impl Grid {
             };
             self.override_count(cell, prior.is_some(), data.authored);
         }
-        if data.block != 0 || self.sections.contains_key(&chunk) {
+        if (data.block != 0 && self.resident_at(cell)) || self.sections.contains_key(&chunk) {
             self.sections
                 .entry(chunk)
                 .or_insert_with(|| Box::new(Cells::filled(0)))

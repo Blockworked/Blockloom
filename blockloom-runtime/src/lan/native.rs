@@ -1,3 +1,7 @@
+mod regions;
+#[cfg(feature = "plugins")]
+pub(crate) use regions::sync_apply_calls;
+
 use super::*;
 use crate::engine::{ActorId, Dimension, PhysicsPose};
 use bevy::prelude::*;
@@ -64,7 +68,22 @@ fn gather_regions(e: &mut Engine) {
     for (plugin, answer) in answers {
         let generation = answer["generation"].as_u64().unwrap_or(0);
         let revision = answer["revision"].as_u64().unwrap_or(0);
-        if lan.synced.get(&plugin).map(|s| s.0) != Some(generation) {
+        let reset = lan.synced.get(&plugin).map(|s| s.0) != Some(generation);
+        if answer["atomic"] == true {
+            if !reset && lan.synced.get(&plugin) == Some(&(generation, revision)) {
+                continue;
+            }
+            match regions::publish(&mut lan.regions, &plugin, &answer, reset) {
+                Ok(()) => {
+                    lan.synced.insert(plugin, (generation, revision));
+                }
+                Err(why) => {
+                    warn!("{plugin}: {why}");
+                }
+            }
+            continue;
+        }
+        if reset {
             let prefix = format!("{plugin}/");
             lan.regions.retain(|k, _| !k.starts_with(&prefix));
         }
@@ -671,36 +690,6 @@ fn capture(
             super::report(&e, Some(error));
         }
     }
-}
-
-/// What a guest's own copy of each plugin applies, as `sync.apply` args per
-/// plugin: the records that differ from `old` (all of them without one),
-/// with the plugin's world identity always first.
-pub fn sync_apply_calls(
-    old: Option<&BTreeMap<String, Region>>,
-    regions: &BTreeMap<String, Region>,
-) -> Vec<(String, serde_json::Value)> {
-    let mut calls = BTreeMap::<String, serde_json::Value>::new();
-    for (key, region) in regions {
-        let Some((plugin, rest)) = key.split_once('/') else {
-            continue;
-        };
-        let Ok(data) = serde_json::from_slice::<serde_json::Value>(&region.data) else {
-            continue;
-        };
-        let call = calls
-            .entry(plugin.to_string())
-            .or_insert_with(|| serde_json::json!({"identity":null,"sections":[]}));
-        if rest == "identity" {
-            call["identity"] = data;
-        } else if old.is_none_or(|o| o.get(key) != Some(region)) {
-            call["sections"]
-                .as_array_mut()
-                .unwrap()
-                .push(serde_json::json!({"key":rest,"data":data}));
-        }
-    }
-    calls.into_iter().collect()
 }
 
 #[cfg(test)]

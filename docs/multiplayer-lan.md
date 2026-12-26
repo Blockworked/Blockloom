@@ -95,8 +95,10 @@ animation are not covered by this first registry.
 
 A reliable stream sends one baseline/update at a time. The next delta compares
 to the state the guest acknowledged applying, with explicit creation/update and
-removal records. Updates coalesce while a guest is behind; there is no unbounded
-lifecycle tail. A scene epoch change forces a full baseline. Clients validate and
+removal records. Each guest finishes one multi-frame snapshot before picking up
+the newest one. A rapidly changing first region cannot starve the last one.
+An oversized delta of removals restarts from a bounded baseline.
+A scene epoch change forces a full baseline. Clients validate and
 apply whole frames atomically, then acknowledge. The native transport repairs
 loss and reordering. Per-tick motion travels separately over datagrams.
 
@@ -108,12 +110,17 @@ Each answer's identity and sections become regions keyed `plugin/identity` and
 a region again only when its revision or bytes change, and removals are sent
 explicitly. Regions that don't fit one frame beside the actors are staged:
 each frame carries as many as fit, the guest acknowledges that partial state,
-and the next frame continues from it. The voxel plugin sends only edited
-sections, so a guest's copy generates the rest from the same settings
-(`sync_apply_calls` turns held regions into its `sync.apply` calls). The
-spectator view does this with a local build (above); `blockloom-lan` reports
-region counts. The guest runs no hooks, so a streamed world shows what its
-start and the synced sections mesh, and textures load from the local build.
+and the next frame continues from it.
+
+Plugins can opt into atomic snapshots. The host divides their JSON into
+pieces and sends a tagged batch marker over the same stream. The marker
+identifies every piece by name and transport revision. The spectator
+reassembles complete records and calls `sync.apply` only for a matching
+set. It retains the last accepted snapshot until application succeeds.
+VOXEL sends edited sections with cell revisions, part IDs, paint and water.
+The guest generates unedited land from the same settings. It can continue
+meshing while the host is idle. The spectator loads textures from the
+local build, and `blockloom-lan` reports physical region counts.
 
 Limits: 16 guests, 1024 actors, 16384 regions of at most 384 KiB, 1 MiB per complete frame, 256-byte identifiers,
 32 KiB per actor's appearance, finite pose/velocity fields. The transport also

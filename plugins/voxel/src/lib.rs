@@ -27,6 +27,7 @@ mod entities;
 pub mod pack;
 mod pick;
 mod pilot;
+mod sync;
 
 /// How many `blocks` definition lines a world may hold.
 const MAX_BLOCK_LINES: usize = 4096;
@@ -360,6 +361,7 @@ pub struct SectionSync {
     /// Each edited section and the revision it last changed in.
     sections: BTreeMap<[i32; 3], u64>,
     preset: String,
+    restored: bool,
     /// A guest's copy: the generation it last laid the host's sections over.
     pub replica: Option<u64>,
 }
@@ -367,11 +369,13 @@ pub struct SectionSync {
 impl SectionSync {
     fn restart(&mut self, preset: &str) {
         self.reset();
+        self.restored = false;
         self.preset = preset.to_string();
     }
 
     pub fn reset(&mut self) {
         self.generation += 1;
+        self.restored = true;
         self.sections.clear();
     }
 }
@@ -1272,84 +1276,6 @@ impl World {
         self.grid.take_edited();
         self.sync.restart(preset);
         Ok(())
-    }
-
-    fn sync_identity(&self) -> Value {
-        let mut value = json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
-            "preset":self.sync.preset,"generation":self.sync.generation});
-        if self.registry.has_solids() {
-            value["solids"] = self.registry.solid_dictionary();
-        }
-        value
-    }
-
-    /// The sections edited since `since` in `generation` (all of them for
-    /// another generation), as a host sends them to guests.
-    fn sync_sections(&mut self, since: u64, generation: Option<u64>) -> Value {
-        let edited = self.grid.take_edited();
-        if !edited.is_empty() {
-            self.sync.revision += 1;
-            for chunk in edited {
-                self.sync.sections.insert(chunk, self.sync.revision);
-            }
-        }
-        let since = if generation == Some(self.sync.generation) {
-            since
-        } else {
-            0
-        };
-        let sections: Vec<Value> = self
-            .sync
-            .sections
-            .iter()
-            .filter(|(_, r)| **r > since)
-            .map(|(c, r)| {
-                json!({"key":format!("section/{}/{}/{}", c[0], c[1], c[2]),"revision":r,
-                    "data":self.grid.section_record(*c)})
-            })
-            .collect();
-        json!({"generation":self.sync.generation,"revision":self.sync.revision,
-            "identity":self.sync_identity(),"sections":sections})
-    }
-
-    /// Lays a host's sections over this copy, regenerating first when the
-    /// host's world was generated again.
-    fn sync_apply(&mut self, args: &Value) -> Result<Vec<Value>, String> {
-        let identity = &args["identity"];
-        if !identity.is_null() {
-            self.registry.check_solids(&identity["solids"])?;
-            if identity["settings"] != self.settings.identity() {
-                return Err("the host's voxel world has different settings".into());
-            }
-            if identity["worldgen"] != self.worldgen_id() {
-                return Err("the host's voxel world uses a different worldgen graph".into());
-            }
-            let generation = identity["generation"].as_u64().unwrap_or(0);
-            let seed = identity["seed"].as_i64().unwrap_or(self.seed);
-            let preset = identity["preset"].as_str().unwrap_or("").to_string();
-            if self.sync.replica != Some(generation)
-                && (generation > 1 || seed != self.seed || preset != self.sync.preset)
-            {
-                self.generate(&preset, seed)?;
-                self.ticks = ticks::Ticks::default();
-                self.entities.clear();
-            }
-            self.sync.replica = Some(generation);
-        } else if self.sync.replica.is_none() {
-            return Err("sync the host's world identity first".into());
-        }
-        let sections = args["sections"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let palette = self.palette.len();
-        for section in sections {
-            let record: grid::SectionRecord = serde_json_from(section["data"].clone())
-                .map_err(|e| format!("a synced section: {e}"))?;
-            self.grid.apply_section(&record, palette)?;
-        }
-        self.grid.take_edited();
-        Ok(self.flush())
     }
 
     /// Where a mob walking from `from` toward `to` heads next: the feet of
@@ -3744,28 +3670,52 @@ impl Plugin for Voxel {
     }
 
     fn call_json(&mut self, host: &Host, op: &str, args: Value) -> Result<Value, Error> {
-        if matches!(
-            op,
-            "save"
-                | "world.save"
-                | "world.stop"
-                | "fracture"
-                | "fragment_set"
-                | "fragment_shape"
-                | "fragment_sphere"
-                | "fragment_cast"
-                | "hook.poses"
-                | "fragments"
-                | "assemblies"
-                | "assembly_joints"
-                | "assembly_split"
-                | "dock"
-                | "assembly_cast"
-                | "assembly_set"
-                | "surface_edit"
-                | "member_edit"
-                | "surface_pick"
-        ) && let Some(world) = &mut self.world
+        let replica = self
+            .world
+            .as_ref()
+            .is_some_and(|w| w.sync.replica.is_some());
+        if replica {
+            match op {
+                "hook.poses" | "hook.tick" => return Ok(json!({"effects":[]})),
+                "sync.apply" | "world.preview" | "world.save" | "world.stop" | "hook.stream"
+                | "stream" | "render" | "distant" | "get" | "contents" | "ticks" | "blocks"
+                | "height" | "count" | "surface_pick" | "cast" | "water_cast" | "water_at"
+                | "submerged" | "tool_cell" | "tool_place" | "collision_ready" | "tile_status"
+                | "walk_step" | "paint_preview" | "lod_sample" | "lod_select" | "lod_mesh"
+                | "assemblies" | "assembly_id" | "assembly_cast" | "assembly_joints"
+                | "fragments" | "fragment_cast" | "pilot_status" | "pilot_blocked"
+                | "edit_batch" | "member_edit" | "surface_edit" | "edit_history" | "last_edit" => {}
+                _ => {
+                    return Err(Error::bad_argument(
+                        "This copy follows a host: run changes on the host",
+                    ));
+                }
+            }
+        }
+        if !replica
+            && matches!(
+                op,
+                "save"
+                    | "world.save"
+                    | "world.stop"
+                    | "fracture"
+                    | "fragment_set"
+                    | "fragment_shape"
+                    | "fragment_sphere"
+                    | "fragment_cast"
+                    | "hook.poses"
+                    | "fragments"
+                    | "assemblies"
+                    | "assembly_joints"
+                    | "assembly_split"
+                    | "dock"
+                    | "assembly_cast"
+                    | "assembly_set"
+                    | "surface_edit"
+                    | "member_edit"
+                    | "surface_pick"
+            )
+            && let Some(world) = &mut self.world
         {
             fracture::poses(world, host);
             assembly::poses(world, host);
@@ -4127,7 +4077,8 @@ impl Plugin for Voxel {
                 if !world.preview {
                     return Ok(Value::Null);
                 }
-                Ok(json!({"effects":world.flush()}))
+                let effects = world.flush();
+                Ok(json!({"effects":effects, "preview_pending":!world.pending.is_empty()}))
             }
             "world.start" => self.start(host, &args),
             "sync.sections" => {
@@ -4138,7 +4089,7 @@ impl Plugin for Voxel {
             "sync.apply" => {
                 let world = self.world()?;
                 let effects = world.sync_apply(&args).map_err(Error::bad_argument)?;
-                Ok(json!({"effects":effects}))
+                Ok(json!({"effects":effects,"preview_pending":!world.pending.is_empty()}))
             }
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {

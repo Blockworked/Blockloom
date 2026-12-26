@@ -354,3 +354,26 @@ The model uses its own sampler and the body keeps one box.
 
 The portable comparison makes the two roof states emissive. The packed
 moving mesh carries all three material groups, ten boxes and a slope hull.
+
+## Replicated sections
+
+Run the VOXEL `sync` and `edit_terrain` integration tests. The corrupt
+second section originally left stone at (-1, 2, 3) after rejection.
+The test now checks an unchanged guest checkpoint, then retries the
+valid update. Other cases check a bad generation, duplicate IDs,
+missing pages, paint versions, expired revisions and a restored
+stream with two remote edits. The empty cell in the island remains
+empty without loading the remote page. These are local plugin checks.
+
+Run the native `lan::native::regions` cases for multi-frame staging.
+The test sends over a MiB of data, replaces it with one short record
+and tests every partial set. A mixed-plugin case checks that the guest
+receives the original section revision through the transport.
+The network library tests change the first region on every frame of a
+four-frame join, interrupt the next transfer on a new scene and remove
+5,000 long keys in one update.
+
+The native headless loopback case `lan_guests_get_the_hosts_voxel_edits`
+checks a carved island on join, an edit after admission, drawn glowing
+faces and material agreement on a three-cell grid over all 24 heights.
+Both host actions run through the effect path and fail on a rejected edit.
