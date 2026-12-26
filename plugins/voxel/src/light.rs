@@ -4,6 +4,34 @@
 
 use crate::grid::{Block, Grid, SECTION, Shape};
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
+
+mod sky;
+#[cfg(test)]
+mod trials;
+
+#[derive(Default)]
+pub(crate) struct Timings {
+    pub fields: usize,
+    pub proof: f64,
+    pub gather: f64,
+    pub init: f64,
+    pub seed: f64,
+    pub sky: f64,
+    pub block: f64,
+    pub queue: usize,
+    #[cfg(test)]
+    pub all_direct: bool,
+}
+
+fn lap(clock: &mut Option<Instant>) -> f64 {
+    clock.as_mut().map_or(0., |at| {
+        let now = Instant::now();
+        let elapsed = now.duration_since(*at).as_secs_f64() * 1000.;
+        *at = now;
+        elapsed
+    })
+}
 
 pub const MAX: u8 = 15;
 /// Cells around a region that can still light the cells beside its faces.
@@ -195,6 +223,31 @@ pub struct LightField {
 
 impl LightField {
     pub fn compute(grid: &Grid, rules: &LightRules, base: [i32; 3], extent: [i32; 3]) -> Self {
+        Self::profiled(grid, rules, base, extent, None)
+    }
+
+    pub fn profiled(
+        grid: &Grid,
+        rules: &LightRules,
+        base: [i32; 3],
+        extent: [i32; 3],
+        timings: Option<&mut Timings>,
+    ) -> Self {
+        #[cfg(test)]
+        if timings.as_ref().is_some_and(|t| t.all_direct) {
+            return Self::calculate::<false>(grid, rules, base, extent, timings);
+        }
+        Self::calculate::<true>(grid, rules, base, extent, timings)
+    }
+
+    fn calculate<const EDGES: bool>(
+        grid: &Grid,
+        rules: &LightRules,
+        base: [i32; 3],
+        extent: [i32; 3],
+        timings: Option<&mut Timings>,
+    ) -> Self {
+        let mut clock = timings.as_ref().map(|_| Instant::now());
         let lo = base.map(|b| b - MARGIN);
         let dims = extent.map(|e| e + 2 * MARGIN);
         let total = (dims[0] * dims[1] * dims[2]) as usize;
@@ -208,34 +261,63 @@ impl LightField {
         let mut queue = VecDeque::new();
         let top_y = lo[1] + dims[1] - 1;
         let sky = Sky::new(grid, lo, dims, top_y + 1);
+        let proof = lap(&mut clock);
         // One read of the whole box: cell by cell, unloaded neighbours
         // would be generated again for every cell.
         let ids = grid.gather(lo, dims);
+        let gather = lap(&mut clock);
+        let mut columns = EDGES.then(|| sky::Columns::new(dims));
         for z in 0..dims[2] {
             for x in 0..dims[0] {
                 let (wx, wz) = (lo[0] + x, lo[2] + z);
                 // Shade the field's top when anything opaque stands above it.
                 let mut lit = sky.open(grid, rules, wx, wz);
+                let mut bottom = if lit { 0 } else { dims[1] };
                 for y in (0..dims[1]).rev() {
                     let cell = [wx, lo[1] + y, wz];
                     let i = field.index([x, y, z]);
                     let id = ids[i];
                     if rules.blocks(grid, cell, id) {
                         solid[i] = true;
+                        if lit {
+                            bottom = y + 1;
+                        }
                         lit = false;
                     } else if lit {
                         field.sky[i] = MAX;
-                        queue.push_back(i);
+                        if !EDGES {
+                            queue.push_back(i);
+                        }
                     }
                     if let Some(level) = rules.emits(grid, cell, id) {
                         field.block[i] = level;
                     }
                 }
+                if let Some(columns) = &mut columns {
+                    columns.set(x, z, bottom);
+                }
             }
         }
+        let init = lap(&mut clock);
+        if let Some(columns) = columns {
+            columns.seed(&mut field, &solid, &mut queue);
+        }
+        let count = queue.len();
+        let seed = lap(&mut clock);
         field.spread(&solid, queue, true);
+        let sky = lap(&mut clock);
         let emitters = (0..total).filter(|&i| field.block[i] > 0).collect();
         field.spread(&solid, emitters, false);
+        if let Some(t) = timings {
+            t.fields += 1;
+            t.proof += proof;
+            t.gather += gather;
+            t.init += init;
+            t.queue += count;
+            t.seed += seed;
+            t.sky += sky;
+            t.block += lap(&mut clock);
+        }
         field
     }
 
@@ -545,7 +627,7 @@ mod tests {
       ]
     }"#;
 
-    fn island_world() -> Grid {
+    pub(super) fn island_world() -> Grid {
         let graph = crate::graphgen::parse(ISLAND, 5, &|_| Ok(1)).expect("the island graph parses");
         let mut grid = Grid::with_bounds([-2048, -8192, -2048], [4096, 16384, 4096]);
         grid.stream("graph", 5);

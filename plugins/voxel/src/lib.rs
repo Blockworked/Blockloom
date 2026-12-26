@@ -2160,20 +2160,26 @@ impl World {
             let field = lit
                 .filter(|_| tiles == grid::ALL_TILES && draws)
                 .map(|rules| {
-                    light::LightField::compute(
+                    light::LightField::profiled(
                         &self.grid,
                         rules,
                         chunk.map(|c| c * SECTION),
                         [SECTION; 3],
+                        self.trace.enabled.then_some(&mut self.trace.light),
                     )
                 });
             let colored = self.settings.colored_sun && !filters.is_empty();
-            let tinted =
+            let measure = self.trace.enabled;
+            let mut tint_ms = 0.;
+            let mut tinted =
                 |grid: &grid::Grid, field: &light::LightField, base: [i32; 3], extent: [i32; 3]| {
                     colored.then(|| {
-                        light::SunTint::compute(
+                        let start = measure.then(std::time::Instant::now);
+                        let tint = light::SunTint::compute(
                             grid, &rules, &filters, field, daylight, sun, base, extent,
-                        )
+                        );
+                        tint_ms += trace::elapsed(start);
+                        tint
                     })
                 };
             let tint = field
@@ -2261,7 +2267,13 @@ impl World {
                             continue;
                         }
                         let tile_field = lit.filter(|_| tiles != grid::ALL_TILES).map(|rules| {
-                            light::LightField::compute(&self.grid, rules, base, extent)
+                            light::LightField::profiled(
+                                &self.grid,
+                                rules,
+                                base,
+                                extent,
+                                self.trace.enabled.then_some(&mut self.trace.light),
+                            )
                         });
                         let tile_tint = tile_field
                             .as_ref()
@@ -2276,6 +2288,7 @@ impl World {
                         };
                         // Smooth terrain stays vertex-colored; cubes carry
                         // per-face textures through the same loop.
+                        let began = self.trace.start();
                         let groups: BTreeMap<
                             (Option<crate::grid::Block>, Option<String>),
                             mesher::Group,
@@ -2312,6 +2325,7 @@ impl World {
                             .map(|(glow, group)| ((glow, None), group))
                             .collect(),
                         };
+                        self.trace.meshing += trace::elapsed(began);
                         for ((glow, texture), group) in groups {
                             // Keep mesh names stable while storage uses larger sections.
                             let name =
@@ -2409,6 +2423,7 @@ impl World {
                     }
                 }
             }
+            self.trace.tint += tint_ms;
             if sliced && next < tile_count {
                 self.published
                     .entry(chunk)

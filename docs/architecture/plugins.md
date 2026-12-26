@@ -644,7 +644,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   plus a 16-cell margin, so a face's shade is exact. The field reads its whole
   box at once (`Grid::gather`), so margin cells on unloaded pages are not
   generated again cell by cell, and a streamed chunk with nothing solid
-  computes no field at all (`tests/lighting_cost.rs` times it). A face takes the light of
+  computes no field at all (`tests/lighting_cost.rs` times it). Each column
+  records where direct sky stops. `light/sky.rs` compares adjacent columns
+  and starts the flood at the first clear cells in shadow. Block emitters
+  use a separate queue. Native mesh traces include the field setup, gather,
+  initial levels, seed count and time, both floods, sun tint and meshing.
+  A face takes the light of
   the cell it faces, `daylight` dims only the sky, and an edit remeshes the
   neighbouring chunks and every chunk below them (a block tick that changes
   no light, such as growth or water levels, remeshes only its own chunk).

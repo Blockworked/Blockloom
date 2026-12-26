@@ -608,3 +608,36 @@ redoes before the next fixed step. The two reported bounds carry the
 final revision and installed collider ticks. The level navigation mesh
 keeps its original change tick. A separate native and portable plugin
 test checks the same walk, cut and undo responses without fixed readback.
+
+## Skylight
+
+The paired release test runs the original all-direct queue and the
+column boundary queue in alternating order. Each pair must return
+identical effects in order, including mesh bytes. The field tests
+cover 4,096 small worlds, a signed checkerboard of shadows from above
+the field, glass, a lamp in a carved wall and edits high over a graph.
+The delayed redraw tests also compare the final scene with a fresh mesh.
+
+```sh
+cargo test --locked -p blockloom-voxel --lib -- light:: lighting_tests::
+cargo test --locked -p blockloom-voxel --release --lib -- light::trials:: --include-ignored --test-threads 1 --nocapture
+cargo test --locked -p blockloom-voxel --release --test lighting_cost -- --ignored --nocapture
+```
+
+Linux, Core Ultra 9 275HX, median of three runs. Times are milliseconds
+for calls that computed light. Field includes setup, gather, initialization,
+queue construction and propagation. Flush also includes meshing and effect
+production. Each pair of numbers gives the old and new queues in that order.
+
+| Work per run | Median sky seeds | Field p95 | Flush p95 | Flush p99 |
+| --- | ---: | ---: | ---: | ---: |
+| 96 seam edits | 157824 / 8830 | 2.482 / 1.559 | 3.284 / 2.378 | 3.392 / 2.444 |
+| 385 calls at height 416 | 158966 / 988 | 5.503 / 3.763 | 6.849 / 5.126 | 8.673 / 6.960 |
+| 385 calls at height 768 | 158966 / 988 | 5.363 / 3.846 | 6.734 / 5.292 | 8.802 / 7.058 |
+
+The separate native boundary test recorded loading p95 of 10.27 / 7.27
+and 10.22 / 7.14 ms for the two heights. For the portable comparison set
+`VOXEL_REFERENCE_WASM` and `VOXEL_CANDIDATE_WASM` to the two release
+module files. In the local wasmi host 64 roof edits matched exactly,
+with p95 of 66.42 / 44.73 ms. These measurements cover plugin calls.
+Use a player trace to measure rendered frames.
