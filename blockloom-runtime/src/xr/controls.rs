@@ -3,7 +3,7 @@
 
 use super::Buzz;
 use super::hands::{Feel, Felt, Held, Tracked};
-use crate::xr::{Hand, PlayerSpace};
+use crate::xr::Hand;
 use bevy::prelude::*;
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
@@ -291,21 +291,8 @@ fn track(
 }
 
 /// Reads the controllers' buttons.
-fn feel(
-    controls: Res<Controls>,
-    session: Res<OxrSession>,
-    mut feel: ResMut<Feel>,
-    mut player: ResMut<PlayerSpace>,
-) {
+fn feel(controls: Res<Controls>, session: Res<OxrSession>, mut feel: ResMut<Feel>) {
     feel.0 = controls.hands.map(|hand| controls.held(&session, hand));
-    let player = &mut *player;
-    for (pose, held) in [&mut player.left, &mut player.right]
-        .into_iter()
-        .zip(feel.0)
-    {
-        pose.trigger = held.trigger;
-        pose.squeeze = held.squeeze;
-    }
 }
 
 fn buzz(on: On<Buzz>, controls: Res<Controls>, session: Option<Res<OxrSession>>) {

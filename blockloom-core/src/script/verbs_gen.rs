@@ -167,9 +167,24 @@ impl Actor {
         self.verb_number("vr_velocity", &[PluginArg::from(axis), PluginArg::from(part)])
     }
 
-    /// How far a controller's grip or trigger is squeezed, 0 to 1.
+    /// How far a controller's grip or trigger is squeezed, 0 to 1. A bare hand's fist is the grip and its pinch the trigger.
     pub fn vr_squeeze(&self, hand: &str, control: &str) -> Option<f64> {
         self.verb_number("vr_squeeze", &[PluginArg::from(hand), PluginArg::from(control)])
+    }
+
+    /// How far a hand's finger is bent, from 0 straight to 1 in a fist, for a glove or a hand that moves like the player's own. Bare hands are seen by the headset; around a controller the index finger follows the trigger and the others the grip.
+    pub fn vr_finger(&self, hand: &str, finger: &str) -> Option<f64> {
+        self.verb_number("vr_finger", &[PluginArg::from(hand), PluginArg::from(finger)])
+    }
+
+    /// Whether the headset sees the player's bare hand instead of a controller. A fist works as the grip and a pinch as the trigger, but there are no sticks or buttons, and nothing to rumble.
+    pub fn vr_bare(&self, hand: &str) -> Option<bool> {
+        self.verb_number("vr_bare", &[PluginArg::from(hand)]).map(|n| n != 0.0)
+    }
+
+    /// Whether the player sees the room they are in behind the game: the VR player's real room setting is on, and their headset can show it.
+    pub fn vr_room(&self) -> Option<bool> {
+        self.verb_number("vr_room", &[]).map(|n| n != 0.0)
     }
 
     /// Starts aiming a teleport along a curve from a hand and shows it to the player, until it is made or stopped. VR stick movement does this by itself; this is for a game with controls of its own.

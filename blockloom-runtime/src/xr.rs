@@ -9,6 +9,11 @@ use bevy::prelude::*;
 use blockloom_core::scene::Mode;
 use blockloom_core::sense::{VrPoseSense, VrSense};
 
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
+mod bare;
 #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod controls;
 #[cfg(all(
@@ -38,6 +43,11 @@ mod hands;
 mod keyboard;
 #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod native;
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
+mod room;
 #[cfg(all(feature = "xr", target_arch = "wasm32"))]
 mod web;
 
@@ -96,6 +106,10 @@ pub struct HandPose {
     pub squeeze: f32,
     /// How far its stick leans, while the interface doesn't want it.
     pub stick: Vec2,
+    /// How far each finger is bent, 0 to 1, thumb first.
+    pub fingers: [f32; 5],
+    /// Whether it is a hand with no controller.
+    pub bare: bool,
 }
 
 /// The headset player's space, and them in it. Only with a headset.
@@ -117,6 +131,8 @@ pub struct PlayerSpace {
     /// What the simulation calls the middle of their space, while they stand
     /// as an actor.
     pub origin: Option<Vec3>,
+    /// They see the room they are in behind the game.
+    pub room: bool,
 }
 
 /// Where `PlayerSpace` stands this frame is settled.
@@ -154,10 +170,13 @@ impl PlayerSpace {
             grip: hand.squeeze,
             trigger: hand.trigger,
             stick: hand.stick.to_array(),
+            fingers: hand.fingers,
+            bare: hand.bare,
             ..pose(hand.tracked, hand.grip, hand.aim)
         };
         VrSense {
             on: true,
+            room: self.room,
             head: pose(true, self.head, self.head),
             left: hand(&self.left),
             right: hand(&self.right),

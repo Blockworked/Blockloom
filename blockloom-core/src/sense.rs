@@ -147,6 +147,13 @@ pub struct VrPoseSense {
     /// How far its stick leans, right and up, -1 to 1.
     #[serde(default)]
     pub stick: [f32; 2],
+    /// How far a hand bends each finger, 0 to 1, thumb first. Around a
+    /// controller it is what its trigger and grip say.
+    #[serde(default)]
+    pub fingers: [f32; 5],
+    /// Whether it is a hand the headset's cameras see, with no controller.
+    #[serde(default)]
+    pub bare: bool,
     /// How fast the player moves it themselves, metres a second. What the game
     /// does to them isn't in it. The simulation works it out.
     #[serde(default)]
@@ -167,6 +174,8 @@ impl Default for VrPoseSense {
             grip: 0.0,
             trigger: 0.0,
             stick: [0.0; 2],
+            fingers: [0.0; 5],
+            bare: false,
             velocity: [0.0; 3],
         }
     }
@@ -177,6 +186,9 @@ impl Default for VrPoseSense {
 pub struct VrSense {
     /// A headset is showing the game.
     pub on: bool,
+    /// The player sees the room they are in behind the game.
+    #[serde(default)]
+    pub room: bool,
     pub head: VrPoseSense,
     pub left: VrPoseSense,
     pub right: VrPoseSense,

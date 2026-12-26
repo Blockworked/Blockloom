@@ -26,6 +26,12 @@ extern "C" {
     fn eyes(this: &Page) -> js_sys::Array;
     #[wasm_bindgen(method, setter, structural)]
     fn set_drawn(this: &Page, drawn: bool);
+    /// Whether to ask for the player's room when they put the headset on.
+    #[wasm_bindgen(method, setter, structural, js_name = wantsRoom)]
+    fn set_wants_room(this: &Page, wants: bool);
+    /// Whether the room shows behind the pictures.
+    #[wasm_bindgen(method, setter, structural, js_name = roomShown)]
+    fn set_room_shown(this: &Page, shown: bool);
     #[wasm_bindgen(method, structural)]
     fn buzz(this: &Page, right: bool, strength: f32, seconds: f32);
 }
@@ -87,7 +93,7 @@ pub fn register(app: &mut App) {
         (wear, read.run_if(resource_exists::<PlayerSpace>), draw_on).chain(),
     )
     // Bevy draws right after the main world is done, in the same frame.
-    .add_systems(Last, hand_over)
+    .add_systems(Last, (tell_room.after(super::room::Shown), hand_over))
     .add_observer(buzz)
     .init_resource::<Frame>();
 }
@@ -138,10 +144,16 @@ fn read(
     frame: Res<Frame>,
     mut player: ResMut<PlayerSpace>,
     mut feel: ResMut<Feel>,
+    mut bare: ResMut<super::bare::Bare>,
+    mut room: ResMut<super::room::Room>,
     mut eyes: Query<(&XrCamera, &mut Transform, &mut Projection), Without<Tracked>>,
     mut hands: Query<(&Tracked, &mut Transform, &mut XrSpaceLocationFlags), Without<XrCamera>>,
 ) {
     feel.0 = Hand::BOTH.map(|hand| frame.held(hand));
+    bare.0 = Hand::BOTH.map(|hand| frame.bare(hand));
+    if room.can != frame.sees_room() {
+        room.can = frame.sees_room();
+    }
     for (tracked, mut at, mut flags) in &mut hands {
         let pose = match *tracked {
             Tracked::Grip(hand) => frame.hand(hand).map(|(grip, _)| grip),
@@ -246,8 +258,16 @@ fn config(size: UVec2) -> wgpu::SurfaceConfiguration {
         height: size.y,
         present_mode: wgpu::PresentMode::Fifo,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        // The player's room shows where nothing is drawn.
+        alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
         view_formats: vec![FORMAT.add_srgb_suffix()],
+    }
+}
+
+fn tell_room(room: Res<super::room::Room>, window: NonSend<Window>) {
+    if room.is_changed() {
+        window.page.set_wants_room(room.asked);
+        window.page.set_room_shown(room.shown);
     }
 }
 

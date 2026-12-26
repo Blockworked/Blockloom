@@ -5,7 +5,8 @@
 // with WebGL.
 const blockloomXr = (() => {
   // How `frame` is laid out. web.rs reads the same numbers.
-  const EYE = 11, HAND = 23, START = 6, LENGTH = START + 2 * EYE + 2 * HAND;
+  const EYE = 11, HAND = 23, START = 7, BARE = 101, HANDS = START + 2 * EYE,
+    BARES = HANDS + 2 * HAND, LENGTH = BARES + 2 * BARE;
   const frame = new Float32Array(LENGTH);
   const eyes = [0, 1].map(() => document.createElement("canvas"));
   const windowFrame = window.requestAnimationFrame.bind(window);
@@ -62,6 +63,20 @@ const blockloomXr = (() => {
       value(0), value(1), down(4), down(5)], at);
   };
 
+  // A hand with no controller in it: every joint from the wrist to the little
+  // finger's tip, in the order WebXR lists them, or nothing unless all are seen.
+  const readBare = (at, hand, xrFrame) => {
+    let to = at + 1;
+    for (const joint of hand.values()) {
+      const pose = xrFrame.getJointPose(joint, space);
+      if (!pose) return;
+      const { x, y, z } = pose.transform.position;
+      frame.set([x, y, z, pose.radius || 0.008], to);
+      to += 4;
+    }
+    frame[at] = 1;
+  };
+
   const read = (xrFrame) => {
     frame.fill(0);
     frame[0] = 1;
@@ -71,7 +86,8 @@ const blockloomXr = (() => {
     const size = views.map((view) => layer.getViewport(view));
     const ground = floor && xrFrame.getPose(floor, space);
     frame.set([2, Math.max(...size.map((s) => s.width)), Math.max(...size.map((s) => s.height)),
-      Number(!!ground), ground?.transform.position.y ?? 0, session.frameRate ?? 0]);
+      Number(!!ground), ground?.transform.position.y ?? 0, session.frameRate ?? 0,
+      Number(seesRoom())]);
     for (const eye of [0, 1]) {
       const view = views.find((v) => v.eye === (eye ? "right" : "left")) ?? views[0];
       const at = START + eye * EYE;
@@ -81,8 +97,17 @@ const blockloomXr = (() => {
       frame.set([(m[8] - 1) / m[0], (m[8] + 1) / m[0], (m[9] - 1) / m[5], (m[9] + 1) / m[5]], at + 7);
     }
     for (const source of session.inputSources) {
-      if (source.handedness === "none" || !source.gripSpace) continue;
-      const at = START + 2 * EYE + (source.handedness === "right" ? HAND : 0);
+      if (source.handedness === "none") continue;
+      const right = Number(source.handedness === "right");
+      const at = HANDS + right * HAND;
+      if (source.hand) {
+        const points = xrFrame.getPose(source.targetRaySpace, space);
+        if (!points) continue;
+        place(at + 8, points.transform);
+        readBare(BARES + right * BARE, source.hand, xrFrame);
+        continue;
+      }
+      if (!source.gripSpace) continue;
       const grip = xrFrame.getPose(source.gripSpace, space);
       const aim = xrFrame.getPose(source.targetRaySpace, space);
       feel(at + 15, source.gamepad);
@@ -111,8 +136,8 @@ const blockloomXr = (() => {
         gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
       }`));
     gl.attachShader(made, shader(gl.FRAGMENT_SHADER, `#version 300 es
-      precision mediump float; uniform sampler2D picture; in vec2 uv; out vec4 color;
-      void main() { color = vec4(texture(picture, uv).rgb, 1.0); }`));
+      precision mediump float; uniform sampler2D picture; uniform bool room; in vec2 uv; out vec4 color;
+      void main() { color = texture(picture, uv); if (!room) color.a = 1.0; }`));
     gl.linkProgram(made);
     if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(made));
     const texture = gl.createTexture();
@@ -121,7 +146,7 @@ const blockloomXr = (() => {
       [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
       gl.texParameteri(gl.TEXTURE_2D, key, value);
     }
-    return { made, texture };
+    return { made, texture, room: gl.getUniformLocation(made, "room") };
   };
 
   // The player's two pictures onto the headset, while the browser still has
@@ -131,6 +156,9 @@ const blockloomXr = (() => {
     page.drawn = false;
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
     gl.useProgram(draw.made);
+    gl.uniform1i(draw.room, Number(page.roomShown));
+    // The player's pictures come ready multiplied, and stay so.
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.bindTexture(gl.TEXTURE_2D, draw.texture);
     for (const view of views) {
       const { x, y, width, height } = layer.getViewport(view);
@@ -139,6 +167,10 @@ const blockloomXr = (() => {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
   };
+
+  // Only a session asked for with the room in it can show it.
+  const seesRoom = () => (session?.environmentBlendMode ?? "opaque") === "alpha-blend";
+  const can = async (mode) => !!(await navigator.xr?.isSessionSupported(mode).catch(() => false));
 
   const step = (time, xrFrame) => {
     if (!session) return;
@@ -153,15 +185,21 @@ const blockloomXr = (() => {
     eyes,
     /** Set by the player once it has drawn this frame's eyes. */
     drawn: false,
+    /** Set by the player: whether the game wants the room the player is in
+     *  behind it, which is settled when the headset goes on, and whether it
+     *  shows it now. */
+    wantsRoom: false,
+    roomShown: false,
     /** Called when the headset stops showing the game. */
     onleave: null,
     get playing() { return !!session; },
     /** Whether this browser has a headset to play on. */
-    supported: async () => !!(await navigator.xr?.isSessionSupported("immersive-vr").catch(() => false)),
+    supported: () => can("immersive-vr"),
     /** Puts the game on the headset. Browsers want this from a click. */
     async enter() {
       starting = true;
-      const started = await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] })
+      const mode = page.wantsRoom && await can("immersive-ar") ? "immersive-ar" : "immersive-vr";
+      const started = await navigator.xr.requestSession(mode, { optionalFeatures: ["local-floor", "hand-tracking"] })
         .finally(() => { starting = false; });
       try {
         if (!gl) {
@@ -170,7 +208,7 @@ const blockloomXr = (() => {
           draw = program();
         }
         await gl.makeXRCompatible();
-        layer = new XRWebGLLayer(started, gl, { antialias: false, depth: false, alpha: false });
+        layer = new XRWebGLLayer(started, gl, { antialias: false, depth: false, alpha: mode === "immersive-ar" });
         await started.updateRenderState({ baseLayer: layer });
         // Starts at the player's eyes, wherever they sit or stand.
         space = await started.requestReferenceSpace("local");

@@ -1,7 +1,8 @@
-//! The controllers: tracked hands, and one gamepad made of their buttons, so
+//! The controllers, or the bare hands in their place (`bare`): tracked hands, and one gamepad made of their buttons, so
 //! a game with gamepad bindings, rumble and menu navigation needs nothing new.
 //! `controls` reads OpenXR's and `web` a browser's.
 
+use super::bare;
 use crate::engine::Engine;
 use crate::grab::worn::worn;
 use crate::panels::{Aimed, ON_TOP, aim_hands};
@@ -95,11 +96,15 @@ pub fn register(app: &mut App) {
     app.init_resource::<Feel>()
         .configure_sets(PreUpdate, Hands.before(InputSystems))
         .configure_sets(PreUpdate, Felt.in_set(Hands).after(place).before(aim_hands))
-        .add_systems(Startup, spawn)
+        .init_resource::<bare::Bare>()
+        .add_systems(Startup, (spawn, bare::spawn))
         .add_systems(
             PreUpdate,
             (
                 place.run_if(resource_exists::<PlayerSpace>),
+                bare::settle
+                    .after(Felt)
+                    .run_if(resource_exists::<PlayerSpace>),
                 aim_hands,
                 super::keyboard::type_keys,
                 press,
@@ -113,7 +118,9 @@ pub fn register(app: &mut App) {
                 point
                     .run_if(resource_exists::<PlayerSpace>)
                     .before(TransformSystems::Propagate),
-                bare.run_if(resource_exists::<PlayerSpace>)
+                bare::draw.before(TransformSystems::Propagate),
+                undress
+                    .run_if(resource_exists::<PlayerSpace>)
                     .before(VisibilitySystems::VisibilityPropagate),
             ),
         );
@@ -192,7 +199,7 @@ fn place(
 
 /// Puts the plain controller away while the game dresses that hand itself,
 /// and keeps what the player wears on their head out of their own eyes.
-fn bare(
+fn undress(
     engine: NonSend<Engine>,
     own: Res<OwnSeat>,
     mut plain: Query<(&Plain, &mut Visibility)>,

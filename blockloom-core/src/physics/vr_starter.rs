@@ -266,6 +266,10 @@ fn menu_strands() -> Vec<Strand> {
             changed("vignette", vec![choose("vignette", value("vignette"))]),
         ),
         strand(
+            2100,
+            changed("real room", vec![choose("real room", value("real room"))]),
+        ),
+        strand(
             1800,
             vec![
                 K::WhenUiClicked {
@@ -324,7 +328,7 @@ fn glove(scene: &mut crate::project::Scene, player: u8, hand: Hand, skin: &str) 
         [0.0; 3],
     );
     own(&mut knuckles, "curl", Evaluated::Number(0.0));
-    let grip = ask("vr_squeeze", vec![word(hand.name()), word("grip")]);
+    let grip = ask("vr_finger", vec![word(hand.name()), word("middle")]);
     let goal = op(Op::Add, vec![num(15.0), op(Op::Mul, vec![grip, num(75.0)])]);
     // Turning by the difference keeps up with the hand they hang off.
     let by = op(
@@ -866,6 +870,14 @@ pub fn wrist() -> UiScreen {
                 name: "seated".into(),
                 widget: Widget::Toggle {
                     caption: "Playing seated".into(),
+                    on: false,
+                },
+                ..UiNode::default()
+            },
+            UiNode {
+                name: "real room".into(),
+                widget: Widget::Toggle {
+                    caption: "Show my real room".into(),
                     on: false,
                 },
                 ..UiNode::default()

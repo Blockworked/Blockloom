@@ -1,25 +1,35 @@
 //! The OpenXR side: the session, the player's floor, and pictures of what
 //! they saw for a test.
 
+use super::bare::{Bare, JOINTS, Joint, Seen};
 use super::edges::Hidden;
+use super::room::{Room, Shown};
 use super::{Headset, PlayerSpace};
 use crate::world::WorldCamera;
 use bevy::app::{AppExit, PluginGroupBuilder};
 use bevy::camera::ManualTextureViewHandle;
 use bevy::prelude::*;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
+use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy_mod_openxr::environment_blend_mode::OxrEnvironmentBlendModes;
 use bevy_mod_openxr::exts::{OxrEnabledExtensions, OxrExtensions};
+use bevy_mod_openxr::features::fb_passthrough::{create_passthrough, supports_passthrough};
 use bevy_mod_openxr::features::handtracking::HandTrackingPlugin;
 use bevy_mod_openxr::init::OxrInitPlugin;
+use bevy_mod_openxr::layer_builder::{CompositionLayer, LayerProvider, PassthroughLayer};
 use bevy_mod_openxr::poll_events::{OxrEventHandlerExt, OxrEventIn};
 use bevy_mod_openxr::reference_space::OxrReferenceSpacePlugin;
 use bevy_mod_openxr::render::{XR_TEXTURE_INDEX, update_views};
-use bevy_mod_openxr::resources::OxrFrameState;
+use bevy_mod_openxr::resources::{
+    OxrFrameState, OxrInstance, OxrPassthrough, OxrPassthroughLayerFB, OxrRenderLayers,
+    OxrSystemId, Pipelined,
+};
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::types::{AppInfo, Version};
 use bevy_mod_xr::camera::XrCamera;
 use bevy_mod_xr::session::{XrSessionCreated, XrState};
-use bevy_mod_xr::spaces::XrSpaceLocationFlags;
+use bevy_mod_xr::spaces::{XrPrimaryReferenceSpace, XrSpaceLocationFlags};
 use std::path::PathBuf;
 
 /// Bevy's plugins with OpenXR making the GPU device, since the headset's
@@ -34,6 +44,7 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> b
             exts: {
                 let mut exts = OxrExtensions::default();
                 exts.khr_visibility_mask = true;
+                exts.enable_hand_tracking().enable_fb_passthrough();
                 exts
             },
             ..default()
@@ -55,7 +66,14 @@ pub fn register(app: &mut App) {
         .add_systems(PostUpdate, note_floor.before(super::Stood));
     if super::controls::register(app) {
         super::hands::register(app);
+        app.add_systems(XrSessionCreated, follow_hands).add_systems(
+            PreUpdate,
+            see_hands
+                .in_set(super::hands::Felt)
+                .run_if(resource_exists::<Trackers>),
+        );
     }
+    see_room(app);
     if let Some(dir) = std::env::var_os("BLOCKLOOM_XR_SHOT") {
         app.insert_resource(Shot {
             dir: dir.into(),
@@ -66,7 +84,6 @@ pub fn register(app: &mut App) {
     }
 }
 
-/// The floor of the player's room, as the headset has it set up.
 /// Asks each eye's lens what of its picture it can't show.
 fn ask_what_is_hidden(
     mut commands: Commands,
@@ -125,6 +142,178 @@ fn note_pace(frame: Option<Res<OxrFrameState>>, mut headset: ResMut<Headset>) {
     }
 }
 
+/// Follows each bare hand's joints, left then right.
+#[derive(Resource)]
+struct Trackers([openxr::HandTracker; 2]);
+
+fn follow_hands(
+    mut commands: Commands,
+    session: Res<OxrSession>,
+    extensions: Option<Res<OxrEnabledExtensions>>,
+) {
+    commands.remove_resource::<Trackers>();
+    if !extensions.is_some_and(|on| on.ext_hand_tracking) {
+        return;
+    }
+    let track = |hand| session.create_hand_tracker(hand);
+    let trackers = track(openxr::HandEXT::LEFT)
+        .and_then(|left| Ok(Trackers([left, track(openxr::HandEXT::RIGHT)?])));
+    match trackers {
+        Ok(trackers) => commands.insert_resource(trackers),
+        // Most headsets on a PC have only controllers.
+        Err(error) => debug!("VR: this headset doesn't see bare hands: {error}"),
+    }
+}
+
+/// Reads the joints for when the picture being made is shown.
+fn see_hands(
+    trackers: Res<Trackers>,
+    session: Res<OxrSession>,
+    base: Res<XrPrimaryReferenceSpace>,
+    frame: Res<OxrFrameState>,
+    pipelined: Option<Res<Pipelined>>,
+    mut bare: ResMut<Bare>,
+) {
+    let ahead = pipelined.map_or(0, |_| frame.predicted_display_period.as_nanos());
+    let when = openxr::Time::from_nanos(frame.predicted_display_time.as_nanos() + ahead);
+    let known = openxr::SpaceLocationFlags::POSITION_VALID;
+    bare.0 = trackers.0.each_ref().map(|tracker| {
+        let joints = session.locate_hand_joints(tracker, &base, when).ok()??;
+        let mut seen = [Joint::default(); JOINTS];
+        for (seen, joint) in seen.iter_mut().zip(&joints) {
+            if !joint.location_flags.contains(known) {
+                return None;
+            }
+            let at = joint.pose.position;
+            *seen = Joint {
+                at: Vec3::new(at.x, at.y, at.z),
+                radius: joint.radius,
+            };
+        }
+        Some(Seen {
+            joints: seen,
+            aim: None,
+        })
+    });
+}
+
+/// Puts the player's room under the game while it shows: as a layer of its
+/// own on Meta's headsets, and by blending on others.
+fn see_room(app: &mut App) {
+    let world = app.world();
+    let layered = world
+        .get_resource::<OxrEnabledExtensions>()
+        .is_some_and(|on| on.fb_passthrough)
+        && world
+            .get_resource::<OxrInstance>()
+            .zip(world.get_resource::<OxrSystemId>())
+            .is_some_and(|(instance, system)| {
+                supports_passthrough(instance, *system).unwrap_or(false)
+            });
+    let blends = world
+        .get_resource::<OxrEnvironmentBlendModes>()
+        .is_some_and(|modes| {
+            let modes = modes.available_blend_modes();
+            modes.contains(&openxr::EnvironmentBlendMode::ALPHA_BLEND)
+        });
+    if layered {
+        app.add_plugins(ExtractResourcePlugin::<RoomShown>::default())
+            .init_resource::<RoomShown>()
+            .add_systems(
+                Last,
+                (|room: Res<Room>, mut shown: ResMut<RoomShown>| {
+                    shown.set_if_neq(RoomShown(room.shown));
+                })
+                .after(Shown),
+            )
+            .sub_app_mut(RenderApp)
+            .add_systems(
+                Render,
+                (
+                    look_through.run_if(resource_added::<OxrSession>),
+                    pause_room.run_if(resource_exists_and_changed::<RoomShown>),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareAssets),
+            );
+    } else if blends {
+        app.add_systems(Last, blend_room.after(Shown));
+    }
+    app.insert_resource(Room {
+        can: layered || blends,
+        ..default()
+    });
+}
+
+/// Tells the headset to blend the game over the room, or not.
+fn blend_room(room: Res<Room>, mut modes: ResMut<OxrEnvironmentBlendModes>) {
+    if room.is_changed() {
+        modes.set_blend_mode(if room.shown {
+            openxr::EnvironmentBlendMode::ALPHA_BLEND
+        } else {
+            openxr::EnvironmentBlendMode::OPAQUE
+        });
+    }
+}
+
+/// [`Room::shown`] where the layers are.
+#[derive(Resource, Clone, Copy, Default, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+struct RoomShown(bool);
+
+/// The room, under everything while it shows.
+struct RoomLayer;
+
+impl LayerProvider for RoomLayer {
+    fn get<'a>(&'a self, world: &'a World) -> Option<Box<dyn CompositionLayer<'a> + 'a>> {
+        let shown = world.get_resource::<RoomShown>().is_some_and(|room| room.0);
+        shown.then(|| PassthroughLayer.get(world)).flatten()
+    }
+}
+
+/// Asks a new session for the room, paused until the game wants it, since the
+/// cameras cost the headset some power.
+fn look_through(world: &mut World) {
+    let made = create_passthrough(
+        world.resource::<OxrSession>(),
+        openxr::PassthroughFlagsFB::EMPTY,
+        openxr::PassthroughLayerPurposeFB::RECONSTRUCTION,
+    );
+    match made {
+        Ok((room, layer)) => {
+            world.insert_resource(room);
+            world.insert_resource(layer);
+            if let Some(mut shown) = world.get_resource_mut::<RoomShown>() {
+                shown.set_changed();
+            }
+            let mut layers = world.resource_mut::<OxrRenderLayers>();
+            if layers.len() < 2 {
+                layers.insert(0, Box::new(RoomLayer));
+            }
+        }
+        Err(error) => warn!("VR: the headset didn't give the game the real room: {error}"),
+    }
+}
+
+fn pause_room(
+    shown: Res<RoomShown>,
+    room: Option<Res<OxrPassthrough>>,
+    layer: Option<Res<OxrPassthroughLayerFB>>,
+) {
+    let (Some(room), Some(layer)) = (room, layer) else {
+        return;
+    };
+    let done = if shown.0 {
+        room.start().and_then(|_| layer.resume())
+    } else {
+        layer.pause().and_then(|_| room.pause())
+    };
+    if let Err(error) = done {
+        debug!("VR: the real room didn't start or pause: {error}");
+    }
+}
+
+/// The floor of the player's room, as the headset has it set up.
 #[derive(Component)]
 struct Floor;
 

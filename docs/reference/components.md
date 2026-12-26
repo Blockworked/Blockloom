@@ -1326,6 +1326,7 @@ A 2D world starts it with its own defaults.
 | `vr_player.seated` | switch | `false` | Play from a chair: the eyes start at the eye height instead of the player's own height over their floor. |
 | `vr_player.eye_height` | number 0.2 to 3 (m) | `1.600000023841858` | Used when `seated` is set. How far over the actor's feet a seated player's eyes are. |
 | `vr_player.vignette` | number 0 to 100 (%) | `50.0` | Darkens the edges of the view while the game moves the player, however it does, which helps against motion sickness. 0 never does. |
+| `vr_player.real_room` | switch | `false` | Shows the player the room they are in where the game would draw sky, on a headset that can: the scene stands in their own home. |
 
 ## VrSticks
 

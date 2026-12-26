@@ -156,6 +156,14 @@ impl Game {
                     forward: headset.points,
                     grip: headset.grip,
                     trigger: headset.trigger,
+                    // As a controller has them.
+                    fingers: [
+                        headset.grip,
+                        headset.trigger,
+                        headset.grip,
+                        headset.grip,
+                        headset.grip,
+                    ],
                     rotation: headset.held.to_array(),
                     ..Default::default()
                 },

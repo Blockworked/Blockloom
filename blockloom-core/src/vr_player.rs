@@ -35,6 +35,9 @@ pub struct VrPlayerSpec {
     /// it does, which helps against motion sickness. 0 never does.
     #[schema(unit = "%", min = 0, max = 100, step = 5)]
     pub vignette: f32,
+    /// Shows the player the room they are in where the game would draw sky,
+    /// on a headset that can: the scene stands in their own home.
+    pub real_room: bool,
 }
 
 impl Default for VrPlayerSpec {
@@ -45,6 +48,7 @@ impl Default for VrPlayerSpec {
             seated: false,
             eye_height: 1.6,
             vignette: 50.0,
+            real_room: false,
         }
     }
 }
@@ -141,6 +145,7 @@ impl VrPlayerSpec {
             "seated" => on(self.seated),
             "eye height" => f64::from(self.eye_height),
             "vignette" => f64::from(self.vignette),
+            "real room" => on(self.real_room),
             _ => return None,
         })
     }
@@ -150,6 +155,7 @@ impl VrPlayerSpec {
             "seated" => self.seated = value != 0.0,
             "eye height" => self.eye_height = value as f32,
             "vignette" => self.vignette = value as f32,
+            "real room" => self.real_room = value != 0.0,
             _ => return,
         }
         self.normalize();
@@ -207,6 +213,7 @@ pub const SETTINGS: &[&str] = &[
     "seated",
     "eye height",
     "vignette",
+    "real room",
     "stick walking",
     "walk by hand",
     "snap turning",

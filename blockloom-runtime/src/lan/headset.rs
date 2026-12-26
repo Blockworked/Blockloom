@@ -1,5 +1,5 @@
 //! A headset's poses on the wire: a guest's own each tick with its input,
-//! and every player's back from the host. A whole frame of them is under 128
+//! and every player's back from the host. A whole frame of them is under 140
 //! bytes, so it rides in a datagram and a lost one costs a tick.
 
 use crate::vr_player::{Seen, VrStand};
@@ -82,7 +82,10 @@ pub fn encode(vr: &VrSense) -> Vec<u8> {
         1 | u8::from(vr.left.tracked) << 1
             | u8::from(vr.right.tracked) << 2
             | u8::from(vr.origin.is_some()) << 3
-            | u8::from(vr.head.tracked) << 4,
+            | u8::from(vr.head.tracked) << 4
+            | u8::from(vr.left.bare) << 5
+            | u8::from(vr.right.bare) << 6
+            | u8::from(vr.room) << 7,
     );
     for part in [&vr.head, &vr.left, &vr.right] {
         out.floats(&part.position);
@@ -91,6 +94,9 @@ pub fn encode(vr: &VrSense) -> Vec<u8> {
     }
     for hand in [&vr.left, &vr.right] {
         out.units(&[hand.grip, hand.trigger, hand.stick[0], hand.stick[1]]);
+        // A finger needs no more than a byte.
+        out.0
+            .extend(hand.fingers.map(|f| (f.clamp(0.0, 1.0) * 255.0) as u8));
     }
     out.floats(&vr.walked);
     out.float(vr.height);
@@ -125,9 +131,13 @@ pub fn decode(bytes: &[u8]) -> Option<VrSense> {
     for hand in [&mut left, &mut right] {
         let [grip, trigger, x, y] = r.units()?;
         (hand.grip, hand.trigger, hand.stick) = (grip.max(0.0), trigger.max(0.0), [x, y]);
+        hand.fingers = r.bytes::<5>()?.map(|f| f32::from(f) / 255.0);
     }
+    left.bare = flags >> 5 & 1 == 1;
+    right.bare = flags >> 6 & 1 == 1;
     let vr = VrSense {
         on: true,
+        room: flags >> 7 & 1 == 1,
         head,
         left,
         right,
@@ -210,6 +220,8 @@ mod tests {
             grip: 0.9,
             trigger: 0.2,
             stick: [-1.0, 0.25],
+            fingers: [0.0, 0.2, 0.4, 0.8, 1.0],
+            bare: true,
             ..Default::default()
         };
         let sent = VrSense {
@@ -218,9 +230,12 @@ mod tests {
                 grip: 0.0,
                 trigger: 0.0,
                 stick: [0.0; 2],
+                fingers: [0.0; 5],
+                bare: false,
                 ..hand
             },
             right: hand,
+            room: true,
             walked: [0.5, -3.0],
             height: 1.7,
             jumps: 9,
@@ -228,13 +243,16 @@ mod tests {
             ..Default::default()
         };
         let bytes = encode(&sent);
-        assert!(bytes.len() <= 128, "{}", bytes.len());
+        assert!(bytes.len() <= 140, "{}", bytes.len());
         let got = decode(&bytes).unwrap();
         assert!(got.on && got.head.tracked && got.right.tracked && !got.left.tracked);
         assert!(near(&got.right.position, &hand.position));
         assert!(near(&got.right.rotation, &hand.rotation));
         assert!(near(&got.right.forward, &hand.forward));
         assert!(near(&got.right.stick, &hand.stick));
+        let bent = |hand: &VrPoseSense| hand.fingers.map(|f| (f * 10.0).round());
+        assert_eq!(bent(&got.right), bent(&hand));
+        assert!(got.right.bare && !got.left.bare && got.room);
         assert!(near(&[got.right.grip, got.right.trigger], &[0.9, 0.2]));
         assert_eq!((got.jumps, got.origin), (9, sent.origin));
         assert!(near(&got.walked, &sent.walked) && got.height == 1.7);

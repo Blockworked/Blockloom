@@ -34,6 +34,7 @@ struct Worn {
 }
 
 pub fn register(app: &mut App) {
+    super::room::register(app);
     // The headset sets the pace, so the window mustn't.
     let mut windows = app.world_mut().query::<&mut Window>();
     for mut window in windows.iter_mut(app.world_mut()) {
@@ -89,15 +90,16 @@ pub fn register(app: &mut App) {
                 (
                     copy::<DepthPrepass>,
                     copy::<crate::passes::WorkingTargets>,
-                    copy::<crate::sky::SkyView>,
-                    copy::<crate::fog::FogView>,
-                    copy::<crate::clouds::CloudView>,
-                    copy::<crate::cloud_layers::LayerView>,
+                    copy_outdoors::<crate::sky::SkyView>,
+                    copy_outdoors::<crate::fog::FogView>,
+                    copy_outdoors::<crate::clouds::CloudView>,
+                    copy_outdoors::<crate::cloud_layers::LayerView>,
                     copy::<crate::water::UnderwaterView>,
                     copy::<bevy::pbr::ScreenSpaceTransmission>,
                     copy_depth_usage,
                 ),
-            ),
+            )
+                .after(super::room::Shown),
         );
 }
 
@@ -226,13 +228,33 @@ fn show_on_window(
 
 /// Keeps one of the world camera's looks on both eyes.
 fn copy<C: Component + Clone>(
-    mut commands: Commands,
+    commands: Commands,
     world: Query<Option<Ref<C>>, With<WorldCamera>>,
     eyes: Query<(Entity, Has<C>), With<XrCamera>>,
 ) {
-    let Ok(look) = world.single() else {
-        return;
-    };
+    if let Ok(look) = world.single() {
+        look_alike(commands, look, eyes);
+    }
+}
+
+/// The same for what is drawn behind the scene and all through its air, which
+/// gives way to the player's own room.
+fn copy_outdoors<C: Component + Clone>(
+    commands: Commands,
+    room: Res<super::room::Room>,
+    world: Query<Option<Ref<C>>, With<WorldCamera>>,
+    eyes: Query<(Entity, Has<C>), With<XrCamera>>,
+) {
+    if let Ok(look) = world.single() {
+        look_alike(commands, look.filter(|_| !room.shown), eyes);
+    }
+}
+
+fn look_alike<C: Component + Clone>(
+    mut commands: Commands,
+    look: Option<Ref<C>>,
+    eyes: Query<(Entity, Has<C>), With<XrCamera>>,
+) {
     for (eye, has) in &eyes {
         match &look {
             Some(look) if !has || look.is_changed() => {

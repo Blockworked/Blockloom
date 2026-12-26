@@ -1,6 +1,7 @@
 //! One frame of a browser's headset, as the page writes it down: `xr.js` beside
 //! `blockloom_core::web_build` fills the same numbers in the same order.
 
+use super::bare::{JOINTS, Joint, Seen};
 use super::hands::Held;
 use crate::xr::Hand;
 use bevy::prelude::*;
@@ -9,8 +10,11 @@ use bevy_mod_xr::camera::Fov;
 /// How `xr.js` lays a frame out.
 const EYE: usize = 11;
 const HAND: usize = 23;
-const START: usize = 6;
-pub const LENGTH: usize = START + 2 * EYE + 2 * HAND;
+const START: usize = 7;
+/// A bare hand: whether it is seen, then each joint but the palm, which
+/// browsers have none of.
+const BARE: usize = 1 + 4 * (JOINTS - 1);
+pub const LENGTH: usize = START + 2 * EYE + 2 * HAND + 2 * BARE;
 
 /// This frame, as the page handed it over.
 #[derive(Resource)]
@@ -46,6 +50,11 @@ impl Frame {
         (self.0[5] > 0.0).then(|| 1000.0 / self.0[5])
     }
 
+    /// Whether the browser can put the player's room behind the game.
+    pub fn sees_room(&self) -> bool {
+        self.0[6] > 0.0
+    }
+
     fn pose(&self, at: usize) -> Transform {
         let turn = Vec4::from_slice(&self.0[at + 3..at + 7]).try_normalize();
         Transform::from_translation(Vec3::from_slice(&self.0[at..at + 3]))
@@ -64,6 +73,22 @@ impl Frame {
                 angle_up: up,
             },
         )
+    }
+
+    /// A hand the headset sees without a controller. Where it points is with
+    /// the controllers' poses.
+    pub fn bare(&self, hand: Hand) -> Option<Seen> {
+        let at = START + 2 * EYE + 2 * HAND + hand.index() * BARE;
+        if self.0[at] == 0.0 {
+            return None;
+        }
+        let mut joints = [Joint::default(); JOINTS];
+        for (joint, from) in joints[1..].iter_mut().zip(self.0[at + 1..].chunks(4)) {
+            joint.at = Vec3::from_slice(from);
+            joint.radius = from[3];
+        }
+        let aim = Some(self.pose(Self::slot(hand) + 8));
+        Some(Seen { joints, aim })
     }
 
     fn slot(hand: Hand) -> usize {
@@ -109,14 +134,21 @@ mod tests {
         assert_eq!(frame.size(), UVec2::new(1, 2));
         assert_eq!(frame.floor(), Some(4.0));
         assert_eq!(frame.picture_ms(), Some(200.0));
-        assert_eq!(frame.eye(0).0.translation, Vec3::new(6.0, 7.0, 8.0));
-        assert_eq!(frame.eye(1).1.angle_left, 24f32.atan());
+        assert!(frame.sees_room());
+        assert_eq!(frame.eye(0).0.translation, Vec3::new(7.0, 8.0, 9.0));
+        assert_eq!(frame.eye(1).1.angle_left, 25f32.atan());
         let (grip, aim) = frame.hand(Hand::Right).unwrap();
-        assert_eq!(grip.translation, Vec3::new(52.0, 53.0, 54.0));
-        assert_eq!(aim.translation, Vec3::new(59.0, 60.0, 61.0));
+        assert_eq!(grip.translation, Vec3::new(53.0, 54.0, 55.0));
+        assert_eq!(aim.translation, Vec3::new(60.0, 61.0, 62.0));
         let held = frame.held(Hand::Right);
-        assert_eq!(held.stick, Vec2::new(67.0, 68.0));
-        assert_eq!((held.trigger, held.squeeze), (70.0, 71.0));
-        assert_eq!(LENGTH, 74);
+        assert_eq!(held.stick, Vec2::new(68.0, 69.0));
+        assert_eq!((held.trigger, held.squeeze), (71.0, 72.0));
+        // Then a hundred and one to each bare hand, from the wrist on.
+        let bare = frame.bare(Hand::Right).unwrap();
+        assert_eq!(bare.joints[1].at, Vec3::new(177.0, 178.0, 179.0));
+        assert_eq!(bare.joints[25].radius, 276.0);
+        assert_eq!(bare.aim, Some(aim));
+        assert_eq!(LENGTH, 277);
+        assert!(Frame::default().bare(Hand::Left).is_none());
     }
 }

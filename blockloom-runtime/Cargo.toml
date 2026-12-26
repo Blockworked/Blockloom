@@ -136,7 +136,7 @@ blockloom-net = { path = "../blockloom-net", optional = true }
 # VR through OpenXR, where headsets have a runtime. It is found when a game
 # asks for a headset, so a player with this in starts as before without one.
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-bevy_mod_openxr = { path = "../third-party/bevy_oxr/bevy_mod_openxr", optional = true }
+bevy_mod_openxr = { path = "../third-party/bevy_oxr/bevy_mod_openxr", optional = true, features = ["fb_passthrough"] }
 bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
 openxr = { version = "0.22", optional = true }
 

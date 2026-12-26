@@ -654,7 +654,7 @@ pub static VERBS: &[VerbSpec] = &[
         label: "how far VR {hand} squeezes its {control}",
         category: "events",
         section: "VR",
-        purpose: "How far a controller's grip or trigger is squeezed, 0 to 1.",
+        purpose: "How far a controller's grip or trigger is squeezed, 0 to 1. A bare hand's fist is the grip and its pinch the trigger.",
         icon: "hand",
         args: &[
             VR_HAND,
@@ -667,6 +667,52 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Reporter {
             returns: Returns::Number,
             read: read_vr_squeeze,
+        },
+    },
+    VerbSpec {
+        name: "vr_finger",
+        label: "how far VR {hand} bends its {finger}",
+        category: "events",
+        section: "VR",
+        purpose: "How far a hand's finger is bent, from 0 straight to 1 in a fist, for a glove or a hand that moves like the player's own. Bare hands are seen by the headset; around a controller the index finger follows the trigger and the others the grip.",
+        icon: "hand",
+        args: &[
+            VR_HAND,
+            VerbArg {
+                name: "finger",
+                ty: ArgType::Choice(FINGERS),
+                default: "index",
+            },
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_vr_finger,
+        },
+    },
+    VerbSpec {
+        name: "vr_bare",
+        label: "is VR {hand} without a controller?",
+        category: "events",
+        section: "VR",
+        purpose: "Whether the headset sees the player's bare hand instead of a controller. A fist works as the grip and a pinch as the trigger, but there are no sticks or buttons, and nothing to rumble.",
+        icon: "hand",
+        args: &[VR_HAND],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_vr_bare,
+        },
+    },
+    VerbSpec {
+        name: "vr_room",
+        label: "does the VR player see their real room?",
+        category: "events",
+        section: "VR",
+        purpose: "Whether the player sees the room they are in behind the game: the VR player's real room setting is on, and their headset can show it.",
+        icon: "eye",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_vr_room,
         },
     },
     VerbSpec {
@@ -1088,6 +1134,23 @@ fn read_vr_squeeze(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
         hand.grip
     };
     Ok(Evaluated::Number(f64::from(far)))
+}
+
+const FINGERS: &[&str] = &["thumb", "index", "middle", "ring", "little"];
+
+fn read_vr_finger(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let finger = args[1].as_text();
+    let which = FINGERS.iter().position(|name| *name == finger).unwrap_or(1);
+    let far = vr_part(me, &args[0]).fingers[which];
+    Ok(Evaluated::Number(f64::from(far)))
+}
+
+fn read_vr_bare(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(vr_part(me, &args[0]).bare))
+}
+
+fn read_vr_room(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(vr_of(me).room))
 }
 
 fn read_vr_can_teleport(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {

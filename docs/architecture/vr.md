@@ -172,6 +172,30 @@ with nothing new in the game:
 Vive controllers, and the two every other one has. A path a runtime doesn't know
 loses that whole profile, so add one only from the OpenXR specification.
 
+### Bare hands
+
+A headset that sees hands (`XR_EXT_hand_tracking`, or a browser's
+`hand-tracking`) plays with no controllers. `native` and `web` read where each
+joint is into `Bare`, and `xr/bare.rs` turns that into the same grip, aim, trigger
+and grip strength a controller has, so grabbing, throwing, two-handed holds and
+menus need nothing of their own:
+
+- **Grip:** a fist, from how far the last three fingers bend.
+- **Trigger:** the thumb and index finger pinching. In a fist it is the index
+  finger bending again after it was out, so closing the hand on a tool doesn't
+  fire it.
+- **Aim:** the browser's own ray, or a line from the shoulder through the
+  knuckles, which a pinch doesn't move.
+
+There are no sticks or buttons. A game for bare hands moves its players some
+other way: `aim VR teleport` and `make the aimed VR teleport`, climbing, or their
+own steps. Whichever hand picks a controller up is that controller again.
+
+`how far VR _ bends its _` reads each finger from 0 to 1 and works around a
+controller too (its trigger and grip), so one glove does for both. `is VR _
+without a controller?` tells a game which it is. The hand is drawn as plain
+joints and bones until a `VrWorn` dresses it.
+
 Blocks and scripts read poses through verbs (`vr_on`, `vr_tracked`,
 `vr_position`, `vr_direction`), published as `Sensors.vr`. A flat game answers 0
 and false rather than an error, so one project plays both ways.
@@ -380,6 +404,19 @@ from anywhere; `make VR [hand] let go` drops it, and that hand picks nothing
 up until its grip opens. What a held thing does (fire, swing, open) is the
 game's: the hand's trigger still reaches it as `righttrigger2`.
 
+## The real room
+
+`VrPlayer.real_room` (setting `real room`) shows the player the room they are in
+wherever the game would draw sky, so a scene with no floor of its own stands on
+theirs. `xr/room.rs` starts the eyes' pictures see-through and leaves out the sky,
+clouds and air (`copy_outdoors`); every finishing pass keeps a pixel's alpha.
+Under them goes a layer of the headset's cameras on Meta's headsets
+(`XR_FB_passthrough`), a blend on others that offer one, and in a browser an
+`immersive-ar` session, which has to be asked for: the setting must be on when
+the player puts the headset on. Where none of those works the sky stays, and
+`does the VR player see their real room?` answers no. The window and other
+players see the game as ever.
+
 ## Other players
 
 A LAN game can have up to 16 guests, each in a headset or at a desk
@@ -389,8 +426,8 @@ for the host. A block means the headset of the player whose actor it is on: the
 `VrPlayer`, its motor or camera's player number, what a `VrWorn` is worn by, or
 whoever holds it (`vr_player::seat_of`). On anything else it means the host's.
 
-A guest's machine sends its head, hands, grips and sticks each tick
-(`lan/headset.rs`, under 128 bytes, newest tick only). The host's simulation puts
+A guest's machine sends its head, hands, grips, fingers and sticks each tick
+(`lan/headset.rs`, under 140 bytes, newest tick only). The host's simulation puts
 them where it has that player (`rebase`), so a guest's hands do all that the
 host's do, and tells everyone where each player stands and holds what. A guest's
 own steps, leans and hands show at once. What the game moves them by (a stick, a
@@ -419,7 +456,8 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 
 - Speech bubbles are flat, so they are on the flat panel rather than over their
   actor. The keyboard has one layout (US letters and common signs).
-- Hand tracking.
+- Placing things on the player's real walls and tables, and hiding them behind
+  real things: the room is only a picture.
 - Transparent meshes are drawn for each eye, and a browser draws every mesh
   twice: WebGPU has no multiview.
 - An app for standalone headsets (Quest without a PC). They can play web builds.
