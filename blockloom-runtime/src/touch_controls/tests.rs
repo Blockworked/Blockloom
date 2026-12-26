@@ -359,6 +359,15 @@ fn a_keyboard_puts_them_away_and_a_touch_brings_them_back() {
 }
 
 #[test]
+fn a_headset_shows_none() {
+    let mut app = game(&["space"], &[]);
+    assert_eq!(thumbs(&app).shown.buttons.len(), 1);
+    app.insert_resource(crate::xr::Headset::default());
+    app.update();
+    assert!(thumbs(&app).shown.buttons.is_empty());
+}
+
+#[test]
 fn a_drag_outside_the_controls_turns_the_view() {
     let mut app = game(&["space"], &["Look"]);
     {

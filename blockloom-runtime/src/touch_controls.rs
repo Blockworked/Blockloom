@@ -213,7 +213,11 @@ fn follow(
         Option<Res<crate::preview::PreviewKeys>>,
     ),
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
-    (insets, ui_scale): (Option<Res<DeviceInsets>>, Option<Res<UiScale>>),
+    (insets, ui_scale, headset): (
+        Option<Res<DeviceInsets>>,
+        Option<Res<UiScale>>,
+        Option<Res<crate::xr::Headset>>,
+    ),
     cameras: Query<&Camera, With<WorldCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     boxes: Boxes,
@@ -250,6 +254,11 @@ fn follow(
             || pad.left_stick().length() > 0.5
             || pad.right_stick().length() > 0.5
     }) {
+        thumbs.wanted = false;
+    }
+    // Nobody can touch a screen they can't see, though a Quest is an Android
+    // device and its browser says it has one.
+    if headset.is_some() {
         thumbs.wanted = false;
     }
     for event in focus.read() {

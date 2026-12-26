@@ -336,7 +336,8 @@ None of it may choose by game, project or starter. The code is in three parts:
   `when the screen is touched` and the interface until it lifts.
 - **When they show**: from the start on Android (unless the device says it has no
   touch screen) and on a web page whose main pointer is a finger, and after the first touch elsewhere; a key press or gamepad input
-  puts them away and the next touch brings them back. A paused game or an open
+  puts them away and the next touch brings them back. Never on a headset, though a
+  Quest is an Android device. A paused game or an open
   dialog keeps only Escape; typing hides them all. `DeviceInsets` and a 16 px
   margin keep them clear of notches, and no control is under 44 px.
 - **Where the automatic ones never show**: the editor's Play and Loom's online
