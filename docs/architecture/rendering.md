@@ -35,6 +35,21 @@ actor keeps its entity and only loses its own draw, through
 UVs. `BatchPolicy` holds every threshold. Counts reach the profiler as
 `batching/*` render metrics.
 
+## Doorway meshes
+
+After pose interpolation and LOD selection, `doorways3/draw.rs` checks
+dynamic and kinematic boxes, planes, spheres and capsules against the live
+room openings. A triangle past the face moves to the far room only where
+it lies inside the opening. Both pieces keep the original winding, normals
+and UVs. The far draw shares the surface and instance tag. It has no actor
+id, rigid body or collider. Animated model scenes and tilemaps stay whole.
+
+The two meshes are private to a cut. The shared source mesh stays intact.
+The renderer reuses the pair while the actor moves and restores the current
+source when the cut ends. The render test in `doorways3::view` compares
+the silhouettes on either side of handover. Set `BLOCKLOOM_DOORWAY_3D_FRAME`
+and `BLOCKLOOM_DOORWAY_3D_CUT` to PNG paths to save the start and midpoint.
+
 ## Plugin texture sampling
 
 In `plugin_arrays.rs`, meshes with `tile_texture` share a copy of the

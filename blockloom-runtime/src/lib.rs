@@ -661,6 +661,12 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         terrain::register(app);
         app.add_systems(
             PostUpdate,
+            doorways3::draw
+                .after(culling::select_lod)
+                .before(batching::batch_meshes),
+        );
+        app.add_systems(
+            PostUpdate,
             (
                 (culling::select_lod, batching::batch_meshes)
                     .chain()

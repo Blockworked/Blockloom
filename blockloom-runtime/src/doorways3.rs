@@ -1,4 +1,5 @@
 //! 3D room links, mapped scenery and centre crossings.
+mod draw;
 mod dynamics;
 mod queries;
 use crate::doorways::DoorProxy;
@@ -12,6 +13,7 @@ use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{PLANE_EPSILON, Side};
 use blockloom_core::physics::doorway3::{Doorway3, Frame3};
 use blockloom_core::tilemap::{RoomBounds, RoomDoorway3, RoomSpec};
+pub(crate) use draw::draw;
 pub use dynamics::solve;
 
 #[derive(Clone, Copy, PartialEq)]
