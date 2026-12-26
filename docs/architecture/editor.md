@@ -361,6 +361,11 @@ with a double-click (or the Open scene menu item). Project settings names the
 default scene, which is what a fresh open - and a built game - boots into;
 the actor list's scene box only shows which scene is open.
 
+`NewProjectDialog.qml` lists the templates for each dimension. Choosing
+[Doorways](physics.md#3d-room-faces) and switching between 2D and 3D keeps
+the selection. The editor sends `sample=doorways` and the chosen mode to
+`create_project`.
+
 A project is a folder, not a file: `<name>/project.blockloom` beside an
 `assets/`. The folder sits wherever the New Project dialog was pointed
 (`~/Blockloom/projects` by default), and the app owns the folder's name - it
