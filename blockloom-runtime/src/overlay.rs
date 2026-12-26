@@ -7,8 +7,10 @@
 
 use crate::bridge;
 use crate::engine::{ActorId, Dimension, Engine, PendingEffects};
+use crate::model::ModelChild;
 use crate::ui::{UiElementText, UiManager, UiRoot, UiSliderFill, UiToggleLamp};
 use crate::world::{self, WorldCamera};
+use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 use bevy::sprite::{BorderRect, TextureSlicer};
 use bevy::ui::widget::NodeImageMode;
@@ -63,6 +65,22 @@ pub fn update_status(_engine: NonSend<Engine>, mut overlay: Query<&mut Text, Wit
     }
 }
 
+// Project the mesh box onto world Y, including rotation and nonuniform scale.
+fn mesh_top(bounds: &Aabb, transform: &GlobalTransform) -> f32 {
+    let pose = transform.affine();
+    let center = pose.transform_point3a(bounds.center);
+    center.y + pose.matrix3.row(1).abs().dot(bounds.half_extents)
+}
+
+#[test]
+fn model_speech_clears_a_rotated_mesh_with_an_offset_origin() {
+    let bounds = Aabb::from_min_max(Vec3::new(-1., 0., -1.), Vec3::new(3., 1., 1.));
+    let pose = Transform::from_xyz(0., 5., 0.)
+        .with_scale(Vec3::new(2., 4., 1.))
+        .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+    assert!((mesh_top(&bounds, &GlobalTransform::from(pose)) - 11.).abs() < 1e-5);
+}
+
 /// Reconciles the actor-to-bubble map, updates text immediately when another
 /// `say` runs, and projects every bubble's actor anchor each frame.
 ///
@@ -76,7 +94,16 @@ pub fn update_speech_bubbles(
     dimension: Res<Dimension>,
     assets: Res<AssetServer>,
     cameras: Query<(&Camera, &Transform), With<WorldCamera>>,
-    actors: Query<(&ActorId, &Transform, &Visibility)>,
+    actors: Query<
+        (
+            &Transform,
+            &Visibility,
+            Option<(&ModelChild, &GlobalTransform)>,
+        ),
+        With<ActorId>,
+    >,
+    children: Query<&Children>,
+    meshes: Query<(&Aabb, &GlobalTransform), With<Mesh3d>>,
     mut bubbles: Query<(Entity, &SpeechBubble, &mut Node)>,
     mut labels: Query<(&SpeechBubbleText, &mut Text)>,
     ui_scale: Res<UiScale>,
@@ -101,7 +128,7 @@ pub fn update_speech_bubbles(
             node.display = Display::None;
             continue;
         };
-        let Ok((_, transform, visibility)) = actors.get(*actor_entity) else {
+        let Ok((transform, visibility, model)) = actors.get(*actor_entity) else {
             node.display = Display::None;
             continue;
         };
@@ -114,10 +141,19 @@ pub fn update_speech_bubbles(
             continue;
         };
         let camera_global = GlobalTransform::from(*camera_transform);
-        let Ok(viewport) = camera.world_to_viewport(
-            &camera_global,
-            world::actor_top(actor, transform, dimension.0),
-        ) else {
+        let mut anchor = world::actor_top(actor, transform, dimension.0);
+        if let Some((model, previous)) = model
+            && let Some(top) = std::iter::once(model.0)
+                .chain(children.iter_descendants(model.0))
+                .filter_map(|entity| meshes.get(entity).ok())
+                .map(|(bounds, pose)| mesh_top(bounds, pose))
+                .filter(|y| y.is_finite())
+                .reduce(f32::max)
+        {
+            // Mesh globals still belong to the previous frame. Follow the actor's current position.
+            anchor.y = top - previous.translation().y + transform.translation.y;
+        }
+        let Ok(viewport) = camera.world_to_viewport(&camera_global, anchor) else {
             node.display = Display::None;
             continue;
         };

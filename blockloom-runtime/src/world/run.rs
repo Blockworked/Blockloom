@@ -153,6 +153,8 @@ pub fn pump_editor(
                     engine.save_branch = None;
                 }
                 engine.project = *project;
+                engine.play_origin = None;
+                engine.survivor_keep.clear();
                 engine.document = crate::watched::stamp();
                 engine.project_dir = dir.map(std::path::PathBuf::from);
                 let loaded = engine.project.clone();
@@ -229,6 +231,9 @@ pub fn pump_editor(
                     design.clear();
                 }
                 let project = engine.project.clone();
+                engine
+                    .play_origin
+                    .get_or_insert_with(|| project.active_scene.clone());
                 engine.vm.load(&project);
                 load_saved_data(&mut engine);
                 if let Some(logic) = &mut engine.logic {
@@ -490,6 +495,12 @@ pub fn end_run(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
     engine.systems.clear();
     engine.system_inbox.clear();
     engine.stop_program();
+    if let Some(scene) = engine.play_origin.take()
+        && engine.project.scene(&scene).is_some()
+    {
+        engine.project.active_scene = scene;
+    }
+    engine.survivor_keep.clear();
     engine.speech.clear();
     engine.pending_scene = None;
     engine.veil.reset();
@@ -521,6 +532,7 @@ pub fn begin_run(engine: &mut Engine, now: f64, real_now: f64) {
     crate::lan::begin(engine);
     crate::plugins::begin(engine);
     engine.fire(Event::Started);
+    engine.fire(Event::SceneStarted);
 }
 
 /// Where this run's saves live. Desktop uses the data dir; an APK's assets
