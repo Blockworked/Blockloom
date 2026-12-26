@@ -32,7 +32,12 @@ impl std::fmt::Debug for Prefab {
 impl Prefab {
     /// Reads the bytes of a `.blockworld`.
     pub fn read(bytes: &[u8]) -> Result<Prefab, String> {
-        let (_, regions) = blockworld::decode(bytes)?;
+        let (header, regions) = blockworld::decode(bytes)?;
+        if header.get("registry").is_some() {
+            return Err(
+                "A named-state world cannot be a prefab yet: use it as the world file".into(),
+            );
+        }
         if !regions.shapes.is_empty() || !regions.densities.is_empty() {
             return Err("a prefab holds whole blocks: remove its shaped or smooth cells".into());
         }

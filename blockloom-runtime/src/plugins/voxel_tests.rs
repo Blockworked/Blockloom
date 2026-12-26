@@ -235,3 +235,88 @@ fn an_underfoot_edit_falls_on_the_first_covered_tick() {
         }
     }
 }
+
+#[test]
+fn installed_solid_colliders_follow_the_model_at_a_signed_seam() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude as rp;
+    const CORNER: &str =
+        include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/corner.blockdef");
+    const WEDGE: &str =
+        include_str!("../../../plugins/voxel/samples/signed-dock/assets/blocks/wedge.blockdef");
+    let measure = |app: &mut App| {
+        app.world_mut()
+            .run_system_once(|context: rp::ReadRapierContext| {
+                context.single().unwrap().with_query_pipeline(
+                    rp::QueryFilter::default(),
+                    |pipeline| {
+                        [
+                            (-0.9, 2.5),
+                            (-0.5, 2.5),
+                            (-0.5, 2.9),
+                            (0.5, 2.25),
+                            (0.5, 2.75),
+                        ]
+                        .map(|(x, z)| {
+                            let (_, hit) = pipeline
+                                .cast_ray_and_get_normal(Vec3::new(x, 4., z), Vec3::NEG_Y, 5., true)
+                                .expect("installed terrain");
+                            (hit.point.y, hit.normal)
+                        })
+                    },
+                )
+            })
+            .unwrap()
+    };
+    for rate in [30., 60.] {
+        let (mut app, player, entity) = play(
+            [-0.5, 1.98, 5.5],
+            json!({
+                "preset":"empty","min_cell":[-32,0,0],"size":[64,32,32],
+                "solid":true,"streamed":true,"stream_radius":2,"pages_per_tick":8,
+                "lighting":false,"ticks":false,"blocks":[CORNER,WEDGE],
+                "edits":["fill -4 0 0 4 0 9 stone","set -1 1 2 corner[facing=south]","set 0 1 2 roof[facing=south]"]
+            }),
+            rate,
+        );
+        let shape_status =
+            |app: &App, x: i32| query(app, "tile_status", json!({"x":x,"y":1,"z":2}));
+        let check = |app: &mut App, expected: [f32; 5]| {
+            for x in [-1, 0] {
+                let s = shape_status(app, x);
+                assert_eq!(s["ready"], true, "{s}");
+            }
+            let hits = measure(app);
+            for (i, ((y, n), target)) in hits.into_iter().zip(expected).enumerate() {
+                assert!((y - target).abs() < 0.0001, "{rate} {i} {hits:?}");
+                let normal = if i < 3 {
+                    Vec3::Y
+                } else {
+                    Vec3::new(0., 1., -1.).normalize()
+                };
+                assert!(n.dot(normal) > 0.9999, "{rate} {i} {hits:?}");
+            }
+        };
+        check(&mut app, [2., 1.25, 2., 1.25, 1.75]);
+        for (shape, y) in [("force_cube", 2.), ("default", 1.25)] {
+            act_for_test_scoped(
+                &mut app,
+                ID,
+                "shape",
+                json!({"x":-1,"y":1,"z":2,"shape":shape}),
+            );
+            assert_eq!(status(&app, -1, 2)["ready"], true);
+            let pending = shape_status(&app, -1);
+            assert_eq!(pending["ready"], false, "{pending}");
+            for _ in 0..4 {
+                app.update();
+                assert!(motor::state_of(&player).unwrap().grounded);
+                assert!(
+                    (app.world().get::<Transform>(entity).unwrap().translation.y - 1.98).abs()
+                        < 0.005
+                );
+            }
+            check(&mut app, [2., y, 2., 1.25, 1.75]);
+        }
+    }
+}

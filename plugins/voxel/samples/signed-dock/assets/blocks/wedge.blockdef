@@ -1,0 +1,13 @@
+{
+  "name": "roof",
+  "id": 44,
+  "color": "#257876",
+  "properties": { "facing": ["south", "west", "north", "east"] },
+  "model": {
+    "kind": "solid_v1",
+    "id": "dock:roof",
+    "revision": 1,
+    "facing_property": "facing",
+    "wedge": true
+  }
+}

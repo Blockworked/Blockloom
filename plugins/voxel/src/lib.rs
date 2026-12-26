@@ -52,6 +52,8 @@ mod route;
 mod section;
 mod shape;
 mod smooth;
+pub mod solid;
+pub mod solid_format;
 mod subcell;
 mod terrain;
 mod ticks;
@@ -77,6 +79,7 @@ const MAX_CELLS: i64 = 4_194_304;
 const CHECKPOINT_VERSION: u64 = 3;
 /// Checkpoint version carrying non-destructive cosmetic paint tints.
 const CHECKPOINT_VERSION_PAINT: u64 = 4;
+const CHECKPOINT_VERSION_SOLIDS: u64 = 5;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -452,15 +455,21 @@ impl World {
     }
 
     pub fn checkpoint(&self) -> Value {
-        let version = if self.grid.has_paint_tints() {
+        let version = if self.registry.has_solids() || self.grid.has_forced_cubes() {
+            CHECKPOINT_VERSION_SOLIDS
+        } else if self.grid.has_paint_tints() {
             CHECKPOINT_VERSION_PAINT
         } else {
             CHECKPOINT_VERSION
         };
-        json!({"version":version,"settings":self.settings,"worldgen":self.saved_worldgen(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+        let mut value = json!({"version":version,"settings":self.settings,"worldgen":self.saved_worldgen(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "joints":self.joints.values().collect::<Vec<_>>(),
-            "ticks":self.ticks,"entities":self.entities})
+            "ticks":self.ticks,"entities":self.entities});
+        if version == CHECKPOINT_VERSION_SOLIDS {
+            value["solids"] = self.registry.solid_dictionary();
+        }
+        value
     }
 
     fn autosave(&self, host: &Host) -> Result<(), Error> {
@@ -499,10 +508,20 @@ type Checkpoint = (
 pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
     if !matches!(
         value["version"].as_u64(),
-        Some(CHECKPOINT_VERSION | CHECKPOINT_VERSION_PAINT)
+        Some(CHECKPOINT_VERSION | CHECKPOINT_VERSION_PAINT | CHECKPOINT_VERSION_SOLIDS)
     ) {
         return Err(Error::new("unsupported voxel checkpoint version"));
     }
+    let modern = value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOLIDS);
+    if modern != value.get("solids").is_some() {
+        return Err(Error::new(
+            "Checkpoint solid metadata is incomplete: restore a compatible save",
+        ));
+    }
+    world
+        .registry
+        .check_solids(&value["solids"])
+        .map_err(Error::new)?;
     let settings: Settings = serde_json_from(value["settings"].clone()).map_err(Error::new)?;
     if settings.identity() != world.settings.identity() {
         return Err(Error::new(
@@ -521,7 +540,12 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
     {
         return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
     }
-    let grid = Grid::restore(snapshot, world.palette.len()).map_err(Error::new)?;
+    let grid = Grid::restore_for(snapshot, world).map_err(Error::new)?;
+    if !modern && grid.has_forced_cubes() {
+        return Err(Error::new(
+            "Unversioned cube overrides: restore a compatible save",
+        ));
+    }
     let fragments: Vec<fracture::Fragment> =
         serde_json_from(value.get("fragments").cloned().unwrap_or(json!([])))
             .map_err(Error::new)?;
@@ -538,6 +562,7 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
         {
             return Err(Error::new("invalid checkpoint fragment"));
         }
+        world.registry.check_moving_snapshot(&fragment.grid)?;
         let fragment_grid =
             Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
         if fragment_grid.solid_count() > world.settings.max_fragment_cells as u64 {
@@ -710,6 +735,12 @@ impl World {
             return Err("too many noise, biome or feature lines".into());
         }
         let registry = registry::Registry::parse(&settings.blocks)?;
+        if registry.has_solids() && settings.surface != Surface::Cubes {
+            return Err(
+                "Data-defined solids require cubic terrain: choose cubes for the world surface"
+                    .into(),
+            );
+        }
         let mut tick_rules = ticks::TickRules::new(&registry)?;
         tick_rules.seek_drops = settings.water_seeks_drops;
         if settings.random_tick_speed > 64 || !(1..=65536).contains(&settings.tick_budget) {
@@ -878,12 +909,11 @@ impl World {
             .into_iter()
             .filter_map(|id| match &self.registry.get(id)?.model {
                 registry::BlockModel::Shape(shape) if *shape != Shape::Cube => Some((id, *shape)),
+                registry::BlockModel::Solid(binding) => Some((id, Shape::Defined(binding.facing))),
                 _ => None,
             })
             .collect();
-        if !shapes.is_empty() {
-            self.grid.set_block_shapes(std::sync::Arc::new(shapes));
-        }
+        self.grid.set_models(shapes, self.registry.models());
         let passable: BTreeSet<_> = self
             .registry
             .defs()
@@ -1143,8 +1173,12 @@ impl World {
     }
 
     fn sync_identity(&self) -> Value {
-        json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
-            "preset":self.sync.preset,"generation":self.sync.generation})
+        let mut value = json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
+            "preset":self.sync.preset,"generation":self.sync.generation});
+        if self.registry.has_solids() {
+            value["solids"] = self.registry.solid_dictionary();
+        }
+        value
     }
 
     /// The sections edited since `since` in `generation` (all of them for
@@ -1181,6 +1215,7 @@ impl World {
     fn sync_apply(&mut self, args: &Value) -> Result<Vec<Value>, String> {
         let identity = &args["identity"];
         if !identity.is_null() {
+            self.registry.check_solids(&identity["solids"])?;
             if identity["settings"] != self.settings.identity() {
                 return Err("the host's voxel world has different settings".into());
             }
@@ -1583,8 +1618,10 @@ impl World {
             }
             "shape" => {
                 let c = cells(0, 3)?;
-                let shape = Shape::from_name(&rest.get(3..).unwrap_or_default().join(" "))?;
-                Ok(u64::from(self.grid.reshape([c[0], c[1], c[2]], shape)))
+                let name = rest.get(3..).unwrap_or_default().join(" ");
+                Ok(u64::from(
+                    self.grid.reshape_named([c[0], c[1], c[2]], &name)?,
+                ))
             }
             other => Err(format!("unknown edit \"{other}\"")),
         }
@@ -2949,10 +2986,14 @@ impl Voxel {
 
     fn shape(&mut self, args: &Value) -> Result<Value, Error> {
         let at = cell(args)?;
-        let shape = Shape::from_name(args["shape"].as_str().unwrap_or("cube"))
-            .map_err(Error::bad_argument)?;
+        let name = args["shape"].as_str().unwrap_or("cube");
         let world = self.world()?;
-        let changed = u64::from(world.grid.reshape(at, shape));
+        let changed = u64::from(
+            world
+                .grid
+                .reshape_named(at, name)
+                .map_err(Error::bad_argument)?,
+        );
         world.touch(at, at);
         Ok(Voxel::edited(world, changed))
     }
@@ -3451,8 +3492,11 @@ fn load_prefabs(host: &Host, text: &str) -> Result<graphgen::prefab::Prefabs, St
 
 /// A `.blockset` (`{"blocks": [...]}` of `.blockdef` paths or inline
 /// definitions) as `blocks` lines, in order.
-fn load_block_set(host: &Host, path: &str) -> Result<Vec<String>, String> {
-    let set: Value = blockloom_plugin_sdk::serde_json::from_str(&read_asset(host, path)?)
+pub fn load_block_set(
+    path: &str,
+    mut read: impl FnMut(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let set: Value = blockloom_plugin_sdk::serde_json::from_str(&read(path)?)
         .map_err(|e| format!("not a block set ({e})"))?;
     let entries = set["blocks"]
         .as_array()
@@ -3466,7 +3510,7 @@ fn load_block_set(host: &Host, path: &str) -> Result<Vec<String>, String> {
         .iter()
         .map(|entry| match entry {
             Value::String(file) => {
-                let text = read_asset(host, file)?;
+                let text = read(file)?;
                 let def: Value = blockloom_plugin_sdk::serde_json::from_str(&text)
                     .map_err(|e| format!("{file} is not a block definition ({e})"))?;
                 Ok(def.to_string())
@@ -3490,6 +3534,7 @@ fn load_world_file(host: &Host, world: &mut World, settings: &Settings) -> Resul
     if header["min"] != json!(world.grid.min()) || header["size"] != json!(world.grid.size()) {
         return Err("the saved bounds differ from this world".into());
     }
+    let regions = world.registry.resolve_regions(&header, regions)?;
     world.grid.apply_regions(&regions, world.palette.len())
 }
 
@@ -3512,12 +3557,13 @@ pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), 
         }
     }
     let regions = edited.grid.edit_regions(&base.grid);
-    let header = blockworld::header(
+    let mut header = blockworld::header(
         edited.grid.min(),
         edited.grid.size(),
         &settings.preset,
         settings.seed,
     );
+    edited.registry.identify_regions(&mut header, &regions)?;
     let sections = regions.pages.len();
     Ok((blockworld::encode(&regions, &header), sections, skipped))
 }
@@ -3554,7 +3600,7 @@ fn settings_of(host: &Host, args: &Value) -> Result<Settings, Error> {
         }
     }
     if !settings.block_set.is_empty() {
-        let mut lines = load_block_set(host, &settings.block_set)
+        let mut lines = load_block_set(&settings.block_set, |file| read_asset(host, file))
             .map_err(|why| Error::new(format!("voxel block set {}: {why}", settings.block_set)))?;
         lines.append(&mut settings.blocks);
         settings.blocks = lines;
@@ -3605,6 +3651,7 @@ impl Plugin for Voxel {
                 let material = world
                     .material_id(&args["material"])
                     .map_err(Error::bad_argument)?;
+                world.registry.check_moving_block(material)?;
                 fracture::edit(world, id, |local| {
                     Ok(u64::from(local.grid.set(cell, material)))
                 })
@@ -3629,6 +3676,7 @@ impl Plugin for Voxel {
                 let material = world
                     .material_id(&args["material"])
                     .map_err(Error::bad_argument)?;
+                world.registry.check_moving_block(material)?;
                 fracture::edit(world, id, |local| {
                     local
                         .fill_sphere(centre, radius, material)
@@ -4275,7 +4323,7 @@ impl Plugin for Voxel {
                 let at = cell(&args)?;
                 let grid = &self.world()?.grid;
                 let material = grid.get(at);
-                let shape = grid.shape_at(at).name();
+                let shape = grid.shape_name(at);
                 let paint_version = grid.paint_version(at);
                 let paint = grid.paint_tint_rgb8(at);
                 Ok(

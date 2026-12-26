@@ -1036,10 +1036,7 @@ fn mesh_shapes_inner(
     smooth: bool,
     groups: &mut TupleGroups,
 ) {
-    for (cell, shape) in grid.shaped_in(base.map(|c| c.div_euclid(SECTION))) {
-        if !(0..3).all(|a| (base[a]..base[a] + extent[a]).contains(&cell[a])) {
-            continue;
-        }
+    for (cell, shape) in grid.shaped_region(base, extent) {
         let at = [0, 1, 2].map(|a| (cell[a] - base[a]) as f32);
         for (id, faces) in cell_faces(grid, &shading, cell, shape) {
             let Some(look) = palette.get(id) else {
@@ -1088,17 +1085,19 @@ fn mesh_shapes_inner(
 /// Each material a shaped cell draws and its faces. A carved cell draws its
 /// host and every part from their subcells, each hiding only against what
 /// it can't be seen through, so stone stays visible behind a glass insert.
-fn cell_faces(
-    grid: &Grid,
+fn cell_faces<'a>(
+    grid: &'a Grid,
     shading: &Shading,
     cell: [i32; 3],
     shape: crate::grid::Shape,
-) -> Vec<(crate::grid::Block, Cow<'static, [crate::shape::Face]>)> {
+) -> Vec<(crate::grid::Block, Cow<'a, [crate::shape::Face]>)> {
     let Some(contents) = grid
         .contents(cell)
         .filter(|_| shape == crate::grid::Shape::Carved)
     else {
-        return vec![(grid.get(cell), Cow::Borrowed(shape.surface()))];
+        let block = grid.get(cell);
+        let faces = &grid.geometry(block, shape).expect("resolved solid").faces;
+        return vec![(block, Cow::Borrowed(faces))];
     };
     let host = grid.get(cell);
     let members: Vec<(crate::grid::Block, crate::subcell::Mask)> =

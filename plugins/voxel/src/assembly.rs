@@ -564,6 +564,7 @@ pub fn assemble(
             for x in lo[0]..=hi[0] {
                 let block = world.grid.get([x, y, z]);
                 if block != 0 && !is_fluid(world, block) {
+                    world.registry.check_moving_block(block)?;
                     cells.push([x, y, z]);
                 }
             }
@@ -1213,6 +1214,7 @@ pub fn set(
     block: grid::Block,
     shape: Option<crate::Shape>,
 ) -> Result<Value, Error> {
+    world.registry.check_moving_block(block)?;
     let assembly = get(world, id)?.clone();
     let old = assembly.restore(world)?;
     let inside = old.contains(cell);
@@ -1767,6 +1769,7 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
     }
     let mut table = BTreeMap::new();
     for assembly in list {
+        world.registry.check_moving_snapshot(&assembly.grid)?;
         let grid = assembly.restore(world)?;
         if assembly.grid.generator.is_some()
             || assembly.id == 0

@@ -1,0 +1,203 @@
+//! Real block assets through the converter, native and portable plugin hosts.
+mod common;
+
+use blockloom_plugin_api::manifest::{Capability, PortableEntry};
+use blockloom_plugin_host::{
+    native::NativeModule, portable::PortableModule, services::HostServices, storage::DiskStore,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, fs, path::Path, process::Command, sync::Arc};
+
+const ID: &str = "com.blockworked.voxel";
+const CORNER: &str = "assets/blocks/corner.blockdef";
+const INDEX: &str = "project.blockloom";
+const WORLD: &str = "assets/worlds/world.blockworld";
+
+fn read(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn project() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/signed-dock");
+    fs::create_dir_all(root.join("assets/blocks")).unwrap();
+    for path in [
+        "assets/blocks/dock.blockset",
+        CORNER,
+        "assets/blocks/wedge.blockdef",
+    ] {
+        fs::copy(source.join(path), root.join(path)).unwrap();
+    }
+    let payload = json!({
+        "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],
+        "lighting":false,"ticks":false,"persistent":true,
+        "block_set":"assets/blocks/dock.blockset",
+        "edits":["set -1 1 2 corner[facing=east]", "set 0 1 2 corner[facing=north]",
+        "set 1 1 2 roof[facing=west]","shape 1 1 2 force_cube", "set -3 1 0 wood"]
+    });
+    let index = json!({"plugin_resources":[{"plugin":ID,"type_id":"world","payload":payload}]});
+    fs::write(root.join(INDEX), index.to_string()).unwrap();
+    temp
+}
+
+fn start(root: &Path) -> Value {
+    json!({"resources":read(&root.join(INDEX))["plugin_resources"]})
+}
+
+fn convert(root: &Path) -> Result<(), String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_blockloom-voxel-convert"))
+        .arg(root)
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        return Err(String::from_utf8(output.stderr).unwrap());
+    }
+    let file = fs::read(root.join(WORLD)).unwrap();
+    assert_eq!(&file[..12], b"BLKWORLD\x02\0\0\0");
+    let args = start(root);
+    assert_eq!(args["resources"][0]["payload"]["edits"], json!([]));
+    assert_eq!(args["resources"][0]["payload"]["world_file"], WORLD);
+    Ok(())
+}
+
+fn services(root: &Path, slot: &str) -> HostServices {
+    HostServices::new("0.0.1")
+        .with_assets(root.to_path_buf())
+        .with_save_store(Arc::new(DiskStore::new(root.join(slot), false)))
+}
+
+fn native(root: &Path) -> NativeModule {
+    unsafe {
+        NativeModule::from_entry(
+            blockloom_voxel::blockloom_plugin_entry_v1,
+            BTreeSet::from([Capability::ProjectStorage]),
+            services(root, "native").for_plugin(ID),
+        )
+    }
+    .unwrap()
+}
+
+fn get(m: &NativeModule, x: i32) -> Value {
+    m.call_json("get", &json!({"x":x,"y":1,"z":2})).unwrap()
+}
+
+#[test]
+fn solid_world_resolves_saved_states_and_rejects_a_changed_recipe() {
+    let temp = project();
+    let root = temp.path();
+    convert(root).unwrap();
+    let file = root.join(CORNER);
+    let mut def = read(&file);
+    def["id"] = json!(100);
+    def["properties"]["facing"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    fs::write(&file, def.to_string()).unwrap();
+    let m = native(root);
+    m.call_json("world.start", &start(root)).unwrap();
+    for (x, id, shape) in [
+        (-1, 100, "dock:corner east"),
+        (0, 101, "dock:corner north"),
+        (1, 45, "cube"),
+    ] {
+        let cell = get(&m, x);
+        assert_eq!(cell["material"], id, "{cell}");
+        assert_eq!(cell["shape"], shape, "{cell}");
+    }
+    m.call_json("shape", &json!({"x":1,"y":1,"z":2,"shape":"default"}))
+        .unwrap();
+    assert_eq!(get(&m, 1)["shape"], "dock:roof west");
+    m.call_json("save", &json!({})).unwrap();
+    drop(m);
+    let key = root.join("native").join(ID).join("voxel/world.json");
+    let saved = fs::read(&key).unwrap();
+    assert_eq!(read(&key)["version"], 5);
+    for (path, change, reason) in [
+        ("/model/revision", json!(3), "geometry"),
+        ("/model/boxes/2/1/0", json!(0.375), "geometry"),
+        ("/properties/facing", json!(["west", "north"]), "resolve"),
+        ("/model/boxes/1/0/1", json!(0.125), "overlap"),
+        ("/id", json!(200), "definitions"),
+    ] {
+        let mut incompatible = def.clone();
+        *incompatible.pointer_mut(path).unwrap() = change;
+        fs::write(&file, incompatible.to_string()).unwrap();
+        let m = native(root);
+        m.call_json("world.start", &start(root)).unwrap_err();
+        let log = format!("{:?}", m.take_logs());
+        assert!(log.contains(reason), "{path} {log}");
+        let _ = m.call_json("world.stop", &json!({}));
+        assert_eq!(fs::read(&key).unwrap(), saved);
+    }
+    fs::write(&file, def.to_string()).unwrap();
+    let m = native(root);
+    m.call_json("world.start", &start(root)).unwrap();
+    assert_eq!(get(&m, 1)["shape"], "dock:roof west");
+}
+
+#[test]
+fn solid_converter_preserves_original_lines_on_any_failure() {
+    for line in ["set 2 1 2 missing", "shape -1 1 2 invented", "destroy"] {
+        let temp = project();
+        let root = temp.path();
+        let index = root.join(INDEX);
+        let mut project = read(&index);
+        project["plugin_resources"][0]["payload"]["edits"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(line));
+        let bytes = project.to_string();
+        fs::write(&index, &bytes).unwrap();
+        let error = convert(root).unwrap_err();
+        assert!(error.contains(line), "{error}");
+        assert_eq!(fs::read_to_string(index).unwrap(), bytes);
+        assert!(!root.join(WORLD).exists());
+    }
+}
+
+#[test]
+fn solid_world_matches_portable_geometry_and_reload() {
+    let Some(wasm) = common::build_wasm() else {
+        return;
+    };
+    let temp = project();
+    let root = temp.path();
+    convert(root).unwrap();
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut guest = PortableModule::load(
+        &fs::read(wasm).unwrap(),
+        &entry,
+        BTreeSet::from([Capability::ProjectStorage]),
+        services(root, "portable").for_plugin(ID),
+    )
+    .unwrap();
+    let player = native(root);
+    for (op, args) in [
+        ("world.start", start(root)),
+        ("get", json!({"x":-1,"y":1,"z":2})),
+        ("get", json!({"x":0,"y":1,"z":2})),
+        ("shape", json!({"x":1,"y":1,"z":2,"shape":"default"})),
+        (
+            "set",
+            json!({"x":-1,"y":1,"z":2,"material":"corner[facing=south]"}),
+        ),
+        ("save", json!({})),
+        ("load", json!({})),
+        ("get", json!({"x":1,"y":1,"z":2})),
+        ("world.save", json!({})),
+    ] {
+        let expected = player.call_json(op, &args).unwrap();
+        assert_eq!(guest.call_json(op, &args).unwrap(), expected, "{op}");
+    }
+    assert_eq!(get(&player, -1)["shape"], "dock:corner south");
+    assert_eq!(
+        read(&root.join("portable").join(ID).join("voxel/world.json")),
+        read(&root.join("native").join(ID).join("voxel/world.json"))
+    );
+}

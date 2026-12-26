@@ -171,7 +171,9 @@ pub fn cast_surface(
                     });
                 }
                 _ => {
-                    let (distance, face) = shape.geometry()?.cast(local, dir, start, end, reach)?;
+                    let (distance, face) = grid
+                        .geometry(hit.material, shape)?
+                        .cast(local, dir, start, end, reach)?;
                     hit.distance = distance;
                     hit.normal = face.map_or([0.0; 3], |f| f.normal);
                     hit.placement_face = face.and_then(|f| f.edge);
@@ -431,7 +433,7 @@ pub fn cast_smooth(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> 
                                 &contents.filled(),
                                 &crate::subcell::Mask::EMPTY,
                             ),
-                            None => shape.faces(),
+                            None => grid.geometry(grid.get(c), shape)?.faces.clone(),
                         };
                         for face in faces {
                             let p: Vec<_> = face
@@ -668,10 +670,6 @@ mod tests {
     #[test]
     fn stock_surface_matches_terrain_trimesh_after_checkpoint() {
         use crate::grid::Shape;
-        use rapier3d::parry::{
-            query::{Ray, RayCast},
-            shape::{TriMesh, TriMeshFlags},
-        };
         let palette = crate::palette::Palette::new(&[], &[]).unwrap();
         for name in [
             "full",
@@ -692,39 +690,70 @@ mod tests {
             grid.set_shaped([2; 3], STONE, shape);
             let grid = Grid::restore(grid.snapshot(), palette.len()).unwrap();
             assert_eq!(grid.shape_at([2; 3]), shape);
-            let groups = crate::mesher::mesh_chunk(&grid, &palette, [0; 3], 1.0);
-            let group = &groups[&None];
-            let terrain = TriMesh::with_flags(
-                group
-                    .positions
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(Into::into)
-                    .collect(),
-                group.indices.as_chunks::<3>().0.to_vec(),
-                TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
-            )
-            .unwrap();
-            for axis in 0..3 {
-                for sign in [-1.0, 1.0] {
-                    for u in 0..8 {
-                        for v in 0..8 {
-                            let mut origin = [0.0; 3];
-                            origin[axis] = 2.5 - sign * 1.5;
-                            origin[(axis + 1) % 3] = 2.0 + (u as f32 + 0.5) / 8.0;
-                            origin[(axis + 2) % 3] = 2.0 + (v as f32 + 0.25) / 8.0;
-                            let mut dir = [0.0; 3];
-                            dir[axis] = sign;
-                            let pick = cast_surface(&grid, origin, dir, 3.0);
-                            let ray = Ray::new(origin.into(), dir.into());
-                            let toi = terrain.cast_local_ray(&ray, 3.0, false);
-                            match (pick, toi) {
-                                (Some(hit), Some(t)) if (hit.distance - t).abs() < 1e-5 => {}
-                                (None, None) => {}
-                                _ => panic!("{name} {origin:?} {dir:?}: {pick:?} vs {toi:?}"),
-                            }
+            compare_mesh(name, &grid, &palette);
+        }
+    }
+
+    #[test]
+    fn data_defined_solids_match_terrain_trimesh_after_checkpoint() {
+        let settings = crate::Settings {
+            blocks: vec![
+                include_str!("../samples/signed-dock/assets/blocks/corner.blockdef").into(),
+                include_str!("../samples/signed-dock/assets/blocks/wedge.blockdef").into(),
+            ],
+            preset: "empty".into(),
+            size: [16.0; 3],
+            ..Default::default()
+        };
+        let mut world = crate::World::new(&settings).unwrap();
+        for block in 40..48 {
+            world.grid.set([2; 3], block);
+            let snapshot = world.checkpoint();
+            let (grid, ..) = crate::decode_checkpoint(&world, snapshot).unwrap();
+            assert_eq!(grid.shape_at([2; 3]), world.grid.shape_at([2; 3]));
+            let name = grid.shape_name([2; 3]);
+            assert!(name.starts_with("dock:"), "{name}");
+            compare_mesh(&name, &grid, &world.palette);
+        }
+    }
+
+    fn compare_mesh(name: &str, grid: &Grid, palette: &crate::palette::Palette) {
+        use rapier3d::parry::{
+            query::{Ray, RayCast},
+            shape::{TriMesh, TriMeshFlags},
+        };
+        let groups = crate::mesher::mesh_chunk(grid, palette, [0; 3], 1.0);
+        let group = &groups[&None];
+        let terrain = TriMesh::with_flags(
+            group
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect(),
+            group.indices.as_chunks::<3>().0.to_vec(),
+            TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+        )
+        .unwrap();
+        for axis in 0..3 {
+            for sign in [-1.0, 1.0] {
+                for u in 0..8 {
+                    for v in 0..8 {
+                        let mut origin = [0.0; 3];
+                        origin[axis] = 2.5 - sign * 1.5;
+                        origin[(axis + 1) % 3] = 2.0 + (u as f32 + 0.5) / 8.0;
+                        origin[(axis + 2) % 3] = 2.0 + (v as f32 + 0.25) / 8.0;
+                        let mut dir = [0.0; 3];
+                        dir[axis] = sign;
+                        let pick = cast_surface(grid, origin, dir, 3.0);
+                        let ray = Ray::new(origin.into(), dir.into());
+                        let toi = terrain.cast_local_ray(&ray, 3.0, false);
+                        match (pick, toi) {
+                            (Some(hit), Some(t)) if (hit.distance - t).abs() < 1e-5 => {}
+                            (None, None) => {}
+                            _ => panic!("{name} {origin:?} {dir:?}: {pick:?} vs {toi:?}"),
                         }
                     }
                 }

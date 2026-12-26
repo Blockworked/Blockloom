@@ -81,3 +81,40 @@ and plugin worker in the generated `editor/` folder and use the generated
 kit compiler and Rust tools unavailable. The release packager links the
 player from its kit instead. Treat a catalog install, trust review, native
 Play, standalone Build and other targets as separate checks.
+
+## Data-defined solids
+
+See [Signed dock](../plugins/voxel/samples/signed-dock/README.md) for
+reproduction and the two authored models.
+
+```sh
+BLOCKLOOM_REQUIRE_WASM=1 cargo test --locked -p blockloom-voxel --test solid_models
+cargo test --locked -p blockloom-voxel --lib -- solid:: ray:: shape:: registry:: grid:: mesher::
+cargo test --locked -p blockloom-runtime --lib -- installed_solid_colliders
+```
+
+The native fixed test casts through the installed Rapier terrain at 30
+and 60 Hz. Three downward casts hit the corner at heights 2, 1.25 and 2.
+Two hit the wedge at 1.25 and 1.75 with the slope normal. Forcing a full
+cube raises the center to 2. Clearing the override restores the recess.
+The edited cell at y = 1 awaits a new collider. The same tile's unedited
+floor at y = 0 still answers ready. The capsule remains grounded.
+
+The converter test changes the first ID from 40 to 100 and reverses
+the facing property. East and north retain their geometry. A removed
+state, invalid overlap, changed revision, changed geometry or renumbering
+of a checkpoint binding leaves the saved bytes intact. A second host
+runs the actual wasm32 guest through asset load, edit and checkpoint
+reload and compares responses and the stored JSON with native.
+
+In a Linux development staging run, a sealed local path dependency and
+an exact player ran from a private profile with no Rust tools on PATH.
+GPUI Play displayed both shapes during a 2.96 unit walk. A fresh copy
+used L to remove the upper left beacon. G created a 16-cell deck. M moved
+and turned it, then returned it to (7, 1, 6). The Linux build packed the
+three assets and copied the verified player unchanged. A separate launch
+displayed the edited beacon and repeated M using the existing assembly.
+The sorted grid JSON matched across both processes. This exercised a
+local development package, without catalog installation, release signing
+or a platform other than Linux. The portable guest test does not run
+the browser renderer.

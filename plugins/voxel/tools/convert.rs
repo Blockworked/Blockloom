@@ -2,7 +2,7 @@
 //! Usage: blockloom-voxel-convert <project folder> [name]. Run it with the editor closed.
 
 use blockloom_plugin_sdk::serde_json::{self, Value};
-use std::path::Path;
+use std::{io::Write, path::Path};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,9 +49,38 @@ fn convert(folder: &Path, name: &str) -> Result<String, String> {
     {
         return Err("the voxel world already has a world file".into());
     }
-    let (bytes, sections, skipped) = blockloom_voxel::convert_edits(payload)?;
-    for why in &skipped {
-        eprintln!("skipped {why}");
+    let mut source = payload.clone();
+    if let Some(set) = payload["block_set"].as_str().filter(|s| !s.is_empty()) {
+        let assets = folder
+            .join("assets")
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let mut blocks = blockloom_voxel::load_block_set(set, |file| {
+            blockloom_plugin_api::id::validate_package_path(file)?;
+            let path = folder
+                .join(file)
+                .canonicalize()
+                .map_err(|e| format!("{file}: {e}"))?;
+            if !path.starts_with(&assets) {
+                return Err(format!(
+                    "Invalid block asset {file}: keep it in the assets folder"
+                ));
+            }
+            std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))
+        })?;
+        if let Some(lines) = source.get("blocks") {
+            blocks.extend(
+                serde_json::from_value::<Vec<String>>(lines.clone()).map_err(|e| e.to_string())?,
+            );
+        }
+        source["blocks"] = serde_json::json!(blocks);
+    }
+    let (bytes, sections, skipped) = blockloom_voxel::convert_edits(&source)?;
+    if !skipped.is_empty() {
+        return Err(format!(
+            "Cannot convert every edit: fix {} and retry",
+            skipped.join(", ")
+        ));
     }
     let relative = format!("assets/worlds/{name}.blockworld");
     let path = folder.join(&relative);
@@ -59,13 +88,30 @@ fn convert(folder: &Path, name: &str) -> Result<String, String> {
         return Err(format!("{relative} already exists"));
     }
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&path, &bytes).map_err(|e| format!("{relative}: {e}"))?;
     payload["world_file"] = Value::String(relative.clone());
     payload["edits"] = Value::Array(Vec::new());
     let out = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
     let temp = index.with_extension("blockloom.tmp");
-    std::fs::write(&temp, out + "\n").map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &index).map_err(|e| e.to_string())?;
+    let create = |path: &Path, data: &[u8]| -> Result<(), String> {
+        let mut file =
+            std::fs::File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(format!("{}: {e}", path.display()));
+        }
+        Ok(())
+    };
+    create(&temp, (out + "\n").as_bytes())?;
+    if let Err(e) = create(&path, &bytes) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&temp, &index) {
+        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_file(&path);
+        return Err(e.to_string());
+    }
     Ok(format!(
         "{edits} edit lines -> {relative} ({sections} sections, {} bytes)",
         bytes.len()

@@ -12,6 +12,7 @@ use blockloom_plugin_sdk::{Value, json};
 
 pub const MAGIC: &[u8; 8] = b"BLKWORLD";
 pub const VERSION: u32 = 1;
+const NAMED_STATES: u32 = 2;
 const MAX_PAGES: usize = 262_144;
 const MAX_LIST: usize = 4_194_304;
 
@@ -31,7 +32,12 @@ pub fn header(min: [i32; 3], size: [i32; 3], preset: &str, seed: i64) -> Value {
 pub fn encode(regions: &Regions, header: &Value) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
+    let version = if header.get("registry").is_some() {
+        NAMED_STATES
+    } else {
+        VERSION
+    };
+    out.extend_from_slice(&version.to_le_bytes());
     let head = header.to_string().into_bytes();
     out.extend_from_slice(&(head.len() as u32).to_le_bytes());
     out.extend_from_slice(&head);
@@ -64,7 +70,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Value, Regions), String> {
         return Err("not a .blockworld file".into());
     }
     let version = r.u32()?;
-    if version > VERSION {
+    if version > NAMED_STATES {
         return Err(format!(
             "this .blockworld was saved by a newer voxel plugin (format {version})"
         ));
@@ -72,6 +78,9 @@ pub fn decode(bytes: &[u8]) -> Result<(Value, Regions), String> {
     let head_len = r.u32()? as usize;
     let header: Value = blockloom_plugin_sdk::serde_json::from_slice(r.take(head_len)?)
         .map_err(|e| format!("the .blockworld header: {e}"))?;
+    if (version == NAMED_STATES) != header.get("registry").is_some() {
+        return Err("Incompatible state dictionary: restore the original .blockworld".into());
+    }
     if header["page_size"].as_i64() != Some(i64::from(SECTION)) {
         return Err("unsupported .blockworld page size".into());
     }

@@ -167,7 +167,9 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
     for z in lo[2]..=hi[2] {
         for y in lo[1]..=hi[1] {
             for x in lo[0]..=hi[0] {
-                if world.grid.get([x, y, z]) != 0 {
+                let block = world.grid.get([x, y, z]);
+                world.registry.check_moving_block(block)?;
+                if block != 0 {
                     unseen.insert([x, y, z]);
                 }
             }

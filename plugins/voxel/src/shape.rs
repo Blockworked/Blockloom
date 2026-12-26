@@ -6,36 +6,8 @@
 //! boxes of one shape press together are dropped. Facing turns the shape a
 //! quarter turn at a time about the cell's vertical axis.
 
-/// Which side of the cell a stair or ramp rises towards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Facing {
-    #[default]
-    South,
-    West,
-    North,
-    East,
-}
-
-impl Facing {
-    const ALL: [Facing; 4] = [Facing::South, Facing::West, Facing::North, Facing::East];
-
-    pub fn all() -> [Facing; 4] {
-        Self::ALL
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Facing::South => "south",
-            Facing::West => "west",
-            Facing::North => "north",
-            Facing::East => "east",
-        }
-    }
-
-    fn turns(self) -> usize {
-        Facing::ALL.iter().position(|&f| f == self).unwrap_or(0)
-    }
-}
+pub use crate::solid_format::Facing;
+use crate::solid_format::{self, EighthBox};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Shape {
@@ -51,6 +23,8 @@ pub enum Shape {
     Stair(Facing),
     /// A wedge rising towards one side.
     Ramp(Facing),
+    /// The cell material selects an immutable definition in this world's registry.
+    Defined(Facing),
     /// Carved on the 8x8x8 lattice: the cell's `grid::Contents` says which
     /// subcells it still fills and what parts sit in the rest. Carving is
     /// saved with those contents, never by this name.
@@ -76,6 +50,7 @@ impl Shape {
         match self {
             Shape::Stair(f) => Shape::Stair(turn(f)),
             Shape::Ramp(f) => Shape::Ramp(turn(f)),
+            Shape::Defined(f) => Shape::Defined(turn(f)),
             other => other,
         }
     }
@@ -117,6 +92,7 @@ impl Shape {
             Shape::Post => "post".to_string(),
             Shape::Stair(f) => format!("stair {}", f.name()),
             Shape::Ramp(f) => format!("ramp {}", f.name()),
+            Shape::Defined(f) => format!("solid {}", f.name()),
             Shape::Carved => "carved".to_string(),
         }
     }
@@ -135,17 +111,13 @@ impl Shape {
             Shape::Post => (&POST, Facing::South),
             Shape::Stair(f) => (&STAIR, f),
             Shape::Ramp(f) => (&RAMP, f),
-            Shape::Carved => return None,
+            Shape::Defined(_) | Shape::Carved => return None,
         })
     }
 
     pub(crate) fn geometry(self) -> Option<&'static Geometry> {
         let (recipe, facing) = self.recipe()?;
         Some(recipe.geometry(facing))
-    }
-
-    pub(crate) fn solids(self) -> &'static [Vec<Face>] {
-        self.geometry().map_or(&[], |g| &g.parts)
     }
 
     /// Dynamic assemblies still approximate ramps and carved cells with a full box.
@@ -181,7 +153,6 @@ impl Shape {
 }
 
 type CellBox = ([f32; 3], [f32; 3]);
-type EighthBox = ([usize; 3], [usize; 3]);
 
 enum Primitive<'a> {
     Boxes(&'a [EighthBox]),
@@ -194,11 +165,11 @@ struct StockRecipe {
 }
 
 pub(crate) struct Geometry {
-    faces: Vec<Face>,
-    parts: Vec<Vec<Face>>,
-    boxes: Vec<CellBox>,
-    mask: Option<crate::subcell::Mask>,
-    volume: f32,
+    pub faces: Vec<Face>,
+    pub parts: Vec<Vec<Face>>,
+    pub boxes: Vec<CellBox>,
+    pub mask: Option<crate::subcell::Mask>,
+    pub volume: f32,
 }
 
 impl Geometry {
@@ -279,6 +250,15 @@ impl StockRecipe {
     }
 }
 
+pub(crate) fn compile_solid(data: &solid_format::Primitive) -> Result<[Geometry; 4], String> {
+    let primitive = match data {
+        solid_format::Primitive::Boxes(boxes) => Primitive::Boxes(boxes),
+        solid_format::Primitive::Wedge => Primitive::Wedge,
+    };
+    let [south, west, north, east] = Facing::ALL.map(|f| primitive.compile(f));
+    Ok([south?, west?, north?, east?])
+}
+
 impl Primitive<'_> {
     fn compile(&self, facing: Facing) -> Result<Geometry, String> {
         let turns = facing.turns();
@@ -296,26 +276,7 @@ impl Primitive<'_> {
                 volume: 0.5,
             });
         };
-        if !(1..=8).contains(&pieces.len()) {
-            return Err("Invalid solid shape: supply one to eight boxes".into());
-        }
-        for (i, &(lo, hi)) in pieces.iter().enumerate() {
-            if (0..3).any(|a| lo[a] >= hi[a] || hi[a] > N) {
-                return Err(format!(
-                    "Invalid box {}: use increasing bounds from 0 to {N} on each axis",
-                    i + 1
-                ));
-            }
-            for (j, &(other_lo, other_hi)) in pieces[..i].iter().enumerate() {
-                if (0..3).all(|a| lo[a] < other_hi[a] && other_lo[a] < hi[a]) {
-                    return Err(format!(
-                        "Boxes {} and {} overlap: move or resize them so only their boundaries touch",
-                        j + 1,
-                        i + 1
-                    ));
-                }
-            }
-        }
+        solid_format::check_boxes(pieces)?;
         let unit = |p: [usize; 3]| p.map(|v| v as f32 / N as f32);
         let mut boxes: Vec<_> = pieces
             .iter()

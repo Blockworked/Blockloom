@@ -385,7 +385,10 @@ pub fn caps(
                 {
                     continue;
                 }
-                for part in shape.solids() {
+                let Some(geometry) = grid.geometry(material, shape) else {
+                    continue;
+                };
+                for part in &geometry.parts {
                     let mut section = Vec::new();
                     for f in part {
                         for i in 0..f.points.len() {

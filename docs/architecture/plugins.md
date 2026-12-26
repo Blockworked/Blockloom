@@ -653,17 +653,33 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   skip bad lines.
   `blockloom-voxel-convert <project>`
   (`tools/convert.rs`, over `convert_edits`) moves a 0.3.x world's edit lines
-  into one; infinite worlds keep their lines.
+  into one. The converter reads the block set, stops on any skipped line and
+  creates a new file before replacing the project index. Infinite worlds
+  keep their lines. A world using data solids or forced cubes writes format
+  2 with a state dictionary in the header. Loading maps names and full
+  property sets to current IDs and checks the resolved models and canonical
+  recipes before writing. The ordinary numeric format stays at 1.
+  Checkpoint 5 and section sync pin the solid recipes and numeric bindings
+  together. A different layout or revision stops the load. Ordinary slots
+  still use 3 or 4. A version 2 world cannot be used as a numeric prefab.
   Stock slabs, top slabs, posts, stairs and ramps use named recipes in
   `shape.rs`. Each facing compiles once from one to eight nonoverlapping
   boxes in eighths of a cell or one wedge. The result shares exposed faces,
   convex pieces, volume and an exact carving mask where possible. Boxes
   clip shared contacts within the cell. The greedy mesher still handles
   whole cubes separately. Dynamic assemblies still use a full box for ramps
-  and carved cells. Project block definitions still accept only stock names
-  for solid shapes. A custom mesh adds decoration over the cube.
+  and carved cells. A custom mesh adds decoration over the cube.
+  A `.blockdef` model of kind `solid_v1` uses `solid_format.rs` and
+  `solid.rs`. Each namespaced ID has a positive revision, normalized boxes
+  or one wedge, and a fixed facing or facing property. Registry states
+  share the four compiled orientations. The limit is 256 IDs per registry.
+  The grid looks up the bound geometry for the material. Static terrain,
+  ray clipping and box carving use it directly. Wedge carving, smooth
+  worlds, assembly extraction and fracture of these solids are refused.
+  See `plugins/voxel/samples/signed-dock` for the two data fixtures.
   The `shape` op, `shape_voxel` block and `shape X Y Z name` edit line set
-  a sparse override. Writing `cube` clears it and restores the block model.
+  a sparse override. Writing `cube` or `default` clears it and restores
+  the block model. Writing `force_cube` forces the whole cell to be solid.
   Cubic actions still pick the whole cell for named shapes. Smooth rays
   intersect the surface. The separate Rust query `ray::cast_surface` clips
   rays against occupied cubic geometry and reports the geometric normal,
@@ -742,12 +758,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   loads reattach the generator configuration before sampling unloaded cells.
   The `blocks` list is the block registry: one JSON object per line, after the
   `.blockdef` files a `block_set` asset (`.blockset`, `{"blocks": [...]}`) lists,
-  with id, color, textures, model (cube, shape or inline mesh with optional uvs),
+  with id, color, textures, model (cube, shape, solid_v1 or inline mesh with optional uvs),
   tags and layer. A definition with `properties` is a block type: each state takes
   an id counted from `id` (last property fastest), `variants` (`{when, ...}`) lay
   looks and models over matching states, and `name[prop=value]` names a state
   wherever a material is named (the bare name is the default). A state whose model
-  is a shape is shaped wherever the grid answers (`Grid::set_block_shapes`); the
+  is a shape is shaped wherever the grid answers (`Grid::set_models`); the
   `blocks` op lists blocks and types. The cube mesher groups faces
   by material and per-face texture (`top`, `bottom`, `side`, `all`). Planar
   UVs repeat once per cell at every voxel size. Partial faces show their

@@ -23,6 +23,7 @@ pub enum BlockModel {
     Cube,
     /// One of the shaped cells (`slab`, `stair north`, ...).
     Shape(crate::grid::Shape),
+    Solid(crate::solid::Binding),
     /// Raw triangles in a unit cell (0..1 per axis), with normals and
     /// optional uvs (one per vertex; planar x/y when absent).
     Mesh {
@@ -366,8 +367,10 @@ impl Registry {
             reg.by_id.insert(def.id, def);
         }
         let mut defined = std::collections::BTreeSet::new();
+        let mut catalog = crate::solid::Catalog::default();
         for (n, line) in defs.iter().enumerate() {
-            let (states, ty) = parse_one(line).map_err(|why| format!("block {}: {why}", n + 1))?;
+            let (states, ty) =
+                parse_one(line, &mut catalog).map_err(|why| format!("block {}: {why}", n + 1))?;
             if reg.types.contains_key(&states[0].type_name) {
                 return Err(format!(
                     "block {}: name {} is taken",
@@ -388,7 +391,9 @@ impl Registry {
                     states[0].type_name
                 ));
             }
-            for def in states {
+            for mut def in states {
+                crate::solid::Binding::resolve(&mut def)
+                    .map_err(|why| format!("block {}: {why}", n + 1))?;
                 if def.id == 0 {
                     return Err(format!("block {}: id 0 is air", n + 1));
                 }
@@ -550,7 +555,11 @@ fn plain_word(text: &str, what: &str) -> Result<String, String> {
 }
 
 /// What a definition (or a variant over it) says about looks.
-fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
+fn parse_look(
+    v: &Value,
+    def: &mut BlockDef,
+    catalog: &mut crate::solid::Catalog,
+) -> Result<(), String> {
     if let Some(color) = v.get("color").and_then(Value::as_str) {
         if !color.is_empty() {
             crate::palette::linear(color)?;
@@ -583,7 +592,7 @@ fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
         def.appearance = Some(parse_appearance(look)?);
     }
     if v.get("model").is_some_and(|m| !m.is_null()) {
-        def.model = parse_model(v)?;
+        def.model = parse_model(v, catalog)?;
     }
     if let Some(light) = v.get("light").filter(|l| !l.is_null()) {
         match light.as_u64() {
@@ -768,7 +777,10 @@ fn parse_rule(rule: &Value) -> Result<RandomRule, String> {
     })
 }
 
-fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
+fn parse_one(
+    line: &str,
+    catalog: &mut crate::solid::Catalog,
+) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
     let v: Value = blockloom_plugin_sdk::serde_json::from_str(line).map_err(|e| e.to_string())?;
     let name = v["name"]
         .as_str()
@@ -833,7 +845,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
         transmit: None,
         embed: None,
     };
-    parse_look(&v, &mut base)?;
+    parse_look(&v, &mut base, catalog)?;
     parse_behaviour(&v, &mut base)?;
     // A fluid without its own properties gets a `level` per spread step.
     let synthetic = match (&base.fluid, v.get("properties").filter(|p| !p.is_null())) {
@@ -947,7 +959,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
                     values.iter().any(|(p, v)| p == prop && *v == value)
                 });
             if matches {
-                parse_look(variant, &mut def)?;
+                parse_look(variant, &mut def, catalog)?;
             }
         }
         def.state = values;
@@ -956,7 +968,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
     Ok((out, Some(ty)))
 }
 
-fn parse_model(v: &Value) -> Result<BlockModel, String> {
+fn parse_model(v: &Value, catalog: &mut crate::solid::Catalog) -> Result<BlockModel, String> {
     let m = v.get("model").unwrap_or(&Value::Null);
     if m.is_null() {
         return Ok(BlockModel::Cube);
@@ -967,11 +979,28 @@ fn parse_model(v: &Value) -> Result<BlockModel, String> {
         }
         return Ok(BlockModel::Shape(crate::grid::Shape::from_name(name)?));
     }
-    let kind = m["kind"].as_str().unwrap_or("cube");
+    if !m.is_object() {
+        return Err("Invalid block model: supply a shape name or a model object".into());
+    }
+    let kind = match m.get("kind") {
+        Some(kind) => kind.as_str().ok_or("Invalid model kind: supply its name")?,
+        None if m.as_object().is_some_and(|m| m.is_empty()) => "cube",
+        None => return Err("Missing model kind: choose cube, shape, solid_v1 or mesh".into()),
+    };
+    if kind != "solid_v1"
+        && ["boxes", "wedge", "facing_property"]
+            .iter()
+            .any(|key| m.get(key).is_some())
+    {
+        return Err("Solid fields on a different model: set kind to solid_v1".into());
+    }
     match kind {
         "cube" => Ok(BlockModel::Cube),
+        "solid_v1" => catalog.parse(m).map(BlockModel::Solid),
         "shape" => {
-            let shape = m["shape"].as_str().unwrap_or("slab");
+            let shape = m["shape"]
+                .as_str()
+                .ok_or("Missing shape name: supply a stock shape")?;
             Ok(BlockModel::Shape(crate::grid::Shape::from_name(shape)?))
         }
         "mesh" => {

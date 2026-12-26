@@ -245,6 +245,7 @@ pub struct Grid {
     spilled: Vec<([i32; 3], Pool)>,
     /// The shape a block's model gives every cell of it (a stair state).
     block_shapes: std::sync::Arc<BTreeMap<Block, Shape>>,
+    solids: std::sync::Arc<BTreeMap<Block, crate::solid::Binding>>,
     /// Blocks rays pass through (fluids and other non-colliding blocks).
     passable: std::sync::Arc<std::collections::BTreeSet<Block>>,
     /// Signed density at cell centres, quantized to 1/256 cell.
@@ -278,6 +279,22 @@ pub struct Grid {
     lod: crate::lod::Cache,
     revision: u64,
     lod_changes: Option<([i32; 3], [i32; 3])>,
+}
+
+fn override_name(shape: Shape) -> String {
+    if shape == Shape::Cube {
+        "force_cube".into()
+    } else {
+        shape.name()
+    }
+}
+
+fn parse_override(name: &str) -> Result<Option<Shape>, String> {
+    match name {
+        "force_cube" => Ok(Some(Shape::Cube)),
+        "default" => Ok(None),
+        _ => Shape::from_name(name).map(|shape| (shape != Shape::Cube).then_some(shape)),
+    }
 }
 
 fn decoded_cell(section: SectionAddress, index: usize, width: i32) -> [i32; 3] {
@@ -323,6 +340,7 @@ impl Grid {
             dropped: Vec::new(),
             spilled: Vec::new(),
             block_shapes: Default::default(),
+            solids: Default::default(),
             passable: Default::default(),
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
@@ -550,7 +568,7 @@ impl Grid {
                         Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 128,
                         Shape::Post => 64,
                         Shape::Stair(_) => 192,
-                        Shape::Carved => {
+                        Shape::Carved | Shape::Defined(_) => {
                             let cell = [0, 1, 2].map(|a| world_lo[a] + c[a]);
                             (self.filled_fraction(cell) * 255.0) as u8
                         }
@@ -919,10 +937,71 @@ impl Grid {
         self.block_shapes.get(&id).copied().unwrap_or_default()
     }
 
+    pub(crate) fn geometry(&self, block: Block, shape: Shape) -> Option<&crate::shape::Geometry> {
+        match shape {
+            Shape::Defined(facing) => self
+                .solids
+                .get(&block)
+                .map(|model| model.solid.geometry(facing)),
+            _ => shape.geometry(),
+        }
+    }
+
+    pub fn shape_name(&self, cell: [i32; 3]) -> String {
+        match self.shape_at(cell) {
+            Shape::Defined(facing) => format!(
+                "{} {}",
+                self.solids[&self.get(cell)].recipe().id,
+                facing.name()
+            ),
+            shape => shape.name(),
+        }
+    }
+
+    pub fn shape_override(&self, cell: [i32; 3]) -> Option<String> {
+        self.shapes.get(&cell).copied().map(override_name)
+    }
+
+    pub(crate) fn has_forced_cubes(&self) -> bool {
+        self.shapes.values().any(|s| *s == Shape::Cube)
+    }
+
+    pub(crate) fn set_models(
+        &mut self,
+        shapes: BTreeMap<Block, Shape>,
+        solids: BTreeMap<Block, crate::solid::Binding>,
+    ) {
+        if *self.solids != solids || *self.block_shapes != shapes {
+            self.solids = std::sync::Arc::new(solids);
+            self.block_shapes = std::sync::Arc::new(shapes);
+            self.invalidate_models();
+        }
+    }
+
     /// Which blocks draw as a shape by their model.
     pub fn set_block_shapes(&mut self, shapes: std::sync::Arc<BTreeMap<Block, Shape>>) {
-        self.block_shapes = shapes;
-        self.mark_all_dirty();
+        let mut shapes = shapes;
+        if shapes
+            .values()
+            .any(|s| matches!(s, Shape::Defined(_) | Shape::Carved))
+        {
+            std::sync::Arc::make_mut(&mut shapes)
+                .retain(|_, s| !matches!(s, Shape::Defined(_) | Shape::Carved));
+        }
+        if self.block_shapes != shapes || !self.solids.is_empty() {
+            self.block_shapes = shapes;
+            self.solids = Default::default();
+            self.invalidate_models();
+        }
+    }
+
+    fn invalidate_models(&mut self) {
+        // Only resident sections can have an installed mesh.
+        self.dirty.extend(self.sections.keys().copied());
+        self.dirty.extend(self.resident.iter().copied());
+        for page in &self.dirty {
+            self.dirty_tiles.insert(*page, ALL_TILES);
+        }
     }
 
     pub fn set_passable(&mut self, passable: std::sync::Arc<std::collections::BTreeSet<Block>>) {
@@ -943,8 +1022,15 @@ impl Grid {
 
     /// The shaped cells inside one section.
     pub fn shaped_in(&self, chunk: [i32; 3]) -> Vec<([i32; 3], Shape)> {
-        let lo = chunk.map(|c| c * SECTION);
-        let hi = lo.map(|c| c + SECTION);
+        self.shaped_region(chunk.map(|c| c * SECTION), [SECTION; 3])
+    }
+
+    /// Read only the dirty tile when a section is published in pieces.
+    pub(crate) fn shaped_region(&self, lo: [i32; 3], extent: [i32; 3]) -> Vec<([i32; 3], Shape)> {
+        if extent.iter().any(|&n| n <= 0) {
+            return Vec::new();
+        }
+        let hi = [0, 1, 2].map(|i| lo[i] + extent[i]);
         let mut out: BTreeMap<[i32; 3], Shape> = self
             .shapes
             .range(lo..hi)
@@ -952,16 +1038,23 @@ impl Grid {
             .map(|(&cell, &shape)| (cell, shape))
             .collect();
         if !self.block_shapes.is_empty() {
-            for i in 0..SECTION_CELLS {
-                let cell = decoded_cell(chunk, i, SECTION);
-                if !out.contains_key(&cell)
-                    && let Some(&shape) = self.block_shapes.get(&self.get(cell))
+            let [x, y, _] = extent.map(|n| n as usize);
+            for (i, id) in self.gather(lo, extent).into_iter().enumerate() {
+                if id != 0
+                    && let Some(&shape) = self.block_shapes.get(&id)
                 {
-                    out.insert(cell, shape);
+                    let cell = [
+                        lo[0] + (i % x) as i32,
+                        lo[1] + (i / x % y) as i32,
+                        lo[2] + (i / x / y) as i32,
+                    ];
+                    out.entry(cell).or_insert(shape);
                 }
             }
         }
-        out.into_iter().collect()
+        out.into_iter()
+            .filter(|(_, shape)| *shape != Shape::Cube)
+            .collect()
     }
 
     /// Negative is solid. Shaped cells are drawn separately from the field.
@@ -1056,10 +1149,35 @@ impl Grid {
 
     /// Writes a cell and its shape; true when that changed it.
     pub fn set_shaped(&mut self, cell: [i32; 3], material: Block, shape: Shape) -> bool {
+        let explicit = match shape {
+            Shape::Cube | Shape::Carved => None,
+            Shape::Defined(_) if self.block_shapes.get(&material) == Some(&shape) => None,
+            Shape::Defined(_) => return false,
+            stock => Some(stock),
+        };
+        self.write_cell(cell, material, explicit)
+    }
+
+    /// Legacy "cube" clears an override. "force_cube" keeps a full cube over a shaped model.
+    pub fn reshape_named(&mut self, cell: [i32; 3], name: &str) -> Result<bool, String> {
+        let shape = parse_override(name)?;
+        let block = self.get(cell);
+        if block == 0 {
+            return Ok(false);
+        }
+        if let Some(contents) = self.contents(cell)
+            && (!contents.parts.is_empty() || contents.water.is_some())
+        {
+            return Err("This shape holds parts or water: remove them before reshaping".into());
+        }
+        Ok(self.write_cell(cell, block, shape))
+    }
+
+    fn write_cell(&mut self, cell: [i32; 3], material: Block, shape: Option<Shape>) -> bool {
         if !self.contains(cell) {
             return false;
         }
-        let shape = if material == 0 { Shape::Cube } else { shape };
+        let shape = if material == 0 { None } else { shape };
         let chunk = cell.map(|c| c.div_euclid(SECTION));
         let before = self.get(cell);
         let density_changed = self.densities.remove(&cell).is_some();
@@ -1069,7 +1187,7 @@ impl Grid {
         if material == 0 && before == 0 && !self.shapes.contains_key(&cell) {
             return density_changed;
         }
-        if before == material && self.shapes.get(&cell).copied().unwrap_or_default() == shape {
+        if before == material && self.shapes.get(&cell).copied() == shape {
             return density_changed;
         }
         // Writing over a carved cell replaces the host, so its parts lose
@@ -1082,11 +1200,6 @@ impl Grid {
             self.dropped
                 .extend(contents.parts.into_iter().map(|part| (cell, part)));
         }
-        let shape = if shape == Shape::Carved {
-            Shape::Cube
-        } else {
-            shape
-        };
         if self.generator.is_some() {
             if self.base(cell) == material {
                 let old = self.edits.remove(&cell);
@@ -1109,7 +1222,7 @@ impl Grid {
             cells.set(local(cell), material);
         }
         self.invalidate_paint_cell(cell);
-        self.write_shape(cell, (shape != Shape::Cube).then_some(shape));
+        self.write_shape(cell, shape);
         self.dirty_sample(cell);
         true
     }
@@ -1265,7 +1378,11 @@ impl Grid {
     }
 
     pub(crate) fn solid_fraction(&self, cell: [i32; 3], block: Block) -> f32 {
-        self.shape_of(cell, block).volume().unwrap_or_else(|| {
+        let shape = self.shape_of(cell, block);
+        if let Shape::Defined(_) = shape {
+            return self.geometry(block, shape).expect("resolved model").volume;
+        }
+        shape.volume().unwrap_or_else(|| {
             self.contents
                 .get(&cell)
                 .map_or(0.0, |contents| contents.filled().fraction())
@@ -1280,7 +1397,16 @@ impl Grid {
         if let Some(contents) = self.contents.get(&cell) {
             return Ok(contents.host);
         }
-        Mask::of_shape(self.shape_at(cell))
+        let shape = self.shape_at(cell);
+        if matches!(shape, Shape::Defined(_)) {
+            return self
+                .geometry(self.get(cell), shape)
+                .and_then(|g| g.mask)
+                .ok_or_else(|| {
+                    "This wedge has an analytic slope: choose a box shape before carving".into()
+                });
+        }
+        Mask::of_shape(shape)
             .ok_or_else(|| "a ramp's slope can't be carved; reshape it first".into())
     }
 
@@ -1326,6 +1452,16 @@ impl Grid {
     fn store_contents_at(&mut self, cell: [i32; 3], mut contents: Contents, bump: bool) {
         self.invalidate_paint_cell(cell);
         self.dirty_sample(cell);
+        let block = self.get(cell);
+        if contents.parts.is_empty()
+            && contents.water.is_none()
+            && let Some(model) = self.solids.get(&block)
+            && model.solid.geometry(model.facing).mask == Some(contents.host)
+        {
+            self.contents.remove(&cell);
+            self.write_shape(cell, None);
+            return;
+        }
         if contents.parts.is_empty()
             && contents.water.is_none()
             && (!contents.refill_cube || contents.host.is_full())
@@ -1967,7 +2103,7 @@ impl Grid {
                 .shapes
                 .iter()
                 .filter(|(_, s)| **s != Shape::Carved)
-                .map(|(&c, s)| (c, s.name()))
+                .map(|(&c, s)| (c, override_name(*s)))
                 .collect(),
             densities: self.densities.iter().map(|(&c, &d)| (c, d)).collect(),
             carved: self
@@ -1990,6 +2126,18 @@ impl Grid {
     }
 
     pub fn restore(snapshot: Snapshot, palette_len: Block) -> Result<Self, String> {
+        Self::restore_inner(snapshot, palette_len, None)
+    }
+
+    pub(crate) fn restore_for(snapshot: Snapshot, world: &crate::World) -> Result<Self, String> {
+        Self::restore_inner(snapshot, world.palette.len(), Some(&world.grid))
+    }
+
+    fn restore_inner(
+        snapshot: Snapshot,
+        palette_len: Block,
+        source: Option<&Grid>,
+    ) -> Result<Self, String> {
         if snapshot.page_size != SECTION {
             return Err("unsupported voxel checkpoint page size".into());
         }
@@ -2010,6 +2158,14 @@ impl Grid {
                 return Err("unknown checkpoint generator".into());
             }
             grid.stream(&preset, seed);
+        }
+        if let Some(source) = source {
+            grid.block_shapes = source.block_shapes.clone();
+            grid.solids = source.solids.clone();
+            grid.passable = source.passable.clone();
+            grid.graph = source.graph.clone();
+            grid.worldgen = source.worldgen.clone();
+            grid.block_ids = source.block_ids.clone();
         }
         let keep = KEEP;
         let mut written = 0usize;
@@ -2063,11 +2219,11 @@ impl Grid {
         }
         seen.clear();
         for (cell, shape) in snapshot.shapes {
-            let shape = Shape::from_name(&shape)?;
+            let shape = parse_override(&shape)?;
             if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
                 return Err("invalid checkpoint shape".into());
             }
-            grid.reshape(cell, shape);
+            grid.write_cell(cell, grid.get(cell), shape);
         }
         for (cell, density) in snapshot.densities {
             if !seen.insert(cell)
@@ -2165,9 +2321,11 @@ impl Grid {
             .copied()
             .collect();
         for cell in shaped {
-            let now = self.shapes.get(&cell).copied().unwrap_or_default();
-            if Some(&now) != base.shapes.get(&cell) && self.get(cell) != 0 {
-                regions.shapes.push((cell, now.name()));
+            let now = self.shapes.get(&cell).copied();
+            if now.as_ref() != base.shapes.get(&cell) && self.get(cell) != 0 {
+                regions
+                    .shapes
+                    .push((cell, now.map_or_else(|| "cube".into(), override_name)));
             }
         }
         for (&cell, &density) in &self.densities {
@@ -2194,7 +2352,7 @@ impl Grid {
                     "Invalid or duplicate shape cell: check the world bounds and records".into(),
                 );
             }
-            shapes.push((*cell, Shape::from_name(name)?));
+            shapes.push((*cell, parse_override(name)?));
         }
         for &(cell, density) in &regions.densities {
             if !self.contains(cell)
@@ -2269,7 +2427,7 @@ impl Grid {
             }
         }
         for (cell, shape) in shapes {
-            self.reshape(cell, shape);
+            self.write_cell(cell, self.get(cell), shape);
         }
         for &(cell, density) in &regions.densities {
             self.set_density(cell, density, self.get(cell));
@@ -2376,7 +2534,7 @@ impl Grid {
                 .shapes
                 .range(span.clone())
                 .filter(|(c, s)| inside(c) && **s != Shape::Carved)
-                .map(|(&c, s)| (c, s.name()))
+                .map(|(&c, s)| (c, override_name(*s)))
                 .collect(),
             densities: self
                 .densities
@@ -2428,7 +2586,7 @@ impl Grid {
             if cell.map(|v| v.div_euclid(SECTION)) != chunk {
                 return Err("a synced shape is outside its section".into());
             }
-            shapes.insert(*cell, Shape::from_name(name)?);
+            shapes.insert(*cell, parse_override(name)?);
         }
         let mut offset = 0usize;
         for &(count, material) in &record.runs {
@@ -2450,8 +2608,8 @@ impl Grid {
                 } else {
                     material
                 };
-                let shape = shapes.get(&cell).copied().unwrap_or(Shape::Cube);
-                self.set_shaped(cell, m, shape);
+                let shape = shapes.get(&cell).copied().flatten();
+                self.write_cell(cell, m, shape);
             }
             offset += count;
         }
