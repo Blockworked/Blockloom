@@ -348,17 +348,15 @@ impl WorldCaster {
             skin: if is_3d { 0.05 } else { 5.0 },
         }
     }
-}
 
-impl Caster for WorldCaster {
-    fn cast(&mut self, from: Vec3, to: Vec3) -> Crossing {
+    fn sample(&self, from: Vec3, to: Vec3) -> (Crossing, bool) {
         let request = QueryRequest::Ray {
             from: from.to_array(),
             to: to.to_array(),
             all: true,
         };
         let length = from.distance(to);
-        let out = query::dispatch(&request, &self.filter, 16);
+        let out = query::acoustic(&request, &self.filter, 16);
         let mut crossing = Crossing::default();
         for hit in out.hits.iter().filter(|hit| {
             hit.body.is_none()
@@ -375,7 +373,13 @@ impl Caster for WorldCaster {
             }
             crossing.walls += 1;
         }
-        crossing
+        (crossing, out.error.is_none() && !out.overflow)
+    }
+}
+
+impl Caster for WorldCaster {
+    fn cast(&mut self, from: Vec3, to: Vec3) -> Crossing {
+        self.sample(from, to).0
     }
 }
 
@@ -394,6 +398,44 @@ pub fn hear_in_world(
         is_3d,
         occlusion,
     )
+}
+
+/// Like [`hear_in_world`], but a denied or truncated ray invalidates the
+/// whole estimate, including rays used to find an opening.
+pub fn try_hear_in_world(
+    source: [f32; 3],
+    observer: [f32; 3],
+    is_3d: bool,
+    occlusion: &Occlusion,
+) -> Option<Audibility> {
+    struct Checked {
+        world: WorldCaster,
+        complete: bool,
+    }
+
+    impl Caster for Checked {
+        fn cast(&mut self, from: Vec3, to: Vec3) -> Crossing {
+            if !self.complete {
+                return Crossing::default();
+            }
+            let (crossing, complete) = self.world.sample(from, to);
+            self.complete = complete;
+            crossing
+        }
+    }
+
+    let mut checked = Checked {
+        world: WorldCaster::new(is_3d),
+        complete: true,
+    };
+    let heard = hear(
+        &mut checked,
+        Vec3::from_array(source),
+        Vec3::from_array(observer),
+        is_3d,
+        occlusion,
+    );
+    checked.complete.then_some(heard)
 }
 
 #[cfg(test)]
@@ -486,6 +528,62 @@ mod tests {
             walls.push(([3.95, a], [4.05, b]));
         }
         Plan(walls)
+    }
+
+    #[test]
+    fn failed_and_truncated_paths_never_qualify_as_clear() {
+        use crate::physics::query::{QueryHit, QueryOutcome, QueryService};
+        use std::cell::Cell;
+
+        struct Obstructed {
+            count: Cell<u32>,
+            overflow: bool,
+        }
+        impl QueryService for Obstructed {
+            fn run(&self, _: &QueryRequest, _: &QueryFilter, _: usize) -> QueryOutcome {
+                let count = self.count.get() + 1;
+                self.count.set(count);
+                if count > 1 {
+                    return if self.overflow {
+                        QueryOutcome {
+                            overflow: true,
+                            ..Default::default()
+                        }
+                    } else {
+                        QueryOutcome::failed("Query limit reached: ask again on the next tick")
+                    };
+                }
+                QueryOutcome::finish(
+                    vec![QueryHit {
+                        actor: "wall".into(),
+                        body: None,
+                        collider: "wall".into(),
+                        subshape: 0,
+                        point: [0.0; 3],
+                        normal: [0., 0., 1.],
+                        distance: 2.,
+                        fraction: 0.5,
+                        started_inside: false,
+                        trigger: false,
+                    }],
+                    16,
+                )
+            }
+        }
+
+        let source = [0., 0., -2.];
+        let ear = [0., 0., 2.];
+        let checked = || try_hear_in_world(source, ear, true, &on());
+        assert!(checked().is_none());
+        assert!(try_hear_in_world(source, ear, true, &Occlusion::default()).is_some());
+        for overflow in [false, true] {
+            let service = Obstructed {
+                count: Cell::new(0),
+                overflow,
+            };
+            assert!(query::with_service(&service, 1, checked).is_none());
+            assert_eq!(service.count.get(), 2);
+        }
     }
 
     #[test]

@@ -67,23 +67,24 @@ pub use runtime::{
     ACT_LIST_CLEAR, ACT_LIST_DELETE, ACT_LIST_INSERT, ACT_LIST_REPLACE, ACT_LIST_REVERSE,
     ACT_LIST_SHIFT, ACT_MOVE, ACT_MUFFLE_UNDERWATER, ACT_NAVIGATE_TO, ACT_PAINT_TILE,
     ACT_PHYSICS_QUERY, ACT_PLAY_ANIMATION, ACT_PLAY_CUTSCENE, ACT_PLAY_SOUND, ACT_PLUGIN_CALL,
-    ACT_POINT_TOWARDS, ACT_PUFF_SMOKE, ACT_RUMBLE_GAMEPAD, ACT_SAVE_VARIABLE, ACT_SAY,
-    ACT_SET_ANIMATION_SPEED, ACT_SET_AURORA, ACT_SET_BODY, ACT_SET_BUS_VOLUME, ACT_SET_CAMERA_FOV,
-    ACT_SET_CAMERA_PITCH, ACT_SET_CAMERA_VIEW, ACT_SET_CLOUD_DRIFT, ACT_SET_CLOUD_LAYER,
-    ACT_SET_CLOUDS, ACT_SET_COLLISION_LAYER, ACT_SET_COLLISION_MASK, ACT_SET_COLOR,
-    ACT_SET_DENSITY, ACT_SET_EMISSIVE_STRENGTH, ACT_SET_EMITTER_DIAL, ACT_SET_EMITTER_PLAYING,
-    ACT_SET_EXPOSURE, ACT_SET_FIELD, ACT_SET_FOCUS, ACT_SET_FOG_DENSITY, ACT_SET_GI_BOUNCES,
-    ACT_SET_GI_SAMPLES, ACT_SET_GRAVITY, ACT_SET_HDR_OUTPUT, ACT_SET_IK_TARGET, ACT_SET_LANGUAGE,
-    ACT_SET_LETTERBOX, ACT_SET_LIGHT_INTENSITY, ACT_SET_LIGHT_SHADOWS, ACT_SET_LIGHTNING_RATE,
-    ACT_SET_LOOK_2D, ACT_SET_MASS, ACT_SET_MOISTURE, ACT_SET_MOUSE_LOCKED, ACT_SET_PARALLAX,
-    ACT_SET_PARENT, ACT_SET_PAUSED, ACT_SET_PEAK_BRIGHTNESS, ACT_SET_PRECIPITATION,
-    ACT_SET_RAY_TRACING, ACT_SET_RENDER_SETTING, ACT_SET_REVERB, ACT_SET_RIG_SLOT,
-    ACT_SET_ROTATION, ACT_SET_SCALE, ACT_SET_SCREEN_OPEN, ACT_SET_SHADOW_DISTANCE,
-    ACT_SET_SLOT_TINT, ACT_SET_SOUND_PITCH, ACT_SET_SOUND_VOLUME, ACT_SET_SPRITE_DIAL,
-    ACT_SET_TIME_OF_DAY, ACT_SET_TIME_SCALE, ACT_SET_TRAIL_ENABLED, ACT_SET_TRIGGER,
-    ACT_SET_UI_PROP, ACT_SET_UI_THEME, ACT_SET_VELOCITY, ACT_SET_VISIBLE, ACT_SET_VOLUME_WEIGHT,
-    ACT_SET_WATER, ACT_SET_WIND, ACT_SHOW_ELEMENT, ACT_SKIP_CUTSCENE, ACT_SPAWN_DECAL, ACT_SPLASH,
-    ACT_STOP_ANIMATION, ACT_STOP_SOUND, ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING,
+    ACT_POINT_TOWARDS, ACT_PUFF_SMOKE, ACT_RETUNE_EMITTER_SOUND, ACT_RUMBLE_GAMEPAD,
+    ACT_SAVE_VARIABLE, ACT_SAY, ACT_SET_ANIMATION_SPEED, ACT_SET_AURORA, ACT_SET_BODY,
+    ACT_SET_BUS_VOLUME, ACT_SET_CAMERA_FOV, ACT_SET_CAMERA_PITCH, ACT_SET_CAMERA_VIEW,
+    ACT_SET_CLOUD_DRIFT, ACT_SET_CLOUD_LAYER, ACT_SET_CLOUDS, ACT_SET_COLLISION_LAYER,
+    ACT_SET_COLLISION_MASK, ACT_SET_COLOR, ACT_SET_DENSITY, ACT_SET_EMISSIVE_STRENGTH,
+    ACT_SET_EMITTER_DIAL, ACT_SET_EMITTER_PLAYING, ACT_SET_EXPOSURE, ACT_SET_FIELD, ACT_SET_FOCUS,
+    ACT_SET_FOG_DENSITY, ACT_SET_GI_BOUNCES, ACT_SET_GI_SAMPLES, ACT_SET_GRAVITY,
+    ACT_SET_HDR_OUTPUT, ACT_SET_IK_TARGET, ACT_SET_LANGUAGE, ACT_SET_LETTERBOX,
+    ACT_SET_LIGHT_INTENSITY, ACT_SET_LIGHT_SHADOWS, ACT_SET_LIGHTNING_RATE, ACT_SET_LOOK_2D,
+    ACT_SET_MASS, ACT_SET_MOISTURE, ACT_SET_MOUSE_LOCKED, ACT_SET_PARALLAX, ACT_SET_PARENT,
+    ACT_SET_PAUSED, ACT_SET_PEAK_BRIGHTNESS, ACT_SET_PRECIPITATION, ACT_SET_RAY_TRACING,
+    ACT_SET_RENDER_SETTING, ACT_SET_REVERB, ACT_SET_RIG_SLOT, ACT_SET_ROTATION, ACT_SET_SCALE,
+    ACT_SET_SCORE_INTENSITY, ACT_SET_SCREEN_OPEN, ACT_SET_SHADOW_DISTANCE, ACT_SET_SLOT_TINT,
+    ACT_SET_SOUND_PITCH, ACT_SET_SOUND_VOLUME, ACT_SET_SPRITE_DIAL, ACT_SET_TIME_OF_DAY,
+    ACT_SET_TIME_SCALE, ACT_SET_TRAIL_ENABLED, ACT_SET_TRIGGER, ACT_SET_UI_PROP, ACT_SET_UI_THEME,
+    ACT_SET_VELOCITY, ACT_SET_VISIBLE, ACT_SET_VOLUME_WEIGHT, ACT_SET_WATER, ACT_SET_WIND,
+    ACT_SHOW_ELEMENT, ACT_SKIP_CUTSCENE, ACT_SPAWN_DECAL, ACT_SPLASH, ACT_STOP_ANIMATION,
+    ACT_STOP_EMITTER_SOUND, ACT_STOP_SOUND, ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING,
     ACT_SWITCH_SAVE_SLOT, ACT_SWITCH_SCENE, ACT_TURN, ACT_TWEEN_COLOR, ACT_TWEEN_ROTATION,
     ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue, Act, Actors, Entry, Host, LOGIC_ABI_VERSION,
     LogicHostApi, R, READ_SENSE, READ_VARIABLE, Runner, SYM_LOGIC_ABI, SYM_LOGIC_FIRE,
@@ -1539,6 +1540,31 @@ impl<'a> Pass<'a> {
                 self.number(pitch)?,
                 self.text(target)?,
                 name_of(bus),
+            ),
+            control @ Action::StopEmitterSound { sound, target }
+            | control @ Action::RetuneEmitterSound { sound, target, .. } => {
+                let sound = self.text(sound)?;
+                let (params, verb) =
+                    if let Action::RetuneEmitterSound { volume, pitch, .. } = control {
+                        (
+                            format!(
+                                "let volume = sound_gain({}); let pitch = sound_pitch({});",
+                                self.number_f64(volume)?,
+                                self.number(pitch)?
+                            ),
+                            "Act::RetuneEmitterSound { sound, volume, pitch }",
+                        )
+                    } else {
+                        (String::new(), "Act::StopEmitterSound { sound }")
+                    };
+                let target = self.text(target)?;
+                format!(
+                    "    let sound = {sound}.trim().to_string(); {params}\n    let wanted = {target};\n    match actors.find(&me, &wanted) {{\n        Some(at) => h.act(&at, {verb}),\n        None => h.error(&me, &format!(\"Unknown sound emitter {{wanted}}: choose a live actor\")),\n    }}\n"
+                )
+            }
+            Action::SetScoreIntensity { intensity } => format!(
+                "    let intensity = sound_gain({});\n    h.act(&me, Act::SetScoreIntensity {{ intensity }});\n",
+                self.number_f64(intensity)?
             ),
             Action::StopSound { sound } => format!(
                 "    let sound = {}.trim().to_string();\n    \

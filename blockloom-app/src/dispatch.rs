@@ -1125,6 +1125,26 @@ impl Backend {
                 arg(&args, "path")?,
                 arg(&args, "role")?,
             )?),
+            "bake_sound_effects" => {
+                let mut recipe = crate::sfx::Recipe::new(arg(&args, "preset")?);
+                recipe.seed = arg::<Option<u32>>(&args, "seed")?.unwrap_or(recipe.seed);
+                recipe.duration_ms =
+                    arg::<Option<u16>>(&args, "durationMs")?.unwrap_or(recipe.duration_ms);
+                recipe.pitch = arg::<Option<u16>>(&args, "pitch")?.unwrap_or(recipe.pitch);
+                to_json(commands::sfx::bake(
+                    state,
+                    arg(&args, "name")?,
+                    recipe,
+                    arg(&args, "project")?,
+                )?)
+            }
+            "check_sound_effects" => to_json(commands::sfx::check(state, arg(&args, "path")?)?),
+            "add_sound_block" => to_json(commands::sfx::add_block(
+                state,
+                app,
+                arg(&args, "path")?,
+                arg(&args, "actorId")?,
+            )?),
             "bake_normal_map" => to_json(commands::bake_normal_map(
                 state,
                 arg(&args, "path")?,

@@ -16,6 +16,7 @@ mod runtime;
 mod runtime_builds;
 mod scaffold;
 pub mod screen;
+pub mod sfx;
 pub mod shell;
 mod state;
 mod stream;

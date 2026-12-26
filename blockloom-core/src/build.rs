@@ -646,6 +646,18 @@ pub fn build(
     options: BuildOptions,
 ) -> Result<Build, String> {
     check_script_languages(project, target)?;
+    check_score_target(project, target)?;
+    for scene in &project.scenes {
+        let soundscape = &scene.world.soundscape;
+        check_soundscape_audio(soundscape, project_dir)
+            .map_err(|reason| format!("{}: {reason}", scene.name))?;
+        if let Some(score) = &soundscape.score {
+            crate::build_control::step("Checking score stems")?;
+            score
+                .load(project_dir)
+                .map_err(|reason| format!("{}: {reason}", scene.name))?;
+        }
+    }
     if target.is_web() {
         return build_web(project, project_dir, target, player, parent, &options);
     }
@@ -1877,6 +1889,56 @@ fn copy_terrain(project: &Project, project_dir: &Path, game: &Path) -> Result<us
     Ok(count)
 }
 
+/// Recheck sound links before replacing an export. Older scenes may still
+/// have unresolved paths, which do not add files to the package.
+fn check_soundscape_audio(scene: &crate::soundscape::Soundscape, dir: &Path) -> Result<(), String> {
+    use crate::soundscape::DuckTrigger;
+    let triggers = scene.ducking.iter().filter_map(|rule| match &rule.trigger {
+        DuckTrigger::Sound(path) => Some(path),
+        DuckTrigger::Paused => None,
+    });
+    for path in std::iter::once(&scene.reverb_impulse)
+        .chain(scene.weather.iter().map(|row| &row.sound))
+        .chain(scene.hearing.iter().map(|cue| &cue.sound))
+        .chain(triggers)
+        .filter(|path| crate::assets::is_audio_asset(path))
+    {
+        crate::assets::audio_file(dir, path)?;
+    }
+    Ok(())
+}
+
+/// Reject a desktop-only score before compiling a player or replacing an export.
+pub fn check_score_target(project: &Project, target: &Target) -> Result<(), String> {
+    if !target.is_web() && !target.is_android() {
+        return Ok(());
+    }
+    for scene in &project.scenes {
+        if scene.world.soundscape.score.is_some() {
+            return Err(format!(
+                "{} has an adaptive score that {} cannot play: use a desktop player or replace the score with a premixed loop",
+                scene.name, target.label
+            ));
+        }
+        for actor in &scene.actors {
+            let mut changes_score = false;
+            actor.graph.walk_instructions(&mut |instruction| {
+                changes_score |= matches!(
+                    instruction.kind,
+                    crate::blocks::InstructionKind::SetScoreIntensity { .. }
+                );
+            });
+            if changes_score {
+                return Err(format!(
+                    "{} in {} changes score intensity on {}: remove the score intensity block or build for desktop",
+                    actor.name, scene.name, target.label
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a script or game system the target's player can't open. The
 /// Android player opens only Rust, so a build for it would ship one whose
 /// guest code never loads. Desktops and browsers run every language.
@@ -2397,6 +2459,140 @@ mod tests {
     /// are the ones Play writes to.
     fn a_target() -> &'static Target {
         host().expect("the tests run on a platform Blockloom knows")
+    }
+
+    #[test]
+    fn clearing_the_score_still_flags_unsupported_intensity_blocks() {
+        use crate::blocks::{Instruction, InstructionKind, Strand};
+        let mut project = Project::starter("Score", Mode::TwoD);
+        project.actors[0].push_strand(Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::SetScoreIntensity {
+                        intensity: crate::value::Value::number(100.),
+                    })]
+                    .into(),
+                }),
+            ],
+        ));
+        for target in TARGETS {
+            let check = check_score_target(&project, target);
+            if target.is_web() || target.is_android() {
+                assert!(
+                    check
+                        .unwrap_err()
+                        .contains("remove the score intensity block")
+                );
+            } else {
+                check.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_score_stems_follow_asset_moves_and_survive_packaging() {
+        let root = temp("score");
+        let mut project = Project::starter("Score", Mode::TwoD);
+        let mut score = crate::score::Score {
+            base: "assets/base.wav".into(),
+            layer: "assets/layer.wav".into(),
+            ..Default::default()
+        };
+        project.world.soundscape.score = Some(score.clone());
+        assert!(project.repoint_asset(&score.layer, "assets/accent.wav"));
+        score.layer = "assets/accent.wav".into();
+        for target in TARGETS {
+            assert_eq!(
+                check_score_target(&project, target).is_err(),
+                target.is_web() || target.is_android()
+            );
+        }
+        let dir = root.join("project");
+        let game = root.join("game");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        for path in [&score.base, &score.layer] {
+            let mut file = hound::WavWriter::create(
+                dir.join(path),
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 8_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for i in 0..16_000 {
+                file.write_sample(if i == 0 { 8192i16 } else { 0 }).unwrap();
+            }
+            file.finalize().unwrap();
+        }
+        assert_eq!(copy_assets(&dir, &game).unwrap(), 2);
+        let pack = pack_for_export(&project, a_target(), Vec::new(), false, false).unwrap();
+        let path = pack::pack_path(&game);
+        pack.write(&path).unwrap();
+        let shipped = GamePack::read(&path)
+            .unwrap()
+            .project
+            .world
+            .soundscape
+            .score
+            .clone()
+            .unwrap();
+        assert_eq!(shipped, score);
+        let decoded = shipped.load(&game).unwrap();
+        assert_eq!(decoded.sample(0, 1.0), 0.25);
+        std::fs::remove_file(dir.join(&score.layer)).unwrap();
+        let err = build(
+            &project,
+            &dir,
+            a_target(),
+            &root.join("unused"),
+            &root,
+            BuildOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("assets/accent.wav"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn score_and_soundscape_preflight_reject_linked_audio_files_and_folders() {
+        use std::os::unix::fs::symlink;
+        let root = temp("score-links");
+        let dir = root.join("project");
+        let mut project = Project::starter("Score", Mode::TwoD);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::create_dir(root.join("extra")).unwrap();
+        std::fs::write(root.join("extra/sample.wav"), []).unwrap();
+        symlink(root.join("extra/sample.wav"), dir.join("assets/file.wav")).unwrap();
+        symlink(root.join("extra"), dir.join("assets/folder")).unwrap();
+        project.world.soundscape.reverb_impulse = "assets/missing.wav".into();
+        check_soundscape_audio(&project.world.soundscape, &dir).unwrap();
+        for linked in ["assets/file.wav", "assets/folder/sample.wav"] {
+            let score = crate::score::Score {
+                base: linked.into(),
+                layer: "assets/layer.wav".into(),
+                ..Default::default()
+            };
+            let error = score.load(&dir).unwrap_err();
+            assert!(error.contains(linked) && error.contains("links"), "{error}");
+            project.world.soundscape.reverb_impulse = linked.into();
+            let error = build(
+                &project,
+                &dir,
+                a_target(),
+                &root.join("unused"),
+                &root,
+                BuildOptions::default(),
+            )
+            .unwrap_err();
+            assert!(error.contains(linked) && error.contains("links"), "{error}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

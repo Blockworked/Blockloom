@@ -353,6 +353,7 @@ impl Host for Recorder {
             | Act::SetFocus { .. }
             | Act::SetUiTheme { .. }
             | Act::SetBusVolume { .. }
+            | Act::SetScoreIntensity { .. }
             | Act::SetReverb { .. }
             | Act::MuffleUnderwater { .. }
             | Act::SetRenderSetting { .. }
@@ -1287,6 +1288,9 @@ fn line_of(act: &Act) -> String {
             bus,
             at,
         } => format!("PlaySound {sound} {volume:?} {pitch:?} {loop_} {bus} {at:?}"),
+        Act::RetuneEmitterSound { sound, volume, pitch } => format!("RetuneEmitterSound {sound} {volume:?} {pitch:?}"),
+        Act::StopEmitterSound { sound } => format!("StopEmitterSound {sound}"),
+        Act::SetScoreIntensity { intensity } => format!("SetScoreIntensity {intensity:?}"),
         Act::StopSound { sound } => format!("StopSound {sound}"),
         Act::SetSoundVolume { sound, volume } => {
             format!("SetSoundVolume {sound} {volume:?}")
@@ -1342,6 +1346,7 @@ fn main() {
     runner.fire("Particles", "a1", "Die", "");
     runner.fire("AnimationMarker", "a1", "Step", "");
     runner.fire("EnteredRoom", "a1", "Cave", "");
+    runner.fire("Heard", "a1", "ring", "");
     runner.fire("Motor", "a1", "land", "");
     // A storm arriving, beside the green flag: a case with a `when weather
     // becomes` strand gets one, and nothing else sees it.
@@ -1707,6 +1712,14 @@ fn line_of(effect: &Effect) -> Option<String> {
             "{actor}|PlaySound {sound} {volume:?} {pitch:?} {loop_} {} {at:?}",
             bus.name()
         ),
+        Effect::RetuneEmitterSound {
+            actor,
+            sound,
+            volume,
+            pitch,
+        } => format!("{actor}|RetuneEmitterSound {sound} {volume:?} {pitch:?}"),
+        Effect::StopEmitterSound { actor, sound } => format!("{actor}|StopEmitterSound {sound}"),
+        Effect::SetScoreIntensity { intensity } => format!("|SetScoreIntensity {intensity:?}"),
         Effect::StopSound { actor, sound } => format!("{actor}|StopSound {sound}"),
         Effect::SetSoundVolume {
             actor,
@@ -2039,6 +2052,10 @@ fn by_vm_ticks(project: &Project) -> Vec<String> {
     vm.fire(Event::EnteredRoom {
         actor: ACTOR.to_string(),
         room: "Cave".to_string(),
+    });
+    vm.fire(Event::Heard {
+        actor: ACTOR.to_string(),
+        message: "ring".to_string(),
     });
     vm.fire(Event::Motor {
         actor: ACTOR.to_string(),
@@ -3241,12 +3258,69 @@ fn sounds_ask_for_the_same_things() {
                 bus: SoundBus::Music,
                 enabled: true,
             },
+            K::RetuneEmitterSound {
+                sound: Value::text(""),
+                volume: number(56.0),
+                pitch: number(0.6),
+                target: Value::text(""),
+            },
+            K::StopEmitterSound {
+                sound: Value::text(" assets/sounds/hum.wav "),
+                target: Value::text(""),
+            },
+            K::SetScoreIntensity {
+                intensity: op("Add", vec![number(20.0), number(55.0)]),
+            },
             K::StopSound {
                 sound: Value::text(""),
             },
         ],
         &[],
     );
+}
+
+#[test]
+fn sound_controls_address_the_target_instead_of_the_switch() {
+    if !toolchain() {
+        return;
+    }
+    let mut project = project_with_blocks(
+        vec![vec![
+            K::RetuneEmitterSound {
+                sound: Value::text(" fan.wav "),
+                volume: number(55.0),
+                pitch: number(10.0),
+                target: Value::text("Fan"),
+            },
+            K::StopEmitterSound {
+                sound: Value::text(""),
+                target: Value::text("Fan"),
+            },
+            K::StopEmitterSound {
+                sound: Value::text("fan.wav"),
+                target: Value::text("Missing"),
+            },
+        ]],
+        Vec::new(),
+        &[],
+    );
+    let mut fan = Actor::new(
+        "Fan",
+        Visual::Rect {
+            color: "#000000".into(),
+            size: [1., 1.],
+        },
+    );
+    fan.id = "fan2".into();
+    project.actors.push(fan);
+    let asks = by_vm(&project);
+    assert_eq!(asks[0], "0 fan2|RetuneEmitterSound fan.wav 0.55 4.0");
+    assert_eq!(asks[1], "0 fan2|StopEmitterSound ");
+    assert!(
+        asks[2].contains("Unknown sound emitter Missing"),
+        "{asks:?}"
+    );
+    assert_project("sound-target", project, &[]);
 }
 
 #[test]
@@ -5595,6 +5669,30 @@ fn escape_toggles_a_pause_menu_on_both_sides() {
             .any(|line| line.contains("|Say") && line.contains("up")),
         "{case}: escape while paused never ran its strand"
     );
+}
+
+#[test]
+fn hearing_reaches_only_the_addressed_actor_in_both_runners() {
+    if !toolchain() {
+        return;
+    }
+    let mut project = project_with_headers(
+        vec![(
+            K::WhenMessage {
+                name: "ring".to_string(),
+            },
+            vec![say("investigate")],
+        )],
+        vec![],
+        &[],
+    );
+    let mut other = project.actors[0].clone();
+    other.id = "a2".to_string();
+    project.add_actor(other);
+    let lines = by_vm(&project);
+    assert_eq!(lines, by_compiler(&project, &[], "hearing"));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("a1|Say") && lines[0].contains("investigate"));
 }
 
 #[test]

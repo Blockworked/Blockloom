@@ -159,6 +159,19 @@ impl Fields<'_> {
             let rules: Vec<blockloom_core::animation::Transition> =
                 serde_json::from_value(item["transitions"].clone()).unwrap_or_default();
             self.values[key("transitions")] = json!(super::transitions::format(&rules));
+            if let Some(cues) = item["blend"]["gait_sounds"].as_array() {
+                for (i, cue) in cues.iter().enumerate() {
+                    let Some(id) = cue["id"].as_str() else {
+                        continue;
+                    };
+                    let sound = format!("gait/{index}/sound/{id}");
+                    let phase = format!("gait/{index}/phase/{id}");
+                    self.field(&sound, &format!("Step {}", i + 1), "string");
+                    self.field(&phase, &format!("Phase {}", i + 1), "number");
+                    self.values[sound] = cue["sound"].clone();
+                    self.values[phase] = cue["phase"].clone();
+                }
+            }
             return;
         }
         self.field(&key("fps"), "FPS", "number")["min"] = json!(0.1);

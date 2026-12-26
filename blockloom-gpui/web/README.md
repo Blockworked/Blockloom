@@ -32,6 +32,9 @@ transforms and interface edits go through the same in-memory Session and
 undo history. A standalone Code host remains at `/code` for regression tests.
 Account drafts stay in the studio until the user saves them.
 
+[Sound in Loom](../../docs/audio-browser.md) covers spatial voice limits,
+the versioned Web Audio snapshot and how to test both ends together.
+
 ## Co-editing module
 
 `build.sh` also stages `blockloom_collab.{js,bin}` and the editor's

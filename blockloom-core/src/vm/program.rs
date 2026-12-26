@@ -333,6 +333,22 @@ pub enum Action {
     StopSound {
         sound: Value,
     },
+    /// Stops only sounds following this actor. Empty selects all its files.
+    StopEmitterSound {
+        sound: Value,
+        target: Value,
+    },
+    /// Updates positional voices without restarting their playheads.
+    RetuneEmitterSound {
+        sound: Value,
+        volume: Value,
+        pitch: Value,
+        target: Value,
+    },
+    /// Changes the synchronized layer on the next beat.
+    SetScoreIntensity {
+        intensity: Value,
+    },
     SetSoundVolume {
         sound: Value,
         volume: Value,
@@ -913,6 +929,7 @@ fn action_values(action: &Action) -> Vec<&Value> {
         | Action::Say(value)
         | Action::SetColor(value)
         | Action::StopSound { sound: value }
+        | Action::SetScoreIntensity { intensity: value }
         | Action::DeleteElement(value)
         | Action::SetFocus(value)
         | Action::SetParent(value)
@@ -969,7 +986,14 @@ fn action_values(action: &Action) -> Vec<&Value> {
             pitch,
             ..
         } => vec![sound, volume, pitch],
-        Action::PlaySoundAt {
+        Action::StopEmitterSound { sound, target } => vec![sound, target],
+        Action::RetuneEmitterSound {
+            sound,
+            volume,
+            pitch,
+            target,
+        }
+        | Action::PlaySoundAt {
             sound,
             volume,
             pitch,
@@ -1420,6 +1444,24 @@ fn lift_action(action: Action, ctx: &mut LiftCtx) -> Action {
             loop_,
             bus,
             target: lift_one(target, ctx),
+        },
+        Action::StopEmitterSound { sound, target } => Action::StopEmitterSound {
+            sound: lift_one(sound, ctx),
+            target: lift_one(target, ctx),
+        },
+        Action::RetuneEmitterSound {
+            sound,
+            volume,
+            pitch,
+            target,
+        } => Action::RetuneEmitterSound {
+            sound: lift_one(sound, ctx),
+            volume: lift_one(volume, ctx),
+            pitch: lift_one(pitch, ctx),
+            target: lift_one(target, ctx),
+        },
+        Action::SetScoreIntensity { intensity } => Action::SetScoreIntensity {
+            intensity: lift_one(intensity, ctx),
         },
         Action::StopSound { sound } => Action::StopSound {
             sound: lift_one(sound, ctx),
@@ -2359,6 +2401,26 @@ fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
             loop_: *loop_,
             bus: *bus,
             target: target.clone(),
+        })),
+        K::StopEmitterSound { sound, target } => {
+            steps.push(Step::Action(Action::StopEmitterSound {
+                sound: sound.clone(),
+                target: target.clone(),
+            }))
+        }
+        K::RetuneEmitterSound {
+            sound,
+            volume,
+            pitch,
+            target,
+        } => steps.push(Step::Action(Action::RetuneEmitterSound {
+            sound: sound.clone(),
+            volume: volume.clone(),
+            pitch: pitch.clone(),
+            target: target.clone(),
+        })),
+        K::SetScoreIntensity { intensity } => steps.push(Step::Action(Action::SetScoreIntensity {
+            intensity: intensity.clone(),
         })),
         K::StopSound { sound } => steps.push(Step::Action(Action::StopSound {
             sound: sound.clone(),

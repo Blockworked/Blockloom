@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const loom = new URL("../../../blockworked.com/apps/loom/", import.meta.url);
+const loom = process.env.LOOM_TEST_DIR
+  ? pathToFileURL(resolve(process.env.LOOM_TEST_DIR) + "/")
+  : new URL("../../../blockworked.com/apps/loom/", import.meta.url);
 const { validateProject } = await import(new URL("src/validate.js", loom));
 const { measure, withinBudget, parts, joinMedia, assetFiles } = await import(new URL("public/media.js", loom));
 const { decodeImage } = await import(new URL("public/image-codec.js", loom));
@@ -705,13 +709,49 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Pump A") {
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const advance = (steps) => {
+        for (let i = 0; i < steps; ++i) vm.step(1 / 60, "[]");
+        return JSON.parse(vm.audioV2())[1];
+      };
+      const [a, b] = advance(30);
+      assert.equal(a[1], "hum");
+      assert.equal(b[1], "hum");
+      assert.ok(a[5] < 0 && b[5] > 0);
+      const [changed, same] = advance(72);
+      assert.equal(changed[0], a[0]);
+      assert.equal(changed[3], 2);
+      assert.ok(Math.abs(changed[2] - a[2] / 2) < 0.0001);
+      const [remaining] = advance(72);
+      for (const [voice, seconds] of [[same, 1.2], [remaining, 2.4]]) {
+        assert.deepEqual(voice.slice(0, 6), b.slice(0, 6));
+        assert.ok(Math.abs(voice[6] - b[6] - seconds) < 0.0001);
+      }
+      assert.deepEqual(advance(72), []);
+      assert.equal(vm.audioV2(), undefined);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Chirper") {
     // The tone plays, looping, on the effects bus at half volume.
     const vm = new Preview(JSON.stringify(pack.manifest));
     try {
       vm.step(1 / 60, "[]");
       assert.equal(JSON.parse(vm.step(1 / 60, "[]"))[0].say, "50");
-      const [[, name, gain, pitch, loop]] = JSON.parse(vm.audio());
+      const voices = JSON.parse(vm.audio());
+      assert.equal(voices.length, 2);
+      const [[sfx, name, gain, pitch, loop], [music]] = voices;
+      assert.equal(vm.audioRoom(), undefined);
+      for (let i = 0; i < 10; ++i) vm.step(1 / 60, "[]");
+      const [version, , room, sends] = JSON.parse(vm.audioRoom());
+      assert.equal(version, 1);
+      assert.deepEqual(room.map(n => +n.toFixed(2)), [0.5, 0.8, 3.5, 0.3, 0.35]);
+      assert.deepEqual(sends, [[sfx, 0.5], [music, 0]]);
+      assert.equal(vm.audioRoom(), undefined);
       assert.deepEqual([name, pitch, loop], ["chirp", 1, true]);
       // The render settings reach the page and last across scenes.
       const environment = vm.environment();

@@ -1112,8 +1112,6 @@ dependencies = [
 [[package]]
 name = "bevy_audio"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68c5094f06cce47a4134513d6368c0d6b8c2482b61a0255e51fc955fa434ddfc"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2916,6 +2914,7 @@ dependencies = [
  "getrandom 0.4.3",
  "glam 0.32.1",
  "half",
+ "hound",
  "ico",
  "image",
  "js-component-bindgen",
@@ -3071,6 +3070,7 @@ dependencies = [
  "blockloom-core",
  "rapier2d",
  "rapier3d",
+ "serde_json",
 ]
 
 [[package]]
@@ -3177,6 +3177,7 @@ dependencies = [
  "blockloom-ui",
  "blockloom-voxel",
  "bytemuck",
+ "cpal",
  "futures-channel",
  "getrandom 0.4.3",
  "half",
@@ -3189,6 +3190,7 @@ dependencies = [
  "naga 30.0.1",
  "parley",
  "polyanya",
+ "rodio",
  "serde",
  "serde_json",
  "tracing",
@@ -10758,8 +10760,6 @@ checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 [[package]]
 name = "rodio"
 version = "0.22.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0a536bb79db59098ef71a4dd4246c02eb87b316deceb1b68e0cde7167ec01eb"
 dependencies = [
  "claxon",
  "cpal",

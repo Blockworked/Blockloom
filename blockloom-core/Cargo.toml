@@ -25,6 +25,7 @@ ico.workspace = true
 flate2.workspace = true
 crc32fast.workspace = true
 half = "2"
+hound = "3.5"
 rustc-hash = "2"
 sha2.workspace = true
 # Unzipping the Android cmdline-tools bootstrap: pure Rust, fine on wasm.

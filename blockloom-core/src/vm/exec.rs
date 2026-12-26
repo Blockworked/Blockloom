@@ -477,6 +477,12 @@ pub enum Event {
         speed: f32,
     },
     Message(String),
+    /// An authority-only message to one actor that heard a positional cue.
+    #[serde(skip)]
+    Heard {
+        actor: String,
+        message: String,
+    },
     /// A fresh clone is ready to run its own `when I start as a clone`.
     Cloned {
         actor: String,
@@ -576,6 +582,7 @@ impl Event {
     fn actor(&self) -> Option<&str> {
         match self {
             Event::Click { actor }
+            | Event::Heard { actor, .. }
             | Event::Collision { actor, .. }
             | Event::Cloned { actor }
             | Event::AnimationEnded { actor, .. }
@@ -1071,6 +1078,13 @@ impl Vm {
                             .is_some_and(|name| name.eq_ignore_ascii_case(with)))
             }
             (Trigger::Message(want), Event::Message(got)) => want == got,
+            (
+                Trigger::Message(want),
+                Event::Heard {
+                    actor: ear,
+                    message,
+                },
+            ) => ear == actor && want == message,
             (Trigger::Cloned, Event::Cloned { actor: fresh }) => fresh == actor,
             (
                 Trigger::AnimationEnded { clip: want },
@@ -2317,6 +2331,47 @@ impl Vm {
                         }),
                     }
                 }
+            }
+            control @ Action::StopEmitterSound { sound, target }
+            | control @ Action::RetuneEmitterSound { sound, target, .. } => {
+                let sound = normalize_sound(&self.eval(sound, actor, params, temps, out).as_text());
+                let retune = if let Action::RetuneEmitterSound { volume, pitch, .. } = control {
+                    let volume = user_to_gain(
+                        self.eval(volume, actor, params, temps, out)
+                            .as_number()
+                            .unwrap_or(0.0),
+                    );
+                    Some((
+                        volume,
+                        clamp_pitch(self.eval_f32(pitch, actor, params, temps, out)),
+                    ))
+                } else {
+                    None
+                };
+                let wanted = self.eval(target, actor, params, temps, out).as_text();
+                out.push(match self.find_actor(actor, &wanted) {
+                    Some(actor) => match retune {
+                        Some((volume, pitch)) => Effect::RetuneEmitterSound {
+                            actor,
+                            sound,
+                            volume,
+                            pitch,
+                        },
+                        None => Effect::StopEmitterSound { actor, sound },
+                    },
+                    None => Effect::Error {
+                        actor: actor.to_string(),
+                        message: format!("Unknown sound emitter {wanted}: choose a live actor"),
+                    },
+                });
+            }
+            Action::SetScoreIntensity { intensity } => {
+                let intensity = user_to_gain(
+                    self.eval(intensity, actor, params, temps, out)
+                        .as_number()
+                        .unwrap_or(0.0),
+                );
+                out.push(Effect::SetScoreIntensity { intensity });
             }
             Action::StopSound { sound } => {
                 let sound = normalize_sound(&self.eval(sound, actor, params, temps, out).as_text());

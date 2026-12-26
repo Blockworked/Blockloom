@@ -8,10 +8,12 @@ const RATE: u32 = 22_050;
 const MAX_SAMPLES: usize = RATE as usize * 10;
 
 /// Blocks that name a sound in their `sound` slot.
-const NAMING: [&str; 5] = [
+const NAMING: [&str; 7] = [
     "PlaySound",
     "PlaySoundAt",
     "StopSound",
+    "StopEmitterSound",
+    "RetuneEmitterSound",
     "SetSoundVolume",
     "SetSoundPitch",
 ];
@@ -65,6 +67,32 @@ fn name(slot: &mut Value, names: &mut HashMap<String, String>) -> Result<Option<
     if path.is_empty() {
         return Ok(None);
     }
+    slot["value"] = json!(clip_name(&path, names)?);
+    Ok(Some(path))
+}
+
+/// Hearing must follow the same clip rename and collision checks as play blocks.
+pub(super) fn hearing(
+    cues: &[blockloom_core::hearing::HearingCue],
+    names: &mut HashMap<String, String>,
+) -> Result<Value, String> {
+    blockloom_core::hearing::validate(cues, true)?;
+    let mut cues = cues.to_vec();
+    for cue in &mut cues {
+        cue.normalize();
+        if [&cue.player, &cue.message, &cue.caption]
+            .into_iter()
+            .chain(cue.listeners.iter())
+            .any(|s| private_text(s))
+        {
+            return Err("Unsupported hearing text: remove paths, links and credentials".into());
+        }
+        cue.sound = clip_name(&cue.sound, names)?;
+    }
+    Ok(json!(cues))
+}
+
+fn clip_name(path: &str, names: &mut HashMap<String, String>) -> Result<String, String> {
     let file = path.rsplit('/').next().unwrap_or_default();
     let clip = file
         .rsplit_once('.')
@@ -76,18 +104,17 @@ fn name(slot: &mut Value, names: &mut HashMap<String, String>) -> Result<Option<
         ));
     }
     match names.get(&clip) {
-        Some(other) if *other != path => {
+        Some(other) if other != path => {
             return Err(format!(
                 "Rename {other} or {path}: Loom names each sound by its file name"
             ));
         }
         Some(_) => {}
         None => {
-            names.insert(clip.clone(), path.clone());
+            names.insert(clip.clone(), path.to_owned());
         }
     }
-    slot["value"] = json!(clip);
-    Ok(Some(path))
+    Ok(clip)
 }
 
 impl Images {

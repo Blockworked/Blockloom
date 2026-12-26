@@ -10,9 +10,7 @@
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 
-/// One mixing bus. `Master` scales everything; `Music` and `Sfx` scale their
-/// own voices on top of it, so the effective gain of a voice is always
-/// `master * bus * voice`.
+/// Master scales every voice once. Music and Sfx apply an additional gain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, Schema)]
 pub enum SoundBus {
     Master,
@@ -80,6 +78,14 @@ impl SoundMixer {
             SoundBus::Master => self.master_volume,
             SoundBus::Music => self.music_volume,
             SoundBus::Sfx => self.sfx_volume,
+        }
+    }
+
+    /// Combined gain on the route from this bus to the output.
+    pub fn output_gain(self, bus: SoundBus) -> f32 {
+        match bus {
+            SoundBus::Master => self.master_volume,
+            SoundBus::Music | SoundBus::Sfx => self.master_volume * self.gain(bus),
         }
     }
 
@@ -164,6 +170,10 @@ mod tests {
         assert_eq!(mixer.gain(SoundBus::Music), 1.0);
         mixer.set_gain(SoundBus::Music, 0.5);
         assert_eq!(mixer.gain(SoundBus::Music), 0.5);
+        mixer.set_gain(SoundBus::Master, 0.5);
+        assert_eq!(mixer.output_gain(SoundBus::Master), 0.5);
+        assert_eq!(mixer.output_gain(SoundBus::Music), 0.25);
+        assert_eq!(mixer.output_gain(SoundBus::Sfx), 0.5);
         // Live writes clamp rather than explode.
         mixer.set_gain(SoundBus::Sfx, 99.0);
         assert_eq!(mixer.gain(SoundBus::Sfx), 2.0);

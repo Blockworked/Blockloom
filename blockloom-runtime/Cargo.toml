@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 hound = "3.5"
+rodio = { version = "0.22", default-features = false }
 blockloom-core = { path = "../blockloom-core" }
 # The interface core: change-driven bindings now, and its layout and draw list as the player moves onto it (study 091 stage 4).
 blockloom-ui = { path = "../blockloom-ui" }
@@ -171,3 +172,5 @@ naga.workspace = true
 wat.workspace = true
 blockloom-voxel = { path = "../plugins/voxel" }
 
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dev-dependencies]
+cpal = "0.17.3"

@@ -24,12 +24,18 @@ use flipbook::Player;
 mod director;
 #[path = "flat.rs"]
 mod flat;
+#[path = "hearing.rs"]
+mod hearing;
 #[path = "hosted.rs"]
 mod hosted;
-#[path = "native.rs"]
-mod native;
 #[path = "lifetimes.rs"]
 mod lifetimes;
+#[path = "lightning.rs"]
+mod lightning;
+#[path = "native.rs"]
+mod native;
+#[path = "navigate.rs"]
+mod navigate;
 #[path = "parents.rs"]
 mod parents;
 #[path = "particles.rs"]
@@ -40,36 +46,32 @@ mod physics;
 mod ragdoll;
 #[path = "saves.rs"]
 mod saves;
+#[path = "screen.rs"]
+mod screen;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "skeleton.rs"]
 mod skeleton;
+#[path = "smoke.rs"]
+mod smoke;
+#[path = "sprite_fx.rs"]
+mod sprite_fx;
 #[path = "surface.rs"]
 mod surface;
 #[path = "tilemap.rs"]
 mod tilemap;
-#[path = "view.rs"]
-mod view;
-#[path = "navigate.rs"]
-mod navigate;
 #[path = "touch.rs"]
 mod touch;
-#[path = "tweens.rs"]
-mod tweens;
-#[path = "view2d.rs"]
-mod view2d;
-#[path = "screen.rs"]
-mod screen;
-#[path = "sprite_fx.rs"]
-mod sprite_fx;
-#[path = "smoke.rs"]
-mod smoke;
-#[path = "lightning.rs"]
-mod lightning;
-#[path = "weather2d.rs"]
-mod weather2d;
 #[path = "trails.rs"]
 mod trails;
+#[path = "tweens.rs"]
+mod tweens;
+#[path = "view.rs"]
+mod view;
+#[path = "view2d.rs"]
+mod view2d;
+#[path = "weather2d.rs"]
+mod weather2d;
 
 /// The steps a second Loom plays a world's `fixed_rate` at, with the most a
 /// browser frame keeps up with.
@@ -184,6 +186,7 @@ pub struct Preview {
     flat: Option<flat::Simulation>,
     maps: tilemap::Maps,
     audio: crate::audio::Mixer,
+    hearing: hearing::Hearing,
     controllers: blockloom_core::physics::controller::ControllerState,
     rigs: skeleton::Rigs,
     motion: HashMap<String, Motion>,
@@ -286,6 +289,18 @@ impl Preview {
         {
             return Err(TOO_BUSY.into());
         }
+        for scene in &project.scenes {
+            let rules = &scene.world.soundscape.hearing;
+            if !rules.is_empty() {
+                if !scene.world.mode.is_3d() {
+                    return Err(
+                        "Hearing in web Preview needs a 3D scene: use desktop Play for 2D".into(),
+                    );
+                }
+                blockloom_core::hearing::validate(rules, true)
+                    .map_err(|reason| JsValue::from_str(&reason))?;
+            }
+        }
         let scene_index = project
             .scenes
             .iter()
@@ -304,6 +319,7 @@ impl Preview {
             flat: (!project.world.mode.is_3d()).then(Default::default),
             maps: tilemap::Maps::new(&project),
             audio: crate::audio::Mixer::new(&project),
+            hearing: hearing::Hearing::new(&project),
             controllers: Default::default(),
             original: (project.scenes.len() > 1).then(|| project.active_scene().clone()),
             pending: None,
@@ -665,7 +681,24 @@ impl Preview {
     }
 
     pub fn audio(&mut self) -> Option<String> {
-        self.audio.snapshot(&self.project)
+        self.audio.snapshot(&self.project, false)
+    }
+
+    /// Changed local announcements only. Empty JSON array when the last one expires.
+    pub fn captions(&mut self) -> Option<String> {
+        self.hearing.snapshot()
+    }
+
+    /// Optional parametric room and sends. Voice snapshots keep their existing shapes.
+    #[wasm_bindgen(js_name = audioRoom)]
+    pub fn audio_room(&mut self) -> Option<String> {
+        self.audio.room_snapshot(&self.project)
+    }
+
+    /// The versioned frame includes source time for interrupted Web Audio contexts.
+    #[wasm_bindgen(js_name = audioV2)]
+    pub fn audio_v2(&mut self) -> Option<String> {
+        self.audio.snapshot(&self.project, true)
     }
 
     /// Relative drag and scroll input. Movement uses the same yaw as the renderer.
@@ -973,8 +1006,11 @@ impl Preview {
         if !self.project.world.mode.is_3d() {
             let world = &self.project.world;
             let dials = world.wind.dials(&Default::default());
-            let wind = world.wind.sample(&dials, self.time as f32, [0.; 3], true, &[]);
-            self.motes.step(drawn, &self.director.weather_now(), wind[0]);
+            let wind = world
+                .wind
+                .sample(&dials, self.time as f32, [0.; 3], true, &[]);
+            self.motes
+                .step(drawn, &self.director.weather_now(), wind[0]);
         }
         let frame: Vec<_> = self
             .project
@@ -1301,7 +1337,9 @@ impl Preview {
         let run = || {
             vm.tick_at(self.time, self.wall, &mut effects);
             scripts.step(&names, vm, &heard, dt as f32, &mut effects);
+            self.hearing.listen(&effects, vm, dt as f32);
             if let Some(asks) = &mut asks {
+                asks.include_starts(&self.audio, &effects, |i| self.hearing.rejected(i));
                 asks.answer();
             }
         };
@@ -1310,7 +1348,7 @@ impl Preview {
         } else if let Some(world) = &mut self.flat {
             world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
         }
-        if let Some(asks) = asks {
+        if let Some(asks) = &asks {
             self.audio.heard(asks);
         }
         if effects.len() > 4096 || self.vm.pending_events().len() > 128 {
@@ -1319,8 +1357,27 @@ impl Preview {
         }
         // Let the outgoing scene run its SceneEnded hats for one tick before the swap.
         let switch = self.pending;
-        for effect in effects {
-            self.audio.apply(&effect);
+        let deleting = if self.project.world.soundscape.strict_emitters {
+            effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::DeleteActor { actor } => Some(actor.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        for (index, effect) in effects.into_iter().enumerate() {
+            if self.hearing.rejected(index) {
+                continue;
+            }
+            if let Some(message) =
+                self.audio
+                    .apply(&effect, &self.project, &deleting, asks.as_ref())
+            {
+                self.hosted.log.push(message.into());
+            }
             self.apply(effect);
         }
         for stage in [Stage::FixedSimulation, Stage::EffectApplication] {
@@ -1393,6 +1450,7 @@ impl Preview {
         self.director = director::Clock::new(&self.project.world);
         self.vm.load_scene(&self.project);
         self.audio.reset(&self.project);
+        self.hearing.enter(&self.project);
         self.parents = parents::Links::new(&mut self.project);
         self.motion = Motion::for_scene(&self.project, &self.rigs);
         self.emitters = particles::Emitters::new(&self.project);

@@ -58,6 +58,7 @@ pub(crate) mod prefabs;
 pub(crate) mod problems;
 pub(crate) mod registry;
 pub(crate) mod screens;
+pub(crate) mod sfx;
 pub(crate) mod version_control;
 
 type Guard<'a> = MutexGuard<'a, AppState>;
@@ -1439,7 +1440,6 @@ pub(crate) fn set_scene_component(
         SceneComponent::Vfx { settings } => settings.normalize(),
         SceneComponent::Post { post } => post.normalize(),
         SceneComponent::Display { display } => display.normalize(),
-        SceneComponent::Soundscape { soundscape } => soundscape.normalize(),
         SceneComponent::Sound { mixer } => {
             mixer.master_volume = blockloom_core::sound::clamp_gain(mixer.master_volume);
             mixer.music_volume = blockloom_core::sound::clamp_gain(mixer.music_volume);
@@ -1465,6 +1465,15 @@ pub(crate) fn set_scene_component(
             None => project.active_scene.clone(),
         }
     };
+    if let SceneComponent::Soundscape { soundscape } = &mut component
+        && let Some(scene) = s.project().and_then(|p| p.scene(&target))
+    {
+        blockloom_core::hearing::validate(&soundscape.hearing, scene.world.mode.is_3d())?;
+        soundscape.normalize();
+        if let Some(score) = &soundscape.score {
+            score.validate()?;
+        }
+    }
     let old_mode = s.project().map(|p| p.world.mode);
     push_undo(&mut s);
     let name = component.name().to_string();
@@ -2314,8 +2323,12 @@ pub(crate) fn set_soundscape(
     app: &AppHandle,
     mut soundscape: blockloom_core::soundscape::Soundscape,
 ) -> Result<(), String> {
-    soundscape.normalize();
     registry::write_world(state, app, None, |world| {
+        blockloom_core::hearing::validate(&soundscape.hearing, world.mode.is_3d())?;
+        soundscape.normalize();
+        if let Some(score) = &soundscape.score {
+            score.validate()?;
+        }
         let mut world = world.clone();
         world.soundscape = soundscape;
         Ok(world)
@@ -2731,6 +2744,16 @@ pub(crate) fn set_actor_component(
     check_player_camera(&component)?;
     if let ActorComponent::SoundZone { zone } = &mut component {
         zone.normalize();
+    }
+    if let ActorComponent::Animation { animation } = &mut component {
+        for space in animation.states.iter_mut().filter_map(|s| s.blend.as_mut()) {
+            if !space.normalize_gait_sounds() {
+                return Err(format!(
+                    "Invalid footsteps: use up to {} unique IDs, project audio files and phases from 0 to below 1",
+                    blockloom_core::animation::MAX_GAIT_SOUNDS
+                ));
+            }
+        }
     }
     let mut s = lock(state)?;
     check_parent(s.project(), &actor_id, &component)?;
@@ -3839,6 +3862,7 @@ pub(crate) fn run_build_game(
     blockloom_core::build_control::step("Checking build requirements")?;
     // Reject unsupported Android scripts before compiling the runtime.
     build::check_script_languages(&project, target)?;
+    build::check_score_target(&project, target)?;
     let player = if let Some(player) = engine_player.as_ref().filter(|p| !p.as_os_str().is_empty())
     {
         // The project's runtime is the stock player with its plugins linked in.

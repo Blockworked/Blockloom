@@ -1,0 +1,60 @@
+--- a/src/player.rs
++++ b/src/player.rs
+@@ -19,6 +19,8 @@
+ /// playing.
+ pub struct Player {
+     queue_tx: Arc<queue::SourcesQueueInput>,
++    // Mixer::add reads the format immediately. Wait for the first real source.
++    connection: Mutex<Option<(Mixer, queue::SourcesQueueOutput)>>,
+     sleep_until_end: Mutex<Option<Receiver<()>>>,
+ 
+     controls: Arc<Controls>,
+@@ -72,7 +74,7 @@
+     #[inline]
+     pub fn connect_new(mixer: &Mixer) -> Player {
+         let (sink, source) = Player::new();
+-        mixer.add(source);
++        *sink.connection.lock().unwrap() = Some((mixer.clone(), source));
+         sink
+     }
+ 
+@@ -83,6 +85,7 @@
+ 
+         let sink = Player {
+             queue_tx,
++            connection: Mutex::new(None),
+             sleep_until_end: Mutex::new(None),
+             controls: Arc::new(Controls {
+                 pause: AtomicBool::new(false),
+@@ -119,7 +122,7 @@
+         let start_played = AtomicBool::new(false);
+ 
+         let source = source
+-            .speed(1.0)
++            .speed(self.speed())
+             // Must be placed before pausable but after speed & delay
+             .track_position()
+             .pausable(false)
+@@ -159,6 +162,10 @@
+         self.sound_count.fetch_add(1, Ordering::Relaxed);
+         let source = Done::new(source, self.sound_count.clone());
+         *self.sleep_until_end.lock().unwrap() = Some(self.queue_tx.append_with_signal(source));
++        let connection = self.connection.lock().unwrap().take();
++        if let Some((mixer, output)) = connection {
++            mixer.add(output);
++        }
+     }
+ 
+     /// Gets the volume of the sound.
+--- a/src/spatial_player.rs
++++ b/src/spatial_player.rs
+@@ -74,7 +74,9 @@
+             let pos = positions.lock().unwrap();
+             i.set_positions(pos.emitter_position, pos.left_ear, pos.right_ear);
+         });
++        // Creating the resampler can read the first frame and update positions.
++        drop(pos_lock);
+         self.player.append(source);
+     }
+ 
+     // Gets the volume of the sound.

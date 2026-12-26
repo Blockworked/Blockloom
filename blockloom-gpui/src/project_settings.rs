@@ -3,8 +3,9 @@ mod actions;
 mod clouds;
 mod director;
 mod environment;
-mod lighting;
 mod model;
+mod picker;
+mod soundscape;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +27,7 @@ use std::{path::PathBuf, rc::Rc};
 type Input = Entity<StitchControl>;
 enum Action {
     Cancel,
-    Apply,
+    Apply(Option<soundscape::ScoreCheck>),
 }
 
 struct Settings {
@@ -38,11 +39,13 @@ struct Settings {
     inputs: Vec<Input>,
     actions: Result<Entity<actions::InputPage>, String>,
     environment: environment::Asset,
-    lighting: Option<lighting::Picker>,
+    picker: Option<picker::Picker>,
+    soundscape: soundscape::SoundscapePage,
     clouds: Option<Entity<clouds::Panel>>,
     director: Option<Result<Entity<director::Panel>, String>>,
     director_source: Result<blockloom_core::director::Director, String>,
     search: Input,
+    apply: FocusHandle,
     query: String,
     width: f64,
     nav: f64,
@@ -68,13 +71,20 @@ fn spec(setting: &Setting) -> Control {
             ..Default::default()
         }),
         Kind::Lighting => field("", "Find a lighting asset"),
+        Kind::Audio("wav") => field("", "Find a WAV file"),
+        Kind::Audio(_) => field("", "Find a sound"),
         Kind::Choice(options) => Control::Combo(Combo {
             model: options.iter().map(|(_, label)| label.clone()).collect(),
             current_index: options
                 .iter()
                 .position(|(id, _)| *id == setting.draft)
                 .unwrap_or(usize::MAX),
-            placeholder_text: "Select".into(),
+            placeholder_text: if setting.key == "room_preset" {
+                "Custom"
+            } else {
+                "Select"
+            }
+            .into(),
             enabled: true,
             ..Default::default()
         }),
@@ -84,6 +94,9 @@ fn spec(setting: &Setting) -> Control {
                 "keystore" => "Debug signing",
                 "icon" => "Blockloom default",
                 "applicationId" => "Generated from project name",
+                "listeners" => "Actor names or IDs, separated by commas",
+                "player" => "Actor name or ID",
+                "message" => "When I receive",
                 _ => "",
             },
         ),
@@ -127,6 +140,11 @@ impl Settings {
                         && let Some(i) = this.pages.iter().position(|p| p.matches(&this.query))
                     {
                         this.select(i, window, cx);
+                    } else if this.pages[this.page].group == "soundscape"
+                        && !this.query.is_empty()
+                        && this.soundscape.find(&this.query)
+                    {
+                        this.select(this.page, window, cx);
                     }
                     cx.notify();
                 }
@@ -153,7 +171,8 @@ impl Settings {
                 })
             }),
             environment: environment::Asset::new(project),
-            lighting: None,
+            picker: None,
+            soundscape: soundscape::SoundscapePage::new(project),
             clouds: (project["world"]["mode"] == "ThreeD").then(|| {
                 cx.new(|cx| {
                     clouds::Panel::new(
@@ -169,6 +188,7 @@ impl Settings {
             director: None,
             director_source: director::read(project),
             search,
+            apply: cx.focus_handle().tab_stop(true),
             query: String::new(),
             width,
             nav,
@@ -179,7 +199,8 @@ impl Settings {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.lighting = None;
+        self.picker = None;
+        let new_page = self.page != index;
         self.page = index;
         self.error.clear();
         self.inputs.clear();
@@ -210,8 +231,13 @@ impl Settings {
         } else {
             body_width
         };
-        for (id, setting) in self.pages[index].fields.iter().enumerate() {
-            let width = if matches!(setting.kind, Kind::Lighting) {
+        if group == "soundscape" {
+            self.prepare_soundscape(body_width, new_page, window, cx);
+        }
+        let fields = self.settings_fields(index);
+        let mut inputs = Vec::with_capacity(fields.len());
+        for (id, setting) in fields.iter().enumerate() {
+            let width = if matches!(setting.kind, Kind::Lighting | Kind::Audio(_)) {
                 body_width - 16.
             } else if matches!(setting.kind, Kind::Toggle) {
                 46.
@@ -228,17 +254,30 @@ impl Settings {
                 window,
                 cx,
             );
-            cx.subscribe(&input, move |this, _, event: &ControlEvent, cx| {
-                let item = &mut this.pages[index].fields[id];
-                if matches!(item.kind, Kind::Lighting) {
+            cx.subscribe(&input, move |this, source, event: &ControlEvent, cx| {
+                if this.page != index || this.inputs.get(id) != Some(&source) {
+                    return;
+                }
+                if matches!(
+                    this.settings_fields(index)[id].kind,
+                    Kind::Lighting | Kind::Audio(_)
+                ) {
                     if let ControlEvent::Edited(text) = event
-                        && let Some(picker) = &mut this.lighting
+                        && let Some(picker) = &mut this.picker
+                        && picker.index == id
                     {
                         picker.query = text.trim().to_lowercase();
                         cx.notify();
                     }
                     return;
                 }
+                if !matches!(
+                    event,
+                    ControlEvent::Toggled(_) | ControlEvent::Edited(_) | ControlEvent::Selected(_)
+                ) {
+                    return;
+                }
+                let item = this.setting_mut(id);
                 match event {
                     ControlEvent::Toggled(on) => item.draft = on.to_string(),
                     ControlEvent::Edited(text) => item.draft = text.clone(),
@@ -251,13 +290,37 @@ impl Settings {
                     }
                     _ => return,
                 }
+                if group == "soundscape" {
+                    this.soundscape.sync_room(id, &this.inputs, cx);
+                    if matches!(event, ControlEvent::Selected(_)) {
+                        this.picker = None;
+                        this.soundscape.refresh_row(cx);
+                    }
+                }
                 this.error.clear();
                 cx.notify();
             })
             .detach();
-            self.inputs.push(input);
+            inputs.push(input);
         }
+        self.inputs = inputs;
         cx.notify();
+    }
+
+    fn settings_fields(&self, index: usize) -> &[Setting] {
+        if self.pages[index].group == "soundscape" {
+            self.soundscape.fields()
+        } else {
+            &self.pages[index].fields
+        }
+    }
+
+    fn setting_mut(&mut self, id: usize) -> &mut Setting {
+        if self.pages[self.page].group == "soundscape" {
+            &mut self.soundscape.fields_mut()[id]
+        } else {
+            &mut self.pages[self.page].fields[id]
+        }
     }
 
     fn browse(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -313,9 +376,13 @@ impl Settings {
     fn submit(
         &mut self,
         editor: &Editor,
+        checked: Option<&soundscape::ScoreCheck>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Vec<crate::backend::Command>> {
+        if self.soundscape.applying {
+            return None;
+        }
         let project = &editor.state["project"];
         if project["active_scene"] != self.scene
             || editor.state["project_path"]
@@ -330,7 +397,16 @@ impl Settings {
         let mut commands = vec![];
         for i in 0..self.pages.len() {
             let group = self.pages[i].group;
-            let result = if group == "environment" {
+            let result = if group == "soundscape" {
+                match self.soundscape.prepare(project, &self.folder, checked) {
+                    Ok(soundscape::Submission::Ready(cmds)) => Ok(cmds),
+                    Ok(soundscape::Submission::Check(score)) => {
+                        self.run_score_check(score, true, cx);
+                        return None;
+                    }
+                    Err(error) => Err(error),
+                }
+            } else if group == "environment" {
                 self.environment
                     .commands(project, &self.folder, !commands.is_empty())
             } else if group == "layers"
@@ -464,17 +540,22 @@ impl Render for Settings {
             body = body
                 .child(
                     div()
+                        .flex_none()
                         .text_size(px(15.))
                         .font_weight(FontWeight::BOLD)
                         .child(page.title.clone()),
                 )
                 .child(
                     div()
+                        .flex_none()
                         .text_size(px(12.))
                         .text_color(dim)
                         .mb_2()
                         .child(page.note),
                 );
+            if page.group == "soundscape" {
+                body = self.soundscape_header(body, cx);
+            }
             if page.group == "layers"
                 && let Some(panel) = &self.clouds
             {
@@ -527,9 +608,17 @@ impl Render for Settings {
                 };
             }
             let stacked = self.width - self.nav - 24. <= 360.;
-            for (i, (item, input)) in page.fields.iter().zip(&self.inputs).enumerate() {
-                if matches!(item.kind, Kind::Lighting) {
-                    body = body.child(self.lighting_picker(i, item, input, window, cx));
+            for (i, (item, input)) in self
+                .settings_fields(self.page)
+                .iter()
+                .zip(&self.inputs)
+                .enumerate()
+            {
+                if page.group == "soundscape" && !self.soundscape.visible(&item.key) {
+                    continue;
+                }
+                if matches!(item.kind, Kind::Lighting | Kind::Audio(_)) {
+                    body = body.child(self.asset_picker(i, item, input, window, cx));
                     continue;
                 }
                 let label = div()
@@ -570,8 +659,16 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .text_color(kit.c("danger"))
-                    .child(self.error.clone()),
+                    .text_color(if self.soundscape.applying {
+                        dim
+                    } else {
+                        kit.c("danger")
+                    })
+                    .child(if self.soundscape.applying {
+                        "Checking score stems".into()
+                    } else {
+                        self.error.clone()
+                    }),
             )
             .child(
                 frame::button(kit, "Cancel", false)
@@ -579,9 +676,32 @@ impl Render for Settings {
             )
             .child(
                 frame::button(kit, "Apply", true)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Apply))),
+                    .track_focus(&self.apply)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Apply(None)))),
             );
         div()
+            .tab_group()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && let Some(picker) = this.picker.take()
+                {
+                    this.inputs[picker.index].focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key != "tab" {
+                    return;
+                }
+                let search = this.search.focus_handle(cx);
+                match event.keystroke.modifiers.shift {
+                    true if search.is_focused(window) => this.apply.focus(window, cx),
+                    false if this.apply.is_focused(window) => search.focus(window, cx),
+                    true => window.focus_prev(cx),
+                    false => window.focus_next(cx),
+                }
+                cx.stop_propagation();
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -609,20 +729,37 @@ impl Editor {
             content_height: height,
             buttons: vec![],
         };
-        let view = cx
-            .new(|cx| StitchDialog::new(self.kit.clone(), dialog, body.clone().into(), window, cx));
-        cx.subscribe_in(&body, window, |this, source, event: &Action, window, cx| {
-            if matches!(event, Action::Apply) {
-                let Some(commands) = source.update(cx, |form, cx| form.submit(this, window, cx))
-                else {
+        let view = cx.new(|cx| {
+            let mut dialog =
+                StitchDialog::new(self.kit.clone(), dialog, body.clone().into(), window, cx);
+            dialog.focus_on_open(body.read(cx).search.focus_handle(cx));
+            dialog
+        });
+        let dialog_id = view.entity_id();
+        cx.subscribe_in(
+            &body,
+            window,
+            move |this, source, event: &Action, window, cx| {
+                if this
+                    .modal
+                    .as_ref()
+                    .is_none_or(|modal| modal.view.entity_id() != dialog_id)
+                {
                     return;
-                };
-                for (name, args) in commands {
-                    this.request(name, args, cx);
                 }
-            }
-            this.dismiss_dialog(window, cx);
-        })
+                if let Action::Apply(checked) = event {
+                    let Some(commands) = source.update(cx, |form, cx| {
+                        form.submit(this, checked.as_ref(), window, cx)
+                    }) else {
+                        return;
+                    };
+                    for (name, args) in commands {
+                        this.request(name, args, cx);
+                    }
+                }
+                this.dismiss_dialog(window, cx);
+            },
+        )
         .detach();
         self.show_dialog(view, Content::ProjectSettings, window, cx);
     }

@@ -40,6 +40,16 @@ an addition included, means rebuilding what was built against the old one.
 Compiled logic ABI 43 carries records and lists across variable and reporter
 calls. Rebuild native compiled logic built against ABI 42 for a newer player.
 
+Compiled logic ABI 44 adds emitter controls and score intensity. Rebuild
+compiled logic with the matching editor. Editor protocol 43 carries these
+blocks and their soundscape settings in project loads. LAN schema 8 carries
+the new sound effects. Update the editor, runtime and guests together.
+Existing projects keep global fallback for a missing emitter, cut recorded
+echoes at EOF and retain silent weather loops until explicitly changed.
+New scenes and scenes missing a reverb route use the sound effects bus.
+A saved empty route keeps the scene dry. An explicit **set reverb to**
+block uses the sound effects bus when the route is empty.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

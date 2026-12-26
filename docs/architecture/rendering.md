@@ -316,10 +316,19 @@ planted feet move with the ground instead of sliding. That idle plays on its
 own clock (`AnimationPlayer::free`) rather than stretching the step cycle.
 `BlendSpace::sync` averages the mixed clips' contacts into one footfall
 schedule and `BlendSync::local` warps each clip onto it, so a walk and a run
-put a foot down and lift it together however long each keeps it there. Markers
-of a strided blend count on that warped cycle, so footsteps land with the
-feet. `foot_plant_replay` in blockloom-core replays the sample's clips through
-today's foot IK, a phase-gated follower and support-relative locks. On load `model::on_ready` puts every animation in one `AnimationGraph`
+put a foot down and lift it together however long each keeps it there.
+Markers use the heaviest stepping clip's warped clock. Switching clips seeds
+its current frame, so a marker on that frame can be skipped.
+
+[Footsteps](../audio-gait.md) are optional `BlendSpace::gait_sounds` on a
+3D strided state. `step_animations` checks the shared phase after transitions
+and submits each crossing to the local player's positional effects mixer.
+This keeps markers and transitions intact when walk and run exchange weights.
+A headless simulation loads no step audio and sends no extra events.
+`foot_plant_replay` in blockloom-core replays the sample's clips through
+today's foot IK, a phase-gated follower and support-relative locks.
+
+On load `model::on_ready` puts every animation in one `AnimationGraph`
 with a `ModelRig` (name to node), looping the look's own animation through
 `AnimationTransitions` until the animator takes over. `model::drive_animations`
 is the drawing half: it removes the transitions and sets every node's weight

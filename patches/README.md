@@ -38,6 +38,28 @@ bash scripts/test-patched-deps.sh
 `--check` fails when a generated crate is missing or its input stamp is stale.
 The integration test uses isolated local archives and does not access the network.
 
+## Native audio
+
+- Rodio 0.22.2 (`first-span.patch`) waits for the first queued source before
+  connecting a player to the mixer. An empty queue reports mono at 48 kHz.
+  Applying the initial speed and releasing the spatial position lock before
+  append lets the resampler read the real format and pull its first frames.
+- Bevy audio 0.20.1 (`playback-settings.patch`) applies volume, mute, speed
+  and pause to both kinds of sink before that first read.
+- Rodio (`live-pitch.patch`) checks the source rate at frame boundaries
+  within long or unbounded spans. A live speed change starts a new span.
+  Unchanged rates keep the current interpolator. `dither-import.patch`
+  gates the optional bit depth import with the feature that uses it.
+- Rodio (`spatial-pan.patch`) gives the nearer ear the stronger directional
+  gain. Its inverse-square distance term and equal-distance gain stay the
+  same. The unpatched directional term favoured the opposite ear, reversing
+  left and right for a 2D source 250 pixels from the camera. Ears rounded
+  to a single point now keep a centred image. An invalid distance is silent.
+
+After an upgrade run the [stereo and pitch checks](../docs/audio-mono.md)
+with both ordinary and positional playback. Also run the runtime's
+`sound_fx` tests to check loop and recorded room boundaries.
+
 ## Doorway physics
 
 - rapier2d 0.36.1 adds a quarter-turn map for scalar impulse joints and contact

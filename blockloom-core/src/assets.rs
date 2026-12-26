@@ -124,6 +124,41 @@ pub fn resolve(project_dir: &Path, relative: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Only files in the project's assets tree travel with a packaged game.
+pub fn is_audio_asset(relative: &str) -> bool {
+    relative.starts_with("assets/")
+        && normalize(relative).as_deref() == Some(relative)
+        && kind_of(relative) == AssetKind::Audio
+}
+
+/// Reject linked files and folders, even when the link points back into the project.
+/// Missing legacy references are distinct from unsafe paths.
+pub fn audio_file(project_dir: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+    let invalid = || {
+        format!(
+            "Invalid audio asset {relative}: import a regular sound file under assets/ without links"
+        )
+    };
+    if !is_audio_asset(relative) || project_dir.as_os_str().is_empty() {
+        return Err(invalid());
+    }
+    let root = project_dir.canonicalize().map_err(|_| invalid())?;
+    let mut path = root.clone();
+    for part in relative.split('/') {
+        path.push(part);
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_symlink() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            _ => return Err(invalid()),
+        }
+    }
+    let file = path.canonicalize().map_err(|_| invalid())?;
+    if !file.starts_with(&root) || !file.is_file() {
+        return Err(invalid());
+    }
+    Ok(Some(file))
+}
+
 fn resolve_or_err(project_dir: &Path, relative: &str) -> Result<PathBuf, String> {
     resolve(project_dir, relative)
         .ok_or_else(|| format!("\"{relative}\" isn't a path in this project"))

@@ -63,6 +63,7 @@ mod fog;
 mod fx;
 mod gpu;
 mod hdr;
+mod hearing;
 mod ik3d;
 mod indirect;
 mod input_caret;
@@ -117,6 +118,13 @@ mod ragdoll;
 mod ray_tracing;
 mod record;
 mod scene_gizmos;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod score;
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+mod score {
+    #[derive(Default)]
+    pub(crate) struct ScoreState;
+}
 mod screenfx;
 mod script;
 #[cfg(all(
@@ -415,6 +423,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // presentation systems below reach as a `NonSend` too.
     let rate = engine.project.world.fixed_rate;
     simulation::add_simulation(app, mode, engine);
+    hearing::register_presentation(app);
     server::register_client(app);
     // This world's frames latch player 1's presses.
     app.insert_resource(motor::FrameLatch);
@@ -625,6 +634,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
             .after(sound::drive_soundscape)
             .before(sound::maintain_voices),
     );
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    score::register(app);
     // Voices play through their own effect chain; without an audio device
     // plugin there is nothing to play them, but the asset still exists.
     if app.is_plugin_added::<bevy::audio::AudioPlugin>() {

@@ -128,6 +128,18 @@ What the world's state does to the mix: weather loops, ducking and the underwate
 
 | Field | Type | Default | About |
 |---|---|---|---|
+| `soundscape.score` | record or none | `null` | A pair of synchronized WAV stems for the desktop player. |
+| `soundscape.score.base` | audio asset |  | WAV that plays throughout the loop. |
+| `soundscape.score.layer` | audio asset |  | Synchronized WAV that fades in as intensity increases. |
+| `soundscape.score.bpm` | whole number 20 to 400 |  | Constant tempo in quarter notes per minute. |
+| `soundscape.score.beats_per_bar` | whole number 1 to 32 |  | Quarter notes per bar. The loop must contain whole bars. |
+| `soundscape.score.loop_start` | whole number from 0 |  | First source frame to play, counted from zero. |
+| `soundscape.score.loop_end` | whole number from 0 |  | Exclusive end frame. Zero uses the whole remaining file. |
+| `soundscape.score.fade_ms` | whole number 0 to 10000 (ms) |  | Duration of a layer change starting on a beat. |
+| `soundscape.score.intensity` | number 0 to 1 |  | Initial layer gain, from silent to full. |
+| `soundscape.strict_emitters` | switch | `false` | Reject a positional cue when its actor no longer exists. |
+| `soundscape.finish_room_echo` | switch | `false` | Let stable, recorded room responses finish after natural source EOF. |
+| `soundscape.prioritize_audible_weather` | switch | `false` | Allow a ready weather layer to take a silent weather slot at the cap. |
 | `soundscape.weather` | list of record | `[]` |  |
 | `soundscape.weather[].sound` | text |  | Project-relative sound path. |
 | `soundscape.weather[].source` | one of `Wind`, `Rain`, `Snow`, `Storm` | `Wind` |  |
@@ -152,13 +164,24 @@ What the world's state does to the mix: weather loops, ducking and the underwate
 | `soundscape.reverb.damping` | number | `0.5` | How fast highs die in the tail, 0-1. |
 | `soundscape.reverb.excursion` | number | `0.20000000298023224` | How much the tail's delays wander, 0-1. Higher is lusher. |
 | `soundscape.reverb_impulse` | text |  | A WAV impulse response for the project reverb; empty is parametric. |
-| `soundscape.reverb_buses` | list of one of `Master`, `Music`, `Sfx` | `[]` | Buses the project reverb applies to. |
+| `soundscape.reverb_buses` | list of one of `Master`, `Music`, `Sfx` | `["Sfx"]` | Buses the project reverb applies to. |
 | `soundscape.occlusion` | record |  |  |
 | `soundscape.occlusion.enabled` | switch | `false` |  |
 | `soundscape.occlusion.wall_gain` | number | `0.6000000238418579` | Gain kept per wall crossed, 0-1. |
 | `soundscape.occlusion.wall_muffle` | number | `0.44999998807907104` | Muffle added per wall crossed, 0-1. |
 | `soundscape.occlusion.max_walls` | whole number from 0 | `3` | Walls past this change nothing more. |
 | `soundscape.occlusion.obstruction` | number | `0.3499999940395355` | Muffle when a sound is blocked but can bend round an edge, 0-1. Zero turns obstruction off. |
+| `soundscape.hearing` | list of record | `[]` | Optional gameplay rules for positional one-shots. |
+| `soundscape.hearing[].sound` | text |  |  |
+| `soundscape.hearing[].player` | text |  | The actor whose hearing gates local playback and captions. Empty leaves playback alone. |
+| `soundscape.hearing[].listeners` | list of text |  | Actors whose message hats and scripts can react, by id or name. |
+| `soundscape.hearing[].message` | text |  |  |
+| `soundscape.hearing[].radius` | number |  | In world units. Zero uses the normal positional reach. |
+| `soundscape.hearing[].path` | one of `Direct`, `Opening` |  |  |
+| `soundscape.hearing[].caption` | text |  | A localization key, falling back to the literal caption. |
+| `soundscape.hearing[].directional` | switch |  |  |
+| `soundscape.hearing[].priority` | whole number from 0 |  | Higher priorities get the first ray budget and caption slots. |
+| `soundscape.hearing[].coalesce` | switch |  | Group repeated captions of this rule and direction, with a count. |
 
 ## post
 

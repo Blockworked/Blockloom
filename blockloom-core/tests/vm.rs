@@ -2295,6 +2295,7 @@ fn retuning_nothing_reports_instead() {
 
 #[test]
 fn the_sound_reporters_read_the_published_snapshot() {
+    blockloom_core::init();
     use blockloom_core::sense;
     use std::collections::{HashMap, HashSet};
 

@@ -98,6 +98,10 @@ pub struct Embedded {
 /// Runs a world on the calling thread until the editor shuts it down or drops
 /// its sender. `blockloom_core::init` must already have run.
 pub fn run(embedded: Embedded) {
+    run_embedded(embedded, false);
+}
+
+fn run_embedded(embedded: Embedded, child: bool) {
     let Embedded {
         mode,
         incoming,
@@ -125,8 +129,11 @@ pub fn run(embedded: Embedded) {
     }
     #[cfg(target_os = "windows")]
     app.insert_resource(windows::vulkan_settings());
-    // No winit: the editor owns the display. No log plugin or Ctrl-C
-    // handler either, since both are process-wide and the editor has its own.
+    // Only a separate child can install a process-wide logger. Bevy logs to
+    // stderr, leaving stdout for the editor protocol.
+    if child && std::env::var_os("RUST_LOG").is_some() {
+        app.add_plugins(bevy::log::LogPlugin::default());
+    }
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -188,12 +195,15 @@ pub fn run_child(fd: std::os::fd::RawFd, mode: Mode) {
             }
         }
     });
-    run(Embedded {
-        mode,
-        incoming: bridge::listen(),
-        outgoing,
-        frames,
-    });
+    run_embedded(
+        Embedded {
+            mode,
+            incoming: bridge::listen(),
+            outgoing,
+            frames,
+        },
+        true,
+    );
 }
 
 /// Bevy's loop, one update per frame the view presents rather than on a timer

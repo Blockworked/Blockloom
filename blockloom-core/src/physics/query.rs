@@ -229,6 +229,12 @@ impl QueryOutcome {
 /// Answers requests against the simulation's world.
 pub trait QueryService {
     fn run(&self, request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome;
+
+    /// Acoustic rays treat fixed bodies as scenery. Hosts can drop moving
+    /// colliders before the hit cap and report fixed hits without a body.
+    fn acoustic(&self, request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome {
+        self.run(request, filter, limit)
+    }
 }
 
 /// The query kinds a block, script or compiled program can ask by name, with
@@ -487,13 +493,33 @@ pub fn current_tick() -> Option<u64> {
 /// Asks the installed service. Without one (a reporter previewed in the
 /// editor, a world not yet built) the answer carries the reason.
 pub fn dispatch(request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome {
+    dispatch_to(request, filter, limit, false)
+}
+
+pub(crate) fn acoustic(request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome {
+    dispatch_to(request, filter, limit, true)
+}
+
+fn dispatch_to(
+    request: &QueryRequest,
+    filter: &QueryFilter,
+    limit: usize,
+    acoustic: bool,
+) -> QueryOutcome {
     if let Err(why) = check(request) {
         return QueryOutcome::failed(why);
     }
     let limit = limit.clamp(1, MAX_RESULTS);
     SERVICE.with(|slot| match slot.get() {
         // SAFETY: see `with_service`; the scope that set it is still running.
-        Some((service, _)) => unsafe { (*service).run(request, filter, limit) },
+        Some((service, _)) => {
+            let service = unsafe { &*service };
+            if acoustic {
+                service.acoustic(request, filter, limit)
+            } else {
+                service.run(request, filter, limit)
+            }
+        }
         None => QueryOutcome::failed("physics queries only answer while the game is running"),
     })
 }

@@ -697,6 +697,10 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.states[].blend.points[].y` | number | `0.0` |  |
 | `animation.states[].blend.points[].stride` | number | `0.0` | How far the clip carries the body in one cycle, in metres. Zero keeps the clip on its own clock. |
 | `animation.states[].blend.points[].contacts` | list of list of number | `[]` | Where each foot plants and lifts in the clip's cycle, as fractions of it. Clips mixed in step are warped so these line up, so a walk and a run put a foot down together however long each keeps it there. |
+| `animation.states[].blend.gait_sounds` | list of record | `[]` | Optional positional footsteps on the shared stride, separate from markers. |
+| `animation.states[].blend.gait_sounds[].id` | text |  | Stable within this blend, even when two feet play the same file. |
+| `animation.states[].blend.gait_sounds[].phase` | number |  | Fraction of one complete stride. Zero is the wrap into the next cycle. |
+| `animation.states[].blend.gait_sounds[].sound` | audio asset |  |  |
 | `animation.initial` | text |  | The state the player starts in when the run does. Empty starts idle. |
 | `animation.crossfade` | number | `0.0` | Crossfade seconds for a transition that doesn't set its own. |
 | `animation.rig` | text |  | A skeletal rig file (Spine or DragonBones JSON) under the project's assets. Empty, or a file that won't load, plays the flipbooks. |

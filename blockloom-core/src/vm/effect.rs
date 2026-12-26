@@ -445,6 +445,22 @@ pub enum Effect {
         actor: String,
         sound: String,
     },
+    /// Stops only sounds following this actor. Empty selects all its files.
+    StopEmitterSound {
+        actor: String,
+        sound: String,
+    },
+    /// Updates positional voices without restarting their playheads.
+    RetuneEmitterSound {
+        actor: String,
+        sound: String,
+        volume: f32,
+        pitch: f32,
+    },
+    /// Changes the synchronized layer on the next beat.
+    SetScoreIntensity {
+        intensity: f32,
+    },
     /// Retunes the live voices playing `sound`.
     SetSoundVolume {
         actor: String,

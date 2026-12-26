@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 7;
+pub const SCHEMA: u32 = 8;
 /// Seats guests can take; seat 0 is the host's own player.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.

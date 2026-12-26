@@ -3,48 +3,64 @@ use crate::assets::references;
 
 #[derive(Default)]
 pub(super) struct Picker {
+    pub index: usize,
     pub query: String,
     results: Option<Result<Vec<String>, String>>,
     load: Option<Task<()>>,
 }
 
-fn name(path: &str) -> String {
+fn name(path: &str, empty: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("Scene lighting")
+        .unwrap_or(empty)
         .to_owned()
 }
 
 impl Settings {
-    fn browse_lighting(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lighting.take().is_none() {
+    fn browse_asset(
+        &mut self,
+        index: usize,
+        kind: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.take().is_none_or(|p| p.index != index) {
             let folder = self.folder.clone();
+            let audio = matches!(self.settings_fields(self.page)[index].kind, Kind::Audio(_));
             let listing = cx.background_executor().spawn(async move {
-                references::files(&folder, "blocklighting")
-                    .map(|files| files.into_iter().map(|f| f.path).collect())
+                references::files(&folder, kind).map(|files| {
+                    files
+                        .into_iter()
+                        .map(|f| f.path)
+                        .filter(|path| !audio || blockloom_core::assets::is_audio_asset(path))
+                        .collect()
+                })
             });
             self.inputs[index].update(cx, |field, cx| field.set_text("", cx));
-            self.inputs[index].focus_handle(cx).focus(window, cx);
             let load = cx.spawn(async move |view, cx| {
                 let result = listing.await;
                 let _ = view.update(cx, |this, cx| {
-                    if let Some(picker) = &mut this.lighting {
+                    if let Some(picker) = &mut this.picker
+                        && picker.index == index
+                    {
                         picker.results = Some(result);
                         picker.load = None;
                         cx.notify();
                     }
                 });
             });
-            self.lighting = Some(Picker {
+            self.picker = Some(Picker {
+                index,
                 load: Some(load),
                 ..Default::default()
             });
         }
+        self.inputs[index].focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    pub(super) fn lighting_picker(
+    pub(super) fn asset_picker(
         &self,
         index: usize,
         setting: &Setting,
@@ -54,7 +70,33 @@ impl Settings {
     ) -> Div {
         let kit = &self.kit;
         let hover = kit.c("hover");
+        let focus = kit.c("textDim");
         let selected = &setting.draft;
+        let (kind, icon, empty, clear, missing) = match setting.kind {
+            Kind::Audio(kind) => (
+                kind,
+                "volume-2",
+                if setting.key == "reverb_impulse" {
+                    "Simulated room"
+                } else {
+                    "Choose a sound"
+                },
+                "Use the room size, decay and damping settings",
+                if kind == "wav" {
+                    "Import a WAV file in the Assets tray."
+                } else {
+                    "Import a sound in the Assets tray."
+                },
+            ),
+            _ => (
+                "blocklighting",
+                "sun",
+                "Scene lighting",
+                "Keep current values in the scene",
+                "Create a lighting file in the Assets tray.",
+            ),
+        };
+        let picker = self.picker.as_ref().filter(|p| p.index == index);
         let mut row = div()
             .flex_none()
             .flex()
@@ -64,14 +106,17 @@ impl Settings {
                 div()
                     .text_size(px(12.))
                     .text_color(kit.c("textDim"))
-                    .child("Lighting asset"),
+                    .child(setting.label.clone()),
             )
             .child(
                 div()
-                    .id("choose-lighting")
+                    .id(("choose-asset", index))
                     .role(Role::Button)
                     .tab_index(0)
-                    .aria_label(format!("Choose lighting asset, {}", name(selected)))
+                    .when(picker.is_none(), |button| {
+                        button.track_focus(&input.focus_handle(cx))
+                    })
+                    .aria_label(format!("{}, {}", setting.label, name(selected, empty)))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -83,11 +128,18 @@ impl Settings {
                     .bg(kit.c("panelRaised"))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .child(frame::icon(kit, "sun", 16., "textDim"))
-                    .child(div().flex_1().min_w_0().truncate().child(name(selected)))
+                    .focus_visible(move |s| s.border_color(focus))
+                    .child(frame::icon(kit, icon, 16., "textDim"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(name(selected, empty)),
+                    )
                     .child(frame::icon(
                         kit,
-                        if self.lighting.is_some() {
+                        if picker.is_some() {
                             "chevron-up"
                         } else {
                             "chevron-down"
@@ -96,7 +148,7 @@ impl Settings {
                         "textDim",
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.browse_lighting(index, window, cx)
+                        this.browse_asset(index, kind, window, cx)
                     })),
             );
         if !selected.is_empty() {
@@ -108,21 +160,21 @@ impl Settings {
                     .child(selected.clone()),
             );
         }
-        let Some(picker) = &self.lighting else {
+        let Some(picker) = picker else {
             return row;
         };
         let mut list = div()
-            .id("lighting-choices")
+            .id(("asset-choices", index))
             .max_h(px(164.))
             .list_scroll_y(window, cx);
         let choice = |path: &str| {
             let value = path.to_owned();
             let active = path == selected;
             div()
-                .id(SharedString::from(format!("lighting-{path}")))
+                .id(SharedString::from(format!("asset-{index}-{path}")))
                 .role(Role::Button)
                 .aria_label(if path.is_empty() {
-                    name(path)
+                    name(path, empty)
                 } else {
                     path.to_owned()
                 })
@@ -135,10 +187,11 @@ impl Settings {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
+                .focus_visible(move |s| s.bg(hover))
                 .when(active, |s| s.bg(kit.c("hover")))
                 .child(frame::icon(
                     kit,
-                    if active { "check" } else { "sun" },
+                    if active { "check" } else { icon },
                     14.,
                     "textDim",
                 ))
@@ -146,29 +199,38 @@ impl Settings {
                     div()
                         .min_w_0()
                         .flex_1()
-                        .child(div().truncate().child(name(path)))
+                        .child(div().truncate().child(name(path, empty)))
                         .child(
                             div()
                                 .text_size(px(11.))
                                 .text_color(kit.c("textDim"))
                                 .truncate()
                                 .child(if path.is_empty() {
-                                    "Keep current values in the scene".into()
+                                    clear.into()
                                 } else {
                                     path.to_owned()
                                 }),
                         ),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pages[this.page].fields[index].draft = value.clone();
-                    this.lighting = None;
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.picker.as_ref().is_some_and(|p| p.index == index) {
+                        return;
+                    }
+                    this.setting_mut(index).draft = value.clone();
+                    if this.pages[this.page].group == "soundscape" {
+                        this.soundscape.refresh_row(cx);
+                    }
+                    this.picker = None;
+                    this.inputs[index].focus_handle(cx).focus(window, cx);
                     this.error.clear();
                     cx.notify();
                 }))
         };
-        list = list.child(choice(""));
+        if matches!(setting.kind, Kind::Lighting) || setting.key == "reverb_impulse" {
+            list = list.child(choice(""));
+        }
         let hint = match &picker.results {
-            None => "Loading lighting assets…",
+            None => "Loading project files",
             Some(Err(e)) => e.as_str(),
             Some(Ok(files)) => {
                 let mut count = 0;
@@ -180,9 +242,9 @@ impl Settings {
                     count += 1;
                 }
                 if files.is_empty() {
-                    "Create a lighting file in the Assets tray."
+                    missing
                 } else if count == 0 {
-                    "No matching lighting assets"
+                    "No matching files"
                 } else {
                     ""
                 }

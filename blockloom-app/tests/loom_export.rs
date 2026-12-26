@@ -375,7 +375,8 @@ fn loom_worker_and_preview() {
         web_copy(&rainer(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
-        web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
+        web_copy(&room_chirper(dir.path()), Some(dir.path())).unwrap(),
+        twin_pumps(dir.path()),
         web_copy(&saver(), None).unwrap(),
         web_copy(&gazer(), None).unwrap(),
         web_copy(&jumper(), None).unwrap(),
@@ -464,6 +465,37 @@ fn third_person_exports_a_portable_copy_only() {
     assert_eq!(export["actors"], export["scenes"][0]["actors"]);
     assert_eq!(original, serde_json::to_vec(&p).unwrap());
     assert_eq!(fs::read(file).unwrap(), blockloom_core::human::GLB);
+}
+
+#[test]
+fn gait_sounds_need_the_full_player() {
+    use blockloom_core::{animation::GaitSound, physics::sample};
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(sample::FIGURE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, blockloom_core::human::GLB).unwrap();
+    let mut p = sample::build("third-person", "Runner", Mode::ThreeD).unwrap();
+    let actor = p
+        .actors
+        .iter_mut()
+        .find(|a| a.components.animation().is_some())
+        .unwrap();
+    let mut animation = actor.components.animation().unwrap().clone();
+    let space = animation
+        .states
+        .iter_mut()
+        .find_map(|s| s.blend.as_mut())
+        .unwrap();
+    space.gait_sounds.push(GaitSound {
+        id: "left".into(),
+        phase: 0.,
+        sound: "assets/boot.wav".into(),
+    });
+    actor
+        .components
+        .insert(ActorComponent::Animation { animation });
+    let error = web_copy(&p, Some(root.path())).unwrap_err();
+    assert!(error.contains("stride-based footsteps"), "{error}");
 }
 
 #[test]
@@ -2753,6 +2785,244 @@ fn chirper(root: &Path) -> Project {
         .into(),
     );
     p
+}
+
+/// Optionally keep both copies so the same project can be played through GPUI and Chromium.
+fn twin_pumps(root: &Path) -> Value {
+    use blockloom_core::project::{Actor, create_project};
+    let mut p = Project::starter("Pumps", Mode::TwoD);
+    p.actors.clear();
+    p.world.soundscape.strict_emitters = true;
+    for (name, x, color) in [("Pump A", -250., "#2266ac"), ("Pump B", 250., "#bf6405")] {
+        let mut pump = Actor::new(
+            name,
+            Visual::Rect {
+                size: [80., 80.],
+                color: color.into(),
+            },
+        );
+        pump.components.placement_mut().position = [x, 0., 0.];
+        p.add_actor(pump);
+    }
+    let path = "assets/sounds/hum.wav";
+    let start = |name: &str| InstructionKind::PlaySoundAt {
+        sound: Slot::text(path),
+        target: Slot::text(name),
+        volume: Slot::number(80.),
+        pitch: Slot::number(1.),
+        loop_: true,
+        bus: SoundBus::Sfx,
+    };
+    let wait = || InstructionKind::Wait {
+        duration: Slot::number(1.2),
+    };
+    let blocks = [
+        InstructionKind::WhenStarted,
+        start("Pump A"),
+        start("Pump B"),
+        wait(),
+        InstructionKind::RetuneEmitterSound {
+            sound: Slot::text(path),
+            target: Slot::text("Pump A"),
+            volume: Slot::number(40.),
+            pitch: Slot::number(2.),
+        },
+        wait(),
+        InstructionKind::StopEmitterSound {
+            sound: Slot::text(path),
+            target: Slot::text("Pump A"),
+        },
+        wait(),
+        InstructionKind::StopSound {
+            sound: Slot::text(path),
+        },
+    ];
+    p.actors[0].push_strand(Strand::with_instructions(
+        0,
+        0,
+        blocks.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+    ));
+    let out = std::env::var_os("LOOM_TEST_PUMPS").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        fs::create_dir(dir).unwrap();
+    }
+    let dir = create_project(&p, out.as_deref().unwrap_or(root)).unwrap();
+    wav(&dir, path, 48_000, 1, 0.5);
+    let web = web_copy(&p, Some(&dir)).unwrap();
+    if let Some(out) = out {
+        fs::write(out.join("pumps.json"), serde_json::to_vec(&web).unwrap()).unwrap();
+    }
+    web
+}
+
+fn room_chirper(root: &Path) -> Project {
+    let mut p = chirper(root);
+    p.world.soundscape.reverb_buses.clear();
+    p.actors[0].push_strand(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::PlaySound {
+                sound: Slot::text("assets/sounds/chirp.wav"),
+                volume: Slot::number(100.),
+                pitch: Slot::number(1.),
+                loop_: true,
+                bus: SoundBus::Music,
+            }),
+            Instruction::new(InstructionKind::Wait {
+                duration: Slot::number(0.1),
+            }),
+            Instruction::new(InstructionKind::SetReverb {
+                preset: "Cave".into(),
+            }),
+        ],
+    ));
+    p
+}
+
+#[test]
+fn only_valid_parametric_reverb_travels_to_loom() {
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        let mut p = Project::starter("Concert", mode);
+        p.world.soundscape.reverb = blockloom_core::soundscape::ReverbSpec::preset("Hall").unwrap();
+        p.world.soundscape.reverb_buses = vec![SoundBus::Music];
+        let out = web_copy(&p, None).unwrap();
+        let scape = &out["world"]["soundscape"];
+        assert_eq!(scape["reverb"]["mix"], 0.35);
+        assert_eq!(scape["reverb_buses"][0], "Music");
+        assert_eq!(*scape, out["scenes"][0]["world"]["soundscape"]);
+        p.world.soundscape.reverb_impulse = "assets/sounds/church.wav".into();
+        assert!(web_copy(&p, None).unwrap_err().contains("reverb_impulse"));
+        p.world.soundscape.reverb_impulse.clear();
+        p.world.soundscape.reverb_buses.push(SoundBus::Music);
+        assert!(web_copy(&p, None).unwrap_err().contains("duplicate reverb"));
+        p.world.soundscape.reverb_buses.pop();
+        p.world.soundscape.reverb.size = 1.5;
+        assert!(web_copy(&p, None).unwrap_err().contains("invalid room"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = room_chirper(dir.path());
+    assert!(web_copy(&p, Some(dir.path())).is_ok());
+    p.actors[0].push_strand(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetReverb {
+                preset: "No such room".into(),
+            }),
+        ],
+    ));
+    assert!(
+        web_copy(&p, Some(dir.path()))
+            .unwrap_err()
+            .contains("unknown reverb preset")
+    );
+}
+
+#[test]
+fn hearing_rules_travel_with_their_embedded_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "assets/sounds/bell.wav";
+    wav(dir.path(), path, 22_050, 1, 0.2);
+    let mut p = Project::starter("Bell", Mode::ThreeD);
+    p.actors[0].name = "Player".into();
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::PlaySoundAt {
+                    sound: Slot::text(path),
+                    target: Slot::text(""),
+                    volume: Slot::number(100.),
+                    pitch: Slot::number(1.),
+                    loop_: false,
+                    bus: SoundBus::Sfx,
+                }),
+            ],
+        )
+        .into(),
+    );
+    let rule = blockloom_core::hearing::HearingCue {
+        sound: path.into(),
+        player: "Player".into(),
+        caption: "Bell".into(),
+        ..Default::default()
+    };
+    p.world.soundscape.hearing = vec![rule.clone()];
+    let copy = |p: &Project| web_copy(p, Some(dir.path()));
+    let out = copy(&p).unwrap();
+    assert!(!out.to_string().contains(path));
+    let rules = &out["world"]["soundscape"]["hearing"];
+    assert_eq!(rules[0]["sound"], "bell");
+    assert_eq!(rules[0]["caption"], "Bell");
+    assert_eq!(out["scenes"][0]["world"]["soundscape"]["hearing"], *rules);
+    p.world.soundscape.hearing[0].sound = "assets/effects/bell.ogg".into();
+    assert!(copy(&p).unwrap_err().contains("Rename"));
+    p.world.soundscape.hearing[0] = rule.clone();
+    p.world.soundscape.hearing[0].caption = "../private".into();
+    assert!(copy(&p).unwrap_err().contains("hearing text"));
+    let mut flat = starter();
+    flat.world.soundscape.hearing = vec![rule];
+    assert!(copy(&flat).is_err());
+}
+
+#[test]
+fn adaptive_scores_need_desktop_play() {
+    let mut project = starter();
+    project.world.soundscape.score = Some(Default::default());
+    assert!(
+        web_copy(&project, None)
+            .unwrap_err()
+            .contains("clear the score")
+    );
+    project.world.soundscape.score = None;
+    project.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetScoreIntensity {
+                    intensity: Slot::number(0.5),
+                }),
+            ],
+        )
+        .into(),
+    );
+    let error = web_copy(&project, None).unwrap_err();
+    assert!(error.contains("SetScoreIntensity") && error.contains("remove this block"));
+}
+
+#[test]
+fn exports_only_browser_supported_soundscape_options() {
+    let mut project = Project::starter("Workshop", Mode::ThreeD);
+    project.world.soundscape.strict_emitters = true;
+    project.world.soundscape.occlusion.enabled = true;
+    project.world.soundscape.occlusion.wall_gain = 0.25;
+    let out = web_copy(&project, None).unwrap();
+    let audio = &out["world"]["soundscape"];
+    assert_eq!(audio["strict_emitters"], true);
+    assert_eq!(audio["occlusion"]["enabled"], true);
+    assert_eq!(audio["occlusion"]["wall_gain"], 0.25);
+    assert_eq!(out["scenes"][0]["world"]["soundscape"], *audio);
+    project.world.soundscape.occlusion.max_walls = 17;
+    assert!(web_copy(&project, None).unwrap_err().contains("occlusion"));
+    project.world.soundscape.occlusion.max_walls = 1;
+    project.world.soundscape.finish_room_echo = true;
+    assert!(web_copy(&project, None).is_err());
+
+    let mut flat = starter();
+    flat.world.soundscape.strict_emitters = true;
+    assert_eq!(
+        web_copy(&flat, None).unwrap()["world"]["soundscape"]["strict_emitters"],
+        true
+    );
+    flat.world.soundscape.occlusion.enabled = true;
+    assert!(web_copy(&flat, None).is_err());
 }
 
 #[test]

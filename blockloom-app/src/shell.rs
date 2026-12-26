@@ -1332,7 +1332,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-soundscape",
         cmd: "set_soundscape",
         aliases: &["set_soundscape"],
-        summary: "Set the soundscape: weather loops (sound, source Wind/Rain/Snow/Storm, from, to, max_gain, bus), ducking rules (trigger Paused or {Sound: path}, target, amount, attack, release) and the underwater muffle (buses, amount, fade).",
+        summary: "Replace the scene soundscape including weather, ducking, underwater, reverb, occlusion, hearing cues, strict_emitters, finish_room_echo, prioritize_audible_weather and the optional two-stem desktop score.",
         args: &[ArgSpec {
             name: "soundscape",
             ty: "object",
@@ -2790,6 +2790,68 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 name: "role",
                 ty: "auto|texture|hdr|volume|heightmap|ies|cookie",
                 required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "bake-sound-effects",
+        cmd: "bake_sound_effects",
+        aliases: &["bake_sound_effects"],
+        summary: "Bake four WAV variants and a .sfx.json manifest in a new assets/sounds folder. Seed 0-4294967295, durationMs 80-1000, pitch 50-200 percent.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "preset",
+                ty: "pickup|landing",
+                required: true,
+            },
+            ArgSpec {
+                name: "seed",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "durationMs",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "pitch",
+                ty: "number",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "check-sound-effects",
+        cmd: "check_sound_effects",
+        aliases: &["check_sound_effects"],
+        summary: "Verify a .sfx.json manifest and its four WAVs against the original recipe.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "add-sound-block",
+        cmd: "add_sound_block",
+        aliases: &["add_sound_block"],
+        summary: "Add a custom block to the selected actor that plays one baked sound variant by event number. Pass the .sfx.json path.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "actorId",
+                ty: "id",
+                required: false,
             },
         ],
     },

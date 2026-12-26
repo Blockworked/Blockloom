@@ -239,6 +239,27 @@ pub mod d3 {
 
     impl QueryService for View3<'_, '_, '_> {
         fn run(&self, request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome {
+            self.query(request, filter, limit, false)
+        }
+
+        fn acoustic(
+            &self,
+            request: &QueryRequest,
+            filter: &QueryFilter,
+            limit: usize,
+        ) -> QueryOutcome {
+            self.query(request, filter, limit, true)
+        }
+    }
+
+    impl View3<'_, '_, '_> {
+        fn query(
+            &self,
+            request: &QueryRequest,
+            filter: &QueryFilter,
+            limit: usize,
+            scenery: bool,
+        ) -> QueryOutcome {
             let world = self.0;
             let Ok(context) = world.context.single() else {
                 return QueryOutcome::failed("the physics world is not built yet");
@@ -255,7 +276,12 @@ pub mod d3 {
                         lookups.admits(&ident, queryable, filter)
                     }
                 };
-            let query_filter = rp::QueryFilter::default().predicate(&predicate);
+            let query_filter = if scenery {
+                rp::QueryFilter::only_fixed()
+            } else {
+                rp::QueryFilter::default()
+            }
+            .predicate(&predicate);
             let hit_of = |entity: Entity,
                           sensor: bool,
                           carried: bool,
@@ -268,7 +294,7 @@ pub mod d3 {
                 let ident = lookups.ident(entity, sensor, carried);
                 QueryHit {
                     actor: ident.actor,
-                    body: ident.body,
+                    body: if scenery { None } else { ident.body },
                     collider: ident.collider,
                     subshape,
                     point: point.to_array(),
@@ -569,6 +595,27 @@ pub mod d2 {
 
     impl QueryService for View2<'_, '_, '_> {
         fn run(&self, request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome {
+            self.query(request, filter, limit, false)
+        }
+
+        fn acoustic(
+            &self,
+            request: &QueryRequest,
+            filter: &QueryFilter,
+            limit: usize,
+        ) -> QueryOutcome {
+            self.query(request, filter, limit, true)
+        }
+    }
+
+    impl View2<'_, '_, '_> {
+        fn query(
+            &self,
+            request: &QueryRequest,
+            filter: &QueryFilter,
+            limit: usize,
+            scenery: bool,
+        ) -> QueryOutcome {
             let world = self.0;
             let Ok(context) = world.context.single() else {
                 return QueryOutcome::failed("the physics world is not built yet");
@@ -605,7 +652,12 @@ pub mod d2 {
                     lookups.admits(&ident, queryable, filter)
                 }
             };
-            let query_filter = rp::QueryFilter::default().predicate(&predicate);
+            let query_filter = if scenery {
+                rp::QueryFilter::only_fixed()
+            } else {
+                rp::QueryFilter::default()
+            }
+            .predicate(&predicate);
             let hit_of = |entity: Entity,
                           sensor: bool,
                           carried: bool,
@@ -618,7 +670,7 @@ pub mod d2 {
                 let ident = lookups.ident(entity, sensor, carried);
                 QueryHit {
                     actor: ident.actor,
-                    body: ident.body,
+                    body: if scenery { None } else { ident.body },
                     collider: ident.collider,
                     subshape,
                     point: [point.x, point.y, 0.0],
@@ -749,7 +801,7 @@ pub mod d2 {
                                 distance <= 1e-6,
                             )
                         };
-                        if let Some(doors) = &world.doors {
+                        if !scenery && let Some(doors) = &world.doors {
                             doors.overhangs(&context, &pipeline, origin, dir, reach, |e, hit| {
                                 hits.push(make(e, (false, true), hit));
                             });

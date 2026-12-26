@@ -14,6 +14,8 @@ them.
   gravity, bounce and friction, via Rapier.
 - **Blocks that sense the world.** `key down?`, `touching?`, `distance to`,
   `my x position`, `timer`, the mouse - all readable inside any value slot.
+- **[Sound](docs/audio.md).** Make sound effects, place them on actors,
+  caption a bell through a doorway and change a score on the beat.
 - **Your own blocks.** Custom commands and reporters with named inputs, as in
   Scratch's "My Blocks".
 

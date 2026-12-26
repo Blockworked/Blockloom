@@ -466,6 +466,20 @@ pub enum Act {
     StopSound {
         sound: String,
     },
+    /// Stops only sounds following this actor. Empty selects all its files.
+    StopEmitterSound {
+        sound: String,
+    },
+    /// Updates positional voices without restarting their playheads.
+    RetuneEmitterSound {
+        sound: String,
+        volume: f32,
+        pitch: f32,
+    },
+    /// Changes the synchronized layer on the next beat.
+    SetScoreIntensity {
+        intensity: f32,
+    },
     /// Retunes the live voices playing `sound`.
     SetSoundVolume {
         sound: String,
@@ -980,6 +994,7 @@ impl Runner {
                 ("Key", "Key") | ("Message", "Message") | ("Test", "Test") => {
                     entry.detail == detail
                 }
+                ("Message", "Heard") => entry.actor == &*template && entry.detail == detail,
                 ("Action", "Action") => entry.detail == detail,
                 // Empty is any player, otherwise the number as typed.
                 ("PlayerJoined", "PlayerJoined") | ("PlayerLeft", "PlayerLeft") => {
@@ -1034,7 +1049,7 @@ impl Runner {
             // starts every copy's.
             let running = match kind {
                 "Clicked" | "Collision" | "AnimationEnded" | "AnimationMarker" | "Particles"
-                | "Motor" | "EnteredRoom" => {
+                | "Motor" | "EnteredRoom" | "Heard" => {
                     vec![Rc::from(actor)]
                 }
                 "Plugin" if !actor.is_empty() => vec![Rc::from(actor)],
@@ -1459,7 +1474,7 @@ pub trait Host {
 
 // --- Native logic boundary -------------------------------------------------
 
-pub const LOGIC_ABI_VERSION: u32 = 43;
+pub const LOGIC_ABI_VERSION: u32 = 44;
 pub const ABI_OK: u32 = 0;
 pub const ABI_MISSING: u32 = 2;
 pub const ABI_PANIC: u32 = 3;
@@ -1713,6 +1728,9 @@ pub const ACT_SET_SCREEN_OPEN: u32 = 131;
 pub const ACT_VERB: u32 = 132;
 /// `a` = the actor by id or name (empty for this actor); `n0` = moisture 0-1.
 pub const ACT_SET_MOISTURE: u32 = 133;
+pub const ACT_STOP_EMITTER_SOUND: u32 = 134;
+pub const ACT_SET_SCORE_INTENSITY: u32 = 135;
+pub const ACT_RETUNE_EMITTER_SOUND: u32 = 136;
 /// `a` = dial name, `b` = the value as text. Window-global.
 pub const ACT_SET_LOOK_2D: u32 = 200;
 
@@ -2527,6 +2545,29 @@ impl Host for AbiHost {
                 bus,
                 at.as_deref().unwrap_or(""),
                 &[volume as f64, pitch as f64, if loop_ { 1.0 } else { 0.0 }],
+                &zero,
+            ),
+            Act::RetuneEmitterSound {
+                sound,
+                volume,
+                pitch,
+            } => self.act_wire(
+                actor,
+                ACT_RETUNE_EMITTER_SOUND,
+                &sound,
+                "",
+                [volume as f64, pitch as f64, 0.0],
+                &zero,
+            ),
+            Act::StopEmitterSound { sound } => {
+                self.act_wire(actor, ACT_STOP_EMITTER_SOUND, &sound, "", [0.0; 3], &zero)
+            }
+            Act::SetScoreIntensity { intensity } => self.act_wire(
+                actor,
+                ACT_SET_SCORE_INTENSITY,
+                "",
+                "",
+                [intensity as f64, 0.0, 0.0],
                 &zero,
             ),
             Act::StopSound { sound } => {

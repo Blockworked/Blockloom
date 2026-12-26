@@ -78,7 +78,7 @@ second. Reopening makes a new identity and admission token.
 
 ## Replication contract
 
-The LAN schema version (7) is independent of the editor protocol. A guest first passes
+The LAN schema version (8) is independent of the editor protocol. A guest first passes
 pinned TLS, then schema/content-hash and constant-time admission-token checks.
 Guests can send seat input, acknowledgements and heartbeats. They cannot
 submit administrative commands.

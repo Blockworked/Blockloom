@@ -194,6 +194,11 @@ a `.blocklighting` asset. Double-click audio or choose **Play sound** to
 preview WAV, OGG, FLAC or MP3. Escape stops a preview. Select an HDR file
 to adjust its exposure bias from -16 to 16 EV.
 
+Use **Sound effects** in Assets to preview a pickup or landing and bake
+four variations. Choose **Add sound block** on the new recipe to play
+a variation by event number, or use any WAV directly. See
+[Bake sound effects](../docs/audio-sfx.md) for the settings and shell commands.
+
 Select a prefab to **Place in scene**, a material to **Use on selected
 actor**, or an environment or lighting file to **Use in open scene**.
 Stop playback first. In Project settings, open Lighting and click **Lighting

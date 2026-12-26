@@ -169,12 +169,20 @@ playback state, then merges only changed fields into the latest component.
 Conflicting edits fail without overwriting newer values. Each commit uses
 the backend's existing component commands and undo history.
 
+In Appearance, States offers [footsteps](../audio-gait.md) for strided 3D
+blends. `src/sidebar/inspector/appearance/gait.rs` edits by cue ID so a phase
+edit can reorder the rows. A matching marker strand that plays the same file
+gets a warning. Both requests remain available to the author.
+
 `src/commands.rs` routes both palette choices and keyboard actions.
 `src/shortcuts.rs` resolves the editor actions against the shared keymap
 and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
 in `src/project_settings.rs` keep drafts in the dialog until Apply.
-The Lighting picker lists project lighting files off the UI thread. Apply
+[Soundscape](../audio-settings.md) groups the open scene's playback, room,
+score, weather, ducking, underwater and hearing rules into one undoable
+`set_soundscape` command. Timing checks decode both stems on a background worker.
+Audio and lighting pickers list project files off the UI thread. For lighting, Apply
 checks the scene and file and dispatches `set_scene_lighting_asset` with
 the scene ID. Selecting Scene lighting unlinks the file. The Assets tray
 offers the same command via its checked assignment worker.
@@ -183,9 +191,21 @@ The Assets panel verifies the project, scene and material target on its
 worker before placing prefabs or assigning shared assets. Plugin status
 runs on demand. Audio uses a Rodio player on a dedicated thread that
 releases its output when the selection changes or the panel closes.
+It queues the clip before connecting to the mixer so the first frames
+use the file's channel count and sample rate. It appends 150 ms of
+silence to the preview queue so device buffers can drain. The WAV stays
+unchanged. The preview plays the source channels. Check
+[positional and mono cues](../audio-mono.md) in Play.
 The Director and linked environment controls live under
 `src/project_settings/`. The material editor in `src/scene_tools/` keeps
 preview generation and shader checks separate from applying scene edits.
+
+The [sound effects baker](../audio-sfx.md) lives in `src/assets/sfx.rs`.
+Preview and bake call the same integer PCM encoder in `blockloom-app/src/sfx.rs`.
+The project worker stages four WAVs and a versioned manifest together.
+`commands/sfx.rs` verifies that set before adding an undoable custom block
+to the selected actor. Its ordinary PlaySound slots let the asset index,
+rename commands and Loom exporter see every variant.
 
 Assets, Run log, Problems, Profiler and Git each open as independent dockable
 panels, defaulting to the bottom dock and movable to any dock edge, split or

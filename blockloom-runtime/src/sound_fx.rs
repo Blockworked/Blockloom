@@ -9,12 +9,19 @@
 use bevy::audio::{AudioSource, ChannelCount, Decodable, Sample, SampleRate, Source};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// Cutoff at or above this is treated as open.
 pub const OPEN_CUTOFF: f32 = 19_000.0;
+
+/// Extra convolution work allowed after natural EOF, shared by a world's voices.
+#[derive(Clone, Debug, Default)]
+pub struct TailBudget(Arc<AtomicUsize>);
+
+const TAIL_SLOTS: usize = 4;
+const SPECTRA_PER_SLOT: usize = 64;
 
 /// What the main thread asks of one voice.
 #[derive(Debug)]
@@ -29,6 +36,9 @@ pub struct VoiceFx {
     /// and a counter the decoder watches to notice it changed.
     ir: Mutex<Option<Arc<RawIr>>>,
     ir_serial: AtomicU32,
+    tails: Option<TailBudget>,
+    pitch_changed: AtomicBool,
+    draining: AtomicUsize,
 }
 
 fn bits(value: f32) -> AtomicU32 {
@@ -45,6 +55,12 @@ fn store(cell: &AtomicU32, value: f32) {
 
 impl Default for VoiceFx {
     fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl VoiceFx {
+    pub fn new(tails: Option<&TailBudget>) -> Self {
         Self {
             cutoff: bits(OPEN_CUTOFF + 1000.0),
             mix: bits(0.0),
@@ -54,11 +70,23 @@ impl Default for VoiceFx {
             excursion: bits(0.2),
             ir: Mutex::new(None),
             ir_serial: AtomicU32::new(0),
+            tails: tails.cloned(),
+            pitch_changed: AtomicBool::new(false),
+            draining: AtomicUsize::new(0),
         }
     }
-}
 
-impl VoiceFx {
+    /// A slow sink could otherwise hold a two-second response for 16 seconds.
+    pub fn set_pitch(&self, pitch: f32) {
+        if pitch != 1.0 {
+            self.pitch_changed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::Relaxed) != 0
+    }
+
     pub fn set_cutoff(&self, hz: f32) {
         store(&self.cutoff, hz.clamp(40.0, 22_000.0));
     }
@@ -104,6 +132,13 @@ impl Decodable for FxSource {
 
     fn decoder(&self) -> Self::Decoder {
         let mut decoder = FxDecoder::new(self.source.decoder(), self.fx.clone());
+        // Bevy constructs the decoder before submitting it to the output thread.
+        if !decoder.open()
+            && self.fx.ir_serial.load(Ordering::Relaxed) != 0
+            && decoder.inner.size_hint().0 > 0
+        {
+            decoder.refresh();
+        }
         if self.looped {
             let source = self.source.clone();
             decoder.restart = Some(Box::new(move || source.decoder()));
@@ -115,22 +150,39 @@ impl Decodable for FxSource {
 /// A decoded impulse response, as the file had it.
 #[derive(Debug)]
 pub struct RawIr {
-    pub rate: u32,
+    rate: u32,
     /// One vector per channel.
-    pub channels: Vec<Vec<f32>>,
+    channels: Vec<Vec<f32>>,
+    /// Share the last active transform per channel. Voice history stays private.
+    prepared: [Mutex<(f32, Weak<Impulse>)>; 2],
 }
 
 /// The longest tail convolved; the rest of a longer file is dropped.
 pub const MAX_IR_SECONDS: f32 = 2.0;
+/// Two seconds of stereo 192 kHz floats plus room for RIFF metadata.
+const MAX_IR_BYTES: u64 = 4 * 1024 * 1024;
 /// Samples per convolution block.
 const PART: usize = 1024;
 
 impl RawIr {
+    pub(crate) fn new(rate: u32, channels: Vec<Vec<f32>>) -> Self {
+        Self {
+            rate,
+            channels,
+            prepared: Default::default(),
+        }
+    }
+
     /// Decodes a WAV (16/24/32-bit int or float) and trims it to
     /// [`MAX_IR_SECONDS`].
     pub fn from_wav(bytes: &[u8]) -> Result<RawIr, String> {
-        let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes))
-            .map_err(|e| format!("not a WAV file: {e}"))?;
+        Self::from_reader(bytes)
+    }
+
+    pub(super) fn from_reader(input: impl std::io::Read) -> Result<RawIr, String> {
+        let input = std::io::BufReader::new(input.take(MAX_IR_BYTES));
+        let mut reader =
+            hound::WavReader::new(input).map_err(|e| format!("not a WAV file: {e}"))?;
         let spec = reader.spec();
         if !(1..=2).contains(&spec.channels) || !(8_000..=192_000).contains(&spec.sample_rate) {
             return Err("expected a mono or stereo WAV at 8-192 kHz".into());
@@ -161,10 +213,7 @@ impl RawIr {
         if out.iter().any(Vec::is_empty) {
             return Err("the file holds no audio".into());
         }
-        Ok(RawIr {
-            rate: spec.sample_rate,
-            channels: out,
-        })
+        Ok(RawIr::new(spec.sample_rate, out))
     }
 }
 
@@ -217,9 +266,8 @@ fn fft(buf: &mut [C], inverse: bool) {
 /// One channel's uniform-partitioned overlap-save convolver. Its output
 /// trails the input by one block.
 struct Convolver {
-    /// The impulse's partitions, already transformed.
-    parts: Arc<Vec<Vec<C>>>,
-    /// The last `parts.len()` input spectra, newest at `head`.
+    ir: Arc<Impulse>,
+    /// The last input spectra, newest at `head`.
     history: Vec<Vec<C>>,
     head: usize,
     input: Vec<f32>,
@@ -230,16 +278,16 @@ struct Convolver {
 }
 
 impl Convolver {
-    fn new(parts: Arc<Vec<Vec<C>>>) -> Self {
-        let n = parts.len();
+    fn new(ir: Arc<Impulse>) -> Self {
+        let n = ir.parts.len();
         Self {
-            history: vec![vec![(0.0, 0.0); 2 * PART]; n],
+            history: (0..n).map(|_| Vec::with_capacity(2 * PART)).collect(),
             head: 0,
             input: vec![0.0; PART],
             previous: vec![0.0; PART],
             output: vec![0.0; PART],
             spectrum_sum: vec![(0.0, 0.0); 2 * PART],
-            parts,
+            ir,
             at: 0,
         }
     }
@@ -256,19 +304,22 @@ impl Convolver {
     }
 
     fn block(&mut self) {
-        let n = self.parts.len();
+        let n = self.ir.parts.len();
         self.head = (self.head + n - 1) % n;
         let spectrum = &mut self.history[self.head];
-        for (bin, sample) in spectrum
-            .iter_mut()
-            .zip(self.previous.iter().chain(&self.input))
-        {
-            *bin = (*sample, 0.0);
+        // Empty slots stand for zero spectra, common at the start and end of a cue.
+        spectrum.clear();
+        let window = self.previous.iter().chain(&self.input);
+        if window.clone().any(|&x| x != 0.0) {
+            spectrum.extend(window.map(|&x| (x, 0.0)));
+            fft(spectrum, false);
         }
-        fft(spectrum, false);
         self.spectrum_sum.fill((0.0, 0.0));
-        for (k, part) in self.parts.iter().enumerate() {
+        for (k, part) in self.ir.parts.iter().enumerate() {
             let past = &self.history[(self.head + k) % n];
+            if past.is_empty() {
+                continue;
+            }
             for ((a, x), h) in self.spectrum_sum.iter_mut().zip(past).zip(part) {
                 a.0 += x.0 * h.0 - x.1 * h.1;
                 a.1 += x.0 * h.1 + x.1 * h.0;
@@ -282,10 +333,23 @@ impl Convolver {
     }
 }
 
-/// Splits one channel of an impulse response, resampled to `rate`, into
-/// transformed partitions.
-fn partition(raw: &RawIr, channel: usize, rate: f32) -> Arc<Vec<Vec<C>>> {
-    let src = &raw.channels[channel % raw.channels.len()];
+/// The real response length excludes the final partition's zero padding.
+struct Impulse {
+    frames: usize,
+    parts: Vec<Vec<C>>,
+}
+
+/// Resamples one channel of a recorded room to the voice's rate.
+fn partition(raw: &RawIr, channel: usize, rate: f32) -> Arc<Impulse> {
+    let channel = channel % raw.channels.len();
+    let slot = raw.prepared[channel].try_lock().ok();
+    if let Some((cached_rate, weak)) = slot.as_deref()
+        && *cached_rate == rate
+        && let Some(ir) = weak.upgrade()
+    {
+        return ir;
+    }
+    let src = &raw.channels[channel];
     let ratio = raw.rate as f32 / rate;
     let len = ((src.len() as f32 / ratio) as usize).max(1);
     let at = |i: usize| -> f32 {
@@ -308,7 +372,11 @@ fn partition(raw: &RawIr, channel: usize, rate: f32) -> Arc<Vec<Vec<C>>> {
         fft(&mut buf, false);
         parts.push(buf);
     }
-    Arc::new(parts)
+    let ir = Arc::new(Impulse { frames: len, parts });
+    if let Some(mut slot) = slot {
+        *slot = (rate, Arc::downgrade(&ir));
+    }
+    ir
 }
 
 const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
@@ -421,6 +489,28 @@ struct Live {
     excursion: f32,
 }
 
+enum Playback {
+    Input,
+    Echo(RoomTail),
+    End,
+}
+
+/// Own the slot in the decoder so dropping a stopped sink releases it too.
+struct RoomTail {
+    fx: Arc<VoiceFx>,
+    samples: usize,
+    slots: usize,
+}
+
+impl Drop for RoomTail {
+    fn drop(&mut self) {
+        self.fx.draining.fetch_sub(1, Ordering::Relaxed);
+        if let Some(budget) = &self.fx.tails {
+            budget.0.fetch_sub(self.slots, Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct FxDecoder<S> {
     inner: S,
     fx: Arc<VoiceFx>,
@@ -438,6 +528,8 @@ pub struct FxDecoder<S> {
     /// One convolver per channel while a recorded room is in force.
     convolvers: Vec<Convolver>,
     ir_seen: u32,
+    playback: Playback,
+    fixed_format: bool,
 }
 
 impl<S: Source<Item = Sample>> FxDecoder<S> {
@@ -466,6 +558,8 @@ impl<S: Source<Item = Sample>> FxDecoder<S> {
             restart: None,
             convolvers: Vec::new(),
             ir_seen: 0,
+            playback: Playback::Input,
+            fixed_format: true,
         };
         decoder.low_k = decoder.coefficient();
         decoder
@@ -505,11 +599,6 @@ impl<S: Source<Item = Sample>> FxDecoder<S> {
             }
             return;
         }
-        if self.chans.is_empty() {
-            self.chans = (0..self.channels)
-                .map(|i| Channel::new(i, self.rate))
-                .collect();
-        }
         let serial = self.fx.ir_serial.load(Ordering::Relaxed);
         if serial != self.ir_seen
             && let Ok(slot) = self.fx.ir.try_lock()
@@ -523,6 +612,11 @@ impl<S: Source<Item = Sample>> FxDecoder<S> {
                     .collect(),
                 None => Vec::new(),
             };
+        }
+        if self.chans.is_empty() && (self.live.cutoff < OPEN_CUTOFF || self.convolvers.is_empty()) {
+            self.chans = (0..self.channels)
+                .map(|i| Channel::new(i, self.rate))
+                .collect();
         }
         if self.live.mix <= 0.001 || !self.convolvers.is_empty() {
             return;
@@ -576,27 +670,111 @@ impl<S: Source<Item = Sample>> FxDecoder<S> {
         }
         y
     }
+
+    fn same_room(&self) -> bool {
+        !self.fx.pitch_changed.load(Ordering::Relaxed)
+            && self.ir_seen == self.fx.ir_serial.load(Ordering::Relaxed)
+            && load(&self.fx.cutoff) >= OPEN_CUTOFF
+            && load(&self.fx.mix) > 0.001
+    }
+
+    fn finish_room(&self) -> Option<RoomTail> {
+        let budget = self.fx.tails.as_ref()?;
+        if self.frame == 0
+            || self.pos != 0
+            || !self.fixed_format
+            || self.channels > 2
+            || !(8_000.0..=192_000.0).contains(&self.rate)
+            || self.live.cutoff < OPEN_CUTOFF
+            || self.live.mix <= 0.001
+            || !self.same_room()
+        {
+            return None;
+        }
+        // The final tap follows the last input by the FFT delay plus L - 1.
+        let len = self.convolvers.iter().map(|conv| conv.ir.frames).max()?;
+        if len > (self.rate * MAX_IR_SECONDS) as usize {
+            return None;
+        }
+        // Only the final partial window and its overlap can add nonzero spectra.
+        let windows = self.frame / PART as u64 + 2;
+        let spectra: usize = self
+            .convolvers
+            .iter()
+            .map(|c| windows.min(c.ir.parts.len() as u64) as usize)
+            .sum();
+        let slots = spectra.div_ceil(SPECTRA_PER_SLOT) * (self.rate as usize).div_ceil(48_000);
+        budget
+            .0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+                (active + slots <= TAIL_SLOTS).then_some(active + slots)
+            })
+            .ok()?;
+        self.fx.draining.fetch_add(1, Ordering::Relaxed);
+        Some(RoomTail {
+            fx: self.fx.clone(),
+            samples: (PART + len - 1) * self.channels,
+            slots,
+        })
+    }
+
+    fn echo_sample(&mut self) -> Option<Sample> {
+        // Freeze the existing room. Never prepare a new response on silence.
+        if self.pos == 0 && !self.same_room() {
+            self.playback = Playback::End;
+            return None;
+        }
+        let Playback::Echo(tail) = &mut self.playback else {
+            return None;
+        };
+        let sample = self.convolvers[self.pos].tick(0.0) * self.live.mix;
+        self.pos = (self.pos + 1) % self.channels;
+        tail.samples -= 1;
+        if tail.samples == 0 {
+            self.playback = Playback::End;
+        }
+        Some(sample)
+    }
+
+    fn use_last_format(&self) -> bool {
+        !matches!(self.playback, Playback::Input)
+            || (self.fx.tails.is_some() && self.inner.is_exhausted())
+    }
 }
 
 impl<S: Source<Item = Sample>> Iterator for FxDecoder<S> {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
-        let sample = match self.inner.next() {
-            Some(sample) => sample,
-            None => {
-                // A file that decodes to nothing must not spin.
-                let fresh = (self.restart.as_ref()?)();
-                self.inner = fresh;
-                self.pos = 0;
-                self.inner.next()?
-            }
+        match self.playback {
+            Playback::Echo(_) => return self.echo_sample(),
+            Playback::End => return None,
+            Playback::Input => {}
+        }
+        let sample = if let Some(sample) = self.inner.next() {
+            sample
+        } else if let Some(restart) = &self.restart {
+            // A file that decodes to nothing must not spin.
+            self.inner = restart();
+            self.pos = 0;
+            let Some(sample) = self.inner.next() else {
+                self.playback = Playback::End;
+                return None;
+            };
+            sample
+        } else if let Some(tail) = self.finish_room() {
+            self.playback = Playback::Echo(tail);
+            return self.echo_sample();
+        } else {
+            self.playback = Playback::End;
+            return None;
         };
         if self.pos == 0 {
-            let channels = self.inner.channels().get() as usize;
-            let rate = self.inner.sample_rate().get() as f32;
+            let channels = self.channels().get() as usize;
+            let rate = self.sample_rate().get() as f32;
             let format_changed = channels != self.channels || rate != self.rate;
             if format_changed {
+                self.fixed_format = false;
                 self.channels = channels;
                 self.rate = rate;
                 self.chans.clear();
@@ -626,35 +804,56 @@ impl<S: Source<Item = Sample>> Iterator for FxDecoder<S> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.restart.is_some() {
-            (self.inner.size_hint().0, None)
-        } else {
-            self.inner.size_hint()
+        match &self.playback {
+            Playback::End => (0, Some(0)),
+            Playback::Echo(tail) => (0, Some(tail.samples)),
+            Playback::Input if self.restart.is_some() || self.fx.tails.is_some() => {
+                (self.inner.size_hint().0, None)
+            }
+            Playback::Input => self.inner.size_hint(),
         }
     }
 }
 
 impl<S: Source<Item = Sample>> Source for FxDecoder<S> {
     fn current_span_len(&self) -> Option<usize> {
-        self.inner.current_span_len()
+        match &self.playback {
+            Playback::End => Some(0),
+            Playback::Echo(_) => None,
+            Playback::Input => match self.inner.current_span_len() {
+                Some(0) if self.fx.tails.is_some() || self.restart.is_some() => None,
+                span => span,
+            },
+        }
     }
 
     fn channels(&self) -> ChannelCount {
-        self.inner.channels()
+        if self.use_last_format() {
+            ChannelCount::new(self.channels as u16).unwrap()
+        } else {
+            self.inner.channels()
+        }
     }
 
     fn sample_rate(&self) -> SampleRate {
-        self.inner.sample_rate()
+        if self.use_last_format() {
+            SampleRate::new(self.rate as u32).unwrap()
+        } else {
+            self.inner.sample_rate()
+        }
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        if self.restart.is_some() {
+        if self.restart.is_some() || self.fx.tails.is_some() {
             None
         } else {
             self.inner.total_duration()
         }
     }
 }
+
+#[cfg(test)]
+mod echo_tests;
 
 #[cfg(test)]
 mod tests {
@@ -732,10 +931,7 @@ mod tests {
         let mut ir = vec![0.0f32; 400];
         ir[0] = 1.0;
         ir[300] = 0.5;
-        let raw = RawIr {
-            rate: 44_100,
-            channels: vec![ir],
-        };
+        let raw = RawIr::new(44_100, vec![ir]);
         let mut conv = Convolver::new(partition(&raw, 0, 44_100.0));
         let mut out = Vec::new();
         for i in 0..PART * 4 {

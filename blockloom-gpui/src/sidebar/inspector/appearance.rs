@@ -81,6 +81,7 @@ impl Inspector {
 }
 
 mod form;
+mod gait;
 mod preview;
 mod transitions;
 
@@ -117,6 +118,7 @@ pub(super) struct Panel {
     kit: std::rc::Rc<super::Kit>,
     scope: Value,
     parts: Value,
+    gait_warnings: Vec<usize>,
     active: Option<Tab>,
     index: usize,
     picture: Option<Entity<preview::Picture>>,
@@ -196,7 +198,11 @@ impl Inspector {
         };
         let overlay = preview::collider::Overlay::read(components, self.three_d);
         let names = ["Look", "Sprite", "Animation"];
+        let gait_warnings = component(components, "Animation")
+            .map(|animation| gait::overlaps(state, animation))
+            .unwrap_or_default();
         if let Some(panel) = self.appearance.as_mut().filter(|p| p.scope == scope)
+            && panel.gait_warnings == gait_warnings
             && names.iter().all(|&name| match component(components, name) {
                 Some(raw) if raw["shape"] == "Tilemap" => panel.parts[name]["shape"] == "Tilemap",
                 raw => raw == panel.parts.get(name),
@@ -220,6 +226,7 @@ impl Inspector {
         }
         if let Some(panel) = self.appearance.as_mut().filter(|p| p.scope == scope) {
             panel.parts = parts;
+            panel.gait_warnings = gait_warnings;
             panel.overlay.sync(overlay);
             panel.refresh(self.three_d, cx);
             return;
@@ -242,6 +249,7 @@ impl Inspector {
             kit: self.kit.clone(),
             scope,
             parts,
+            gait_warnings,
             active: None,
             index: 0,
             picture: None,
@@ -459,6 +467,18 @@ impl Inspector {
                     ));
                 } else if !clips && !item.is_null() {
                     body = body.child(hint("Separate transitions with semicolons. Try idle on end or run if speed > 2."));
+                    if self.three_d && gait::can_add(item) {
+                        body = body.child(choose("Add footstep", format!("gait/{}/add", p.index)));
+                    }
+                    if item["blend"]["gait_sounds"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        body = body.child(hint("Phase runs from 0 to just below 1. Check each speed. Clear a file to remove a step."));
+                        if p.gait_warnings.contains(&p.index) {
+                            body = body.child(hint("A marker also plays this file. Remove one sound to avoid doubled steps."));
+                        }
+                    }
                 }
             }
             _ => {}

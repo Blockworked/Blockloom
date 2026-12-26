@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, path::Path};
 pub(super) enum Kind {
     Text,
     Lighting,
+    Audio(&'static str),
+    Percent,
     Toggle,
     Choice(Vec<(String, String)>),
     Number(f64, f64),
@@ -86,10 +88,19 @@ impl Setting {
                     .ok_or_else(|| {
                         if *hi == f64::from(f32::MAX) && *lo == -f64::from(f32::MAX) {
                             error("enter a finite number.")
+                        } else if *hi == f64::from(f32::MAX) && *lo == 0. {
+                            error("enter zero or a positive number.")
                         } else {
                             error(&format!("enter a number from {lo} to {hi}."))
                         }
                     })?
+            ),
+            Kind::Percent => json!(
+                text.parse::<f32>()
+                    .ok()
+                    .filter(|n| (0.0..=100.).contains(n))
+                    .ok_or_else(|| error("enter a percentage from 0 to 100."))?
+                    / 100.
             ),
             Kind::Volume => json!(
                 text.parse::<f32>()
@@ -103,9 +114,14 @@ impl Setting {
     }
 }
 
-fn shown(kind: &Kind, value: &Value) -> String {
+pub(super) fn shown(kind: &Kind, value: &Value) -> String {
     match (kind, value) {
-        (Kind::Volume, _) => ((value.as_f64().unwrap_or(1.) * 100.).round() as i32).to_string(),
+        (Kind::Percent | Kind::Volume, _) => {
+            let gain = value
+                .as_f64()
+                .unwrap_or(if matches!(kind, Kind::Volume) { 1. } else { 0. });
+            ((gain * 10_000.).round() / 100.).to_string()
+        }
         (Kind::Vector, Value::Array(nums)) => {
             nums.iter().map(number).collect::<Vec<_>>().join(", ")
         }
@@ -578,7 +594,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         };
         if matches!(
             name,
-            "mode" | "interface" | "director" | "environment" | "cloud_layers"
+            "mode" | "interface" | "director" | "environment" | "cloud_layers" | "soundscape"
         ) {
             continue;
         }
@@ -604,6 +620,17 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         "Changes apply to the open scene. Enter gravity as X, Y, Z.",
         basics,
     ));
+    let mut soundscape = Page::new(
+        "soundscape",
+        "Soundscape",
+        "These settings apply to the open scene. Set project volumes under Sound.",
+        vec![],
+    );
+    for section in super::soundscape::SECTIONS {
+        soundscape.search.push(' ');
+        soundscape.search.push_str(section.search());
+    }
+    pages.push(soundscape);
     let mut director = Page::new(
         "director",
         "Director",

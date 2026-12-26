@@ -132,4 +132,6 @@ blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
 bevy_pbr = { path = ".patched-deps/bevy-pbr" }
+bevy_audio = { path = ".patched-deps/bevy-audio" }
 rapier2d = { path = ".patched-deps/rapier2d" }
+rodio = { path = ".patched-deps/rodio" }

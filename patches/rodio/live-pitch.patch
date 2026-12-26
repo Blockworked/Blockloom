@@ -1,0 +1,131 @@
+--- a/src/source/uniform.rs
++++ b/src/source/uniform.rs
+@@ -1,4 +1,3 @@
+-use std::cmp;
+ use std::time::Duration;
+ 
+ use super::SeekError;
+@@ -52,14 +51,27 @@
+         target_sample_rate: SampleRate,
+     ) -> ChannelCountConverter<SampleRateConverter<Take<I>>> {
+         // Limit the span length to something reasonable
+-        let span_len = input.current_span_len().map(|x| x.min(32768));
++        let span_len = input
++            .current_span_len()
++            .map_or(UNBOUNDED, |x| x.min(32768) as u32);
+ 
+         let from_channels = input.channels();
+         let from_sample_rate = input.sample_rate();
+ 
++        // Check at frame boundaries, about every 5 ms. A constant rate keeps
++        // its interpolation state even on a WAV with no declared span length.
++        let interval =
++            (from_sample_rate.get() / 200).clamp(1, 1024) * u32::from(from_channels.get());
+         let input = Take {
+             iter: input,
+-            n: span_len,
++            n: interval.min(span_len),
++            remaining: if span_len == UNBOUNDED {
++                UNBOUNDED
++            } else {
++                span_len.saturating_sub(interval)
++            },
++            rate: from_sample_rate,
++            interval,
+         };
+         let input =
+             SampleRateConverter::new(input, from_sample_rate, target_sample_rate, from_channels);
+@@ -129,13 +141,33 @@
+     }
+ }
+ 
++// A finite span above is capped at 32768 samples.
++const UNBOUNDED: u32 = u32::MAX;
++
+ #[derive(Clone, Debug)]
+ struct Take<I> {
+     iter: I,
+-    n: Option<usize>,
+-}
+-
+-impl<I> Take<I> {
++    n: u32,
++    remaining: u32,
++    rate: SampleRate,
++    interval: u32,
++}
++
++impl<I: Source> Take<I> {
++    #[cold]
++    fn extend(&mut self) -> bool {
++        if self.remaining == 0 || self.iter.sample_rate() != self.rate {
++            // End this span before consuming a frame at the new speed.
++            self.remaining = 0;
++            return false;
++        }
++        self.n = self.remaining.min(self.interval);
++        if self.remaining != UNBOUNDED {
++            self.remaining -= self.n;
++        }
++        true
++    }
++
+     #[inline]
+     pub fn inner_mut(&mut self) -> &mut I {
+         &mut self.iter
+@@ -144,41 +176,28 @@
+ 
+ impl<I> Iterator for Take<I>
+ where
+-    I: Iterator,
++    I: Source,
+ {
+     type Item = <I as Iterator>::Item;
+ 
+     #[inline]
+     fn next(&mut self) -> Option<<I as Iterator>::Item> {
+-        if let Some(n) = &mut self.n {
+-            if *n != 0 {
+-                *n -= 1;
+-                self.iter.next()
+-            } else {
+-                None
+-            }
+-        } else {
+-            self.iter.next()
+-        }
++        if self.n == 0 && !self.extend() {
++            return None;
++        }
++        self.n -= 1;
++        self.iter.next()
+     }
+ 
+     #[inline]
+     fn size_hint(&self) -> (usize, Option<usize>) {
+-        if let Some(n) = self.n {
+-            let (lower, upper) = self.iter.size_hint();
+-
+-            let lower = cmp::min(lower, n);
+-
+-            let upper = match upper {
+-                Some(x) if x < n => Some(x),
+-                _ => Some(n),
+-            };
+-
++        let (lower, upper) = self.iter.size_hint();
++        let lower = lower.min(self.n as usize);
++        if self.remaining == UNBOUNDED {
+             (lower, upper)
+         } else {
+-            self.iter.size_hint()
+-        }
+-    }
+-}
+-
+-impl<I> ExactSizeIterator for Take<I> where I: ExactSizeIterator {}
++            let n = (self.n + self.remaining) as usize;
++            (lower, Some(upper.unwrap_or(n).min(n)))
++        }
++    }
++}
