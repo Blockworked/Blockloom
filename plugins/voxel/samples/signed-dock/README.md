@@ -59,6 +59,17 @@ and wait for the player to close. From this sample folder run
 arch through both handoffs, checks the page count and verifies landing.
 It checks camera draw lists. Watch the actual arch for missing pixels.
 
+To compare moving bodies, make two copies with `--survey --far 0` and
+`--survey --simulation 1 --detail 3 --far 256 --member-pixels 40`.
+In each, press G to lift the deck and T to load it. Fly with F and
+then V. On each trip press M during the ascent or retreat to move
+the deck. In the near view the deck should disappear with the dock.
+At maximum range the dock stays visible while the deck becomes too
+small to draw. Check the cargo again on both returns.
+For both flights in one trace use `BLOCKLOOM_PROFILE_SECONDS=48`.
+Run `python3 check_survey.py --deck /path/to/flight.jsonl` on each
+recording to check draw coverage, page count and landing.
+
 ## Compare texture sampling
 
 Create fresh projects with `--chart array` and `--chart tile`. Each opens

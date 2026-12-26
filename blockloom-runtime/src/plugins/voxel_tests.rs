@@ -617,6 +617,76 @@ fn moving_solid_picks_require_the_installed_member_shape_and_pose() {
 }
 
 #[test]
+fn a_hidden_deck_moves_with_the_same_installed_body_and_collider() {
+    use crate::plugin_meshes::{PluginBody, PluginMemberTag};
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::prelude as rp;
+    let (mut app, player, _) = play(
+        [0.5, 1.98, 6.5],
+        json!({"preset":"empty","size":[160,32,160],"solid":true,"streamed":true,
+            "simulation_chunks":0,"distant_chunks":0,"vertical_radius":0,"pages_per_tick":2,
+            "edits":["fill 0 0 0 9 0 9 stone","fill 2 1 2 5 1 5 wood"]}),
+        60.,
+    );
+    act_for_test_scoped(
+        &mut app,
+        ID,
+        "assemble",
+        json!({"x1":2,"y1":1,"z1":2,"x2":5,"y2":1,"z2":5}),
+    );
+    let check = |app: &mut App, at: Vec3, expected: Visibility| {
+        let view = json!({"position":[0.5,3.,6.5],"forward":[0,0,-1],"up":[0,1,0],
+            "viewport_width":960,"viewport_height":720,"fov_y":70});
+        for _ in 0..5 {
+            act_for_test_scoped(app, ID, "hook.stream", json!({"view":view}));
+            app.update();
+        }
+        assert!(motor::state_of(&player).unwrap().grounded);
+        let hit = app
+            .world_mut()
+            .run_system_once(move |ctx: rp::ReadRapierContext| {
+                ctx.single()
+                    .unwrap()
+                    .with_query_pipeline(rp::QueryFilter::default(), |q| {
+                        q.cast_ray_and_get_normal(at + Vec3::Y * 3., Vec3::NEG_Y, 4., true)
+                            .unwrap()
+                    })
+            })
+            .unwrap();
+        let mut members = app.world_mut().query::<(
+            Entity,
+            &PluginBody,
+            &Visibility,
+            &PluginMemberTag,
+            &rp::RapierRigidBodyHandle,
+            &rp::RapierColliderHandle,
+        )>();
+        let (entity, body, visible, member, handle, collider) =
+            members.single(app.world()).unwrap();
+        assert_eq!(*body, PluginBody::new(ID, "assembly/1"));
+        assert_eq!(*visible, expected);
+        assert_eq!(hit.0, entity);
+        assert!((hit.1.point.y - at.y - 1.).abs() < 1e-4);
+        (entity, *member, handle.0, collider.0)
+    };
+    let start = Vec3::new(4., 1., 4.);
+    let installed = check(&mut app, start, Visibility::Inherited);
+    for (pose, visible) in [
+        (Vec3::new(4., 110., 4.), Visibility::Hidden),
+        (Vec3::new(110., 1., 4.), Visibility::Hidden),
+        (start, Visibility::Inherited),
+    ] {
+        act_for_test_scoped(
+            &mut app,
+            ID,
+            "assembly_place",
+            json!({"id":1,"x":pose.x,"y":pose.y,"z":pose.z,"yaw":25}),
+        );
+        assert_eq!(installed, check(&mut app, pose, visible));
+    }
+}
+
+#[test]
 fn dynamic_deck_keeps_the_open_pocket_and_sloped_collider_through_edits() {
     use bevy::ecs::system::RunSystemOnce;
     use bevy_rapier3d::prelude as rp;

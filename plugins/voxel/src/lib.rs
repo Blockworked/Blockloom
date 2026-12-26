@@ -25,6 +25,7 @@ mod distances;
 pub mod driver;
 mod edit;
 mod entities;
+mod member_view;
 pub mod pack;
 mod pick;
 mod pilot;
@@ -163,6 +164,8 @@ pub struct Settings {
     pub simulation_chunks: i32,
     /// Full resolution outside the simulation window. Zero uses projected size.
     pub detail_chunks: i32,
+    /// Minimum projected diameter of a distant body in logical pixels.
+    pub member_pixels: i32,
     /// Far LOD reach in chunks; 128 chunks is 4096 blocks.
     #[serde(default = "default_distant_chunks")]
     pub distant_chunks: i32,
@@ -251,6 +254,7 @@ impl Default for Settings {
             render_distance: default_render_distance(),
             simulation_chunks: -1,
             detail_chunks: 0,
+            member_pixels: 12,
             distant_chunks: default_distant_chunks(),
             pregen_distant: false,
             chunk_workers: default_chunk_workers(),
@@ -329,6 +333,7 @@ pub struct World {
     fragments: BTreeMap<u64, fracture::Fragment>,
     next_fragment: u64,
     pub assemblies: BTreeMap<u64, assembly::Assembly>,
+    hidden_bodies: BTreeSet<member_view::Body>,
     pub next_assembly: u64,
     pub joints: BTreeMap<u64, assembly::AssemblyJoint>,
     next_joint: u64,
@@ -847,6 +852,9 @@ impl World {
             return Err("invalid visual LOD distance or hysteresis".into());
         }
         validate_save_slot(&settings.save_slot)?;
+        if !(0..=256).contains(&settings.member_pixels) {
+            return Err("Invalid moving body threshold: use 0 to 256 pixels".into());
+        }
         worldgen::stream_radius_for(settings.render_distance)?;
         distances::validate(
             settings,
@@ -1004,6 +1012,7 @@ impl World {
             fragments: BTreeMap::new(),
             next_fragment: 1,
             assemblies: BTreeMap::new(),
+            hidden_bodies: BTreeSet::new(),
             next_assembly: 1,
             joints: BTreeMap::new(),
             next_joint: 1,
@@ -4302,6 +4311,7 @@ impl Plugin for Voxel {
                 let near = trace::elapsed(start);
                 let start = world.trace.start();
                 effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                world.member_view(&args["view"], &points, &mut effects);
                 world.measure_stream(host, request, light, near, trace::elapsed(start));
                 world.collision_needed.clear();
                 Ok(json!({"effects":effects}))

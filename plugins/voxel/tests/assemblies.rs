@@ -96,6 +96,70 @@ fn deck(m: &NativeModule) -> u64 {
 }
 
 #[test]
+fn a_distant_deck_keeps_sailing_and_preserves_collision_and_cargo_on_return() {
+    let mut world = settings();
+    world["streamed"] = json!(true);
+    world["stream_radius"] = json!(0);
+    world["vertical_radius"] = json!(0);
+    world["distant_chunks"] = json!(0);
+    let a = start_with(Arc::new(MemoryStore::new()), world);
+    let id = deck(&a);
+    let view = json!({"view":{"position":[8,5,6],"forward":[0,0,-1],"up":[0,1,0],
+        "viewport_width":960,"viewport_height":720,"fov_y":70}});
+    let visibility = || {
+        let answer = call(&a, "hook.stream", view.clone());
+        answer["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == format!("assembly/{id}"))
+            .map(|e| {
+                assert_eq!(e["effect"], "mesh_visibility");
+                e["visible"].as_bool().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let place = |y| {
+        call(
+            &a,
+            "assembly_place",
+            json!({"id":id,"x":8.,"y":y,"z":6.,"yaw":0.}),
+        )
+    };
+    place(110.);
+    assert_eq!(visibility(), [false]);
+    assert!(visibility().is_empty());
+    assert_eq!(
+        call(&a, "stream_stat", json!({"stat":"hidden bodies"}))["value"],
+        1
+    );
+    call(
+        &a,
+        "assembly_motion",
+        json!({"id":id,"vx":2.0,"vy":0.0,"vz":0.0}),
+    );
+    assert_eq!(ticks(&a, 30, 1.0 / 60.0).len(), 30);
+    assert!(visibility().is_empty());
+    let hit = call(
+        &a,
+        "assembly_cast",
+        json!({"id":id,"x":12.5,"y":119.0,"z":5.5,"dx":0,"dy":-1,"dz":0,"reach":20}),
+    );
+    assert_eq!(hit["hit"], true);
+    call(&a, "assembly_motion", json!({"id":id,"vx":0,"vy":0,"vz":0}));
+    place(3.);
+    assert_eq!(visibility(), [true]);
+    assert!(visibility().is_empty());
+    call(&a, "dock", json!({"id":id}));
+    assert_eq!(
+        call(&a, "item_count", json!({"x":5,"y":4,"z":5,"item":"apple"}))["value"],
+        5
+    );
+    assert!(visibility().is_empty());
+    assert_eq!(call(&a, "count", json!({}))["ranges"]["hidden_bodies"], 0);
+}
+
+#[test]
 fn a_ferry_sails_saves_and_docks_with_every_block_and_its_chest() {
     let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
     let a = start(store.clone());

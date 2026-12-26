@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the arch on one first-person horizontal flight in the signed dock."""
+"""Check signed dock flights from a first-person mesh trace."""
 
 import argparse
 import json
@@ -57,12 +57,53 @@ def check(lines):
     return {"frames": frame, "arch": runs, "peak": peak, "display": display}
 
 
+def check_deck(lines):
+    hidden = {"horizontal": 0, "vertical": 0}
+    returned = set()
+    peak = 0
+    reach = None
+    for frame, line in enumerate(lines, 1):
+        row = json.loads(line)
+        if not row.get("meshes") or not row["cameras"]:
+            continue
+        x, y, z = row["cameras"][0]["position"]
+        if z < 14 and y < 14:
+            continue
+        metrics = row["metrics"]
+        reach = metrics[f"plugins/{PLUGIN}/visual_chunks"]
+        if reach not in (0, 256):
+            raise ValueError("Unexpected visual distance: use --far 0 or --far 256")
+        peak = max(peak, int(metrics[f"plugins/{PLUGIN}/resident_pages"]))
+        meshes = row["meshes"]
+        names = {name for plugin, name in meshes["names"] if plugin == PLUGIN}
+        floor = [PLUGIN, "section/0/0/0"] in meshes["cover"] or any(
+            name == root or name.startswith(root + "/")
+            for name in names for root in ("chunk/0/0/0", "visual/chunk/0/0/0")
+        )
+        deck = "assembly/1" in names
+        if not floor and (deck or reach):
+            raise ValueError(f"Dock missing on frame {frame}: check the floor before showing the deck")
+        axis = "vertical" if y > 20 else "horizontal"
+        if y > 100 or z > 100:
+            if deck or floor != bool(reach) or metrics[f"plugins/{PLUGIN}/hidden_bodies"] != 1:
+                raise ValueError(f"Unexpected far view on frame {frame}: check the pilot and pixel threshold")
+            hidden[axis] += 1
+        if hidden[axis] and deck and floor and max(abs(x), y, z) < 30:
+            returned.add(axis)
+    if not all(hidden.values()) or set(hidden) != returned:
+        raise ValueError("Missing deck trip: lift a deck with G, then fly F and V from the dock")
+    if peak > 9 or row["collision"]["pending"] or not row["motors"][0]["grounded"]:
+        raise ValueError("Unexpected pages or landing: use one player at radius one and wait for landing")
+    return {"frames": frame, "visual_chunks": reach, "hidden_at_distance": hidden, "resident_pages": peak}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
+    parser.add_argument("--deck", action="store_true", help="check the deck on both flights")
     args = parser.parse_args()
     try:
         with args.trace.open() as trace:
-            print(json.dumps(check(trace), indent=2))
+            print(json.dumps(check_deck(trace) if args.deck else check(trace), indent=2))
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         parser.error(f"Cannot verify this flight ({error}): supply a complete mesh trace from the exported dock")

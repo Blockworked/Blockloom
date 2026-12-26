@@ -426,6 +426,9 @@ through shape-only mesh updates. `publish_fixed_joints` runs after
 `world.mesh_joint`; `publish_fixed_poses` publishes the fixed pose and collider
 generation to `world.mesh_pose` before post-physics plugin hooks. Removing or
 replacing a member drops its installed joints, and old endpoints never rebind.
+Changing draw visibility leaves the Rapier handles, collision and fixed pose
+updates intact. The native VOXEL test `a_hidden_deck_moves` checks this
+through a turn and return to view.
 
 Integration: a buoyant body is sized by its colliders (`water/buoy.rs`
 `collider_extents`), falling back to its Look, so it needs no Look. Fracture

@@ -539,3 +539,32 @@ moves back inside the original section. With the old selection cache a
 second page remained loaded. The new selector releases it even with the
 viewer still in the original section. `an_impossible_sweep` checks the
 one-page limit, the reason for refusal and the original ready floor.
+
+## Moving bodies at distance
+
+The earlier Linux signed dock export showed the deck without its
+floor for 613 frames on F and 433 on V at near-only range. The first
+visibility change brought it back one frame early on descent. At that
+point three of the nine sections had published meshes and the deck's
+own section was still queued. A hidden member now waits for that section
+when returning through the simulation boundary.
+
+The two new 960 by 720 exports use the same local development package
+`e4d2a2c270eb` and Linux player `209385677322`. Run the sample's
+`check_survey.py --deck` with G, T, F and V as described in the
+[signed dock guide](../plugins/voxel/samples/signed-dock/README.md).
+The check includes temporary handoff covers in the camera's draw list.
+The private display also showed an empty sky looking down at near-only
+range and a dock without a floating deck at maximum range.
+
+Each trace recorded 2,943 frames with at most nine resident pages.
+No frame in either flight showed a deck without its dock. Beyond z = 100
+the deck stayed hidden for 243 frames at near-only range and 244 at
+maximum range. Above y = 100 both recorded 151 hidden frames. All saved
+fields except the distance settings matched the earlier player's result,
+including the parked assembly, part 1 and its 96 wet subcells.
+
+The linked native fixture turns and moves the hidden deck to y = 110,
+then x = 110, then back. All four downward rays hit the same entity,
+member, Rapier body and collider. The separate plugin test checks cargo
+and motion across 30 hidden ticks.

@@ -150,6 +150,22 @@ distance is a search limit. At capacity, a resolution upgrade that
 cannot fit keeps the current valid geometry. An edit invalidates that
 geometry and takes priority over generated terrain.
 
+### Keep moving bodies in range
+
+Assemblies and fragments have separate draws. In a streamed world,
+`member_pixels` sets a minimum projected diameter in logical pixels.
+It defaults to 12. Use 0 to disable the size test or up to 256 to
+hide small bodies earlier. The visual radius still applies.
+
+The estimate uses the rotated grid bounds, the camera's vertical
+field of view and the distance to the near edge of a bounding sphere.
+A hidden body returns at 90% of the radius and 125% of the pixel limit.
+Overlap with the simulation window, a nearby viewer or a pilot keeps a
+body visible. Joined members stay together. Check **hidden bodies** in
+the stream reporter. A hidden draw still has its body and collider.
+
+### Keep builds and excavations
+
 As in Architect, saved and live edits take priority over terrain generation.
 The grid counts block and shape overrides by signed 32³ section, including
 air edits. It rebuilds the index on checkpoint restore. The visual queue reads

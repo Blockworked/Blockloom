@@ -215,6 +215,8 @@ def make(process, args):
         settings["simulation_chunks"] = args.simulation
     if args.detail is not None:
         settings["detail_chunks"] = args.detail
+    if args.member_pixels is not None:
+        settings["member_pixels"] = args.member_pixels
     if args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
@@ -329,6 +331,7 @@ def main():
     parser.add_argument("--far", type=int, choices=range(257), metavar="0..256", default=0)
     parser.add_argument("--simulation", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
+    parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
     if args.lan and args.control:
         parser.error("The LAN placement uses authored shapes: omit --control")

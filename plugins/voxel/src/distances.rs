@@ -108,6 +108,7 @@ impl World {
             "pending visuals" => self.distant.pending(),
             "visual bytes" => self.distant.bytes(),
             "budget reached" => usize::from(self.distant.limited),
+            "hidden bodies" => self.hidden_bodies.len(),
             _ => {
                 return Err(Error::bad_argument(
                     "Unknown stream statistic: choose a field from the voxel stream menu",
@@ -131,6 +132,8 @@ impl World {
             "reduced_sections": self.distant.reduced(),
             "far_bytes": self.distant.bytes(),
             "far_limited": self.distant.limited,
+            "hidden_bodies": self.hidden_bodies.len(),
+            "member_pixels": self.settings.member_pixels,
         })
     }
 

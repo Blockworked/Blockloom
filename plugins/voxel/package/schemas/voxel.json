@@ -292,6 +292,14 @@
           "description": "Full detail around the camera in streamed cube worlds. Zero uses projected size. Uses the visual budget only."
         },
         {
+          "name": "member_pixels",
+          "type": "int",
+          "min": 0,
+          "max": 256,
+          "default": 12,
+          "description": "Hide distant assemblies and fragments below this diameter in pixels. Zero keeps distance culling only. Nearby and occupied bodies stay visible."
+        },
+        {
           "name": "distant_chunks",
           "type": "int",
           "min": 0,
@@ -636,6 +644,14 @@
           "max": 64,
           "default": 0,
           "description": "Full detail around the camera in streamed cube worlds. Zero uses projected size. Uses the visual budget only."
+        },
+        {
+          "name": "member_pixels",
+          "type": "int",
+          "min": 0,
+          "max": 256,
+          "default": 12,
+          "description": "Hide distant assemblies and fragments below this diameter in pixels. Zero keeps distance culling only. Nearby and occupied bodies stay visible."
         },
         {
           "name": "distant_chunks",
@@ -3377,7 +3393,7 @@
       "name": "voxel_stream_stat",
       "summary": "Read a current voxel stream measurement.",
       "args": [
-        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached"]}
+        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached", "hidden bodies"]}
       ],
       "action": {"do": "module", "op": "stream_stat"}
     },
@@ -5209,7 +5225,7 @@
       "category": "Voxels",
       "label": "voxel stream {stat}",
       "slots": [
-        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached"]}
+        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached", "hidden bodies"]}
       ],
       "command": "voxel_stream_stat",
       "returns": {"type": "number"},

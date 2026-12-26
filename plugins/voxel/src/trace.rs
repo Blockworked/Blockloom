@@ -61,6 +61,7 @@ impl World {
             ("far_sections", self.distant.tiles() as f64),
             ("full_detail_sections", self.distant.detailed() as f64),
             ("far_limited", f64::from(self.distant.limited)),
+            ("hidden_bodies", self.hidden_bodies.len() as f64),
             ("far_bytes", self.distant.bytes() as f64),
             ("far_queue", self.distant.pending() as f64),
             ("far_visited", distant.visited as f64),

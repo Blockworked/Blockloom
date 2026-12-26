@@ -497,7 +497,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   reports the independently checked revisions, tick and queued work. Older
   hosts without the service keep their two-frame section guard and report
   `fixed_readback: false`. Pending work prioritizes required collision, then
-  distance to the nearest viewer. `gpu_meshing: true` adds GPU vertex
+  distance to the nearest viewer. In streamed worlds `member_view.rs`
+  changes draw visibility for assemblies and fragments as they cross
+  the visual radius or projected diameter (`member_pixels`). Near or
+  occupied members protect the connected machine. `hidden_bodies`
+  counts suppressed draws. Hosts without a camera leave them visible.
+  `gpu_meshing: true` adds GPU vertex
   generation with CPU collision and fallback meshes. `fracture_voxels` detaches
   unsupported six-connected regions into editable bodies, retaining cells
   when fragment budgets are exhausted. Cubic fragments preserve carved
