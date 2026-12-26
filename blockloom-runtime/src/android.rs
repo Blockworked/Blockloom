@@ -240,12 +240,39 @@ pub fn register(app: &mut App) {
         .add_systems(
             Update,
             (
-                auto_pause,
+                auto_pause.run_if(not(resource_exists::<crate::xr::Headset>)),
                 sync_soft_keyboard,
                 sync_device_insets,
                 smoke_log,
             ),
         );
+    #[cfg(openxr)]
+    app.add_systems(
+        Update,
+        pause_unworn.run_if(resource_exists::<crate::xr::Headset>),
+    );
+}
+
+/// The same for a headset's game, whose window never has the player's focus:
+/// it waits while the headset shows something else or is off their head.
+#[cfg(openxr)]
+fn pause_unworn(
+    mut engine: NonSendMut<crate::engine::Engine>,
+    time: Res<Time<Fixed>>,
+    session: Res<bevy_mod_xr::session::XrState>,
+    mut state: ResMut<AutoPaused>,
+) {
+    let playing = *session == bevy_mod_xr::session::XrState::Running;
+    if !engine.running || playing != state.0 {
+        return;
+    }
+    if playing {
+        crate::world::set_paused(&mut engine, false, time.elapsed_secs_f64());
+        state.0 = false;
+    } else if !engine.paused {
+        crate::world::set_paused(&mut engine, true, time.elapsed_secs_f64());
+        state.0 = true;
+    }
 }
 
 /// Refreshes the display cutout insets from the activity's content rect:

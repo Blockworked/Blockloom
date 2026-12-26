@@ -4390,6 +4390,7 @@ pub(crate) fn set_android_settings(
     version_name: Option<String>,
     keystore: Option<String>,
     key_alias: Option<String>,
+    headset: Option<bool>,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     if s.open.is_none() {
@@ -4429,6 +4430,9 @@ pub(crate) fn set_android_settings(
     }
     if let Some(alias) = key_alias {
         next.key_alias = alias.trim().to_string();
+    }
+    if let Some(headset) = headset {
+        next.headset = headset;
     }
     if current.is_some_and(|current| current == next) {
         return Ok(());

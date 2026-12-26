@@ -1030,7 +1030,12 @@ fn build_android_with_config(
     copy_plugins(&options.plugins, &game)?;
     copy_plugin_data(&options.plugins, project_dir, &game)?;
     copy_extras(&options.extras, &game)?;
-    let native_libs = android_native_libs(project, project_dir, target, runtime_so, options.fast)?;
+    let mut native_libs =
+        android_native_libs(project, project_dir, target, runtime_so, options.fast)?;
+    if project.android.headset {
+        let abi = native_libs[0].0.clone();
+        native_libs.push((abi, android::openxr_loader(target.triple)?));
+    }
 
     let manifest = android::render_manifest(&project.android, &project.name)?;
     let icons = android::launcher_icons(project_dir, &project.icon)?;
@@ -1042,8 +1047,11 @@ fn build_android_with_config(
     };
     let apk_name = format!("{}.apk", project::folder_name(&project.name));
     let binary = dir.join(&apk_name);
-    let mut report =
-        android::assemble_apk(&contents, &dir.join("apk-work"), &tools, &signing, &binary)?;
+    let work = dir.join("apk-work");
+    let mut report = android::assemble_apk(&contents, &work, &tools, &signing, &binary)?;
+    // Kept when assembly fails, to look into. Otherwise it would treble the
+    // size of the archive below.
+    let _ = std::fs::remove_dir_all(&work);
     report.application_id = project.android.application_id_for(&project.name)?;
     report.version_name = project.android.version_name_or_default();
     report.version_code = project.android.version_code_or_default();

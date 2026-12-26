@@ -142,13 +142,7 @@ impl SceneVeil {
     }
 
     /// How much of the view it hides, 0 to 1.
-    #[cfg_attr(
-        not(all(
-            feature = "xr",
-            any(windows, target_os = "linux", target_arch = "wasm32")
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(headset), allow(dead_code))]
     pub fn cover(&self) -> f32 {
         if self.running() { self.t } else { 0.0 }
     }

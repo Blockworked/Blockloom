@@ -72,13 +72,7 @@ pub struct Panel {
     base: Transform,
 }
 
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
+#[cfg_attr(not(headset), allow(dead_code))]
 impl Panel {
     pub fn root(&self) -> Option<Entity> {
         self.root
@@ -701,13 +695,7 @@ pub struct PointAt {
 /// What a controller or the mouse points at on a panel, and the controller's
 /// trigger. The flat mouse isn't in here.
 #[derive(Resource, Default)]
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
+#[cfg_attr(not(headset), allow(dead_code))]
 pub struct Aimed {
     pub at: Option<PointAt>,
     /// The hand that points: the last to pull its trigger.
@@ -726,13 +714,7 @@ pub struct Aimed {
     pub scrolls: bool,
 }
 
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
+#[cfg_attr(not(headset), allow(dead_code))]
 impl Aimed {
     /// Whether the trigger was pulled this frame, and whether it is down.
     pub fn press(&self) -> (bool, bool) {
@@ -855,13 +837,7 @@ pub fn aim_mouse(
 
 /// Points at panels with a controller. Runs before the controllers become a
 /// gamepad, so a trigger pulled on a button doesn't fire the gun too.
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
+#[cfg_attr(not(headset), allow(dead_code))]
 pub fn aim_hands(
     mut aimed: ResMut<Aimed>,
     player: Res<PlayerSpace>,

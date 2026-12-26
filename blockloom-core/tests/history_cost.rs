@@ -352,9 +352,9 @@ fn the_open_actor_is_the_size_the_study_names() {
 // here means the workload or the documents it produces changed. Re-recorded
 // when a scene's interface became a UI v2 tree (study 091), which changes
 // every project's JSON, and again when the 2D bounce light and the stepped
-// cloud dials added saved settings to every project, and for the VR edge
-// setting.
-const EXPECTED: u64 = 0x6f1e_c390_50dc_7a31;
+// cloud dials added saved settings to every project, for the VR edge setting,
+// and for the Android headset setting.
+const EXPECTED: u64 = 0xc2f7_b075_3490_4c41;
 
 #[test]
 fn workload_projects_match_the_control_byte_for_byte() {

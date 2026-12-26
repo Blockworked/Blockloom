@@ -3565,6 +3565,7 @@ mod tests {
             version_name: "2.1".to_string(),
             keystore: "/keys/release.keystore".to_string(),
             key_alias: "upload".to_string(),
+            headset: true,
         };
         let dir = create_project(&project, &temp.0).unwrap();
         save_project(&project, &dir).unwrap();

@@ -549,7 +549,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         Page::new(
             "android",
             "Android",
-            "Leave the application ID blank to generate it from the project name. Choose a release key for store builds. With no key selected, builds use debug signing.",
+            "Leave the application ID blank to generate it from the project name. Choose a release key for store builds. With no key selected, builds use debug signing. VR headset makes ARM64 builds for a headset that runs its own games, like a Quest: they open in VR instead of on a phone.",
             vec![
                 Setting::new(
                     "applicationId",
@@ -571,6 +571,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                 ),
                 Setting::new("keystore", "Release key", Text, &android["keystore"]),
                 Setting::new("keyAlias", "Key alias", Text, &android["key_alias"]),
+                Setting::new("headset", "VR headset", Toggle, &android["headset"]),
             ],
         ),
     ];

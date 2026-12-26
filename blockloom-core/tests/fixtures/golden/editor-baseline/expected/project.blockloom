@@ -7,7 +7,8 @@
     "version_code": 1,
     "version_name": "1.0.0",
     "keystore": "",
-    "key_alias": ""
+    "key_alias": "",
+    "headset": false
   },
   "active_scene": "5f93b3fd9dbf42a8bf238fde01b30348",
   "default_scene": "5f93b3fd9dbf42a8bf238fde01b30348",

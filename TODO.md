@@ -2032,8 +2032,9 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       on and the editor hears why once. 2D worlds stay flat; XR is 3D only.
       Started: `just vr <game>` plays a built 3D game in both eyes with head
       tracking through a vendored Bevy 0.20 port of `bevy_oxr` (see
-      `docs/architecture/vr.md`). Open: Windows runs, telling the editor why,
-      Android.
+      `docs/architecture/vr.md`). Android builds for a standalone headset are
+      in (VR headset in Project settings, Android). Open: Windows runs, and a
+      first run of an Android build on a Quest.
 - [x] Menus and the HUD in the headset: a screen's `space` puts it anywhere in a
       3D world, on an actor, the head or a hand, with a controller pointer (see
       Screens in the world in `docs/architecture/interface.md`). Works without a
@@ -2052,8 +2053,10 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       pose-interpolation rule. Controllers appear as tracked poses with
       buttons, triggers, sticks and grips routed through input actions
       (remappable like gamepad), plus haptics through the Phase 2 rumble
-      path. v1 is controllers only; hand tracking, eye tracking and
-      passthrough/mixed-reality are later items, not v1.
+      path. Eye tracking is a later item, not v1. Bare hands work as
+      controllers do, and `VrPlayer.real_room` shows the player's own room
+      behind the game (see Bare hands and The real room in
+      `docs/architecture/vr.md`). Open: finding the room's walls and tables.
       Started: both controllers are tracked, rumble and act as one gamepad.
       A `Grabbable` actor is picked up with the grip, carried by velocity or
       exactly, snapped to a grip point for tools, and thrown with the hand's

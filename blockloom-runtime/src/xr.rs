@@ -9,61 +9,34 @@ use bevy::prelude::*;
 use blockloom_core::scene::Mode;
 use blockloom_core::sense::{VrPoseSense, VrSense};
 
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod bare;
-#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+#[cfg(openxr)]
 mod controls;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod edges;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod eyes;
-#[cfg(all(
-    feature = "xr",
-    any(target_arch = "wasm32", all(test, any(windows, target_os = "linux")))
-))]
+#[cfg(all(headset, any(target_arch = "wasm32", test)))]
 mod frame;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod hands;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod keyboard;
-#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+#[cfg(openxr)]
 mod native;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod room;
-#[cfg(all(feature = "xr", target_arch = "wasm32"))]
+#[cfg(all(headset, target_arch = "wasm32"))]
 mod web;
 
 pub mod held;
 mod mirror;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod pair;
-#[cfg(all(test, feature = "xr", any(windows, target_os = "linux")))]
+#[cfg(all(test, openxr))]
 pub(crate) mod pictures;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 mod sun;
 pub use mirror::Mirrored;
 pub mod stand;
@@ -211,7 +184,9 @@ pub fn asked() -> bool {
 }
 
 /// What a player hears when they ask for a headset and none is there.
-pub const NO_ANSWER: &str = if cfg!(target_os = "linux") {
+pub const NO_ANSWER: &str = if cfg!(target_os = "android") {
+    "No VR headset answered, so the game runs flat: this build is for a headset that runs its own games, like a Quest, so turn VR headset off in Project settings, Android, to build it for a phone"
+} else if cfg!(target_os = "linux") {
     "No VR headset answered, so the game runs flat: install the OpenXR loader (libopenxr-loader1 or openxr), start SteamVR, WiVRn or another OpenXR runtime, connect the headset, then run it again"
 } else {
     "No VR headset answered, so the game runs flat: start SteamVR or another OpenXR runtime, connect the headset, then run it again"
@@ -219,9 +194,13 @@ pub const NO_ANSWER: &str = if cfg!(target_os = "linux") {
 
 /// Why a headset can't show this world, before asking for one.
 pub fn refusal(mode: Mode) -> Option<&'static str> {
-    if cfg!(not(any(windows, target_os = "linux"))) {
+    if cfg!(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ))) {
         Some(
-            "VR needs a Windows, Linux or web player: run this game on a PC with the headset connected, or in the headset's own browser",
+            "VR needs a Windows, Linux, web or standalone headset player: run this game on a PC with the headset connected, or in the headset's own browser",
         )
     } else if cfg!(not(feature = "xr")) {
         Some("This player was built without VR: build it with `--features xr`")
@@ -249,10 +228,7 @@ pub fn announce(answer: Option<Res<Answer>>) {
 /// Adds Bevy's plugins, drawing for a headset when `on`. Says whether a
 /// headset answered. A browser's player puts one on later, from the page.
 pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: bool) -> bool {
-    #[cfg(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    ))]
+    #[cfg(headset)]
     if on {
         #[cfg(target_arch = "wasm32")]
         let found = web::add_plugins(app, plugins);
@@ -282,10 +258,7 @@ pub fn register(app: &mut App) {
         veil::register(app);
         mirror::register(app);
     }
-    #[cfg(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    ))]
+    #[cfg(headset)]
     if app.world().contains_resource::<Fitted>() {
         #[cfg(not(target_arch = "wasm32"))]
         native::register(app);

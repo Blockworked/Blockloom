@@ -768,7 +768,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-android-settings",
         cmd: "set_android_settings",
         aliases: &["set_android_settings"],
-        summary: "Write the open project's Android rows: applicationId override (empty for the default), version code and name, release keystore file plus key alias (empty signs debug). Passwords are never stored.",
+        summary: "Write the open project's Android rows: applicationId override (empty for the default), version code and name, release keystore file plus key alias (empty signs debug), and headset=true to build for a VR headset that runs its own games, like a Quest. Passwords are never stored.",
         args: &[
             ArgSpec {
                 name: "applicationId",
@@ -793,6 +793,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "keyAlias",
                 ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "headset",
+                ty: "bool",
                 required: false,
             },
         ],

@@ -1,8 +1,9 @@
 # VR
 
-Playing a 3D game on a headset: through OpenXR in the Windows and Linux players,
-and through WebXR in the web player. It is the runtime's `xr` feature, on by
-default, and does nothing until a game asks for a headset.
+Playing a 3D game on a headset: through OpenXR in the Windows, Linux and Android
+players, and through WebXR in the web player. It is the runtime's `xr` feature, on
+by default, and does nothing until a game asks for a headset. `build.rs` turns
+that into `cfg(headset)` for all four and `cfg(openxr)` for the first three.
 
 ## Running a game on a headset
 
@@ -34,6 +35,18 @@ running game. Nothing is built differently. Players go in and out of VR as they
 like, and the game carries on flat in the page. A page that isn't on HTTPS or
 localhost never sees a headset, and a site that shows games in an iframe has to
 give it `allow="xr-spatial-tracking"`.
+
+**On the headset itself**, with no PC, a Quest or another standalone headset runs
+an ARM64 Android build with **VR headset** on in Project settings, Android
+(`AndroidSettings.headset`, `set-android-settings headset=true`). It opens in VR.
+The build adds what such a headset asks for: its manifest rows
+(`HEADSET_NEEDS` in `blockloom-core/src/android.rs`; the store wants API level 34
+for these) and Khronos's OpenXR loader, downloaded once from Maven Central and
+checked against its SHA-256. The game waits while the headset shows its own menu
+or is off the player's head, since its window never has focus, and draws nothing
+on that window. Android builds have no LAN multiplayer. A headset's own chip is
+much slower than a PC: start from the Low quality preset. None of this has run on
+a headset yet.
 
 ## How it draws
 
@@ -460,4 +473,5 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
   real things: the room is only a picture.
 - Transparent meshes are drawn for each eye, and a browser draws every mesh
   twice: WebGPU has no multiview.
-- An app for standalone headsets (Quest without a PC). They can play web builds.
+- LAN multiplayer in Android builds, so on a headset with no PC: the transport's
+  TLS library isn't built for Android.

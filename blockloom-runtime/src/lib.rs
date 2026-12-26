@@ -159,10 +159,7 @@ mod vfx;
 mod volume_heat;
 mod volumes;
 #[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
+    not(headset),
     // Only a player that can draw to a headset uses all of it.
     allow(dead_code)
 )]
@@ -183,10 +180,7 @@ pub use wasm_bindgen;
 mod workbench;
 mod world;
 #[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
+    not(headset),
     // Only a player that can draw to a headset uses all of it.
     allow(dead_code)
 )]
@@ -352,7 +346,7 @@ fn run_launch(launch: Launch) {
         return;
     }
     let title = launch.title();
-    let refused = xr::asked().then(|| xr::refusal(mode));
+    let refused = launch.asks_for_headset().then(|| xr::refusal(mode));
     if let Some(Some(why)) = refused {
         eprintln!("blockloom: {why}");
     }

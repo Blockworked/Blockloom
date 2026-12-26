@@ -71,8 +71,11 @@ fn show(
         }
         return;
     };
-    if mirror.is_active != worn {
-        mirror.is_active = worn;
+    // Nobody sees a standalone headset's window, and drawing it takes time
+    // from the eyes.
+    let seen = worn && cfg!(not(target_os = "android"));
+    if mirror.is_active != seen {
+        mirror.is_active = seen;
     }
     if !same(&window, target) {
         *window = target.clone();

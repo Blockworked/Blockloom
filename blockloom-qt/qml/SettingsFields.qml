@@ -311,10 +311,10 @@ Item {
                 heading: "Android"
                 readonly property var android: root.project && root.project.android ? root.project.android : ({ application_id: "", version_code: 1, version_name: "1.0.0" })
                 function writeAndroid(next) {
-                    const current = { application_id: "", version_code: 1, version_name: "1.0.0", keystore: "", key_alias: "" };
+                    const current = { application_id: "", version_code: 1, version_name: "1.0.0", keystore: "", key_alias: "", headset: false };
                     Object.assign(current, root.project && root.project.android ? root.project.android : {});
                     Object.assign(current, next);
-                    root.invoke("set_android_settings", { applicationId: current.application_id || "", versionCode: Math.max(1, Math.round(current.version_code || 1)), versionName: current.version_name || "1.0.0", keystore: current.keystore || "", keyAlias: current.key_alias || "" });
+                    root.invoke("set_android_settings", { applicationId: current.application_id || "", versionCode: Math.max(1, Math.round(current.version_code || 1)), versionName: current.version_name || "1.0.0", keystore: current.keystore || "", keyAlias: current.key_alias || "", headset: !!current.headset });
                 }
                 InspectorRow { label: "Application ID"; labelWidth: 110; Layout.fillWidth: true
                     StitchTextField {
@@ -351,6 +351,8 @@ Item {
                         placeholderText: "Which key in the file signs"
                         onEditingFinished: androidSection.writeAndroid({ key_alias: text.trim() })
                     } }
+                InspectorRow { label: "VR headset"; labelWidth: 110; Layout.fillWidth: true
+                    SwitchField { value: !!androidSection.android.headset; onToggled: on => androidSection.writeAndroid({ headset: on }) } Item { Layout.fillWidth: true } }
                 Note { text: "Empty signs every build with the debug key, which the Play store refuses. A release key asks for its passwords on each build (or reads them from the env headless) and never stores them." }
             }
             Section {

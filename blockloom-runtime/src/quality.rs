@@ -1122,7 +1122,7 @@ mod tests {
         assert_eq!(app.world().non_send::<Engine>().project, saved);
     }
 
-    #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+    #[cfg(openxr)]
     #[test]
     #[ignore = "needs a GPU or lavapipe"]
     fn half_resolution_halves_what_each_eye_draws() {

@@ -383,6 +383,13 @@ Loom.
 
 ## Android devices and the emulator
 
+An Android build with VR headset on is for a standalone headset instead of a phone
+(see Running a game on a headset in `vr.md`).
+
+The APK's libraries go in compressed and without their function names
+(`strip_native_libs`). To read a crash log, give `ndk-stack` the folder with the
+whole one, `target/aarch64-linux-android/release`.
+
 The Devices tab (`DevicesPanel.qml`, `DevicePanel.qml`) lists what adb sees,
 boots emulators and shows a device's screen. `blockloom-core/src/android.rs`
 holds the adb/AVD plumbing and `android_tuning.rs` what makes a boot fast.

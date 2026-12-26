@@ -15,10 +15,7 @@ mod under;
 pub(crate) use buoy::half_extents;
 pub use buoy::{float_bodies_2d, float_bodies_3d};
 pub use surface::WaterSurface;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
+#[cfg(headset)]
 pub use under::UnderwaterView;
 
 use crate::atmosphere::sample_atmosphere;

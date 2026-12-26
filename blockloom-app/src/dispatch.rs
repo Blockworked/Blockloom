@@ -295,6 +295,7 @@ impl Backend {
                 arg(&args, "versionName").ok().flatten(),
                 arg(&args, "keystore").ok().flatten(),
                 arg(&args, "keyAlias").ok().flatten(),
+                arg(&args, "headset").ok().flatten(),
             )?),
             "android_create_keystore" => to_json(commands::android_create_keystore(
                 arg(&args, "path")?,

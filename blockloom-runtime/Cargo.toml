@@ -135,7 +135,7 @@ blockloom-net = { path = "../blockloom-net", optional = true }
 
 # VR through OpenXR, where headsets have a runtime. It is found when a game
 # asks for a headset, so a player with this in starts as before without one.
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+[target.'cfg(any(windows, target_os = "linux", target_os = "android"))'.dependencies]
 bevy_mod_openxr = { path = "../third-party/bevy_oxr/bevy_mod_openxr", optional = true, features = ["fb_passthrough"] }
 bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
 openxr = { version = "0.22", optional = true }
@@ -143,7 +143,8 @@ openxr = { version = "0.22", optional = true }
 [features]
 default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "xr"]
 # Plays 3D games on a VR headset (see `xr`): with `--xr` on Windows and Linux,
-# and from the page's Play in VR on the web. Elsewhere it does nothing.
+# from the page's Play in VR on the web, and in an Android build for a headset.
+# Elsewhere it does nothing.
 xr = ["dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr"]
 # Opt-in in-game Workbench runtime (Create shelf, input fence, cosmetic brushes,
 # and Encounter Zone rehearsal). Leaving this feature out produces a sealed

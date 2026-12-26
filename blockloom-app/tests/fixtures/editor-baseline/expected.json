@@ -4,6 +4,7 @@
       "active_scene": "id#37",
       "android": {
         "application_id": "",
+        "headset": false,
         "key_alias": "",
         "keystore": "",
         "version_code": 1,

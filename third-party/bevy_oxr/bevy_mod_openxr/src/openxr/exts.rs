@@ -97,8 +97,14 @@ impl From<OxrExtensions> for ExtensionSet {
 }
 impl Default for OxrExtensions {
     fn default() -> Self {
-        let exts = ExtensionSet::default();
-        //exts.ext_hand_tracking = true;
+        #[allow(unused_mut)]
+        let mut exts = ExtensionSet::default();
+        // Every instance made here is handed the activity, and a headset
+        // refuses that without the extension.
+        #[cfg(target_os = "android")]
+        {
+            exts.khr_android_create_instance = true;
+        }
         Self(exts)
     }
 }

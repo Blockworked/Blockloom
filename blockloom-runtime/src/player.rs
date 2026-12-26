@@ -109,6 +109,15 @@ impl Launch {
         }
     }
 
+    /// Whether it is to be played on a VR headset: this launch asks for one,
+    /// or it was built for one that runs its own games.
+    pub fn asks_for_headset(&self) -> bool {
+        match self {
+            Self::Android { pack } => pack.project.android.headset,
+            _ => crate::xr::asked(),
+        }
+    }
+
     /// Whether this run may leave SDR: a build made SDR-only never does, and
     /// neither does the browser or a phone.
     pub fn allows_hdr(&self) -> bool {
