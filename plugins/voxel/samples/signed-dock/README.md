@@ -178,6 +178,16 @@ saved entity, with four ropes in one slot and two in the other.
 Press Z to clear the lights. Stop, build the game and run it under
 the same user profile. Q should light both blocks again without X.
 
+## Check autosave with 512 sections
+
+Create a fresh project with `--markers` and the default first-person camera.
+The floor crosses X 0. Each of 512 sections has one stone in its last
+cell, even where the section is outside the stream radius. Keep the camera
+still. Q turns the block ahead blue (53) and X turns it pink (52).
+Alternate them and compare each color with cell (-1, 2, 3) in the
+`markers` save. It is offset 3167 in section (-1, 0, 0). Reopen in Play
+or export the same project and check the last color before pressing a key.
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

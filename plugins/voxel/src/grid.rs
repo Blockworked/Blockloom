@@ -6,6 +6,7 @@
 //! as air and ignores writes.
 
 pub(crate) mod patch;
+mod save_runs;
 mod sync;
 #[cfg(test)]
 mod wet;
@@ -2175,39 +2176,23 @@ impl Grid {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let mut pages = BTreeMap::<[i32; 3], Box<[u16; SECTION_CELLS]>>::new();
-        if self.generator.is_some() {
-            for (&cell, &material) in &self.edits {
-                pages
-                    .entry(cell.map(|c| c.div_euclid(SECTION)))
-                    .or_insert_with(|| Box::new([KEEP; SECTION_CELLS]))[local(cell)] = material;
-            }
+        let pages = if self.generator.is_some() {
+            save_runs::streamed(self)
         } else {
-            for (&chunk, data) in &self.sections {
-                pages.insert(chunk, data.unpack().into_boxed_slice().try_into().unwrap());
-            }
-        }
+            self.sections
+                .iter()
+                .map(|(&chunk, data)| Page {
+                    chunk,
+                    runs: save_runs::dense(&data.unpack()),
+                })
+                .collect()
+        };
         Snapshot {
             page_size: SECTION,
             min: self.min,
             size: self.size,
             generator: self.generator.clone(),
-            pages: pages
-                .into_iter()
-                .map(|(chunk, data)| {
-                    let mut runs = Vec::<(u16, u16)>::new();
-                    for &m in data.iter() {
-                        if let Some((count, value)) = runs.last_mut()
-                            && *value == m
-                        {
-                            *count += 1;
-                        } else {
-                            runs.push((1, m));
-                        }
-                    }
-                    Page { chunk, runs }
-                })
-                .collect(),
+            pages,
             shapes: self
                 .shapes
                 .iter()

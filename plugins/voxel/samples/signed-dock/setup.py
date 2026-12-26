@@ -244,7 +244,7 @@ def make(process, args):
         "max_pages": 12, "pages_per_tick": 4, "stream_center": [-0.5, 2, 6.5],
         "render_distance": 32, "distant_chunks": args.far, "visual_lod": args.far > 0,
         "lighting": False, "ticks": False, "persistent": True, "save_slot": "dock",
-        "edits": [] if args.grove else terrain(args.control),
+        "edits": [] if args.grove or args.markers else terrain(args.control),
     }
     if not args.control:
         settings["block_set"] = "assets/blocks/dock.blockset"
@@ -270,6 +270,16 @@ def make(process, args):
                         "entity": {"kind": "chest", "slots": 2, "stack": 4}}),
         ])
         settings["edits"].extend(["set -3 1 1 marker", "set 1 1 1 locker"])
+    if args.markers:
+        settings["blocks"].extend([
+            json.dumps({"name": "pinkblock", "id": 52, "color": "#fa0073"}),
+            json.dumps({"name": "blueblock", "id": 53, "color": "#2266ff"}),
+        ])
+        marks = [f"set {x * 32 + 31} 31 {z * 32 + 31} stone"
+                 for x in range(-16, 16) for z in range(-8, 8)]
+        settings.update(size=[1024, 64, 512], min_cell=[-512, -32, -256], seed=7,
+                        edits=marks + ["fill -4 0 -4 4 0 10 wood", "set -1 2 3 pinkblock"],
+                        save_slot="markers")
     if args.lan:
         sh("set-multiplayer", settings={"enabled": True, "max_guests": 2, "announce": False})
         settings["max_pages"] = 36
@@ -387,6 +397,11 @@ def make(process, args):
         bindings.append(("Light the seam", "I", [stroke(*lamp([-1, 1, 2]))]))
     if args.scanner:
         bindings.extend(scanner())
+    if args.markers:
+        bindings = [
+            ("Show blue", "Q", [run("set_voxel", -1, 2, 3, "blueblock")]),
+            ("Show pink", "X", [run("set_voxel", -1, 2, 3, "pinkblock")]),
+        ]
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -425,6 +440,7 @@ def main():
     parser.add_argument("--bridge", action="store_true", help="Send a courier across an editable bridge")
     parser.add_argument("--lighting", action="store_true", help="Test an embedded lamp across a seam at dusk")
     parser.add_argument("--scanner", action="store_true", help="Inspect a marker and a locker without creating records")
+    parser.add_argument("--markers", action="store_true", help="Time a visible edit with 512 saved sections")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -434,6 +450,9 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.markers and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
+                             args.scanner, args.survey, args.ticks)):
+        parser.error("The save test needs its own project: omit other fixture modes")
     if args.grove and (args.control or args.chart or args.lan or args.bridge or args.lighting or args.scanner):
         parser.error("Grove needs its own project: omit other fixture modes")
     if args.seed is not None and (not args.grove or not -(2**31) <= args.seed < 2**31):

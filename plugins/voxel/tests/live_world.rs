@@ -3,18 +3,22 @@ use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{
     native::NativeModule,
     services::HostServices,
-    storage::{BlobOp, BlobStore, DiskStore, MemoryStore},
+    storage::{BlobOp, BlobStore, DiskStore, MemoryStore, StoreLimits},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 const ID: &str = "com.blockworked.voxel";
 fn module(store: Arc<dyn BlobStore>) -> NativeModule {
+    limited_module(store, StoreLimits::default())
+}
+fn limited_module(store: Arc<dyn BlobStore>, limits: StoreLimits) -> NativeModule {
     unsafe {
         NativeModule::from_entry(
             blockloom_voxel::blockloom_plugin_entry_v1,
             BTreeSet::from([Capability::ProjectStorage, Capability::GpuCompute]),
             HostServices::new("0.0.1")
                 .with_save_store(store)
+                .with_limits(limits)
                 .for_plugin(ID),
         )
     }
@@ -33,6 +37,68 @@ fn material(module: &NativeModule, cell: [i32; 3]) -> Value {
         .call_json("get", &json!({"x":cell[0],"y":cell[1],"z":cell[2]}))
         .unwrap()
 }
+#[test]
+fn streamed_save_at_the_blob_limit_keeps_the_last_valid_slot() {
+    let settings = json!({"preset":"empty","min_cell":[-32,0,0],"size":[64,32,32],"streamed":true,
+        "blocks":[r#"{"name":"marker","id":52}"#],"stream_center":[-1,0,0],"persistent":true,"lighting":false,"ticks":false});
+    let slot = format!("{ID}/voxel/world.json");
+    let edit = |m: &NativeModule, id: u16| {
+        m.call_json("set", &json!({"x":-1,"y":0,"z":0,"material":id}))
+            .unwrap_or_else(|err| panic!("Material {id}: {err}"))
+    };
+    let control = Arc::new(MemoryStore::new());
+    let reference = module(control.clone());
+    let init = start(&reference, settings.clone());
+    assert!(
+        !init["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["effect"] == "error"),
+        "startup: {}",
+        init["effects"][0]
+    );
+    edit(&reference, 1);
+    let bytes = control.read(&slot).unwrap().unwrap();
+    edit(&reference, 52);
+    let larger = control.read(&slot).unwrap().unwrap();
+    assert_eq!(larger.len(), bytes.len() + 1);
+
+    let store = Arc::new(MemoryStore::new());
+    let max_blob_bytes = bytes.len();
+    let live = limited_module(
+        store.clone(),
+        StoreLimits {
+            max_blob_bytes,
+            ..StoreLimits::default()
+        },
+    );
+    start(&live, settings.clone());
+    edit(&live, 1);
+    assert_eq!(live.call_json("save", &json!({})).unwrap()["saved"], true);
+    assert_eq!(store.read(&slot).unwrap().unwrap(), bytes);
+    let result = edit(&live, 52);
+    let error = result["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["effect"] == "error")
+        .unwrap();
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("{max_blob_bytes} byte limit")),
+        "{message}"
+    );
+    assert_eq!(material(&live, [-1, 0, 0])["material"], 52);
+    assert!(live.call_json("save", &json!({})).is_err());
+    assert_eq!(store.read(&slot).unwrap().unwrap(), bytes);
+    live.call_json("load", &json!({})).unwrap();
+    assert_eq!(material(&live, [-1, 0, 0])["material"], 1);
+    let reopened = module(store);
+    start(&reopened, settings);
+    assert_eq!(material(&reopened, [-1, 0, 0])["material"], 1);
+}
+
 #[test]
 fn runtime_saves_survive_a_new_player_and_preview_cannot_touch_them() {
     let store = Arc::new(MemoryStore::new());
