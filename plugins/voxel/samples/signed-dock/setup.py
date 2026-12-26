@@ -240,6 +240,9 @@ def make(process, args):
             "fill 6 0 -6 7 2 -4 stone",
             "fill -6 2 -5 6 2 -5 wood",
         ])
+    if args.lighting:
+        settings.update(lighting=True, daylight=0.2)
+        settings["edits"].append("fill -4 0 0 3 0 5 stone")
     if args.simulation is not None:
         settings["simulation_chunks"] = args.simulation
     if args.detail is not None:
@@ -328,6 +331,8 @@ def make(process, args):
     if args.bridge:
         bindings = [entry for entry in bindings if entry[1] != "K"]
         bindings.append(("Cut bridge", "K", [stroke({"op": "remove", "cell": [0, 2, -5]})]))
+    if args.lighting:
+        bindings.append(("Light the seam", "I", [stroke(*lamp([-1, 1, 2]))]))
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -362,6 +367,7 @@ def main():
     parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
     parser.add_argument("--survey", action="store_true", help="Fly across signed sections and return to the dock")
     parser.add_argument("--bridge", action="store_true", help="Send a courier across an editable bridge")
+    parser.add_argument("--lighting", action="store_true", help="Test an embedded lamp across a seam at dusk")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -375,6 +381,8 @@ def main():
         parser.error("The LAN placement uses authored shapes: omit --control")
     if args.bridge and args.control:
         parser.error("The bridge uses stroke history: omit --control")
+    if args.lighting and (args.control or args.chart):
+        parser.error("The lamp uses the custom dock: omit --control and --chart")
     if args.chart and (args.control or args.lan or args.survey or args.bridge):
         parser.error("The test wall replaces the dock: omit --control, --lan, --survey and --bridge")
     if args.variation and not args.chart:

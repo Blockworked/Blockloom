@@ -57,6 +57,7 @@ pub mod palette;
 pub mod ray;
 mod regions;
 pub mod registry;
+mod relight;
 mod rigid;
 mod route;
 mod section;
@@ -317,10 +318,7 @@ pub struct World {
     /// as a bit mask (see `grid::Grid::take_dirty_tiles`). Every other
     /// pending section redraws whole.
     pub partial: BTreeMap<[i32; 3], u8>,
-    /// Chunks waiting to be lit again for a new daylight, one a frame.
-    relight: BTreeSet<[i32; 3]>,
-    /// The section being relit now, with the tiles it has left.
-    relighting: Option<([i32; 3], u8)>,
+    relight: relight::Queue,
     coverage: coverage::Coverage,
     collision_ready: BTreeMap<[i32; 3], u64>,
     collision_needed: BTreeSet<[i32; 3]>,
@@ -1028,8 +1026,7 @@ impl World {
             invocation: None,
             pending: BTreeSet::new(),
             partial: BTreeMap::new(),
-            relight: BTreeSet::new(),
-            relighting: None,
+            relight: Default::default(),
             sync: SectionSync::default(),
             navigator: navigate::Navigator::default(),
             regions: Default::default(),
@@ -1135,12 +1132,15 @@ impl World {
             let mut relight = self.settings.lighting;
             if relight {
                 let rules = light::LightRules::new(&self.registry, &self.palette);
+                let filter = |id| self.registry.get(id).and_then(|def| def.transmit);
                 relight = stepped
                     .cells
                     .iter()
                     .zip(&stepped.before)
                     .any(|(c, (old, shape))| {
-                        !rules.same_light(*old, self.grid.get(*c))
+                        let new = self.grid.get(*c);
+                        !rules.same_light(*old, new)
+                            || (self.settings.colored_sun && filter(*old) != filter(new))
                             || *shape != self.grid.shape_at(*c)
                     });
             }
@@ -1161,6 +1161,7 @@ impl World {
         self.history = Default::default();
         self.navigator = Default::default();
         self.regions.reset();
+        self.relight = Default::default();
         self.partial_mesh = None;
         self.coverage.reset();
         self.sweep_pages.clear();
@@ -1494,6 +1495,7 @@ impl World {
         for gone in self.visible.difference(&next) {
             self.coverage.evict(*gone);
             self.regions.evict(*gone);
+            self.relight.evict(*gone, self.mesh_width());
             if !self.distant.highlands {
                 self.distant.dirty(*gone);
             }
@@ -1823,31 +1825,6 @@ impl World {
         self.grid.lod_samples()
     }
 
-    /// Meshes every dirty section and says what the game should now draw.
-    /// Nearest pages first, at most `pages_per_tick` per call. Portable
-    /// infinite cube worlds process one 8-cell mesh tile per call.
-    /// An edit changes light up to 15 cells away, and the sky's shadow all
-    /// the way down, so lit worlds remesh the neighbours and every chunk below them.
-    fn light_reach(&self, dirty: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
-        let (first, last) = self.grid.section_bounds();
-        let bounded = self.settings.preset != "infinite";
-        let mut out = BTreeSet::new();
-        for c in dirty {
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    for y in first[1]..=c[1] + 1 {
-                        let n = [c[0] + dx, y, c[2] + dz];
-                        if bounded && (0..3).any(|a| n[a] < first[a] || n[a] >= last[a]) {
-                            continue;
-                        }
-                        out.insert(n);
-                    }
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
     /// Queues sections for meshing, each with the tiles it needs. A section
     /// already queued whole stays whole.
     fn queue_tiles(&mut self, dirty: Vec<([i32; 3], u8)>) {
@@ -1864,63 +1841,6 @@ impl World {
         }
     }
 
-    /// Queues one more tile of the sections waiting to be relit. Frames call
-    /// this, so relighting costs one tile a frame, not a section.
-    fn relight_step(&mut self) {
-        if self.relighting.is_none()
-            && let Some(chunk) = self
-                .relight
-                .iter()
-                .find(|c| !self.pending.contains(*c) || self.partial.contains_key(*c))
-                .copied()
-        {
-            self.relight.remove(&chunk);
-            self.relighting = Some((chunk, grid::ALL_TILES));
-        }
-        if let Some((chunk, left)) = self.relighting {
-            let tile = 1 << left.trailing_zeros();
-            self.queue_tiles(vec![(chunk, tile)]);
-            self.relighting = Some((chunk, left & !tile)).filter(|(_, left)| *left != 0);
-        }
-    }
-
-    /// Tiles still waiting to be relit.
-    fn relighting(&self) -> usize {
-        self.relight.len() * 8
-            + self
-                .relighting
-                .map_or(0, |(_, left)| left.count_ones() as usize)
-    }
-
-    /// Sections whose sun rays cross the dirty ones, which a tinting edit
-    /// can recolor far past the light's own reach.
-    fn sun_reach(&self, dirty: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
-        let sun = self.settings.sun_direction.map(|c| c as f32);
-        let len = sun.iter().map(|c| c * c).sum::<f32>().sqrt();
-        if !len.is_finite() || len <= 1e-6 || sun[1] >= 0.0 || self.registry.filters().is_empty() {
-            return dirty;
-        }
-        let (first, last) = self.grid.section_bounds();
-        let bounded = self.settings.preset != "infinite";
-        let mut out: BTreeSet<[i32; 3]> = dirty.iter().copied().collect();
-        let reach = light::SUN_REACH + SECTION as f32;
-        for c in dirty {
-            for corner in 0..8 {
-                let p = [0, 1, 2].map(|a| ((c[a] + (corner >> a & 1)) * SECTION) as f32);
-                let mut t = 0.0;
-                while t <= reach {
-                    let n = [0, 1, 2]
-                        .map(|a| ((p[a] + sun[a] / len * t) / SECTION as f32).floor() as i32);
-                    if !(bounded && (0..3).any(|a| n[a] < first[a] || n[a] >= last[a])) {
-                        out.insert(n);
-                    }
-                    t += SECTION as f32 / 4.0;
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
     pub fn packed_terrain(&self) -> bool {
         cfg!(feature = "engine")
             && self.settings.packed_terrain
@@ -1935,7 +1855,7 @@ impl World {
             && self.grid.plain_cubes()
     }
 
-    fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+    fn take_dirty_tiles(&mut self, relight: bool) -> Vec<([i32; 3], u8)> {
         let bounds = self.grid.dirty_bounds().map(|(lo, hi)| {
             let pad = i32::from(self.surface == Surface::Smooth);
             (lo.map(|c| c - pad), hi.map(|c| c + pad))
@@ -1948,6 +1868,9 @@ impl World {
         self.coverage
             .invalidate(&dirty, bounds, sites.as_deref(), self.grid.revision());
         self.changed_regions(&dirty, bounds, sites.as_deref());
+        if relight && !dirty.is_empty() {
+            self.relight_affected(bounds, sites.as_deref());
+        }
         dirty
     }
 
@@ -1957,24 +1880,7 @@ impl World {
 
     fn collect_changes(&mut self, relight: bool) {
         self.invalidate_lod_changes();
-        let dirty = self.take_dirty_tiles();
-        if relight && !dirty.is_empty() {
-            // The tiles an edit reached redraw now with fresh light. Light
-            // also spreads past them, so the rest of those sections and the
-            // ones the change can reach relight over the next frames, one a
-            // frame (study 034).
-            let edited: Vec<_> = dirty.iter().map(|(c, _)| *c).collect();
-            for chunk in self.light_reach(edited) {
-                self.relight.insert(chunk);
-            }
-            if self.settings.colored_sun && !self.registry.filters().is_empty() {
-                // A tint can move far along sun rays: those sections relight too.
-                let edited: Vec<_> = dirty.iter().map(|(c, _)| *c).collect();
-                for chunk in self.sun_reach(edited) {
-                    self.relight.insert(chunk);
-                }
-            }
-        }
+        let dirty = self.take_dirty_tiles(relight);
         if self
             .partial_mesh
             .as_ref()
@@ -1992,10 +1898,6 @@ impl World {
             self.partial.clear();
             return;
         }
-        // A section queued whole will be lit anyway; one queued for a few
-        // tiles still needs the rest relit, on a later frame.
-        self.relight
-            .retain(|c| !self.pending.contains(c) || self.partial.contains_key(c));
         if self.settings.streamed {
             self.pending.retain(|c| self.visible.contains(c));
         }
@@ -2082,8 +1984,20 @@ impl World {
                 true
             });
         }
-        if work.is_empty() {
-            effects.extend(self.release_fragments());
+        let allow_light = handoff.is_none() && self.take_light_budget(work.len());
+        let colors = self.color_work(allow_light);
+        effects.extend(self.draw_sections(work, colors));
+        effects.extend(self.release_fragments());
+        effects
+    }
+
+    fn draw_sections(
+        &mut self,
+        work: Vec<[i32; 3]>,
+        colors: BTreeMap<[i32; 3], u64>,
+    ) -> Vec<Value> {
+        let mut effects = Vec::new();
+        if work.is_empty() && colors.is_empty() {
             return effects;
         }
         let packed = self.packed_terrain();
@@ -2100,25 +2014,27 @@ impl World {
             .texture_arrays
             .then(|| self.registry.texture_layers())
             .filter(|l| !l.is_empty() && l.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS);
-        for chunk in work {
-            let sliced = cfg!(target_arch = "wasm32")
-                && self.settings.preset == "infinite"
-                && self.surface == Surface::Cubes;
-            let tile_width = if sliced { MESH_TILE / 2 } else { MESH_TILE };
-            let tiles_per_axis = SECTION / tile_width;
-            let tile_count = tiles_per_axis.pow(3) as usize;
-            let (start, mut names) = self
-                .partial_mesh
-                .take()
-                .filter(|(c, _, _)| *c == chunk)
-                .map_or_else(|| (0, BTreeSet::new()), |(_, start, names)| (start, names));
-            // An edit redraws only the tiles it reached (study 034), GPU
-            // meshed or not: GPU buffers are kept per tile.
-            let tiles = match self.partial.remove(&chunk) {
-                Some(tiles) if !sliced => tiles,
-                _ => grid::ALL_TILES,
+        let tile_width = self.mesh_width();
+        let tiles_per_axis = SECTION / tile_width;
+        let tile_count = tiles_per_axis.pow(3) as usize;
+        let geometry = work.into_iter().map(|chunk| (chunk, None));
+        let colors = colors.into_iter().map(|(chunk, mask)| (chunk, Some(mask)));
+        for (chunk, visual) in geometry.chain(colors) {
+            let sliced = visual.is_none() && tile_width < MESH_TILE;
+            let (start, mut names) = if sliced {
+                self.partial_mesh
+                    .take()
+                    .filter(|(c, _, _)| *c == chunk)
+                    .map_or_else(|| (0, BTreeSet::new()), |(_, start, names)| (start, names))
+            } else {
+                (0, BTreeSet::new())
             };
-            if tiles != grid::ALL_TILES {
+            let tiles = visual.unwrap_or_else(|| {
+                let mask = self.partial.remove(&chunk).unwrap_or(grid::ALL_TILES);
+                if sliced { u64::MAX } else { u64::from(mask) }
+            });
+            let whole = visual.is_none() && (sliced || tiles == u64::from(grid::ALL_TILES));
+            if !whole && visual.is_none() {
                 let redrawn: Vec<String> = (0..8)
                     .filter(|i| tiles & (1 << i) != 0)
                     .map(|i| {
@@ -2145,7 +2061,7 @@ impl World {
             // light their own, which is cheaper. A streamed section with
             // nothing solid meshes no tile, so it lights nothing either.
             // Loaded first, so what the field and the meshes read is the page.
-            if self.settings.streamed {
+            if visual.is_none() && self.settings.streamed {
                 let start = self.trace.start();
                 self.grid.load_page(chunk);
                 self.trace.paging += trace::elapsed(start);
@@ -2157,17 +2073,15 @@ impl World {
                 || self
                     .grid
                     .loaded_region_has_solid(section_base, section_extent);
-            let field = lit
-                .filter(|_| tiles == grid::ALL_TILES && draws)
-                .map(|rules| {
-                    light::LightField::profiled(
-                        &self.grid,
-                        rules,
-                        chunk.map(|c| c * SECTION),
-                        [SECTION; 3],
-                        self.trace.enabled.then_some(&mut self.trace.light),
-                    )
-                });
+            let field = lit.filter(|_| whole && draws).map(|rules| {
+                light::LightField::profiled(
+                    &self.grid,
+                    rules,
+                    chunk.map(|c| c * SECTION),
+                    [SECTION; 3],
+                    self.trace.enabled.then_some(&mut self.trace.light),
+                )
+            });
             let colored = self.settings.colored_sun && !filters.is_empty();
             let measure = self.trace.enabled;
             let mut tint_ms = 0.;
@@ -2204,7 +2118,7 @@ impl World {
             // still draw.
             let old_buffers = if start != 0 {
                 Vec::new()
-            } else if tiles == grid::ALL_TILES {
+            } else if whole {
                 self.gpu_buffers.remove(&chunk).unwrap_or_default()
             } else {
                 let kept = self.gpu_buffers.remove(&chunk).unwrap_or_default();
@@ -2221,10 +2135,7 @@ impl World {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
             }
-            if !sliced {
-                self.pending.remove(&chunk);
-            }
-            if start == 0 && self.surface == Surface::Cubes && !packed {
+            if visual.is_none() && start == 0 && self.surface == Surface::Cubes && !packed {
                 effects.push(self.cull_cells(chunk, &rules));
             }
             let mut next = start;
@@ -2239,9 +2150,16 @@ impl World {
                         if !sliced && tiles & (1 << index) == 0 {
                             continue;
                         }
-                        let publication = self.coverage.submit(chunk, index, self.grid.revision());
+                        let publication = if visual.is_none() {
+                            self.coverage.submit(chunk, index, self.grid.revision())
+                        } else {
+                            0
+                        };
                         let tile = [x, y, z];
                         let base = [0, 1, 2].map(|a| chunk[a] * SECTION + tile[a] * tile_width);
+                        if lit.is_some() {
+                            self.relight.forget(base);
+                        }
                         let extent =
                             [0, 1, 2].map(|a| (self.grid.max()[a] - base[a]).clamp(0, tile_width));
                         if extent.contains(&0) {
@@ -2266,7 +2184,7 @@ impl World {
                             // can mean generating the next page, goes unread.
                             continue;
                         }
-                        let tile_field = lit.filter(|_| tiles != grid::ALL_TILES).map(|rules| {
+                        let tile_field = lit.filter(|_| !whole).map(|rules| {
                             light::LightField::profiled(
                                 &self.grid,
                                 rules,
@@ -2326,6 +2244,9 @@ impl World {
                             .collect(),
                         };
                         self.trace.meshing += trace::elapsed(began);
+                        if lit.is_some() && !packed && !groups.is_empty() {
+                            self.relight.publish(base, self.grid.revision());
+                        }
                         for ((glow, texture), group) in groups {
                             // Keep mesh names stable while storage uses larger sections.
                             let name =
@@ -2359,7 +2280,12 @@ impl World {
                             } else {
                                 None
                             };
-                            let shape_revision = {
+                            let shape_revision = if visual.is_some() {
+                                let Some(&revision) = self.tile_shape_revs.get(&name) else {
+                                    continue;
+                                };
+                                revision
+                            } else {
                                 let rev = self.tile_shape_revs.entry(name.clone()).or_insert(0);
                                 *rev = if publication == 0 {
                                     *rev + 1
@@ -2424,6 +2350,9 @@ impl World {
                 }
             }
             self.trace.tint += tint_ms;
+            if visual.is_some() {
+                continue;
+            }
             if sliced && next < tile_count {
                 self.published
                     .entry(chunk)
@@ -2448,161 +2377,12 @@ impl World {
                 self.published.insert(chunk, names);
             }
         }
-        effects.extend(self.flush_paint());
-        effects.extend(self.release_fragments());
         effects
     }
 
-    /// Visual-only remesh for cosmetic paint tiles. Never touches `pending`,
-    /// `collision_ready`, `relight`, `ticks`, or `shape_revision`, so the host
-    /// swaps mesh+material in place while leaving the Rapier collider intact.
     fn flush_paint(&mut self) -> Vec<Value> {
-        let dirty = self.grid.take_paint_dirty_tiles();
-        if dirty.is_empty() || self.surface != Surface::Cubes || self.packed_terrain() {
-            return Vec::new();
-        }
-        let mut effects = Vec::new();
-        let rules = light::LightRules::new(&self.registry, &self.palette);
-        let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
-        let levels = water::Levels::new(&self.registry);
-        let family = self.registry.families();
-        let looks = self.registry.looks_at(self.seed);
-        let looks = (!looks.is_empty()).then_some(looks);
-        let array = (self.settings.texture_arrays && self.surface == Surface::Cubes)
-            .then(|| self.registry.texture_layers())
-            .filter(|l| !l.is_empty() && l.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS);
-        let sliced = cfg!(target_arch = "wasm32")
-            && self.settings.preset == "infinite"
-            && self.surface == Surface::Cubes;
-        let tile_width = if sliced { MESH_TILE / 2 } else { MESH_TILE };
-        let tiles_per_axis = SECTION / tile_width;
-        let lit = self.settings.lighting.then_some(&rules);
-        let sun = self.settings.sun_direction.map(|c| c as f32);
-        let filters = self.registry.filters();
-        let colored = self.settings.colored_sun && !filters.is_empty();
-        let packed = self.packed_terrain();
-        for (chunk, tile_mask) in dirty {
-            self.distant.dirty(chunk);
-            // Never publish orphan cosmetic meshes for sections that have not
-            // been meshed or were already evicted.
-            if !self.published.contains_key(&chunk) {
-                continue;
-            }
-            for z in 0..tiles_per_axis {
-                for y in 0..tiles_per_axis {
-                    for x in 0..tiles_per_axis {
-                        let index = ((z * tiles_per_axis + y) * tiles_per_axis + x) as usize;
-                        if !sliced && tile_mask & (1 << index) == 0 {
-                            continue;
-                        }
-                        let base =
-                            [0, 1, 2].map(|a| chunk[a] * SECTION + [x, y, z][a] * tile_width);
-                        let extent =
-                            [0, 1, 2].map(|a| (self.grid.max()[a] - base[a]).clamp(0, tile_width));
-                        if extent.contains(&0) {
-                            continue;
-                        }
-                        let origin =
-                            [0, 1, 2].map(|a| self.origin[a] + base[a] as f32 * self.voxel);
-                        let tile_field = lit.map(|rules| {
-                            light::LightField::compute(&self.grid, rules, base, extent)
-                        });
-                        let tile_tint = tile_field.as_ref().and_then(|f| {
-                            colored.then(|| {
-                                light::SunTint::compute(
-                                    &self.grid, &rules, &filters, f, daylight, sun, base, extent,
-                                )
-                            })
-                        });
-                        let shading = mesher::Shading {
-                            light: tile_field.as_ref().map(|f| (f, daylight)),
-                            rules: Some(&rules),
-                            array: array.as_deref(),
-                            texture_seed: (self.worldgen.highlands()
-                                && array.is_some()
-                                && looks.is_none())
-                            .then(|| worldgen::seed32(self.seed)),
-                            family: Some(&family),
-                            looks: looks.as_ref(),
-                            sun: tile_tint.as_ref(),
-                            water: (!levels.is_empty()).then_some(&levels),
-                            candidates: None,
-                            ambient: None,
-                            paint: None,
-                        };
-                        let groups = mesher::mesh_region_with(
-                            &self.grid,
-                            &self.palette,
-                            Some(&self.registry),
-                            shading,
-                            base,
-                            extent,
-                            self.voxel,
-                        );
-                        for ((glow, texture), group) in groups {
-                            let name =
-                                chunk_name(base.map(|c| c / tile_width), glow, texture.as_deref());
-                            let emission = glow
-                                .and_then(|m| self.palette.get(m))
-                                .filter(|m| m.emission > 0.0)
-                                .map(|m| m.color.map(|c| c * m.emission));
-                            let blend = match group.layer {
-                                registry::Layer::Opaque => MeshBlend::Opaque,
-                                registry::Layer::Cutout => MeshBlend::Cutout,
-                                registry::Layer::Translucent => MeshBlend::Translucent,
-                            };
-                            let arrayed = texture.as_deref() == Some(mesher::ARRAY);
-                            // Reuse existing shape_revision so host swaps visuals only.
-                            let shape_revision =
-                                *self.tile_shape_revs.entry(name.clone()).or_insert(1);
-                            let mesh = MeshData {
-                                name: name.clone(),
-                                positions: group.positions,
-                                normals: group.normals,
-                                colors: group.colors,
-                                indices: group.indices,
-                                origin,
-                                emission,
-                                roughness: 0.9,
-                                transition_ms: 0,
-                                collider: self.solid
-                                    && glow
-                                        .and_then(|m| self.registry.get(m))
-                                        .is_none_or(|d| d.collide),
-                                collider_kind: ColliderKind::Terrain,
-                                collider_boxes: Vec::new(),
-                                member: Some(MeshMember {
-                                    incarnation: self.coverage.epoch.max(1),
-                                    shape_revision,
-                                    grid_origin: [0.0; 3],
-                                    sockets: BTreeMap::new(),
-                                    center_of_mass: None,
-                                }),
-                                blend,
-                                texture_layers: if arrayed {
-                                    array.clone().unwrap_or_default()
-                                } else {
-                                    Vec::new()
-                                },
-                                layers: group.layers,
-                                uvs: group.uvs,
-                                texture: group.texture.filter(|_| !arrayed),
-                                gpu: None,
-                                body: None,
-                                cull_cell: Some(base.map(|c| c.div_euclid(visibility::TILE))),
-                            };
-                            effects.push(terrain_effect(&mesh, group.tile_texture));
-                            if packed || self.lod_publisher.active {
-                                effects.push(
-                                    json!({"effect":"mesh_visibility","name":name,"visible":false}),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        effects
+        let colors = self.color_work(false);
+        self.draw_sections(Vec::new(), colors)
     }
 
     /// Validates whether `cell` is eligible for non-destructive cosmetic paint.
@@ -4369,12 +4149,7 @@ impl Plugin for Voxel {
                 // Relighting everything at once would stall a frame, so the
                 // stream hook takes one tile a frame.
                 if relight {
-                    if world.settings.streamed {
-                        world.distant.relight();
-                        world.relight.extend(&world.visible);
-                    } else {
-                        world.relight.extend(world.grid.section_addresses());
-                    }
+                    world.relight_all();
                 }
                 world.relight_step();
                 let effects = world.flush();
@@ -4395,15 +4170,10 @@ impl Plugin for Voxel {
                     && dir != world.settings.sun_direction;
                 world.settings.sun_direction = dir;
                 if relight {
-                    if world.settings.streamed {
-                        world.distant.relight();
-                        world.relight.extend(&world.visible);
-                    } else {
-                        world.relight.extend(world.grid.section_addresses());
-                    }
+                    world.relight_all();
                 }
                 let effects = world.flush();
-                Ok(json!({"effects":effects,"relighting":world.relight.len()}))
+                Ok(json!({"effects":effects,"relighting":world.relighting()}))
             }
             "hook.tick" => {
                 let Some(world) = &mut self.world else {
@@ -4721,12 +4491,13 @@ impl Plugin for Voxel {
                     && world.coverage.ready(tile, (at, at), &mut |req| {
                         host.call_json("world.mesh_installation", req).ok()
                     });
+                let light = world.light_status(at);
                 Ok(
                     json!({"tile":tile,"section":page,"revision":world.grid.revision(),
                     "collision":world.coverage.status(tile),"ready":ready,
                     "fixed_readback":world.coverage.epoch != 0,"stream_frame":world.stream_frame,
-                    "pending":world.pending.contains(&page),"relight":world.relight.contains(&page)
-                        || world.relighting.is_some_and(|(p,_)| p==page)}),
+                    "pending":world.pending.contains(&page),"relight":!light["queued"].is_null(),
+                    "light":light}),
                 )
             }
             "collision_ready" => {
@@ -5216,7 +4987,7 @@ mod lighting_tests {
     }
 
     /// Every mesh the world draws, by name, after applying `effects`.
-    fn apply(drawn: &mut BTreeMap<String, Value>, effects: Vec<Value>) {
+    pub(crate) fn apply(drawn: &mut BTreeMap<String, Value>, effects: Vec<Value>) {
         for effect in effects {
             let name = effect["name"].as_str().unwrap_or_default().to_string();
             match effect["effect"].as_str() {

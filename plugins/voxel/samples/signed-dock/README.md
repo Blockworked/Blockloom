@@ -130,6 +130,21 @@ K replaces the usual two-hole test in this scene. The movement uses
 script handles the color. On a new run the courier resets to the left,
 and the bridge keeps its saved state. Use a fresh project for a clean run.
 
+## Light the seam
+
+Use `--lighting --camera first --far 6` for a stone floor at dusk.
+Stay at the starting view. I puts a carved lamp with 96 wet subcells
+on the last block left of the seam. U removes it, Y restores it and
+U clears it again. Repeat with J to place it one block farther left.
+The stone on both sides should brighten and darken together. Use
+`--bridge` too to see the courier react to the same edits.
+
+For the 960 by 720 standalone view, sample the floor at x = 419 to
+445 and 620 to 649, y = 620 to 648. Measure from the top left of the
+game, excluding the window frame. Compare each patch with its own
+midpoint between lit and unlit brightness. Check for samples in which
+only one side crossed its midpoint. Record the largest sample interval.
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

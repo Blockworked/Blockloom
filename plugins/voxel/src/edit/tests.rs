@@ -86,7 +86,7 @@ fn reject_late_failure_without_loading_or_publishing_anything() {
     assert_eq!(w.grid.revision(), revision);
     assert_eq!(w.checkpoint(), before);
     assert!(
-        w.partial.is_empty() && w.pending.is_empty() && w.events.is_empty() && w.relight.is_empty()
+        w.partial.is_empty() && w.pending.is_empty() && w.events.is_empty() && w.relighting() == 0
     );
     assert!(w.grid.take_dirty_tiles().is_empty() && w.history.undo.is_empty());
 }
@@ -94,6 +94,7 @@ fn reject_late_failure_without_loading_or_publishing_anything() {
 #[test]
 fn batch_crosses_seam_once_and_replays_after_eviction() {
     let mut w = dock(true);
+    w.regions.active = true;
     let empty = w.checkpoint();
     let batch = json!([
         {"op":"box","cell":[2,5,4],"end":[-2,4,2],"material":"stone"},
@@ -105,8 +106,12 @@ fn batch_crosses_seam_once_and_replays_after_eviction() {
     assert_eq!(result["changed"], 31);
     assert_eq!(result["bounds"], json!([[-2, 4, 2], [2, 6, 4]]));
     assert_eq!(result["tiles"], json!([[-1, 0, 0], [0, 0, 0]]));
-    assert_eq!(result["effects"].as_array().unwrap().len(), 2);
-    assert_eq!(result["effects"][1]["name"], "voxel_edit");
+    assert_eq!(
+        result["effects"],
+        json!([{"effect":"event","name":"voxel_edit",
+        "args":[result["edit"],result["direction"],result["revision"],31]}])
+    );
+    assert_eq!(w.regions.pending(), 2);
     assert_eq!(w.pending.len(), 2);
     assert_eq!(w.partial.len(), 2);
     assert_eq!(w.grid.shape_name([-1, 6, 3]), "dock:corner east");

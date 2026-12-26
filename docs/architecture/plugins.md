@@ -649,12 +649,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and starts the flood at the first clear cells in shadow. Block emitters
   use a separate queue. Native mesh traces include the field setup, gather,
   initial levels, seed count and time, both floods, sun tint and meshing.
-  A face takes the light of
-  the cell it faces, `daylight` dims only the sky, and an edit remeshes the
-  neighbouring chunks and every chunk below them (a block tick that changes
-  no light, such as growth or water levels, remeshes only its own chunk).
-  `set_daylight` (op `daylight`) relights at run time one chunk a stream
-  frame, and only when the 0-15 step changes.
+  A face takes the light of the cell it faces. `daylight` dims only
+  the sky. `relight.rs` queues published tiles within reach of a changed
+  source, column shadow or sun ray. Edits coalesce to the latest source
+  revision and light sequence. Eviction or generation change drops old
+  requests. `set_daylight` relights when the 0 to 15 step changes. The
+  stream hook can spend a spare page slot on one color tile. Paint and
+  lighting share this mesh path and reuse the installed collision.
 
   LAN hosts poll `sync.sections {generation, since}` for changed pages.
   Each record has a signed address, revision, material runs and the page's

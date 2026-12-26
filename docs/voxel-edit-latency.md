@@ -52,10 +52,9 @@ section. Same bench:
 
 ## Lit worlds
 
-A lit edit now redraws only its tiles, each with its own light field, in
-the answer. Light reaches further, so the rest of those sections and every
-section the change can light queue for relighting, and the stream hook
-redraws one tile of them a frame. Nightfall relights a tile a frame too.
+A lit edit redraws its tiles, each with its own light field. The first
+version queued whole sections below the edit and around it, then
+redrew one tile per frame. The measurements below cover that version.
 After the queue drains the meshes match a full redraw exactly (unit test
 `a_lit_edit_draws_its_tiles_now_and_relights_the_rest_to_match_a_full_redraw`).
 
@@ -66,6 +65,20 @@ After the queue drains the meshes match a full redraw exactly (unit test
 | cubes, lit | six edits, one frame | 42.5 | | 12 | 672 KB |
 
 Mini-survival sample nightfall: 14 ms a frame before, 4 ms now.
+
+### Relighting drawn tiles
+
+The queue now contains only tiles with published faces. A later edit
+can replace an older request, a geometry update satisfies it and
+moving away retires it. The signed roof and lamp checks and the Linux
+frame observations are in [VOXEL verification](voxel-roadmap.md#relighting).
+
+With the column skylight queue and scoped redraw on a Core Ultra 9
+275HX, the release cave test measured 2.62 ms median and 2.97 ms p95
+for a lit carve mid-tile. At the section edge it took 11.11 and
+11.63 ms. Six edits cost 16.28 ms median and 16.40 ms p95. The
+measurements cover the immediate answers through the plugin boundary.
+Follow-up color work runs on streaming hooks.
 
 
 ## Packed mesh answers

@@ -222,6 +222,7 @@ pub struct LightField {
 }
 
 impl LightField {
+    #[cfg(test)]
     pub fn compute(grid: &Grid, rules: &LightRules, base: [i32; 3], extent: [i32; 3]) -> Self {
         Self::profiled(grid, rules, base, extent, None)
     }

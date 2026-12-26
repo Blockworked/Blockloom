@@ -71,6 +71,7 @@ impl World {
             ("far_cancelled", distant.cancelled as f64),
             ("viewer_ms", request),
             ("relight_ms", light),
+            ("relight_tiles", self.relighting() as f64),
             ("near_ms", near),
             ("near_page_ms", self.trace.paging),
             ("near_mesh_ms", self.trace.meshing),

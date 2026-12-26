@@ -79,6 +79,14 @@ mesh may still be on screen. History holds up to 32 steps or 4096 changed
 cells in this run. A checkpoint saves results, including assigned source
 IDs and the high water mark in version 6. Restoring starts fresh history.
 
+For a lit world, `tile_status.light` gives the generation, base cell
+and width of the lighting tile. `published` and `queued` each give
+the cell `revision` and light `sequence`, or null. The sequence can
+advance when the sun changes without a cell edit. Compare values in
+the same generation. `relight` is true while this tile has deferred
+color work. A mesh rebuild also samples current lighting. Publication
+means VOXEL emitted the mesh. Use the renderer trace for display time.
+
 ## React to local terrain changes
 
 Use **when voxel regions change** for changes to loaded terrain, including

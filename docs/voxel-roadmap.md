@@ -641,3 +641,38 @@ and 10.22 / 7.14 ms for the two heights. For the portable comparison set
 module files. In the local wasmi host 64 roof edits matched exactly,
 with p95 of 66.42 / 44.73 ms. These measurements cover plugin calls.
 Use a player trace to measure rendered frames.
+
+## Relighting
+
+Run `cargo test --locked -p blockloom-voxel --lib -- relight::`.
+One block at (-2, 32776, 8) in a 65,536-cell-tall world queued
+49,296 tiles with the section queue. Two tiles have faces below it.
+Both now redraw in two updates with three pages still resident. Their
+collider revisions and readiness stay fixed. Other tests cover a
+full page budget, repeated source changes, eviction, signed extremes,
+paint with GPU quads, and the patch cast by a falling glass filter.
+
+Use [the signed dock](../plugins/voxel/samples/signed-dock/README.md#light-the-seam)
+with `--lighting --bridge --camera first --far 6`. Linux development
+packages `dbd4e148efa1` and `2d30d32d2a8f` used exported players
+`f740cf94c423` and `b81d28184542`. Both used the same skylight
+calculation. The second used the tile queue. GPUI Play saved the lamp
+at (-1, 1, 2) with part 1 and 96 wet subcells. Undo removed it. Each
+export ran two cycles of placement, undo, redo and undo at each site.
+
+| Placement | Queue | Samples with split lighting | Fields | Total near work | Peak near work |
+| --- | --- | ---: | ---: | ---: | ---: |
+| I, x = -1 | Section | 0 / 1252 | 176 | 1186 ms | 8.01 ms |
+| I, x = -1 | Tile | 0 / 1366 | 48 | 106 ms | 8.94 ms |
+| J, x = -2 | Section | 784 / 1330 | 168 | 1153 ms | 4.27 ms |
+| J, x = -2 | Tile | 0 / 1373 | 48 | 87 ms | 4.87 ms |
+
+Near work sums `near_ms` over 880 updates starting at the first
+edit. The tile queue did more work in the busiest update. Its
+largest deferred count was four. The old J run left one patch dark
+or bright for 0.927 to 0.955 seconds on each toggle. The longest
+interval between captures with the new queue was 13.69 ms. These
+are sampled display checks at 960 by 720 on the RTX 5080 Laptop
+GPU, with nine resident pages. The camera height varied by less
+than 0.00011 units. After undo the grid contents matched. The next
+part ID advanced to keep retired IDs unavailable.
