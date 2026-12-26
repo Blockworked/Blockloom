@@ -563,23 +563,30 @@ pub fn cross(
     doors
         .contacts
         .readback(&world.joints.impulse_joints, &world.rigidbody_set.bodies);
+    // Scan body kinds together. Only a crossing needs mutable poses and velocities.
+    let mut crossings = Vec::new();
+    for (kinds, _, entities, poses, previous, _) in bodies
+        .contiguous_iter()
+        .expect("doorway components use table storage")
+    {
+        for (i, &kind) in kinds.iter().enumerate() {
+            if kind == rp::RigidBody::Fixed {
+                continue;
+            }
+            let from = previous[i].0.translation;
+            let delta = poses[i].translation - from;
+            let length = delta.length();
+            if length > 0.
+                && let Some((distance, map)) = doors.exit(from, delta / length, length)
+                && distance < length
+            {
+                crossings.push((entities[i], map));
+            }
+        }
+    }
     let mut moved = Vec::new();
-    for (kind, handle, entity, mut pose, mut previous, velocity) in &mut bodies {
-        if *kind == rp::RigidBody::Fixed {
-            continue;
-        }
-        let from = previous.0.translation;
-        let delta = pose.translation - from;
-        let length = delta.length();
-        if length <= 0. {
-            continue;
-        }
-        let Some((distance, map)) = doors.exit(from, delta / length, length) else {
-            continue;
-        };
-        if distance >= length {
-            continue;
-        }
+    for (entity, map) in crossings {
+        let (_, handle, _, mut pose, mut previous, velocity) = bodies.get_mut(entity).unwrap();
         doors.crossed.insert(entity, as_pose(map));
         *pose = mapped(*pose, map);
         previous.0 = *pose;

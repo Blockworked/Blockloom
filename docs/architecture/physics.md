@@ -687,8 +687,14 @@ floor, a shared split floor and a turned split floor with a stationary
 kinematic copy. The release gate allows 1.15 times either reference's
 median step cost. It measures Rapier alone, excluding Bevy synchronization.
 
+The runtime probes time synchronization alone, then measure the physics
+schedule from sync through contact delivery. The floor comparison runs
+with 0 and 1,024 distant boxes. A separate scene keeps 1, 16 or 64 pairs
+awake across the opening. Run the probes on one test thread and compare
+the same build profile.
+
 ```sh
 cargo test --release -p blockloom-physics-probes --test doorway_3d -- --test-threads=1 --nocapture
 cargo test -p blockloom-runtime --lib doorways3
-cargo test -p blockloom-runtime --lib doorway_3d_sync_cost -- --ignored --nocapture
+cargo test -p blockloom-runtime --lib doorways3::cost:: -- --ignored --test-threads=1 --nocapture
 ```

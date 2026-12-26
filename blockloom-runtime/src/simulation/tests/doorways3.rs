@@ -1,3 +1,4 @@
+mod cost;
 mod queries;
 
 use super::*;
@@ -1582,45 +1583,6 @@ fn a_glancing_hit_late_in_the_arc_transfers_an_impulse_only_on_contact() {
             (delta - v * after).length() < 0.001,
             "v {v:?} delta {delta:?} {hit:?}"
         );
-    }
-}
-
-#[test]
-#[ignore = "timing probe, run alone with --ignored --nocapture"]
-fn doorway_3d_sync_cost() {
-    use std::time::Instant;
-    for count in [0, 128, 1024] {
-        let mut p = split_floor();
-        for i in 0..count {
-            let y = ((i % 32) as f32 - 16.) * 0.18;
-            let z = ((i / 32) as f32 - 16.) * 0.18;
-            p.add_actor(cuboid(
-                &format!("tile{i}"),
-                [-6., y, z],
-                [0.15; 3],
-                BodyKind::Static,
-            ));
-        }
-        let mut app = run(p);
-        app.update();
-        let mut schedule = Schedule::default();
-        schedule.add_systems(crate::doorways3::sync);
-        let world = app.world_mut();
-        schedule.run(world);
-        let mut samples = Vec::new();
-        for _ in 0..21 {
-            let start = Instant::now();
-            for _ in 0..50 {
-                schedule.run(world);
-            }
-            samples.push(start.elapsed().as_secs_f64() * 1e6 / 50.);
-        }
-        samples.sort_by(f64::total_cmp);
-        eprintln!(
-            "{count} distant boxes, median 3D sync {:.2} us",
-            samples[10]
-        );
-        assert_eq!(world.query::<&DoorProxy>().iter(world).count(), 2);
     }
 }
 
