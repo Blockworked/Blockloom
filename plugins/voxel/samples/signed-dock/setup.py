@@ -2,11 +2,13 @@
 """Create a new signed-coordinate test project from a sealed VOXEL package."""
 
 import argparse
+import copy
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import uuid
 
 PLUGIN = "com.blockworked.voxel"
 HERE = Path(__file__).resolve().parent
@@ -85,6 +87,70 @@ def terrain(control):
     return edits
 
 
+def guest(walker, seat, x, color):
+    player = copy.deepcopy(walker)
+    player["id"] = uuid.uuid4().hex
+    player["name"] = f"Walker {seat + 1}"
+    player["components"] = [c for c in player["components"]
+                            if c["component"] not in ("Camera", "PlayerCamera")]
+    parts = {c["component"]: c for c in player["components"]}
+    spawn = [x, 2.08, 6.5]
+    parts["Place"]["placement"]["position"] = spawn
+    parts["Look"]["visual"]["color"] = color
+    parts["Render"]["visible"] = False
+    parts["CharacterController"]["controller"]["id"] = uuid.uuid4().hex
+    parts["CharacterMotor"]["motor"].update(id=uuid.uuid4().hex, player=seat)
+
+    def on(y, event, *steps):
+        hat = {"type": event}
+        if event != "WhenStarted":
+            hat["player"] = str(seat + 1)
+        return {"id": uuid.uuid4().hex, "x": 0, "y": y,
+                "instructions": [{"id": uuid.uuid4().hex, "kind": k} for k in (hat, *steps)]}
+
+    def enable(kind, active):
+        return {"type": kind, "property": "Enabled", "value": slot(int(active))}
+
+    # Keep the authored motor assigned to the guest camera. Disable idle seats during Play.
+    player["strands"] = [
+        on(0, "WhenStarted", enable("SetMotor", False), enable("SetController", False)),
+        on(300, "WhenPlayerJoins", {"type": "GoTo", **dict(zip("xyz", map(slot, spawn)))},
+           enable("SetController", True), enable("SetMotor", True),
+           {"type": "SetVisible", "visible": True}),
+        on(740, "WhenPlayerLeaves", enable("SetMotor", False), enable("SetController", False),
+           {"type": "SetVisible", "visible": False}),
+    ]
+    return player
+
+
+def add_seats(folder, actor):
+    # The shell doesn't expose player copies of input actions. Edit only this new, closed project.
+    file = folder / "project.blockloom"
+    project = json.loads(file.read_text())
+    actions = project["settings"]["input"]["actions"]
+    gameplay = [a for a in actions if (a.get("map") == "Gameplay" or a["name"] == "Jump")
+                and not a.get("player")]
+    for seat in (1, 2):
+        for base in gameplay:
+            action = copy.deepcopy(base)
+            action.update(name=f"{base['name']} P{seat + 1}", player=seat)
+            for bindings in [action["bindings"], *action.get("composite", {}).values()]:
+                bindings[:] = [b for b in bindings if b["binding"].startswith("Gamepad")]
+            actions.append(action)
+    if not any(a["name"] == "Interact P3" for a in actions):
+        raise RuntimeError("Missing Interact action: create the sample with a player preset")
+    for scene in (folder / "assets/scenes").glob("*.blockscene"):
+        data = json.loads(scene.read_text())
+        walker = next((a for a in data["actors"] if a["id"] == actor), None)
+        if walker:
+            data["actors"].extend([guest(walker, 1, -2.5, "#5089E0"),
+                                   guest(walker, 2, 1.5, "#EF8835")])
+            scene.write_text(json.dumps(data, indent=2) + "\n")
+            file.write_text(json.dumps(project, indent=2) + "\n")
+            return
+    raise RuntimeError("Missing Walker: regenerate the signed dock")
+
+
 def make(process, args):
     def sh(name_, **fields):
         return command(process, name_, **fields)
@@ -118,6 +184,9 @@ def make(process, args):
                         "layer": "translucent", "fluid": {"rate": 4}}),
         ]
         settings["ticks"] = args.ticks
+    if args.lan:
+        sh("set-multiplayer", settings={"enabled": True, "max_guests": 2, "announce": False})
+        settings["max_pages"] = 36
     sh("set-plugin-resource", resource=f"{PLUGIN}/world", payload=settings)
     result = sh("add-actor", shape="Capsule", name="Walker")
     actor = result["id"] if isinstance(result, dict) else result
@@ -184,6 +253,17 @@ def make(process, args):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
         strand(index, name, *script)
+    if args.lan:
+        sh("save-project")
+        sh("close-project")
+        add_seats(folder, actor)
+        sh("open-project", path=str(folder))
+        sh("select-actor", actorId=actor)
+        # Two seats can ask for one slot. Only the winning stroke lights its marker.
+        for seat, shape, side in [(2, "corner[facing=west]", -1), (3, "roof[facing=east]", 1)]:
+            strand(len(bindings) + seat, f"Interact P{seat}",
+                   stroke({"op": "place", "cell": [0, 1, 1], "material": shape},
+                          {"op": "place", "cell": [side, 1, 1], "material": "glow"}))
     sh("save-project")
     sh("plugin-sync", offline=True)
     runtime = sh("build-project-runtime")
@@ -197,10 +277,13 @@ def main():
     parser.add_argument("--shell", default=os.getenv("BLOCKLOOM_SHELL", "blockloom-shell"))
     parser.add_argument("--name", default="Signed dock")
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
+    parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
     parser.add_argument("--camera", choices=["first", "third"], default="first")
     parser.add_argument("--far", type=int, choices=range(0, 9), default=0)
     args = parser.parse_args()
+    if args.lan and args.control:
+        parser.error("The LAN placement uses authored shapes: omit --control")
     if not (args.package / "plugin.json").is_file():
         parser.error("Missing sealed VOXEL package: point --package at the folder containing plugin.json")
     with subprocess.Popen([args.shell, "--no-state"], stdin=subprocess.PIPE,

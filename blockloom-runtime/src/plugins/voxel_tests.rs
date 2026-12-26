@@ -16,6 +16,13 @@ use serde_json::{Value, json};
 
 const ID: &str = "com.blockworked.voxel";
 
+#[cfg(all(
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+mod lan;
+
 fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity) {
     let mut project = Project::starter("Signed dock", Mode::ThreeD);
     project.active_scene_mut().actors.clear();
@@ -51,22 +58,43 @@ fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity)
     motor.space = MoveSpace::World;
     scene.set_character_motor(&id, motor, &library).unwrap();
     project.set_plugin_resource(PluginRecord::new(ID, "world", 1, settings));
+    let mut app = linked_world(project);
+    for _ in 0..90 {
+        app.update();
+    }
+    let entity = app.world().non_send::<Engine>().entities[&id];
+    (app, id, entity)
+}
 
+fn linked_world(project: Project) -> App {
     let schema: Value = serde_json::from_str(include_str!(
         "../../../plugins/voxel/package/schemas/voxel.json"
     ))
     .unwrap();
-    let mut guard = schema["blocks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["type_id"] == "collision_ready")
-        .unwrap()
-        .clone();
-    guard["op"] = guard["command"].clone();
+    let blocks = ["collision_ready", "voxel_stroke"]
+        .into_iter()
+        .map(|id| {
+            let mut block = schema["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["type_id"] == id)
+                .unwrap()
+                .clone();
+            let command = schema["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == block["command"])
+                .unwrap();
+            block["op"] = command["action"]["op"].clone();
+            serde_json::from_value(block).unwrap()
+        })
+        .collect();
     let (_tx, rx) = std::sync::mpsc::channel();
     let mut engine = Engine::new(rx, Mode::ThreeD);
     engine.project = project;
+    engine.vm.load(&engine.project);
     crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
     engine.plugins.loadout.plugins.push(LoadoutPlugin {
         id: ID.into(),
@@ -76,7 +104,7 @@ fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity)
             capabilities: Default::default(),
         }),
         hooks: serde_json::from_value(schema["hooks"].clone()).unwrap(),
-        blocks: vec![serde_json::from_value(guard).unwrap()],
+        blocks,
         preview: false,
         nodes: vec![],
     });
@@ -84,11 +112,7 @@ fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity)
     app.init_resource::<Assets<StandardMaterial>>()
         .add_systems(Update, crate::plugin_meshes::sync)
         .add_systems(Last, super::stage(super::Stage::Presentation));
-    for _ in 0..90 {
-        app.update();
-    }
-    let entity = app.world().non_send::<Engine>().entities[&id];
-    (app, id, entity)
+    app
 }
 
 fn query(app: &App, op: &str, args: Value) -> Value {

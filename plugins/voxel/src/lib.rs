@@ -2977,7 +2977,9 @@ impl Voxel {
         #[cfg(feature = "engine")]
         {
             self.driver = None;
-            self.driver = driver::make(&world);
+            if args["replica"] != true {
+                self.driver = driver::make(&world);
+            }
         }
         self.world = Some(world);
         self.invokers = invokers;

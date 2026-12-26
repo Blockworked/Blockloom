@@ -56,6 +56,26 @@ Stop, reopen and build the same project. The standalone game should show the
 same edited beacon and respond to M with a deck already afloat. Use a fresh name for
 each independent trial. An exported game starts a new save on a clean device.
 
+## Share the dock
+
+Use `--lan` when creating a fresh custom project. It adds two walkers,
+their player inputs and a shared slot in the middle of the dock. It
+doesn't advertise a game or open a port. The host starts Play and
+opens a [LAN session](../../../../docs/multiplayer-lan.md). Use
+`127.0.0.1:0` for a private test on the same machine. Give each guest
+an export of this same project and join using that build's player.
+
+Guest Interact (E or gamepad west) asks the host to fill (0, 1, 1).
+Player 2 places a west corner and a light at (-1, 1, 1). Player 3
+places an east slope and a light at (1, 1, 1). Only the first stroke
+fits. Check for one shape and one light. The host can use U to clear
+both. Leave the slot empty when repeating the race.
+
+The host drives the deck with G, T and M. Join during travel, wait
+for the deck to park and press O on the host. A returning guest
+should see the docked blocks and the same light. Save data belongs
+to the host.
+
 ## Edit a shape before Play
 
 Open Block shapes on the bottom bar. Start with a fresh project copy.

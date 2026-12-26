@@ -376,6 +376,16 @@ linear and angular extrapolation. The link leaves the reliable poses intact
 for the predicted player's rewind. Only snapshots set visibility and the
 roster. Changing scene epoch or losing the link drops the histories.
 
+Plugin regions take a separate path in a playable guest. After scene
+changes, `take_ticks` asks the link for the current plugin update before
+prediction. `plugins/replica.rs` waits for complete records and opens
+only the matching local modules in preview mode. Their project and
+save stores are read-only. The runtime keeps presentation hooks, meshes
+and pose changes. It suppresses simulation hooks, jobs, actor events,
+joints and pilot effects. Dynamic meshes follow the host as kinematic
+bodies. Region updates currently arrive every six host ticks. They do
+not populate actor pose histories.
+
 For a moving floor the host derives missing velocities from the last
 published pose. The guest records the supporting actor's playback interval
 with each input. A rewind aligns the reliable rider and deck with that

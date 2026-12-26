@@ -41,6 +41,14 @@ use blockloom_plugin_host::world::{Effect, Outcome, WorldPlugins};
 #[cfg(feature = "plugins")]
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+#[cfg(all(
+    feature = "plugins",
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+pub(crate) mod replica;
+
 /// Plugin-scoped tile descriptors shared with render extraction.
 #[derive(Resource, Default)]
 pub struct LodBridge(pub std::sync::Mutex<LodState>);
@@ -184,6 +192,9 @@ pub struct PluginHost {
     pub diagnostics: Arc<blockloom_plugin_host::diagnostics::Diagnostics>,
     #[cfg(feature = "plugins")]
     world: Option<Rc<RefCell<WorldPlugins>>>,
+    /// A LAN guest can draw replicated meshes and stream the local camera's surroundings.
+    #[cfg(feature = "plugins")]
+    replica: bool,
     #[cfg(feature = "plugins")]
     ticks: u64,
     /// What the scene-view preview was started from, when the open modules
@@ -330,7 +341,24 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
 
 #[cfg(feature = "plugins")]
 fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
-    for outcome in outcomes {
+    for mut outcome in outcomes {
+        if engine.plugins.replica {
+            match &mut outcome {
+                Applied::Broadcast(_)
+                | Applied::Event { .. }
+                | Applied::MeshJoint { .. }
+                | Applied::RemoveMeshJoint { .. }
+                | Applied::Pilot { .. }
+                | Applied::NavDirty => continue,
+                Applied::Mesh { mesh, .. } => {
+                    // The host solves dynamic bodies. Guests follow the resulting poses.
+                    if let Some(body) = &mut mesh.data.body {
+                        body.kinematic = true;
+                    }
+                }
+                _ => {}
+            }
+        }
         match outcome {
             Applied::Log(text) | Applied::Say(text) => bridge::send(&RuntimeMessage::Say {
                 actor: String::new(),
@@ -530,6 +558,11 @@ pub fn publish_nav(nav: &crate::world::NavMesh) {
 /// data, the player's saves and the run's diagnostics.
 #[cfg(feature = "plugins")]
 fn host_services(engine: &Engine) -> blockloom_plugin_host::services::HostServices {
+    services(engine, false)
+}
+
+#[cfg(feature = "plugins")]
+fn services(engine: &Engine, read_only: bool) -> blockloom_plugin_host::services::HostServices {
     use blockloom_plugin_api::data::DATA_DIR;
     use blockloom_plugin_host::storage::{BlobStore, DiskStore, PackStore};
     let mut host = blockloom_plugin_host::services::HostServices::new(env!("CARGO_PKG_VERSION"))
@@ -541,11 +574,16 @@ fn host_services(engine: &Engine) -> blockloom_plugin_host::services::HostServic
         let store: Arc<dyn BlobStore> = if blockloom_core::pack::pack_path(dir).is_file() {
             Arc::new(PackStore::open(data))
         } else {
-            Arc::new(DiskStore::new(data, false))
+            Arc::new(DiskStore::new(data, read_only))
         };
         host = host
             .with_project_store(store)
             .with_assets(dir.to_path_buf());
+    }
+    if read_only {
+        return host.with_save_store(Arc::new(
+            blockloom_plugin_host::storage::MemoryStore::read_only(Default::default()),
+        ));
     }
     // The browser keeps plugin saves in localStorage beside the variable saves.
     #[cfg(target_arch = "wasm32")]
@@ -610,6 +648,11 @@ pub fn begin(engine: &mut Engine) {
 
 /// Rebuild plugin-owned geometry and actor records when the scene changes.
 pub fn scene_changed(engine: &mut Engine) {
+    #[cfg(feature = "plugins")]
+    if engine.plugins.replica {
+        end(engine);
+        return;
+    }
     #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.clone() {
         let recovering = engine
@@ -743,6 +786,9 @@ pub(crate) fn call_workbench_op(
 ) -> Result<Value, String> {
     #[cfg(feature = "plugins")]
     {
+        if engine.plugins.replica {
+            return Err("A guest cannot change a shared world: make the edit on its host".into());
+        }
         let Some(world) = engine.plugins.world.clone() else {
             return Err(format!(
                 "Plugin \"{plugin}\" is not loaded in this run: press Play with the plugin enabled"
@@ -800,7 +846,10 @@ pub fn reload(engine: &mut Engine, old: &Loadout) {
         let Some(world) = engine.plugins.world.clone() else {
             return;
         };
-        if !engine.running || old.plugins == engine.plugins.loadout.plugins {
+        if !engine.running
+            || engine.plugins.replica
+            || old.plugins == engine.plugins.loadout.plugins
+        {
             return;
         }
         let records = |plugin: &str| records_for(engine, plugin, false);
@@ -971,12 +1020,15 @@ pub fn end(engine: &mut Engine) {
     #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.take() {
         // Reporters stop answering before the modules are told to stop.
-        sense::set_plugin_reader(None);
+        if !engine.plugins.replica {
+            sense::set_plugin_reader(None);
+        }
         let stopped = world.borrow_mut().stop();
         drop(world);
         engine.plugins.ticks = 0;
         engine.plugins.previewing = None;
         apply(engine, applied(stopped));
+        engine.plugins.replica = false;
         engine.plugins.meshes.push(MeshOp::Clear);
         engine.plugins.joints.push(JointOp::Clear);
         engine.plugins.pilots.push(PilotOp::Clear);
@@ -1245,7 +1297,7 @@ pub fn run_block(
 ) -> bool {
     #[cfg(feature = "plugins")]
     {
-        if engine.plugins.previewing.is_some() {
+        if engine.plugins.previewing.is_some() || engine.plugins.replica {
             return false;
         }
         let Some(world) = engine.plugins.world.clone() else {
@@ -1334,7 +1386,10 @@ pub fn stage(
                 }
                 return;
             }
-            if !engine.plugins.active() || !engine.running {
+            if !engine.plugins.active()
+                || !engine.running
+                || (engine.plugins.replica && stage != Stage::Presentation)
+            {
                 return;
             }
             let frame_stage = matches!(stage, Stage::RenderExtraction | Stage::Presentation);

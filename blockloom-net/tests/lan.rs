@@ -370,6 +370,40 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
 }
 
 #[test]
+fn closing_a_game_frees_the_only_seat_without_a_kick_or_idle_timeout() {
+    let build = build_hash(b"closing guest");
+    let mut host = LanHost::open(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        sample(),
+        ServerOptions {
+            max_peers: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let join = |host: &mut LanHost| {
+        let mut guest =
+            LanClient::connect(host.invite().clone(), build, Default::default()).unwrap();
+        until(host, &mut guest, |c| {
+            c.seat().is_some() && c.state().is_some()
+        });
+        assert_eq!(guest.seat(), Some(1));
+        assert_eq!(host.take_seat_changes(), [SeatChange::Joined(1)]);
+        guest
+    };
+    drop(join(&mut host));
+    let end = Instant::now() + Duration::from_secs(2);
+    while !host.seats().is_empty() {
+        host.poll();
+        assert!(Instant::now() < end, "normal close kept a seat");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.take_seat_changes(), [SeatChange::Left(1)]);
+    let _again = join(&mut host);
+}
+
+#[test]
 fn malformed_input_is_refused_before_it_is_sent() {
     let build = build_hash(b"trusted fixture");
     let mut host = LanHost::open(

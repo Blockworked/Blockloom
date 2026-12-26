@@ -66,7 +66,11 @@ impl GuestPlugins {
         mut world: blockloom_plugin_host::world::WorldPlugins,
         project: &blockloom_core::project::Project,
     ) -> Self {
-        let pending = world.start(&|plugin| crate::plugins::records_of(project, plugin, true));
+        let pending = world.start(&|plugin| {
+            let mut records = crate::plugins::records_of(project, plugin, true);
+            records["replica"] = true.into();
+            records
+        });
         GuestPlugins {
             world,
             pending,

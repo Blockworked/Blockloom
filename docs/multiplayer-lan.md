@@ -114,13 +114,13 @@ and the next frame continues from it.
 
 Plugins can opt into atomic snapshots. The host divides their JSON into
 pieces and sends a tagged batch marker over the same stream. The marker
-identifies every piece by name and transport revision. The spectator
+identifies every piece by name and transport revision. Each guest
 reassembles complete records and calls `sync.apply` only for a matching
 set. It retains the last accepted snapshot until application succeeds.
 VOXEL sends edited sections with cell revisions, part IDs, paint and water.
 The guest generates unedited land from the same settings. It can continue
-meshing while the host is idle. The spectator loads textures from the
-local build, and `blockloom-lan` reports physical region counts.
+meshing while the host is idle. Guests load textures from the local
+build, and `blockloom-lan` reports physical region counts.
 
 Limits: 16 guests, 1024 actors, 16384 regions of at most 384 KiB, 1 MiB per complete frame, 256-byte identifiers,
 32 KiB per actor's appearance, finite pose/velocity fields. The transport also
@@ -130,9 +130,9 @@ limits closes LAN and reports the error, leaving the authoritative game running.
 These are implementation bounds, not measured capacity claims.
 
 The content hash covers the serialized authored project and a spectator-schema
-engine identifier. It is not yet a complete asset/script/plugin build manifest.
-That stronger compatibility gate is required before executable guest gameplay.
-Dedicated-server shipping and full gameplay replication remain planned.
+engine identifier. It does not cover all assets, scripts or plugin binaries.
+Use matching builds. A guest runs its own local plugin code. Dedicated-server
+shipping and full gameplay replication remain planned.
 
 ## Seats and input (schema 5)
 
@@ -165,7 +165,9 @@ moves relative to the guest's camera and turns with the guest's first-person
 view (`server::SeatViews`), not the host's. An action the guest hasn't sent
 reads as released. `when player joins`/`when player leaves` fire on the host
 with the player number (2 and up), and `player count`/`player connected?`
-read the seats. Scripts don't see these events yet.
+read the seats. Scripts don't see these events yet. When a guest exits
+normally it sends a close packet so a returning player can take the
+vacant seat. An abrupt disconnect or lost close uses the idle timeout.
 
 ## Playing as a guest
 
@@ -178,6 +180,21 @@ rig's settings on its own seat's actor: the first actor, by id, whose
 player-driven motor or player camera names that seat. Without a build beside
 the runtime (or `--game`), or with `--spectate`, `--join` opens the diagnostic
 viewer above instead.
+
+A playable guest also consumes complete plugin regions. The link opens
+the participating modules from the local loadout, with preview records,
+read-only project data and an empty read-only save store. Only presentation
+hooks run. The host simulates fluid, joints, pilots and moving bodies.
+The guest rebuilds geometry, follows the supplied poses and streams pages
+around the project's viewers. Body geometry and poses arrive at the region
+cadence, separate from per-tick actor motion. The cursor is per connection
+and scene epoch. A rejected snapshot ends the link with a diagnostic.
+
+Use game actions to request changes. The guest sends an input sample,
+the host fires its player-specific action and a host block decides which
+cells and materials to edit. No guest command can submit a grid replacement.
+The [Signed dock](../plugins/voxel/samples/signed-dock/README.md) sample
+has two seats competing for the same empty cell.
 
 ```bash
 "Pond Game (Linux x64)/Pond Game" --join "$LAN_INVITE" --trusted-build "$CONTENT_HASH"

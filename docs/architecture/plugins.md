@@ -656,6 +656,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `world.preview` frame even when no actors or regions have changed.
   The cross-section fixtures are in `plugins/voxel/tests/sync.rs`.
 
+  A playable LAN guest uses `plugins/replica.rs`. Both guest modes
+  start their local plugins with `preview` and `replica` set. A VOXEL
+  replica skips local gameplay drivers and autosaves. Playable guests
+  keep the presentation hook for streaming. Their seat input goes to
+  the host, where game scripts may request a placement or a removal.
+
   Cutout and translucent
   blocks let light and hidden faces through and mesh as their own groups with
   `MeshData.blend` (translucent vertex alpha is the definition's `opacity`,

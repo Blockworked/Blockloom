@@ -1199,6 +1199,17 @@ pub struct LanClient {
     effects: Vec<(u64, Vec<u8>)>,
     poses: Vec<PoseBatch>,
 }
+
+impl Drop for LanClient {
+    fn drop(&mut self) {
+        if self.client.is_established() && !self.client.is_closed() {
+            // Flush a normal departure now. A lost close still uses the idle timeout.
+            self.client.close("Guest left");
+            self.client.poll();
+        }
+    }
+}
+
 impl LanClient {
     pub fn connect(
         invite: Invite,

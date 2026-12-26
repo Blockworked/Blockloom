@@ -388,3 +388,52 @@ The tests compare visible payloads, reserve retired IDs and check
 both halves of a split. A chest aboard the bar holds seven pears only
 on the host. Corrupt pose, clock, shape or terrain data leaves both
 grids unchanged. These cases use linked modules in one process.
+
+## Playable LAN clients
+
+Run the native client fixtures on loopback.
+
+```sh
+cargo test --locked -p blockloom-runtime --lib -- plugins::voxel_tests::lan:: --test-threads 1
+```
+
+Two guest seats send Interact to the host's block scripts. Both ask for
+(0, 1, 1) and a different light beside it. The result at x = -1 through
+1 is either [7, 41, 0] or [0, 47, 7]. The host sees one undo entry and
+an occupied slot on the losing attempt. Both clients see the same three
+cells and return to all air after undo.
+
+The streamed case checks a second guest joining a turning deck in flight,
+a stable body through pose changes, rejected guest writes, an edit ashore,
+docking, removal and rejoin. The guest grid and assembly records then
+match the host checkpoint. After a disconnect the guest's own plugin
+world starts with the original corner and no light over the dock.
+These are headless games with separate worlds and a native LAN connection.
+
+### Linux export and rejoin
+
+On Linux x86-64, GPUI hosted a fresh `--lan --far 6` signed dock on
+loopback. Two separate exported games used private profiles and the
+same local development package. The VOXEL hash starts with
+`f2bf97696c82` and the prelinked and exported players both hash to
+`69022df59e31` (SHA-256 prefixes). The editor profile had no compiler.
+
+Both Interact orders produced the expected shape and light after a
+host undo between trials. Each camera followed its own player. The
+second guest jumped onto the deck and rode it past the first guest.
+Across 28 host status samples over 11.68 seconds the rider stayed at
+y = 3.11236 to five decimal places. Its z went from 4.376 to 7.145
+and back to 4.373. This sampled the host's capsule. It does not
+measure frame-by-frame camera jitter on either guest.
+
+The first guest left and a fresh process took its seat after docking.
+The new view showed the winning west corner and left light, the deck
+and the other two players. The host checkpoint had part 1 and 96 wet
+subcells at (6, 2, 5). Neither guest had a local save during the session.
+After the host closed LAN, both players returned to the unedited world
+and wrote identical 19,897-byte checkpoints. In a separate run, stopping
+GPUI during the turn and starting the export on the same profile
+restored the parked 20,795-byte checkpoint byte for byte.
+
+These checks used one machine and a staged development package. Test
+latency on a real network, dedicated hosting and distribution separately.
