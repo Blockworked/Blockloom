@@ -5,6 +5,8 @@ use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 
+pub(crate) const ID_LIMIT: u64 = 1_000_000_000;
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Fragment {
     pub id: u64,
@@ -259,6 +261,9 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
             }
         }
         let id = world.next_fragment + detached.len() as u64;
+        if id >= ID_LIMIT {
+            return Err(Error::new("Fragment IDs are exhausted: use a new world"));
+        }
         let fragment = Fragment {
             id,
             grid: grid.snapshot(),

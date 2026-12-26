@@ -432,16 +432,30 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
         .unwrap();
     assert_eq!(deck["incarnation"], 2);
     assert_eq!(deck["shape_revision"], 2);
-    let joint = call(&b, "assembly_joints", json!({}));
-    assert_eq!(joint["joints"][0]["name"], "lift");
-    assert_eq!(joint["joints"][0]["motor"]["target"], 30.0);
+    let joints = call(&b, "assembly_joints", json!({}));
+    assert_eq!(joints["joints"][0]["name"], "lift");
+    assert_eq!(joints["joints"][0]["motor"]["target"], 30.0);
 
     // Removing the joint allows removing the socket and docking.
     call(
         &b,
         "assembly_joint_remove",
-        json!({"id":joint["joints"][0]["id"]}),
+        json!({"id":joints["joints"][0]["id"]}),
     );
+    let unjoined = call(&b, "world.save", json!({}))["state"].clone();
+    assert_eq!(unjoined["next_ids"]["joint"], joint + 1);
+    call(&b, "world.restore", json!({"state":unjoined}));
+    let rejoined = call(
+        &b,
+        "assembly_join",
+        json!({"a":deck_id,"socket_a":"bearing","b":chassis,"socket_b":"base","name":"lift","kind":"hinge","min":-45.0,"max":90.0}),
+    );
+    assert_eq!(rejoined["id"], joint + 1);
+    assert!(
+        b.call_json("assembly_joint_remove", &json!({"id":joint}))
+            .is_err()
+    );
+    call(&b, "assembly_joint_remove", json!({"id":rejoined["id"]}));
     call(
         &b,
         "assembly_socket_remove",
@@ -1716,4 +1730,124 @@ fn guarded_dock_rejects_old_member_shape_pose_and_world_versions() {
         json!({"id":id,"expected":live["version"],"expected_pose":live["pose"]}),
     );
     assert_eq!(docked["docked"], 34);
+}
+
+#[test]
+fn retired_deck_identity_survives_all_three_restore_paths() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let mut cfg = settings();
+    cfg["persistent"] = json!(true);
+    let a = start_with(store.clone(), cfg.clone());
+    let old = deck(&a);
+    let old_version = call(&a, "assemblies", json!({}))["assemblies"][0]["version"].clone();
+    call(&a, "dock", json!({"id":old}));
+    let save = |m: &NativeModule| call(m, "world.save", json!({}))["state"].clone();
+    let snapshot = save(&a);
+    assert_eq!(snapshot["version"], 9);
+    assert_eq!(snapshot["payload_version"], 3);
+    assert_eq!(
+        snapshot["next_ids"],
+        json!({"assembly":old+1,"joint":1,"fragment":1})
+    );
+    call(&a, "save", json!({}));
+    drop(a);
+    for route in ["world.restore", "load", "auto"] {
+        let m = if route == "auto" {
+            start_with(store.clone(), cfg.clone())
+        } else {
+            let m = start(store.clone());
+            if route == "load" {
+                call(&m, "load", json!({}));
+            } else {
+                call(&m, "world.restore", json!({"state":snapshot}));
+            }
+            m
+        };
+        let mut expected = snapshot.clone();
+        expected["settings"]["persistent"] = json!(route == "auto");
+        assert_eq!(save(&m), expected, "{route}");
+        let new = call(
+            &m,
+            "assemble",
+            json!({"x1":4,"y1":3,"z1":4,"x2":11,"y2":4,"z2":7,"label":"ferry"}),
+        );
+        assert_eq!(new["id"], old + 1);
+        let live = save(&m);
+        assert!(live.get("next_ids").is_none());
+        assert_eq!(live["version"], 3);
+        assert!(m.call_json("dock", &json!({"id":old})).is_err());
+        assert!(
+            m.call_json("dock", &json!({"id":new["id"],"expected":old_version}))
+                .is_err()
+        );
+        assert_eq!(save(&m), live);
+        for field in ["payload_version", "next_ids"] {
+            let mut broken = snapshot.clone();
+            broken.as_object_mut().unwrap().remove(field);
+            assert!(
+                m.call_json("world.restore", &json!({"state":broken}))
+                    .is_err()
+            );
+            assert_eq!(save(&m), live);
+        }
+        for (field, bad) in [
+            ("assembly", json!(null)),
+            ("assembly", json!(old)),
+            ("joint", json!(0)),
+            ("assembly", json!(1u64 << 53)),
+            ("joint", json!(-1)),
+            ("fragment", json!(1_000_000_001)),
+            ("future", json!(1)),
+        ] {
+            let mut broken = snapshot.clone();
+            broken["next_ids"][field] = bad;
+            assert!(
+                m.call_json("world.restore", &json!({"state":broken}))
+                    .is_err(),
+                "{field}"
+            );
+            assert_eq!(save(&m), live);
+        }
+    }
+}
+
+#[test]
+fn broken_fragments_leave_their_ids_reserved_after_reload() {
+    let a = start(Arc::new(MemoryStore::new()));
+    let float = |m: &NativeModule| {
+        call(m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+        call(
+            m,
+            "fracture",
+            json!({"x1":0,"y1":0,"z1":0,"x2":15,"y2":15,"z2":15}),
+        )
+    };
+    assert_eq!(float(&a)["detached_cells"], 1);
+    call(
+        &a,
+        "fragment_set",
+        json!({"id":1,"x":0,"y":0,"z":0,"material":"air"}),
+    );
+    let save = call(&a, "world.save", json!({}));
+    assert_eq!(save["state"]["next_ids"]["fragment"], 2);
+    let b = start(Arc::new(MemoryStore::new()));
+    call(&b, "world.restore", save.clone());
+    assert_eq!(float(&b)["detached_cells"], 1);
+    assert_eq!(
+        call(&b, "world.save", json!({}))["state"]["fragments"][0]["id"],
+        2
+    );
+    let mut exhausted = save;
+    exhausted["state"]["next_ids"]["fragment"] = json!(1_000_000_000);
+    call(&b, "world.restore", exhausted);
+    call(&b, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    let before = call(&b, "world.save", json!({}));
+    assert!(
+        b.call_json(
+            "fracture",
+            &json!({"x1":0,"y1":0,"z1":0,"x2":15,"y2":15,"z2":15})
+        )
+        .is_err()
+    );
+    assert_eq!(call(&b, "world.save", json!({})), before);
 }

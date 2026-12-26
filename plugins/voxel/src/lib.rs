@@ -17,6 +17,8 @@ pub mod engine;
 pub use engine::blockloom_module;
 pub mod assembly;
 mod blockworld;
+mod checkpoint;
+use checkpoint::{NextIds, Restored};
 mod coverage;
 #[cfg(feature = "engine")]
 pub mod driver;
@@ -86,6 +88,7 @@ const CHECKPOINT_VERSION_SOLIDS: u64 = 5;
 const CHECKPOINT_VERSION_SOURCES: u64 = 6;
 const CHECKPOINT_VERSION_TRIP: u64 = 7;
 const CHECKPOINT_VERSION_SPILL: u64 = 8;
+const CHECKPOINT_VERSION_IDS: u64 = 9;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -479,6 +482,11 @@ impl World {
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "joints":self.joints.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities});
+        if let Some(ids) = NextIds::retired(self) {
+            value["version"] = json!(CHECKPOINT_VERSION_IDS);
+            value["payload_version"] = json!(version);
+            value["next_ids"] = json!(ids);
+        }
         if version >= CHECKPOINT_VERSION_SOLIDS {
             value["solids"] = self.registry.solid_dictionary();
         }
@@ -522,7 +530,16 @@ type Checkpoint = (
 );
 
 pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
-    let version = value["version"].as_u64().unwrap_or(0);
+    parse_checkpoint(world, value).map(|save| save.data)
+}
+
+fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
+    let format = value["version"].as_u64().unwrap_or(0);
+    let version = match (format, value.get("payload_version")) {
+        (CHECKPOINT_VERSION_IDS, Some(v)) => v.as_u64().unwrap_or(0),
+        (n, None) => n,
+        _ => 0,
+    };
     if !(CHECKPOINT_VERSION..=CHECKPOINT_VERSION_SPILL).contains(&version) {
         return Err(Error::new(
             "Unsupported voxel checkpoint version: open it with a compatible VOXEL release",
@@ -629,7 +646,7 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
                 .any(|x| !x.is_finite())
             || (fragment.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
             || fragment.id == 0
-            || fragment.id >= 1000000000
+            || fragment.id >= fracture::ID_LIMIT
             || table.contains_key(&fragment.id)
             || fragment.grid.size.iter().any(|s| *s > 128)
         {
@@ -673,10 +690,14 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
         ));
     }
     let (joints, _) = assembly::decode_joints(&assemblies, &value)?;
-    Ok((grid, table, seed, (ticks, entities), assemblies, joints))
+    Restored::check(
+        (grid, table, seed, (ticks, entities), assemblies, joints),
+        format,
+        &value,
+    )
 }
 
-fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Checkpoint>, Error> {
+fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Restored>, Error> {
     let answer = save_service(
         host,
         "save.read",
@@ -697,7 +718,7 @@ fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Chec
             .ok_or_else(|| Error::new("invalid voxel save text"))?,
     )
     .map_err(|e| Error::new(e.to_string()))?;
-    decode_checkpoint(world, value).map(Some)
+    parse_checkpoint(world, value).map(Some)
 }
 
 fn round(v: f32) -> f64 {
@@ -2948,7 +2969,10 @@ impl Voxel {
             .unwrap_or_default();
         if settings.persistent && !world.preview {
             match read_checkpoint(host, &world, &settings.save_slot) {
-                Ok(Some((grid, fragments, seed, (ticks, entities), assemblies, joints))) => {
+                Ok(Some(Restored {
+                    data: (grid, fragments, seed, (ticks, entities), assemblies, joints),
+                    ids,
+                })) => {
                     world.seed = seed;
                     // A restored grid replaces what guests hold.
                     world.sync.reset();
@@ -2959,11 +2983,8 @@ impl Voxel {
                     world.attach_generator();
                     world.reset_lod_meshes();
                     world.fragments = fragments;
-                    world.next_fragment =
-                        world.fragments.keys().next_back().copied().unwrap_or(0) + 1;
-                    world.next_assembly = assemblies.keys().next_back().copied().unwrap_or(0) + 1;
                     world.assemblies = assemblies;
-                    world.next_joint = joints.keys().next_back().copied().unwrap_or(0) + 1;
+                    ids.install(&mut world);
                     world.joints = joints;
                 }
                 Ok(None) => {}
@@ -4113,28 +4134,8 @@ impl Plugin for Voxel {
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {
                 let world = self.world()?;
-                let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
-                    decode_checkpoint(world, args["state"].clone())?;
-                let mut effects = world.replace_fragments(fragments)?;
-                effects.extend(world.replace_assemblies(assemblies)?);
-                let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
-                effects.extend(world.replace_joints(joints, next)?);
-                grid.resume_after(world.grid.revision());
-                world.grid = grid;
-                world.ticks = ticks;
-                world.entities = entities;
-                world.attach_blocks();
-                world.attach_generator();
-                world.reset_lod_meshes();
-                world.seed = seed;
-                // A restored grid replaces what guests hold.
-                world.sync.reset();
-                world.pending.extend(&world.visible);
-                world.partial.clear();
-                if !world.settings.streamed {
-                    world.grid.mark_all_dirty();
-                }
-                effects.extend(world.flush());
+                let save = parse_checkpoint(world, args["state"].clone())?;
+                let effects = save.install(world)?;
                 Ok(json!({"effects":effects}))
             }
             "save" => {
@@ -4157,33 +4158,12 @@ impl Plugin for Voxel {
                 if current && checkpoint.is_err() {
                     world.autosave_blocked = true;
                 }
-                let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
-                    checkpoint?.ok_or_else(|| {
-                        Error::new("No voxel save in this slot: select a saved slot")
-                    })?;
+                let save = checkpoint?
+                    .ok_or_else(|| Error::new("No voxel save in this slot: select a saved slot"))?;
+                let effects = save.install(world)?;
                 if current {
                     world.autosave_blocked = false;
                 }
-                let mut effects = world.replace_fragments(fragments)?;
-                effects.extend(world.replace_assemblies(assemblies)?);
-                let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
-                effects.extend(world.replace_joints(joints, next)?);
-                grid.resume_after(world.grid.revision());
-                world.grid = grid;
-                world.ticks = ticks;
-                world.entities = entities;
-                world.attach_blocks();
-                world.attach_generator();
-                world.reset_lod_meshes();
-                world.seed = seed;
-                // A restored grid replaces what guests hold.
-                world.sync.reset();
-                world.pending.extend(&world.visible);
-                world.partial.clear();
-                if !world.settings.streamed {
-                    world.grid.mark_all_dirty();
-                }
-                effects.extend(world.flush());
                 Ok(json!({"loaded":true,"effects":effects}))
             }
             "clear_save" => {

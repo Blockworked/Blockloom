@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const BODY_LIMIT: usize = 128;
 pub const MAX_ASSEMBLIES: usize = 16;
 
-const MAX_ID: u64 = (1 << 53) - 1;
+pub(crate) const MAX_ID: u64 = (1 << 53) - 1;
 
 fn next_id(value: u64) -> Result<u64, Error> {
     if value >= MAX_ID {

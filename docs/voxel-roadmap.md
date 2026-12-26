@@ -311,3 +311,12 @@ bytes identical to the pre-trip save. R then O put the lamp at
 moved deck 2. Fire on the moving member removed a deck cell, U restored
 it and normal window close preserved the grid. The single-draw deck
 showed a whole-body gold tint with the lamp aboard.
+
+## Reopening after docking
+
+Run the `retired_deck_identity`, `a_powered_hinge` and `broken_fragments`
+cases in the assemblies integration suite. They remove the highest ID
+and reload before creating the next object. A stale dock and a stale
+joint removal must leave their successors alone. The deck case checks
+startup, explicit slot load and state restore. Invalid counters and
+exhausted fragment IDs must leave the checkpoint unchanged.

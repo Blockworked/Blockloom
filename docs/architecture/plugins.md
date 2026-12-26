@@ -498,6 +498,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   cells, inventories, poses, deadlines and the resulting mesh before replacing
   any live members. Saved numeric block IDs still have to mean the same state,
   model and inventory. Changing a color alone remains compatible.
+  When the live bodies or joints alone would let the next ID go backwards,
+  checkpoint v9 records all three counters in `next_ids` (assembly, joint
+  and fragment). Its `payload_version` keeps the v3 to v8 data checks.
+  Startup, load and restore refuse missing, overlapping or out-of-range
+  counters. Older saves can reserve only the IDs implied by live objects.
   `assemble` moves only ticks in selected cells, leaving unselected ticks
   inside the box in place. Docking remaps any part ID that collides with an
   existing part in the world grid to a fresh world ID before the first
