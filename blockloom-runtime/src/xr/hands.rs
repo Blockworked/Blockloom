@@ -85,6 +85,7 @@ struct Plain(Hand);
 
 /// Where a controller is held, and where it points.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[require(Transform)]
 pub enum Tracked {
     Grip(Hand),
     Aim(Hand),
@@ -342,6 +343,18 @@ fn point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hands_have_poses_before_a_native_session_attaches() {
+        let mut world = World::new();
+        for hand in Hand::BOTH {
+            for pose in [Tracked::Grip(hand), Tracked::Aim(hand)] {
+                let entity = world.spawn(pose);
+                assert!(entity.contains::<Transform>());
+                assert!(entity.contains::<GlobalTransform>());
+            }
+        }
+    }
 
     #[test]
     fn the_controllers_lie_where_a_gamepads_controls_do() {

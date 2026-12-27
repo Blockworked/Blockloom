@@ -172,6 +172,10 @@ The browser keeps the controllers' menu button for itself, so `start` and
 
 ## Controllers
 
+Grip and aim entities require a transform from spawn. WebXR writes each pose
+directly, and native controller meshes need a parent transform before the
+OpenXR session attaches its action spaces.
+
 `xr/hands.rs` makes the two controllers one ordinary Bevy gamepad
 (`as_gamepad`), so input actions, gamepad blocks, rumble and D-pad menus work
 with nothing new in the game:
