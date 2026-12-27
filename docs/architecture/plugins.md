@@ -1000,8 +1000,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   work as a library's would (the editor has no such entry, so its `module`
   commands answer that they run only in the project runtime). Only one
   linked crate may use `export_plugin!` per runtime, since the symbol is
-  fixed; the others use `linked_plugin!`. `engine` re-exports the SDK and API
-  as `sdk` and `plugin_api`.
+  fixed; the others use `linked_plugin!`. `blockloom_engine::room` is online
+  play on Loom: `export_room!()` beside `export_module!` gives the web player
+  the entry points Loom looks for, `room::seat` says which seat this is (0
+  hosts), `events` drains rosters, other players' text, chat and save
+  requests, and `send`, `say` and `checkpoint` answer. Loom carries the text
+  without reading it, so a game checks every value it receives. `engine`
+  re-exports the SDK and API as `sdk` and `plugin_api`.
   One engine plugin can build on another: its `plugin.json` lists the other
   under `dependencies` and its `Cargo.toml` names the other's crate by version.
   A source build patches every project plugin crate into the generated

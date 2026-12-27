@@ -23,13 +23,33 @@ struct Scene {
     files: BTreeMap<String, usize>,
 }
 
+/// What a host needs to open rooms for a game.
+#[derive(Serialize)]
+struct Online {
+    players: usize,
+}
+
 #[derive(Serialize)]
 struct Manifest {
     version: u32,
     boot: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    online: Option<Online>,
     player: Part,
     opening: Part,
     scenes: BTreeMap<String, Scene>,
+}
+
+/// The most players a hosted room seats.
+const ROOM_SEATS: usize = 8;
+
+/// Online play needs the project's multiplayer setting and a plugin that
+/// exports the room entry points (`blockloom_engine::export_room!`).
+fn online(pack: &GamePack, glue: &str) -> Option<Online> {
+    let settings = &pack.project.multiplayer;
+    (settings.enabled && glue.contains("export function room_open(")).then(|| Online {
+        players: (settings.max_guests + 1).clamp(2, ROOM_SEATS),
+    })
 }
 
 fn media(path: &str) -> bool {
@@ -232,6 +252,7 @@ pub(crate) fn write(
     let mut manifest = Manifest {
         version: 1,
         boot: pack.project.boot_scene_id(),
+        online: online(pack, &glue),
         player: save(
             "player",
             vec![
@@ -276,6 +297,20 @@ mod tests {
                 size: [32., 32.],
             },
         )
+    }
+
+    #[test]
+    fn rooms_need_the_setting_and_a_player_that_can_join_them() {
+        let glue = "export function room_open(seat, saved) {}";
+        let mut pack = GamePack::new(Project::starter("Pond", Mode::TwoD));
+        let seats = |pack: &GamePack, glue| online(pack, glue).map(|o| o.players);
+        assert_eq!(seats(&pack, glue), None);
+        pack.project.multiplayer.enabled = true;
+        assert_eq!(seats(&pack, "export function start() {}"), None);
+        for (guests, players) in [(1, 2), (3, 4), (16, 8)] {
+            pack.project.multiplayer.max_guests = guests;
+            assert_eq!(seats(&pack, glue), Some(players));
+        }
     }
 
     #[test]
