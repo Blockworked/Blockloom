@@ -1,0 +1,529 @@
+--- a/src/core_3d/main_opaque_pass_3d_node.rs
++++ b/src/core_3d/main_opaque_pass_3d_node.rs
+@@ -10,10 +10,13 @@
+ use bevy_render::{
+     camera::ExtractedCamera,
+     diagnostic::RecordDiagnostics,
+-    render_phase::ViewBinnedRenderPhases,
+-    render_resource::{PipelineCache, RenderPassDescriptor, StoreOp},
++    render_phase::{TrackedRenderPass, ViewBinnedRenderPhases},
++    render_resource::{PipelineCache, RenderPassDescriptor, RenderPipeline, StoreOp},
+     renderer::{RenderContext, ViewQuery},
+-    view::{ExtractedView, ViewDepthStencilTexture, ViewTarget, ViewUniformOffset},
++    view::{
++        ExtractedView, StereoDepth, StereoEye, StereoTarget, ViewDepthStencilTexture, ViewTarget,
++        ViewUniformOffset, BOTH_EYES,
++    },
+ };
+ 
+ use super::AlphaMask3d;
+@@ -29,6 +32,8 @@
+         Option<&SkyboxBindGroup>,
+         &ViewUniformOffset,
+         Option<&MainPassResolutionOverride>,
++        Option<&StereoEye>,
++        Option<(&StereoTarget, &StereoDepth)>,
+     )>,
+     opaque_phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
+     alpha_mask_phases: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
+@@ -46,6 +51,8 @@
+         skybox_bind_group,
+         view_uniform_offset,
+         resolution_override,
++        eye,
++        both_eyes,
+     ) = view.into_inner();
+ 
+     let (Some(opaque_phase), Some(alpha_mask_phase)) = (
+@@ -61,53 +68,96 @@
+     let diagnostics = ctx.diagnostic_recorder();
+     let diagnostics = diagnostics.as_deref();
+ 
+-    let color_attachments = [Some(target.get_color_attachment())];
+-    let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Store));
++    let skybox = skybox_pipeline
++        .and_then(|id| pipeline_cache.get_render_pipeline(id.0))
++        .zip(skybox_bind_group);
++
++    let viewport =
++        Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override);
++
++    // The left eye draws the meshes of both, so the right eye's are there.
++    let meshes_drawn = eye.is_some_and(|eye| !eye.draws_both());
++    if !meshes_drawn {
++        let (color, depth, multiview_mask) = match both_eyes {
++            // Only one of the eyes has anything to draw into yet.
++            None if eye.is_some() => return,
++            Some((target, depth)) => (
++                target.get_color_attachment(),
++                depth.get_attachment(StoreOp::Store),
++                BOTH_EYES,
++            ),
++            None => (
++                target.get_color_attachment(),
++                depth.get_attachment(StoreOp::Store),
++                None,
++            ),
++        };
++        let color_attachments = [Some(color)];
++        let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
++            label: Some("main_opaque_pass_3d"),
++            color_attachments: &color_attachments,
++            depth_stencil_attachment: Some(depth),
++            timestamp_writes: None,
++            occlusion_query_set: None,
++            multiview_mask,
++        });
++        let pass_span = diagnostics.pass_span(&mut render_pass, "main_opaque_pass_3d");
+ 
+-    let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+-        label: Some("main_opaque_pass_3d"),
+-        color_attachments: &color_attachments,
+-        depth_stencil_attachment,
+-        timestamp_writes: None,
+-        occlusion_query_set: None,
+-        multiview_mask: None,
+-    });
+-    let pass_span = diagnostics.pass_span(&mut render_pass, "main_opaque_pass_3d");
++        if let Some(viewport) = &viewport {
++            render_pass.set_camera_viewport(viewport);
++        }
+ 
+-    if let Some(viewport) =
+-        Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override)
+-    {
+-        render_pass.set_camera_viewport(&viewport);
+-    }
++        if !opaque_phase.is_empty() {
++            #[cfg(feature = "trace")]
++            let _opaque_main_pass_3d_span = info_span!("opaque_main_pass_3d").entered();
++            if let Err(err) = opaque_phase.render(&mut render_pass, world, view_entity) {
++                error!("Error encountered while rendering the opaque phase {err:?}");
++            }
++        }
+ 
+-    if !opaque_phase.is_empty() {
+-        #[cfg(feature = "trace")]
+-        let _opaque_main_pass_3d_span = info_span!("opaque_main_pass_3d").entered();
+-        if let Err(err) = opaque_phase.render(&mut render_pass, world, view_entity) {
+-            error!("Error encountered while rendering the opaque phase {err:?}");
++        if !alpha_mask_phase.is_empty() {
++            #[cfg(feature = "trace")]
++            let _alpha_mask_main_pass_3d_span = info_span!("alpha_mask_main_pass_3d").entered();
++            if let Err(err) = alpha_mask_phase.render(&mut render_pass, world, view_entity) {
++                error!("Error encountered while rendering the alpha mask phase {err:?}");
++            }
+         }
+-    }
+ 
+-    if !alpha_mask_phase.is_empty() {
+-        #[cfg(feature = "trace")]
+-        let _alpha_mask_main_pass_3d_span = info_span!("alpha_mask_main_pass_3d").entered();
+-        if let Err(err) = alpha_mask_phase.render(&mut render_pass, world, view_entity) {
+-            error!("Error encountered while rendering the alpha mask phase {err:?}");
++        if eye.is_none()
++            && let Some((pipeline, bind_group)) = skybox
++        {
++            draw_skybox(&mut render_pass, pipeline, bind_group, view_uniform_offset);
+         }
++        pass_span.end(&mut render_pass);
+     }
+ 
+-    if let (Some(skybox_pipeline), Some(SkyboxBindGroup(skybox_bind_group))) =
+-        (skybox_pipeline, skybox_bind_group)
+-        && let Some(pipeline) = pipeline_cache.get_render_pipeline(skybox_pipeline.0)
++    // A sky is each eye's own.
++    if eye.is_some()
++        && let Some((pipeline, bind_group)) = skybox
+     {
+-        render_pass.set_render_pipeline(pipeline);
+-        render_pass.set_bind_group(
+-            0,
+-            &skybox_bind_group.0,
+-            &[view_uniform_offset.offset, skybox_bind_group.1],
+-        );
+-        render_pass.draw(0..3, 0..1);
++        let color_attachments = [Some(target.get_color_attachment())];
++        let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
++            label: Some("main_skybox_pass_3d"),
++            color_attachments: &color_attachments,
++            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
++            timestamp_writes: None,
++            occlusion_query_set: None,
++            multiview_mask: None,
++        });
++        if let Some(viewport) = &viewport {
++            render_pass.set_camera_viewport(viewport);
++        }
++        draw_skybox(&mut render_pass, pipeline, bind_group, view_uniform_offset);
+     }
++}
+ 
+-    pass_span.end(&mut render_pass);
++fn draw_skybox<'a>(
++    render_pass: &mut TrackedRenderPass<'a>,
++    pipeline: &'a RenderPipeline,
++    SkyboxBindGroup(bind_group): &'a SkyboxBindGroup,
++    view: &ViewUniformOffset,
++) {
++    render_pass.set_render_pipeline(pipeline);
++    render_pass.set_bind_group(0, &bind_group.0, &[view.offset, bind_group.1]);
++    render_pass.draw(0..3, 0..1);
+ }
+--- a/src/core_3d/mod.rs
++++ b/src/core_3d/mod.rs
+@@ -70,7 +70,7 @@
+     renderer::{RenderAdapter, RenderDevice},
+     sync_world::{MainEntity, RenderEntity},
+     texture::{ColorAttachment, TextureCache},
+-    view::{ExtractedView, ViewDepthStencilTexture},
++    view::{ExtractedView, StereoDepth, StereoEye, ViewDepthStencilTexture},
+     Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+ };
+ use nonmax::NonMaxU32;
+@@ -674,10 +674,11 @@
+         Option<&DepthPrepass>,
+         &Camera3d,
+         &Msaa,
++        Option<&StereoEye>,
+     )>,
+ ) {
+     let mut render_target_usage = <HashMap<_, _>>::default();
+-    for (_, camera, depth_prepass, camera_3d, _msaa) in &views_3d {
++    for (_, camera, depth_prepass, camera_3d, _msaa, _) in &views_3d {
+         // Default usage required to write to the depth texture
+         let mut usage: TextureUsages = camera_3d.depth_texture_usages.into();
+         if depth_prepass.is_some() {
+@@ -691,11 +692,18 @@
+     }
+ 
+     let mut textures = <HashMap<_, _>>::default();
+-    for (entity, camera, _, camera_3d, msaa) in &views_3d {
++    let mut stereo = None;
++    let mut eyes = [None, None];
++    for (entity, camera, _, camera_3d, msaa, eye) in &views_3d {
+         let Some(physical_target_size) = camera.physical_target_size else {
+             continue;
+         };
+ 
++        let depth_clear_value = match camera_3d.depth_load_op {
++            Camera3dDepthLoadOp::Clear(v) => Some(v),
++            Camera3dDepthLoadOp::Load => None,
++        };
++
+         let cached_texture = textures
+             .entry((camera.target.clone(), msaa))
+             .or_insert_with(|| {
+@@ -715,19 +723,47 @@
+                     view_formats: &[],
+                 };
+ 
++                if eye.is_some() {
++                    return stereo
++                        .get_or_insert_with(|| {
++                            texture_cache.get_stereo(&render_device, descriptor).both
++                        })
++                        .clone();
++                }
+                 texture_cache.get(&render_device, descriptor)
+             })
+             .clone();
+ 
++        if let Some(eye) = eye {
++            let attachment = DepthStencilAttachment::of_layer(
++                cached_texture,
++                eye.layer(),
++                depth_clear_value,
++                None,
++            );
++            eyes[eye.layer() as usize] = Some((entity, attachment.clone()));
++            commands
++                .entity(entity)
++                .insert(ViewDepthStencilTexture { attachment })
++                .remove::<StereoDepth>();
++            continue;
++        }
++
+         commands.entity(entity).insert(ViewDepthStencilTexture::new(
+             cached_texture,
+-            match camera_3d.depth_load_op {
+-                Camera3dDepthLoadOp::Clear(v) => Some(v),
+-                Camera3dDepthLoadOp::Load => None,
+-            },
++            depth_clear_value,
+             None,
+         ));
+     }
++
++    if let Some(both) = stereo
++        && let [Some((entity, left)), Some((_, right))] = eyes
++    {
++        commands.entity(entity).insert(StereoDepth {
++            both: both.default_view,
++            eyes: [left, right],
++        });
++    }
+ }
+ 
+ /// Sets the `TEXTURE_BINDING` flag on the depth texture if necessary for
+--- a/src/prepass/node.rs
++++ b/src/prepass/node.rs
+@@ -8,9 +8,14 @@
+     diagnostic::RecordDiagnostics,
+     occlusion_culling::OcclusionCulling,
+     render_phase::ViewBinnedRenderPhases,
+-    render_resource::{PipelineCache, RenderPassDescriptor, StoreOp},
++    render_resource::{
++        Origin3d, PipelineCache, RenderPassDescriptor, StoreOp, TexelCopyTextureInfo,
++    },
+     renderer::{RenderContext, ViewQuery},
+-    view::{ExtractedView, NoIndirectDrawing, ViewDepthStencilTexture, ViewUniformOffset},
++    view::{
++        ExtractedView, NoIndirectDrawing, StereoDepth, StereoEye, ViewDepthStencilTexture,
++        ViewUniformOffset, BOTH_EYES,
++    },
+ };
+ 
+ use crate::prepass::background_motion_vectors::{
+@@ -30,6 +35,8 @@
+         &'static ViewDepthStencilTexture,
+         &'static ViewPrepassTextures,
+         &'static ViewUniformOffset,
++        Option<&'static StereoEye>,
++        Option<&'static StereoDepth>,
+     ),
+     (
+         Option<&'static DeferredPrepass>,
+@@ -51,7 +58,15 @@
+ ) {
+     let view_entity = view.entity();
+     let (
+-        (camera, extracted_view, view_depth_texture, view_prepass_textures, view_uniform_offset),
++        (
++            camera,
++            extracted_view,
++            view_depth_texture,
++            view_prepass_textures,
++            view_uniform_offset,
++            eye,
++            both_eyes,
++        ),
+         (
+             deferred_prepass,
+             background_motion_vectors_pipeline,
+@@ -70,6 +85,8 @@
+         view_depth_texture,
+         view_prepass_textures,
+         view_uniform_offset,
++        eye,
++        both_eyes,
+         deferred_prepass,
+         background_motion_vectors_pipeline,
+         background_motion_vectors_bind_group,
+@@ -93,7 +110,15 @@
+ ) {
+     let view_entity = view.entity();
+     let (
+-        (camera, extracted_view, view_depth_texture, view_prepass_textures, view_uniform_offset),
++        (
++            camera,
++            extracted_view,
++            view_depth_texture,
++            view_prepass_textures,
++            view_uniform_offset,
++            eye,
++            both_eyes,
++        ),
+         (
+             deferred_prepass,
+             background_motion_vectors_pipeline,
+@@ -116,6 +141,8 @@
+         view_depth_texture,
+         view_prepass_textures,
+         view_uniform_offset,
++        eye,
++        both_eyes,
+         deferred_prepass,
+         background_motion_vectors_pipeline,
+         background_motion_vectors_bind_group,
+@@ -142,6 +169,8 @@
+     view_depth_texture: &ViewDepthStencilTexture,
+     view_prepass_textures: &ViewPrepassTextures,
+     view_uniform_offset: &ViewUniformOffset,
++    eye: Option<&StereoEye>,
++    both_eyes: Option<&StereoDepth>,
+     deferred_prepass: Option<&DeferredPrepass>,
+     background_motion_vectors_pipeline: Option<&BackgroundMotionVectorsPipelineId>,
+     background_motion_vectors_bind_group: Option<&BackgroundMotionVectorsBindGroup>,
+@@ -166,88 +195,103 @@
+     let diagnostics = ctx.diagnostic_recorder();
+     let diagnostics = diagnostics.as_deref();
+ 
+-    let mut color_attachments = vec![
+-        view_prepass_textures
+-            .normal
+-            .as_ref()
+-            .map(|normals_texture| normals_texture.get_attachment()),
+-        view_prepass_textures
+-            .motion_vectors
+-            .as_ref()
+-            .map(|motion_vectors_texture| motion_vectors_texture.get_attachment()),
+-        // Use None in place of deferred attachments
+-        None,
+-        None,
+-    ];
+-
+-    // If all color attachments are none: clear the color attachment list so that no fragment shader is required
+-    if color_attachments.iter().all(Option::is_none) {
+-        color_attachments.clear();
+-    }
+-
+-    let depth_stencil_attachment = Some(view_depth_texture.get_attachment(StoreOp::Store));
++    // The left eye draws both eyes' depth.
++    if eye.is_none_or(StereoEye::draws_both) {
++        let mut color_attachments = vec![
++            view_prepass_textures
++                .normal
++                .as_ref()
++                .map(|normals_texture| normals_texture.get_attachment()),
++            view_prepass_textures
++                .motion_vectors
++                .as_ref()
++                .map(|motion_vectors_texture| motion_vectors_texture.get_attachment()),
++            // Use None in place of deferred attachments
++            None,
++            None,
++        ];
++
++        // If all color attachments are none: clear the color attachment list so that no fragment shader is required
++        if color_attachments.iter().all(Option::is_none) {
++            color_attachments.clear();
++        }
+ 
+-    let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+-        label: Some(label),
+-        color_attachments: &color_attachments,
+-        depth_stencil_attachment,
+-        timestamp_writes: None,
+-        occlusion_query_set: None,
+-        multiview_mask: None,
+-    });
+-    let pass_span = diagnostics.pass_span(&mut render_pass, label);
++        let (depth_stencil_attachment, multiview_mask) = match both_eyes {
++            Some(depth) => (depth.get_attachment(StoreOp::Store), BOTH_EYES),
++            // Only one of the eyes has anything to draw into yet.
++            None if eye.is_some() => return,
++            None => (view_depth_texture.get_attachment(StoreOp::Store), None),
++        };
++
++        let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
++            label: Some(label),
++            color_attachments: &color_attachments,
++            depth_stencil_attachment: Some(depth_stencil_attachment),
++            timestamp_writes: None,
++            occlusion_query_set: None,
++            multiview_mask,
++        });
++        let pass_span = diagnostics.pass_span(&mut render_pass, label);
++
++        if let Some(viewport) =
++            Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override)
++        {
++            render_pass.set_camera_viewport(&viewport);
++        }
+ 
+-    if let Some(viewport) =
+-        Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override)
+-    {
+-        render_pass.set_camera_viewport(&viewport);
+-    }
++        if !opaque_prepass_phase.is_empty() {
++            #[cfg(feature = "trace")]
++            let _opaque_prepass_span = info_span!("opaque_prepass").entered();
++            if let Err(err) = opaque_prepass_phase.render(&mut render_pass, world, view_entity) {
++                error!("Error encountered while rendering the opaque prepass phase {err:?}");
++            }
++        }
+ 
+-    if !opaque_prepass_phase.is_empty() {
+-        #[cfg(feature = "trace")]
+-        let _opaque_prepass_span = info_span!("opaque_prepass").entered();
+-        if let Err(err) = opaque_prepass_phase.render(&mut render_pass, world, view_entity) {
+-            error!("Error encountered while rendering the opaque prepass phase {err:?}");
++        if !alpha_mask_prepass_phase.is_empty() {
++            #[cfg(feature = "trace")]
++            let _alpha_mask_prepass_span = info_span!("alpha_mask_prepass").entered();
++            if let Err(err) = alpha_mask_prepass_phase.render(&mut render_pass, world, view_entity)
++            {
++                error!("Error encountered while rendering the alpha mask prepass phase {err:?}");
++            }
+         }
+-    }
+ 
+-    if !alpha_mask_prepass_phase.is_empty() {
+-        #[cfg(feature = "trace")]
+-        let _alpha_mask_prepass_span = info_span!("alpha_mask_prepass").entered();
+-        if let Err(err) = alpha_mask_prepass_phase.render(&mut render_pass, world, view_entity) {
+-            error!("Error encountered while rendering the alpha mask prepass phase {err:?}");
++        if let (
++            Some(background_motion_vectors_pipeline),
++            Some(background_motion_vectors_bind_group),
++            Some(view_prev_uniform_offset),
++        ) = (
++            background_motion_vectors_pipeline,
++            background_motion_vectors_bind_group,
++            view_prev_uniform_offset,
++        ) && let Some(pipeline) =
++            pipeline_cache.get_render_pipeline(background_motion_vectors_pipeline.0)
++        {
++            render_pass.set_render_pipeline(pipeline);
++            render_pass.set_bind_group(
++                0,
++                &background_motion_vectors_bind_group.0,
++                &[view_uniform_offset.offset, view_prev_uniform_offset.offset],
++            );
++            render_pass.draw(0..3, 0..1);
+         }
+-    }
+ 
+-    if let (
+-        Some(background_motion_vectors_pipeline),
+-        Some(background_motion_vectors_bind_group),
+-        Some(view_prev_uniform_offset),
+-    ) = (
+-        background_motion_vectors_pipeline,
+-        background_motion_vectors_bind_group,
+-        view_prev_uniform_offset,
+-    ) && let Some(pipeline) =
+-        pipeline_cache.get_render_pipeline(background_motion_vectors_pipeline.0)
+-    {
+-        render_pass.set_render_pipeline(pipeline);
+-        render_pass.set_bind_group(
+-            0,
+-            &background_motion_vectors_bind_group.0,
+-            &[view_uniform_offset.offset, view_prev_uniform_offset.offset],
+-        );
+-        render_pass.draw(0..3, 0..1);
++        pass_span.end(&mut render_pass);
++        drop(render_pass);
+     }
+ 
+-    pass_span.end(&mut render_pass);
+-    drop(render_pass);
+-
+     if deferred_prepass.is_none()
+         && let Some(prepass_depth_texture) = &view_prepass_textures.depth
+     {
+         // TODO: Copy depth texture fails for WebGL2, https://github.com/bevyengine/bevy/issues/9710
+         ctx.command_encoder().copy_texture_to_texture(
+-            view_depth_texture.texture().as_image_copy(),
++            TexelCopyTextureInfo {
++                origin: Origin3d {
++                    z: eye.map_or(0, StereoEye::layer),
++                    ..Origin3d::ZERO
++                },
++                ..view_depth_texture.texture().as_image_copy()
++            },
+             prepass_depth_texture.texture.texture.as_image_copy(),
+             view_prepass_textures.size,
+         );

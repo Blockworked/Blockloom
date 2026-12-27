@@ -1599,6 +1599,15 @@ impl Actor {
     pub fn set_dlss_mode(&self, mode: &str) {
         self.set_render_setting("DlssMode", mode);
     }
+    pub fn set_vr_edges(&self, edges: &str) {
+        self.set_render_setting("VrEdges", edges);
+    }
+    pub fn set_vr_mode(&self, mode: &str) {
+        self.set_render_setting("VrMode", mode);
+    }
+    pub fn set_vr_refresh_hz(&self, hz: u16) {
+        self.set_render_setting("VrRefreshHz", &hz.to_string());
+    }
 
     /// The camera's exposure in EV100 for the rest of the run: lower is
     /// brighter. Outranks auto-exposure and the project's own value.
@@ -4856,6 +4865,9 @@ pub enum Event {
     /// This actor's character motor jumped, landed, left the ground, hit its
     /// head or changed stance.
     Motor(MotorEvent),
+    /// A VR hand picked this actor up, let it go, or could pick it up now.
+    /// `left` says which hand.
+    Grab { phase: GrabPhase, left: bool },
     /// This actor's particles spawned, died or collided this frame: how many,
     /// and where the last one did.
     Particles {
@@ -4973,6 +4985,16 @@ pub enum MotorEvent {
     StanceChanged,
 }
 
+/// What a VR hand did, as [`Event::Grab`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrabPhase {
+    Grabbed,
+    Released,
+    /// A hand could pick it up now, by touch or from afar.
+    InReach,
+    OutOfReach,
+}
+
 /// Which particle event an [`Event::Particles`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
@@ -5023,6 +5045,16 @@ impl Event {
                 "stance change" => MotorEvent::StanceChanged,
                 _ => return None,
             }),
+            EVENT_GRAB => Event::Grab {
+                phase: match subject.as_str() {
+                    "grabbed" => GrabPhase::Grabbed,
+                    "let go" => GrabPhase::Released,
+                    "in reach" => GrabPhase::InReach,
+                    "out of reach" => GrabPhase::OutOfReach,
+                    _ => return None,
+                },
+                left: word("detail") == "left hand",
+            },
             EVENT_PARTICLES => Event::Particles {
                 kind: match subject.as_str() {
                     "spawn" => ParticleKind::Spawn,

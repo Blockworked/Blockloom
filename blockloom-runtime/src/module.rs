@@ -13,6 +13,12 @@ pub trait BlockloomModule: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     /// Adds its resources and systems.
     fn build(&self, app: &mut App);
+    /// Optional native extensions, collected before OpenXR creates the instance.
+    /// Check the live session before calling an extension.
+    #[cfg(openxr)]
+    fn openxr_extensions(&self, _world: &World) -> openxr::ExtensionSet {
+        openxr::ExtensionSet::default()
+    }
     /// Registers linked plugin code without building a world, for hosts
     /// such as the LAN guest view that run plugins but not the game.
     fn link(&self) {}

@@ -258,12 +258,78 @@ pub fn register(app: &mut App) {
         .add_systems(
             Update,
             (
-                auto_pause,
+                auto_pause.run_if(not(resource_exists::<crate::xr::Headset>)),
                 sync_soft_keyboard,
                 sync_device_insets,
                 smoke_log,
             ),
         );
+    #[cfg(openxr)]
+    if app.world().contains_resource::<crate::xr::Headset>() {
+        use bevy::render::{Render, RenderApp, RenderSystems};
+        use bevy_mod_openxr::poll_events::OxrEventHandlerExt;
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            note_eye_frames
+                .after(RenderSystems::Render)
+                .before(bevy_mod_xr::session::XrRenderSystems::PostRender),
+        );
+        app.init_resource::<HeadsetFocus>()
+            .add_oxr_event_handler(note_focus)
+            .add_systems(Update, pause_unworn);
+    }
+}
+
+// Count completed GPU work only for frames with both eye targets.
+#[cfg(openxr)]
+fn note_eye_frames(
+    queue: Res<bevy::render::renderer::RenderQueue>,
+    eyes: Query<&bevy::render::view::ViewTarget, With<bevy_mod_xr::camera::XrCamera>>,
+    mut frames: Local<u32>,
+) {
+    if *frames >= 1200 || eyes.iter().len() != 2 {
+        return;
+    }
+    *frames += 1;
+    let frame = *frames;
+    if matches!(frame, 1 | 60 | 300 | 600 | 1200) {
+        queue.on_submitted_work_done(move || info!("OpenXR: GPU completed stereo frame {frame}"));
+    }
+}
+
+// OpenXR keeps rendering behind the system menu even after input focus leaves.
+#[cfg(openxr)]
+#[derive(Resource, Default)]
+struct HeadsetFocus(bool);
+
+#[cfg(openxr)]
+fn note_focus(event: bevy_mod_openxr::poll_events::OxrEventIn, mut focus: ResMut<HeadsetFocus>) {
+    if let openxr::Event::SessionStateChanged(state) = *event {
+        info!("OpenXR session {:?}", state.state());
+        focus.0 = state.state() == openxr::SessionState::FOCUSED;
+    }
+}
+
+/// The same for a headset's game, whose window never has the player's focus:
+/// it waits while the headset shows something else or is off their head.
+#[cfg(openxr)]
+fn pause_unworn(
+    mut engine: NonSendMut<crate::engine::Engine>,
+    time: Res<Time<Fixed>>,
+    focus: Res<HeadsetFocus>,
+    mut state: ResMut<AutoPaused>,
+) {
+    let playing = focus.0;
+    if !engine.running || playing != state.0 {
+        return;
+    }
+    if playing {
+        crate::world::set_paused(&mut engine, false, time.elapsed_secs_f64());
+        state.0 = false;
+    } else if !engine.paused {
+        crate::world::set_paused(&mut engine, true, time.elapsed_secs_f64());
+        state.0 = true;
+    }
 }
 
 /// Refreshes the display cutout insets from the activity's content rect:

@@ -37,6 +37,7 @@ ENTRIES = {
     "platformer": ("sample", ("platformer", "TwoD")),
     "top-down": ("sample", ("top-down", "TwoD")),
     "first-person": ("sample", ("first-person", "ThreeD")),
+    "vr-starter": ("sample", ("vr-starter", "ThreeD")),
     "ui-puzzle": ("sample", ("ui-puzzle", "TwoD")),
 }
 

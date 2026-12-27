@@ -1,5 +1,5 @@
 //! Actor components without a dedicated editor use their native registry fields.
-mod model;
+pub(super) mod model;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
 use blockloom_app::Backend;

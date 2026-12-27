@@ -12,12 +12,14 @@ use crate::scene::{Mode, Visual};
 pub mod lily_pad;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 9] = [
+pub const SAMPLES: [&str; 11] = [
     "physics-playground",
     "third-person",
     "platformer",
     "top-down",
     "first-person",
+    "vr-starter",
+    "vr-co-op",
     "ui-puzzle",
     "lan-co-op",
     "doorways",
@@ -27,7 +29,7 @@ pub const SAMPLES: [&str; 9] = [
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
-        "third-person" | "first-person" => &[Mode::ThreeD],
+        "third-person" | "first-person" | "vr-starter" | "vr-co-op" => &[Mode::ThreeD],
         "platformer" | "top-down" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
@@ -44,6 +46,8 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "platformer" => super::genres::platformer(name, mode),
         "top-down" => super::genres::top_down(name, mode),
         "first-person" => super::genres::first_person(name, mode),
+        "vr-starter" => super::vr_starter::vr_starter(name, mode),
+        "vr-co-op" => super::vr_starter::vr_co_op(name, mode),
         "ui-puzzle" => super::genres::ui_puzzle(name, mode),
         "lan-co-op" => super::genres::lan_co_op(name, mode),
         "doorways" => super::genres::doorways(name, mode),
@@ -59,11 +63,32 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
 pub fn files(sample: &str) -> Vec<(&'static str, Vec<u8>)> {
     match sample {
         "third-person" => vec![(FIGURE, crate::human::GLB.to_vec())],
+        "vr-starter" => vec![
+            (
+                super::vr_starter::WRIST,
+                screen(&super::vr_starter::wrist()),
+            ),
+            (super::vr_starter::SIGN, screen(&super::vr_starter::sign())),
+        ],
+        "vr-co-op" => vec![
+            (
+                super::vr_starter::WRIST,
+                screen(&super::vr_starter::wrist_co_op()),
+            ),
+            (
+                super::vr_starter::SIGN,
+                screen(&super::vr_starter::sign_co_op()),
+            ),
+        ],
         "lily-pad-launch" => lily_pad::FILES
             .map(|(name, bytes)| (name, bytes.to_vec()))
             .into(),
         _ => Vec::new(),
     }
+}
+
+fn screen(screen: &crate::ui_tree::UiScreen) -> Vec<u8> {
+    serde_json::to_vec_pretty(screen).unwrap_or_default()
 }
 
 /// The third-person template: the animated human as the player, walking,

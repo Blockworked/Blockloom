@@ -179,6 +179,12 @@ save drops them from the scene files. A `set_scene_component` of one of the
 four writes the project's settings. Project Settings draws them on its Game
 page.
 
+`settings.quality.vr_mode` defaults to `Default`. A nonzero
+`vr_refresh_hz` overrides the [mode's target](vr.md#graphics-modes-and-frame-timing).
+The active rate, frame counters and dynamic resolution changes live only
+in the running player. `android.room_surfaces` is a separate opt-in for
+project exports and is omitted when false.
+
 ## Components
 
 An actor is a list of components, not a fixed set of fields

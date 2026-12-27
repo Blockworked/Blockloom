@@ -99,7 +99,11 @@ a v2 screen.
 A `.blockui` file is one `UiScreen` (`blockloom-core/src/ui_layers.rs`). A
 scene lists the files it draws in `World.screens` (a `Screens` scene
 component, saved only when there are some) and the game in
-`GameSettings.screens`; each is a `UiLayer { screen, open }`.
+`GameSettings.screens`. Each `UiLayer` also carries its placement in `space`.
+The VR Starter's wrist screen uses a regular Select widget. Its change event
+clears the refresh override and picks the selected mode. A text label reads
+the headset's active Hz and game FPS once per second. An open Select brings
+its list in front of nearby controls and gives each row an opaque background.
 `ui_layers::scene_interface` is what the world draws at every rebuild: the
 scene's own interface, then its screens, then the game's, each file once,
 lowered and merged (a widget id another layer took, or a style, component or
@@ -156,6 +160,51 @@ prelude's `Actor::screen(name)` gives a `Screen` with `open`, `close`,
 `toggle` and `is_open`, the guest crate's `screens` module and the C
 header's `bl_set_screen_open`/`bl_screen_open` the same. Not yet: setting a
 screen's inputs while it runs.
+
+### Screens in the world
+
+`UiLayer.space` (`blockloom-core/src/ui_space.rs`) says where a screen is drawn
+in a 3D scene: `Window` (flat, the default), `World`, `Actor`, `Head`,
+`LeftHand` or `RightHand`, with a position and rotation from that, a width in
+metres, a resolution, how far round it curves, and whether it follows the head loosely, faces the player,
+shows over the world and takes clicks. It is on the layer, not in the file, so
+one menu file can be flat in one scene and on a wall in the next. `World` and
+`Actor` work without a headset; the worn ones then draw flat.
+
+`put screen on`, `put screen on actor`, `turn screen` and `make screen wide`
+(verbs in the Screens section) change it while the game runs, and
+`add-screen-layer space={...}` authors it. Nothing else about a screen changes:
+the same widgets, blocks, bindings and scripts.
+
+`blockloom-runtime/src/panels.rs` draws them. `sync` gives each such screen a
+`Panel`: a texture, a UI camera that draws onto it, a `PanelRoot` its root
+widgets hang off (`UiManager::home`) and a quad. `ui_core::place_from_core` lays
+each panel out on its own, in its own pixels, and `place` puts the quads where
+what they are on has got to, after transforms propagate. A screen on a head or a
+hand moves back to the window without a headset, and one on an actor goes when
+the actor does. On standalone Android headsets a panel outside both eyes
+can skip drawing its texture after visibility is known. The next sync restores
+the camera before layout and input. The flat interface and keyboard keep drawing.
+
+The scene view picks, moves, turns and sizes screens as it does actors
+(`edit.rs`). `hold_for_editing` gives every panel the pose drags work on and
+lists them in `SceneEditor.screens` with what each stands on, so a drag becomes a
+place from there (`placed`). A screen is selected by `SCREEN_SELECTION` and its
+file where an actor's id goes. Letting go sends `ScreenPlaced`, which
+`commands/screens.rs` writes as one undo step. One on a head or a hand stands on
+a stand-in player there (`stand_in`, `SceneEditor.mannequin`): the scene's
+`VrPlayer` actor, or its camera, drawn as a head and two hands. The editor lists
+the scene's screens under its actors, the inspector shows a picked one's
+`UiSpace` fields, and Place in scene on a `.blockui` asset adds one. The shell
+has `select-screen` and `place-screen`.
+
+Every pointer goes through `panels::UiPointer`, which answers which panel is
+pointed at and where on it. The mouse reaches a panel only where the flat
+interface has nothing under it, and a locked mouse points with the middle of the
+view. `UiManager::hit_on` tests one panel's elements only, since each panel's
+boxes start from its own corner. Something solid in front of a panel stops a click
+on it (`Walls`), unless it shows on top; players, what a hand holds or wears and
+the actor the panel is on don't. Not yet: tooltips are flat only.
 
 Scripts name widgets through typed handles, not wire strings: the prelude's
 `Actor::widget(id)` gives a `Widget` whose writes take a `UiProp` (the

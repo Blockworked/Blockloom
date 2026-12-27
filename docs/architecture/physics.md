@@ -226,6 +226,9 @@ and `remove-character-controller`.
   compiled logic or a script can move a controller where it already asks queries.
   Fixed obstacles the controller meets fire `Event::Collision` (Enter, Stay, Exit by
   move); moving bodies are left to the contact lifecycle.
+  A VR player's sweeps and ground probes exclude what they hold, including child
+  colliders on the held body. The 3D contact hook filters the same pair on
+  grabbable bodies. See [Holding things](vr.md#holding-things).
 - **Blocks**: `ControllerMove` (mode Move or Simple, x y z) and `SetController`
   (property, value) are both `Action::Controller { op, vector }`, `Effect::Controller`,
   `Act::Controller` (`ACT_CONTROLLER` 125 in the logic ABI, 103 in the script ABI) and
@@ -468,6 +471,12 @@ stairs to a ledge, a door that glides open on the fourth orb) and `ui-puzzle`
 strands; `LIGHTS_SOLUTION` solves it). Pickups are triggers whose own strand
 counts a global and deletes itself. `simulation::tests` walk the player into
 each first pickup and click the puzzle solved; all four are corpus entries.
+`vr-starter` (3D, `physics/vr_starter.rs`) is what a VR game starts from: a
+first-person player with `VrPlayer` and `VrSticks`, grabbables on a table, a
+popper that shoots, a frame to climb, and two `.blockui` screens (a comfort menu
+on the left wrist, a sign). Shooting, climbing and scoring are its own blocks.
+`vr-co-op` adds three more players to it over LAN, each a copy of the first with
+a head and gloves of their own (`genres::add_guests`, shared with `lan-co-op`).
 `third-person` is not: `go limp` starts each body at the bone pose last drawn,
 so where the figure falls depends on frame timing.
 

@@ -12,7 +12,7 @@ import tomllib
 import zipfile
 
 TRIPLES = ("aarch64-linux-android", "x86_64-linux-android")
-VARIANTS = {"offline": "plugins", "multiplayer": "plugins,multiplayer"}
+VARIANTS = {"offline": "plugins,xr", "multiplayer": "plugins,xr,multiplayer"}
 LIBRARY = "libblockloom_runtime.so"
 
 

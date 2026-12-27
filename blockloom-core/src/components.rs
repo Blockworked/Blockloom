@@ -68,6 +68,10 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Fracture",
     "Water",
     "Buoyancy",
+    "Grabbable",
+    "VrPlayer",
+    "VrSticks",
+    "VrWorn",
     "Parallax",
     "Room",
     "Persist",
@@ -488,6 +492,22 @@ pub enum ActorComponent {
     Water { water: WaterSpec },
     /// Floats a body on whatever water it is in.
     Buoyancy { buoyancy: BuoyancySpec },
+    /// Lets a VR hand pick it up, hold it and throw it. 3D only.
+    Grabbable {
+        grabbable: crate::grab::GrabbableSpec,
+    },
+    /// Plays this actor from a VR headset: how the player's room maps onto
+    /// it. 3D only.
+    VrPlayer {
+        vr_player: crate::vr_player::VrPlayerSpec,
+    },
+    /// The usual sticks for a VR player: walk, turn, teleport. 3D only.
+    VrSticks {
+        vr_sticks: crate::vr_player::VrSticksSpec,
+    },
+    /// Wears this actor on one of the VR player's hands, in place of the
+    /// plain controller. 3D only.
+    VrWorn { vr_worn: crate::grab::VrWornSpec },
     /// Holds water and passes it to the moist bodies it touches: cloth
     /// wicks, soil soaks, a seed sprouts.
     Moisture {
@@ -549,6 +569,10 @@ impl ActorComponent {
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
             ActorComponent::Buoyancy { .. } => "Buoyancy",
+            ActorComponent::Grabbable { .. } => "Grabbable",
+            ActorComponent::VrPlayer { .. } => "VrPlayer",
+            ActorComponent::VrSticks { .. } => "VrSticks",
+            ActorComponent::VrWorn { .. } => "VrWorn",
             ActorComponent::Moisture { .. } => "Moisture",
             ActorComponent::Parallax { .. } => "Parallax",
             ActorComponent::Room { .. } => "Room",
@@ -1055,6 +1079,38 @@ impl Components {
     pub fn buoyancy(&self) -> Option<&BuoyancySpec> {
         match first!(self, Buoyancy) {
             Some(ActorComponent::Buoyancy { buoyancy }) => Some(buoyancy),
+            _ => None,
+        }
+    }
+
+    /// How a VR hand holds the actor, if one can.
+    pub fn grabbable(&self) -> Option<&crate::grab::GrabbableSpec> {
+        match first!(self, Grabbable) {
+            Some(ActorComponent::Grabbable { grabbable }) => Some(grabbable),
+            _ => None,
+        }
+    }
+
+    /// How a headset plays the actor, if one can.
+    pub fn vr_player(&self) -> Option<&crate::vr_player::VrPlayerSpec> {
+        match first!(self, VrPlayer) {
+            Some(ActorComponent::VrPlayer { vr_player }) => Some(vr_player),
+            _ => None,
+        }
+    }
+
+    /// How a headset's sticks move the actor, if they do.
+    pub fn vr_sticks(&self) -> Option<&crate::vr_player::VrSticksSpec> {
+        match first!(self, VrSticks) {
+            Some(ActorComponent::VrSticks { vr_sticks }) => Some(vr_sticks),
+            _ => None,
+        }
+    }
+
+    /// Which of the VR player's hands wears the actor, if one does.
+    pub fn vr_worn(&self) -> Option<&crate::grab::VrWornSpec> {
+        match first!(self, VrWorn) {
+            Some(ActorComponent::VrWorn { vr_worn }) => Some(vr_worn),
             _ => None,
         }
     }

@@ -55,6 +55,9 @@ before a release.
 - Decide whether saves belong in [Android backups](https://developer.android.com/identity/data/autobackup).
   **Allow Android backup** is on by default. Turning it off opts out of
   cloud backup. Device makers can still support direct device transfers.
+- For a phone or tablet, leave **VR headset** off. A standalone headset
+  uses the separate [VR APK](architecture/vr.md) and its own store requirements.
+  Room access is opt-in. Include the actual data your game uses in your review.
 - Use a sealed project. Android supports compiled or interpreted blocks,
   native Rust actor scripts, C scripts and prebuilt core WebAssembly
   scripts. Game systems run in the sandbox and support Rust, C and prebuilt

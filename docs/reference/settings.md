@@ -26,6 +26,7 @@ Render quality, resolution scaling and the upscaler.
 | `quality.upscaler` | one of `Spatial`, `Taa`, `Dlss` | `Spatial` |  |
 | `quality.dlss_mode` | one of `Auto`, `Dlaa`, `Quality`, `Balanced`, `Performance`, `UltraPerformance` | `Auto` |  |
 | `quality.sharpness` | number | `0.0` |  |
+| `quality.vr_edges` | one of `Full`, `Softer`, `Softest` | `Full` | Detail towards the edges of a VR headset's view. |
 
 ## input
 

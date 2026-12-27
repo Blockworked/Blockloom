@@ -72,6 +72,14 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "First person",
             "Climb the stairs and collect every orb to open the door.",
         ),
+        "vr-starter" => (
+            "VR starter",
+            "Throw things, shoot cans, climb a frame and pick your comfort on a wrist menu. Plays flat too.",
+        ),
+        "vr-co-op" => (
+            "VR co-op",
+            "The VR starter for up to four players on one network, each in a headset or at a desk. Press H to host or J to join.",
+        ),
         "ui-puzzle" => (
             "Interface puzzle",
             "Turn on nine lights. Pressing a light flips it and its neighbours.",
@@ -454,6 +462,8 @@ mod tests {
                     | "ui-puzzle"
                     | "third-person"
                     | "first-person"
+                    | "vr-starter"
+                    | "vr-co-op"
                     | "doorways"
                     | "lily-pad-launch"
             );
@@ -462,7 +472,10 @@ mod tests {
             starter.switch(Mode::TwoD);
             assert_eq!(
                 starter.sample,
-                if matches!(key, "third-person" | "first-person") {
+                if matches!(
+                    key,
+                    "third-person" | "first-person" | "vr-starter" | "vr-co-op"
+                ) {
                     ""
                 } else {
                     key

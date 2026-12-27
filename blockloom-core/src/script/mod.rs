@@ -455,8 +455,7 @@ pub fn compile_for_with_linker(
     wanted.push('\n');
     wanted.push_str("metered 1\n");
     if target.is_some_and(crate::android::is_android) {
-        wanted.push_str(crate::android::PAGE_LINK_ARG);
-        wanted.push_str(crate::android::BUILD_ID_FLAG);
+        wanted.push_str(&format!("android {:?}\n", crate::android::NATIVE_LINK_ARGS));
     }
     // A moved SDK row moves the linker: without it in the stamp a stale
     // library would survive the move.
@@ -498,18 +497,15 @@ pub fn compile_for_with_linker(
     };
     let rlib = build_prelude(&build, project_dir, &toolchain, target, compiler())?;
     let mut command = compiler();
+    if target.is_some_and(crate::android::is_android) {
+        command.args(crate::android::NATIVE_LINK_ARGS);
+    }
     if target.is_some()
         && let Some(linker) = linker
     {
         command
             .arg("-C")
             .arg(format!("linker={}", linker.display()));
-    }
-    if target.is_some_and(crate::android::is_android) {
-        command
-            .arg("-C")
-            .arg(crate::android::PAGE_LINK_ARG)
-            .arg(crate::android::BUILD_ID_FLAG);
     }
     if target.is_some_and(is_web) {
         command.arg("-C").arg("strip=symbols");

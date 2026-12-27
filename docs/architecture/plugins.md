@@ -929,6 +929,25 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   through the host's loader with memory stores. `docs/plugin-api.md` is the
   author guide. CI runs `cargo test -p blockloom-plugin-sdk --features testing`
   and the host with `test-fixtures` (the isolation test).
+- **OpenXR in engine plugins**. Enable `blockloom-engine`'s `xr` feature and
+  implement `BlockloomModule::openxr_extensions` on Windows, Linux and
+  Android. The read-only world exposes launch choices such as
+  `xr::RoomSurfacesEnabled` before any session exists. The player unions
+  these requests before opening one instance
+  and intersects them with the runtime's advertised extensions. In
+  `build`, check for `xr::OxrEnabledExtensions`, then check the enabled
+  functions on the current session. Register work and cleanup against the
+  player's session and reference space. An extension request cannot assume
+  support, a connected device, a granted permission or a running session.
+  The [Meta room plugin](../../plugins/meta-room/README.md) shows this
+  pattern and how linked blocks read the local result. Keep the OpenXR
+  implementation behind platform guards so the package still builds on
+  the web and other platforms.
+  Run `just meta-room-plugin-archive` to seal the source and build a local
+  ZIP. For a new release, bump the version in both `plugin.json` and
+  `engine/Cargo.toml`. The [catalog workflow](../../.github/workflows/meta-room-plugin.yml)
+  publishes changes under `plugins/meta-room/` on pushes to `master` or
+  a manual run. It checks the returned ID, version and ZIP checksum.
 - **Engine plugins** (tier `adapter`, Tier E in the review): a package whose
   `runtime.adapter` names a crate (`crate_dir`) implementing
   `BlockloomModule` against `blockloom-engine` (the facade: Bevy, core and

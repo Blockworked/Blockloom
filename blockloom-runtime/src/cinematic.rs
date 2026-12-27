@@ -122,6 +122,16 @@ impl CinePlayer {
     fn reset(&mut self) {
         *self = Self::default();
     }
+
+    /// The cutscene's fade, as a colour over the whole view.
+    pub fn wash(&self) -> Option<Color> {
+        let color = if self.fade == "white" {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        (self.fade_alpha > 0.001 || self.fade != "none").then(|| color.with_alpha(self.fade_alpha))
+    }
 }
 
 /// Which actors a volume name means: every actor carrying a `Volume` under
@@ -299,6 +309,7 @@ pub fn step_cutscene(
     mut volumes: ResMut<VolumeRun>,
     real: Res<Time<Real>>,
     mut virtual_time: ResMut<Time<Virtual>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut bars: Query<(Entity, &mut Node, &mut BackgroundColor), With<CineBars>>,
     mut washes: Query<
         (Entity, &mut Node, &mut BackgroundColor),
@@ -336,7 +347,13 @@ pub fn step_cutscene(
     let fade_target = if player.fade == "none" { 0.0 } else { 1.0 };
     player.fade_alpha =
         (player.fade_alpha + dt * 4.0 * if fade_target > 0.0 { 1.0 } else { -1.0 }).clamp(0.0, 1.0);
-    draw_chrome(&mut commands, &player, &mut bars, &mut washes);
+    draw_chrome(
+        &mut commands,
+        &player,
+        headset.is_none(),
+        &mut bars,
+        &mut washes,
+    );
     let player = &mut *player;
     let Some(active) = player.active.as_mut() else {
         return;
@@ -417,17 +434,19 @@ fn reset_presentation(
 }
 
 /// Draws the letterbox bars and the fade wash over the interface but under
-/// the scene veil.
+/// the scene veil. A headset has the fade over the whole view (`xr/veil.rs`)
+/// and no edges for bars.
 fn draw_chrome(
     commands: &mut Commands,
     player: &CinePlayer,
+    flat: bool,
     bars: &mut Query<(Entity, &mut Node, &mut BackgroundColor), With<CineBars>>,
     washes: &mut Query<
         (Entity, &mut Node, &mut BackgroundColor),
         (With<CineWash>, Without<CineBars>),
     >,
 ) {
-    if player.bar > 0.001 || player.letterbox {
+    if flat && (player.bar > 0.001 || player.letterbox) {
         let height = player.bar * BAR_HEIGHT;
         let mut found = 0;
         for (_, mut node, _) in bars.iter_mut() {
@@ -456,12 +475,7 @@ fn draw_chrome(
             commands.entity(entity).despawn();
         }
     }
-    if player.fade_alpha > 0.001 || player.fade != "none" {
-        let color = if player.fade == "white" {
-            Color::WHITE.with_alpha(player.fade_alpha)
-        } else {
-            Color::BLACK.with_alpha(player.fade_alpha)
-        };
+    if let Some(color) = player.wash().filter(|_| flat) {
         if let Some((_, mut node, mut wash)) = washes.iter_mut().next() {
             node.width = Val::Percent(100.0);
             node.height = Val::Percent(100.0);

@@ -127,6 +127,88 @@ pub struct CameraSense {
     pub forward: [f32; 3],
 }
 
+/// A headset player's head or one of their controllers, in world units.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VrPoseSense {
+    /// Whether the headset knows where it is. The rest is its last known.
+    pub tracked: bool,
+    pub position: [f32; 3],
+    /// Where it points, unit length.
+    pub forward: [f32; 3],
+    /// Which way it is turned, as a quaternion (x, y, z, w). A hand's is its
+    /// grip's: -Z out of the front of the fist.
+    #[serde(default = "upright")]
+    pub rotation: [f32; 4],
+    /// How far a hand's grip and trigger are squeezed, 0 to 1. The head's are 0.
+    #[serde(default)]
+    pub grip: f32,
+    #[serde(default)]
+    pub trigger: f32,
+    /// How far its stick leans, right and up, -1 to 1.
+    #[serde(default)]
+    pub stick: [f32; 2],
+    /// How far a hand bends each finger, 0 to 1, thumb first. Around a
+    /// controller it is what its trigger and grip say.
+    #[serde(default)]
+    pub fingers: [f32; 5],
+    /// Whether it is a hand the headset's cameras see, with no controller.
+    #[serde(default)]
+    pub bare: bool,
+    /// How fast the player moves it themselves, metres a second. What the game
+    /// does to them isn't in it. The simulation works it out.
+    #[serde(default)]
+    pub velocity: [f32; 3],
+}
+
+fn upright() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+impl Default for VrPoseSense {
+    fn default() -> Self {
+        Self {
+            tracked: false,
+            position: [0.0; 3],
+            forward: [0.0; 3],
+            rotation: upright(),
+            grip: 0.0,
+            trigger: 0.0,
+            stick: [0.0; 2],
+            fingers: [0.0; 5],
+            bare: false,
+            velocity: [0.0; 3],
+        }
+    }
+}
+
+/// What a VR headset says this frame. All untracked in a flat game.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct VrSense {
+    /// A headset is showing the game.
+    pub on: bool,
+    /// The player sees the room they are in behind the game.
+    #[serde(default)]
+    pub room: bool,
+    pub head: VrPoseSense,
+    pub left: VrPoseSense,
+    pub right: VrPoseSense,
+    /// How far the head has moved over the floor of the player's room, x and
+    /// z, turned into the world. Only their own steps count.
+    #[serde(default)]
+    pub walked: [f32; 2],
+    /// How high the eyes are over that floor. 0 when a seated player has none.
+    #[serde(default)]
+    pub height: f32,
+    /// Bumped each time the player's space turns or shifts at once by their
+    /// own doing, so the hands' next poses aren't read as a very fast swing.
+    #[serde(default)]
+    pub jumps: u32,
+    /// Where the client had their space when it worked these places out,
+    /// while they stand in as an actor. The simulation is a few ticks on.
+    #[serde(default)]
+    pub origin: Option<[f32; 3]>,
+}
+
 /// The 2D camera's live finishing state.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Camera2dSense {
@@ -218,6 +300,12 @@ pub struct Sensors {
     /// `camera direction` read, so aim blocks can use the live view itself
     /// instead of tracking one by hand.
     pub camera: CameraSense,
+    /// The VR headset and its controllers.
+    #[serde(default)]
+    pub vr: VrSense,
+    /// The headsets of players in other seats, by seat.
+    #[serde(skip)]
+    pub vr_seats: Vec<(u8, VrSense)>,
     /// Every interface element the blocks have made, by id.
     pub ui: HashMap<String, UiSense>,
     /// The text input holding the keyboard, by id, or empty for none.
@@ -803,6 +891,48 @@ pub fn publish_run(time: f64, wall_time: f64, paused: bool, scene: &str, scenes:
         scene.clone_into(&mut s.current_scene);
         scenes.clone_into(&mut s.scene_names);
     });
+}
+
+/// Puts the headset of the player in `seat` in place of what was there.
+pub fn publish_vr(seat: u8, vr: VrSense) {
+    SENSORS.with(|slot| {
+        let mut sensors = slot.borrow_mut();
+        if seat == 0 {
+            sensors.vr = vr;
+            return;
+        }
+        match sensors.vr_seats.iter_mut().find(|(who, _)| *who == seat) {
+            Some((_, there)) => *there = vr,
+            None => {
+                sensors.vr_seats.push((seat, vr));
+                sensors.vr_seats.sort_by_key(|(who, _)| *who);
+            }
+        }
+    });
+}
+
+/// Puts the headsets of every other seat in place of those there.
+pub fn publish_vr_seats(seats: Vec<(u8, VrSense)>) {
+    SENSORS.with(|slot| slot.borrow_mut().vr_seats = seats);
+}
+
+/// The headset of the player in `seat`: seat 0 is this machine's own.
+pub fn vr(seat: u8) -> VrSense {
+    read(|sensors| {
+        if seat == 0 {
+            return sensors.vr;
+        }
+        let there = sensors.vr_seats.iter().find(|(who, _)| *who == seat);
+        there.map(|(_, vr)| *vr).unwrap_or_default()
+    })
+}
+
+/// Every seat that could have a headset, this machine's own first.
+pub fn vr_seats() -> Vec<u8> {
+    read(|sensors| {
+        let others = sensors.vr_seats.iter().map(|(seat, _)| *seat);
+        std::iter::once(0).chain(others).collect()
+    })
 }
 
 /// Sets the players LAN guests hold and their seats' actions (`Jump P2`),

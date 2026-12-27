@@ -95,7 +95,7 @@ struct LoadedLayers {
 
 #[derive(Component, Clone, Copy, ExtractComponent)]
 #[extract_app(RenderApp)]
-struct LayerView;
+pub struct LayerView;
 
 #[derive(Resource, Default)]
 struct LayerBuffer(DynamicUniformBuffer<LayerUniforms>);

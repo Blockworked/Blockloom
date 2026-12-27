@@ -1,8 +1,9 @@
 //! Level of detail and occlusion, 3D only. `LodGroup` is the one selector:
 //! anything with levels (primitives, later terrain chunks, trees, VFX) hands
 //! it thresholds and meshes rather than picking its own. Occlusion is a
-//! software Hi-Z over solid `Occluder` boxes, pruning the world camera's
-//! visible list after Bevy's frustum pass, beside Bevy's own GPU occlusion.
+//! software Hi-Z over solid `Occluder` boxes, pruning the world camera's (or a
+//! headset's eyes') visible list after Bevy's frustum pass, beside Bevy's own
+//! GPU occlusion.
 //! Cave culling drops plugin tiles no line of sight through air reaches.
 
 use crate::batching::InstancedMaterial;
@@ -16,10 +17,11 @@ use bevy::core_pipeline::{Core3d, mip_generation::experimental::depth::late_down
 use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::schedule::ScheduleCleanupPolicy;
 use bevy::light::CascadeShadowConfig;
-use bevy::math::{Affine3A, Vec3A};
+use bevy::math::{Affine3A, Mat3A, Vec3A};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::occlusion_culling::OcclusionCulling;
+use bevy::render::view::StereoEye;
 use bevy::tasks::ComputeTaskPool;
 use std::any::TypeId;
 use std::collections::HashSet;
@@ -226,7 +228,8 @@ impl CaveCulling {
 
 #[derive(Resource, Default)]
 pub struct Culling {
-    hiz: HiZ,
+    /// One for each camera: a headset has two.
+    hiz: Vec<HiZ>,
     /// Everything past its last level, as `select_lod` left it.
     lod_hidden: EntityHashSet,
     pub stats: CullStats,
@@ -290,6 +293,19 @@ struct LodLens {
     hysteresis: f32,
     enabled: bool,
     doorway_views: usize,
+    /// Which way a headset player looks. Far from it they see little detail.
+    looks: Option<Vec3>,
+}
+
+/// How far a headset player's head turns before levels are looked at again.
+const LOOKED_AWAY: f32 = 0.07;
+
+/// How much of its size something `away` radians from the middle of the view
+/// is worth: all of it in the middle, less towards the edges, where neither
+/// the eye nor the headset's lens shows the difference.
+fn edge_worth(away: f32) -> f32 {
+    let out = ((away - 0.45) / 0.5).clamp(0.0, 1.0);
+    1.0 - 0.6 * out
 }
 
 /// How far the eye has come, which says whose level could have changed.
@@ -331,6 +347,7 @@ pub fn select_lod(
     mut commands: Commands,
     policy: Res<LodPolicy>,
     scaling: Option<Res<crate::quality::Scaling>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut culling: ResMut<Culling>,
     mut travel: Local<LodTravel>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), With<WorldCamera>>,
@@ -344,7 +361,10 @@ pub fn select_lod(
         Has<crate::terrain::vegetation::ScatterInstance>,
     )>,
 ) {
-    let camera = cameras.iter().find(|(.., camera)| camera.is_active);
+    // A headset's eyes draw for the world camera, which rests.
+    let camera = cameras
+        .iter()
+        .find(|(.., camera)| camera.is_active || headset.is_some());
     let mut lens = LodLens {
         bias: policy.bias,
         factors: scaling.as_ref().map_or([1.0; 3], |s| {
@@ -361,6 +381,14 @@ pub fn select_lod(
             Projection::Perspective(p) => lens.tan = (p.fov * 0.5).tan(),
             Projection::Orthographic(o) => lens.height = o.area.height(),
             _ => {}
+        }
+        if headset.is_some() {
+            let looks = *eye.forward();
+            let before = travel
+                .lens
+                .looks
+                .filter(|was| was.dot(looks) > LOOKED_AWAY.cos());
+            lens.looks = Some(before.unwrap_or(looks));
         }
         travel.distance += f64::from(eye.translation().distance(travel.eye));
         travel.eye = eye.translation();
@@ -405,8 +433,27 @@ pub fn select_lod(
                     } else {
                         lens.factors[2]
                     };
-                let screen = screen_size(projection, distance, radius) * scale;
-                let level = next_level(&group.levels, group.current, screen, policy.hysteresis);
+                let worth = lens
+                    .looks
+                    .filter(|_| distance > radius)
+                    .map_or(1.0, |looks| {
+                        let to = transform.translation() - eye.translation();
+                        // By its nearest edge, so nothing beside the player counts.
+                        let wide = (radius / distance).asin();
+                        edge_worth(to.angle_between(looks) - wide)
+                    });
+                let whole = screen_size(projection, distance, radius) * scale;
+                let scale = scale * worth;
+                let mut level = next_level(
+                    &group.levels,
+                    group.current,
+                    whole * worth,
+                    policy.hysteresis,
+                );
+                // Coarser at the edges, but never gone from them.
+                if level.is_none() && worth < 1.0 && pick(&group.levels, whole).is_some() {
+                    level = Some(group.levels.len() - 1);
+                }
                 let margin = lod_margin(&group.levels, level, distance, radius, scale, &lens);
                 // Not a change anyone after a level is waiting for.
                 group.bypass_change_detection().settled =
@@ -501,16 +548,26 @@ pub fn configure_cameras(
 /// How many meshes one task tests against the occlusion buffer.
 const TESTS_PER_TASK: usize = 512;
 
+/// A camera drawing the world, and the list of what it draws.
+type Watching = (
+    &'static GlobalTransform,
+    &'static Projection,
+    &'static Camera,
+    &'static mut VisibleEntities,
+    Option<&'static StereoEye>,
+);
+
+/// The cameras the player sees the world through.
+type Watchers = Or<(With<WorldCamera>, With<crate::xr::EyeCamera>)>;
+
 /// Takes LOD-culled and occluded meshes out of the world camera's visible
-/// list. Shadow views keep their own lists, so hidden casters still cast.
+/// list, or both eyes' with a headset on. Shadow views keep their own lists, so
+/// hidden casters still cast.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn cull_views(
     policy: Res<OcclusionPolicy>,
     mut culling: ResMut<Culling>,
-    mut cameras: Query<
-        (&GlobalTransform, &Projection, &Camera, &mut VisibleEntities),
-        With<WorldCamera>,
-    >,
+    mut cameras: Query<Watching, Watchers>,
     occluders: Query<(
         &Occluder,
         &GlobalTransform,
@@ -536,55 +593,38 @@ pub fn cull_views(
     if warmup.is_some_and(|warmup| warmup.active()) {
         return;
     }
-    let Some((eye, projection, _, mut visible)) = cameras
+    let mut views: Vec<_> = cameras
         .iter_mut()
-        .find(|(_, _, camera, _)| camera.is_active)
-    else {
-        return;
-    };
+        .filter(|(_, _, camera, ..)| camera.is_active)
+        .collect();
     let Culling {
         hiz,
         lod_hidden,
         stats,
     } = &mut *culling;
     let lod_hidden = &*lod_hidden;
-    let mut removed = EntityHashSet::default();
 
-    if policy.caves
-        && let Some(caves) = caves.as_deref()
-        && !caves.maps.is_empty()
-    {
-        let reached = caves.reach(eye.translation());
-        for entity in visible.get(TypeId::of::<Mesh3d>()) {
-            let Ok(tile) = tiles.get(*entity) else {
-                continue;
-            };
-            if let Some(Some(seen)) = reached.get(tile.map)
-                && !seen.contains(&tile.tile)
-                && removed.insert(*entity)
-            {
-                stats.caves_hidden += 1;
-            }
-        }
-    }
+    let reached: Vec<_> = views
+        .iter()
+        .map(|(eye, ..)| {
+            caves
+                .as_deref()
+                .filter(|caves| policy.caves && !caves.maps.is_empty())
+                .map(|caves| caves.reach(eye.translation()))
+        })
+        .collect();
 
-    if policy.software
-        && let Projection::Perspective(perspective) = projection
-    {
-        let view = eye.affine().inverse();
-        let tan_y = (perspective.fov * 0.5).tan();
-        let aspect = perspective.aspect_ratio.max(0.01);
-        let width = policy.width.clamp(16, 2048) as usize;
-        let height = ((width as f32 / aspect).round() as usize).clamp(8, 2048);
-        let lens = Lens {
-            view,
-            tan_x: tan_y * aspect,
-            tan_y,
-            near: perspective.near.max(1e-3),
+    hiz.resize_with(views.len(), HiZ::default);
+    let mut drawn = Vec::with_capacity(views.len());
+    for ((eye, projection, ..), hiz) in views.iter().zip(&mut *hiz) {
+        let lens = Lens::through(eye, projection).filter(|_| policy.software);
+        let Some(lens) = lens else {
+            drawn.push(false);
+            continue;
         };
         let opaque = |alpha: AlphaMode| alpha == AlphaMode::Opaque;
         // Squared, so the many small boxes are turned down without a root.
-        let least = (tan_y * policy.min_occluder_screen).powi(2);
+        let least = (lens.tan_y * policy.min_occluder_screen).powi(2);
         let mut chosen: Vec<(f32, Aabb, Affine3A)> = occluders
             .iter()
             .filter(|(_, _, visible, ..)| visible.get())
@@ -596,7 +636,7 @@ pub fn cull_views(
                 if radius < distance * least && radius < distance {
                     return None;
                 }
-                let screen = screen_size(projection, distance.sqrt(), radius.sqrt());
+                let screen = lens.screen_size(distance.sqrt(), radius.sqrt());
                 (screen >= policy.min_occluder_screen)
                     .then_some((screen, occluder.0, affine, s, i, b))
             })
@@ -617,14 +657,48 @@ pub fn cull_views(
             .collect();
         chosen.sort_by(|a, b| b.0.total_cmp(&a.0));
         chosen.truncate(policy.max_occluders);
-        if !chosen.is_empty() {
-            stats.occluders = chosen.len();
-            hiz.begin(width, height, lens);
-            for (_, aabb, affine) in &chosen {
-                hiz.draw_box(aabb, affine);
+        drawn.push(!chosen.is_empty());
+        if chosen.is_empty() {
+            continue;
+        }
+        stats.occluders = stats.occluders.max(chosen.len());
+        let width = policy.width.clamp(16, 2048) as usize;
+        let aspect = (lens.tan_x / lens.tan_y).max(0.01);
+        let height = ((width as f32 / aspect).round() as usize).clamp(8, 2048);
+        hiz.begin(width, height, lens);
+        for (_, aabb, affine) in &chosen {
+            hiz.draw_box(aabb, affine);
+        }
+        hiz.finish();
+    }
+
+    let hiz = &*hiz;
+    let both: Vec<usize> = (0..views.len()).collect();
+    for (index, (.., visible, eye)) in views.iter_mut().enumerate() {
+        // An eye that draws for both keeps what either can see.
+        let looking = if eye.is_some_and(StereoEye::draws_both) {
+            &both[..]
+        } else {
+            &both[index..=index]
+        };
+        let mut removed = EntityHashSet::default();
+
+        if looking.iter().any(|&eye| reached[eye].is_some()) {
+            for entity in visible.get(TypeId::of::<Mesh3d>()) {
+                let Ok(tile) = tiles.get(*entity) else {
+                    continue;
+                };
+                let sealed = looking.iter().all(|&eye| {
+                    let seen = reached[eye].as_ref().and_then(|maps| maps.get(tile.map));
+                    matches!(seen, Some(Some(seen)) if !seen.contains(&tile.tile))
+                });
+                if sealed && removed.insert(*entity) {
+                    stats.caves_hidden += 1;
+                }
             }
-            hiz.finish();
-            let hiz = &*hiz;
+        }
+
+        if looking.iter().all(|&eye| drawn[eye]) {
             let test = |entities: &[Entity]| {
                 let (mut tested, mut occluded) = (0, Vec::new());
                 for entity in entities {
@@ -635,7 +709,15 @@ pub fn cull_views(
                         continue;
                     };
                     tested += 1;
-                    if hiz.occludes(aabb, &transform.affine()) {
+                    let world = transform.affine();
+                    let mut behind = false;
+                    let nowhere = looking.iter().all(|&eye| {
+                        let look = hiz[eye].look(aabb, &world);
+                        behind |= look == Look::Behind;
+                        look != Look::Seen
+                    });
+                    // Off every screen is for the frustum to say.
+                    if nowhere && behind {
                         occluded.push(*entity);
                     }
                 }
@@ -658,16 +740,17 @@ pub fn cull_views(
                 removed.extend(occluded);
             }
         }
-    }
-    if !removed.is_empty() || !lod_hidden.is_empty() {
-        visible
-            .get_mut(TypeId::of::<Mesh3d>())
-            .retain(|entity| !removed.contains(entity) && !lod_hidden.contains(entity));
+        if !removed.is_empty() || !lod_hidden.is_empty() {
+            visible
+                .get_mut(TypeId::of::<Mesh3d>())
+                .retain(|entity| !removed.contains(entity) && !lod_hidden.contains(entity));
+        }
     }
 }
 
-/// Takes casters whose shadow can't land in the world camera's view out of the
-/// sun's cascades: Bevy keeps every mesh in the box around each cascade.
+/// Takes casters whose shadow can't land in the world camera's view (or either
+/// eye's) out of the sun's cascades: Bevy keeps every mesh in the box around
+/// each cascade.
 pub fn cull_casters(
     mut suns: Query<(
         &DirectionalLight,
@@ -675,7 +758,15 @@ pub fn cull_casters(
         &CascadeShadowConfig,
         &mut CascadesVisibleEntities,
     )>,
-    cameras: Query<(Entity, &GlobalTransform, &Frustum), With<WorldCamera>>,
+    cameras: Query<
+        (
+            Entity,
+            &GlobalTransform,
+            &Frustum,
+            Option<&crate::xr::BothSee>,
+        ),
+        Watchers,
+    >,
     bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
 ) {
     for (sun, transform, cascades, mut casters) in &mut suns {
@@ -685,7 +776,7 @@ pub fn cull_casters(
         let light = transform.forward().as_vec3();
         // Room for the shadow filter and bias to reach past the view's edge.
         let margin = cascades.bounds.last().map_or(1.0, |far| 1.0 + far * 0.05);
-        for (camera, eye, frustum) in &cameras {
+        for (camera, eye, frustum, both) in &cameras {
             let Some(views) = casters.entities.get_mut(&camera) else {
                 continue;
             };
@@ -700,9 +791,13 @@ pub fn cull_casters(
                     cascades.bounds[i] * (1.0 - cascades.overlap_proportion)
                 });
                 let mut planes = [Vec4::ZERO; 8];
-                planes[0] = forward.extend(-depth - near);
-                planes[1] = (-forward).extend(depth + far);
-                for (plane, side) in planes[2..].iter_mut().zip(&frustum.half_spaces) {
+                // Eyes that face apart don't share these two.
+                if both.is_none_or(|both| both.parallel) {
+                    planes[0] = forward.extend(-depth - near);
+                    planes[1] = (-forward).extend(depth + far);
+                }
+                let sides = both.map_or(&frustum.half_spaces, |both| &both.view.half_spaces);
+                for (plane, side) in planes[2..].iter_mut().zip(sides) {
                     *plane = side.normal_d();
                 }
                 work.push((planes, &mut view.entities));
@@ -754,6 +849,55 @@ struct Lens {
     tan_x: f32,
     tan_y: f32,
     near: f32,
+}
+
+impl Lens {
+    /// How a camera sees, if it sees in perspective.
+    fn through(eye: &GlobalTransform, projection: &Projection) -> Option<Self> {
+        let view = eye.affine().inverse();
+        match projection {
+            Projection::Perspective(perspective) => {
+                let tan_y = (perspective.fov * 0.5).tan();
+                Some(Self {
+                    view,
+                    tan_x: tan_y * perspective.aspect_ratio.max(0.01),
+                    tan_y,
+                    near: perspective.near.max(1e-3),
+                })
+            }
+            Projection::Orthographic(_) => None,
+            // A headset's eye sees further to one side than the other. Leaning
+            // the world over by the middle of its picture makes it even.
+            Projection::Custom(custom) => {
+                let corners = custom.get_frustum_corners(-1.0, -1.0);
+                let corners = &corners[..4];
+                let min = corners.iter().fold(Vec3A::MAX, |a, b| a.min(*b));
+                let max = corners.iter().fold(Vec3A::MIN, |a, b| a.max(*b));
+                let middle = (min + max) * 0.5;
+                let half = (max - min) * 0.5;
+                if !half.is_finite() || half.x <= 0.0 || half.y <= 0.0 {
+                    return None;
+                }
+                let lean =
+                    Mat3A::from_cols(Vec3A::X, Vec3A::Y, Vec3A::new(middle.x, middle.y, 1.0));
+                Some(Self {
+                    view: Affine3A::from_mat3(lean.into()) * view,
+                    tan_x: half.x,
+                    tan_y: half.y,
+                    near: custom.get_clip_from_view().w_axis.z.max(1e-3),
+                })
+            }
+        }
+    }
+
+    /// The screen size of a sphere of `radius` at `distance`.
+    fn screen_size(&self, distance: f32, radius: f32) -> f32 {
+        if distance <= radius {
+            f32::INFINITY
+        } else {
+            radius / (distance * self.tan_y)
+        }
+    }
 }
 
 impl Default for Lens {
@@ -968,9 +1112,9 @@ impl HiZ {
         self.levels.truncate(level + 1);
     }
 
-    /// Whether every part of the box is behind drawn occluders. Anything
-    /// crossing the near plane or off screen is left to the frustum.
-    fn occludes(&self, aabb: &Aabb, world: &Affine3A) -> bool {
+    /// Whether any of the box shows past the drawn occluders. Anything
+    /// crossing the near plane is taken to.
+    fn look(&self, aabb: &Aabb, world: &Affine3A) -> Look {
         let (w, h) = self.size();
         let to_view = self.lens.view * *world;
         let (mut min, mut max) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
@@ -983,7 +1127,7 @@ impl HiZ {
             let along = |bit: i32, axis: Vec3A| if i & bit == 0 { -axis } else { axis };
             let view = Vec3::from(center + along(1, x) + along(2, y) + along(4, z));
             if -view.z < self.lens.near {
-                return false;
+                return Look::Seen;
             }
             let p = self.project(view);
             min = min.min(p.truncate());
@@ -991,7 +1135,7 @@ impl HiZ {
             nearest = nearest.min(p.z);
         }
         if max.x < 0.0 || max.y < 0.0 || min.x >= w as f32 || min.y >= h as f32 {
-            return false;
+            return Look::Outside;
         }
         let x0 = min.x.max(0.0) as usize;
         let y0 = min.y.max(0.0) as usize;
@@ -1010,8 +1154,21 @@ impl HiZ {
                 far = far.min(texels[y * lw + x]);
             }
         }
-        nearest * far > 1.0
+        if nearest * far > 1.0 {
+            Look::Behind
+        } else {
+            Look::Seen
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    Seen,
+    /// Wholly behind occluders.
+    Behind,
+    /// Past the edge of the picture.
+    Outside,
 }
 
 #[cfg(test)]
@@ -1365,14 +1522,14 @@ mod tests {
     fn a_wall_hides_what_is_behind_it_only() {
         let hiz = scene();
         let (aabb, behind) = cube_at(Vec3::new(0.0, 0.0, -20.0));
-        assert!(hiz.occludes(&aabb, &behind));
+        assert!(hiz.look(&aabb, &behind) == Look::Behind);
         let (aabb, front) = cube_at(Vec3::new(0.0, 0.0, -5.0));
-        assert!(!hiz.occludes(&aabb, &front));
+        assert!(hiz.look(&aabb, &front) != Look::Behind);
         let (aabb, beside) = cube_at(Vec3::new(12.0, 0.0, -20.0));
-        assert!(!hiz.occludes(&aabb, &beside));
+        assert!(hiz.look(&aabb, &beside) != Look::Behind);
         // Peeking past the edge by a little still shows.
         let (aabb, edge) = cube_at(Vec3::new(8.2, 0.0, -20.0));
-        assert!(!hiz.occludes(&aabb, &edge));
+        assert!(hiz.look(&aabb, &edge) != Look::Behind);
     }
 
     /// Every texel against the ray through it, traced into the same boxes.
@@ -1458,7 +1615,7 @@ mod tests {
         hiz.draw_box(&room, &Affine3A::IDENTITY);
         hiz.finish();
         let (aabb, far) = cube_at(Vec3::new(0.0, 0.0, -20.0));
-        assert!(!hiz.occludes(&aabb, &far));
+        assert!(hiz.look(&aabb, &far) != Look::Behind);
     }
 
     #[test]
@@ -1472,9 +1629,128 @@ mod tests {
         );
         hiz.finish();
         let (aabb, under) = cube_at(Vec3::new(0.0, -6.0, -12.0));
-        assert!(hiz.occludes(&aabb, &under));
+        assert!(hiz.look(&aabb, &under) == Look::Behind);
         let (aabb, above) = cube_at(Vec3::new(0.0, 1.0, -8.0));
-        assert!(!hiz.occludes(&aabb, &above));
+        assert!(hiz.look(&aabb, &above) != Look::Behind);
+    }
+
+    /// Two eyes 64 mm apart behind a post: each sees past one side of it.
+    #[test]
+    fn an_eye_drawing_for_both_keeps_what_either_sees() {
+        use crate::xr::EyeCamera;
+        use bevy::render::view::Eye;
+
+        let mut app = App::new();
+        app.init_resource::<OcclusionPolicy>()
+            .init_resource::<Culling>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<InstancedMaterial>>()
+            .init_resource::<Assets<BoxMaterial>>()
+            .add_systems(Update, cull_views);
+        let paint = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let thing = |app: &mut App, at: Vec3, half: Vec3| {
+            app.world_mut()
+                .spawn((
+                    Aabb::from_min_max(-half, half),
+                    GlobalTransform::from_translation(at),
+                    InheritedVisibility::VISIBLE,
+                ))
+                .id()
+        };
+        // Half a metre off and 10 cm wide, so each eye sees a little past it.
+        let post = thing(
+            &mut app,
+            Vec3::new(0.0, 0.0, -0.5),
+            Vec3::new(0.05, 1.0, 0.01),
+        );
+        app.world_mut().entity_mut(post).insert((
+            Occluder(Aabb::from_min_max(
+                Vec3::new(-0.05, -1.0, -0.01),
+                Vec3::new(0.05, 1.0, 0.01),
+            )),
+            MeshMaterial3d(paint),
+        ));
+        let small = Vec3::splat(0.02);
+        let hidden = thing(&mut app, Vec3::new(0.0, 0.0, -1.5), small);
+        let left_only = thing(&mut app, Vec3::new(-0.15, 0.0, -1.5), small);
+        let right_only = thing(&mut app, Vec3::new(0.15, 0.0, -1.5), small);
+
+        // Each sees further out than in, as a headset's do.
+        let eye = |x: f32, slant: f32| {
+            let mut visible = VisibleEntities::default();
+            visible
+                .get_mut(TypeId::of::<Mesh3d>())
+                .extend([hidden, left_only, right_only]);
+            (
+                EyeCamera,
+                Camera::default(),
+                GlobalTransform::from_xyz(x, 0.0, 0.0),
+                Projection::custom(Slanted(slant)),
+                visible,
+            )
+        };
+        let left = app.world_mut().spawn(eye(-0.032, -0.2)).id();
+        let right = app.world_mut().spawn(eye(0.032, 0.2)).id();
+        let kept = |app: &App, eye: Entity| {
+            app.world()
+                .get::<VisibleEntities>(eye)
+                .unwrap()
+                .get(TypeId::of::<Mesh3d>())
+                .to_vec()
+        };
+        app.world_mut().entity_mut(left).insert(StereoEye {
+            eye: Eye::Left,
+            other: right,
+        });
+        app.world_mut().entity_mut(right).insert(StereoEye {
+            eye: Eye::Right,
+            other: left,
+        });
+        app.update();
+        assert_eq!(kept(&app, left), [left_only, right_only]);
+        assert_eq!(kept(&app, right), [right_only]);
+
+        // Drawing on its own, the left eye drops what only the right one sees.
+        app.world_mut().entity_mut(left).remove::<StereoEye>();
+        app.update();
+        assert_eq!(kept(&app, left), [left_only]);
+    }
+
+    /// A 90 degree lens whose picture leans this far to the side.
+    #[derive(Clone, Debug)]
+    struct Slanted(f32);
+
+    impl bevy::camera::CameraProjection for Slanted {
+        fn get_clip_from_view(&self) -> Mat4 {
+            Mat4::from_cols(
+                Vec4::X,
+                Vec4::Y,
+                Vec4::new(self.0, 0.0, 0.0, -1.0),
+                Vec4::new(0.0, 0.0, 0.05, 0.0),
+            )
+        }
+
+        fn get_clip_from_view_for_sub(&self, _: &bevy::camera::SubCameraView) -> Mat4 {
+            self.get_clip_from_view()
+        }
+
+        fn update(&mut self, _: f32, _: f32) {}
+
+        fn far(&self) -> f32 {
+            1000.0
+        }
+
+        fn get_frustum_corners(&self, near: f32, far: f32) -> [Vec3A; 8] {
+            let at = |z: f32| {
+                [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]
+                    .map(|(x, y): (f32, f32)| Vec3A::new((x + self.0) * -z, y * -z, z))
+            };
+            let ([a, b, c, d], [e, f, g, h]) = (at(near), at(far));
+            [a, b, c, d, e, f, g, h]
+        }
     }
 
     #[test]
@@ -1547,6 +1823,45 @@ mod tests {
 
     /// Skipping groups the eye hasn't come far enough for must give the levels
     /// that looking at every one would.
+    #[test]
+    fn a_headset_shows_less_detail_at_the_edges_of_the_view() {
+        let mut app = App::new();
+        app.init_resource::<LodPolicy>()
+            .init_resource::<Culling>()
+            .init_resource::<crate::xr::Headset>()
+            .add_systems(Update, select_lod);
+        // Off, as it is while the eyes draw.
+        let camera = Camera {
+            is_active: false,
+            ..default()
+        };
+        let eye = app.world_mut().spawn((
+            WorldCamera,
+            camera,
+            Projection::Perspective(PerspectiveProjection::default()),
+            GlobalTransform::default(),
+        ));
+        let eye = eye.id();
+        let mut group = |at: Vec3| {
+            let levels = LodGroup::new(1.0).level(0.2, None).level(0.18, None);
+            app.world_mut()
+                .spawn((GlobalTransform::from_translation(at), levels))
+                .id()
+        };
+        // The same size, ahead and to the side.
+        let ahead = group(Vec3::NEG_Z * 9.0);
+        let side = group(Vec3::X * 9.0);
+        let mut levels = |looks: Quat| {
+            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+                GlobalTransform::from_rotation(looks);
+            app.update();
+            [ahead, side].map(|e| app.world().get::<LodGroup>(e).unwrap().current)
+        };
+        assert_eq!(levels(Quat::IDENTITY), [Some(0), Some(1)]);
+        let right = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        assert_eq!(levels(right), [Some(1), Some(0)]);
+    }
+
     #[test]
     fn a_skipped_group_has_the_level_a_look_would_give() {
         let mut seed = 11u32;

@@ -155,6 +155,13 @@ impl ControllerAccess<'_, '_> {
         self.scope_at(tick, None, f)
     }
 
+    pub fn holds(&self, player: &str, item: &str) -> bool {
+        self.three
+            .held
+            .as_ref()
+            .is_some_and(|held| held.holds(player, item))
+    }
+
     pub fn mode(&self) -> Mode {
         self.layers
             .as_ref()
@@ -394,6 +401,7 @@ pub mod d3 {
     #[derive(SystemParam)]
     pub struct Access3<'w, 's> {
         context: rp::ReadRapierContext<'w, 's>,
+        pub(super) held: Option<Res<'w, crate::vr_player::HeldPairs>>,
         lookups: Lookups<'w, 's>,
         entities: Option<Res<'w, ControllerEntities>>,
         poses: Query<'w, 's, &'static Transform>,
@@ -467,7 +475,10 @@ pub mod d3 {
             let controller = configured(spec, up);
             let dt = r.dt.max(1.0e-4);
 
-            let filter = sweep_filter(r.actor);
+            let mut filter = sweep_filter(r.actor);
+            if let Some(held) = &world.held {
+                filter.exclude_actors.extend(held.items(r.actor).cloned());
+            }
             let lookups = &world.lookups;
             let predicate = |entity: Entity,
                              raw: &bevy_rapier3d::rapier::geometry::Collider|

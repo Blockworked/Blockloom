@@ -50,12 +50,21 @@ New scenes and scenes missing a reverb route use the sound effects bus.
 A saved empty route keeps the scene dry. An explicit **set reverb to**
 block uses the sound effects bus when the route is empty.
 
-Script ABI 55 adds player join and leave events and multiplayer input
+Editor protocol 44 adds headset status and spatial screen selection and placement.
+LAN schema 9 includes headset input, poses and held actors alongside the sound
+effects. Rebuild both sides together before playing with a headset.
+
+Editor protocol 45 carries the VR graphics mode, refresh preference and
+Android room opt-in in project loads. Rebuild the editor, player and any
+project runtime together. Older projects keep the headset's default rate
+and leave room access off. Performance readings stay on the local player.
+
+Script ABI 57 adds player join and leave events and multiplayer input
 queries. Rebuild native and WebAssembly scripts, and handle new events in
-exhaustive matches. Editor protocol 44 adds control over new joins.
-Protocol 45 adds private relay hosting. Direct invites keep the original
+exhaustive matches. Editor protocol 46 adds control over new joins and
+private relay hosting. Direct invites keep the original
 format. Relayed invites and host passes have their own versioned prefixes.
-LAN schema 12 checks the exported game content and associates input,
+LAN schema 13 checks the exported game content and associates input,
 effects and snapshots with the current scene. Rebuild the host, all guests and any
 dedicated server from one copy of the project with the same editor.
 Multiplayer stays off for existing single-player projects. Older Android

@@ -10,6 +10,7 @@
         android:targetSdkVersion="__TARGET_SDK__" />
     __NETWORK__
 
+__HEADSET_NEEDS__
     <application
         android:appCategory="game"
         android:allowBackup="__BACKUP__"
@@ -19,20 +20,20 @@
         android:extractNativeLibs="true"
         android:supportsRtl="true"
         android:hasCode="false"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
-        <activity
+        android:theme="@android:style/__THEME__">
+__HEADSET_DEVICES__        <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleTask"__HEADSET_ACTIVITY__
             android:screenOrientation="__ORIENTATION__"
-            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|density|layoutDirection">
+            android:configChanges="density|keyboard|keyboardHidden|layoutDirection|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="__LIB_NAME__" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+__HEADSET_CATEGORIES__            </intent-filter>
         </activity>
     </application>
 </manifest>

@@ -3,9 +3,6 @@ use super::*;
 use crate::multiplayer::players;
 use crate::physics::MaterialLibrary;
 
-/// Seats past the host's in the LAN co-op template: players 2 to 4.
-const GUESTS: u8 = 3;
-
 // Empty seats park outside the arena. Hidden colliders still block other players.
 fn seat_presence(actor: &mut Actor, seat: u8, spawn: [f32; 3], park: [f32; 3]) {
     let number = (seat + 1).to_string();

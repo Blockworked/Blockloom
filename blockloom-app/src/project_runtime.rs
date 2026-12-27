@@ -786,11 +786,12 @@ pub fn build_for(
         stamp_of(crates, &engine.identity),
         features,
         env,
-        blockloom_core::android::BUILD_ID_FLAG,
+        blockloom_core::android::NATIVE_LINK_ARGS,
     ))
     .map_err(|e| e.to_string())?;
     if out.is_file()
         && std::fs::read(target_stamp(project, triple)).ok().as_deref() == Some(&stamp[..])
+        && (!android || blockloom_core::android::runtime_sources_current(&engine.src, &out))
     {
         return Ok(out);
     }
@@ -845,13 +846,9 @@ pub fn build_for(
         cargo.arg("--offline");
     }
     if !web {
-        cargo.args([
-            "--",
-            "-Cstrip=none",
-            blockloom_core::android::BUILD_ID_FLAG,
-            "-C",
-            blockloom_core::android::PAGE_LINK_ARG,
-        ]);
+        cargo
+            .args(["--", "-Cstrip=none"])
+            .args(blockloom_core::android::NATIVE_LINK_ARGS);
     }
     for (key, value) in env {
         cargo.env(key, value);

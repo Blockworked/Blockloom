@@ -25,9 +25,12 @@ members = [
     "plugins/examples/tally",
     "plugins/examples/tally-engine/engine",
     "plugins/examples/palette",
+    "plugins/meta-room/engine",
     "plugins/voxel",
     "experiments/024-materials",
 ]
+# Vendored crates keep their own manifests and lints.
+exclude = ["third-party"]
 resolver = "2"
 
 default-members = [
@@ -132,7 +135,9 @@ blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
 wgpu = { path = ".patched-deps/wgpu" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
+bevy_core_pipeline = { path = ".patched-deps/bevy-core-pipeline" }
 bevy_pbr = { path = ".patched-deps/bevy-pbr" }
+bevy_render = { path = ".patched-deps/bevy-render" }
 bevy_audio = { path = ".patched-deps/bevy-audio" }
 rapier2d = { path = ".patched-deps/rapier2d" }
 rodio = { path = ".patched-deps/rodio" }

@@ -8,6 +8,7 @@
 
 use crate::controller::ControllerAccess;
 use crate::engine::Engine;
+use crate::vr_player::Reads;
 use crate::world::WorldCamera;
 use bevy::prelude::*;
 use blockloom_core::movers::Invulnerable;
@@ -94,6 +95,7 @@ pub fn latch_tick_input(
     framed: Option<Res<FrameLatch>>,
     seats: Option<Res<SeatSteps>>,
     layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    drives: Option<Res<crate::vr_player::Drives>>,
     mut held: Local<HashMap<String, bool>>,
 ) {
     let mode = layers
@@ -126,6 +128,16 @@ pub fn latch_tick_input(
             Mode::ThreeD => [stick[0], 0.0, -stick[1]],
             Mode::TwoD => [stick[0], stick[1], 0.0],
         };
+        let reads = drives.as_ref().map_or(Reads::All, |d| d.reads(&actor));
+        if reads == Reads::Nothing {
+            held.remove(&actor);
+            continue;
+        }
+        let direction = if reads == Reads::All {
+            direction
+        } else {
+            [0.0; 3]
+        };
         let was = held.insert(actor.clone(), jump_held).unwrap_or(false);
         motor::submit_input(
             &actor,
@@ -143,6 +155,7 @@ pub fn latch_tick_input(
 pub fn latch_player_input(
     engine: NonSend<Engine>,
     layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    drives: Option<Res<crate::vr_player::Drives>>,
 ) {
     if !engine.running || engine.paused {
         return;
@@ -174,6 +187,11 @@ pub fn latch_player_input(
                     find("Crouch").is_some_and(|a| a.held),
                 )
             });
+        let direction = match drives.as_ref().map_or(Reads::All, |d| d.reads(&actor)) {
+            Reads::Nothing => continue,
+            Reads::Buttons => [0.0; 3],
+            Reads::All => direction,
+        };
         motor::submit_input(&actor, direction, jump_pressed, jump_held, sprint, crouch);
     }
 }
@@ -252,6 +270,7 @@ pub fn drive_motors(
     mut safe: Local<Invulnerable>,
     mut sample_clock: Local<u64>,
     seats: Option<Res<SeatSteps>>,
+    drives: Option<Res<crate::vr_player::Drives>>,
     #[cfg(test)] mut trace: Option<ResMut<SeatTrace>>,
     mut seat_jump: Local<HashMap<String, bool>>,
 ) {
@@ -293,11 +312,15 @@ pub fn drive_motors(
         let yaw = match spec.space {
             MoveSpace::World => 0.0,
             MoveSpace::Actor => own_yaw,
-            MoveSpace::Camera => seat_yaw.or(camera_yaw).unwrap_or(own_yaw),
+            MoveSpace::Camera => seat_yaw.or(facing.1).or(camera_yaw).unwrap_or(own_yaw),
         };
         let before_support = motor::support_of(&actor);
+        // The rider may have picked up their platform since the last sweep.
         let info = carry_of(
             &actor,
+            before_support
+                .as_deref()
+                .filter(|id| !access.holds(&actor, id)),
             global.translation(),
             &engine,
             &transforms,
@@ -310,7 +333,12 @@ pub fn drive_motors(
             .as_ref()
             .filter(|_| spec.owner == MotorOwner::Player)
             .and_then(|seats| seats.0.get(&spec.player));
+        let reads = drives.as_ref().map_or(Reads::All, |d| d.reads(&actor));
         let driven = match steps {
+            // The game moves this headset player, not their actions.
+            Some(_) if reads == Reads::Nothing => {
+                access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample))
+            }
             None => access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample)),
             Some(steps) => {
                 let mut last = None;
@@ -333,7 +361,11 @@ pub fn drive_motors(
                         .unwrap_or(false);
                     motor::submit_input(
                         &actor,
-                        step.direction(mode),
+                        if reads == Reads::All {
+                            step.direction(mode)
+                        } else {
+                            [0.0; 3]
+                        },
                         step.jump_held && !was,
                         step.jump_held,
                         step.sprint,
@@ -488,6 +520,7 @@ fn support_pose(
 /// replacement or aliased turn is a discontinuity, not a ride.
 fn carry_of(
     actor: &str,
+    support: Option<&str>,
     at: Vec3,
     engine: &Engine,
     transforms: &Poses,
@@ -503,11 +536,11 @@ fn carry_of(
     dt: f32,
 ) -> CarryInfo {
     let teleport = 5.0 * engine.project.world.mode.units_per_metre();
-    let Some(support) = motor::support_of(actor) else {
+    let Some(support) = support else {
         carried.remove(actor);
         return CarryInfo::default();
     };
-    let Some(now_pose) = support_pose(&support, engine, transforms, decks) else {
+    let Some(now_pose) = support_pose(support, engine, transforms, decks) else {
         carried.remove(actor);
         return CarryInfo::default();
     };
@@ -579,7 +612,7 @@ fn carry_of(
         });
     }
     if let Some(entity) = now_pose.entity
-        && let Some(belt) = engine.actor(&support).and_then(|a| a.components.conveyor())
+        && let Some(belt) = engine.actor(support).and_then(|a| a.components.conveyor())
     {
         let yaw = transforms
             .get(entity)
@@ -595,7 +628,7 @@ fn carry_of(
     carried.insert(
         actor.to_string(),
         CarriedPose {
-            support,
+            support: support.to_owned(),
             entity: now_pose.entity,
             position: now_pose.position,
             rotation: now_pose.rotation,

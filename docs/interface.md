@@ -165,5 +165,6 @@ backend: interface edits run through `run_commands` with the allowlisted
 commands (`begin-interface-edit`, `update-interface-edit`,
 `commit-interface-edit`, `cancel-interface-edit`, `set-interface`,
 `save-interface-asset`, `load-interface-asset`), while read tools inspect the
-project and actors. `create-screen`, `create-style`, `write-screen` and
-`add-screen-layer` are in the same authoring allowlist.
+project and actors. `create-screen`, `create-style`, `write-screen`,
+`add-screen-layer`, `select-screen` and `place-screen` are in the same authoring
+allowlist.

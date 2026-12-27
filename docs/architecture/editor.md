@@ -207,6 +207,9 @@ in place. Dragging a palette block hides these prompts.
 and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
 in `src/project_settings.rs` keep drafts in the dialog until Apply.
+Performance writes the [VR mode and refresh preference](vr.md#graphics-modes-and-frame-timing)
+through `set_quality`. Android's room switch uses `roomSurfaces` in
+`set_android_settings`. Neither switch starts a headset session in the editor.
 [Soundscape](../audio-settings.md) groups the open scene's playback, room,
 score, weather, ducking, underwater and hearing rules into one undoable
 `set_soundscape` command. Timing checks decode both stems on a background worker.

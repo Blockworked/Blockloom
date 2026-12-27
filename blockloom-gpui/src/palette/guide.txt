@@ -15,6 +15,7 @@ WhenSprouts|Runs when the chosen plant sprouts. Leave it empty for this actor.|g
 WhenQualityDrops|Runs when the game lowers graphics quality to keep up.|performance slow
 WhenParticles|Runs when this actor's particles appear, disappear or collide.|spawn effect hit die
 WhenMotor|Runs when the character jumps, lands or changes stance. Add a character motor first.|player ground jump crouch
+WhenGrabbed|Runs when a VR hand can reach, grab or release this actor. Add Grabbable in VR first.|quest grip pickup drop hand out of reach
 WhenAnimationEnds|Runs when a non-looping animation finishes. Leave the clip empty to match any animation.|finish clip
 WhenAnimationMarker|Runs at a named moment in an animation, like a footstep. Blank matches every marker.|frame event
 WhenCutsceneSignal|Runs at a named cue in a cutscene. Leave the name empty for every cue.|movie timeline
@@ -192,7 +193,7 @@ PaintTile|Changes the tile at a world position. Use -1 to erase it.|tilemap grid
 SetParallax|Sets how a layer scrolls. Use 0 to follow the camera or 1 to move with the world.|background
 TileAt|Gives the tile number at a position, or -1 for empty space.|tilemap grid
 RoomContaining|Gives the name of the smallest room around an actor.|zone
-SetRenderSetting|Changes graphics quality, resolution or how the image is enlarged.|performance upscaling
+SetRenderSetting|Changes graphics quality, resolution, upscaling or VR mode. Use 0 Hz to follow the mode's refresh rate.|performance upscaling headset quest refresh rate graphics fps
 SetHdrOutput|Turns high dynamic range output on or off for compatible displays.|brightness monitor
 SetPeakBrightness|Sets the brightest output in nits for a high dynamic range display.|hdr
 SetRayTracing|Switches ray-traced lighting on or off on supported devices.|graphics shadows

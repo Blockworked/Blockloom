@@ -8,6 +8,24 @@ use std::sync::Mutex;
 pub use bevy;
 pub use blockloom_core;
 
+/// OpenXR and the session resources from this player's own build.
+#[cfg(openxr)]
+pub mod xr {
+    pub use crate::xr::{Headset, PlayerSpace, Stood};
+    pub use bevy_mod_openxr::{self, exts::OxrEnabledExtensions, session::OxrSession};
+    pub use bevy_mod_xr::{self, session::XrSessionCreated};
+    pub use openxr;
+
+    /// A standalone game whose author opted into Android room permissions.
+    #[derive(bevy::prelude::Resource)]
+    pub struct RoomSurfacesEnabled(pub(crate) ());
+
+    #[cfg(target_os = "android")]
+    pub fn android_activity() -> Option<&'static crate::android::AndroidApp> {
+        bevy_android::ANDROID_APP.get()
+    }
+}
+
 pub use crate::engine::{ActorId, Dimension, PendingEffects, PluginComponents, SceneDocument};
 pub use crate::module::{AddModule, Modules, RunState, WorldRebuilt};
 /// A set now, so `.before(apply_common)` also comes before the interface,
@@ -25,6 +43,20 @@ pub fn add_engine_module(module: impl BlockloomModule) {
     if let Ok(mut modules) = ENGINE_MODULES.lock() {
         modules.push(Box::new(module));
     }
+}
+
+#[cfg(openxr)]
+pub(crate) fn engine_extensions(
+    world: &bevy::prelude::World,
+) -> bevy_mod_openxr::exts::OxrExtensions {
+    use bevy_mod_openxr::exts::OxrExtensions;
+    let mut requested = OxrExtensions::default();
+    if let Ok(modules) = ENGINE_MODULES.lock() {
+        for module in modules.iter() {
+            requested = requested | module.openxr_extensions(world).into();
+        }
+    }
+    requested
 }
 
 /// Links the queued modules' plugin code without building them.

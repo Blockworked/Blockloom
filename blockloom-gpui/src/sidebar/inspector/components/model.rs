@@ -28,6 +28,10 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Water", "Water"),
             ("Buoyancy", "Buoyancy"),
+            ("Grabbable", "Grabbable in VR"),
+            ("VrPlayer", "VR player"),
+            ("VrSticks", "VR stick movement"),
+            ("VrWorn", "Worn in VR"),
             ("Moisture", "Moisture"),
             ("Conveyor", "Conveyor belt"),
             ("Hazard", "Hurt volume"),
@@ -41,12 +45,12 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
 pub(super) fn available(tag: &str, three: bool) -> bool {
     match tag {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
-        "Light" | "Probe" | "Fracture" => three,
+        "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => three,
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
 }
 
-pub(super) struct Spec {
+pub(in super::super) struct Spec {
     pub key: String,
     multi: bool,
     fields: Vec<Value>,
@@ -91,6 +95,20 @@ impl Spec {
         }
         Self {
             key,
+            multi: false,
+            fields,
+            axes,
+        }
+    }
+
+    /// A form about a struct that isn't a component, held under `key`.
+    pub fn of<T: registry::Schema + serde::Serialize + Default>(key: &str) -> Self {
+        let (fields, default) = registry::struct_type::<T>();
+        let mut fields: Vec<Value> = fields.iter().map(|f| json!(f)).collect();
+        let mut axes = vec![];
+        adapt(&mut fields, &default, "", &mut axes);
+        Self {
+            key: key.into(),
             multi: false,
             fields,
             axes,
@@ -303,6 +321,10 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Hazard { hazard } => hazard.normalize(),
         Water { water } => water.normalize(),
         Buoyancy { buoyancy } => buoyancy.normalize(),
+        Grabbable { grabbable } => grabbable.normalize(),
+        VrPlayer { vr_player } => vr_player.normalize(),
+        VrSticks { vr_sticks } => vr_sticks.normalize(),
+        VrWorn { vr_worn } => vr_worn.normalize(),
         Moisture { moisture } => moisture.normalize(),
         SoundZone { zone } => zone.normalize(),
         EncounterZone { bounds, zone, .. } => {

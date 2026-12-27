@@ -58,6 +58,8 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         app.insert_resource(recorder);
     }
     crate::catchup::register(app);
+    crate::grab::register_simulation(app);
+    crate::vr_player::register_simulation(app);
     app.insert_resource(Dimension(mode))
         .init_resource::<PendingEffects>()
         .init_resource::<crate::tiles::Level>()
@@ -467,7 +469,10 @@ pub(crate) fn headless_server(
 mod tests {
     mod doorways;
     mod doorways3;
+    mod grab;
     mod reactive_lifecycle;
+    mod vr_player;
+    mod vr_starter;
 
     use super::*;
     use bevy::time::TimeUpdateStrategy;
@@ -1471,6 +1476,7 @@ mod tests {
             screen: "assets/ui/pause.blockui".into(),
             open: false,
             inputs: Default::default(),
+            space: Default::default(),
         }];
         let title_id = project
             .scenes

@@ -306,7 +306,11 @@ type TraceComponents<'a> = (
 #[allow(clippy::type_complexity)]
 pub fn apply_ray_tracing(
     mut commands: Commands,
-    (document, run): (Res<SceneDocument>, Res<RayTracingRun>),
+    (document, run, headset): (
+        Res<SceneDocument>,
+        Res<RayTracingRun>,
+        Option<Res<crate::xr::Headset>>,
+    ),
     editor: Option<Res<SceneEditor>>,
     dimension: Res<Dimension>,
     device: Option<Res<RenderDevice>>,
@@ -335,7 +339,9 @@ pub fn apply_ray_tracing(
             return;
         }
         state.probed = true;
-        let why = unavailable(device.as_deref(), dimension.0);
+        let why = unavailable(device.as_deref(), dimension.0)
+            // It traces for one camera, not two eyes at a headset's pace.
+            .or_else(|| headset.map(|_| "a VR headset is on".to_string()));
         state.available = why.is_none();
         state.reason = why.unwrap_or_default();
     }

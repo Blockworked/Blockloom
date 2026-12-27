@@ -5,18 +5,25 @@ use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::visibility::VisibleEntities;
 use bevy::camera::{CameraMainTextureUsages, CameraOutputMode, CameraUpdateSystems, RenderTarget};
+use bevy::core_pipeline::blit::{BlitPipeline, init_blit_pipeline};
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::render_resource::{BlendState, TextureUsages};
+use bevy::render::render_resource::binding_types::{sampler, texture_2d};
+use bevy::render::render_resource::{
+    BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, FilterMode, SamplerBindingType,
+    SamplerDescriptor, ShaderStages, TextureSampleType, TextureUsages,
+};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ExtractedView, Msaa};
-use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::ui::IsDefaultUiCamera;
 pub use blockloom_core::quality::DrawCost;
-use blockloom_core::quality::{Budget, Controller, GeometryController, Settings, Upscaler};
+use blockloom_core::quality::{
+    Budget, Controller, GeometryController, Settings, Upscaler, VrMode, VrPerformance,
+};
 use std::collections::HashMap;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -25,6 +32,9 @@ mod mobile;
 #[derive(Resource)]
 pub struct Scaling {
     pub settings: Settings,
+    // A mode change starts from authored values, before headset limits.
+    requested: Settings,
+    vr: VrPerformance,
     pub controller: Controller,
     pub geometry: GeometryController,
     overrides: Vec<(blockloom_core::quality::Setting, String)>,
@@ -55,7 +65,9 @@ impl Default for Scaling {
         Self {
             controller: Controller::new(&settings),
             geometry: GeometryController::default(),
+            requested: settings.clone(),
             settings,
+            vr: VrPerformance::default(),
             overrides: Vec::new(),
             dropped: false,
             draw_calls: 0,
@@ -75,6 +87,7 @@ impl Scaling {
             draw_calls: self.draw_calls,
             quality: self.controller.quality,
             dlss_available: self.dlss_available,
+            vr: self.vr,
         }
     }
     pub fn particle_budget(&self, authored: u32) -> u32 {
@@ -140,19 +153,16 @@ pub fn register(app: &mut App) {
                 configure_cameras.after(crate::environment::apply_environment),
                 probe_dlss.after(configure_cameras),
                 cap_msaa.after(configure_cameras),
-                configure_ui_camera.before(CameraUpdateSystems),
+                configure_ui_camera
+                    .run_if(not(resource_exists::<crate::xr::Headset>))
+                    .before(CameraUpdateSystems),
             ),
         )
         .add_systems(Last, measure_draws);
+    scale_drawing(app);
     #[cfg(target_arch = "wasm32")]
     if mobile::high_dpi_touch() {
         app.add_systems(PreUpdate, mobile::adapt.after(feedback));
-    }
-    if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.add_systems(
-            ExtractSchedule,
-            scale_views.after(bevy::render::camera::extract_cameras),
-        );
     }
 }
 
@@ -320,8 +330,14 @@ fn insert_encode(overlay: &mut EntityCommands, is_3d: bool, encode: crate::hdr::
     }
 }
 
-fn feedback(
+/// How much of the time a headset gives each picture this may take. The headset
+/// needs the rest, and shows the last picture again if one is late.
+const HEADSET_SHARE: f32 = 0.85;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn feedback(
     engine: NonSend<Engine>,
+    headset: Option<Res<crate::xr::Headset>>,
     design: Option<Res<crate::ui_design::DesignSession>>,
     diagnostics: Option<Res<DiagnosticsStore>>,
     pace: Option<Res<crate::performance::LoopPace>>,
@@ -345,6 +361,9 @@ fn feedback(
         settings.auto_drop = false;
         settings.upscaler = Upscaler::Spatial;
     }
+    scaling.vr = headset.as_ref().map(|h| h.performance).unwrap_or_default();
+    scaling.requested = settings.clone();
+    headset_budget(&mut settings, headset.as_deref());
     settings.normalize();
     if settings != scaling.settings || engine.rebuild {
         scaling.controller = Controller::new(&settings);
@@ -356,7 +375,8 @@ fn feedback(
             .as_ref()
             .and_then(|d| d.get(&crate::gpu::FRAME_GPU))
             .and_then(|d| d.value())
-            .unwrap_or(0.0);
+            .unwrap_or(0.0)
+            .max(f64::from(scaling.vr.gpu_ms));
         // Work time excludes the embedded view's presentation wait.
         let cpu = pace.map_or(0.0, |p| p.update_ms.max(p.main_ms));
         let limits = scaling.budget();
@@ -369,6 +389,9 @@ fn feedback(
                 .sample_with_cost(&settings, gpu.max(cpu) as f32, geometry_over);
         scaling.dropped |= dropped && engine.running;
     }
+    if headset.is_some() {
+        scaling.vr.scale = scaling.controller.scale;
+    }
     let budget = scaling.budget();
     if let Some(mut lod) = lod {
         lod.bias = budget.distance;
@@ -376,6 +399,38 @@ fn feedback(
     if let Some(mut batches) = batches {
         batches.instance_threshold = 2;
     }
+}
+
+fn headset_budget(settings: &mut Settings, headset: Option<&crate::xr::Headset>) {
+    let Some(headset) = headset else { return };
+    if settings.vr_mode != VrMode::Default {
+        settings.dynamic_resolution = true;
+        settings.auto_drop = true;
+    }
+    if cfg!(target_os = "android") {
+        standalone_budget(settings);
+    }
+    if let Some(ms) = headset.frame_ms {
+        settings.target_ms = settings.target_ms.min(ms * HEADSET_SHARE);
+    }
+}
+
+// Bound both eye targets from the first frame, before timing feedback arrives.
+fn standalone_budget(settings: &mut Settings) {
+    use blockloom_core::quality::Quality;
+    let cap: f32 = match settings.vr_mode {
+        VrMode::Default if !settings.dynamic_resolution || settings.preset != Quality::Low => {
+            return;
+        }
+        VrMode::Clarity | VrMode::Default => 0.70,
+        VrMode::Balanced => 0.60,
+        VrMode::Performance => 0.50,
+        VrMode::Battery => 0.55,
+    };
+    if settings.vr_mode != VrMode::Default {
+        settings.preset = Quality::Low;
+    }
+    settings.resolution_scale = settings.resolution_scale.min(settings.min_scale.max(cap));
 }
 
 /// PCI vendor id for NVIDIA adapters, the only DLSS target.
@@ -624,6 +679,7 @@ fn configure_cameras(
     mut commands: Commands,
     document: Res<crate::engine::SceneDocument>,
     scaling: Res<Scaling>,
+    headset: Option<Res<crate::xr::Headset>>,
     tracing: Option<Res<crate::ray_tracing::RayTracingState>>,
     rr_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
     environment: Res<crate::environment::Environment>,
@@ -642,6 +698,12 @@ fn configure_cameras(
         (With<WorldCamera>, With<Camera3d>),
     >,
 ) {
+    // Smearing over frames is what a turning head notices first.
+    let upscaler = if headset.is_some() {
+        Upscaler::Spatial
+    } else {
+        scaling.settings.upscaler
+    };
     use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssSuperResolutionFeature};
     let hybrid = tracing.as_ref().is_some_and(|state| state.active)
         && document.world.lighting.ray_tracing.enabled
@@ -654,20 +716,15 @@ fn configure_cameras(
     for (entity, taa, sr, reconstruction, mut msaa, hdr, projection) in cameras {
         let perspective = projection.is_none_or(|p| matches!(p, Projection::Perspective(_)));
         let reconstruct = wants_dlss_rr(
-            scaling.settings.upscaler,
+            upscaler,
             scaling.dlss_available,
             rr,
             hybrid,
             hdr,
             perspective,
         );
-        let upscale = !reconstruct
-            && wants_dlss(
-                scaling.settings.upscaler,
-                scaling.dlss_available,
-                hdr,
-                perspective,
-            );
+        let upscale =
+            !reconstruct && wants_dlss(upscaler, scaling.dlss_available, hdr, perspective);
         if reconstruct || upscale {
             *msaa = Msaa::Off;
             // `Dlss` requires jitter, mip bias, depth and motion-vector
@@ -720,7 +777,7 @@ fn configure_cameras(
                 .entity(entity)
                 .remove::<Dlss<DlssRayReconstructionFeature>>();
         }
-        let temporal = temporal_for(scaling.settings.upscaler, dlss_spatial_only());
+        let temporal = temporal_for(upscaler, dlss_spatial_only());
         if temporal {
             *msaa = Msaa::Off;
             if taa.is_none() {
@@ -746,13 +803,20 @@ fn configure_cameras(
 fn configure_cameras(
     mut commands: Commands,
     scaling: Res<Scaling>,
+    headset: Option<Res<crate::xr::Headset>>,
     environment: Res<crate::environment::Environment>,
     cameras: Query<
         (Entity, Option<&TemporalAntiAliasing>, &mut Msaa),
         (With<WorldCamera>, With<Camera3d>),
     >,
 ) {
-    let temporal = temporal_for(scaling.settings.upscaler, dlss_spatial_only());
+    // Smearing over frames is what a turning head notices first.
+    let upscaler = if headset.is_some() {
+        Upscaler::Spatial
+    } else {
+        scaling.settings.upscaler
+    };
+    let temporal = temporal_for(upscaler, dlss_spatial_only());
     for (entity, taa, mut msaa) in cameras {
         if temporal {
             *msaa = Msaa::Off;
@@ -775,58 +839,110 @@ fn configure_cameras(
     }
 }
 
-/// Scale working targets, leaving the output attachment and input coordinates
-/// native. Bevy's final spatial blit fills that attachment in both dimensions.
+/// Has cameras draw at the live resolution scale.
+pub fn scale_drawing(app: &mut App) {
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render
+            .add_systems(RenderStartup, stretch_smoothly.after(init_blit_pipeline))
+            .add_systems(ExtractSchedule, extract_scale)
+            .add_systems(
+                Render,
+                // What was extracted this frame is only there once its commands
+                // have run.
+                scale_views
+                    .after(RenderSystems::ExtractCommands)
+                    .before(RenderSystems::CreateViews),
+            );
+    }
+}
+
+/// Bevy stretches a camera's picture to full size by the nearest pixel, which
+/// turns to stairs and crawls at any scale but a whole one.
+fn stretch_smoothly(mut blit: ResMut<BlitPipeline>, device: Res<RenderDevice>) {
+    blit.layout = BindGroupLayoutDescriptor::new(
+        "smooth_blit_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+            ),
+        ),
+    );
+    blit.sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..default()
+    });
+}
+
+/// On a drawn camera: how much of its full size it works at.
+#[derive(Component, Clone, Copy)]
+struct ViewScale(f32);
+
 /// While real DLSS runs it drives its own render resolution through
 /// `MainPassResolutionOverride`, so this stands down rather than scaling
 /// twice.
-fn scale_views(
+fn extract_scale(
     mut commands: Commands,
     scaling: Extract<Res<Scaling>>,
-    worlds: Extract<Query<RenderEntity, With<WorldCamera>>>,
+    cameras: Extract<
+        Query<
+            (RenderEntity, Has<crate::xr::EyeCamera>),
+            Or<(With<WorldCamera>, With<crate::xr::EyeCamera>)>,
+        >,
+    >,
 ) {
-    let scale = scaling.controller.scale;
-    if scale >= 1.0 || dlss_drives_resolution(scaling.settings.upscaler, scaling.dlss_available) {
-        return;
-    }
-    // Extract defers camera insertion until the render schedule. Queue the resize after it.
-    for entity in &worlds {
-        commands
-            .entity(entity)
-            .queue(move |view: EntityWorldMut| scale_view(view, scale));
+    let dlss = dlss_drives_resolution(scaling.settings.upscaler, scaling.dlss_available);
+    for (entity, eye) in &cameras {
+        // It never runs for an eye.
+        let scale = if dlss && !eye {
+            1.0
+        } else {
+            scaling.controller.scale
+        };
+        commands.entity(entity).insert(ViewScale(scale));
     }
 }
 
-fn scale_view(mut entity: EntityWorldMut, scale: f32) {
-    let Ok((mut camera, mut view)) =
-        entity.get_components_mut::<(&mut ExtractedCamera, &mut ExtractedView)>()
-    else {
-        return;
-    };
-    // Sub-viewports need an output rectangle separate from their work size.
-    if camera.viewport.is_some() {
-        return;
+/// Scale working targets, leaving the output attachment and input coordinates
+/// native. Bevy's final spatial blit fills that attachment in both dimensions.
+fn scale_views(mut views: Query<(&ViewScale, &mut ExtractedCamera, &mut ExtractedView)>) {
+    for (scale, mut camera, mut view) in &mut views {
+        // Sub-viewports need an output rectangle separate from their work size.
+        if scale.0 >= 1.0 || camera.viewport.is_some() {
+            continue;
+        }
+        let Some(size) = camera.physical_target_size else {
+            continue;
+        };
+        let size = (size.as_vec2() * scale.0)
+            .round()
+            .as_uvec2()
+            .max(UVec2::ONE);
+        camera.physical_target_size = Some(size);
+        camera.physical_viewport_size = Some(size);
+        view.viewport.z = size.x;
+        view.viewport.w = size.y;
     }
-    let Some(size) = camera.physical_target_size else {
-        return;
-    };
-    let size = (size.as_vec2() * scale).round().as_uvec2().max(UVec2::ONE);
-    camera.physical_target_size = Some(size);
-    camera.physical_viewport_size = Some(size);
-    view.viewport.z = size.x;
-    view.viewport.w = size.y;
 }
 
-fn apply_effects(mut scaling: ResMut<Scaling>, effects: Res<crate::engine::PendingEffects>) {
+fn apply_effects(
+    mut scaling: ResMut<Scaling>,
+    effects: Res<crate::engine::PendingEffects>,
+    headset: Option<Res<crate::xr::Headset>>,
+) {
     for effect in &effects.0 {
         if let blockloom_core::vm::Effect::SetRenderSetting { setting, value } = effect {
-            let mut settings = scaling.settings.clone();
+            let mut settings = scaling.requested.clone();
             if let Err(error) = settings.set(*setting, value) {
                 tracing::warn!("{error}");
                 continue;
             }
             scaling.overrides.retain(|(key, _)| key != setting);
             scaling.overrides.push((*setting, value.clone()));
+            scaling.requested = settings.clone();
+            headset_budget(&mut settings, headset.as_deref());
             scaling.controller = Controller::new(&settings);
             scaling.geometry = GeometryController::default();
             scaling.settings = settings;
@@ -850,7 +966,8 @@ pub(crate) fn measure_draws(
     indirect: Option<ResMut<crate::indirect::IndirectDrawCounters>>,
     meshes: Res<Assets<Mesh>>,
     materials: Res<Assets<StandardMaterial>>,
-    cameras: Query<(&Camera, &VisibleEntities), With<WorldCamera>>,
+    // With a headset an eye draws in the world camera's place.
+    cameras: Query<(&Camera, &VisibleEntities), Or<(With<WorldCamera>, With<crate::xr::Mirrored>)>>,
     query: Query<(
         Entity,
         &Mesh3d,
@@ -974,9 +1091,15 @@ fn triangle_count(mesh: &Mesh) -> Option<u64> {
     Some(vertices as u64 / 3)
 }
 
-fn reset(engine: NonSend<Engine>, mut scaling: ResMut<Scaling>) {
+fn reset(
+    engine: NonSend<Engine>,
+    mut scaling: ResMut<Scaling>,
+    headset: Option<Res<crate::xr::Headset>>,
+) {
     if engine.rebuild {
         let mut settings = engine.project.settings.quality.clone();
+        scaling.requested = settings.clone();
+        headset_budget(&mut settings, headset.as_deref());
         settings.normalize();
         scaling.controller = Controller::new(&settings);
         scaling.geometry = GeometryController::default();
@@ -1064,6 +1187,151 @@ mod tests {
         assert_eq!(app.world().non_send::<Engine>().project, saved);
     }
 
+    #[cfg(openxr)]
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn half_resolution_halves_what_each_eye_draws() {
+        use crate::xr::pictures::{SIZE, Stage, differ};
+        use bevy::render::view::ViewTarget;
+        for msaa in [Msaa::Off, Msaa::Sample4] {
+            let mut stage = Stage::new(msaa);
+            let drawn_at = |stage: &mut Stage| {
+                let render = stage.app.sub_app_mut(RenderApp).world_mut();
+                let mut views = render.query::<&ViewTarget>();
+                let sizes = views.iter(render).map(|view| view.main_texture().size());
+                sizes.map(|size| size.width).collect::<Vec<_>>()
+            };
+            let whole = stage.draw();
+            assert_eq!(drawn_at(&mut stage), [SIZE; 2]);
+            stage
+                .app
+                .world_mut()
+                .resource_mut::<Scaling>()
+                .controller
+                .scale = 0.5;
+            let half = stage.draw();
+            assert_eq!(drawn_at(&mut stage), [SIZE / 2; 2]);
+            for (whole, half) in whole.iter().zip(&half) {
+                // Stretched over the same picture, so only edges are far off.
+                let off = differ(whole, half, 40);
+                assert!(
+                    (100..15_000).contains(&off),
+                    "{msaa:?}: {off} values differ"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_caps_low_dynamic_quality_within_the_authored_range() {
+        use blockloom_core::quality::Quality;
+        for (dynamic, preset, max, min, expected) in [
+            (true, Quality::Low, 1.0, 0.5, 0.7),
+            (true, Quality::Low, 1.0, 0.8, 0.8),
+            (true, Quality::Low, 0.6, 0.5, 0.6),
+            (false, Quality::Low, 1.0, 0.5, 1.0),
+            (true, Quality::High, 1.0, 0.5, 1.0),
+        ] {
+            let mut settings = Settings {
+                preset,
+                dynamic_resolution: dynamic,
+                resolution_scale: max,
+                min_scale: min,
+                ..default()
+            };
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, expected);
+        }
+    }
+
+    #[test]
+    fn headset_modes_stay_within_the_projects_resolution_range() {
+        for (mode, cap) in [
+            (VrMode::Performance, 0.50),
+            (VrMode::Balanced, 0.60),
+            (VrMode::Clarity, 0.70),
+            (VrMode::Battery, 0.55),
+        ] {
+            let mut settings = Settings {
+                vr_mode: mode,
+                ..default()
+            };
+            let authored = settings.clone();
+            headset_budget(&mut settings, None);
+            assert_eq!(settings, authored);
+            headset_budget(&mut settings, Some(&crate::xr::Headset::default()));
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, cap);
+            assert!(settings.dynamic_resolution && settings.auto_drop);
+            assert_eq!(settings.preset, Quality::Low);
+            settings.min_scale = 0.8;
+            settings.resolution_scale = 0.9;
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, 0.8);
+            settings.min_scale = 0.25;
+            settings.resolution_scale = 0.4;
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, 0.4);
+        }
+    }
+
+    #[test]
+    fn rebuild_and_live_changes_keep_the_headset_budget() {
+        let (_, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, blockloom_core::scene::Mode::ThreeD);
+        engine.rebuild = true;
+        engine.project.settings.quality.vr_mode = VrMode::Balanced;
+        let mut app = App::new();
+        app.insert_engine(engine)
+            .insert_resource(crate::xr::Headset {
+                frame_ms: Some(1000.0 / 120.0),
+                ..default()
+            })
+            .init_resource::<Scaling>()
+            .insert_resource(crate::engine::PendingEffects(vec![]))
+            .add_systems(Update, (reset, apply_effects).chain());
+        app.update();
+        let check = |app: &App, mode| {
+            let settings = &app.world().resource::<Scaling>().settings;
+            assert_eq!(settings.vr_mode, mode);
+            assert!(settings.dynamic_resolution);
+            assert!((7.0..7.2).contains(&settings.target_ms));
+        };
+        check(&app, VrMode::Balanced);
+        app.world_mut().non_send_mut::<Engine>().rebuild = false;
+        app.world_mut()
+            .resource_mut::<crate::engine::PendingEffects>()
+            .0
+            .push(Effect::SetRenderSetting {
+                setting: Setting::VrMode,
+                value: "Performance".into(),
+            });
+        app.update();
+        check(&app, VrMode::Performance);
+    }
+
+    #[test]
+    fn a_headset_sets_a_tighter_budget_than_the_window() {
+        let (_, incoming) = std::sync::mpsc::channel();
+        let mut app = App::new();
+        app.insert_engine(Engine::new(incoming, blockloom_core::scene::Mode::ThreeD))
+            .insert_resource(crate::xr::Headset {
+                frame_ms: Some(1000.0 / 90.0),
+                ..default()
+            })
+            .init_resource::<Scaling>()
+            .add_systems(Update, feedback);
+        let mut budget = |own: f32| {
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            engine.project.settings.quality.target_ms = own;
+            app.update();
+            app.world().resource::<Scaling>().settings.target_ms
+        };
+        assert!((9.0..10.0).contains(&budget(16.667)));
+        // A game that asks for less time still gets it.
+        assert_eq!(budget(6.0), 6.0);
+    }
+
     #[test]
     fn scaling_follows_deferred_camera_extraction_and_skips_subviews() {
         use bevy::ecs::schedule::{ScheduleBuildSettings, ScheduleLabel};
@@ -1114,7 +1382,9 @@ mod tests {
             ..default()
         });
         schedule.set_apply_final_deferred(false);
-        schedule.add_systems((extract, scale_views).chain());
+        schedule.add_systems((extract, extract_scale).chain());
+        let mut resize = Schedule::default();
+        resize.add_systems(scale_views);
         for (scale, expected) in [
             (0.75, UVec2::new(720, 1276)),
             (0.5, UVec2::new(480, 851)),
@@ -1127,6 +1397,7 @@ mod tests {
                 .scale = scale;
             schedule.run(&mut render);
             schedule.apply_deferred(&mut render);
+            resize.run(&mut render);
             for (id, size) in ids.into_iter().zip([expected, native]) {
                 let camera = render.get::<ExtractedCamera>(id).unwrap();
                 assert_eq!(camera.physical_target_size, Some(size));
@@ -1689,6 +1960,41 @@ mod tests {
         let scaling = app.world().resource::<Scaling>();
         assert_eq!(scaling.costs[5].triangles, 4);
         assert_eq!(scaling.costs[2].triangles, 2);
+    }
+
+    #[test]
+    fn leaving_a_vr_mode_restores_the_authored_budget_immediately() {
+        let mut app = App::new();
+        app.init_resource::<Scaling>()
+            .init_resource::<crate::xr::Headset>()
+            .insert_resource(crate::engine::PendingEffects(vec![
+                Effect::SetRenderSetting {
+                    setting: Setting::VrMode,
+                    value: "Performance".into(),
+                },
+            ]))
+            .add_systems(Update, apply_effects);
+        let original = Settings {
+            dynamic_resolution: false,
+            auto_drop: false,
+            ..default()
+        };
+        app.world_mut().resource_mut::<Scaling>().requested = original.clone();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Scaling>()
+                .settings
+                .dynamic_resolution
+        );
+        app.world_mut()
+            .resource_mut::<crate::engine::PendingEffects>()
+            .0[0] = Effect::SetRenderSetting {
+            setting: Setting::VrMode,
+            value: "Default".into(),
+        };
+        app.update();
+        assert_eq!(app.world().resource::<Scaling>().settings, original);
     }
 
     #[test]

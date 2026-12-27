@@ -461,6 +461,31 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_palette_keeps_vr_events_and_headset_controls() {
+        use blockstitch_view::rows::Options;
+        let registry = crate::actor::registry();
+        let doc = Document::default();
+        let full = config(&registry, &doc, true);
+        assert!(registry.is_header("WhenGrabbed"));
+        assert_eq!(full.prefabs["WhenGrabbed"]["phase"], "Grabbed");
+        assert!(
+            full.instruction_types
+                .iter()
+                .any(|name| name == "WhenGrabbed")
+        );
+        assert!(registry.help.contains_key("WhenGrabbed"));
+        for setting in ["VrEdges", "VrMode", "VrRefreshHz"] {
+            assert!(
+                registry.row("SetRenderSetting").unwrap().head.iter().any(
+                    |p| matches!(p, Piece::Dropdown { key, options: Options::List(items), .. }
+                    if key == "setting" && items.iter().any(|item| item.value == setting))
+                ),
+                "{setting}"
+            );
+        }
+    }
+
+    #[test]
     fn data_actions_and_effect_controls_are_reachable() {
         use blockstitch_view::rows::{Options, Piece};
         let registry = crate::actor::registry();

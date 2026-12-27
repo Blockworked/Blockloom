@@ -190,7 +190,10 @@ Physics and effects: `set_body`, `set_gravity`, `set_density`, `set_mass`,
 `set_trail_enabled`, `glide_to`, `fracture`, `splash`, `puff_smoke`,
 `spawn_decal`, `fade_decals`. `Event::Motor(MotorEvent)` is the motor hat
 (`jump`, `land`, `leave ground`, `head hit`, `stance change`), and
-`camera_position`/`camera_direction` read the world camera. On an
+`camera_position`/`camera_direction` read the world camera. `Event::Grab
+{ phase, left }` (ABI 56) is `when I'm grabbed in VR`: a hand picked this
+Grabbable actor up (`GrabPhase::Grabbed`), let it go (`Released`), or could
+pick it up now (`InReach`, then `OutOfReach`). On an
 `ActorRef`, `set_body`, `set_density` and `set_mass` act for that actor.
 
 ## Screens and widgets (ABI 54)
@@ -481,7 +484,7 @@ the same three imports, with `export_script!` naming the entry points.
 `cargo build --target wasm32-unknown-unknown` makes the module the sandbox
 loads.
 
-## Multiplayer (ABI 55)
+## Multiplayer (ABI 57)
 
 On the host, actor scripts and game systems receive `Event::PlayerJoined(n)`
 and `Event::PlayerLeft(n)`. Player numbers start at 1. A dedicated server
@@ -514,5 +517,5 @@ The numeric event IDs are 23 and 24. The event subject contains the player
 number in decimal. The numeric reads are player count (77), player
 connected (78), dedicated server (79) and player key down (80). Put the
 number in `arg` and the key in `a` for the final read. Rebuild
-native and core WebAssembly scripts for ABI 55. The WIT 0.2.0 call shapes
+native and core WebAssembly scripts for ABI 57. The WIT 0.2.0 call shapes
 stay the same. Include a wildcard arm in event matches for new events.

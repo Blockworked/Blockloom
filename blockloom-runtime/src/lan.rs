@@ -91,6 +91,8 @@ impl Session {
 #[cfg(not(target_os = "android"))]
 pub mod guest;
 #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+pub mod headset;
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
 pub mod remote;
 
 #[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]

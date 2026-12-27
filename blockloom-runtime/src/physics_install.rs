@@ -162,7 +162,7 @@ pub fn install_with(
         return;
     }
     match mode {
-        Mode::ThreeD => d3::install(commands, &plan, entities),
+        Mode::ThreeD => d3::install(commands, &plan, entities, &project.actors),
         Mode::TwoD => d2::install(commands, &plan, entities),
     }
     let installed = match mode {
@@ -225,7 +225,7 @@ pub fn install_actor(
     });
     match mode {
         Mode::ThreeD => {
-            d3::install(commands, &plan, entities);
+            d3::install(commands, &plan, entities, &actors);
             crate::constraints::d3::install_more(commands, &plan.constraints, entities);
         }
         Mode::TwoD => {
@@ -314,7 +314,13 @@ pub mod d3 {
         commands: &mut Commands,
         plan: &PhysicsPlan,
         entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
+        actors: &[Actor],
     ) {
+        let grabbable: std::collections::HashSet<_> = actors
+            .iter()
+            .filter(|a| a.components.grabbable().is_some())
+            .map(|a| a.id.as_str())
+            .collect();
         for body in &plan.bodies {
             let Some(&entity) = entities.get(&body.actor) else {
                 continue;
@@ -450,6 +456,14 @@ pub mod d3 {
             let groups = rp::Group::from_bits_retain(planned.memberships);
             let accepts = rp::Group::from_bits_retain(planned.accepts);
             let mut hooks = rp::ActiveHooks::empty();
+            if grabbable.contains(planned.actor.as_str())
+                || planned
+                    .body_actor
+                    .as_deref()
+                    .is_some_and(|id| grabbable.contains(id))
+            {
+                hooks |= rp::ActiveHooks::FILTER_CONTACT_PAIRS;
+            }
             if plan.exact_filtering {
                 hooks |= rp::ActiveHooks::FILTER_CONTACT_PAIRS
                     | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
@@ -513,6 +527,8 @@ pub mod d3 {
         proxies: Query<'w, 's, &'static crate::doorways::DoorProxy>,
         layers: Res<'w, PhysicsLayers>,
         colliders: Query<'w, 's, &'static PlannedCollider>,
+        held: Option<Res<'w, crate::vr_player::HeldPairs>>,
+        actors: Query<'w, 's, &'static crate::engine::ActorId>,
         surfaces: Query<'w, 's, &'static Surface3>,
         bodies: Query<'w, 's, (&'static rp::Velocity, &'static GlobalTransform)>,
         planned: Query<'w, 's, &'static PlannedBody>,
@@ -538,6 +554,13 @@ pub mod d3 {
             &self,
             context: rp::PairFilterContextView,
         ) -> Option<rp::SolverFlags> {
+            if let Some(held) = &self.held
+                && let (Some(a), Some(b)) = (context.rigid_body1(), context.rigid_body2())
+                && let (Ok(a), Ok(b)) = (self.actors.get(a), self.actors.get(b))
+                && (held.holds(&a.0, &b.0) || held.holds(&b.0, &a.0))
+            {
+                return None;
+            }
             let a = self.source(context.collider1());
             let b = self.source(context.collider2());
             if !pair_allowed(

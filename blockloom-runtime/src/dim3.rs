@@ -442,6 +442,9 @@ pub(crate) fn insert_body_with(
         mass_properties(physics),
         groups_for(physics.layer(), physics.collision_mask),
     ));
+    if actor.components.grabbable().is_some() {
+        entity.insert(rp::ActiveHooks::FILTER_CONTACT_PAIRS);
+    }
     if physics.trigger {
         entity.insert(rp::Sensor);
     }

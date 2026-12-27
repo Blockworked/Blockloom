@@ -139,6 +139,11 @@ player: prepare-patched-deps
     {{mkdir-players}}
     {{copy-player}}
 
+# Plays a built 3D game on a VR headset. Start SteamVR (or another OpenXR
+# runtime) and connect the headset first. See docs/architecture/vr.md.
+vr game: prepare-patched-deps
+    cargo run --release -p blockloom-runtime -- --play "{{game}}" --xr
+
 # The DLSS SDK, fetched once per clone: a sparse checkout (headers, link
 # stubs, redistributable DLLs, programming guides - about 260MB, not the full
 # 750MB tree) pinned to `dlss-version`. Cloning it means accepting NVIDIA's
@@ -214,7 +219,7 @@ stage-player target file:
 # scripts compile to wasm modules of their own. Needs, once:
 # `rustup target add wasm32-unknown-unknown` and `just web-tools`.
 web-check: prepare-patched-deps
-    cargo check -p blockloom-runtime --no-default-features --features plugins --target wasm32-unknown-unknown
+    cargo check -p blockloom-runtime --no-default-features --features plugins,xr --target wasm32-unknown-unknown
 
 # The wasm-bindgen CLI matching Cargo.lock's wasm-bindgen, which the glue
 # generator has to match exactly.
@@ -395,9 +400,12 @@ android-runtime-check ndk="": prepare-patched-deps
       export "AR_$stem"="$BIN/llvm-ar"
       export "CARGO_TARGET_${upper}_LINKER"="$BIN/${triple}29-clang"
       export "CARGO_TARGET_${upper}_RUSTFLAGS=-Clink-arg=-Wl,-z,max-page-size=16384"
-      for features in plugins plugins,multiplayer; do
+      for features in plugins,xr plugins,xr,multiplayer; do
         cargo check --locked --lib -p blockloom-runtime --no-default-features --features "$features" --target "$triple"
       done
+      if [[ "$triple" == aarch64-linux-android ]]; then
+        cargo check --locked -p blockloom-meta-room --target "$triple"
+      fi
     done
 
 # Build the headless host for a locally installed desktop game.
@@ -545,6 +553,20 @@ _stage-release-player:
 # The optional jobs argument sets each build's Cargo job limit.
 replace jobs="": prepare-patched-deps
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/replace.py {{jobs}}
+
+# Package the optional room surface blocks for a project's own player.
+meta-room-plugin:
+    rm -rf target/plugins/com.blockworked.meta-room
+    mkdir -p target/plugins/com.blockworked.meta-room/engine
+    cp plugins/meta-room/plugin.json plugins/meta-room/README.md LICENSE target/plugins/com.blockworked.meta-room/
+    cp -r plugins/meta-room/schemas target/plugins/com.blockworked.meta-room/
+    cp -r plugins/meta-room/engine/Cargo.toml plugins/meta-room/engine/src target/plugins/com.blockworked.meta-room/engine/
+    cargo run --locked -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-seal path=target/plugins/com.blockworked.meta-room'
+
+# Build a local ZIP for installation from the Plugins panel.
+meta-room-plugin-archive: meta-room-plugin
+    rm -rf target/plugins/meta-room-registry
+    cargo run --locked -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-publish path=target/plugins/com.blockworked.meta-room registry=target/plugins/meta-room-registry'
 
 # Stage and seal the voxel plugin (com.blockworked.voxel, engine tier) into
 # target/plugins: the package plus its crate's sources, which a project

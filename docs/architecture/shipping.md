@@ -246,6 +246,9 @@ waits for asset loads and render pipelines, with the usual ten-second warm-up
 limit. `just web-smoke` checks actor positions through `web::game_actors`.
 Loom's hosted browser test also samples the rendered canvas in Chromium.
 
+A 3D game's page also has Play in VR where the browser has a headset
+(`has_vr`; see The browser's side in [VR](vr.md)).
+
 The browser loads actor scripts and game systems the same way. For a
 component, the build packages its core wasm modules and the JavaScript
 that connects them to the player's [component host](blocks-and-scripts.md#script-sandbox-and-guest-languages).
@@ -362,7 +365,8 @@ None of it may choose by game, project or starter. The code is in three parts:
   `when the screen is touched` and the interface until it lifts.
 - **When they show**: from the start on Android (unless the device says it has no
   touch screen) and on a web page whose main pointer is a finger, and after the first touch elsewhere; a key press or gamepad input
-  puts them away and the next touch brings them back. A paused game or an open
+  puts them away and the next touch brings them back. Never on a headset, though a
+  Quest is an Android device. A paused game or an open
   dialog keeps only Escape; typing hides them all. `DeviceInsets` and a 16 px
   margin keep them clear of notches, and no control is under 44 px.
 - **Where the automatic ones never show**: the editor's Play and Loom's online
@@ -442,6 +446,26 @@ Android builds use `ExportStaging` to replace the output folder and ZIP
 only after successful assembly. See [native multiplayer](../multiplayer-lan.md).
 
 ## Android devices and the emulator
+
+An Android build with VR headset on is for a standalone headset instead of a phone
+(see Running a game on a headset in `vr.md`). On a headset, Android auto-pause
+uses OpenXR input focus. A visible game behind the system menu stays paused.
+Hand tracking is optional. The manifest includes the Horizon OS and Oculus
+names for the same permission so older headsets can use it too.
+Graphics modes need no extra Android permissions. Only a headset build with
+`set-android-settings headset=true roomSurfaces=true` declares
+`com.oculus.permission.USE_SCENE` and `com.oculus.permission.USE_ANCHOR_API`.
+The [room plugin](../../plugins/meta-room/README.md) has a separate runtime
+permission check. It needs the engine source tree for Android export.
+Android exports pass `android::NATIVE_LINK_ARGS` to the final link of both
+the stock and project player, compiled blocks and native scripts. These
+include 16 KB ELF load alignment and a build ID for matching crash symbols.
+The flags participate in each artifact's build stamp. Before reusing a player,
+both export paths check the engine sources and the vendored OpenXR bridge.
+Regaining focus only resumes a game that lost focus while playing.
+
+APK builds strip a copy of each library before alignment. Play bundles carry
+matching native debug symbols in bundle metadata.
 
 `android::smoke` checks the package before installing the APK or AAB splits.
 It uses the device clock from just before launch and follows the new game

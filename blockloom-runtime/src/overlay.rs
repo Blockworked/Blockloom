@@ -421,6 +421,25 @@ pub fn despawn_dropped(commands: &mut Commands, manager: &mut UiManager) {
     }
 }
 
+/// The node the flat interface hangs off.
+pub(crate) fn spawn_root(commands: &mut Commands) -> Entity {
+    commands
+        .spawn((
+            Name::new("interface"),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            // Over the world and the speech bubbles both.
+            GlobalZIndex(40),
+            UiRoot,
+            UiTransform::default(),
+        ))
+        .id()
+}
+
 /// Builds the entity for every element that has just been made, drops the
 /// ones that have gone, and writes each changed element's own properties.
 pub fn draw_ui(
@@ -468,23 +487,10 @@ pub fn draw_ui(
         // hangs off the screen root, which is made once and remembered -
         // a command is deferred, so the query can't see it this frame.
         let under = if parent.is_empty() {
-            *screen.get_or_insert_with(|| {
-                commands
-                    .spawn((
-                        Name::new("interface"),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0),
-                            ..default()
-                        },
-                        // Over the world and the speech bubbles both.
-                        GlobalZIndex(40),
-                        UiRoot,
-                        UiTransform::default(),
-                    ))
-                    .id()
-            })
+            match manager.home(&id) {
+                Some((_, panel)) => panel,
+                None => *screen.get_or_insert_with(|| spawn_root(&mut commands)),
+            }
         } else {
             match manager.get(&parent).map(|above| above.entity) {
                 Some(entity) if entity != Entity::PLACEHOLDER => entity,
@@ -532,6 +538,12 @@ pub fn draw_ui(
         let old_size = (node.width, node.height);
         let was_hidden = node.display == Display::None;
         *node = crate::ui::layout_node(element, canvas);
+        // The open list extends over later siblings, including wrist controls.
+        if element.kind == UiKind::Select {
+            commands
+                .entity(element.entity)
+                .insert(ZIndex(i32::from(element.expanded)));
+        }
         if element.transition > 0. {
             node.display = if element.kind == UiKind::Grid {
                 Display::Grid
@@ -561,7 +573,18 @@ pub fn draw_ui(
                 .background
                 .as_ref()
                 .map(|hex| world::parse_color(hex))
-                .unwrap_or_else(|| palette.background(local_theme, element.kind, id == focused)),
+                .unwrap_or_else(|| {
+                    let fill = palette.background(local_theme, element.kind, id == focused);
+                    // Keep the next control's text from showing through an open list.
+                    if manager
+                        .get(&element.parent)
+                        .is_some_and(|n| n.kind == UiKind::Select)
+                    {
+                        fill.with_alpha(1.0)
+                    } else {
+                        fill
+                    }
+                }),
             fade,
         );
         if element.transition > 0. {

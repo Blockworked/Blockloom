@@ -244,7 +244,7 @@ and installs only the bridge beside the editor.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  44, the script `ABI_VERSION` 55 and `LOGIC_ABI_VERSION` 44; a version named
+  46, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -410,6 +410,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/runtime.md` (Runtime): Game view, Scene view, Simulation and presentation registration, Per-frame cost, Sound, Cinematics.
 - `docs/architecture/rendering.md` (Rendering): Instancing and batching, LOD and occlusion, Quality and scaling, GPU measurement, Loading and streaming, Shader library and pass plumbing, Import roles, probes and the atmosphere slot, Models, tilemaps and surface shaders.
+- `docs/architecture/vr.md` (VR): Running a game on a headset, How it draws, Controllers, Screens in the world, Standing as an actor, Getting around, Holding things, The real room, Other players, Checking it without a headset.
 - `docs/architecture/environment.md` (Environment and lighting (3D)): Environment, Environment volumes, HDR frame and lights, Post stack, Sky, Fog, space and lightning, Wind, Water, Particles and VFX, Decals, Lighting rig, Ray-traced lighting, Volumetric clouds, World-space texturing, Terrain and vegetation, Cloud layers.
 - `docs/architecture/2d.md` (2D): 2D lighting, 2D weather, 2D post, Normal-map authoring, 2D camera, 2D movement helpers, 2D screen feedback, 2D animation and sprites, Tilemaps and levels.
 - `docs/architecture/shipping.md` (Building and shipping): Building a game, Releasing Blockloom, The web player, On-screen touch controls, Android devices and the emulator.

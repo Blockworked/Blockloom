@@ -1165,6 +1165,10 @@ fn build_android_with_config(
             options.fast,
         )?);
     }
+    if project.android.headset {
+        let abi = native_libs[0].0.clone();
+        native_libs.push((abi, android::openxr_loader(target.triple)?));
+    }
     android::play::add_cpp(&mut native_libs, config, project.multiplayer.enabled)?;
     if signing.release {
         let marker = game.join(android::RELEASE_MARKER);
@@ -1205,8 +1209,6 @@ fn build_android_with_config(
         warnings = report.warnings;
         report.bytes
     } else {
-        let mut contents = contents;
-        android::strip_apk_libraries(&mut contents, &work, config)?;
         let size = android::assemble_apk(&contents, &work, &tools, &signing, &binary)?.size;
         android::verify_apk(&tools, &binary)?;
         size

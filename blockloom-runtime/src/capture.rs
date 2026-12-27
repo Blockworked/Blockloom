@@ -79,12 +79,13 @@ fn run_exr_captures(
     editor: Option<Res<crate::edit::SceneEditor>>,
     time: Res<Time<Real>>,
     world_cameras: Query<CapturedView, With<WorldCamera>>,
+    headset: Option<Res<crate::xr::Headset>>,
 ) {
     let captures = &mut *captures;
     if captures.live.is_none() && !captures.queued.is_empty() {
         let ready = world_cameras
             .iter()
-            .filter(|(_, camera, ..)| camera.is_active)
+            .filter(|(_, camera, ..)| camera.is_active || headset.is_some())
             .find_map(|found| {
                 let size = found.1.physical_target_size()?;
                 (size.min_element() > 0).then_some((found, size))

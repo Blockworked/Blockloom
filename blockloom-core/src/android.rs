@@ -41,9 +41,11 @@ pub const NDK_MAJOR: &str = "27";
 pub const MIN_SDK: u32 = 29;
 /// The API a v1 APK targets, beside the platform pin.
 pub const TARGET_SDK: u32 = 36;
-pub const PAGE_LINK_ARG: &str = "link-arg=-Wl,-z,max-page-size=16384";
-/// The stripped library and its crash symbols must have the same build ID.
-pub const BUILD_ID_FLAG: &str = "-Clink-arg=-Wl,--build-id=sha1";
+/// Keep the player, engine plugins, scripts and compiled blocks aligned alike.
+pub const NATIVE_LINK_ARGS: [&str; 2] = [
+    "-Clink-arg=-Wl,-z,max-page-size=16384",
+    "-Clink-arg=-Wl,--build-id=sha1",
+];
 /// SDK command line tools, keytool, jarsigner and bundletool share this JDK.
 pub const JDK_MAJOR: u32 = 25;
 
@@ -251,6 +253,13 @@ pub struct AndroidSettings {
     /// Which key inside that keystore signs the APK. Empty is only fine
     /// when no keystore is set.
     pub key_alias: String,
+    /// The ARM64 build is for a VR headset that runs its own games, like a
+    /// Quest, and opens in VR.
+    #[serde(default)]
+    pub headset: bool,
+    /// Let an XR plugin ask the player to use physical room surfaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub room_surfaces: bool,
 }
 
 impl Default for AndroidSettings {
@@ -264,6 +273,8 @@ impl Default for AndroidSettings {
             allow_backup: true,
             keystore: String::new(),
             key_alias: String::new(),
+            headset: false,
+            room_surfaces: false,
         }
     }
 }
@@ -2426,6 +2437,45 @@ pub const LAUNCHER_DENSITIES: &[(&str, u32)] = &[
     ("mipmap-xxxhdpi", 192),
 ];
 
+/// The newest API level a headset's store takes a VR game for.
+const HEADSET_TARGET_SDK: u32 = 34;
+
+/// What a headset's system asks of a VR game. The OpenXR rows are the ones
+/// Khronos's loader brings along; hands and the real room are used when the
+/// headset has them and never needed.
+const HEADSET_NEEDS: &str = r#"
+    <uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1" />
+    <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+    <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+    <uses-permission android:name="horizonos.permission.HAND_TRACKING" />
+    <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
+    <queries>
+        <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRRuntimeService" />
+        </intent>
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRApiLayerService" />
+        </intent>
+    </queries>
+"#;
+
+/// Quests left out of this run the game as if they were an older one.
+const HEADSET_DEVICES: &str = r#"        <meta-data
+            android:name="com.oculus.supportedDevices"
+            android:value="quest2|questpro|quest3|quest3s" />
+"#;
+
+const HEADSET_ACTIVITY: &str = r#"
+            android:resizeableActivity="false""#;
+
+/// Opens in VR rather than as a window on a wall.
+const HEADSET_CATEGORIES: &str = r#"                <category android:name="com.oculus.intent.category.VR" />
+                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+"#;
+
 fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -2459,11 +2509,32 @@ pub fn game_manifest(
     } else {
         ""
     };
+    let vr = |rows: &'static str| if settings.headset { rows } else { "" };
+    let (target, theme) = if settings.headset {
+        (HEADSET_TARGET_SDK, "Theme.Black.NoTitleBar.Fullscreen")
+    } else {
+        (TARGET_SDK, "Theme.NoTitleBar.Fullscreen")
+    };
+    let mut headset_needs = vr(HEADSET_NEEDS).to_owned();
+    if settings.headset && settings.room_surfaces {
+        headset_needs.push_str(
+            r#"    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+"#,
+        );
+    }
     let manifest = MANIFEST_TEMPLATE
         .replace("__MIN_SDK__", &MIN_SDK.to_string())
-        .replace("__TARGET_SDK__", &TARGET_SDK.to_string())
+        .replace("__TARGET_SDK__", &target.to_string())
         .replace("__NETWORK__", permission)
-        .replace("__ORIENTATION__", settings.orientation.manifest())
+        .replace(
+            "__ORIENTATION__",
+            if settings.headset {
+                "landscape"
+            } else {
+                settings.orientation.manifest()
+            },
+        )
         .replace(
             "__BACKUP__",
             if settings.allow_backup {
@@ -2472,6 +2543,11 @@ pub fn game_manifest(
                 "false"
             },
         )
+        .replace("__THEME__", theme)
+        .replace("__HEADSET_NEEDS__", &headset_needs)
+        .replace("__HEADSET_DEVICES__", vr(HEADSET_DEVICES))
+        .replace("__HEADSET_ACTIVITY__", vr(HEADSET_ACTIVITY))
+        .replace("__HEADSET_CATEGORIES__", vr(HEADSET_CATEGORIES))
         .replace("__APPLICATION_ID__", &id)
         .replace(
             "__VERSION_CODE__",
@@ -2489,6 +2565,7 @@ pub fn game_manifest(
         "__VERSION_NAME__",
         "__APP_LABEL__",
         "__LIB_NAME__",
+        "__HEADSET",
     ] {
         if manifest.contains(token) {
             return Err(format!("The manifest template left {token} behind."));
@@ -2564,6 +2641,8 @@ pub struct ApkTools {
     pub zipalign: PathBuf,
     pub apksigner: PathBuf,
     pub android_jar: PathBuf,
+    /// The NDK's `llvm-strip`. Without one the libraries ship whole.
+    pub strip: Option<PathBuf>,
 }
 
 pub fn apk_tools() -> Result<ApkTools, String> {
@@ -2576,6 +2655,9 @@ pub fn apk_tools_for(config: &AppConfig) -> Result<ApkTools, String> {
         zipalign: build_tool(config, "zipalign")?,
         apksigner: build_tool(config, "apksigner")?,
         android_jar: android_jar(config)?,
+        strip: ndk_clang_for(&ndk_dir(config), host_tag(), ARM64_TRIPLE)
+            .map(|clang| clang.with_file_name(exe("llvm-strip")))
+            .filter(|strip| strip.is_file()),
     })
 }
 
@@ -3102,7 +3184,37 @@ pub fn aapt2_link_args(
     .collect()
 }
 
-/// Packs every `.so` under `lib/<abi>/`, stored uncompressed. The file name
+/// Copies of the libraries without their function names, which take up half
+/// of the runtime. The cross-build's own copy keeps them, for making sense
+/// of a crash log.
+fn strip_native_libs(
+    strip: &Path,
+    work: &Path,
+    libs: &[(String, PathBuf)],
+) -> Result<Vec<(String, PathBuf)>, String> {
+    libs.iter()
+        .map(|(abi, so)| {
+            let name = so
+                .file_name()
+                .ok_or_else(|| format!("{} has no file name", so.display()))?;
+            let dir = work.join("lib").join(abi);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let out = dir.join(name);
+            run_tool(
+                strip,
+                &[
+                    "--strip-unneeded".to_string(),
+                    "-o".to_string(),
+                    out.to_string_lossy().into_owned(),
+                    so.to_string_lossy().into_owned(),
+                ],
+            )?;
+            Ok((abi.clone(), out))
+        })
+        .collect()
+}
+
+/// Packs every `.so` under `lib/<abi>/`, compressed. The file name
 /// is kept as is: Android loads `lib<name>.so` for `android.app.lib_name`
 /// `<name>`, so stripping the prefix would leave an unloadable entry. The
 /// manifest sets `extractNativeLibs`, so the installer unpacks them itself
@@ -3180,8 +3292,8 @@ fn inject_files(apk: &Path, libs: &[(String, PathBuf)], assets: &[GameFile]) -> 
         .map_err(|e| format!("{}: {e}", apk.display()))?;
     let mut archive =
         zip::ZipWriter::new_append(file).map_err(|e| format!("{}: {e}", apk.display()))?;
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     for asset in assets {
         crate::build_control::check()?;
         archive
@@ -3326,37 +3438,6 @@ pub(crate) fn verify_apk(tools: &ApkTools, apk: &Path) -> Result<String, String>
     )
 }
 
-pub(crate) fn strip_apk_libraries(
-    contents: &mut ApkContents,
-    work: &Path,
-    config: &AppConfig,
-) -> Result<(), String> {
-    let strip = ndk_dir(config)
-        .join("toolchains/llvm/prebuilt")
-        .join(host_tag())
-        .join("bin")
-        .join(exe("llvm-strip"));
-    for (abi, source) in &mut contents.native_libs {
-        let dest = work.join(abi).join(
-            source
-                .file_name()
-                .ok_or("Invalid Android library: check its filename")?,
-        );
-        std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-        run_tool(
-            &strip,
-            &[
-                "--strip-unneeded".into(),
-                "-o".into(),
-                dest.display().to_string(),
-                source.display().to_string(),
-            ],
-        )?;
-        *source = dest;
-    }
-    Ok(())
-}
-
 /// Stream the finished files from the private staging directory.
 pub(super) fn archive(root: &Path, dest: &Path) -> Result<(), String> {
     use std::io::{Read, Write};
@@ -3391,8 +3472,8 @@ pub(super) fn archive(root: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Links, packs, aligns and signs: `work` is scratch space beside the
-/// build, `dest` the finished APK. The unsigned middle steps stay in
-/// `work` for debugging; only `dest` ships.
+/// build, `dest` the finished APK. The unsigned middle steps are left in
+/// `work` for the caller; only `dest` ships.
 pub fn assemble_apk(
     contents: &ApkContents,
     work: &Path,
@@ -3402,11 +3483,15 @@ pub fn assemble_apk(
 ) -> Result<ApkReport, String> {
     let unaligned = link_resources(contents, work, tools, false)?;
     crate::build_control::step("Adding native libraries to APK")?;
-    inject_files(
-        &unaligned,
-        &contents.native_libs,
-        &game_files(&contents.assets_dir)?,
-    )?;
+    let stripped;
+    let libs = match &tools.strip {
+        Some(strip) => {
+            stripped = strip_native_libs(strip, work, &contents.native_libs)?;
+            &stripped
+        }
+        None => &contents.native_libs,
+    };
+    inject_files(&unaligned, libs, &game_files(&contents.assets_dir)?)?;
     align_and_sign(&unaligned, work, tools, signing, dest)?;
     let mut abis: Vec<String> = contents
         .native_libs
@@ -3429,6 +3514,69 @@ pub fn assemble_apk(
 // ─── The runtime `.so` ─────────────────────────────────────────────────
 // Release editors use the verified player cache. A source checkout can
 // cross-compile or supply its own library.
+
+/// Khronos's OpenXR loader, which finds the headset's own runtime. Every
+/// standalone headset takes this one, and an app brings it along. Apache 2.0
+/// or MIT.
+#[cfg(not(target_arch = "wasm32"))]
+const OPENXR_LOADER_URL: &str = "https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.65/openxr_loader_for_android-1.1.65.aar";
+#[cfg(not(target_arch = "wasm32"))]
+const OPENXR_LOADER_SHA256: &str =
+    "a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643";
+#[cfg(not(target_arch = "wasm32"))]
+const OPENXR_LOADER: &str = "libopenxr_loader.so";
+
+/// The loader for `triple`, downloaded once and kept beside the SDK's own
+/// downloads.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn openxr_loader(triple: &str) -> Result<PathBuf, String> {
+    let abi = abi(triple).ok_or_else(|| format!("{triple} isn't an Android target"))?;
+    let home = crate::project::data_dir()
+        .join("openxr")
+        .join(&OPENXR_LOADER_SHA256[..12]);
+    let library = home.join(abi).join(OPENXR_LOADER);
+    if library.is_file() {
+        return Ok(library);
+    }
+    crate::build_control::step("Downloading the OpenXR loader")?;
+    std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let package = home.join("loader.aar.part");
+    download(OPENXR_LOADER_URL, &package)?;
+    let bytes = std::fs::read(&package).map_err(|e| format!("{}: {e}", package.display()))?;
+    let _ = std::fs::remove_file(&package);
+    unpack_openxr_loader(&bytes, abi, &library)?;
+    Ok(library)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn openxr_loader(_triple: &str) -> Result<PathBuf, String> {
+    Err("Building for a headset needs the desktop editor.".to_string())
+}
+
+/// Takes one ABI's loader out of the package, if it is the package we mean.
+#[cfg(not(target_arch = "wasm32"))]
+fn unpack_openxr_loader(package: &[u8], abi: &str, to: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let found = format!("{:x}", Sha256::digest(package));
+    if found != OPENXR_LOADER_SHA256 {
+        return Err(format!(
+            "The OpenXR loader download isn't the file Blockloom expects (its SHA-256 is {found}). Check the network or proxy, then build again."
+        ));
+    }
+    let broken = |e: zip::result::ZipError| format!("The OpenXR loader package is broken: {e}");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package)).map_err(broken)?;
+    let name = format!("prefab/modules/openxr_loader/libs/android.{abi}/{OPENXR_LOADER}");
+    let mut library = archive.by_name(&name).map_err(broken)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut library, &mut bytes).map_err(|e| e.to_string())?;
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    // Under its own name only once whole, so a stopped build leaves no half.
+    let part = to.with_extension("part");
+    std::fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+}
 
 /// Hand the build a prebuilt runtime library instead of compiling one.
 /// Per-triple wins over the bare name when both are set.
@@ -3499,7 +3647,7 @@ pub fn ndk_cargo_env(config: &AppConfig, triple: &str) -> Option<Vec<(String, St
     ));
     env.push((
         format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
-        format!("-C{PAGE_LINK_ARG}"),
+        NATIVE_LINK_ARGS[0].into(),
     ));
     for (tool, path) in [("CC", cc), ("CXX", cxx), ("AR", ar)] {
         if path.is_file() {
@@ -3558,7 +3706,7 @@ fn runtime_stamp_wanted(
 ) -> Result<String, String> {
     let toolchain = script::toolchain_version()?;
     Ok(format!(
-        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default {features} lib release {PAGE_LINK_ARG} {BUILD_ID_FLAG}\n",
+        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default {features} lib release {NATIVE_LINK_ARGS:?}\n",
         abi_stamp(),
         toolchain,
         linker.display(),
@@ -3583,6 +3731,13 @@ fn runtime_crate_dirs(root: &Path) -> [PathBuf; 10] {
     ]
 }
 
+/// Recheck the local engine sources for both stock and plugin Android players.
+pub fn runtime_sources_current(root: &Path, so: &Path) -> bool {
+    std::fs::metadata(so)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|mtime| !runtime_sources_newer_than(mtime, root))
+}
+
 /// Whether any workspace source is newer than the built `.so`. Walks only
 /// the crates the runtime links, plus the manifests that pin its deps. A
 /// walk failure rebuilds: slow but correct beats stale.
@@ -3603,8 +3758,14 @@ fn runtime_sources_newer_than(so_mtime: std::time::SystemTime, root: &Path) -> b
         }
     }
     let mut stack: Vec<PathBuf> = runtime_crate_dirs(root).into_iter().collect();
-    // Both patch inputs and generated crates affect the Android runtime.
-    for directory in ["patches", ".patched-deps"] {
+    // The vendored OpenXR bridge and engine plugins also ship in standalone players.
+    for directory in [
+        "patches",
+        ".patched-deps",
+        "third-party/bevy_oxr",
+        "blockloom-engine",
+        "blockloom-plugin-sdk",
+    ] {
         let directory = root.join(directory);
         if directory.is_dir() {
             stack.push(directory);
@@ -3648,9 +3809,9 @@ pub fn build_runtime_so(
     multiplayer: bool,
 ) -> Result<PathBuf, String> {
     let features = if multiplayer {
-        "plugins,multiplayer"
+        "plugins,xr,multiplayer"
     } else {
-        "plugins"
+        "plugins,xr"
     };
     crate::build_control::step("Preparing Android runtime")?;
     let root = workspace_root().ok_or_else(|| {
@@ -3693,10 +3854,8 @@ pub fn build_runtime_so(
         let stamp = runtime_stamp_path(&so);
         let wanted = runtime_stamp_wanted(config, triple, &linker, features);
         let previous = std::fs::read_to_string(&stamp).unwrap_or_default();
-        let fresh = wanted.is_ok_and(|wanted| previous == wanted)
-            && std::fs::metadata(&so)
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|mtime| !runtime_sources_newer_than(mtime, &root));
+        let fresh =
+            wanted.is_ok_and(|wanted| previous == wanted) && runtime_sources_current(&root, &so);
         if fresh {
             return Ok(so);
         }
@@ -3717,8 +3876,8 @@ pub fn build_runtime_so(
         // Portable plugin modules run in wasmi, which needs no native code.
         .arg("--features")
         .arg(features)
-        // Play archives the symbols before stripping its copy.
-        .args(["--", "-Cstrip=none", BUILD_ID_FLAG, "-C", PAGE_LINK_ARG])
+        .args(["--", "-Cstrip=none"])
+        .args(NATIVE_LINK_ARGS)
         .current_dir(&root);
     for (key, value) in &env {
         command.env(key, value);
@@ -4209,6 +4368,80 @@ mod tests {
     }
 
     #[test]
+    fn a_loader_that_isnt_khronoss_is_refused() {
+        let dir = temp_root("loader");
+        let to = dir.join("arm64-v8a/libopenxr_loader.so");
+        let error = unpack_openxr_loader(b"not it", "arm64-v8a", &to).unwrap_err();
+        assert!(error.contains("SHA-256"), "{error}");
+        assert!(!to.exists());
+    }
+
+    #[test]
+    #[ignore = "downloads the loader from Maven Central"]
+    fn khronoss_loader_unpacks_for_a_headset() {
+        let bytes = {
+            let part = temp_root("loader-download").join("loader.aar");
+            std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+            download(OPENXR_LOADER_URL, &part).unwrap();
+            std::fs::read(part).unwrap()
+        };
+        for triple in [ARM64_TRIPLE, EMULATOR_TRIPLE] {
+            let to = temp_root("loader-out").join(triple).join(OPENXR_LOADER);
+            unpack_openxr_loader(&bytes, abi(triple).unwrap(), &to).unwrap();
+            assert_eq!(&std::fs::read(to).unwrap()[..4], b"\x7fELF");
+        }
+    }
+
+    #[test]
+    fn room_permissions_need_an_explicit_headset_opt_in() {
+        for headset in [true, false] {
+            for room_surfaces in [true, false] {
+                let settings = AndroidSettings {
+                    headset,
+                    room_surfaces,
+                    ..Default::default()
+                };
+                let manifest = render_manifest(&settings, "Pond").unwrap();
+                for permission in ["USE_SCENE", "USE_ANCHOR_API"] {
+                    assert_eq!(manifest.contains(permission), headset && room_surfaces);
+                }
+                assert!(!manifest.contains("android.permission.CAMERA"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_headsets_manifest_opens_in_vr() {
+        let settings = AndroidSettings {
+            headset: true,
+            ..AndroidSettings::default()
+        };
+        let manifest = render_manifest(&settings, "Pond").unwrap();
+        for row in [
+            "com.oculus.intent.category.VR",
+            "org.khronos.openxr.intent.category.IMMERSIVE_HMD",
+            "com.oculus.supportedDevices",
+            "horizonos.permission.HAND_TRACKING",
+            "com.oculus.permission.HAND_TRACKING",
+            "org.khronos.openxr.system_runtime_broker",
+            "android:targetSdkVersion=\"34\"",
+            "android:screenOrientation=\"landscape\"",
+        ] {
+            assert!(manifest.contains(row), "{row} in {manifest}");
+        }
+        assert!(!manifest.contains("__"), "{manifest}");
+        assert_eq!(manifest.matches("android:screenOrientation=").count(), 1);
+        assert!(!manifest.contains("android.permission.INTERNET"));
+        let network = game_manifest(&settings, "Pond", true).unwrap();
+        assert!(network.contains("android.permission.INTERNET"));
+        assert!(!network.contains("USE_SCENE"));
+        let phone = render_manifest(&AndroidSettings::default(), "Pond").unwrap();
+        assert!(
+            !phone.contains("oculus") && !phone.contains("horizonos") && !phone.contains("openxr")
+        );
+    }
+
+    #[test]
     fn a_bad_application_id_stops_the_manifest() {
         let settings = AndroidSettings {
             application_id: "no good".to_string(),
@@ -4325,6 +4558,7 @@ mod tests {
             zipalign: PathBuf::from("/sdk/zipalign"),
             apksigner: PathBuf::from("/sdk/apksigner"),
             android_jar: PathBuf::from("/sdk/android.jar"),
+            strip: None,
         };
         let res = root.join("res");
         let compiled = root.join("compiled.zip");
@@ -4377,7 +4611,7 @@ mod tests {
     }
 
     #[test]
-    fn native_libs_land_uncompressed_under_lib() {
+    fn native_libs_land_compressed_under_lib() {
         let root = temp_root("inject");
         let apk = root.join("base.apk");
         {
@@ -4416,7 +4650,7 @@ mod tests {
             let entry = archive.by_name(name).unwrap();
             assert_eq!(
                 entry.compression(),
-                zip::CompressionMethod::Stored,
+                zip::CompressionMethod::Deflated,
                 "{name}"
             );
         }
@@ -5182,11 +5416,14 @@ mod tests {
                 "#!/bin/sh\n{logged}out=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--out\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\ncp \"$last\" \"$out\"\n"
             ),
         );
+        // llvm-strip `--strip-unneeded -o out in`.
+        let strip = stub_tool(&bin, "llvm-strip", "#!/bin/sh\nprintf thin > \"$3\"\n");
         let tools = ApkTools {
             aapt2,
             zipalign,
             apksigner,
             android_jar: root.join("android.jar"),
+            strip: Some(strip),
         };
         std::fs::write(&tools.android_jar, b"fake").unwrap();
 
@@ -5229,11 +5466,15 @@ mod tests {
         let file = std::fs::File::open(&dest).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
         assert!(archive.by_name("assets/.blockloom/atlas.png").is_ok());
-        assert!(
-            archive
+        let mut packed = String::new();
+        std::io::Read::read_to_string(
+            &mut archive
                 .by_name("lib/arm64-v8a/libblockloom_runtime.so")
-                .is_ok()
-        );
+                .unwrap(),
+            &mut packed,
+        )
+        .unwrap();
+        assert_eq!(packed, "thin");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5504,6 +5745,8 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
         for (index, input) in [
             "patches/dependencies.txt",
             "patches/wgpu-hal/mali-workarounds.patch",
+            "third-party/bevy_oxr/bevy_mod_openxr/src/openxr/layer_builder.rs",
+            "blockloom-plugin-sdk/src/lib.rs",
             "scripts/prepare-patched-deps.sh",
         ]
         .into_iter()

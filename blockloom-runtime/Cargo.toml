@@ -96,6 +96,7 @@ wasmtime-wasi = { workspace = true, optional = true }
 bevy_android = "0.20.1"
 jni = { version = "0.22.4", optional = true }
 bevy = { workspace = true, features = ["android-native-activity"] }
+libc = "0.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # WebGPU, not Bevy's WebGL2 default: the world's compute passes (sky cubes,
@@ -124,6 +125,8 @@ web-sys = { version = "0.3", features = [
     "Worker",
     "console",
 ] }
+# VR in the browser, which runs the headset itself (see `xr::web`).
+bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
 
 # The embedded Game view hands frames to the editor as dma-bufs, which takes
 # the raw Vulkan device under Bevy's wgpu, with the DRM modifier extension
@@ -139,8 +142,19 @@ bevy = { workspace = true, features = ["raw_vulkan_init"] }
 ash = "0.38"
 windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
+# VR through OpenXR, where headsets have a runtime. It is found when a game
+# asks for a headset, so a player with this in starts as before without one.
+[target.'cfg(any(windows, target_os = "linux", target_os = "android"))'.dependencies]
+bevy_mod_openxr = { path = "../third-party/bevy_oxr/bevy_mod_openxr", optional = true, features = ["fb_passthrough"] }
+bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
+openxr = { version = "0.22", optional = true }
+
 [features]
-default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "dedicated"]
+default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "dedicated", "xr"]
+# Plays 3D games on a VR headset (see `xr`): with `--xr` on Windows and Linux,
+# from the page's Play in VR on the web, and in an Android build for a headset.
+# Elsewhere it does nothing.
+xr = ["dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr"]
 # Opt-in in-game Workbench runtime (Create shelf, input fence, cosmetic brushes,
 # and Encounter Zone rehearsal). Leaving this feature out produces a sealed
 # player binary that refuses Workbench-enabled packs.

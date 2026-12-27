@@ -261,8 +261,7 @@ pub fn compile_for_with_linker(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
     if target.is_some_and(crate::android::is_android) {
-        crate::android::PAGE_LINK_ARG.hash(&mut hasher);
-        crate::android::BUILD_ID_FLAG.hash(&mut hasher);
+        crate::android::NATIVE_LINK_ARGS.hash(&mut hasher);
     }
     if let Some(linker) = linker {
         linker.display().to_string().hash(&mut hasher);
@@ -280,10 +279,7 @@ pub fn compile_for_with_linker(
         .map_err(|error| format!("{}: {error}", source_path.display()))?;
     let mut command = crate::script::rustc_command();
     if target.is_some_and(crate::android::is_android) {
-        command
-            .arg("-C")
-            .arg(crate::android::PAGE_LINK_ARG)
-            .arg(crate::android::BUILD_ID_FLAG);
+        command.args(crate::android::NATIVE_LINK_ARGS);
     }
     if let Some(triple) = target {
         command.arg("--target").arg(triple);
@@ -448,6 +444,7 @@ fn trigger_name(trigger: &crate::vm::Trigger) -> &'static str {
         Trigger::AnimationMarker { .. } => "AnimationMarker",
         Trigger::EnteredRoom { .. } => "EnteredRoom",
         Trigger::Motor(_) => "Motor",
+        Trigger::Grab(_) => "Grab",
         Trigger::Weather { .. } => "Weather",
         Trigger::Sprouted { .. } => "Sprouted",
         Trigger::CutsceneSignal { .. } => "CutsceneSignal",
@@ -477,6 +474,7 @@ fn trigger_detail(trigger: &crate::vm::Trigger) -> String {
         Trigger::AnimationMarker { marker } => marker.clone(),
         Trigger::EnteredRoom { room } => room.clone(),
         Trigger::Motor(event) => event.name().to_string(),
+        Trigger::Grab(phase) => phase.name().to_string(),
         Trigger::Weather { weather } => weather.clone(),
         Trigger::Sprouted { actor } => actor.clone(),
         Trigger::CutsceneSignal { signal } => signal.clone(),

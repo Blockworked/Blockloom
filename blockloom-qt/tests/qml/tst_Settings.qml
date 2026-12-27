@@ -68,6 +68,53 @@ TestCase {
         panel = createTemporaryObject(factory, test, { width: 360, height: 720 });
         verify(panel !== null);
     }
+    function test_vrGraphicsKeepTheRestOfTheQualitySettings() {
+        panel.page = "game";
+        const mode = findChild(panel, "vr-graphics-mode");
+        const hz = findChild(panel, "vr-refresh-hz");
+        const edges = findChild(panel, "vr-edges");
+        compare(mode.value, "Default");
+        compare(hz.value, 0);
+        compare(edges.value, "Full");
+        const state = projectState();
+        state.project.settings = {
+            input: { actions: [], touch_controls: true },
+            quality: { preset: "Low", vr_mode: "Balanced", vr_edges: "Softer", vr_refresh_hz: 80 }
+        };
+        backend.appState = state;
+        compare(mode.value, "Balanced");
+        compare(hz.value, 80);
+        mode.chosen("Performance");
+        let call = calls[calls.length - 1];
+        compare(call.command, "set_quality");
+        compare(call.args.quality.vr_mode, "Performance");
+        compare(call.args.quality.vr_edges, "Softer");
+        compare(call.args.quality.vr_refresh_hz, 80);
+        compare(call.args.quality.preset, "Low");
+        hz.committed(119.9);
+        compare(calls[calls.length - 1].args.quality.vr_refresh_hz, 120);
+        hz.committed(-1);
+        compare(calls[calls.length - 1].args.quality.vr_refresh_hz, 0);
+        edges.chosen("Softest");
+        compare(calls[calls.length - 1].args.quality.vr_edges, "Softest");
+    }
+    function test_roomSurfacesRequireAnExplicitChoiceForAHeadset() {
+        panel.page = "android";
+        const surfaces = findChild(panel, "android-room-surfaces");
+        verify(!surfaces.visible);
+        const state = projectState();
+        state.project.android = { headset: true, application_id: "org.example.game", version_code: 7 };
+        backend.appState = state;
+        verify(surfaces.visible);
+        compare(surfaces.value, false);
+        surfaces.toggled(true);
+        const call = calls[calls.length - 1];
+        compare(call.command, "set_android_settings");
+        compare(call.args.roomSurfaces, true);
+        compare(call.args.headset, true);
+        compare(call.args.versionCode, 7);
+        compare(call.args.applicationId, "org.example.game");
+    }
     function test_assetDropTypeIcons() {
         const field = createTemporaryObject(assetFieldFactory, test, { width: 220, accept: ["lighting"] });
         const icon = findChild(field, "asset-type-icon");

@@ -1669,6 +1669,11 @@ pub const EVENTS: &[WitOp] = &[
         wit: "event.motor",
     },
     WitOp {
+        abi: abi::EVENT_GRAB,
+        name: "EVENT_GRAB",
+        wit: "event.grab",
+    },
+    WitOp {
         abi: abi::EVENT_PLAYER_JOINED,
         name: "EVENT_PLAYER_JOINED",
         wit: "event.player-joined",

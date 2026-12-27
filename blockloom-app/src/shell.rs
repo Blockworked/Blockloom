@@ -107,7 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "create-project",
         cmd: "create_project",
         aliases: &["create_project"],
-        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D.",
+        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D. Lily Pad Launch is a two-scene game.",
         args: &[
             ArgSpec {
                 name: "name",
@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|ui-puzzle|lan-co-op|doorways|lily-pad-launch",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch",
                 required: false,
             },
             ArgSpec {
@@ -959,7 +959,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-android-settings",
         cmd: "set_android_settings",
         aliases: &["set_android_settings"],
-        summary: "Set Android app identity, version, orientation, screen timeout, backup and upload key. Leave the key blank for debug APKs.",
+        summary: "Set Android app identity, version, orientation, screen timeout, backup and upload key. Leave the key blank for debug APKs. Set headset=true for standalone VR and roomSurfaces=true only for games that request physical surfaces.",
         args: &[
             ArgSpec {
                 name: "applicationId",
@@ -999,6 +999,16 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "keyAlias",
                 ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "headset",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "roomSurfaces",
+                ty: "bool",
                 required: false,
             },
         ],
@@ -1470,7 +1480,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "add-screen-layer",
         cmd: "add_screen_layer",
         aliases: &["add_screen_layer"],
-        summary: "Draw a .blockui screen over the open scene (scope=scene) or every scene (scope=game). open=false starts it hidden; inputs sets the screen's inputs by name.",
+        summary: "Draw a .blockui screen over the open scene (scope=scene) or every scene (scope=game). open=false starts it hidden; inputs sets the screen's inputs by name. space puts it on a panel in a 3D world: on (Window, World, Actor, Head, LeftHand, RightHand), actor, position and rotation from that, width in metres, resolution, follow, face_player, on_top, clickable.",
         args: &[
             ArgSpec {
                 name: "path",
@@ -1491,6 +1501,40 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 name: "inputs",
                 ty: "object",
                 required: false,
+            },
+            ArgSpec {
+                name: "space",
+                ty: "object",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "select-screen",
+        cmd: "select_screen",
+        aliases: &["select_screen"],
+        summary: "Select a screen the open scene draws, to move, turn and size it in the scene view as an actor is. One on a head or a hand stands on a stand-in player there.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "place-screen",
+        cmd: "place_screen",
+        aliases: &["place_screen"],
+        summary: "Set where a screen the open scene draws stands in a 3D world, leaving whether it is open and its inputs alone: the same space as add-screen-layer's.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "space",
+                ty: "object",
+                required: true,
             },
         ],
     },
@@ -1810,7 +1854,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-quality",
         cmd: "set_quality",
         aliases: &["set_quality"],
-        summary: "Set rendering quality: preset (Low, Medium, High, Ultra), resolution_scale, dynamic_resolution, min_scale, target_ms, auto_drop, over_budget_frames, upscaler (Spatial, Taa, Dlss), dlss_mode and sharpness.",
+        summary: "Set rendering quality: preset (Low, Medium, High, Ultra), resolution_scale, dynamic_resolution, min_scale, target_ms, auto_drop, over_budget_frames, upscaler (Spatial, Taa, Dlss), dlss_mode, sharpness, vr_edges (Full, Softer, Softest), vr_mode (Default, Battery, Clarity, Balanced, Performance) and vr_refresh_hz (0 uses the mode).",
         args: &[ArgSpec {
             name: "quality",
             ty: "object",
@@ -3384,8 +3428,12 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "run-project",
         cmd: "run_project",
         aliases: &["run_project"],
-        summary: "Press Play: open the game window and run the project.",
-        args: &[],
+        summary: "Press Play: open the game window and run the project. headset=true plays a 3D project on the VR headset connected to this computer, in a window of its own that shows what it draws; without a headset it plays flat and the log says why.",
+        args: &[ArgSpec {
+            name: "headset",
+            ty: "bool",
+            required: false,
+        }],
     },
     CommandSpec {
         name: "run-tests",

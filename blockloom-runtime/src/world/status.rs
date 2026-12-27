@@ -347,6 +347,23 @@ pub fn report_status(
                 });
             }
         }
+        let vr = scaling.sample().vr;
+        if vr.scale > 0.0 {
+            for (name, value, unit) in [
+                ("xr/refresh", f64::from(vr.refresh_hz), "Hz"),
+                ("xr/max_refresh", f64::from(vr.max_hz), "Hz"),
+                ("xr/game_fps", f64::from(vr.fps), "fps"),
+                ("xr/app_cpu", f64::from(vr.cpu_ms), "ms"),
+                ("xr/app_gpu", f64::from(vr.gpu_ms), "ms"),
+                ("xr/compositor_drops", f64::from(vr.dropped_frames), "count"),
+            ] {
+                render_metrics.push(RenderMetric {
+                    name: name.into(),
+                    value,
+                    unit: unit.into(),
+                });
+            }
+        }
         for (name, value, unit) in [
             (
                 "quality/preset",
@@ -537,7 +554,9 @@ pub fn apply_input_effects(
 pub fn apply_rumble(
     engine: NonSend<Engine>,
     effects: Res<PendingEffects>,
-    pads: Query<Entity, With<Gamepad>>,
+    pads: Query<Entity, (With<Gamepad>, Without<crate::xr::HandPad>)>,
+    hands: Query<(), (With<Gamepad>, With<crate::xr::HandPad>)>,
+    mut commands: Commands,
     mut rumbles: MessageWriter<GamepadRumbleRequest>,
 ) {
     if !engine.running || engine.paused {
@@ -545,6 +564,13 @@ pub fn apply_rumble(
     }
     for effect in &effects.0 {
         if let Effect::RumbleGamepad { strength, duration } = effect {
+            if !hands.is_empty() {
+                commands.trigger(crate::xr::Buzz {
+                    hand: None,
+                    strength: strength / 100.0,
+                    seconds: *duration,
+                });
+            }
             for entity in &pads {
                 if *strength <= 0.0 || *duration <= 0.0 {
                     rumbles.write(GamepadRumbleRequest::Stop { gamepad: entity });
@@ -572,9 +598,13 @@ pub fn apply_cursor_lock(
     effects: Res<PendingEffects>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     controls: Option<Res<crate::touch_controls::TouchControls>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut targets: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    let fenced = workbench.is_some_and(|w| w.is_fenced()) || controls.is_some_and(|c| c.menu_open);
+    // The headset owns the view. Leave the mirror window's pointer free.
+    let fenced = headset.is_some()
+        || controls.is_some_and(|c| c.menu_open)
+        || workbench.is_some_and(|w| w.is_fenced());
     let wanted = engine.wants_cursor_locked && !fenced;
     if !engine.running {
         engine.wants_cursor_locked = false;
@@ -596,7 +626,7 @@ pub fn apply_cursor_lock(
     if cfg!(target_os = "android") {
         return;
     }
-    let Ok((mut window, mut cursor)) = targets.single_mut() else {
+    let Ok((window, cursor)) = targets.single_mut() else {
         // Embedded there is no window: the editor's view holds the pointer.
         if effective_lock != wanted {
             crate::bridge::send(&RuntimeMessage::PointerLock {
@@ -608,11 +638,11 @@ pub fn apply_cursor_lock(
     // A browser grants a lock only inside a click, which `web` waits for.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (&mut window, &mut cursor);
+        let _ = (window, cursor);
         crate::web::want_pointer_lock(effective_lock);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    lock_window_cursor(&engine, fenced, &mut window, &mut cursor);
+    lock_window_cursor(&engine, fenced, window, cursor);
 }
 
 /// Grabs or frees a native window's pointer to match what the game wants.
@@ -620,11 +650,14 @@ pub fn apply_cursor_lock(
 pub(crate) fn lock_window_cursor(
     engine: &Engine,
     fenced: bool,
-    window: &mut Window,
-    cursor: &mut CursorOptions,
+    mut window: Mut<Window>,
+    mut cursor: Mut<CursorOptions>,
 ) {
     if !engine.running || fenced {
-        set_cursor_locked(cursor, false);
+        // A mutable dereference makes winit retry the unsupported grab on every Quest frame.
+        if cursor.grab_mode != CursorGrabMode::None || !cursor.visible {
+            set_cursor_locked(&mut cursor, false);
+        }
         return;
     }
     // Re-asserted every tick, not just when the block runs. The first request
@@ -646,9 +679,9 @@ pub(crate) fn lock_window_cursor(
             let center = Vec2::new(window.width(), window.height()) / 2.0;
             window.set_cursor_position(Some(center));
         }
-        set_cursor_locked(cursor, true);
+        set_cursor_locked(&mut cursor, true);
     } else if cursor.grab_mode != CursorGrabMode::None {
-        set_cursor_locked(cursor, false);
+        set_cursor_locked(&mut cursor, false);
     }
 }
 

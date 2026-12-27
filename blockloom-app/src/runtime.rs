@@ -68,6 +68,8 @@ pub(crate) struct RuntimeHandle {
     pub(crate) mode: Mode,
     /// It draws into the Game view, whether in-process or as a child.
     pub(crate) in_view: bool,
+    /// It was started to play on a VR headset.
+    pub(crate) headset: bool,
 }
 
 impl RuntimeHandle {
@@ -76,15 +78,21 @@ impl RuntimeHandle {
     /// `project` is a project-built runtime (engine plugins linked in),
     /// which always runs as a child; `isolate` asks for a child of the
     /// ordinary runtime, so a faulting script can't take the editor down.
+    /// `headset` plays on a VR headset, which makes the graphics device
+    /// itself: always a child, in a window of its own.
     pub(crate) fn spawn(
         mode: Mode,
         backend: Backend,
         embedded: Option<Arc<dyn EmbeddedRuntime>>,
         project: Option<std::path::PathBuf>,
         isolate: bool,
+        headset: bool,
     ) -> Result<Self, String> {
         let id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
-        if let Some(host) = embedded.as_ref().filter(|_| project.is_none() && !isolate) {
+        if let Some(host) = embedded
+            .as_ref()
+            .filter(|_| project.is_none() && !isolate && !headset)
+        {
             return Self::embed(id, mode, backend, host.as_ref());
         }
         let path = project.unwrap_or_else(runtime_path);
@@ -95,7 +103,9 @@ impl RuntimeHandle {
             ));
         }
         let mut command = Command::new(&path);
-        if backend.app.offscreen_preview {
+        if headset {
+            command.arg("--xr");
+        } else if backend.app.offscreen_preview {
             command.arg("--offscreen-preview");
         }
         command
@@ -104,7 +114,8 @@ impl RuntimeHandle {
         // A project runtime draws into the Game view over a socket, when the
         // view can take it; otherwise it falls back to the preview stream.
         #[cfg(target_os = "linux")]
-        let in_view = (embedded.is_some() || backend.app.frame_sink.is_some())
+        let in_view = !headset
+            && (embedded.is_some() || backend.app.frame_sink.is_some())
             && frames_socket(&mut command, |socket| match embedded {
                 Some(host) => host.serve_frames(socket),
                 None => backend
@@ -147,6 +158,7 @@ impl RuntimeHandle {
             id,
             mode,
             in_view,
+            headset,
         })
     }
 
@@ -178,6 +190,7 @@ impl RuntimeHandle {
             id,
             mode,
             in_view: true,
+            headset: false,
         })
     }
 
@@ -383,6 +396,12 @@ impl Backend {
             RuntimeMessage::RayTracing(status) => {
                 s.ray_tracing = Some(status);
             }
+            RuntimeMessage::Headset { problem } => {
+                s.headset = Some(problem.is_none());
+                if let Some(problem) = problem {
+                    s.push_log(LogLine::error("Blockloom".to_string(), problem));
+                }
+            }
             RuntimeMessage::Picked { actor } => {
                 if s.project()
                     .and_then(|project| project.actor(&actor))
@@ -392,6 +411,13 @@ impl Backend {
                 }
                 s.selected_actor = Some(actor);
                 s.end_session();
+            }
+            RuntimeMessage::ScreenPicked { screen } => {
+                s.selected_actor = Some(crate::commands::screens::selection(&screen));
+                s.end_session();
+            }
+            RuntimeMessage::ScreenPlaced { screen, space } => {
+                crate::commands::screens::place_from_view(&mut s, &screen, space);
             }
             RuntimeMessage::Placed {
                 actor,
@@ -554,6 +580,7 @@ impl Backend {
         s.preview_port = None;
         s.pointer_locked = false;
         s.ray_tracing = None;
+        s.headset = None;
         self.app.send(Event::RuntimeClosed);
         self.app.publish(&mut s);
     }
@@ -688,6 +715,7 @@ mod script_status_tests {
                 id: 77,
                 mode: Mode::TwoD,
                 in_view: true,
+                headset: false,
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -781,6 +809,7 @@ mod editor_phase4_tests {
                 id: 77,
                 mode: Mode::TwoD,
                 in_view: true,
+                headset: false,
                 link: Link::Embedded {
                     incoming,
                     world: None,

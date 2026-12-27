@@ -477,7 +477,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         Page::new(
             "quality",
             "Performance",
-            "Dynamic scaling reduces resolution before auto-drop lowers scene quality. Set the resolution scale between 0.25 and 1.",
+            "Dynamic scaling reduces resolution before auto-drop lowers scene quality. In VR, Battery and Clarity aim for 72 Hz, Balanced for 90 and Performance for 120. A rate of 0 follows the mode.",
             vec![
                 quality(
                     "preset",
@@ -508,6 +508,17 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                     ]),
                 ),
                 quality("sharpness", "Sharpness", Number(0., 1.)),
+                quality(
+                    "vr_mode",
+                    "VR graphics mode",
+                    options(&["Default", "Battery", "Clarity", "Balanced", "Performance"]),
+                ),
+                quality("vr_refresh_hz", "VR refresh rate (Hz)", Integer(0, 360)),
+                quality(
+                    "vr_edges",
+                    "Detail at the edges in VR",
+                    options(&["Full", "Softer", "Softest"]),
+                ),
             ],
         ),
         Page::new(
@@ -566,7 +577,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         Page::new(
             "android",
             "Android",
-            "For Google Play, set a permanent application ID and increase the version code for every upload. Choose an upload key here or create one in Build. Leave the key blank for debug APKs.",
+            "For Google Play, set a permanent application ID and increase the version code for every upload. Choose an upload key here or create one in Build. Leave the key blank for debug APKs. VR headset opens ARM64 APKs in VR. Allow room surface requests only for games that need physical geometry. Passthrough works without it.",
             vec![
                 Setting::new(
                     "applicationId",
@@ -606,6 +617,13 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                 ),
                 Setting::new("keystore", "Release key", Text, &android["keystore"]),
                 Setting::new("keyAlias", "Key alias", Text, &android["key_alias"]),
+                Setting::new("headset", "VR headset", Toggle, &android["headset"]),
+                Setting::new(
+                    "roomSurfaces",
+                    "Allow room surface requests in VR",
+                    Toggle,
+                    &android["room_surfaces"],
+                ),
             ],
         ),
     ];

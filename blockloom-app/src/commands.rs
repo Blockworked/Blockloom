@@ -2802,6 +2802,18 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Buoyancy { buoyancy } = &mut component {
         buoyancy.normalize();
     }
+    if let ActorComponent::Grabbable { grabbable } = &mut component {
+        grabbable.normalize();
+    }
+    if let ActorComponent::VrPlayer { vr_player } = &mut component {
+        vr_player.normalize();
+    }
+    if let ActorComponent::VrSticks { vr_sticks } = &mut component {
+        vr_sticks.normalize();
+    }
+    if let ActorComponent::VrWorn { vr_worn } = &mut component {
+        vr_worn.normalize();
+    }
     // Inspector actions commit complete edits. Typing into a live field still coalesces.
     let session = if separate_undo {
         None
@@ -3008,17 +3020,21 @@ fn shape_label(shape: &str) -> &str {
 // ─── Running ───────────────────────────────────────────────────────────────
 
 /// Play: brings up a runtime for this project's dimension if there isn't one,
-/// hands it the project, and starts it.
+/// hands it the project, and starts it. `headset` plays it in VR.
 pub(crate) fn run_project(
     backend: &Backend,
     state: &SharedState,
     app: &AppHandle,
+    headset: bool,
 ) -> Result<(), String> {
     plugins::refresh_imports(state, app);
     let mut s = lock(state)?;
     let Some(project) = s.project().cloned() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
+    if headset && !project.world.mode.is_3d() {
+        return Err("VR plays 3D scenes: switch the project to 3D, or press Play".to_string());
+    }
     // Missing plugin data is a report, not a game that quietly does less.
     plugins::preflight_run(&s)?;
     physics::preflight(&project, s.project_dir(), "Play")?;
@@ -3032,12 +3048,13 @@ pub(crate) fn run_project(
     // The plugin code this run hosts in its world.
     let loadout = plugins::loadout(&s);
 
-    let wrong_dimension = s
+    let wrong_kind = s
         .runtime
         .as_ref()
-        .is_some_and(|runtime| runtime.mode != project.world.mode);
-    if wrong_dimension {
+        .is_some_and(|runtime| runtime.mode != project.world.mode || runtime.headset != headset);
+    if wrong_kind {
         s.runtime = None;
+        s.headset = None;
     }
     if s.runtime.is_none() {
         s.runtime = Some(RuntimeHandle::spawn(
@@ -3046,6 +3063,7 @@ pub(crate) fn run_project(
             s.embedded.clone(),
             project_runtime_for(&s)?,
             isolate_runtime(&s),
+            headset,
         )?);
         greet(&mut s);
     }
@@ -3086,7 +3104,11 @@ pub(crate) fn run_project(
     Ok(())
 }
 
-pub(crate) fn stop_project(state: &SharedState, app: &AppHandle) -> Result<(), String> {
+pub(crate) fn stop_project(
+    backend: &Backend,
+    state: &SharedState,
+    app: &AppHandle,
+) -> Result<(), String> {
     let mut s = lock(state)?;
     s.interface_design = None;
     s.interface_layout = None;
@@ -3097,7 +3119,17 @@ pub(crate) fn stop_project(state: &SharedState, app: &AppHandle) -> Result<(), S
     }
     s.running = false;
     s.paused = false;
+    // Taking the headset off again brings back the world the editor edits.
+    let headset = s.runtime.as_ref().is_some_and(|runtime| runtime.headset);
+    if headset {
+        s.runtime = None;
+        s.headset = None;
+    }
     emit(app, &mut s);
+    drop(s);
+    if headset {
+        open_world(backend, state, app)?;
+    }
     Ok(())
 }
 
@@ -3174,6 +3206,7 @@ pub(crate) fn open_world(
         s.embedded.clone(),
         project_runtime_for(&s)?,
         isolate_runtime(&s),
+        false,
     )?);
     let dir = s
         .project_dir()
@@ -4490,9 +4523,10 @@ pub(crate) fn android_set_ndk_path(path: String) -> Result<String, String> {
     Ok(android::set_ndk_path(&path)?.to_string_lossy().into_owned())
 }
 
+/// Only supplied rows change. The signing dialog sends just the keystore and alias.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AndroidChanges {
+pub(crate) struct AndroidSettingsEdit {
     application_id: Option<String>,
     version_code: Option<u32>,
     version_name: Option<String>,
@@ -4501,35 +4535,26 @@ pub(crate) struct AndroidChanges {
     allow_backup: Option<bool>,
     keystore: Option<String>,
     key_alias: Option<String>,
+    headset: Option<bool>,
+    room_surfaces: Option<bool>,
 }
 
-/// Apply the submitted settings as one undoable edit.
 pub(crate) fn set_android_settings(
     state: &SharedState,
     app: &AppHandle,
-    changes: AndroidChanges,
+    edit: AndroidSettingsEdit,
 ) -> Result<(), String> {
-    let AndroidChanges {
-        application_id,
-        version_code,
-        version_name,
-        orientation,
-        keep_screen_on,
-        allow_backup,
-        keystore,
-        key_alias,
-    } = changes;
     let mut s = lock(state)?;
     if s.open.is_none() {
         return Err("Open a project first.".to_string());
     }
-    if let Some(id) = &application_id {
+    if let Some(id) = &edit.application_id {
         let trimmed = id.trim();
         if !trimmed.is_empty() {
             android::validate_application_id(trimmed)?;
         }
     }
-    if let Some(path) = &keystore {
+    if let Some(path) = &edit.keystore {
         let trimmed = path.trim();
         if !trimmed.is_empty() && !std::path::Path::new(trimmed).is_file() {
             return Err(format!(
@@ -4539,33 +4564,39 @@ pub(crate) fn set_android_settings(
     }
     let current = s.project().map(|project| project.android.clone());
     let mut next = current.clone().unwrap_or_default();
-    if let Some(id) = application_id {
+    if let Some(id) = edit.application_id {
         next.application_id = id.trim().to_string();
     }
-    if let Some(code) = version_code {
+    if let Some(code) = edit.version_code {
         next.version_code = code.max(1);
     }
-    if let Some(name) = version_name {
+    if let Some(name) = edit.version_name {
         next.version_name = if name.trim().is_empty() {
             "1.0.0".to_string()
         } else {
             name.trim().to_string()
         };
     }
-    if let Some(value) = orientation {
+    if let Some(value) = edit.orientation {
         next.orientation = value;
     }
-    if let Some(value) = allow_backup {
+    if let Some(value) = edit.allow_backup {
         next.allow_backup = value;
     }
-    if let Some(value) = keep_screen_on {
+    if let Some(value) = edit.keep_screen_on {
         next.keep_screen_on = value;
     }
-    if let Some(path) = keystore {
+    if let Some(path) = edit.keystore {
         next.keystore = path.trim().to_string();
     }
-    if let Some(alias) = key_alias {
+    if let Some(alias) = edit.key_alias {
         next.key_alias = alias.trim().to_string();
+    }
+    if let Some(headset) = edit.headset {
+        next.headset = headset;
+    }
+    if let Some(enabled) = edit.room_surfaces {
+        next.room_surfaces = enabled;
     }
     if current.is_some_and(|current| current == next) {
         return Ok(());
@@ -6007,9 +6038,15 @@ fn runtime_stale(s: &mut AppState) {
     }
 }
 
-/// Tells the world which actor the scene view should outline.
+/// What the scene view should outline: an actor, or a screen.
+fn selection(s: &AppState) -> Option<String> {
+    s.actor_id()
+        .or_else(|| s.screen_selected().map(screens::selection))
+}
+
+/// Tells the world what the scene view should outline.
 fn send_selection(s: &mut AppState) {
-    let actor = s.actor_id();
+    let actor = selection(s);
     if let Some(runtime) = s.runtime.as_mut()
         && !runtime.send(&blockloom_protocol::EditorMessage::Select { actor })
     {
@@ -6023,7 +6060,7 @@ fn greet(s: &mut AppState) -> bool {
     runtime_stale(s);
     let view = blockloom_protocol::EditorMessage::SceneView(s.scene_view.clone());
     let select = blockloom_protocol::EditorMessage::Select {
-        actor: s.actor_id(),
+        actor: selection(s),
     };
     match s.runtime.as_mut() {
         Some(runtime) => runtime.send(&view) && runtime.send(&select),

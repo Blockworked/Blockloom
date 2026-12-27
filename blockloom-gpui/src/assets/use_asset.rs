@@ -13,6 +13,7 @@ pub(super) fn button(kind: AssetKind, path: &str) -> Option<(&'static str, &'sta
         AssetKind::Material => Some(("Use on selected actor", "palette")),
         AssetKind::Lighting => Some(("Use in open scene", "sun")),
         AssetKind::Environment => Some(("Use in open scene", "cloud")),
+        AssetKind::Screen => Some(("Place in scene", "app-window")),
         _ => None,
     }
 }
@@ -174,7 +175,23 @@ pub(crate) fn apply(backend: &Backend, mut args: Value) -> Result<Value, String>
             json!({"path":path,"sceneId":args["scene"]}),
         ),
         AssetKind::Environment => backend.dispatch("assign_environment", json!({"path":path})),
-        _ => Err("Unsupported asset: select a visual, prefab or scene asset.".into()),
+        AssetKind::Screen => {
+            // At eye height in a 3D world, ready to drag to where it goes. One
+            // the scene has already keeps its place.
+            let drawn = state["project"]["world"]["screens"]
+                .as_array()
+                .is_some_and(|layers| layers.iter().any(|layer| layer["screen"] == path));
+            let space = if state["project"]["world"]["mode"] == "ThreeD" {
+                json!({"on":"World","position":[0.0,1.5,0.0],"width":1.2})
+            } else {
+                Value::Null
+            };
+            if !drawn {
+                backend.dispatch("add_screen_layer", json!({"path":path,"space":space}))?;
+            }
+            backend.dispatch("select_screen", json!({"path":path}))
+        }
+        _ => Err("Unsupported asset: select a visual, prefab, screen or scene asset.".into()),
     }
 }
 

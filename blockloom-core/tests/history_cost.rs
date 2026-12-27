@@ -348,9 +348,9 @@ fn the_open_actor_is_the_size_the_study_names() {
     assert_eq!(project.actors.len(), 10);
 }
 
-// The original control used an empty reverb bus list. With that setting
-// the old digest still matches. New scenes route effects through Sfx.
-const EXPECTED: u64 = 0x502a_0a00_849e_8fb1;
+// Includes the Sfx reverb bus, Android headset flag and VR graphics defaults.
+// Omitting just those XR fields reproduces the non-XR control.
+const EXPECTED: u64 = 0x9bab_4ca4_8d1e_1cbd;
 
 #[test]
 fn workload_projects_match_the_control_byte_for_byte() {

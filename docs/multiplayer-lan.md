@@ -251,7 +251,7 @@ second. Reopening makes a new identity and admission token.
 
 ## Replication contract
 
-The LAN schema version (12) is independent of the editor protocol. A guest first passes
+The LAN schema version (13) is independent of the editor protocol. A guest first passes
 pinned TLS, then schema/content-hash and constant-time admission-token checks.
 Guests can send seat input, acknowledgements and heartbeats. They cannot
 submit administrative commands.
@@ -359,8 +359,16 @@ moves relative to the guest's camera and turns with the guest's first-person
 view (`server::SeatViews`), not the host's. An action the guest hasn't sent
 reads as released. `when player joins`/`when player leaves` fire on the host
 with the player number (seat plus one), and `player count`/`player connected?`
-read the seats. [Scripts](script-api.md#multiplayer-abi-55) get the same
+read the seats. [Scripts](script-api.md#multiplayer-abi-57) get the same
 player events and can read player numbers, movement, jump and host status.
+
+Players in VR (since schema 9) also send their headset: the newest input frame carries
+its head, hands, grips and sticks (at most 160 bytes, not repeated for older
+ticks). The host sends everyone's back as a datagram each tick (frame 9) with
+where each player's room stands, and what every hand holds in the reliable
+snapshot (`Snapshot::held`). A seat in a headset gets no motor state, so its
+client doesn't predict. See Other players in
+[architecture/vr.md](architecture/vr.md).
 
 ## Playing as a guest
 
@@ -415,6 +423,7 @@ a top-down arena in 2D or a courtyard in 3D, each with four players.
 The guest actors appear when their player joins and hide when they leave.
 On a dedicated host Player 1 also waits for a connection. H opens the game
 and J joins the first game found. This sample announces by default.
+**VR co-op** (`physics::vr_starter::vr_co_op`) does the same for the VR starter in 3D.
 
 ## Verification
 

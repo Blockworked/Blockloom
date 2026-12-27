@@ -24,6 +24,13 @@ to compare the shared rows after a catalog change.
 
 ## Block verbs
 
+`vr_performance` reads the local headset's display and frame timings from
+`Sensors.performance.vr`. The **set render setting** block accepts
+`VrMode` and `VrRefreshHz` in the VM and compiled logic. Scripts can call
+`set_vr_mode("Performance")` and `set_vr_refresh_hz(0)` to follow its
+target. A numeric override survives mode changes until cleared. See
+[graphics modes](vr.md#graphics-modes-and-frame-timing).
+
 `blockloom-core/src/verbs.rs` declares a block once: a `VerbSpec` with a
 snake_case `name` (saved in documents and called by scripts, so never
 renamed), a `label` with `{arg}` where each slot goes, typed `VerbArg`s

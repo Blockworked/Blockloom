@@ -35,6 +35,10 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
+- [Grabbable](#grabbable)
+- [VrPlayer](#vrplayer)
+- [VrSticks](#vrsticks)
+- [VrWorn](#vrworn)
 - [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
@@ -1296,6 +1300,66 @@ A 2D world starts it with its own defaults.
 | `buoyancy.angular_drag` | number | `1.0` | How hard it damps the body's spin, per second. |
 | `buoyancy.points` | whole number from 0 | `4` | Where the water is sampled: 1 at the centre, 4 on the corners of the footprint (tips and rolls with the waves), 8 on the box's corners. |
 | `buoyancy.splash` | switch | `true` | Whether this body splashes when it hits the water. |
+
+## Grabbable
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `grabbable` | record |  |  |
+| `grabbable.enabled` | switch | `true` | Whether a hand can pick it up right now. |
+| `grabbable.hold` | one of `Physics`, `Exact` | `Physics` | **Follows** |
+| `grabbable.reach` | number 0 to 2 (m) | `0.07999999821186066` | How close the hand has to come to its surface. |
+| `grabbable.far` | number 0 to 100 (m) | `0.0` | **Comes from** How far away a hand can point at it and squeeze to have it fly there. At 0 it takes a touch. |
+| `grabbable.other_hand` | one of `Takes`, `Steers`, `Shares` | `Takes` |  |
+| `grabbable.snap` | switch | `false` | Sit in the hand at the grip point instead of where the hand closed on it: tools, handles, guns. |
+| `grabbable.grip_position` | x y z (m) | `[0.0,0.0,0.0]` | **Grip at** Used when `snap` is set. The point the hand holds, in the actor's own frame. |
+| `grabbable.grip_rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Grip turn** Used when `snap` is set. How it turns in the hand. At 0 its -Z points out of the front of the fist, the way a held sword does. |
+| `grabbable.throw` | number 0 to 5 | `1.0` | How much of the hand's speed it leaves with: 1 is as fast as the hand. |
+
+## VrPlayer
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `vr_player` | record |  |  |
+| `vr_player.enabled` | switch | `true` |  |
+| `vr_player.player` | whole number 0 to 7 | `0` | Which player's headset plays it (0 is the first), when it has no character motor to say so. |
+| `vr_player.seated` | switch | `false` | Play from a chair: the eyes start at the eye height instead of the player's own height over their floor. |
+| `vr_player.eye_height` | number 0.2 to 3 (m) | `1.600000023841858` | Used when `seated` is set. How far over the actor's feet a seated player's eyes are. |
+| `vr_player.vignette` | number 0 to 100 (%) | `50.0` | Darkens the edges of the view while the game moves the player, however it does, which helps against motion sickness. 0 never does. |
+| `vr_player.real_room` | switch | `false` | Shows the player the room they are in where the game would draw sky, on a headset that can: the scene stands in their own home. |
+
+## VrSticks
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `vr_sticks` | record |  |  |
+| `vr_sticks.enabled` | switch | `true` |  |
+| `vr_sticks.walk` | switch | `true` | **Stick walks** The left stick walks the actor's Character motor, at its speeds. |
+| `vr_sticks.steer` | one of `Head`, `Hand` | `Head` | **Walk towards** Used when `walk` is set. |
+| `vr_sticks.turn` | one of `Snap`, `Smooth`, `Off` | `Snap` | **Turning** What the right stick does sideways. |
+| `vr_sticks.turn_angle` | number 5 to 180 (°) | `30.0` | Used when `turn` is `Snap`. |
+| `vr_sticks.turn_speed` | number 10 to 360 (°/s) | `120.0` | Used when `turn` is `Smooth`. |
+| `vr_sticks.teleport` | switch | `true` | Pushing the right stick forward aims a jump to a spot on the ground, and letting it go makes it. |
+| `vr_sticks.teleport_range` | number 1 to 50 (m) | `8.0` | **Teleport reach** Used when `teleport` is set. |
+
+## VrWorn
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `vr_worn` | record |  |  |
+| `vr_worn.enabled` | switch | `true` | Whether they wear it right now. |
+| `vr_worn.player` | whole number 0 to 7 | `0` | Which player wears it (0 is the first). |
+| `vr_worn.part` | one of `Head`, `LeftHand`, `RightHand` | `RightHand` | **Worn on** |
+| `vr_worn.position` | x y z (m) | `[0.0,0.0,0.0]` | **Sits at** Where it sits: from the middle of the closed fist, with -Z out of its front, or from between the eyes, with -Z ahead. |
+| `vr_worn.rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Turned** How it turns there. |
 
 ## Moisture
 

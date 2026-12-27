@@ -1,0 +1,15 @@
+[package]
+name = "blockloom-meta-room"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Room surface queries on Meta headsets for Blockloom games."
+publish = false
+
+[dependencies]
+blockloom-engine = { version = "0.0.1", features = ["xr"] }
+blockloom-plugin-sdk = { version = "0.0.1", features = ["linked"] }
+bevy = { version = "=0.20.1", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"

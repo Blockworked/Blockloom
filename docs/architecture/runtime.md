@@ -77,7 +77,9 @@ world answers `lock mouse` with `RuntimeMessage::PointerLock`; the view then
 locks the pointer while it has the keyboard - Wayland pointer constraints and
 relative pointer (the generated glue is vendored in `blockloom-qt/src/wayland/`),
 cursor warping on X11 - and forwards raw motion. Escape always releases it and
-a click takes it back.
+a click takes it back. While a headset drives the view, pointer lock stays
+off so the mirror window leaves the desktop cursor free. The player releases
+a grab once, avoiding repeated unsupported cursor requests on Android.
 
 HDR frames can't go through the 8-bit ring or Qt's 8-bit window. On Wayland
 the view makes a subsurface *under* its window (`makePlane` in
@@ -360,7 +362,7 @@ Only the authority raises motor and collision events. LAN guests receive
 the result of a `go to` through poses alone so a late effect cannot repeat it.
 
 For other actors, the guest link keeps the last 12 samples per actor from
-snapshots and per-tick pose datagrams (LAN schema 12). The playback clock in
+snapshots and per-tick pose datagrams (LAN schema 13). The playback clock in
 `lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks
 the link for a transform each fixed tick, even between snapshots. Position
 uses cubic Hermite interpolation with the host's linear velocities, rotation
@@ -427,7 +429,7 @@ remote-safe subset of effects. `server::roster` reconciles scene membership
 and supported presentation state at late join. Clients run their own camera
 and predict their seat's motor against acknowledged inputs. Input frames
 carry the scene epoch, so a switch discards held and in-flight actions.
-Editor protocol 45 adds `OpenRelay`. Game invites and host passes are
+Editor protocol 46 adds `OpenRelay`. Game invites and host passes are
 redacted in protocol debug output. The editor only receives an invite
 after the private relay has accepted the host.
 
@@ -464,6 +466,11 @@ signed axes of `Move P2` and Space to `Jump P2`, and likewise for later seats.
 Native projects need those player action copies for guest controls.
 
 ## Per-frame cost
+
+On a headset, `xr/display.rs` samples optional native timing counters once
+per second. The renderer uses the predicted display period on each frame.
+See [graphics modes](vr.md#graphics-modes-and-frame-timing) for the
+resolution and refresh fallback rules.
 
 `publish_sensors` rebuilds the snapshot every frame, so it is the first thing
 a crowded scene pays for. It refreshes last frame's `ActorSense` entries in

@@ -90,6 +90,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.problems", "Problems", "View", "triangle-alert"),
     action("editor.profiler", "Profiler", "View", "gauge"),
     action("run_project", "Play", "Run", "play"),
+    action("editor.run_in_vr", "Play on the headset", "Run", "glasses"),
     action("stop_project", "Stop", "Run", "square"),
     action("editor.pause", "Pause", "Run", "pause"),
     action("editor.multiplayer", "Multiplayer", "Run", "signal"),
@@ -128,9 +129,12 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         "undo" if state["can_undo"] != true => "Nothing to undo",
         "redo" if state["can_redo"] != true => "Nothing to redo",
         "run_project" if running => "Already playing",
-        "editor.publish" | "editor.terrain" | "editor.material" | "editor.scripts"
-        | "editor.lighting" | "editor.newImage" | "editor.newModel" | "editor.new2DScene"
-        | "editor.new3DScene"
+        "editor.run_in_vr" if state["project"]["world"]["mode"] != "ThreeD" => {
+            "Open a 3D scene first"
+        }
+        "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
+        | "editor.scripts" | "editor.lighting" | "editor.newImage" | "editor.newModel"
+        | "editor.new2DScene" | "editor.new3DScene"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
@@ -235,6 +239,7 @@ impl Editor {
             "editor.shareEdit" => self.share_edit(window, cx),
             "editor.joinEdit" => self.open_dialog(crate::dialogs::Action::JoinEdit, window, cx),
             "run_project" => self.play(window, cx),
+            "editor.run_in_vr" => self.request("run_project", json!({"headset": true}), cx),
             "close_runtime" => self.close_runtime(window, cx),
             "save_project" | "close_project" | "undo" | "redo" | "step_project"
             | "stop_project" | "stop_edit" => self.request(id, json!({}), cx),
@@ -817,6 +822,12 @@ mod tests {
             assert!(!enabled(id, &paused, true));
         }
         assert!(!enabled("run_project", &live, true));
+        let mut scene = json!({"project":{"world":{"mode":"TwoD"}}});
+        assert!(!enabled("editor.run_in_vr", &scene, false));
+        scene["project"]["world"]["mode"] = json!("ThreeD");
+        assert!(enabled("editor.run_in_vr", &scene, false));
+        scene["running"] = json!(true);
+        assert!(!enabled("editor.run_in_vr", &scene, true));
         assert_eq!(
             super::unavailable("editor.material", &live, true),
             Some("Stop playback first")

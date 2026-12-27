@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "com.blockworked.meta-room",
+  "name": "Meta room surfaces",
+  "version": "0.1.0",
+  "description": "Find where a hand or head ray meets a real surface in mixed reality. Requires the player's spatial data permission.",
+  "license": "AGPL-3.0-or-later",
+  "engine": ">=0.0.1",
+  "tier": "adapter",
+  "abi": 1,
+  "sdk": "^0.0",
+  "capabilities": ["native-execution"],
+  "runtime": {
+    "adapter": {"engine_build": "0.0.1", "crate_dir": "engine"}
+  },
+  "contributions": ["schemas/room.json"]
+}

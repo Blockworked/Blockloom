@@ -703,6 +703,24 @@ impl Scene {
             {
                 buoyancy.normalize();
             }
+            if let Some(ActorComponent::Grabbable { grabbable }) =
+                actor.components.get_mut("Grabbable")
+            {
+                grabbable.normalize();
+            }
+            if let Some(ActorComponent::VrPlayer { vr_player }) =
+                actor.components.get_mut("VrPlayer")
+            {
+                vr_player.normalize();
+            }
+            if let Some(ActorComponent::VrSticks { vr_sticks }) =
+                actor.components.get_mut("VrSticks")
+            {
+                vr_sticks.normalize();
+            }
+            if let Some(ActorComponent::VrWorn { vr_worn }) = actor.components.get_mut("VrWorn") {
+                vr_worn.normalize();
+            }
             if let Some(ActorComponent::Parallax { parallax }) =
                 actor.components.get_mut("Parallax")
             {
@@ -3649,6 +3667,8 @@ mod tests {
             allow_backup: false,
             keystore: "/keys/release.keystore".to_string(),
             key_alias: "upload".to_string(),
+            headset: true,
+            room_surfaces: true,
         };
         let dir = create_project(&project, &temp.0).unwrap();
         save_project(&project, &dir).unwrap();

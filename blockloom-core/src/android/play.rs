@@ -102,6 +102,12 @@ pub fn check_release(settings: &AndroidSettings) -> Result<(), String> {
 }
 
 pub fn check_settings(settings: &AndroidSettings, triple: &str) -> Result<(), String> {
+    if settings.headset {
+        return Err(
+            "Standalone VR uses a headset APK: turn off VR headset for Google Play or choose APK"
+                .into(),
+        );
+    }
     if triple != ARM64_TRIPLE {
         return Err("Play bundles require arm64: select Android (arm64)".into());
     }
@@ -817,6 +823,13 @@ mod tests {
         s.keystore = "upload.jks".into();
         s.key_alias = "upload".into();
         check_settings(&s, ARM64_TRIPLE).unwrap();
+        s.headset = true;
+        assert!(
+            check_settings(&s, ARM64_TRIPLE)
+                .unwrap_err()
+                .contains("VR headset")
+        );
+        s.headset = false;
         assert!(check_settings(&s, EMULATOR_TRIPLE).is_err());
         s.version_code = 2_100_000_001;
         assert!(check_settings(&s, ARM64_TRIPLE).is_err());

@@ -4,6 +4,7 @@
       "active_scene": "id#37",
       "android": {
         "application_id": "",
+        "headset": false,
         "key_alias": "",
         "keystore": "",
         "version_code": 1,
@@ -158,7 +159,10 @@
           "resolution_scale": 1.0,
           "sharpness": 0.0,
           "target_ms": 16.667,
-          "upscaler": "Spatial"
+          "upscaler": "Spatial",
+          "vr_edges": "Full",
+          "vr_mode": "Default",
+          "vr_refresh_hz": 0
         },
         "sound": {
           "master_volume": 1.0,

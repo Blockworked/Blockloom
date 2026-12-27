@@ -1928,8 +1928,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       (Quest first, Pico / HTC Focus-class devices follow the same loader
       path where their runtime supports it). macOS has no consumer OpenXR
       runtime and iOS has none either, so both stay flat with a logged
-      reason. visionOS is not targeted. WebXR is a later opt-in on top of
-      the Phase 8 web player, not v1.
+      reason. visionOS is not targeted. The web player goes through WebXR
+      instead (The browser's side in `docs/architecture/vr.md`).
 - [ ] Runtime foundation (gated, falls back to flat):
       cargo feature `xr` on `blockloom-runtime` wrapping a community
       OpenXR backend in the `bevy_mod_openxr` / `bevy_oxr` lineage, pinned
@@ -1942,17 +1942,21 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       swapchain, and per-eye views fed by the existing world camera and
       blended `Environment`. No XR session means the flat renderer carries
       on and the editor hears why once. 2D worlds stay flat; XR is 3D only.
-- [ ] Editor live preview (headset mirror, not a second Game view):
-      a "Preview on headset" toggle beside Play opens the XR session on
-      the editor machine and mirrors one eye (or side-by-side) into the
-      Game view ring on Linux or the MJPEG preview on the child-process
-      path, at mirror resolution rather than headset resolution so the
-      editor stays interactive. Status reports session state
-      (idle/searching/running) plus headset presence; a missing runtime or
-      headset logs once and plays flat. Pause/step, run log and status
-      keep working; keyboard/mouse still drive flat input while controllers
-      drive XR input. Document the Linux SteamVR setup (active runtime
-      json or `XR_RUNTIME_JSON`) next to `just player`.
+      Started: `just vr <game>` plays a built 3D game in both eyes with head
+      tracking through a vendored Bevy 0.20 port of `bevy_oxr` (see
+      `docs/architecture/vr.md`). Android builds for a standalone headset are
+      in (VR headset in Project settings, Android). Open: Windows runs, and a
+      first run of an Android build on a Quest.
+- [x] Menus and the HUD in the headset: a screen's `space` puts it anywhere in a
+      3D world, on an actor, the head or a hand, with a controller pointer (see
+      Screens in the world in `docs/architecture/interface.md`). Works without a
+      headset too.
+- [x] VR typing, full-view fades and washes, and walls that stop clicks on a
+      panel behind them (see `docs/architecture/vr.md`).
+- [x] Place a screen by dragging it in the scene view (see Screens in the world
+      in `docs/architecture/interface.md`).
+- [x] Play on the headset from the editor, in a window that mirrors one eye
+      (see Running a game on a headset in `docs/architecture/vr.md`).
 - [ ] Camera rig and input (builds on the Phase 2 input actions, not a
       second input stack): the `Camera` component gains a VR mode
       (head-tracked, seated/standing/room-scale with configurable eye
@@ -1961,8 +1965,22 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       pose-interpolation rule. Controllers appear as tracked poses with
       buttons, triggers, sticks and grips routed through input actions
       (remappable like gamepad), plus haptics through the Phase 2 rumble
-      path. v1 is controllers only; hand tracking, eye tracking and
-      passthrough/mixed-reality are later items, not v1.
+      path. Eye tracking is a later item, not v1. Bare hands work as
+      controllers do, and `VrPlayer.real_room` shows the player's own room
+      behind the game (see Bare hands and The real room in
+      `docs/architecture/vr.md`). Open: finding the room's walls and tables.
+      Started: both controllers are tracked, rumble and act as one gamepad.
+      A `Grabbable` actor is picked up with the grip, carried by velocity or
+      exactly, snapped to a grip point for tools, and thrown with the hand's
+      speed, on the simulation (see Holding things in `docs/architecture/vr.md`).
+      A `VrPlayer` component plays an actor standing, room-scale or seated.
+      How it gets around is the game's, in blocks or scripts, or the optional
+      `VrSticks` component's: walking, snap or smooth turns and teleport (see
+      Getting around in `docs/architecture/vr.md`).
+      Two hands can hold one thing, and things can be called from afar.
+      LAN guests in headsets have hands of their own and everybody sees them
+      (see Other players in `docs/architecture/vr.md`). Open: motion the game
+      gives a guest in a headset waits for the host.
 - [ ] Blocks and scripts (sampled on the fixed tick so VM and codegen
       agree, same rule as other reporters): `is headset connected?`,
       `headset x/y/z`, `controller _ pressed?`, `controller _ position`,
@@ -1971,6 +1989,13 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       recipe (raycast from Phase 1 physics queries plus rig move), not a
       built-in locomotion system. Comfort defaults ship in the template:
       snap turn on, smooth turn opt-in, optional vignette while moving.
+      Started: `playing in VR?`, `is VR _ tracked?`, `_ of VR _`,
+      `_ direction of VR _`, `rumble VR _`, `turn VR player _ degrees` and
+      `recenter VR player`. Buttons come through input actions. Teleporting is
+      blocks (`aim VR teleport`, `make the aimed VR teleport`) or the optional
+      `VrSticks` component, with `set VR player's _ to _` for comfort menus.
+      Grabbing adds `this VR _ can grab` and `make VR _ call _`.
+      The `vr-starter` template has all of it.
 - [ ] Performance and comfort (numbers on existing machinery, no new
       pipeline): the XR runtime owns frame pacing (72/90/120 Hz by
       headset), sim stays on the fixed tick and renders interpolate as
@@ -1979,6 +2004,11 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       scaling policy and quality presets; over budget loses density or
       pixel rate before it loses tracking. Profiler lines for per-eye ms,
       dropped vs reprojected frames, and session state.
+  - [x] One pass for both eyes, one set of sun shadows, and nothing drawn
+        that neither eye can see (docs/architecture/vr.md, "How it draws").
+  - [x] Resolution scaling, dynamic too, for the eyes, against the headset's
+        own frame time. Nothing drawn where the lens hides it, and
+        `quality.vr_edges` for less detail towards the edges.
 - [ ] Build and packaging (extends the Phase 7 deploy path, not a second
       one): desktop players keep the system-loader lookup (nothing
       vendored) with a troubleshooting note in the Build dialog; Android

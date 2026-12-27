@@ -489,6 +489,21 @@ pub const BLOCKS: &[BlockSpec] = &[
         bodies: NO_BODIES,
     },
     BlockSpec {
+        r#type: "WhenGrabbed",
+        category: "Events",
+        purpose: "Runs in this actor each time a VR hand picks it up (Grabbed), lets it go (Released), or could pick it up if it closed (InReach, then OutOfReach): glow or rumble then to show what a hand would take. Needs a Grabbable component. `actor in VR hand` says which hand holds it. Raised on the fixed tick; a second hand on the same actor is not news.",
+        header: true,
+        three_d: true,
+        slots: NO_SLOTS,
+        dropdowns: &[Dropdown {
+            field: "phase",
+            options: &["Grabbed", "Released", "InReach", "OutOfReach"],
+        }],
+        strings: NO_STRINGS,
+        bools: NO_BOOLS,
+        bodies: NO_BODIES,
+    },
+    BlockSpec {
         r#type: "WhenSprouts",
         category: "Events",
         purpose: "Runs once when an actor with a Moisture component sprouts: its moisture stayed at or over the sprout level for the sprout time. The actor is named by id or name; empty is this actor. Checked every fixed tick.",

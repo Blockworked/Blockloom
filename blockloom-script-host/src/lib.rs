@@ -190,6 +190,14 @@ impl ScriptEvent {
                 Some(actor.clone()),
                 ScriptEvent::new(abi::EVENT_MOTOR, event.name()),
             ),
+            Event::Grab {
+                actor,
+                hand,
+                phase,
+            } => (
+                Some(actor.clone()),
+                ScriptEvent::new(abi::EVENT_GRAB, phase.name()).detail(hand.name()),
+            ),
             Event::Particles { actor, event } => {
                 let particles = me(actor).map(|me| (me.particles, me.position));
                 let (count, at) = particles.map_or((0, [0.0; 3]), |(particles, position)| {
@@ -1757,12 +1765,9 @@ pub fn act_for(ctx: &mut Ctx, what: u32, a: &str, b: &str, c: &str, numbers: &[f
             }
         }
         abi::ACT_SET_RENDER_SETTING => Effect::SetRenderSetting {
-            setting: match a {
-                "Quality" => blockloom_core::quality::Setting::Quality,
-                "ResolutionScale" => blockloom_core::quality::Setting::ResolutionScale,
-                "Upscaler" => blockloom_core::quality::Setting::Upscaler,
-                "DlssMode" => blockloom_core::quality::Setting::DlssMode,
-                _ => return,
+            setting: match blockloom_core::quality::Setting::parse(a) {
+                Some(setting) => setting,
+                None => return,
             },
             value: b.to_string(),
         },
@@ -3140,6 +3145,24 @@ mod tests {
             }
         );
         assert!(matches!(effects[3], Effect::Error { .. }));
+    }
+
+    #[test]
+    fn grab_events_reach_the_held_actors_script() {
+        use blockloom_core::grab::{GrabPhase, Hand};
+        let heard = ScriptEvent::of(
+            &blockloom_core::vm::Event::Grab {
+                actor: "a1".to_string(),
+                hand: Hand::Left,
+                phase: GrabPhase::Released,
+            },
+            |id| id.to_string(),
+        )
+        .expect("a grab event is heard");
+        assert_eq!(heard.0, Some("a1".to_string()));
+        assert_eq!(heard.1.kind, abi::EVENT_GRAB);
+        assert_eq!(heard.1.subject, "let go");
+        assert_eq!(heard.1.detail, "left hand");
     }
 
     #[test]

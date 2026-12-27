@@ -7,7 +7,8 @@
     "version_code": 1,
     "version_name": "1.0.0",
     "keystore": "",
-    "key_alias": ""
+    "key_alias": "",
+    "headset": false
   },
   "active_scene": "e96548dd9e3d414c81025a3cfeeaf984",
   "default_scene": "e96548dd9e3d414c81025a3cfeeaf984",
@@ -33,7 +34,10 @@
       "over_budget_frames": 120,
       "upscaler": "Spatial",
       "dlss_mode": "Auto",
-      "sharpness": 0.0
+      "sharpness": 0.0,
+      "vr_edges": "Full",
+      "vr_mode": "Default",
+      "vr_refresh_hz": 0
     },
     "input": {
       "actions": [

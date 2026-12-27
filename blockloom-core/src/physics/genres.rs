@@ -10,7 +10,7 @@ use crate::scene::{Mode, Visual};
 use crate::ui::UiAnchor;
 use crate::value::{Evaluated, Op, Value};
 
-fn strand(x: i32, kinds: Vec<K>) -> Strand {
+pub(super) fn strand(x: i32, kinds: Vec<K>) -> Strand {
     Strand::with_instructions(
         x,
         0,
@@ -18,25 +18,25 @@ fn strand(x: i32, kinds: Vec<K>) -> Strand {
     )
 }
 
-fn body(kinds: Vec<K>) -> Body {
+pub(super) fn body(kinds: Vec<K>) -> Body {
     kinds.into_iter().map(Instruction::new).collect()
 }
 
-fn num(n: f64) -> Value {
+pub(super) fn num(n: f64) -> Value {
     Value::number(n)
 }
 
-fn var(name: &str) -> Value {
+pub(super) fn var(name: &str) -> Value {
     Value::Var {
         name: name.to_string(),
     }
 }
 
-fn op(op: Op, args: Vec<Value>) -> Value {
+pub(super) fn op(op: Op, args: Vec<Value>) -> Value {
     Value::op(op, args)
 }
 
-fn global(project: &mut Project, name: &str, value: f64) {
+pub(super) fn global(project: &mut Project, name: &str, value: f64) {
     project.globals.push(VariableDef {
         name: name.to_string(),
         value: Evaluated::Number(value),
@@ -45,7 +45,7 @@ fn global(project: &mut Project, name: &str, value: f64) {
 
 /// Adds an actor with a collider shaped like its look. `body: None` is static
 /// scenery.
-fn place(
+pub(super) fn place(
     scene: &mut Scene,
     library: &super::MaterialLibrary,
     actor: Actor,
@@ -69,7 +69,7 @@ fn place(
     Ok(id)
 }
 
-fn actor_at(name: &str, visual: Visual, at: [f32; 3]) -> Actor {
+pub(super) fn actor_at(name: &str, visual: Visual, at: [f32; 3]) -> Actor {
     let mut actor = Actor::new(name, visual);
     actor.components.placement_mut().position = at;
     actor
@@ -82,7 +82,7 @@ fn rect(color: &str, w: f32, h: f32) -> Visual {
     }
 }
 
-fn cuboid(color: &str, size: [f32; 3]) -> Visual {
+pub(super) fn cuboid(color: &str, size: [f32; 3]) -> Visual {
     Visual::Cuboid {
         color: color.into(),
         size,
@@ -112,7 +112,7 @@ fn pickup_strand(counter: &str, then: Vec<K>) -> Strand {
 
 /// The starter project with its player turned into `preset`, and the
 /// physics document migrated to components.
-fn start(
+pub(super) fn start(
     name: &str,
     mode: Mode,
     preset: PlayerPreset,
@@ -133,7 +133,7 @@ fn start(
     Ok((project, library, player))
 }
 
-fn finish(mut project: Project, library: super::MaterialLibrary) -> Project {
+pub(super) fn finish(mut project: Project, library: super::MaterialLibrary) -> Project {
     project.physics.materials = library;
     project.physics.stamp();
     project
@@ -629,6 +629,150 @@ pub(super) fn ui_puzzle(name: &str, mode: Mode) -> Result<Project, String> {
     global(&mut project, "moves", 0.0);
     global(&mut project, "solved", 0.0);
     Ok(project)
+}
+
+/// Seats past the host's in the co-op templates: players 2 to 4.
+pub(super) const GUESTS: u8 = 3;
+/// What each of them is coloured.
+pub(super) const TINTS: [&str; 3] = ["#FFD166", "#06D6A0", "#EF476F"];
+
+/// Opens a project to friends on one network: a copy of `player` for each
+/// guest, who appears at `spawn` when somebody takes that seat, with a pad
+/// of its own and `strands` of blocks. Answers every player's name, the
+/// host's first.
+pub(super) fn add_guests(
+    project: &mut Project,
+    player: &str,
+    spawn: impl Fn(u8) -> [f32; 3],
+    strands: impl Fn() -> Vec<Strand>,
+) -> Result<Vec<String>, String> {
+    use crate::components::ActorComponent;
+    project.multiplayer.enabled = true;
+    project.multiplayer.max_guests = usize::from(GUESTS);
+    project.multiplayer.announce = true;
+    // Each guest's pad: copies of every gameplay action for their player.
+    let input = &mut project.settings.input;
+    let bases: Vec<String> = input
+        .actions
+        .iter()
+        .filter(|a| a.player == 0 && a.map == "Gameplay")
+        .map(|a| a.name.clone())
+        .collect();
+    for seat in 1..=GUESTS {
+        for base in &bases {
+            if let Some(copy) = input.player_copy(base, seat)
+                && input.find(&copy.name).is_none()
+            {
+                input.actions.push(copy);
+            }
+        }
+    }
+    let scene = project.active_scene_mut();
+    let host = scene
+        .actors
+        .iter()
+        .find(|a| a.id == player)
+        .cloned()
+        .ok_or("the player went missing")?;
+    let mut names = vec![host.name.clone()];
+    for seat in 1..=GUESTS {
+        let mut guest = host.clone();
+        guest.id = Actor::new("", rect("#FFFFFF", 1.0, 1.0)).id;
+        guest.name = format!("Player {}", seat + 1);
+        guest.refresh_physics_ids();
+        guest.components.remove("Camera");
+        guest.components.remove("PlayerCamera");
+        for component in guest.components.iter_mut() {
+            if let ActorComponent::CharacterMotor { motor } = component {
+                motor.player = seat;
+                motor.id = super::ids::ComponentId::generate();
+            }
+        }
+        let tint = TINTS[usize::from(seat) - 1].to_string();
+        let look = match guest.components.visual().cloned() {
+            Some(Visual::Rect { size, .. }) => Visual::Rect { color: tint, size },
+            Some(Visual::Circle { radius, .. }) => Visual::Circle {
+                color: tint,
+                radius,
+            },
+            Some(Visual::Capsule { radius, height, .. }) => Visual::Capsule {
+                color: tint,
+                radius,
+                height,
+            },
+            Some(other) => other,
+            None => rect(&tint, 40.0, 40.0),
+        };
+        guest.components.set_visual(look);
+        let spawn = spawn(seat);
+        guest.components.placement_mut().position = spawn;
+        // Hidden and out of the way until someone plays them.
+        guest.components.set_visible(false);
+        let number = (seat + 1).to_string();
+        let [x, y, z] = spawn.map(|v| num((f64::from(v) * 1000.0).round() / 1000.0));
+        let mut all = vec![
+            strand(
+                0,
+                vec![
+                    K::WhenPlayerJoins {
+                        player: number.clone(),
+                    },
+                    K::GoTo { x, y, z },
+                    K::SetVisible { visible: true },
+                ],
+            ),
+            strand(
+                320,
+                vec![
+                    K::WhenPlayerLeaves { player: number },
+                    K::SetVisible { visible: false },
+                ],
+            ),
+        ];
+        all.extend(strands());
+        guest.graph.strands = all.into_iter().map(std::sync::Arc::new).collect();
+        names.push(guest.name.clone());
+        scene.add_actor(guest);
+    }
+    Ok(names)
+}
+
+/// The blocks a co-op game's lobby answers its keys with: H opens the game to
+/// the network, J joins the first one found.
+pub(super) fn lobby_keys() -> Vec<Strand> {
+    let hosting = Value::op(
+        Op::from_name(crate::verbs::OPERATOR),
+        vec![Value::text("hosting_lan")],
+    );
+    vec![
+        strand(
+            0,
+            vec![
+                K::WhenKeyPressed {
+                    key: "h".to_string(),
+                },
+                K::If {
+                    condition: op(Op::Not, vec![hosting]),
+                    body: body(vec![K::Verb {
+                        verb: "host_lan".to_string(),
+                        args: Vec::new(),
+                    }]),
+                },
+            ],
+        ),
+        strand(
+            320,
+            vec![
+                K::WhenKeyPressed {
+                    key: "j".to_string(),
+                },
+                K::Verb {
+                    verb: "join_lan".to_string(),
+                    args: vec![Value::text("1")],
+                },
+            ],
+        ),
+    ]
 }
 
 mod coop;
