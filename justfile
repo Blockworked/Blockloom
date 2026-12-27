@@ -404,6 +404,10 @@ android-runtime-check ndk="": prepare-patched-deps
 server: prepare-patched-deps
     cargo build --locked --release -p blockloom-runtime --no-default-features --features dedicated --bin blockloom-server
 
+# A private game relay with no need for the full game runtime.
+relay: prepare-patched-deps
+    cargo build --locked --release -p blockloom-net --bin blockloom-relay
+
 # Headless check of an APK or AAB beside `web-smoke`: installs on a connected device
 # or emulator, launches, and watches logcat for the world-built marker and a
 # second frame marker, failing on any Rust panic. An AAB requires the serial.

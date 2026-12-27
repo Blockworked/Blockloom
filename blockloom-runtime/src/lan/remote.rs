@@ -27,7 +27,6 @@ pub struct JoinTarget {
 #[cfg(not(target_os = "android"))]
 pub fn launch(args: &[String]) -> Result<Option<crate::player::Launch>, String> {
     use crate::player::Launch;
-    use std::io::Read;
     let flag = |name: &str| -> Result<Option<&String>, String> {
         args.iter()
             .position(|a| a == name)
@@ -39,16 +38,7 @@ pub fn launch(args: &[String]) -> Result<Option<crate::player::Launch>, String> 
             .transpose()
     };
     let invite = match (flag("--join")?, flag("--join-file")?) {
-        (None, Some(path)) => {
-            let mut text = String::new();
-            std::fs::File::open(path)
-                .and_then(|file| file.take(513).read_to_string(&mut text))
-                .map_err(|e| format!("Cannot read the invite ({e}): check --join-file"))?;
-            if text.len() > 512 {
-                return Err("Invalid invite: use the current server invite file".into());
-            }
-            text.trim().to_string()
-        }
+        (None, Some(path)) => blockloom_core::multiplayer::read_code(std::path::Path::new(path))?,
         (Some(invite), None) => invite.trim().to_string(),
         _ => return Err("Choose one invite: pass --join-file or --join".into()),
     };
@@ -238,7 +228,7 @@ impl ServerLink for RemoteServer {
             return Vec::new();
         }
         if let Err(error) = self.client.poll() {
-            self.failed = Some(format!("Lost the LAN host: {error}"));
+            self.failed = Some(format!("Lost the game host: {error}"));
             return Vec::new();
         }
         let mut ticks = Vec::new();
@@ -1475,11 +1465,13 @@ mod tests {
 
         let project = hop::co_op();
         let id = hop::actor_id(&project, "Player");
-        let inputs: Vec<_> = (0..180)
+        let inputs: Vec<_> = (0..214)
             .map(|n| match n {
                 20..55 => -1.,
                 68..100 => 1.,
                 100..120 => -1.,
+                // Exercise another start after braking to a complete stop.
+                138..169 => 1.,
                 _ => 0.,
             })
             .collect();
@@ -1503,6 +1495,14 @@ mod tests {
             .map(|w| (w[1] - w[0]).abs())
             .fold(0., f32::max);
         assert!(speed > 1.);
+        let moving = oracle
+            .windows(2)
+            .filter(|w| (w[1] - w[0]).abs() > 0.01)
+            .count();
+        assert!(
+            moving >= 110,
+            "the direct course needs at least 110 moving frames"
+        );
         // Leave time for deceleration and the guest's playback delay.
         assert_eq!(oracle[oracle.len() - 20], *oracle.last().unwrap());
         for (rtt, loss) in Impairment::matrix() {
@@ -1563,6 +1563,10 @@ mod tests {
             assert!(worst < speed, "off by more than a full step");
             assert!(jump < speed * 1.5, "a visible skip");
             assert!(redraws >= 110, "motion stalled");
+            assert!(
+                redraws * 100 >= moving * 95,
+                "remote movement lagged the direct course"
+            );
             assert!(
                 (last - oracle.last().unwrap()).abs() < 0.01,
                 "did not settle"

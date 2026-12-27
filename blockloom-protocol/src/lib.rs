@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 44;
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// Initial window and preview size until the editor measures the Game pane.
 pub const GAME_SIZE: (u32, u32) = (960, 720);
@@ -190,6 +190,17 @@ pub struct InterfaceClip {
     pub viewport_to_local: [f32; 6],
 }
 
+/// Keep bearer credentials out of message diagnostics.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PrivateCode(pub String);
+
+impl std::fmt::Debug for PrivateCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private]")
+    }
+}
+
 /// Editor -> runtime.
 // Messages are few and short-lived, so the largest one's size costs nothing.
 #[allow(clippy::large_enum_variant)]
@@ -226,13 +237,17 @@ pub enum EditorMessage {
         bind: String,
         max_guests: usize,
     },
+    OpenRelay {
+        pass: PrivateCode,
+        max_guests: usize,
+    },
     CloseLan,
     LockLan {
         locked: bool,
     },
     LanStatus,
     JoinLan {
-        invite: String,
+        invite: PrivateCode,
     },
     LeaveLan,
     KickGuest {
@@ -397,7 +412,7 @@ pub struct EncounterTraceEntry {
 }
 
 /// Live session state, separate from the saved project.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LanSessionStatus {
     pub enabled: bool,
     pub max_guests: usize,
@@ -411,6 +426,18 @@ pub struct LanSessionStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_player: Option<u8>,
     pub error: Option<String>,
+}
+
+impl std::fmt::Debug for LanSessionStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanSessionStatus")
+            .field("open", &self.open)
+            .field("locked", &self.locked)
+            .field("address", &self.address)
+            .field("guests", &self.guests)
+            .field("guest_player", &self.guest_player)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Runtime -> editor.
@@ -929,6 +956,32 @@ pub fn runtime_path() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiplayer_credentials_round_trip_without_debug_disclosure() {
+        let secret = "private-marker";
+        for message in [
+            EditorMessage::OpenRelay {
+                pass: PrivateCode(secret.into()),
+                max_guests: 2,
+            },
+            EditorMessage::JoinLan {
+                invite: PrivateCode(secret.into()),
+            },
+        ] {
+            assert!(!format!("{message:?}").contains(secret));
+            assert_eq!(
+                decode::<EditorMessage>(&encode(&message)),
+                Some(Ok(message))
+            );
+        }
+        let status = RuntimeMessage::LanSession(LanSessionStatus {
+            invite: Some(secret.into()),
+            ..Default::default()
+        });
+        assert!(!format!("{status:?}").contains(secret));
+        assert_eq!(decode::<RuntimeMessage>(&encode(&status)), Some(Ok(status)));
+    }
 
     #[test]
     fn a_message_round_trips_as_one_line() {

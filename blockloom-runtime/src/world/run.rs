@@ -54,6 +54,7 @@ pub fn pump_editor(
             match &message {
                 // The server hosts LAN; this world only draws.
                 EditorMessage::OpenLan { .. }
+                | EditorMessage::OpenRelay { .. }
                 | EditorMessage::LockLan { .. }
                 | EditorMessage::CloseLan
                 | EditorMessage::LanStatus
@@ -100,7 +101,7 @@ pub fn pump_editor(
                 {
                     Some("Already in a game: leave it before joining another host")
                 } else if let Some(request) = link_request.as_deref_mut() {
-                    request.0 = Some(crate::server::LinkChange::Join(invite));
+                    request.0 = Some(crate::server::LinkChange::Join(invite.0));
                     None
                 } else {
                     Some("No game client: join from the player or editor")
@@ -120,6 +121,9 @@ pub fn pump_editor(
             }
             EditorMessage::OpenLan { bind, max_guests } => {
                 crate::lan::open(&mut engine, &bind, max_guests)
+            }
+            EditorMessage::OpenRelay { pass, max_guests } => {
+                crate::lan::open_relay(&mut engine, &pass.0, max_guests)
             }
             EditorMessage::CloseLan => crate::lan::close(&mut engine),
             EditorMessage::LockLan { locked } => crate::lan::lock(&mut engine, locked),

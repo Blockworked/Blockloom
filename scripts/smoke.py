@@ -14,6 +14,7 @@ Exits nonzero on the first failed check.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -249,7 +250,37 @@ def flow_lan(shell, work, env, args):
     shell.run("close-project")
 
 
-def flow_server(shell, work, env, args):
+@contextlib.contextmanager
+def relay_endpoint(exe, work, env, timeout):
+    passes = work / "private passes"
+    private = passes / "host-1.txt"
+    with (work / "relay.log").open("w") as log:
+        relay = subprocess.Popen(
+            [str(exe), "--relay", "--bind", "127.0.0.1:0", "--passes", str(passes)],
+            cwd=exe.parent, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+            env=env, text=True)
+        try:
+            deadline = time.monotonic() + timeout
+            while not (private.is_file() and private.read_bytes().endswith(b"\n")):
+                check(relay.poll() is None and time.monotonic() < deadline, "relay not ready: check relay.log")
+                time.sleep(0.05)
+            yield ["--host-pass", str(private)]
+            relay.stdin.write("stop\n")
+            relay.stdin.flush()
+            check(relay.wait(timeout=15) == 0, "unclean relay shutdown")
+            check(not private.exists(), "relay left a host pass after stopping")
+        finally:
+            if relay.poll() is None:
+                relay.kill()
+                relay.wait()
+            private.unlink(missing_ok=True)
+    for name in ("server.log", "client.log", "relay.log"):
+        data = (work / name).read_bytes()
+        check(b"blockloom-host/1|" not in data and b"blockloom-relay/1|" not in data,
+              f"private relay credential in {name}")
+
+
+def flow_server(shell, work, env, args, relay=False):
     """An extracted server ZIP and a separately exported player, restricted to loopback."""
     shell.run(f'create-project name="Server test" location="{work}" mode=ThreeD sample=lan-co-op')
     shell.run('set-multiplayer settings={"enabled":true,"max_guests":2,"port":0,"announce":false}')
@@ -325,9 +356,11 @@ blockloom::export!(event = event);
         server.stdin.write(text + "\n")
         server.stdin.flush()
 
-    with (work / "server.log").open("w") as log, (work / "client.log").open("w") as player:
+    launch = relay_endpoint(exe, work, headless, args.timeout) if relay else contextlib.nullcontext(
+        ["--bind", "127.0.0.1:0"])
+    with launch as endpoint, (work / "server.log").open("w") as log, (work / "client.log").open("w") as player:
         server = subprocess.Popen(
-            [str(exe), "--game", ".", "--data", str(world), "--bind", "127.0.0.1:0"],
+            [str(exe), "--game", ".", "--data", str(world), *endpoint],
             cwd=exe.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=log, env=headless, text=True, bufsize=1)
         guest = None
@@ -335,6 +368,8 @@ blockloom::export!(event = event);
             threading.Thread(target=read_status, daemon=True).start()
             wait_for(lambda s: not s["guests"], "server did not become ready")
             check(invite.is_file() and invite.stat().st_size > 0, "missing private invite")
+            prefix = b"blockloom-relay/1|" if relay else b"blockloom-lan/1|"
+            check(invite.read_bytes().startswith(prefix), "wrong type of game invite")
             if os.name != "nt":
                 check(not invite.stat().st_mode & 0o077, "invite is readable by other accounts")
             guest = subprocess.Popen(
@@ -371,6 +406,7 @@ FLOWS = {
     "scripted-3d": lambda s, w, e, a: flow_scripted(s, w, "ThreeD", e, a),
     "lan": flow_lan,
     "server": flow_server,
+    "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),
 }
 
 

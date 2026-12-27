@@ -1772,7 +1772,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
         - [ ] Own fixed-step accumulator (still Bevy's), `pump_editor` and the environment blend still in presentation's `Update`, `engine.project` reads not yet on `SceneDocument`.
     - [x] Native desktop and Android LAN players, game and editor controls, invites, discovery, late join, input prediction, source compatibility checks and a dedicated host (`docs/multiplayer-lan.md`).
     - [x] Public HUD changes on late join, scene-bound effects, live tilemap edits and local plugin presentation on playing guests.
-    - [ ] Remaining replication and plugin/save scope, browser clients, rendezvous and relays.
+    - [x] Private relay rooms for outbound-only Android, desktop and dedicated sessions.
+    - [ ] Remaining replication and plugin/save scope, browser clients, public rendezvous and automatic NAT traversal.
     - [x] Guest movement prediction (study 092, `docs/multiplayer-lan.md`). The guest predicts its own player motor with per-seat input acknowledgements, rewind and replay. LAN schema 6 adds per-tick motion datagrams for other actors, three ticks of interpolation delay and up to six ticks of extrapolation. The loopback oracle checks the co-op walk under loss, delay and jitter.
 - [ ] Deploy: Web/WASM (see Phase 8 player and Phase 9 editor), Windows Store signing (see Phase 6.6), iOS signing, console path, auto-updater/DLC/addressables.
 - [ ] Ecosystem: analytics/crash, achievements/IAP hooks, asset store, collab/VCS, docs/LTS.

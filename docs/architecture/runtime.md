@@ -427,7 +427,9 @@ remote-safe subset of effects. `server::roster` reconciles scene membership
 and supported presentation state at late join. Clients run their own camera
 and predict their seat's motor against acknowledged inputs. Input frames
 carry the scene epoch, so a switch discards held and in-flight actions.
-The editor speaks protocol 44 for the new join, leave and lock commands.
+Editor protocol 45 adds `OpenRelay`. Game invites and host passes are
+redacted in protocol debug output. The editor only receives an invite
+after the private relay has accepted the host.
 
 `touch_controls::lobby` handles the built-in menu. Only the local host can
 pause joins, remove guests and close the session. Locking stops announcements
@@ -435,6 +437,15 @@ and the admission check runs when the host processes a joining peer's hello.
 The editor and player share the same commands. Android suspends the connection
 when the activity loses its foreground session. A dedicated process reserves
 no local seat and keeps the world separate from its private invite file.
+
+`blockloom-net::relay` optionally routes the same game packets. A separate
+pinned QUIC connection on each side carries control on one stream and
+encrypted game packets as datagrams. The relay forwards only between the
+two roles in a room. The sender cannot name an IP destination. Outer
+packets fit 1200 bytes. A large inner packet occupies two datagrams and
+reassembles by peer and sequence in a bounded window. Loss recovery stays
+with the game transport. See [QUIC DATAGRAM](https://www.rfc-editor.org/rfc/rfc9221.html)
+and [QUIC datagram sizing](https://www.rfc-editor.org/rfc/rfc9000.html#name-datagram-size).
 
 ### Multiplayer input in the browser preview
 

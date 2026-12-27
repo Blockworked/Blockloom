@@ -2,6 +2,7 @@
 use super::*;
 use crate::server::{Following, LinkChange, LinkRequest};
 use blockloom_net::game::Invite;
+use blockloom_net::relay::HostPass;
 use blockloom_protocol::EditorMessage;
 
 #[cfg(target_os = "android")]
@@ -14,6 +15,7 @@ mod clipboard;
 enum Action {
     Toggle,
     Host,
+    Relay(HostPass),
     Stop,
     Join(Invite),
     More,
@@ -39,6 +41,7 @@ struct Menu {
     page: usize,
     message: Option<String>,
     pasted: Option<Invite>,
+    pass: Option<HostPass>,
     code: Option<Invite>,
     selected: Option<Action>,
     rows: Vec<Row>,
@@ -96,6 +99,8 @@ fn notice(why: &str) -> &'static str {
         "The host stopped the session."
     } else if why.contains("installed game build") {
         "Game versions differ. Update both games."
+    } else if why.contains("Relay") {
+        "Room unavailable. Check the invite."
     } else if why.contains("full") {
         "Game full. Try again when a player leaves."
     } else {
@@ -222,6 +227,8 @@ impl Menu {
             "Close menu"
         } else if guest.is_some() {
             "Playing"
+        } else if lobby.connecting {
+            "Connecting"
         } else if lobby.hosted.is_some() {
             "Hosting"
         } else {
@@ -246,6 +253,9 @@ impl Menu {
                     None,
                 );
                 row("Leave game".into(), Some(Action::Leave));
+            } else if lobby.connecting {
+                row("Connecting to private relay…".into(), None);
+                row("Cancel".into(), Some(Action::Stop));
             } else if let Some(host) = &lobby.hosted {
                 let count = lobby.seats.len();
                 let guests = if count == 1 {
@@ -253,7 +263,12 @@ impl Menu {
                 } else {
                     format!("{count} guests")
                 };
-                row(format!("{}   {guests}", host.address), None);
+                let address = if host.relay.is_some() {
+                    "Private relay".into()
+                } else {
+                    host.address.to_string()
+                };
+                row(format!("{address}   {guests}"), None);
                 row(
                     self.message
                         .clone()
@@ -294,13 +309,23 @@ impl Menu {
                     .into(),
                     Some(Action::Host),
                 );
-                row("Paste invite".into(), Some(Action::Paste));
+                row("Paste invite or host pass".into(), Some(Action::Paste));
                 if let Some(why) = self.message.as_ref() {
                     row(why.clone(), None);
-                } else if lobby.error.is_some() {
-                    row("Cannot host. Check Wi-Fi and port.".into(), None);
+                } else if let Some(error) = &lobby.error {
+                    let why = if error.contains("Relay") {
+                        "Check the host pass and relay."
+                    } else {
+                        "Cannot host. Check Wi-Fi and port."
+                    };
+                    row(why.into(), None);
                 }
-                if let Some(invite) = &self.pasted {
+                if let Some(pass) = &self.pass {
+                    row(
+                        format!("Host via {}", pass.address),
+                        Some(Action::Relay(pass.clone())),
+                    );
+                } else if let Some(invite) = &self.pasted {
                     row(
                         format!("Join {}", invite.address),
                         Some(Action::Join(invite.clone())),
@@ -337,6 +362,7 @@ impl Menu {
     ) {
         self.message = None;
         self.pasted = None;
+        self.pass = None;
         self.code = None;
         self.selected = None;
         let command = |e: &mut Engine, message| {
@@ -348,6 +374,9 @@ impl Menu {
                 match message {
                     EditorMessage::OpenLan { bind, max_guests } => {
                         crate::lan::open(e, &bind, max_guests)
+                    }
+                    EditorMessage::OpenRelay { pass, max_guests } => {
+                        crate::lan::open_relay(e, &pass.0, max_guests)
                     }
                     EditorMessage::CloseLan => crate::lan::close(e),
                     EditorMessage::LockLan { locked } => crate::lan::lock(e, locked),
@@ -367,6 +396,15 @@ impl Menu {
                     max_guests: e.project.multiplayer.max_guests,
                 };
                 command(e, msg);
+            }
+            Action::Relay(pass) => {
+                command(
+                    e,
+                    EditorMessage::OpenRelay {
+                        pass: blockloom_protocol::PrivateCode(pass.encode()),
+                        max_guests: e.project.multiplayer.max_guests,
+                    },
+                );
             }
             Action::Stop => command(e, EditorMessage::CloseLan),
             Action::Lock(locked) => command(e, EditorMessage::LockLan { locked }),
@@ -392,11 +430,13 @@ impl Menu {
                 let pasted = clipboard::invite(None)
                     .ok()
                     .filter(|s| s.len() <= 512)
-                    .and_then(|s| Invite::decode(s.trim()).ok());
-                if let Some(invite) = pasted {
+                    .unwrap_or_default();
+                if let Ok(invite) = Invite::decode(pasted.trim()) {
                     self.pasted = Some(invite);
+                } else if let Ok(pass) = HostPass::decode(pasted.trim()) {
+                    self.pass = Some(pass);
                 } else {
-                    self.message = Some("Copy a game invite, then paste it here.".into());
+                    self.message = Some("Copy an invite or a host pass first.".into());
                 }
             }
         }
@@ -640,6 +680,48 @@ mod tests {
             size: Vec2::new(732., 330.),
             insets: [32., 8., 24., 16.],
         }
+    }
+
+    #[test]
+    fn private_relay_needs_confirmation_and_waits_before_sharing() {
+        let secret = "ab".repeat(32);
+        let pass = HostPass::decode(&format!(
+            "blockloom-host/1|127.0.0.1:7780|{secret}|{secret}"
+        ))
+        .unwrap();
+        let menu = Menu {
+            open: true,
+            pass: Some(pass.clone()),
+            ..default()
+        };
+        let rows = menu.layout(room(), &Lobby::default(), true, None);
+        assert!(rows.iter().any(|row| row.label == "Host via 127.0.0.1:7780"
+            && row.action == Some(Action::Relay(pass.clone()))));
+        assert!(rows.iter().all(|row| !row.label.contains(&secret)));
+        let connecting = Lobby {
+            connecting: true,
+            ..default()
+        };
+        let rows = menu.layout(room(), &connecting, true, None);
+        assert!(rows.iter().any(|row| row.action == Some(Action::Stop)));
+        assert!(
+            rows.iter()
+                .all(|row| !matches!(row.action, Some(Action::Copy(_) | Action::ShowCode(_))))
+        );
+        let text = format!(
+            "blockloom-relay/1|127.0.0.1:7780|{secret}|{secret}|{secret}|{secret}|{secret}"
+        );
+        let invite = Invite::decode(&text).unwrap();
+        assert!(private_code(&invite).is_some());
+        let hosted = Lobby {
+            hosted: Some(invite),
+            ..default()
+        };
+        assert!(
+            menu.layout(room(), &hosted, true, None)
+                .iter()
+                .any(|row| row.label.starts_with("Private relay"))
+        );
     }
 
     #[test]

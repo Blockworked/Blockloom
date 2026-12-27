@@ -76,7 +76,27 @@ impl Server {
         opts: ServerOptions,
         alpn: &[u8],
     ) -> Result<Self, NetError> {
-        let link = Link::bind(addr, opts.impairment)?;
+        Self::on(Link::bind(addr, opts.impairment)?, identity, opts, alpn)
+    }
+
+    pub(crate) fn relayed(
+        tunnel: crate::relay::Tunnel,
+        identity: &Identity,
+        opts: ServerOptions,
+    ) -> Result<Self, NetError> {
+        Self::on(Link::relayed(tunnel, opts.impairment), identity, opts, ALPN)
+    }
+
+    pub(crate) fn tunnel(&self) -> Option<&crate::relay::Tunnel> {
+        self.link.tunnel()
+    }
+
+    fn on(
+        link: Link,
+        identity: &Identity,
+        opts: ServerOptions,
+        alpn: &[u8],
+    ) -> Result<Self, NetError> {
         let local = link.local_addr()?;
 
         let mut tls = SslContextBuilder::new(SslMethod::tls())?;
@@ -174,8 +194,12 @@ impl Server {
 
     pub fn poll(&mut self) -> Vec<(PeerId, Event)> {
         self.link.flush();
+        self.link.pump();
         let mut buf = [0u8; 65535];
-        while let Some((n, from)) = self.link.recv(&mut buf) {
+        for _ in 0..1024 {
+            let Some((n, from)) = self.link.recv(&mut buf) else {
+                break;
+            };
             self.on_datagram(&mut buf[..n], from);
         }
 
@@ -193,6 +217,7 @@ impl Server {
             self.peers.remove(&id);
             self.by_cid.retain(|_, v| *v != id);
         }
+        self.link.pump();
         events
     }
 
@@ -310,6 +335,15 @@ pub(crate) fn apply_transport(config: &mut quiche::Config, idle: Duration, alpn:
     config.set_initial_max_stream_data_uni(1024 * 1024);
     config.set_initial_max_streams_bidi(16);
     config.set_initial_max_streams_uni(16);
+    if alpn == crate::relay::ALPN {
+        config.set_max_recv_udp_payload_size(1200);
+        config.set_max_send_udp_payload_size(1200);
+        config.set_initial_max_data(128);
+        config.set_initial_max_stream_data_bidi_local(128);
+        config.set_initial_max_stream_data_bidi_remote(128);
+        config.set_initial_max_streams_bidi(1);
+        config.set_initial_max_streams_uni(0);
+    }
     config.set_disable_active_migration(true);
     config.enable_dgram(true, 256, 256);
     config.enable_pacing(true);

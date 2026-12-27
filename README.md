@@ -222,7 +222,9 @@ Start a 2D or 3D **LAN co-op** project for a multiplayer example. Desktop and An
 players can host games, join by invitation, discover announced games and
 play together with a matching build. Choose the current desktop target
 and **Build a dedicated server** for a separate host ZIP. Use `just server`
-to build the standalone executable from source. See [Native multiplayer](docs/multiplayer-lan.md).
+to build the standalone executable from source. Across different networks,
+run a private relay with the server or build a small one with `just relay`.
+See [Native multiplayer](docs/multiplayer-lan.md).
 
 For the WebGPU player:
 

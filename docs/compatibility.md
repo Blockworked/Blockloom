@@ -53,6 +53,8 @@ block uses the sound effects bus when the route is empty.
 Script ABI 55 adds player join and leave events and multiplayer input
 queries. Rebuild native and WebAssembly scripts, and handle new events in
 exhaustive matches. Editor protocol 44 adds control over new joins.
+Protocol 45 adds private relay hosting. Direct invites keep the original
+format. Relayed invites and host passes have their own versioned prefixes.
 LAN schema 12 checks the exported game content and associates input,
 effects and snapshots with the current scene. Rebuild the host, all guests and any
 dedicated server from one copy of the project with the same editor.

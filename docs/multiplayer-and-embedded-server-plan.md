@@ -1,6 +1,6 @@
 # Multiplayer and embedded servers
 
-This is the original research and delivery plan. See [native multiplayer](multiplayer-lan.md) for the current desktop and Android players, admission checks, replicated state, prediction, authoring controls and headless server. The [transport study](multiplayer-phase0.md) records the early implementation. Browser networking, rendezvous, relays and broader replication remain future work.
+This is the original research and delivery plan. See [native multiplayer](multiplayer-lan.md) for the current desktop and Android players, admission checks, replicated state, prediction, authoring controls, private relay and headless server. The [transport study](multiplayer-phase0.md) records the early implementation. Browser networking, public matchmaking and broader replication remain future work.
 
 Research date: 2026-10-02.
 

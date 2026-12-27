@@ -1,6 +1,7 @@
 //! Bounded LAN sessions over the pinned native transport: guests get the
 //! host's state and a player seat, and send that seat's input back.
 
+use crate::relay::{HostPass, Room, Tunnel};
 use crate::{Client, ClientOptions, Event, Fingerprint, Identity, PeerId, Server, ServerOptions};
 use ring::{
     hmac,
@@ -24,6 +25,8 @@ pub const MAX_ACTORS: usize = 1024;
 /// Plugin state records (a voxel section each) a snapshot may carry.
 pub const MAX_REGIONS: usize = 16384;
 pub const MAX_REGION: usize = 384 * 1024;
+/// Aggregate plugin and tile data retained across acknowledged frames.
+pub const MAX_REGION_BYTES: usize = 128 * 1024 * 1024;
 const STREAM: u64 = 0;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -58,20 +61,29 @@ pub struct PoseSample {
 // Leave room for QUIC headers even on a 1200-byte path.
 const POSE_BYTES: usize = 1150;
 
-fn pose_datagrams(state: &Snapshot, previous: &Snapshot) -> Vec<Vec<u8>> {
+fn pose_datagrams(
+    state: &Snapshot,
+    previous: &Snapshot,
+    stops: &mut BTreeMap<String, u64>,
+) -> Vec<Vec<u8>> {
+    stops.retain(|id, until| {
+        state.epoch == previous.epoch && *until >= state.tick && state.actors.contains_key(id)
+    });
     let mut packets = Vec::new();
     let mut packet = Vec::new();
     for (index, actor) in state.actors.values().enumerate() {
-        // Send motion and stops immediately. Stagger idle refreshes across six ticks.
-        if state.epoch == previous.epoch
-            && state.tick % 6 != index as u64 % 6
-            && actor.pose[10..] == [0.; 6]
-            && previous
-                .actors
-                .get(&actor.id)
-                .is_some_and(|old| old.pose == actor.pose && old.reset_tick == actor.reset_tick)
-        {
-            continue;
+        if actor.pose[10..] == [0.; 6] {
+            // Repeat a stop across the playback window before reverting to staggered refreshes.
+            if state.epoch != previous.epoch
+                || previous
+                    .actors
+                    .get(&actor.id)
+                    .is_none_or(|old| old.pose != actor.pose || old.reset_tick != actor.reset_tick)
+            {
+                stops.insert(actor.id.clone(), state.tick.saturating_add(2));
+            } else if state.tick % 6 != index as u64 % 6 && !stops.contains_key(&actor.id) {
+                continue;
+            }
         }
         let size = 2 + actor.id.len() + 8 + std::mem::size_of_val(&actor.pose);
         if packet.len() + size > POSE_BYTES {
@@ -330,9 +342,10 @@ pub struct Invite {
     pub fingerprint: Fingerprint,
     pub token: [u8; 32],
     pub build: [u8; 32],
+    pub relay: Option<Room>,
 }
 
-fn unicast(address: SocketAddr) -> bool {
+pub(crate) fn unicast(address: SocketAddr) -> bool {
     let ip = address.ip().to_canonical();
     !ip.is_unspecified()
         && !ip.is_multicast()
@@ -341,6 +354,17 @@ fn unicast(address: SocketAddr) -> bool {
 
 impl Invite {
     pub fn encode(&self) -> String {
+        if let Some(room) = &self.relay {
+            return format!(
+                "blockloom-relay/1|{}|{}|{}|{}|{}|{}",
+                self.address,
+                self.fingerprint,
+                hex(&self.token),
+                hex(&self.build),
+                room.fingerprint,
+                hex(&room.token)
+            );
+        }
         format!(
             "blockloom-lan/1|{}|{}|{}|{}",
             self.address,
@@ -354,9 +378,16 @@ impl Invite {
             return Err("Invite too long: use the complete invite from the host".into());
         }
         let p: Vec<_> = s.split('|').collect();
-        if p.len() != 5 || p[0] != "blockloom-lan/1" {
-            return Err("Invalid LAN invite: copy the current invite from the host".into());
-        }
+        let relay = match (p[0], p.len()) {
+            ("blockloom-lan/1", 5) => None,
+            ("blockloom-relay/1", 7) => Some(Room {
+                fingerprint: p[5]
+                    .parse()
+                    .map_err(|_| "Invalid relay fingerprint: copy the invite again")?,
+                token: unhex(p[6])?,
+            }),
+            _ => return Err("Invalid game invite: copy the current invite from the host".into()),
+        };
         Ok(Self {
             address: p[1]
                 .parse::<SocketAddr>()
@@ -368,14 +399,15 @@ impl Invite {
                 .map_err(|_| "Invalid certificate fingerprint")?,
             token: unhex(p[3])?,
             build: unhex(p[4])?,
+            relay,
         })
     }
 }
 
-fn hex(b: &[u8; 32]) -> String {
+pub(crate) fn hex(b: &[u8; 32]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn unhex(s: &str) -> Result<[u8; 32], String> {
+pub(crate) fn unhex(s: &str) -> Result<[u8; 32], String> {
     if s.len() != 64 || !s.is_ascii() {
         return Err("Expected 64 hex digits".into());
     }
@@ -494,10 +526,33 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn check_regions(regions: &BTreeMap<String, Region>) -> Result<(), String> {
+    if regions.len() > MAX_REGIONS {
+        return Err("Too many replicated regions: reduce the number of active sections".into());
+    }
+    let mut remaining = MAX_REGION_BYTES;
+    for r in regions.values() {
+        remaining = remaining
+            .checked_sub(r.data.len())
+            .ok_or("Replicated regions exceed 128 MiB: reduce active plugin and tile data")?;
+    }
+    Ok(())
+}
+
 fn state_frame(
     seq: u64,
     base: Option<(u64, &Snapshot)>,
     next: &Snapshot,
+) -> Result<Vec<u8>, String> {
+    check_regions(&next.regions)?;
+    encode_state(seq, base, next, &next.regions)
+}
+
+fn encode_state(
+    seq: u64,
+    base: Option<(u64, &Snapshot)>,
+    next: &Snapshot,
+    regions: &BTreeMap<String, Region>,
 ) -> Result<Vec<u8>, String> {
     if next.actors.len() > MAX_ACTORS || next.dimension > 1 {
         return Err("Unsupported snapshot size or dimension".into());
@@ -536,6 +591,9 @@ fn state_frame(
         }
         out.extend((a.appearance.len() as u32).to_le_bytes());
         out.extend(&a.appearance);
+        if out.len() > MAX_FRAME {
+            return Err("Actor data exceeds 1 MiB: reduce the active roster".into());
+        }
     }
     let removed: Vec<_> = base
         .map(|(_, s)| {
@@ -550,14 +608,10 @@ fn state_frame(
         string(&mut out, id)?;
     }
     let base_regions = base.map(|(_, s)| &s.regions);
-    let changed: Vec<_> = next
-        .regions
+    let changed: Vec<_> = regions
         .iter()
         .filter(|(k, r)| base_regions.is_none_or(|b| b.get(*k) != Some(r)))
         .collect();
-    if next.regions.len() > MAX_REGIONS {
-        return Err("Too many plugin regions".into());
-    }
     out.extend((changed.len() as u32).to_le_bytes());
     for (key, region) in changed {
         if key.is_empty() || region.data.len() > MAX_REGION {
@@ -569,11 +623,7 @@ fn state_frame(
         out.extend(region.data.iter());
     }
     let removed: Vec<_> = base_regions
-        .map(|b| {
-            b.keys()
-                .filter(|k| !next.regions.contains_key(*k))
-                .collect()
-        })
+        .map(|b| b.keys().filter(|k| !regions.contains_key(*k)).collect())
         .unwrap_or_default();
     out.extend((removed.len() as u32).to_le_bytes());
     for key in removed {
@@ -618,6 +668,24 @@ fn stage(base: Option<&Snapshot>, latest: &Arc<Snapshot>, budget: usize) -> Arc<
         regions.insert(key.clone(), region.clone());
     }
     latest.clone()
+}
+
+fn next_frame(
+    seq: u64,
+    base: Option<(u64, &Snapshot)>,
+    latest: &Arc<Snapshot>,
+    budget: usize,
+) -> Result<(Arc<Snapshot>, Vec<u8>), String> {
+    if let Some((_, previous)) = base {
+        let target = stage(Some(previous), latest, budget);
+        if let Ok(bytes) = state_frame(seq, base, &target) {
+            return Ok((target, bytes));
+        }
+    }
+    // A long removal list can make a delta larger than a fresh baseline.
+    let target = stage(None, latest, budget);
+    let bytes = state_frame(seq, None, &target)?;
+    Ok((target, bytes))
 }
 
 fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapshot), String> {
@@ -751,9 +819,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
         }
     }
     r.done()?;
-    if regions.len() > MAX_REGIONS {
-        return Err("Too many plugin regions".into());
-    }
+    check_regions(&regions)?;
     if actors.len() > MAX_ACTORS {
         return Err("Too many actors".into());
     }
@@ -796,6 +862,7 @@ pub struct LanHost {
     invite: Invite,
     guests: BTreeMap<PeerId, Guest>,
     latest: Arc<Snapshot>,
+    stops: BTreeMap<String, u64>,
     /// Bytes of regions a frame may carry beside the actors.
     region_budget: usize,
     closing: bool,
@@ -806,17 +873,8 @@ pub struct LanHost {
 /// Checks a state the host is about to publish; answers what a frame may
 /// spend on regions beside its actors.
 fn check(state: &Snapshot) -> Result<usize, String> {
-    let actors = state_frame(
-        1,
-        None,
-        &Snapshot {
-            regions: BTreeMap::new(),
-            ..state.clone()
-        },
-    )?;
-    if state.regions.len() > MAX_REGIONS {
-        return Err("Too many plugin regions".into());
-    }
+    check_regions(&state.regions)?;
+    let actors = encode_state(1, None, state, &BTreeMap::new())?;
     let largest = state.regions.iter().map(|(k, r)| {
         if k.is_empty() || k.len() > 256 || r.data.len() > MAX_REGION {
             None
@@ -852,6 +910,44 @@ impl LanHost {
         initial: Snapshot,
         opts: ServerOptions,
     ) -> Result<Self, String> {
+        Self::create(bind, None, build, initial, opts)
+    }
+
+    pub fn relayed(
+        pass: &HostPass,
+        build: [u8; 32],
+        initial: Snapshot,
+        opts: ServerOptions,
+    ) -> Result<Self, String> {
+        Self::create(pass.address, Some(pass), build, initial, opts)
+    }
+
+    pub fn dedicated_relay(
+        pass: &HostPass,
+        build: [u8; 32],
+        initial: Snapshot,
+        opts: ServerOptions,
+    ) -> Result<Self, String> {
+        let mut host = Self::relayed(pass, build, initial, opts)?;
+        host.first_seat = 0;
+        Ok(host)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.server.tunnel().is_none_or(Tunnel::ready)
+    }
+
+    pub fn relay_error(&self) -> Option<&'static str> {
+        self.server.tunnel()?.failure()
+    }
+
+    fn create(
+        bind: SocketAddr,
+        pass: Option<&HostPass>,
+        build: [u8; 32],
+        initial: Snapshot,
+        opts: ServerOptions,
+    ) -> Result<Self, String> {
         if !unicast(bind) {
             return Err("Select a specific LAN interface address".into());
         }
@@ -860,13 +956,30 @@ impl LanHost {
         }
         let region_budget = check(&initial)?;
         let id = Identity::generate(&["blockloom-lan"]).map_err(|e| e.to_string())?;
-        let server = Server::bind(bind, &id, opts).map_err(|e| e.to_string())?;
+        let (server, address, relay) = if let Some(pass) = pass {
+            let room = Room {
+                fingerprint: pass.fingerprint,
+                token: crate::relay::random()?,
+            };
+            let tunnel =
+                Tunnel::host(pass, &room, opts.max_peers as u8).map_err(|e| e.to_string())?;
+            (
+                Server::relayed(tunnel, &id, opts).map_err(|e| e.to_string())?,
+                pass.address,
+                Some(room),
+            )
+        } else {
+            let server = Server::bind(bind, &id, opts).map_err(|e| e.to_string())?;
+            let address = server.local_addr();
+            (server, address, None)
+        };
         let mut token = [0; 32];
         SystemRandom::new()
             .fill(&mut token)
             .map_err(|_| "Randomness unavailable")?;
         let invite = Invite {
-            address: server.local_addr(),
+            address,
+            relay,
             fingerprint: id.fingerprint(),
             token,
             build,
@@ -877,6 +990,7 @@ impl LanHost {
             invite,
             guests: BTreeMap::new(),
             latest: Arc::new(initial),
+            stops: BTreeMap::new(),
             region_budget,
             closing: false,
             locked: false,
@@ -1033,7 +1147,7 @@ impl LanHost {
         }
         // Motion never waits for an acknowledgement or consumes stream space.
         if self.guests.values().any(|g| g.admitted) {
-            let packets = pose_datagrams(&state, &self.latest);
+            let packets = pose_datagrams(&state, &self.latest, &mut self.stops);
             for (&id, guest) in &self.guests {
                 if guest.admitted && !packets.is_empty() {
                     self.server.replace_datagrams(id, &packets, state.tick);
@@ -1119,9 +1233,12 @@ impl LanHost {
                 .as_ref()
                 .filter(|(_, s)| s.epoch == self.latest.epoch)
                 .map(|(seq, s)| (*seq, s.as_ref()));
-            let target = stage(base.map(|b| b.1), &self.latest, self.region_budget);
             let seq = g.sent + 1;
-            let bytes = state_frame(seq, base, &target).expect("validated state");
+            let Ok((target, bytes)) = next_frame(seq, base, &self.latest, self.region_budget)
+            else {
+                failed.push(*id);
+                continue;
+            };
             if self.server.send_stream(*id, STREAM, &bytes, false).is_err() {
                 failed.push(*id);
                 continue;
@@ -1275,8 +1392,11 @@ impl LanClient {
         if invite.build != trusted_build {
             return Err("Invite does not match the installed game build".into());
         }
-        let client =
-            Client::connect(invite.address, invite.fingerprint, opts).map_err(|e| e.to_string())?;
+        let client = match &invite.relay {
+            Some(room) => Client::relayed(invite.address, invite.fingerprint, room, opts),
+            None => Client::connect(invite.address, invite.fingerprint, opts),
+        }
+        .map_err(|e| e.to_string())?;
         Ok(Self {
             client,
             invite,
@@ -1411,6 +1531,9 @@ impl LanClient {
                 .map_err(|e| e.to_string())?;
             self.heartbeat = Instant::now();
         }
+        if let Some(error) = self.client.relay_error() {
+            return Err(error.into());
+        }
         Ok(changed)
     }
 }
@@ -1438,13 +1561,23 @@ mod tests {
     #[test]
     fn motion_and_stops_go_immediately_and_idle_actors_refresh() {
         let mut state = sample();
-        assert!(pose_datagrams(&state, &state).is_empty());
+        let mut stops = BTreeMap::new();
+        assert!(pose_datagrams(&state, &state, &mut stops).is_empty());
         let mut moving = state.clone();
         moving.actors.get_mut("player").unwrap().pose[10] = 4.;
-        assert_eq!(pose_datagrams(&moving, &moving).len(), 1);
-        assert_eq!(pose_datagrams(&state, &moving).len(), 1);
+        assert_eq!(pose_datagrams(&moving, &moving, &mut stops).len(), 1);
+        assert_eq!(pose_datagrams(&state, &moving, &mut stops).len(), 1);
+        for tick in 2..=3 {
+            state.tick = tick;
+            let packets = pose_datagrams(&state, &state, &mut stops);
+            assert_eq!(packets.len(), 1);
+            assert_eq!(read_poses(&packets[0]).unwrap().actors[0].pose[10], 0.);
+        }
+        state.tick = 4;
+        assert!(pose_datagrams(&state, &state, &mut stops).is_empty());
+        assert!(stops.is_empty());
         state.tick = 6;
-        assert_eq!(pose_datagrams(&state, &state).len(), 1);
+        assert_eq!(pose_datagrams(&state, &state, &mut stops).len(), 1);
     }
 
     #[test]
@@ -1453,7 +1586,7 @@ mod tests {
         let mut next = old.clone();
         next.tick = 2;
         next.actors.get_mut("player").unwrap().reset_tick = 2;
-        let packets = pose_datagrams(&next, &old);
+        let packets = pose_datagrams(&next, &old, &mut BTreeMap::new());
         assert_eq!(read_poses(&packets[0]).unwrap().actors[0].reset_tick, 2);
         next.tick = 5;
         let delta = state_frame(2, Some((1, &old)), &next).unwrap();
@@ -1469,7 +1602,7 @@ mod tests {
             a.pose[10] = i as f32;
             state.actors.insert(a.id.clone(), a.clone());
         }
-        let packets = pose_datagrams(&state, &Snapshot::default());
+        let packets = pose_datagrams(&state, &Snapshot::default(), &mut BTreeMap::new());
         assert!(packets.len() > 1);
         let mut got = BTreeMap::new();
         for packet in &packets {
@@ -1641,6 +1774,49 @@ mod tests {
         let delta = state_frame(2, Some((1, &a)), &b).unwrap();
         assert!(apply_state(&delta[4..], 1, &sample()).is_err());
     }
+    #[test]
+    fn removing_a_large_roster_of_regions_restarts_from_a_baseline() {
+        let mut old = sample();
+        let latest = Arc::new(sample());
+        for i in 0..5000 {
+            old.regions.insert(
+                format!("section/{i:0240}"),
+                Region {
+                    revision: 1,
+                    data: vec![1].into(),
+                },
+            );
+        }
+        check(&old).unwrap();
+        assert!(state_frame(2, Some((1, &old)), &latest).is_err());
+        let (sent, bytes) =
+            next_frame(2, Some((1, &old)), &latest, check(&latest).unwrap()).unwrap();
+        assert_eq!(apply_state(&bytes[4..], 1, &old).unwrap().1, *latest);
+        assert!(Arc::ptr_eq(&sent, &latest));
+    }
+
+    #[test]
+    fn region_budget_also_bounds_data_accumulated_across_frames() {
+        let mut old = sample();
+        let data: Arc<[u8]> = vec![9; 256 * 1024].into();
+        for i in 0..MAX_REGION_BYTES / data.len() {
+            old.regions.insert(
+                format!("p/{i}"),
+                Region {
+                    revision: 1,
+                    data: data.clone(),
+                },
+            );
+        }
+        check(&old).unwrap();
+        let mut more = old.clone();
+        more.regions
+            .insert("p/next".into(), Region { revision: 1, data });
+        assert!(check(&more).is_err());
+        let oversized = encode_state(2, Some((1, &old)), &more, &more.regions).unwrap();
+        assert!(apply_state(&oversized[4..], 1, &old).is_err());
+    }
+
     #[test]
     fn staging_splits_regions_by_budget_and_finishes_with_the_latest() {
         let mut latest = sample();

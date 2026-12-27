@@ -68,7 +68,11 @@ before a release.
   build includes the native QUIC transport and declares INTERNET. Leave
   **Announce on LAN** off for private invites. The **LAN co-op** template
   announces to the entire LAN. See [multiplayer setup](multiplayer-lan.md)
-  for hosting, touch controls and dedicated servers.
+  for hosting, touch controls and dedicated servers. For phones on different
+  networks, try a [private relay](multiplayer-lan.md#private-relay).
+  Keep host passes out of the app and Play listing. The relay operator sees
+  network addresses and traffic volumes. Include your actual server setup,
+  any retained data and your game's own behavior in the privacy review.
 
 Google's [local network permission guide](https://developer.android.com/privacy-and-security/local-network-permission)
 explains how Android handles LAN traffic. With the current target (API 36)

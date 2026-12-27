@@ -1,9 +1,10 @@
-# Native LAN multiplayer
+# Native multiplayer
 
 Desktop and Android games can play together over QUIC. The host simulates
 the game. Each guest runs a matching local build, controls a player, and
 receives updates from the host. You can host from a game, the editor, or a
 dedicated server. A diagnostic viewer can follow snapshots alone.
+For separate networks use a reachable server or a [private relay](#private-relay).
 
 ## Try the co-op game
 
@@ -53,7 +54,7 @@ A recipient can share it again. Removing a guest frees that seat. To revoke
 an invite, stop hosting and start a new session.
 
 On Android or desktop the built-in menu can copy a private invite or read one with
-**Paste invite**. Check the host address before tapping **Join**. Use
+**Paste invite or host pass**. Check the host address before tapping **Join**. Use
 **Next game** or **Next guest** to cycle through multiple entries. Choose
 **Hide built-in multiplayer menu** for a game with its own lobby. In a
 desktop export, F8 opens or closes the menu even when the camera owns the
@@ -61,7 +62,7 @@ pointer. Click a button or use Up, Down and Enter. Escape closes the menu. On An
 
 For nearby players choose **Show private QR code** on the host. On the
 joining phone, use its camera or a trusted QR reader to copy the text.
-Open the game and choose **Paste invite**. This keeps the Android host
+Open the game and choose **Paste invite or host pass**. This keeps the Android host
 in the foreground so its session stays open. Hide the code after scanning.
 Anyone with a picture of the code has the invite. Keep it out of recordings
 and store screenshots. The game needs no camera permission.
@@ -75,7 +76,7 @@ In the desktop editor press Play, then **Project > Multiplayer**. Enter the
 numeric address of the intended network interface and port, for example
 `192.168.1.5:7777`. Choose **Host game**. The panel can copy the private
 invite, show guest IDs, disconnect a guest or stop hosting. To connect to
-another game choose **Paste invite**, check its address and choose **Join
+another game choose **Paste invite or host pass**, check its address and choose **Join
 game**. Joining replaces the current run. Use **Leave game** to return.
 Closing the panel keeps the session running. Stop hosting before applying
 edited content to the runtime.
@@ -96,7 +97,7 @@ kick-guest id=1
 lock-lan locked=false
 close-lan
 # On a guest running the same game
-join-lan invite="<private invite>"
+join-lan file="join.txt"
 leave-lan
 ```
 
@@ -141,7 +142,7 @@ For other machines, bind to the intended interface and privately transfer
 the contents of `join.txt`. A phone can paste the invite. If the server is
 behind an existing UDP port mapping, use `--advertise <IP:port>` for the
 address in the private invite. The destination must already be reachable.
-There is no automatic NAT traversal, matchmaking service or relay. For LAN
+For an outbound-only connection, use a host pass instead. For LAN
 discovery, enable announcing in the project and add `--announce` on startup.
 The server owns its socket even when the game's blocks request a new host.
 
@@ -158,6 +159,55 @@ stale invite. Never put saves or an invite inside a build you distribute.
 
 Use sealed games and portable plugins on this server. An engine adapter
 needs a player with that module linked and is rejected by the stock host.
+
+## Private relay
+
+Use this when both phones can reach the internet but neither can accept
+incoming connections. One computer must be reachable over UDP. It can
+serve multiple private rooms and does not need the game. Players still
+need matching builds with multiplayer enabled. Blockloom provides no
+public matchmaking service or automatic port forwarding.
+
+On the relay machine run the server from an export with `--relay`.
+Choose a private working directory and a **new** folder for host passes.
+For a local test try this.
+
+```bash
+./blockloom-server --relay --bind 127.0.0.1:7780 --passes ../passes --rooms 2
+```
+
+Alternatively, build `just relay` from source and use
+`target/release/blockloom-relay` with the same flags, omitting `--relay`.
+For a deployed relay, bind a specific network interface. When the public
+address differs, add `--advertise <public-IP:port>`. Confirm both devices
+can reach that endpoint over UDP. Limit who can reach the service, monitor
+resource use and budget for traffic in both directions. Use `status` and
+`stop` on standard input. The default is one room, with a limit of 32.
+
+1. Send one `host-N.txt` privately to each **host**. A pass authorizes
+   one active room at a time for the life of this relay process. Keep
+   the originals private. The relay writes owner-only files on Unix.
+   Use a folder restricted to your own account on Windows.
+2. Copy the contents of the pass. In the game menu or editor Multiplayer
+   panel choose **Paste invite or host pass**. Check the endpoint and select
+   **Host via**. No call is made until you confirm. On a dedicated server,
+   replace `--bind` with `--host-pass ../passes/host-1.txt`. Omit
+   `--announce` and `--advertise` on the game server.
+   The editor shell accepts `open-relay file="../passes/host-1.txt" max_guests=4`.
+3. Once connected, share the new **game invite** with guests.
+   Guests use **Paste invite or host pass** and **Join**, or launch a
+   desktop player using `--join-file`. Even if the project announces on
+   LAN, a relayed room always stays private.
+4. Stop hosting to invalidate this invite. Use the same host pass again
+   to start a fresh room. After a dropped connection allow time for the
+   relay to release the previous session. Restart the relay to revoke
+   all passes. A restart requires sending new passes to the hosts.
+
+The relay can see endpoints, timing, packet sizes and room membership.
+The game connection remains encrypted between players and host with its
+own pinned certificate and admission check. The relay receives no game
+admission secret. A relay outage ends the connection. There is no fallback
+that opens a listener or announces the game on LAN.
 
 ## Diagnostic viewer
 
@@ -256,7 +306,8 @@ Its local modules receive read-only project assets, no player save store,
 and a preview start. Only graphics and diagnostic output are applied from
 them. A streamed world shows what its start and synced sections mesh.
 
-Limits: 16 guests, 1024 actors, 16384 regions of at most 384 KiB, 1 MiB per complete frame, 256-byte identifiers,
+Limits: 16 guests, 1024 actors, 16384 regions of at most 384 KiB each
+and 128 MiB in total, 1 MiB per complete frame, 256-byte identifiers,
 32 KiB per actor's appearance, finite pose/velocity fields. The transport also
 bounds queued reliable bytes. Admission or acknowledgement stalls time out;
 heartbeats cannot prolong an unacknowledged state transfer. Exceeding replication
@@ -371,8 +422,10 @@ and J joins the first game found. This sample announces by default.
 loopback. `just smoke server` extracts a dedicated 3D server archive, starts
 it without a display, joins with a separate player export and checks that
 input keeps advancing while joins are paused. It checks guest removal,
-unlocking and private invite cleanup. Both flows need a display for the
-player. A private Xvfb session works on Linux.
+unlocking and private invite cleanup. `just smoke relay` also starts a
+relay from the extracted ZIP and checks the same game through a private
+room, including cleanup of the host pass. All flows need a display for
+the player. A private Xvfb session works on Linux.
 
 Runtime tests cover a guest driving its
 own motor through the host (`the_co_op_template_gives_a_guest_player_two`),

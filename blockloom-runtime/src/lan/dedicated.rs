@@ -13,21 +13,47 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HELP: &str = "blockloom-server --game <desktop build> --data <world folder> --bind <IP:port>
+const HELP: &str = "blockloom-server --game <desktop build> --data <world folder>
+  (--bind <IP:port> | --host-pass <private file>)
   [--invite-file <new file>] [--advertise <IP:port>] [--announce]
   [--max-guests <limit>]
 Use a specific local interface. Port 0 chooses a free port.
 The private invite defaults to <world folder>/join.txt.
+Run blockloom-server --relay --help to provide a relay without running a game.
 Commands on stdin are status, lock, unlock, kick <guest id> and stop.";
 
 pub struct DedicatedServer {
     pub data: PathBuf,
     game: PathBuf,
-    bind: SocketAddr,
+    endpoint: Endpoint,
     advertise: Option<SocketAddr>,
     invite: PathBuf,
     announce: bool,
     limit: Option<usize>,
+}
+
+enum Endpoint {
+    Bind(SocketAddr),
+    Relay(PathBuf),
+}
+
+impl Endpoint {
+    fn request(&self, max_guests: usize) -> Result<EditorMessage, String> {
+        match self {
+            Self::Bind(bind) => Ok(EditorMessage::OpenLan {
+                bind: bind.to_string(),
+                max_guests,
+            }),
+            Self::Relay(path) => {
+                let text = blockloom_core::multiplayer::read_code(path)?;
+                let pass = blockloom_net::relay::HostPass::decode(&text)?;
+                Ok(EditorMessage::OpenRelay {
+                    pass: blockloom_protocol::PrivateCode(pass.encode()),
+                    max_guests,
+                })
+            }
+        }
+    }
 }
 
 fn address(s: &str, advertise: bool) -> Result<SocketAddr, String> {
@@ -48,6 +74,7 @@ fn address(s: &str, advertise: bool) -> Result<SocketAddr, String> {
 impl DedicatedServer {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Self>, String> {
         let (mut game, mut data, mut bind) = (None, None, None);
+        let mut pass = None;
         let (mut invite, mut advertise, mut limit) = (None, None, None);
         let mut announce = false;
         while let Some(arg) = args.next() {
@@ -64,6 +91,7 @@ impl DedicatedServer {
                 "--game" => game = Some(PathBuf::from(value()?)),
                 "--data" => data = Some(PathBuf::from(value()?)),
                 "--bind" => bind = Some(address(&value()?, false)?),
+                "--host-pass" => pass = Some(PathBuf::from(value()?)),
                 "--advertise" => advertise = Some(address(&value()?, true)?),
                 "--max-guests" => {
                     limit = Some(
@@ -83,12 +111,17 @@ impl DedicatedServer {
                 }
             }
         }
-        let (Some(game), Some(data), Some(bind)) = (game, data, bind) else {
+        let (Some(game), Some(data)) = (game, data) else {
             return Err(format!("Missing required arguments: {HELP}"));
+        };
+        let endpoint = match (bind, pass) {
+            (Some(address), None) => Endpoint::Bind(address),
+            (None, Some(path)) if !announce && advertise.is_none() => Endpoint::Relay(path),
+            _ => return Err("Invalid server address: choose --bind or use --host-pass without --announce or --advertise".into()),
         };
         Ok(Some(Self {
             game,
-            bind,
+            endpoint,
             advertise,
             limit,
             invite: invite.unwrap_or_else(|| data.join("join.txt")),
@@ -183,17 +216,14 @@ impl DedicatedServer {
             let e = world.world().non_send::<Engine>();
             if let Some(error) = &e.lan.lobby.error {
                 return Err(format!(
-                    "Cannot host ({error}): check the game and --bind endpoint"
+                    "Cannot host ({error}): check the game and server settings"
                 ));
             }
             if e.running && !opened {
-                send(EditorMessage::OpenLan {
-                    bind: self.bind.to_string(),
-                    max_guests: limit,
-                })?;
+                send(self.endpoint.request(limit)?)?;
                 opened = true;
             }
-            if let Some(host) = e.lan.host.as_ref() {
+            if let Some(host) = e.lan.host.as_ref().filter(|h| h.ready()) {
                 if !ready {
                     let mut invite = host.invite().clone();
                     if let Some(public) = self.advertise {
@@ -283,7 +313,7 @@ fn status(e: &Engine, started: Instant) {
         }
     }
     let report = json!({
-        "hosting": e.lan.host.is_some(),
+        "hosting": e.lan.host.as_ref().is_some_and(|h| h.ready()),
         "locked": e.lan.host.as_ref().is_some_and(|host| host.locked()),
         "uptimeSeconds": started.elapsed().as_secs(),
         "tick": e.lan.tick,
@@ -408,10 +438,17 @@ mod tests {
             "--bind 127.0.0.1:0 --max-guests 17",
             "--bind 127.0.0.1:0 --max-guests 0",
             "--bind 127.0.0.1:0 --invite-file",
+            "--bind 127.0.0.1:0 --host-pass host.txt",
+            "--announce --host-pass host.txt",
+            "--advertise 127.0.0.1:9000 --host-pass host.txt",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         let config = parse("--bind 127.0.0.1:0").unwrap().unwrap();
+        assert!(matches!(
+            parse("--host-pass host.txt").unwrap().unwrap().endpoint,
+            Endpoint::Relay(_)
+        ));
         assert!(!config.announce);
         assert_eq!(config.invite, Path::new("saves").join("join.txt"));
         assert!(config.advertise.is_none());

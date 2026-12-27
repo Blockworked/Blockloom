@@ -14,6 +14,7 @@ mod error;
 pub mod game;
 mod identity;
 mod link;
+pub mod relay;
 mod server;
 mod session;
 

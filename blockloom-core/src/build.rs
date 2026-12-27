@@ -1788,6 +1788,9 @@ fn server_layout(dir: &Path, target: &Target) -> Result<Layout, String> {
         For other devices, replace 127.0.0.1 with the server's reachable network address.\n\
         Use a separate save folder outside this build for each world. Share its join.txt\n\
         privately with players using matching game builds. Never distribute a live invite.\n\n\
+        For a private relay, replace --bind and its address with --host-pass followed by\n\
+        the path to your private host file. Do not send that file to guests. To run a\n\
+        relay separately, see {run} --relay --help.\n\n\
         Type status, lock, unlock, kick <guest id> or stop. Run {run} --help for options.\n",target.label))
         .map_err(|e|format!("Could not write server instructions ({e}): check the output folder"))?;
     Ok(Layout {

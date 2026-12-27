@@ -82,6 +82,23 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
     }
 }
 
+/// Read one private invite or host pass without putting it in a command line.
+pub fn read_code(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    const BAD: &str = "Invalid multiplayer file: select a complete game invite or relay host pass";
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 512) {
+        return Err(BAD.into());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(513).read_to_string(&mut text))
+        .map_err(|_| BAD)?;
+    if text.len() > 512 || text.trim().is_empty() || text.trim().chars().any(char::is_control) {
+        return Err(BAD.into());
+    }
+    Ok(text.trim().into())
+}
+
 /// Hash original content before platform-specific compilation and baking.
 pub fn source_digest(root: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};

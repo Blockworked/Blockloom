@@ -90,9 +90,16 @@ fn preview(text: &str) -> Option<(SocketAddr, String)> {
     if text.len() > 512 {
         return None;
     }
-    let mut fields = text.strip_prefix("blockloom-lan/1|")?.split('|');
+    let (scheme, body) = text.split_once('|')?;
+    let count = match scheme {
+        "blockloom-host/1" => 2,
+        "blockloom-lan/1" => 3,
+        "blockloom-relay/1" => 5,
+        _ => return None,
+    };
+    let mut fields = body.split('|');
     let addr = endpoint(fields.next()?, false)?;
-    for _ in 0..3 {
+    for _ in 0..count {
         let hex = fields.next()?;
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
@@ -177,7 +184,7 @@ impl Panel {
         self.note = if self.pasted.is_some() {
             String::new()
         } else {
-            "Copy the complete invite from the host and paste it here.".into()
+            "Copy an invite from the host or a host pass from your relay operator.".into()
         };
         cx.notify();
     }
@@ -280,6 +287,12 @@ impl Render for Panel {
                         cx.listener(|this, _, _, cx| this.send("leave_lan", json!({}), cx)),
                     )),
                 );
+        } else if session.open && session.invite.is_none() {
+            body = body
+                .child(heading("Connecting to the relay…".into()))
+                .child(row().child(frame::button(kit, "Cancel", false).on_click(
+                    cx.listener(|this, _, _, cx| this.send("close_lan", json!({}), cx)),
+                )));
         } else if session.open {
             body = body
                 .child(heading(format!(
@@ -288,6 +301,8 @@ impl Render for Panel {
                 )))
                 .child(text(if session.locked {
                     "New joins are paused. Connected players can keep playing.".into()
+                } else if session.invite.as_deref().is_some_and(|v| v.starts_with("blockloom-relay/")) {
+                    "This room is private. Share the invite with guests and keep the host pass to yourself.".into()
                 } else if self.announce {
                     "Anyone on this LAN can join.".into()
                 } else {
@@ -355,25 +370,36 @@ impl Render for Panel {
                             .on_click(cx.listener(|this, _, _, cx| this.host(cx))),
                     ),
                 )
-                .child(heading("Join a game".into()))
+                .child(heading("Join a game or host through a relay".into()))
                 .child(text(
                     "Use the same game as the host. Joining replaces this run.".into(),
                 ))
                 .child(
                     row().child(
-                        frame::button(kit, "Paste invite", false)
+                        frame::button(kit, "Paste invite or host pass", false)
                             .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
                     ),
                 );
-            if let Some((address, _)) = &self.pasted {
+            if let Some((address, code)) = &self.pasted {
+                let action = if code.starts_with("blockloom-host/") {
+                    "Host via relay"
+                } else {
+                    "Join game"
+                };
                 body = body.child(row().child(format!("{address}")).child(
-                    frame::button(kit, "Join game", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some((_, invite)) = this.pasted.take() {
+                    frame::button(kit, action, true).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some((_, invite)) = this.pasted.take() {
+                            if invite.starts_with("blockloom-host/") {
+                                this.send(
+                                    "open_relay",
+                                    json!({"pass": invite, "max_guests":this.session.max_guests}),
+                                    cx,
+                                );
+                            } else {
                                 this.send("join_lan", json!({"invite":invite}), cx);
                             }
-                        },
-                    )),
+                        }
+                    })),
                 ));
             }
         }
@@ -501,6 +527,11 @@ mod tests {
         assert!(preview(&format!("{code}|extra")).is_none());
         assert!(preview(&code.replace("ab", "!!")).is_none());
         assert!(preview("not an invite").is_none());
+        let pass = format!("blockloom-host/1|127.0.0.1:7676|{hex}|{hex}");
+        assert_eq!(preview(&pass).unwrap().0.port(), 7676);
+        let room = format!("blockloom-relay/1|[::1]:7000|{hex}|{hex}|{hex}|{hex}|{hex}");
+        assert_eq!(preview(&room).unwrap().0.port(), 7000);
+        assert!(preview(&room.replace("relay", "lan")).is_none());
     }
     #[test]
     fn a_stopped_run_never_keeps_an_old_invite_in_the_panel() {

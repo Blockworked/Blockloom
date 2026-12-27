@@ -10,11 +10,17 @@ use std::time::{Duration, Instant};
 
 mod interface;
 
+enum HostEndpoint {
+    Local(std::net::SocketAddr),
+    Relay(blockloom_net::relay::HostPass),
+}
+
 /// Local presentation only. Invites never go into snapshots or diagnostics.
 #[derive(Default, Clone)]
 pub struct Lobby {
     pub games: Vec<Heard>,
     pub hosted: Option<blockloom_net::game::Invite>,
+    pub connecting: bool,
     pub locked: bool,
     pub seats: Vec<(u64, u8)>,
     pub error: Option<String>,
@@ -36,7 +42,7 @@ pub struct Session {
     settings: blockloom_core::multiplayer::MultiplayerSettings,
     pub(super) host: Option<LanHost>,
     draining: Vec<(LanHost, Instant)>,
-    requested: Option<(std::net::SocketAddr, [u8; 32], usize)>,
+    requested: Option<(HostEndpoint, [u8; 32], usize)>,
     scene: String,
     epoch: u64,
     pub(super) tick: u64,
@@ -133,7 +139,7 @@ pub fn status(e: &Engine) -> LanSessionStatus {
             open: true,
             locked: h.locked(),
             address: Some(h.invite().address.to_string()),
-            invite: Some(h.invite().encode()),
+            invite: h.ready().then(|| h.invite().encode()),
             guests: h.guests(),
             guest_player: None,
             error: None,
@@ -286,6 +292,23 @@ pub fn begin(e: &mut Engine) {
 }
 
 pub fn open(e: &mut Engine, bind: &str, max_guests: usize) {
+    let endpoint = bind
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|addr| !addr.ip().is_unspecified() && !addr.ip().is_multicast())
+        .map(HostEndpoint::Local)
+        .ok_or_else(|| {
+            "Select a specific interface: use an IP and port such as 192.168.1.5:7777".into()
+        });
+    open_room(e, endpoint, max_guests);
+}
+
+pub fn open_relay(e: &mut Engine, pass: &str, max_guests: usize) {
+    let endpoint = blockloom_net::relay::HostPass::decode(pass).map(HostEndpoint::Relay);
+    open_room(e, endpoint, max_guests);
+}
+
+fn open_room(e: &mut Engine, endpoint: Result<HostEndpoint, String>, max_guests: usize) {
     let result = (|| {
         if !e.running {
             return Err("Start the game before opening LAN".into());
@@ -306,14 +329,10 @@ pub fn open(e: &mut Engine, bind: &str, max_guests: usize) {
             return Err("LAN is already open".into());
         }
         let build = e.lan.build;
-        let bind: std::net::SocketAddr = bind
-            .parse()
-            .map_err(|_| "Use a numeric interface IP and port, such as 192.168.1.5:7777")?;
-        if bind.ip().is_unspecified() || bind.ip().is_multicast() || !(1..=16).contains(&max_guests)
-        {
-            return Err("Select a specific interface and 1 to 16 guests".into());
+        if !(1..=16).contains(&max_guests) {
+            return Err("Invalid guest limit: choose 1 to 16".into());
         }
-        e.lan.requested = Some((bind, build, max_guests));
+        e.lan.requested = Some((endpoint?, build, max_guests));
         Ok(())
     })();
     Arc::make_mut(&mut e.lan.lobby).error = result.err();
@@ -324,9 +343,10 @@ pub fn close(e: &mut Engine) {
     e.lan.requested = None;
     e.lan.effects.clear();
     e.lan.announcer = None;
-    if e.lan.lobby.hosted.is_some() || e.lan.lobby.error.is_some() {
+    if e.lan.lobby.hosted.is_some() || e.lan.lobby.error.is_some() || e.lan.lobby.connecting {
         let lobby = Arc::make_mut(&mut e.lan.lobby);
         lobby.hosted = None;
+        lobby.connecting = false;
         lobby.seats.clear();
         lobby.error = None;
     }
@@ -555,7 +575,15 @@ fn poll(mut e: NonSendMut<Engine>) {
         .draining
         .retain(|(h, start)| !h.is_drained() && start.elapsed() < Duration::from_secs(1));
     if let Some(h) = &mut e.lan.host {
+        let waiting = !h.ready();
         h.poll();
+        if let Some(error) = h.relay_error() {
+            close(&mut e);
+            Arc::make_mut(&mut e.lan.lobby).error = Some(error.into());
+            super::report(&e, Some(error.into()));
+            return;
+        }
+        let connected = waiting && h.ready();
         let changes = h.take_seat_changes();
         for change in changes {
             if let SeatChange::Joined(seat) = change
@@ -575,11 +603,14 @@ fn poll(mut e: NonSendMut<Engine>) {
         }
         let Some(h) = &mut e.lan.host else { return };
         let guests = h.guests();
-        if guests != e.lan.last_guests {
+        if connected || guests != e.lan.last_guests {
             e.lan.last_guests = guests;
             super::report(&e, None);
         }
-        if !e.lan.host.as_ref().is_some_and(LanHost::locked)
+        if e.lan
+            .host
+            .as_ref()
+            .is_some_and(|h| !h.locked() && h.invite().relay.is_none())
             && e.lan.settings.announce
             && e.lan.announcer.is_none()
         {
@@ -598,16 +629,19 @@ fn poll(mut e: NonSendMut<Engine>) {
     }
     if e.authority && e.lan.settings.enabled {
         let lan = &mut e.lan;
-        let hosted = lan.host.as_ref().map(LanHost::invite);
+        let hosted = lan.host.as_ref().filter(|h| h.ready()).map(LanHost::invite);
+        let connecting = lan.host.as_ref().is_some_and(|h| !h.ready());
         let locked = lan.host.as_ref().is_some_and(LanHost::locked);
         let seats = lan.host.as_ref().map(LanHost::seats).unwrap_or_default();
         if lan.lobby.hosted.as_ref() != hosted
+            || lan.lobby.connecting != connecting
             || lan.lobby.locked != locked
             || lan.lobby.seats != seats
             || lan.lobby.games != lan.heard
         {
             lan.lobby = Arc::new(Lobby {
                 hosted: hosted.cloned(),
+                connecting,
                 locked,
                 seats,
                 games: lan.heard.clone(),
@@ -629,7 +663,7 @@ pub fn host_address(e: &Engine) -> String {
 /// a game's name, or an invite already.
 fn resolve_join(e: &Engine, target: &str) -> Result<String, String> {
     let target = target.trim();
-    if target.starts_with("blockloom-lan/") {
+    if target.starts_with("blockloom-lan/") || target.starts_with("blockloom-relay/") {
         return Ok(target.to_string());
     }
     let heard = &e.lan.heard;
@@ -858,23 +892,22 @@ fn capture(
             },
         );
     }
-    if let Some((bind, build, max_peers)) = e.lan.requested.take() {
-        let open = if e.lan.is_dedicated() {
-            LanHost::dedicated
-        } else {
-            LanHost::open
+    if let Some((endpoint, build, max_peers)) = e.lan.requested.take() {
+        let opts = ServerOptions {
+            max_peers,
+            #[cfg(test)]
+            impairment: e.lan.impairment,
+            ..Default::default()
         };
-        match open(
-            bind,
-            build,
-            state,
-            ServerOptions {
-                max_peers,
-                #[cfg(test)]
-                impairment: e.lan.impairment,
-                ..Default::default()
-            },
-        ) {
+        let opened = match (endpoint, e.lan.is_dedicated()) {
+            (HostEndpoint::Local(bind), true) => LanHost::dedicated(bind, build, state, opts),
+            (HostEndpoint::Local(bind), false) => LanHost::open(bind, build, state, opts),
+            (HostEndpoint::Relay(pass), true) => {
+                LanHost::dedicated_relay(&pass, build, state, opts)
+            }
+            (HostEndpoint::Relay(pass), false) => LanHost::relayed(&pass, build, state, opts),
+        };
+        match opened {
             Ok(host) => {
                 e.lan.host = Some(host);
                 super::report(&e, None);

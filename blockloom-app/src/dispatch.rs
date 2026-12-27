@@ -32,6 +32,19 @@ fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| format!("invalid argument '{name}': {e}"))
 }
 
+fn private_code(args: &Value, field: &str) -> Result<String, String> {
+    match (
+        arg::<Option<String>>(args, "file")?,
+        arg::<Option<String>>(args, field)?,
+    ) {
+        (Some(file), None) => blockloom_core::multiplayer::read_code(std::path::Path::new(&file)),
+        (None, Some(code)) => Ok(code.trim().to_owned()),
+        _ => Err(format!(
+            "Choose a single multiplayer code: supply file or {field}"
+        )),
+    }
+}
+
 /// An instruction comes in flat (`{"id": _, "type": _, ...}`) and has to be
 /// folded back into blockstitch's `{id, kind}` shape - see [`wire`].
 fn instruction_arg(args: &Value, name: &str) -> Result<Instruction, String> {
@@ -1352,6 +1365,23 @@ impl Backend {
                     blockloom_protocol::EditorMessage::OpenLan { bind, max_guests },
                 )?)
             }
+            "open_relay" => {
+                let pass = private_code(&args, "pass")?;
+                let max_guests: usize = arg(&args, "max_guests")?;
+                if pass.len() > 256 || !pass.starts_with("blockloom-host/1|") {
+                    return Err("Invalid host pass: paste a pass from your relay operator".into());
+                }
+                if !(1..=16).contains(&max_guests) {
+                    return Err("Invalid guest limit: choose 1 to 16".into());
+                }
+                to_json(commands::lan_command(
+                    state,
+                    blockloom_protocol::EditorMessage::OpenRelay {
+                        pass: blockloom_protocol::PrivateCode(pass),
+                        max_guests,
+                    },
+                )?)
+            }
             "lock_lan" => to_json(commands::lan_command(
                 state,
                 blockloom_protocol::EditorMessage::LockLan {
@@ -1364,11 +1394,13 @@ impl Backend {
             )?),
             "session_status" => to_json(commands::session_status(state)?),
             "join_lan" => {
-                let invite: String = arg(&args, "invite")?;
-                let invite = invite.trim();
-                if invite.len() > 512 || !invite.starts_with("blockloom-lan/1|") {
+                let invite = private_code(&args, "invite")?;
+                if invite.len() > 512
+                    || !(invite.starts_with("blockloom-lan/1|")
+                        || invite.starts_with("blockloom-relay/1|"))
+                {
                     return Err(
-                        "Invalid LAN invite: copy the current private invite from the host".into(),
+                        "Invalid game invite: copy the current private invite from the host".into(),
                     );
                 }
                 let status = commands::session_status(state)?;
@@ -1381,7 +1413,7 @@ impl Backend {
                 to_json(commands::lan_command(
                     state,
                     blockloom_protocol::EditorMessage::JoinLan {
-                        invite: invite.into(),
+                        invite: blockloom_protocol::PrivateCode(invite),
                     },
                 )?)
             }

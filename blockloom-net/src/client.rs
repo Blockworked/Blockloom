@@ -53,7 +53,34 @@ impl Client {
         }
         .parse()
         .expect("literal");
-        let mut link = Link::bind(bind, opts.impairment)?;
+        Self::on(server, pin, Link::bind(bind, opts.impairment)?, opts)
+    }
+
+    pub(crate) fn relayed(
+        address: SocketAddr,
+        pin: Fingerprint,
+        room: &crate::relay::Room,
+        opts: ClientOptions,
+    ) -> Result<Self, NetError> {
+        let tunnel = crate::relay::Tunnel::guest(address, room)?;
+        Self::on(
+            crate::relay::Tunnel::server(),
+            pin,
+            Link::relayed(tunnel, opts.impairment),
+            opts,
+        )
+    }
+
+    pub(crate) fn relay_error(&self) -> Option<&'static str> {
+        self.link.tunnel()?.failure()
+    }
+
+    fn on(
+        server: SocketAddr,
+        pin: Fingerprint,
+        mut link: Link,
+        opts: ClientOptions,
+    ) -> Result<Self, NetError> {
         let local = link.local_addr()?;
 
         let mut tls = SslContextBuilder::new(SslMethod::tls())?;
@@ -95,9 +122,13 @@ impl Client {
 
     pub fn poll(&mut self) -> Vec<Event> {
         self.link.flush();
+        self.link.pump();
         let mut buf = [0u8; 65535];
         let local = self.link.local_addr().expect("bound");
-        while let Some((n, from)) = self.link.recv(&mut buf) {
+        for _ in 0..1024 {
+            let Some((n, from)) = self.link.recv(&mut buf) else {
+                break;
+            };
             if from == self.server {
                 self.session
                     .on_packet(&mut buf[..n], quiche::RecvInfo { from, to: local });
@@ -106,6 +137,7 @@ impl Client {
         let mut events = Vec::new();
         self.session
             .service(&mut self.link, self.server, &mut events);
+        self.link.pump();
         if self.established_after.is_none() && events.contains(&Event::Established) {
             self.established_after = Some(self.started.elapsed());
         }

@@ -54,7 +54,7 @@ fn parse(bytes: &[u8]) -> Option<(String, Invite)> {
         return None;
     }
     let invite = Invite::decode(lines.next()?).ok()?;
-    Some((name.to_string(), invite))
+    invite.relay.is_none().then(|| (name.to_string(), invite))
 }
 
 /// Sends one open game's announcement.
@@ -77,6 +77,9 @@ impl Announcer {
 
     /// Announces to `targets` only (tests use loopback).
     pub fn to(name: &str, invite: &Invite, targets: Vec<SocketAddr>) -> Result<Self, String> {
+        if invite.relay.is_some() {
+            return Err("Private relay room: share its invite directly".into());
+        }
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
         socket.set_broadcast(true).map_err(|e| e.to_string())?;
         socket.set_nonblocking(true).map_err(|e| e.to_string())?;

@@ -3528,6 +3528,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "open-relay",
+        cmd: "open_relay",
+        aliases: &["open_relay"],
+        summary: "Host through a private relay using the operator's host pass file. Use session-status for the guest invite.",
+        args: &[
+            ArgSpec {
+                name: "file",
+                ty: "file path",
+                required: true,
+            },
+            ArgSpec {
+                name: "max_guests",
+                ty: "number",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "lock-lan",
         cmd: "lock_lan",
         aliases: &["lock_lan"],
@@ -3549,12 +3567,19 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "join-lan",
         cmd: "join_lan",
         aliases: &["join_lan"],
-        summary: "Join a host from a running copy of the same game using its private invite.",
-        args: &[ArgSpec {
-            name: "invite",
-            ty: "string",
-            required: true,
-        }],
+        summary: "Join the same game with a private invite file or invite text. Prefer a file to keep invites out of shell history.",
+        args: &[
+            ArgSpec {
+                name: "file",
+                ty: "file path",
+                required: false,
+            },
+            ArgSpec {
+                name: "invite",
+                ty: "string",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "leave-lan",
@@ -3567,7 +3592,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "session-status",
         cmd: "session_status",
         aliases: &["session_status"],
-        summary: "The runtime's latest LAN status, invite, guests and error.",
+        summary: "The runtime's private multiplayer status, invite, guests and error. Do not share the output publicly.",
         args: &[],
     },
     CommandSpec {
@@ -5688,6 +5713,22 @@ pub fn specs_json() -> String {
 
 // ─── Running ─────────────────────────────────────────────────────────────
 
+// Routine shell snapshots should never carry a reusable game invite.
+fn public_state(mut state: Value) -> Value {
+    if let Some(session) = state.get_mut("lan_session").and_then(Value::as_object_mut) {
+        session.remove("invite");
+    }
+    state
+}
+
+fn command_result(cmd: &str, result: Value) -> Value {
+    if cmd == "get_state" {
+        public_state(result)
+    } else {
+        result
+    }
+}
+
 /// Runs one shell line and returns the JSON response object. `with_state`
 /// false leaves `state` null, for callers who only want the result.
 pub fn run(backend: &Backend, line: &str, with_state: bool) -> Value {
@@ -5695,6 +5736,7 @@ pub fn run(backend: &Backend, line: &str, with_state: bool) -> Value {
         if with_state {
             backend
                 .dispatch("get_state", json!({}))
+                .map(public_state)
                 .unwrap_or(Value::Null)
         } else {
             Value::Null
@@ -5724,7 +5766,9 @@ pub fn run(backend: &Backend, line: &str, with_state: bool) -> Value {
             json!({"ok": true, "result": result, "error": null, "state": state()})
         }
         Action::Run { spec, args } => match backend.dispatch(spec.cmd, Value::Object(args)) {
-            Ok(result) => json!({"ok": true, "result": result, "error": null, "state": state()}),
+            Ok(result) => {
+                json!({"ok": true, "result": command_result(spec.cmd, result), "error": null, "state": state()})
+            }
             Err(error) => json!({"ok": false, "result": null, "error": error, "state": state()}),
         },
         Action::Plugin { command, args } => {
@@ -5760,7 +5804,7 @@ pub fn run_forwarded(
             return Value::Null;
         }
         match forward("get_state", json!({})) {
-            Ok(response) => response.get("state").cloned().unwrap_or(Value::Null),
+            Ok(response) => public_state(response.get("state").cloned().unwrap_or(Value::Null)),
             Err(_) => Value::Null,
         }
     };
@@ -5801,13 +5845,13 @@ pub fn run_forwarded(
             match forward(cmd, args) {
                 Ok(response) => {
                     let state = if with_state {
-                        response.get("state").cloned().unwrap_or(Value::Null)
+                        public_state(response.get("state").cloned().unwrap_or(Value::Null))
                     } else {
                         Value::Null
                     };
                     json!({
                         "ok": response.get("ok").cloned().unwrap_or(Value::Bool(false)),
-                        "result": response.get("result").cloned().unwrap_or(Value::Null),
+                        "result": command_result(cmd, response.get("result").cloned().unwrap_or(Value::Null)),
                         "error": response.get("error").cloned().unwrap_or(Value::Null),
                         "state": state,
                     })
@@ -5907,6 +5951,24 @@ mod tests {
     #[test]
     fn missing_equals_is_an_error() {
         assert!(parse_args("just a token").is_err());
+    }
+
+    #[test]
+    fn only_session_status_returns_a_private_invite() {
+        let session = json!({"open":true,"invite":"private-marker"});
+        let state = json!({"lan_session":session});
+        let mut forward = |cmd: &str, _: Value| {
+            Ok(json!({"ok":true, "state":state,
+            "result":if cmd == "session_status" { &session } else { &state }}))
+        };
+        let public = run_forwarded(&mut forward, "state", true);
+        assert_eq!(public["result"]["lan_session"]["open"], true);
+        assert!(!public.to_string().contains("private-marker"));
+        let private = run_forwarded(&mut forward, "session-status", true);
+        assert_eq!(private["result"]["invite"], "private-marker");
+        assert!(private["state"]["lan_session"]["invite"].is_null());
+        assert!(parse("join-lan file=join.txt").is_ok());
+        assert!(parse("open-relay file=host-1.txt max_guests=2").is_ok());
     }
 
     #[test]

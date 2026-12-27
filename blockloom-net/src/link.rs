@@ -1,3 +1,4 @@
+use crate::relay::Tunnel;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::io::ErrorKind;
@@ -70,10 +71,14 @@ impl Ord for Queued {
     }
 }
 
-/// A nonblocking UDP socket that holds each datagram until Quiche's pacing
-/// time (plus any injected delay) before sending it.
+enum Endpoint {
+    Direct(UdpSocket),
+    Relayed(Box<Tunnel>),
+}
+
+/// Holds each datagram until Quiche's pacing time plus any injected delay.
 pub(crate) struct Link {
-    socket: UdpSocket,
+    endpoint: Endpoint,
     imp: Impairment,
     rng: u64,
     queue: BinaryHeap<Reverse<Queued>>,
@@ -85,18 +90,42 @@ impl Link {
     pub fn bind(addr: SocketAddr, imp: Impairment) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(addr)?;
         socket.set_nonblocking(true)?;
-        Ok(Link {
-            socket,
+        Ok(Self::new(Endpoint::Direct(socket), imp))
+    }
+
+    pub fn relayed(tunnel: Tunnel, imp: Impairment) -> Self {
+        Self::new(Endpoint::Relayed(Box::new(tunnel)), imp)
+    }
+
+    fn new(endpoint: Endpoint, imp: Impairment) -> Self {
+        Self {
+            endpoint,
             imp,
             rng: imp.seed ^ 0x9e37_79b9_7f4a_7c15,
             queue: BinaryHeap::new(),
             seq: 0,
             stats: LinkStats::default(),
-        })
+        }
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.socket.local_addr()
+        match &self.endpoint {
+            Endpoint::Direct(socket) => socket.local_addr(),
+            Endpoint::Relayed(tunnel) => Ok(tunnel.local()),
+        }
+    }
+
+    pub fn tunnel(&self) -> Option<&Tunnel> {
+        match &self.endpoint {
+            Endpoint::Direct(_) => None,
+            Endpoint::Relayed(tunnel) => Some(tunnel),
+        }
+    }
+
+    pub fn pump(&mut self) {
+        if let Endpoint::Relayed(tunnel) = &mut self.endpoint {
+            tunnel.pump();
+        }
     }
 
     fn next_f64(&mut self) -> f64 {
@@ -144,13 +173,22 @@ impl Link {
             }
             let Reverse(q) = self.queue.pop().expect("peeked");
             // A full socket buffer or an unreachable peer drops it, like the network would.
-            let _ = self.socket.send_to(&q.data, q.to);
+            match &mut self.endpoint {
+                Endpoint::Direct(socket) => {
+                    let _ = socket.send_to(&q.data, q.to);
+                }
+                Endpoint::Relayed(tunnel) => tunnel.send(&q.data, q.to),
+            }
         }
     }
 
     pub fn recv(&mut self, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
         loop {
-            match self.socket.recv_from(buf) {
+            let packet = match &mut self.endpoint {
+                Endpoint::Direct(socket) => socket.recv_from(buf),
+                Endpoint::Relayed(tunnel) => Ok(tunnel.recv(buf)?),
+            };
+            match packet {
                 Ok((n, from)) => {
                     self.stats.received += 1;
                     return Some((n, from));
@@ -165,6 +203,11 @@ impl Link {
 
     /// When the next held datagram is due, so a driver can sleep until then.
     pub fn next_due(&self) -> Option<Instant> {
-        self.queue.peek().map(|Reverse(q)| q.at)
+        self.queue
+            .peek()
+            .map(|Reverse(q)| q.at)
+            .into_iter()
+            .chain(self.tunnel().and_then(Tunnel::deadline))
+            .min()
     }
 }

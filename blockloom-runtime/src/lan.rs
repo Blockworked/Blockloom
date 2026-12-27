@@ -64,6 +64,13 @@ pub fn open(e: &mut Engine, _: &str, _: usize) {
     report(e, Some("This runtime has no native LAN support".into()));
 }
 #[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
+pub fn open_relay(e: &mut Engine, _: &str, _: usize) {
+    report(
+        e,
+        Some("Multiplayer unavailable: build with the native multiplayer player".into()),
+    );
+}
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn close(_: &mut Engine) {}
 #[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn lock(_: &mut Engine, _: bool) {}
