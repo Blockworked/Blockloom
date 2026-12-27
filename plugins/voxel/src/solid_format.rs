@@ -5,6 +5,104 @@ use serde::{Deserialize, Serialize};
 pub const MAX_SOLIDS: usize = 256;
 pub const SIDE: usize = 8;
 pub type EighthBox = ([usize; 3], [usize; 3]);
+pub const SCALE: u16 = 4096;
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Extrusion {
+    pub polygon: Vec<[f64; 2]>,
+    pub y: [f64; 2],
+}
+
+/// Exact fixed-point recipe, with positive XZ area and the least vertex first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prism {
+    pub polygon: Vec<[u16; 2]>,
+    pub y: [u16; 2],
+}
+
+fn cross(a: [u16; 2], b: [u16; 2], c: [u16; 2]) -> i64 {
+    let [ax, az] = a.map(i64::from);
+    let [bx, bz] = b.map(i64::from);
+    let [cx, cz] = c.map(i64::from);
+    (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+}
+
+impl Extrusion {
+    fn recipe(&self) -> Result<Prism, String> {
+        fn unit(n: f64) -> Result<u16, String> {
+            let value = n * f64::from(SCALE);
+            if !(0.0..=1.0).contains(&n) || value.fract() != 0.0 {
+                return Err(
+                    "Invalid extrusion coordinate: use multiples of 1/4096 from 0 to 1".into(),
+                );
+            }
+            Ok(value as u16)
+        }
+        if !(3..=8).contains(&self.polygon.len()) {
+            return Err(
+                "Invalid outline: use three to eight XZ points without repeating the first".into(),
+            );
+        }
+        let mut polygon = Vec::with_capacity(self.polygon.len());
+        for &[x, z] in &self.polygon {
+            polygon.push([unit(x)?, unit(z)?]);
+        }
+        if cross(polygon[0], polygon[1], polygon[2]) < 0 {
+            polygon.reverse();
+        }
+        let first = polygon
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| **p)
+            .unwrap()
+            .0;
+        polygon.rotate_left(first);
+        let prism = Prism {
+            polygon,
+            y: [unit(self.y[0])?, unit(self.y[1])?],
+        };
+        prism.check()?;
+        Ok(prism)
+    }
+}
+
+impl Prism {
+    pub fn check(&self) -> Result<(), String> {
+        let n = self.polygon.len();
+        if !(3..=8).contains(&n) || self.polygon.iter().flatten().any(|&v| v > SCALE) {
+            return Err("Invalid outline: supply three to eight points inside the cell".into());
+        }
+        if self.y[1] > SCALE || self.y[1].saturating_sub(self.y[0]) < SCALE / 64 {
+            return Err(
+                "Invalid extrusion height: set increasing Y bounds at least 1/64 apart".into(),
+            );
+        }
+        for (i, &a) in self.polygon.iter().enumerate() {
+            let next = (i + 1) % n;
+            let b = self.polygon[next];
+            let length2 =
+                i64::from(a[0].abs_diff(b[0])).pow(2) + i64::from(a[1].abs_diff(b[1])).pow(2);
+            if length2 < i64::from(SCALE / 64).pow(2) {
+                return Err(
+                    "Short extrusion edge: keep adjacent points at least 1/64 apart".into(),
+                );
+            }
+            // Every other vertex must lie strictly inside this edge, even on star polygons.
+            for (j, &c) in self.polygon.iter().enumerate() {
+                if i == j || j == next {
+                    continue;
+                }
+                let area = cross(a, b, c);
+                if area <= 0 || area * area < 16 * length2 {
+                    return Err("Invalid extrusion: use a convex outline with corners at least 1/1024 from the other edges".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Positive Z is south. The unturned wedge rises toward it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -55,6 +153,8 @@ pub struct SolidSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wedge: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub extrusion: Option<Extrusion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub facing: Option<Facing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facing_property: Option<String>,
@@ -65,6 +165,7 @@ pub struct SolidSpec {
 pub enum Primitive {
     Boxes(Vec<EighthBox>),
     Wedge,
+    Extrusion(Prism),
 }
 
 /// Stable, lossless form of a definition. State bindings carry the facing.
@@ -118,9 +219,10 @@ impl SolidSpec {
         if self.revision == 0 {
             return Err("Invalid solid revision: start with revision 1".into());
         }
-        let primitive = match (&self.boxes, self.wedge) {
-            (None, Some(true)) => Primitive::Wedge,
-            (Some(boxes), None) if (1..=8).contains(&boxes.len()) => {
+        let primitive = match (&self.boxes, self.wedge, &self.extrusion) {
+            (None, Some(true), None) => Primitive::Wedge,
+            (None, None, Some(spec)) => Primitive::Extrusion(spec.recipe()?),
+            (Some(boxes), None, None) if (1..=8).contains(&boxes.len()) => {
                 let mut pieces = Vec::<EighthBox>::with_capacity(boxes.len());
                 for (i, [min, max]) in boxes.iter().enumerate() {
                     let point = |xyz: &[f64; 3]| {
@@ -141,7 +243,10 @@ impl SolidSpec {
                 Primitive::Boxes(pieces)
             }
             _ => {
-                return Err("Invalid solid: choose one to eight boxes or set wedge to true".into());
+                return Err(
+                    "Invalid solid: choose one to eight boxes, a wedge or a convex extrusion"
+                        .into(),
+                );
             }
         };
         Ok(Recipe {

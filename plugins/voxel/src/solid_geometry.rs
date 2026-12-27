@@ -139,6 +139,10 @@ pub(crate) fn compile_solid(data: &solid_format::Primitive) -> Result<[Geometry;
     let primitive = match data {
         solid_format::Primitive::Boxes(boxes) => Primitive::Boxes(boxes),
         solid_format::Primitive::Wedge => Primitive::Wedge,
+        solid_format::Primitive::Extrusion(prism) => {
+            prism.check()?;
+            return Ok(Facing::ALL.map(|f| extrude(prism, f.turns())));
+        }
     };
     let [south, west, north, east] = Facing::ALL.map(|f| primitive.compile(f));
     Ok([south?, west?, north?, east?])
@@ -200,6 +204,63 @@ impl Primitive<'_> {
             mask: Some(mask),
             volume: mask.fraction(),
         })
+    }
+}
+
+fn extrude(prism: &solid_format::Prism, turns: usize) -> Geometry {
+    let unit = |n| f32::from(n) / f32::from(solid_format::SCALE);
+    let [lo, hi] = prism.y.map(unit);
+    let vertices: Vec<_> = prism.polygon.iter().map(|p| p.map(unit)).collect();
+    let mut faces = Vec::with_capacity(vertices.len() + 2);
+    let mut twice_area = 0.;
+    let mut moment = [0.; 2];
+    for (i, &[x, z]) in vertices.iter().enumerate() {
+        let [u, v] = vertices[(i + 1) % vertices.len()];
+        let (dx, dz) = (u - x, v - z);
+        let length = (dx * dx + dz * dz).sqrt();
+        let normal = [dz / length, 0., -dx / length];
+        let edge = if x == u && (x == 0. || x == 1.) {
+            Some([if x == 0. { -1 } else { 1 }, 0, 0])
+        } else if z == v && (z == 0. || z == 1.) {
+            Some([0, 0, if z == 0. { -1 } else { 1 }])
+        } else {
+            None
+        };
+        faces.push(Face {
+            points: vec![[x, lo, z], [x, hi, z], [u, hi, v], [u, lo, v]],
+            normal,
+            edge,
+        });
+        let [x, z, u, v] = [x, z, u, v].map(f64::from);
+        let cross = x * v - u * z;
+        twice_area += cross;
+        moment[0] += (x + u) * cross;
+        moment[1] += (z + v) * cross;
+    }
+    for (y, sign, boundary) in [(lo, -1, lo == 0.), (hi, 1, hi == 1.)] {
+        let mut points: Vec<_> = vertices.iter().map(|&[x, z]| [x, y, z]).collect();
+        if sign > 0 {
+            points.reverse();
+        }
+        faces.push(Face {
+            points,
+            normal: [0., sign as f32, 0.],
+            edge: boundary.then_some([0, sign, 0]),
+        });
+    }
+    let [x, z] = moment.map(|n| (n / (3. * twice_area)) as f32);
+    let mut center = [x, (lo + hi) * 0.5, z];
+    for _ in 0..turns {
+        center = [1. - center[2], center[1], center[0]];
+    }
+    let faces: Vec<_> = faces.into_iter().map(|face| turned(face, turns)).collect();
+    Geometry {
+        center,
+        volume: (twice_area * 0.5) as f32 * (hi - lo),
+        parts: vec![faces.clone()],
+        faces,
+        boxes: Vec::new(),
+        mask: None,
     }
 }
 

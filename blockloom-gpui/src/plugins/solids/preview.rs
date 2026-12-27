@@ -135,26 +135,29 @@ fn raster(model: &Geometry, camera: &Camera, layer: Layer, base: [u8; 3]) -> Vec
         }
     }
     if wire {
-        let [cx, cy, _] = camera.screen(model.center);
-        for dy in -5..=5i32 {
-            for dx in -5..=5i32 {
-                let (x, y) = ((cx as i32 + dx) as usize, (cy as i32 + dy) as usize);
-                let d = dx * dx + dy * dy;
-                if x < W && y < H && (8..=25).contains(&d) {
-                    paint(
-                        &mut buf,
-                        y * W + x,
-                        if (12..=19).contains(&d) {
-                            [255, 242, 161]
-                        } else {
-                            [21, 58, 78]
-                        },
-                    );
-                }
+        ring(&mut buf, camera.screen(model.center));
+    }
+    buf
+}
+
+fn ring(buf: &mut [u8], [cx, cy, _]: V) {
+    for dy in -5..=5i32 {
+        for dx in -5..=5i32 {
+            let (x, y) = ((cx as i32 + dx) as usize, (cy as i32 + dy) as usize);
+            let d = dx * dx + dy * dy;
+            if x < W && y < H && (8..=25).contains(&d) {
+                paint(
+                    buf,
+                    y * W + x,
+                    if (12..=19).contains(&d) {
+                        [255, 242, 161]
+                    } else {
+                        [21, 58, 78]
+                    },
+                );
             }
         }
     }
-    buf
 }
 
 pub(super) fn render(
@@ -163,6 +166,7 @@ pub(super) fn render(
     angle: usize,
     layer: Layer,
     color: &str,
+    selected: usize,
 ) -> Result<Preview, String> {
     let model = &compile_solid(&spec.recipe()?.primitive)?[facing.turns()];
     let color = color
@@ -171,13 +175,28 @@ pub(super) fn render(
         .and_then(|c| u32::from_str_radix(c, 16).ok())
         .unwrap_or(0xa1a6aa);
     let [_, r, g, b] = color.to_be_bytes();
-    let buf = raster(model, &Camera::new(angle), layer, [r, g, b]);
+    let camera = Camera::new(angle);
+    let mut buf = raster(model, &camera, layer, [r, g, b]);
+    if layer == Layer::Surface
+        && let Some(extrusion) = &spec.extrusion
+        && let Some(&[mut x, mut z]) = extrusion.polygon.get(selected)
+    {
+        // The compiler canonicalizes winding. The editor selects in source order.
+        for _ in 0..facing.turns() {
+            (x, z) = (1. - z, x);
+        }
+        ring(
+            &mut buf,
+            camera.screen([x, extrusion.y[1], z].map(|v| v as f32)),
+        );
+    }
     let frame = image::RgbaImage::from_raw(W as u32, H as u32, buf).unwrap();
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(frame)]));
     let info = match layer {
         Layer::Surface => format!(
             "{}, {} faces, {:.1}% filled",
             match model.boxes.len() {
+                0 if spec.extrusion.is_some() => format!("{}-sided prism", model.faces.len() - 2),
                 0 => "Wedge".into(),
                 1 => "1 box".into(),
                 n => format!("{n} boxes"),
@@ -210,6 +229,7 @@ mod tests {
             include_str!(
                 "../../../../plugins/voxel/samples/signed-dock/assets/blocks/wedge.blockdef"
             ),
+            include_str!("../../../../plugins/voxel/samples/signed-dock/basalt.blockdef"),
         ] {
             let entry: serde_json::Value = serde_json::from_str(path).unwrap();
             let spec: SolidSpec = serde_json::from_value(entry["model"].clone()).unwrap();

@@ -237,6 +237,27 @@ def scanner():
     ]
 
 
+def inlay_views():
+    def enable(kind, active):
+        return {"type": kind, "property": "Enabled", "value": slot(int(active))}
+
+    def view(pitch, x, y, z, duration=0.4):
+        return [{"type": "SetCameraPitch", "degrees": slot(pitch)},
+                {"type": "Glide", **dict(zip(("seconds", "x", "y", "z"), map(slot, [duration, x, y, z])))}]
+
+    pause = [enable("SetMotor", False), enable("SetController", False)]
+    home = [*view(0, -0.5, 2.08, 6.5), enable("SetController", True), enable("SetMotor", True)]
+    close = [*pause, *view(-80, -0.25, 3.6, 4.8)]
+    zoom = [*pause, *view(-80, -0.5, 2.82, 4.77)]
+    rake = [*pause, *view(-16, -0.25, 2.3, 7.8)]
+    retreat = [*rake, {"type": "Wait", "duration": slot(1)},
+               *view(-16, -0.25, 5.8, 21, 4), {"type": "Wait", "duration": slot(1)},
+               *view(-16, -0.25, 2.3, 7.8, 4), *home]
+    return [("Inspect caps", "C", close), ("Zoom into caps", "Z", zoom),
+            ("Inspect slope", "V", rake),
+            ("Fly back", "F", retreat), ("Return to dock", "B", home)]
+
+
 def flight(vertical, home=-0.5):
     def enable(kind, active):
         return {"type": kind, "property": "Enabled", "value": slot(int(active))}
@@ -453,7 +474,10 @@ def make(process, args):
         settings["detail_chunks"] = args.detail
     if args.member_pixels is not None:
         settings["member_pixels"] = args.member_pixels
-    if args.chart:
+    if args.inlay:
+        from inlay import build
+        inserts = build(folder, settings, args.chart == "array", args.inlay, args.bake_size or 288)
+    elif args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
     if args.support:
@@ -490,6 +514,9 @@ def make(process, args):
     if args.support:
         spawn[1] = 6.08
     actor = player(sh, folder, spawn, args.camera)
+    if args.inlay and args.camera == "first":
+        # Keep the inspection camera's own shadow off the inlay.
+        sh("set-actor-visible", actorId=actor, visible=False)
 
     def script(i, hat, *body):
         add_script(sh, i, hat, *body)
@@ -560,6 +587,8 @@ def make(process, args):
         bindings = [("Cut and insert", "H", [stroke(*inserts)]),
                     ("Undo stroke", "U", [run("voxel_history", "undo")]),
                     ("Redo stroke", "Y", [run("voxel_history", "redo")])]
+        if args.inlay:
+            bindings.extend(inlay_views())
     if args.bridge:
         bindings = [entry for entry in bindings if entry[1] != "K"]
         bindings.append(("Cut bridge", "K", [stroke({"op": "remove", "cell": [0, 2, -5]})]))
@@ -624,6 +653,8 @@ def main():
     parser.add_argument("--display", action="store_true", help="Check collider and upload receipts at a seam")
     parser.add_argument("--support", action="store_true", help="Compare the camera and capsule during cuts")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
+    parser.add_argument("--inlay", choices=["triangle", "square"], help="Compare baked basalt posts and stone panels")
+    parser.add_argument("--bake-size", type=int, help="Inlay PNG side in pixels (default 288)")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
     parser.add_argument("--camera", choices=["first", "third"], default="first")
@@ -670,6 +701,10 @@ def main():
         parser.error("The test wall replaces the dock: omit --control, --lan, --survey and --bridge")
     if args.variation and not args.chart:
         parser.error("Missing test wall: choose --chart array or --chart tile")
+    if args.inlay and (not args.chart or args.variation):
+        parser.error("Inlays use fixed artwork: choose --chart array or --chart tile and omit --variation")
+    if args.bake_size is not None and (not args.inlay or not 16 <= args.bake_size <= 512):
+        parser.error("Invalid bake size: choose --inlay and use 16 to 512 pixels")
     if not (args.package / "plugin.json").is_file():
         parser.error("Missing sealed VOXEL package: point --package at the folder containing plugin.json")
     with subprocess.Popen([args.shell, "--no-state"], stdin=subprocess.PIPE,

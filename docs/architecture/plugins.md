@@ -928,20 +928,29 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Decorative parts and water stay out of collision. The solver uses the
   requested balance point and a shifted uniform-density inertia tensor.
   A `.blockdef` model of kind `solid_v1` uses `solid_format.rs`,
-  `solid_geometry.rs` and `solid.rs`. Each namespaced ID has a positive revision, normalized boxes
-  or one wedge, and a fixed facing or facing property. Registry states
+  `solid_geometry.rs` and `solid.rs`. Each namespaced ID has a positive revision,
+  normalized boxes, a wedge or one convex extrusion, and a fixed facing or
+  facing property. The extrusion stores 3 to 8 XZ points and two heights
+  in units of 1/4096. The compiler canonicalizes winding and the first point,
+  checks every vertex against every edge, and integrates the polygon's
+  first moments. Terrain uses two caps and a quad per side. A dynamic collider
+  uses a single hull with the same vertices. Registry states
   share the four compiled orientations. The limit is 256 IDs per registry.
   The grid looks up the bound geometry for the material. Terrain,
   assemblies, cubic fragments, ray clipping and box carving use it directly.
   At dock the facing property selects the rotated state. Other properties
-  stay fixed. A missing facing refuses the whole dock. Wedge carving and
-  smooth worlds with these solids are refused.
+  stay fixed. A missing facing refuses the whole dock. The editor refuses
+  to chip a wedge or extrusion into approximate eighths. Smooth terrain
+  cannot use these solids. With `texture_projection` set to `surface`,
+  `mesher.rs` measures a wedge's slope or a prism's oblique side along the
+  face. Axis projection remains the default. Geometry and state identity
+  are independent of the projection.
   The `solids` panel declares an asset item for `world.block_set`.
   When that field is empty the editor uses the world's inline blocks.
   With a selected set, a new block goes into its index as an object and
   existing references keep their own paths. The reader still includes
   inline blocks after set entries in the same material namespace.
-  See `plugins/voxel/samples/signed-dock` for the two data fixtures.
+  See `plugins/voxel/samples/signed-dock` for the corner, ramp and post.
   The `shape` op, `shape_voxel` block and `shape X Y Z name` edit line set
   a sparse override. Writing `cube` or `default` clears it and restores
   the block model. Writing `force_cube` forces the whole cell to be solid.

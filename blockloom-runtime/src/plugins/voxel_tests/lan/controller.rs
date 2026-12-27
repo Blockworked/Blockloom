@@ -29,6 +29,7 @@ fn hold(guest: &mut Guest, pad: Entity, buttons: &[Button]) {
     }
 }
 
+#[track_caller]
 fn advance(host: &mut App, guests: &mut [Guest], until: impl Fn(&App) -> bool) {
     let end = Instant::now() + Duration::from_secs(12);
     loop {
@@ -102,7 +103,10 @@ fn exported_guest_controllers_drive_and_release_one_lift() {
     let stopped = pilot(&host);
     assert_eq!(stopped["actor"], driver["actor"]);
     assert_eq!(stopped["lease"], driver["lease"]);
-    assert!((10.0..21.0).contains(&stopped["position"].as_f64().unwrap()),"{stopped}");
+    assert!(
+        (10.0..21.0).contains(&stopped["position"].as_f64().unwrap()),
+        "{stopped}"
+    );
     hold(&mut guests[1], b, &[]);
     hold(
         &mut guests[0],

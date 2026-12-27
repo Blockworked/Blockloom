@@ -17,7 +17,7 @@ and project settings when comparing a run with its control.
 | Support | Cut near a walking player, then take away the floor | [Camera and capsule](#first-and-third-person-on-the-signed-dock), [Skyvault](#skyvault-floor) |
 | Block definitions | Author a corner, turn a ramp and pick through the empty space | [Shape panel](#block-shapes-panel), [surface queries](#surface-queries), [mesh costs](#cubes-and-data-defined-mesh-cost) |
 | Game rules | Spend a building material or mine a tagged pillar | [Two games](#two-games-with-project-rules), [edit checks](#transaction-checks) |
-| Materials | Chip a repeating pattern, insert a part and back away | [Tiles and arrays](#tiled-textures-and-seeded-variation) |
+| Materials | Chip a repeating pattern, insert a part and back away | [Tiles and arrays](#tiled-textures-and-seeded-variation), [painted posts](#square-and-triangular-art) |
 | Distance | Fly past the tree and gate, remove them, return and reopen | [Handoffs](#visible-handoffs-in-the-exported-dock), [ranges](#stream-ranges), [moving bodies](#moving-bodies-at-distance) |
 | Authoring | Compare the generated gate with a rotated selection | [Graph stamps](#generated-and-hand-placed-gates), [GPUI](#capturing-and-placing-stamps-in-gpui) |
 | Simulation | Cut a bridge, move a light and spill water across an unloaded boundary | [Navigation](#navigation-after-a-cut), [light](#relighting), [water](#water-at-a-missing-page) |
@@ -245,6 +245,27 @@ The walk used keyboard input. Audio and pointer capture were not qualified.
 Before the trial, changing a coordinate in box 3 to 0.333 prevented Play
 and Build, named the box and suggested the 0.125 step. No output directory
 was created and saved files compared equal. Restoring the file passed.
+
+### Convex posts
+
+The [post fixture](../plugins/voxel/samples/signed-dock/README.md#shape-a-post)
+uses a six-sided outline in one cubic cell. A ray and a native capsule
+sweep both missed the empty corner at the signed seam and hit the center.
+The native and portable modules converted a project to `.blockworld`,
+assembled the post with one 12-vertex dynamic hull, turned it, restored
+it, docked it facing east and wrote identical checkpoints. A changed
+height with the old revision failed on reload without rewriting the file.
+The earlier Linux adapter `5a2eefe8e0ff` refused the new extrusion on export.
+
+In GPUI the detached panel showed the center of mass in Collision and
+the occupied faces in Pick. Beveling the first corner and lowering the
+top by 1/8 changed only `basalt_post.blockdef`. One save advanced revision
+1 to 2. The Linux export included the exact file and its fresh checkpoint
+held seven corners, a top of 3584/4096 and revision 2. With the old save,
+the player asked for matching definitions and preserved every byte on
+exit. Undoing both changes and saving restored the original bytes. Play
+resumed the cut wall. A new Hex post draft offered the free material 65
+and turned west without changing the saved block set.
 
 ## Surface queries
 
@@ -692,6 +713,58 @@ checker in layer one beside a green guard layer. This caught the
 level-zero-only refresh that striped the array and left stale mips.
 The stock sampler keeps nearest magnification. The pinned wgpu requires
 linear magnification for hardware anisotropy.
+
+### Square and triangular art
+
+Follow [the inlay comparison](../plugins/voxel/samples/signed-dock/README.md#compare-square-and-triangular-art).
+On Linux x64, five fresh exports used adapter `3d7ef3ae71ae` and player
+`59eac0f2f16c` outside a checkout without Cargo on the path. Each kept
+all four PNGs and three block files byte for byte. Lighting, camera,
+geometry and collision were unchanged. The tests of face lengths cover
+all turns of the slope and prism at 0.75, 1 and 2 metres per cell.
+
+Each cap uses 216 painted areas and each rectangular band 576. The source
+test compares colors at subpixel probes with the nearest PNG texel. Of
+eight widths, 144 and 288 were the first square and triangular bakes to
+stay below 2% on both faces. The sizes below count one texture, excluding
+allocator padding and any stack layers. The two PNG counts are cap and wall.
+
+| Art | Width | Cap mismatch | Wall mismatch | PNG bytes | RGBA8 bytes | With mips |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| Square | 144 | 0.00% | 1.07% | 537, 457 | 82,944 | 110,568 |
+| Square | 288 | 0.00% | 0.80% | 1,428, 1,194 | 331,776 | 442,344 |
+| Triangle | 144 | 2.52% | 2.16% | 1,043, 771 | 82,944 | 110,568 |
+| Triangle | 288 | 1.36% | 1.37% | 2,358, 2,042 | 331,776 | 442,344 |
+
+The independent camera projection checked 174,192 interior pixels per
+Z capture at 960 by 720 on Vulkan, RTX 5080 Laptop. It tests gold against
+stone after shading. Within 0.025 cell of the shared edge, all 1,847
+samples matched the baked colors in each export. Labeling the triangle
+view as square gave 140 edge errors. At 288 pixels, switching between
+arrays and tiles changed at most three screen pixels by one channel level
+in the fixed views. Undo, redo and the reopened triangle array game each
+restored the matching RGB frame exactly.
+
+| Art | Width | Path | Z mismatch to paint | Captures during F | Mean change | p95 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Triangle | 288 | Array | 0.94% | 919 | 2.29 | 4.15 |
+| Triangle | 288 | Tile | 0.94% | 911 | 2.26 | 3.83 |
+| Square | 288 | Array | 0.67% | 909 | 2.73 | 6.20 |
+| Square | 288 | Tile | 0.67% | 934 | 2.74 | 4.60 |
+| Square | 144 | Array | 0.61% | 906 | 2.69 | 5.80 |
+
+Mean and p95 are changes in 8-bit RGB levels in the patch [474,492)
+by [354,360) over the two touching caps. Sample at 30 Hz for 2.5 seconds
+starting 2.55 and 7.35 seconds after F. This includes intended motion.
+The nearest desktop capture was up to 40 ms from its target. These
+numbers cannot isolate shimmer or measure GPU time.
+
+GPUI Play and the exported array game had the same full checkpoint
+after the edit (`5dcbb0298c6a`). Only `settings.texture_arrays` differed
+in the tile save. Across all five games the grid and solid recipes
+matched before and after undo (`49297acda123`) and after the cut and
+redo (`6778550e007c`). Use ordinary opaque art for these patterns.
+There is no triangle-specific renderer or change to cell addressing.
 
 ## Visible handoffs in the exported dock
 

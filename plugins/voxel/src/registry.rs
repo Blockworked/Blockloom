@@ -73,6 +73,8 @@ pub struct BlockDef {
     pub appearance: Option<Appearance>,
     /// Independent, isotropic art chosen at each cell from the world seed.
     pub texture_variation: Option<Variation>,
+    /// Measure slanted solid faces along the surface instead of the grid axes.
+    pub surface_uv: bool,
     /// Linear color a see-through block tints sunlight with; light levels
     /// stay as they are, so this is only a look.
     pub transmit: Option<[f32; 3]>,
@@ -343,6 +345,7 @@ impl Registry {
                 entity: None,
                 appearance: None,
                 texture_variation: None,
+                surface_uv: false,
                 transmit: None,
                 embed: None,
             })
@@ -607,6 +610,13 @@ fn parse_look(
     if let Some(look) = v.get("appearance").filter(|a| !a.is_null()) {
         def.appearance = Some(parse_appearance(look)?);
     }
+    if let Some(projection) = v.get("texture_projection") {
+        def.surface_uv = match projection.as_str() {
+            Some("axis") => false,
+            Some("surface") => true,
+            _ => return Err("Invalid texture_projection: choose axis or surface".into()),
+        };
+    }
     if let Some(rule) = v.get("texture_variation") {
         def.texture_variation = blockloom_plugin_sdk::serde_json::from_value(rule.clone())
             .map_err(|why| {
@@ -845,6 +855,7 @@ fn parse_one(
         entity: None,
         appearance: None,
         texture_variation: None,
+        surface_uv: false,
         transmit: None,
         embed: None,
     };
@@ -930,7 +941,7 @@ fn parse_model(v: &Value, catalog: &mut crate::solid::Catalog) -> Result<BlockMo
         None => return Err("Missing model kind: choose cube, shape, solid_v1 or mesh".into()),
     };
     if kind != "solid_v1"
-        && ["boxes", "wedge", "facing_property"]
+        && ["boxes", "wedge", "extrusion", "facing_property"]
             .iter()
             .any(|key| m.get(key).is_some())
     {

@@ -174,6 +174,11 @@ geometry modules as VOXEL. Surface projects the exposed polygons. Collision
 shows the terrain triangles. Pick casts against their clipping planes. These
 previews inspect the recipe. Play uses the selected native player to
 validate the whole block registry and install the physical terrain.
+The Hex post preset edits the source polygon in vertex order. Surface
+marks its selected top corner after the state's quarter turns. Bevel
+replaces a point with two points snapped to 1/4096. The draft validates
+every point and height edit before adding it to local undo history.
+The texture projection choice changes only the material.
 
 The panel also reads `block_names.rs` from VOXEL. It shows which name
 and default ID win when two spellings differ only in ASCII case. Warnings

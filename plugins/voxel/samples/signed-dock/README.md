@@ -143,6 +143,41 @@ the fine checker fade to a steady gray. Add `--variation` to both builds
 to compare marked tiles with four possible colors and four turns. The
 mark on each block should stay put through the cut, undo and rebuild.
 
+### Compare square and triangular art
+
+Add `--inlay triangle` or `--inlay square` to either chart. Try all four
+combinations in fresh projects. Keep the camera and lighting unchanged.
+Each uses three [convex posts](#shape-a-post), a tiled wall, a sloping
+panel and two cuts at x = 0. The two right caps touch along the seam.
+Their gold grooves should meet even though the motif turns on the right.
+The triangles are painted into ordinary opaque textures.
+
+Use C for a close look, Z to zoom in, V for a grazing view and F to fly
+away and back. The first-person camera hides its own shadow here.
+Use B to return to walking. H cuts two recesses and fills the right one
+with a matching insert. Check U and Y in each view and reopen the save.
+
+Run these checks from the sample folder. Point GAME at the folder with
+`game.pack`. Use `--save FILE` without `--cut` for the untouched wall.
+
+```sh
+python3 check_inlay.py
+python3 check_inlay.py --assets PROJECT GAME
+python3 check_inlay.py --save FILE --cut
+python3 check_inlay.py --zoom VIEW.png --art triangle --bake-size 288
+```
+
+Each cap has 216 paint slots and each wall motif has 576. Keep the default
+288 pixels for a comparison at equal decoded size. For a smaller texture,
+use `--bake-size 144` and check how many samples differ from the painted
+source. The CSV separates PNG bytes, decoded bytes and mip storage per
+texture. It measures nearest sampling before lighting.
+
+The last check requires Pillow and a 960 by 720 capture of the first-person
+Z view without window borders. It projects the pixel centers onto the caps
+and checks gold against stone. The view must face straight ahead before
+pressing Z. Compare the authored colors separately from the PNG texels.
+
 ## Play
 
 Walk with WASD. Fire breaks the targeted cell. Interact places an east-facing
@@ -441,7 +476,7 @@ history. If someone else edits the assets, check their changes before
 discarding your draft.
 
 New block adds an inline definition to the set. Without a block set, it
-adds a line to the world's block list. Choose Box, Corner or Wedge and set
+adds a line to the world's block list. Choose Box, Corner, Wedge or Hex post and set
 a free material ID, a name, a solid ID and a color. Use Turn block to set
 a fixed facing. For independent trials keep the original project and saves.
 
@@ -463,5 +498,30 @@ orientation to south, west, north or east. Omitting both selects south.
 The model collides in terrain, on moving bodies and in cubic fragments.
 The Collision preview marks the center of mass for a single material. Use `shape X Y Z
 force_cube` to override it with a full cube. Use `shape X Y Z default` or
-the older `cube` spelling to clear the override. An analytic wedge cannot
-be chipped. Use a matching native player for compound colliders with slopes.
+the older `cube` spelling to clear the override. Only boxes have an exact
+eighth-cell mask. The game refuses a chip on a wedge or extrusion. Use a
+matching native player for moving convex hulls.
+
+## Shape a post
+
+Choose Hex post. Back and Forward select the corners in the order they
+appear in the file. Surface marks the selected point with a ring. Adjust
+X or Z in sixteenths and Base or Top in eighths of a cell. Bevel point
+cuts off a corner. Remove point connects its two neighbors. A rejected
+edit leaves your draft and undo history intact.
+
+[Basalt](basalt.blockdef) shows the complete definition, including the
+four facing states. Its six edges follow a regular hexagon to the nearest
+1/4096. The post still occupies one cell on a cubic grid.
+
+To author your own `extrusion`, list three to eight XZ points around
+a convex polygon in either direction. Omit the repeated closing point.
+Use `y` for the bottom and top heights. Every coordinate must be a
+multiple of 1/4096 between 0 and 1. Leave at least 1/64 for each edge and
+the height. Keep each corner at least 1/1024 from each nonadjacent edge.
+The geometry is solid all the way between the caps.
+
+For a textured block choose Surface under Texture scale, or put
+`"texture_projection": "surface"` beside `textures` in its definition.
+This measures texture distance along a slanted side or ramp. Grid keeps
+the original axis projection.

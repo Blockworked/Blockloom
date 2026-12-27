@@ -119,7 +119,14 @@ impl Slot {
         self.state = self.state.min(dirs.len().saturating_sub(1));
         let facing = dirs.get(self.state).copied().unwrap_or_default();
         let result = doc.validate(draft.index, entry).and_then(|spec| {
-            preview::render(&spec, facing, self.angle, self.layer, text(&entry["color"]))
+            preview::render(
+                &spec,
+                facing,
+                self.angle,
+                self.layer,
+                text(&entry["color"]),
+                draft.selected,
+            )
         });
         match result {
             Ok(p) => self.preview = Some(p),
@@ -532,10 +539,90 @@ impl Plugins {
                     ("Box", Preset::Box),
                     ("Corner", Preset::Corner),
                     ("Wedge", Preset::Wedge),
+                    ("Hex post", Preset::Hex),
                 ]
                 .map(|(l, p)| button(l, Action::Change(Edit::Preset(p)), true, false)),
             ),
         );
+        let points = draft.vertices();
+        if let Some(point) = points.get(draft.selected) {
+            let i = draft.selected;
+            tools = tools
+                .child(
+                    row()
+                        .child(heading(format!("Point {} of {}", i + 1, points.len())))
+                        .child(button(
+                            "Back",
+                            Action::Box(i.saturating_sub(1)),
+                            i > 0,
+                            false,
+                        ))
+                        .child(button(
+                            "Forward",
+                            Action::Box(i + 1),
+                            i + 1 < points.len(),
+                            false,
+                        )),
+                )
+                .child(
+                    row()
+                        .child(button(
+                            "Bevel point",
+                            Action::Change(Edit::Bevel),
+                            points.len() < 8,
+                            false,
+                        ))
+                        .child(button(
+                            "Remove point",
+                            Action::Change(Edit::RemoveVertex),
+                            points.len() > 3,
+                            false,
+                        )),
+                );
+            let ys = &draft.entry["model"]["extrusion"]["y"];
+            for (name, coord, axis, height) in [
+                ("X", &point[0], 0, false),
+                ("Z", &point[1], 1, false),
+                ("Base", &ys[0], 0, true),
+                ("Top", &ys[1], 1, true),
+            ] {
+                let v = coord.as_f64().unwrap_or_default();
+                let adjust = |by| {
+                    let edit = if height {
+                        Edit::Height(axis, by)
+                    } else {
+                        Edit::Vertex(axis, by)
+                    };
+                    let n = v + f64::from(by) / if height { 8. } else { 16. };
+                    button(
+                        if by < 0 { "-" } else { "+" },
+                        Action::Change(edit),
+                        (0.0..=1.).contains(&n),
+                        false,
+                    )
+                    .w(px(25.))
+                    .px_0()
+                };
+                tools =
+                    tools.child(
+                        row()
+                            .child(div().w(px(40.)).child(name))
+                            .child(adjust(-1))
+                            .child(div().w(px(76.)).text_center().child(
+                                if (v * 16.).fract() == 0. {
+                                    v.to_string()
+                                } else {
+                                    format!("{:.0}/4096", v * 4096.)
+                                },
+                            ))
+                            .child(adjust(1)),
+                    );
+            }
+            tools = tools.child(self.note(
+                "Surface marks the selected point. Move it by 1/16 or adjust height by 1/8.",
+                false,
+            ));
+        }
         let boxes = draft.boxes();
         if let Some(piece) = boxes.get(draft.selected) {
             let sub = draft.selected;
@@ -599,6 +686,25 @@ impl Plugins {
                 }
                 tools = tools.child(bounds);
             }
+        }
+        if !draft.entry["textures"].is_null() && draft.entry["model"]["kind"] == "solid_v1" {
+            let surface = draft.entry["texture_projection"] == "surface";
+            tools = tools.child(
+                row()
+                    .child(heading("Texture scale"))
+                    .child(button(
+                        "Grid",
+                        Action::Change(Edit::SurfaceUv(false)),
+                        true,
+                        !surface,
+                    ))
+                    .child(button(
+                        "Surface",
+                        Action::Change(Edit::SurfaceUv(true)),
+                        true,
+                        surface,
+                    )),
+            );
         }
         if warn {
             let note = self.note(

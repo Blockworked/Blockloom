@@ -170,6 +170,12 @@ pub(crate) struct Quad {
     pub(crate) look: u8,
 }
 
+#[derive(Default)]
+struct FaceUv {
+    turn: u8,
+    surface: bool,
+}
+
 fn turn_uv([u, v]: [f32; 2], key: u8) -> [f32; 2] {
     match key & 3 {
         1 => [-v, u],
@@ -193,13 +199,19 @@ impl Group {
         color: [f32; 3],
         at: [f32; 3],
         voxel: f32,
-        turn: u8,
+        uv: FaceUv,
     ) {
         if self.texture.is_some() {
             let axis = face_axis(normal);
+            let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+            // Wedge slopes and prism walls each tilt along just one projected axis.
+            let mut scale = [1.; 2];
+            if uv.surface && normal[axis].abs() < 1. {
+                scale[usize::from(normal[v] != 0.)] = normal[axis].abs().recip();
+            }
             for p in points {
                 self.uvs
-                    .extend(turn_uv([p[(axis + 1) % 3], p[(axis + 2) % 3]], turn));
+                    .extend(turn_uv([p[u] * scale[0], p[v] * scale[1]], uv.turn));
             }
         }
         let points: Vec<_> = points
@@ -735,7 +747,14 @@ fn water_faces(
                         shading.array,
                         points.len(),
                     )
-                    .push_face(&points, normal, color, at, voxel, 0);
+                    .push_face(
+                        &points,
+                        normal,
+                        color,
+                        at,
+                        voxel,
+                        FaceUv::default(),
+                    );
                 }
             }
         }
@@ -1079,16 +1098,17 @@ fn mesh_shapes_inner(
                         continue;
                     }
                 }
-                let mut turn = 0;
+                let mut uv = FaceUv::default();
                 let group = match &mut *groups {
                     TupleGroups::Plain(groups) => groups.entry(glow).or_default(),
                     TupleGroups::Textured(groups) => {
                         let def = registry.and_then(|reg| reg.get(id));
                         let side = face_for_normal(face.normal);
                         let texture = def.and_then(|def| {
+                            uv.surface = def.surface_uv;
                             let tile = def.texture_variation.as_ref().and_then(|v| {
-                                turn = shading.looks?.variation(id, cell, side)?;
-                                v.tile(turn)
+                                uv.turn = shading.looks?.variation(id, cell, side)?;
+                                v.tile(uv.turn)
                             });
                             tile.or_else(|| def.texture_face(side))
                         });
@@ -1103,7 +1123,7 @@ fn mesh_shapes_inner(
                         )
                     }
                 };
-                group.push_face(&face.points, face.normal, color, at, voxel, turn);
+                group.push_face(&face.points, face.normal, color, at, voxel, uv);
             }
         }
     }

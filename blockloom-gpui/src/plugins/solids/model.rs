@@ -2,7 +2,7 @@
 
 use super::super::{
     block_names,
-    solid_format::{Facing, Kind, MAX_SOLIDS, SolidSpec},
+    solid_format::{Extrusion, Facing, Kind, MAX_SOLIDS, SolidSpec},
 };
 use blockloom_core::assets;
 use serde_json::{Value, json};
@@ -282,8 +282,9 @@ impl Document {
             );
         }
         let current = Family::parse(entry)?;
-        let spec: SolidSpec = serde_json::from_value(entry["model"].clone())
-            .map_err(|e| format!("Unsupported model ({e}): choose a box or wedge"))?;
+        let spec: SolidSpec = serde_json::from_value(entry["model"].clone()).map_err(|e| {
+            format!("Unsupported model ({e}): choose boxes, a wedge or an extrusion")
+        })?;
         let recipe = spec.recipe()?;
         if let Some(p) = &spec.facing_property {
             let values = entry["properties"][p]
@@ -416,6 +417,7 @@ pub(super) enum Preset {
     Box,
     Corner,
     Wedge,
+    Hex,
 }
 
 fn preset(p: Preset, name: &str) -> SolidSpec {
@@ -434,13 +436,27 @@ fn preset(p: Preset, name: &str) -> SolidSpec {
             [[0., 0.25, 0.75], [1.; 3]],
             [[0., 0.25, 0.], [0.25, 1., 0.75]],
         ]),
-        Preset::Wedge => None,
+        Preset::Wedge | Preset::Hex => None,
     };
     SolidSpec {
         kind: Kind::Solid,
         id: format!("local:{name}"),
         revision: 1,
-        wedge: boxes.is_none().then_some(true),
+        wedge: matches!(p, Preset::Wedge).then_some(true),
+        extrusion: matches!(p, Preset::Hex).then(|| {
+            let inset = 274. / 4096.;
+            Extrusion {
+                polygon: vec![
+                    [0.5, 0.],
+                    [1. - inset, 0.25],
+                    [1. - inset, 0.75],
+                    [0.5, 1.],
+                    [inset, 0.75],
+                    [inset, 0.25],
+                ],
+                y: [0., 1.],
+            }
+        }),
         boxes,
         facing: None,
         facing_property: None,
@@ -491,6 +507,11 @@ pub(super) fn editable(entry: &Value) -> Result<(), String> {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Edit {
     Preset(Preset),
+    Vertex(usize, i32),
+    Height(usize, i32),
+    Bevel,
+    RemoveVertex,
+    SurfaceUv(bool),
     Add,
     Remove,
     Resize(usize, usize, i32),
@@ -526,6 +547,12 @@ impl Draft {
 
     pub fn boxes(&self) -> &[Value] {
         self.entry["model"]["boxes"]
+            .as_array()
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn vertices(&self) -> &[Value] {
+        self.entry["model"]["extrusion"]["polygon"]
             .as_array()
             .map_or(&[], Vec::as_slice)
     }
@@ -571,12 +598,28 @@ impl Draft {
         }
     }
     fn clamp_selection(&mut self) {
-        self.selected = self.selected.min(self.boxes().len().saturating_sub(1));
+        self.selected = self.selected.min(
+            self.boxes()
+                .len()
+                .max(self.vertices().len())
+                .saturating_sub(1),
+        );
     }
 
     pub fn edit(&mut self, doc: &Document, op: Edit) -> Result<(), String> {
         editable(&self.entry)?;
         let mut entry = self.entry.clone();
+        if let Edit::SurfaceUv(enabled) = op {
+            if (entry["texture_projection"] == "surface") == enabled {
+                return Ok(());
+            }
+            if enabled {
+                entry["texture_projection"] = json!("surface");
+            } else {
+                entry.as_object_mut().unwrap().remove("texture_projection");
+            }
+            return self.write(doc, entry);
+        }
         let mut current = serde_json::from_value::<SolidSpec>(entry["model"].clone()).ok();
         let spec = match op {
             Edit::Preset(p) => {
@@ -596,6 +639,41 @@ impl Draft {
                 }
                 let turn = (s.facing.unwrap_or_default().turns() + 1) % 4;
                 s.facing = Some(Facing::ALL[turn]);
+                s
+            }
+            Edit::Vertex(..) | Edit::Height(..) | Edit::Bevel | Edit::RemoveVertex => {
+                let mut s = current.take().ok_or("No model: choose a shape")?;
+                let extrusion = s
+                    .extrusion
+                    .as_mut()
+                    .ok_or("No extrusion: choose Hex post")?;
+                let p = extrusion
+                    .polygon
+                    .get_mut(self.selected)
+                    .ok_or("Missing corner: choose a point")?;
+                match op {
+                    Edit::Vertex(axis, by) => p[axis] += f64::from(by) / 16.,
+                    Edit::Height(end, by) => extrusion.y[end] += f64::from(by) / 8.,
+                    Edit::Bevel => {
+                        let corner = *p;
+                        let n = extrusion.polygon.len();
+                        let inset = |i: usize| {
+                            std::array::from_fn(|a| {
+                                let value = (3. * corner[a] + extrusion.polygon[i][a]) * 0.25;
+                                let scale = f64::from(super::super::solid_format::SCALE);
+                                (value * scale).round() / scale
+                            })
+                        };
+                        let before = inset((self.selected + n - 1) % n);
+                        let after = inset((self.selected + 1) % n);
+                        extrusion.polygon[self.selected] = before;
+                        extrusion.polygon.insert(self.selected + 1, after);
+                    }
+                    Edit::RemoveVertex => {
+                        extrusion.polygon.remove(self.selected);
+                    }
+                    _ => unreachable!(),
+                }
                 s
             }
             other => {
@@ -696,6 +774,67 @@ mod tests {
         draft.history(true);
         draft.history(true);
         assert!(!draft.changed(&doc));
+    }
+
+    #[test]
+    fn texture_scale_undo_keeps_the_geometry_revision() {
+        let mut doc = load();
+        doc.entries[1]["textures"] = json!({"all":"assets/rock.png"});
+        let mut draft = Draft::open(&doc, 1);
+        let original = draft.entry.clone();
+        draft.edit(&doc, Edit::SurfaceUv(true)).unwrap();
+        assert_eq!(draft.entry["model"], original["model"]);
+        assert_eq!(draft.entry["texture_projection"], "surface");
+        draft.edit(&doc, Edit::SurfaceUv(true)).unwrap();
+        assert_eq!(draft.undo.len(), 1);
+        draft.history(false);
+        assert_eq!(draft.entry, original);
+        draft.history(true);
+        draft.edit(&doc, Edit::SurfaceUv(false)).unwrap();
+        assert_eq!(draft.entry, original);
+    }
+
+    #[test]
+    fn a_prism_can_be_beveled_shortened_and_recovered_without_a_partial_edit() {
+        let doc = load();
+        let mut draft = Draft::open(&doc, 2);
+        let original = draft.entry.clone();
+        draft.edit(&doc, Edit::Preset(Preset::Hex)).unwrap();
+        let post = draft.entry.clone();
+        assert_eq!(draft.vertices().len(), 6);
+        assert!(draft.edit(&doc, Edit::Vertex(1, -1)).is_err());
+        assert_eq!(draft.entry, post);
+        assert_eq!(draft.undo.len(), 1);
+        draft.edit(&doc, Edit::Vertex(0, 1)).unwrap();
+        draft.edit(&doc, Edit::Height(1, -1)).unwrap();
+        assert_eq!(draft.entry["model"]["extrusion"]["y"], json!([0., 0.875]));
+        draft.edit(&doc, Edit::Bevel).unwrap();
+        draft.selected = 4;
+        draft.edit(&doc, Edit::Bevel).unwrap();
+        assert_eq!(draft.vertices().len(), 8);
+        assert!(draft.edit(&doc, Edit::Bevel).is_err());
+        let eight = draft.entry.clone();
+        for _ in 0..5 {
+            draft.edit(&doc, Edit::RemoveVertex).unwrap();
+        }
+        assert_eq!(draft.vertices().len(), 3);
+        assert!(draft.edit(&doc, Edit::RemoveVertex).is_err());
+        draft.edit(&doc, Edit::Turn).unwrap();
+        let after = doc.save((0, 0), 2, draft.entry.clone()).unwrap();
+        let set: Value = serde_json::from_str(after.after.as_str().unwrap()).unwrap();
+        assert_eq!(set["blocks"][2], draft.entry);
+        for _ in 0..6 {
+            draft.history(false);
+        }
+        assert_eq!(draft.entry, eight);
+        for _ in 0..4 {
+            draft.history(false);
+        }
+        assert_eq!(draft.entry, post);
+        draft.history(false);
+        assert_eq!(draft.entry, original);
+        draft.history(true);
+        assert_eq!(draft.entry, post);
     }
 
     #[test]

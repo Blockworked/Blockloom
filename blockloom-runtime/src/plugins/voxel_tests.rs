@@ -883,3 +883,69 @@ fn dynamic_deck_keeps_the_open_pocket_and_sloped_collider_through_edits() {
     check(&mut app, 1.5, 2.5, 2.);
     check(&mut app, 0.5, 2.75, 2.75);
 }
+
+#[test]
+fn installed_hex_post_matches_surface_rays_and_capsule_sweeps_at_a_signed_seam() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_rapier3d::{
+        prelude as rp,
+        rapier::parry::{query::ShapeCastOptions, shape::Capsule},
+    };
+    const BASALT: &str = include_str!("../../../plugins/voxel/samples/signed-dock/basalt.blockdef");
+    let (mut app, _, _) = play(
+        [-0.5, 2.08, 5.5],
+        json!({
+            "preset":"empty","min_cell":[-32,0,0],"size":[64,32,32],"streamed":true,"solid":true,
+            "lighting":false,"ticks":false,"stream_radius":2,"pages_per_tick":8,
+            "blocks":[BASALT],"edits":["fill -4 0 0 4 0 9 stone",
+            "set -1 1 2 basalt[facing=south]","set 0 1 2 basalt[facing=west]"]
+        }),
+        60.,
+    );
+    for (x, z, top) in [
+        (-0.5, 2.5, 2.),
+        (-0.91, 2.07, 1.),
+        (-0.5, 2.04, 2.),
+        (0.5, 2.03, 1.),
+        (0.5, 2.5, 2.),
+    ] {
+        let picked = query(
+            &app,
+            "surface_pick",
+            json!({"x":x,"y":4,"z":z,"dx":0,"dy":-1,"dz":0,"reach":5,"collision":true}),
+        );
+        assert_eq!(picked["status"], "hit", "{picked}");
+        assert!((picked["point"][1].as_f64().unwrap() as f32 - top).abs() < 1e-4);
+        let (ray, sweep) = app
+            .world_mut()
+            .run_system_once(move |context: rp::ReadRapierContext| {
+                context
+                    .single()
+                    .unwrap()
+                    .with_query_pipeline(rp::QueryFilter::default(), |q| {
+                        let at = Vec3::new(x, 4., z);
+                        let (_, r) = q
+                            .cast_ray_and_get_normal(at, Vec3::NEG_Y, 5., true)
+                            .unwrap();
+                        let (_, s) = q
+                            .cast_shape(
+                                at,
+                                Quat::IDENTITY,
+                                Vec3::NEG_Y,
+                                &Capsule::new_y(0.1, 0.01),
+                                ShapeCastOptions {
+                                    max_time_of_impact: 5.,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                        (r.point.y, 4. - s.time_of_impact - 0.11)
+                    })
+            })
+            .unwrap();
+        assert!(
+            (ray - top).abs() < 1e-4 && (sweep - top).abs() < 0.002,
+            "{x} {z}: {ray} {sweep}"
+        );
+    }
+}

@@ -317,3 +317,110 @@ fn solid_world_matches_portable_geometry_and_reload() {
         read(&root.join("native").join(ID).join("voxel/world.json"))
     );
 }
+
+#[test]
+fn a_converted_hex_post_turns_and_redocks_with_the_same_portable_hull() {
+    let temp = project();
+    let root = temp.path();
+    let post = "assets/blocks/basalt.blockdef";
+    let blockset = root.join("assets/blocks/dock.blockset");
+    let mut set = read(&blockset);
+    set["blocks"].as_array_mut().unwrap().push(json!(post));
+    fs::write(blockset, set.to_string()).unwrap();
+    fs::write(
+        root.join(post),
+        include_str!("../samples/signed-dock/basalt.blockdef"),
+    )
+    .unwrap();
+    let mut index = read(&root.join(INDEX));
+    let settings = &mut index["plugin_resources"][0]["payload"];
+    settings["voxel_size"] = json!(1.);
+    settings["origin"] = json!([0, 0, 0]);
+    settings["edits"] = json!(["set -1 1 2 basalt[facing=south]"]);
+    fs::write(root.join(INDEX), index.to_string()).unwrap();
+    convert(root).unwrap();
+    let Some(mut other) = portable(root) else {
+        return;
+    };
+    let local = native(root);
+    for (op, args) in [
+        ("world.start", start(root)),
+        ("get", json!({"x":-1,"y":1,"z":2})),
+        (
+            "surface_pick",
+            json!({"x":-0.5,"y":4,"z":2.5,"dx":0,"dy":-1,"dz":0,"reach":6}),
+        ),
+        ("sync.sections", json!({"since":0})),
+        (
+            "assemble",
+            json!({"x1":-1,"y1":1,"z1":2,"x2":-1,"y2":1,"z2":2,"label":"obelisk","authority":"dynamic"}),
+        ),
+        (
+            "assembly_authority",
+            json!({"id":1,"authority":"kinematic"}),
+        ),
+        (
+            "assembly_place",
+            json!({"id":1,"x":0.5,"y":1,"z":2.5,"yaw":90}),
+        ),
+        ("assembly_authority", json!({"id":1,"authority":"dynamic"})),
+        ("save", json!({})),
+        ("load", json!({})),
+        ("sync.sections", json!({"since":0})),
+        ("dock", json!({"id":1})),
+        ("save", json!({})),
+        ("load", json!({})),
+        ("get", json!({"x":0,"y":1,"z":2})),
+        ("world.save", json!({})),
+    ] {
+        let answer = local
+            .call_json(op, &args)
+            .unwrap_or_else(|why| panic!("{op} {why:?}"));
+        match op {
+            "get" => assert_eq!(
+                answer["shape"],
+                if args["x"] == -1 {
+                    "quarry:post south"
+                } else {
+                    "quarry:post east"
+                }
+            ),
+            "surface_pick" => assert_eq!(answer["model"]["id"], "quarry:post"),
+            "assemble" => {
+                let member = answer["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["name"] == "assembly/1")
+                    .unwrap();
+                let hulls = member["collider_hulls"].as_array().unwrap();
+                assert_eq!(hulls.len(), 1);
+                assert_eq!(hulls[0].as_array().unwrap().len(), 12);
+                assert!(
+                    member["collider_boxes"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
+                );
+            }
+            "sync.sections" => assert_eq!(answer["atomic"], true),
+            "dock" => assert_eq!(answer["docked"], 1),
+            _ => {}
+        }
+        assert_eq!(other.call_json(op, &args).unwrap(), answer, "{op}");
+    }
+    let save = root.join("native").join(ID).join("voxel/world.json");
+    let bytes = fs::read(&save).unwrap();
+    assert_eq!(
+        fs::read(root.join("portable").join(ID).join("voxel/world.json")).unwrap(),
+        bytes
+    );
+    let changed = root.join(post);
+    let mut model = read(&changed);
+    model["model"]["extrusion"]["y"] = json!([0.25, 1]);
+    fs::write(changed, model.to_string()).unwrap();
+    let fresh = native(root);
+    fresh.call_json("world.start", &start(root)).unwrap_err();
+    assert!(format!("{:?}", fresh.take_logs()).contains("geometry"));
+    let _ = fresh.call_json("world.stop", &json!({}));
+    assert_eq!(fs::read(save).unwrap(), bytes);
+}

@@ -1498,7 +1498,7 @@ impl Grid {
                 .geometry(self.get(cell), shape)
                 .and_then(|g| g.mask)
                 .ok_or_else(|| {
-                    "This wedge has an analytic slope: choose a box shape before carving".into()
+                    "This analytic shape has no exact eighth-cell mask: choose a box shape before carving".into()
                 });
         }
         Mask::of_shape(shape)

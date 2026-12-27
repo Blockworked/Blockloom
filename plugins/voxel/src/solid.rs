@@ -360,6 +360,206 @@ mod tests {
 
     const CORNER: &str = include_str!("../samples/signed-dock/assets/blocks/corner.blockdef");
     const WEDGE: &str = include_str!("../samples/signed-dock/assets/blocks/wedge.blockdef");
+    const POST: &str = include_str!("../samples/signed-dock/basalt.blockdef");
+
+    #[test]
+    fn convex_outlines_validate_boundaries_order_and_mass_before_compilation() {
+        let mut def: Value = blockloom_plugin_sdk::serde_json::from_str(POST).unwrap();
+        let parse = |value: &Value| Registry::parse(&[value.to_string()]);
+        let original = parse(&def).unwrap();
+        let models = original.models();
+        let binding = &models[&50];
+        for facing in Facing::ALL {
+            let g = binding.solid.geometry(facing);
+            assert!(g.mask.is_none() && g.boxes.is_empty());
+            assert_eq!(g.parts.len(), 1);
+            assert_eq!(g.faces.len(), 8);
+            assert_eq!(g.center, [0.5; 3]);
+            assert_eq!(g.volume, 0.75 * (1. - 2. * 274. / 4096.));
+            for face in &g.faces {
+                let [x, y, z] = face.points[0];
+                let [a, b, c] = face.normal;
+                assert!((a * a + b * b + c * c - 1.).abs() < 1e-5);
+                assert!((x - 0.5) * a + (y - 0.5) * b + (z - 0.5) * c > 0.);
+            }
+        }
+        let polygon = def["model"]["extrusion"]["polygon"].as_array_mut().unwrap();
+        polygon.reverse();
+        polygon.rotate_left(2);
+        assert_eq!(
+            parse(&def).unwrap().solid_dictionary(),
+            original.solid_dictionary()
+        );
+        for polygon in [
+            json!([[0, 0], [1, 0]]),
+            json!([[0, 0], [1, 0], [0, 1], [0, 0]]),
+            json!([[0, 0], [1, 0], [0.5, 0.25], [1, 1], [0, 1]]),
+            json!([[0, 0], [1, 1], [0, 1], [1, 0]]),
+            json!([[0, 0], [0.5, 0], [1, 0], [1, 1]]),
+            json!([[0, 0], [1.01, 0], [0, 1]]),
+            json!([[0, 0], [1, 0], [0, 0.12345]]),
+            json!([[0, 0], [0.0009765625, 0], [0, 1]]),
+            json!([
+                [0, 0],
+                [1, 0],
+                [1, 0.875],
+                [0.5, 1],
+                [0, 1],
+                [0, 0.5],
+                [0, 0.25],
+                [0, 0.2],
+                [0, 0.1]
+            ]),
+        ] {
+            let mut bad = def.clone();
+            bad["model"]["extrusion"]["polygon"] = polygon;
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        for y in [
+            json!([1, 0]),
+            json!([0, 0]),
+            json!([-1, 1]),
+            json!([0, 0.001]),
+            json!([0, 2]),
+        ] {
+            let mut bad = def.clone();
+            bad["model"]["extrusion"]["y"] = y;
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        for (key, value) in [
+            ("boxes", json!([])),
+            ("wedge", json!(true)),
+            ("kind", json!("cube")),
+        ] {
+            let mut bad = def.clone();
+            bad["model"][key] = value;
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        def["model"]["extrusion"] = json!({"polygon":[[0,0],[1,0],[0,0.5]],"y":[0.25,0.75]});
+        let reg = parse(&def).unwrap();
+        let models = reg.models();
+        let g = models[&51].solid.geometry(Facing::West);
+        assert_eq!(g.volume, 0.125);
+        assert_eq!(g.center, [1. - 1. / 6., 0.5, 1. / 3.]);
+        assert!(
+            g.faces
+                .iter()
+                .filter(|f| f.normal[1].abs() == 1.)
+                .all(|f| f.edge.is_none())
+        );
+    }
+
+    #[test]
+    fn surface_projection_keeps_a_cell_of_length_on_ramps_and_prism_walls() {
+        use crate::mesher::{Shading, mesh_region_with};
+        let mut def: Value = blockloom_plugin_sdk::serde_json::from_str(POST).unwrap();
+        def["textures"] = json!({"top":"top", "side":"wall", "bottom":"base"});
+        let mut w = World::new(&Settings {
+            min_cell: [-32., 0., 0.],
+            size: [64., 16., 16.],
+            preset: "empty".into(),
+            blocks: vec![def.to_string()],
+            ..Default::default()
+        })
+        .unwrap();
+        let layers = w.registry.texture_layers();
+        let cell = [-1, 1, 2];
+        for ramp in [false, true] {
+            for (i, facing) in crate::shape::Facing::ALL.into_iter().enumerate() {
+                w.grid.set(cell, 50 + i as u16);
+                if ramp {
+                    assert!(w.grid.set_shaped(cell, 50 + i as u16, Shape::Ramp(facing)));
+                }
+                for array in [None, Some(layers.as_slice())] {
+                    for size in [0.75, 1., 2.] {
+                        let result = mesh_region_with(
+                            &w.grid,
+                            &w.palette,
+                            Some(&w.registry),
+                            Shading {
+                                array,
+                                ..Default::default()
+                            },
+                            cell,
+                            [1; 3],
+                            size,
+                        );
+                        assert_eq!(result.len(), if array.is_some() { 1 } else { 3 });
+                        let mut count = 0;
+                        for group in result.values() {
+                            for tri in group.indices.chunks_exact(3) {
+                                count += 1;
+                                for k in 0..3 {
+                                    let (a, b) = (tri[k] as usize, tri[(k + 1) % 3] as usize);
+                                    let squared = |values: &[f32], dims| {
+                                        (0..dims)
+                                            .map(|d| {
+                                                (values[dims * a + d] - values[dims * b + d])
+                                                    .powi(2)
+                                            })
+                                            .sum::<f32>()
+                                    };
+                                    let world = squared(&group.positions, 3);
+                                    let uv = squared(&group.uvs, 2);
+                                    assert!(
+                                        (world - uv * size * size).abs() < 0.00001,
+                                        "{tri:?} {world} {uv}"
+                                    );
+                                }
+                            }
+                        }
+                        assert_eq!(count, if ramp { 8 } else { 20 });
+                    }
+                }
+            }
+        }
+        def["texture_projection"] = json!("invalid");
+        assert!(Registry::parse(&[def.to_string()]).is_err());
+    }
+
+    #[test]
+    fn a_prism_keeps_its_signed_pose_and_refuses_lossy_chips() {
+        let mut w = World::new(&Settings {
+            min_cell: [-32., 0., 0.],
+            size: [64., 16., 16.],
+            preset: "empty".into(),
+            blocks: vec![POST.into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let p = [-1, 1, 2];
+        w.grid.set(p, 50);
+        let saved = w.checkpoint();
+        let cast = |w: &mut World, x, z| {
+            w.surface_pick(
+                &json!({"x":x,"y":4,"z":z,"dx":0,"dy":-1,"dz":0,"reach":6}),
+                |_| None,
+            )
+            .unwrap()
+        };
+        let hit = cast(&mut w, -0.5, 2.5);
+        assert_eq!(hit["model"]["id"], "quarry:post");
+        assert_eq!(hit["placement_face"], json!([0, 1, 0]));
+        assert_eq!(cast(&mut w, -0.9, 2.1)["status"], "empty");
+        let side = w
+            .surface_pick(
+                &json!({"x":-0.8,"y":1.5,"z":0.5,"dx":0,"dy":0,"dz":1,"reach":6}),
+                |_| None,
+            )
+            .unwrap();
+        assert_eq!(side["hit"], true);
+        assert!(side["normal"][0].as_f64().unwrap() < -0.49);
+        assert!(side["placement_face"].is_null());
+        assert!(w.grid.carve(p, Mask::block([0; 3], [1; 3]), None).is_err());
+        assert_eq!(w.checkpoint(), saved);
+        let (grid, ..) = decode_checkpoint(&w, saved).unwrap();
+        assert_eq!(grid.shape_name(p), "quarry:post south");
+        // Positive assembly yaw turns south toward east.
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|q| w.registry.turned_solid(50, q).unwrap()),
+            [50, 53, 52, 51, 50]
+        );
+    }
 
     fn world() -> World {
         World::new(&Settings {
