@@ -356,6 +356,9 @@ android-runtime-check ndk="": prepare-patched-deps
       # The shipped .so has plugins but no other default feature (SDR-only, no
       # Solari or texture compression), so the check builds the same shape.
       cargo check -p blockloom-runtime --no-default-features --features plugins,xr --target "$triple"
+      if [[ "$triple" == aarch64-linux-android ]]; then
+        cargo check --locked -p blockloom-meta-room --target "$triple"
+      fi
     done
 
 # Headless check of an APK beside `web-smoke`: installs on a connected device
@@ -491,6 +494,20 @@ _stage-release-player:
 # The optional jobs argument sets each build's Cargo job limit.
 replace jobs="": prepare-patched-deps
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/replace.py {{jobs}}
+
+# Package the optional room surface blocks for a project's own player.
+meta-room-plugin:
+    rm -rf target/plugins/com.blockworked.meta-room
+    mkdir -p target/plugins/com.blockworked.meta-room/engine
+    cp plugins/meta-room/plugin.json plugins/meta-room/README.md LICENSE target/plugins/com.blockworked.meta-room/
+    cp -r plugins/meta-room/schemas target/plugins/com.blockworked.meta-room/
+    cp -r plugins/meta-room/engine/Cargo.toml plugins/meta-room/engine/src target/plugins/com.blockworked.meta-room/engine/
+    cargo run --locked -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-seal path=target/plugins/com.blockworked.meta-room'
+
+# Build a local ZIP for installation from the Plugins panel.
+meta-room-plugin-archive: meta-room-plugin
+    rm -rf target/plugins/meta-room-registry
+    cargo run --locked -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-publish path=target/plugins/com.blockworked.meta-room registry=target/plugins/meta-room-registry'
 
 # Stage and seal the voxel plugin (com.blockworked.voxel, engine tier) into
 # target/plugins: the package plus its crate's sources, which a project

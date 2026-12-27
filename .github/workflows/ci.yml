@@ -22,6 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Test headset requests and Quest frame logs
+        run: |
+          node --test scripts/test-web-xr.mjs
+          python3 -B scripts/test-quest-frames.py
       - name: Reject middle dots in tracked text
         shell: bash
         run: |
@@ -74,6 +78,7 @@ jobs:
           -p blockloom-core -p blockloom-protocol -p blockloom-app -p blockloom-runtime
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
           -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+          -p blockloom-meta-room
           -p blockloom-physics-probes
           -p blockloom-net
       # GPU tests are #[ignore]d and stay manual. Tests that only start the
@@ -87,6 +92,7 @@ jobs:
           -p blockloom-core -p blockloom-protocol -p blockloom-app -p blockloom-runtime
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
           -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+          -p blockloom-meta-room
           -p blockloom-physics-probes
           -p blockloom-net
       # The harness, the scaffold's source and process isolation sit behind features.

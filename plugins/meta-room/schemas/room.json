@@ -1,0 +1,71 @@
+{
+  "commands": [
+    {
+      "name": "start",
+      "summary": "Ask for spatial data permission and point at real surfaces while passthrough is visible.",
+      "args": [
+        {"name": "source", "type": "choice", "options": ["head", "left hand", "right hand"], "default": "right hand"},
+        {"name": "reach", "type": "number", "min": 0.1, "max": 10, "default": 5},
+        {"name": "geometry", "type": "choice", "options": ["live depth", "room layout"], "default": "live depth"}
+      ],
+      "action": {"do": "module", "op": "start"}
+    },
+    {
+      "name": "stop",
+      "summary": "Stop querying the physical room and forget the hit.",
+      "action": {"do": "module", "op": "stop"}
+    },
+    {
+      "name": "status",
+      "summary": "Read the state of this player's room request.",
+      "action": {"do": "module", "op": "status"}
+    },
+    {
+      "name": "hit",
+      "summary": "Does the pointer meet a physical surface?",
+      "action": {"do": "module", "op": "hit"}
+    },
+    {
+      "name": "read",
+      "summary": "Read the hit point in game coordinates, the surface normal or the distance in metres.",
+      "args": [
+        {"name": "field", "type": "choice", "options": ["x", "y", "z", "normal x", "normal y", "normal z", "distance"], "default": "x"}
+      ],
+      "action": {"do": "module", "op": "read"}
+    },
+    {
+      "name": "label",
+      "summary": "Read the saved surface label, or empty text without a labelled hit.",
+      "action": {"do": "module", "op": "label"}
+    }
+  ],
+  "blocks": [
+    {
+      "type_id": "start",
+      "kind": "statement",
+      "category": "Room surfaces",
+      "label": "point at real surfaces from {source} up to {reach} metres using {geometry}",
+      "slots": [
+        {"name": "source", "type": "choice", "options": ["head", "left hand", "right hand"], "default": "right hand"},
+        {"name": "reach", "type": "number", "min": 0.1, "max": 10, "default": 5},
+        {"name": "geometry", "type": "choice", "options": ["live depth", "room layout"], "default": "live depth"}
+      ],
+      "command": "start"
+    },
+    {"type_id": "stop", "kind": "statement", "category": "Room surfaces", "label": "stop pointing at real surfaces", "command": "stop"},
+    {"type_id": "status", "kind": "reporter", "category": "Room surfaces", "label": "room surface status", "returns": {"type": "text"}, "command": "status"},
+    {"type_id": "hit", "kind": "reporter", "category": "Room surfaces", "label": "pointing at a real surface?", "returns": {"type": "bool"}, "command": "hit"},
+    {
+      "type_id": "read",
+      "kind": "reporter",
+      "category": "Room surfaces",
+      "label": "{field} of real surface hit",
+      "slots": [
+        {"name": "field", "type": "choice", "options": ["x", "y", "z", "normal x", "normal y", "normal z", "distance"], "default": "x"}
+      ],
+      "returns": {"type": "number"},
+      "command": "read"
+    },
+    {"type_id": "label", "kind": "reporter", "category": "Room surfaces", "label": "name of real surface hit", "returns": {"type": "text"}, "command": "label"}
+  ]
+}

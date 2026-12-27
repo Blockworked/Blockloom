@@ -1,0 +1,86 @@
+name: Deploy Meta room plugin
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'plugins/meta-room/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meta-room-plugin-catalog
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  deploy:
+    if: github.repository == 'Blockworked/Blockloom'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check Meta room package metadata
+        run: |
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+
+          package = Path("plugins/meta-room")
+          plugin = json.loads((package / "plugin.json").read_text())
+          engine = tomllib.loads((package / "engine/Cargo.toml").read_text())["package"]
+          workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]
+          if plugin["id"] != "com.blockworked.meta-room":
+              raise SystemExit("Unexpected plugin ID: use com.blockworked.meta-room.")
+          if not plugin["license"] == engine["license"] == workspace["license"]:
+              raise SystemExit("Meta room license mismatch: match both manifests to the workspace.")
+          if plugin["version"] != engine["version"]:
+              raise SystemExit("Meta room version mismatch: update both manifests.")
+          PY
+      - uses: ./.github/actions/package-setup
+      - run: bash scripts/prepare-patched-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: meta-room-plugin
+      - name: Seal and pack the Meta room plugin
+        run: just meta-room-plugin-archive
+      - name: Deploy to the Blockworked plugin catalog
+        env:
+          CATALOG_TOKEN: ${{ secrets.BLOCKWORKED_CATALOG_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${CATALOG_TOKEN:?Missing catalog token: configure BLOCKWORKED_CATALOG_TOKEN.}"
+          manifest=plugins/meta-room/plugin.json
+          read -r slug version < <(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["id"], d["version"])' "$manifest")
+          archive="target/plugins/meta-room-registry/archives/${slug}-${version}.zip"
+          test -s "$archive"
+          curl --silent --show-error --fail-with-body \
+            --request POST \
+            --header "Authorization: Bearer $CATALOG_TOKEN" \
+            --form "slug=$slug" \
+            --form "version=$version" \
+            --form "plugin=@$archive;type=application/zip" \
+            --form "repository=https://github.com/Blockworked/Blockloom" \
+            "https://community.blockworked.com/api/v1/catalog/plugins" \
+            --output "$RUNNER_TEMP/meta-room-release.json"
+          python3 - "$archive" "$slug" "$version" "$RUNNER_TEMP/meta-room-release.json" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+
+          archive, slug, version, output = sys.argv[1:]
+          release = json.loads(Path(output).read_text())
+          sha = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+          if (release["id"], release["version"], release["sha256"]) != (slug, version, sha):
+              raise SystemExit("Catalog receipt mismatch: check the uploaded archive and version.")
+          if release["status"] not in ("published", "unchanged"):
+              raise SystemExit("Unexpected catalog status: verify the release in Community.")
+          print(f'{slug} {version} {release["status"]} ({sha})')
+          PY

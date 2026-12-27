@@ -3080,6 +3080,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-meta-room"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "blockloom-engine",
+ "blockloom-plugin-sdk",
+ "jni 0.22.4",
+]
+
+[[package]]
 name = "blockloom-net"
 version = "0.0.1"
 dependencies = [

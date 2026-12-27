@@ -214,6 +214,14 @@ x86_64 emulator. Android runtime cross-builds prepare patched dependencies
 automatically. Debug signing is automatic; release signing is configured
 per project. The exported APK requires Android 10 (API 29) or newer.
 
+For a Quest, enable **VR headset** in the project's Android settings and
+build for ARM64. The [VR Starter](docs/architecture/vr.md#graphics-modes-and-frame-timing)
+has a wrist menu for graphics modes, refresh rate and frame timing.
+For mixed reality games, the optional [Meta room surfaces plugin](plugins/meta-room/README.md)
+adds blocks for pointing at live depth or a saved room layout. Run
+`just meta-room-plugin` to stage the plugin folder or `just meta-room-plugin-archive`
+to create an installable ZIP in `target/plugins/meta-room-registry/archives/`.
+
 For the WebGPU player:
 
 ```bash
