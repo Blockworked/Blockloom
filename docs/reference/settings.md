@@ -27,6 +27,8 @@ Render quality, resolution scaling and the upscaler.
 | `quality.dlss_mode` | one of `Auto`, `Dlaa`, `Quality`, `Balanced`, `Performance`, `UltraPerformance` | `Auto` |  |
 | `quality.sharpness` | number | `0.0` |  |
 | `quality.vr_edges` | one of `Full`, `Softer`, `Softest` | `Full` | Detail towards the edges of a VR headset's view. |
+| `quality.vr_mode` | one of `Default`, `Battery`, `Clarity`, `Balanced`, `Performance` | `Default` |  |
+| `quality.vr_refresh_hz` | whole number from 0 | `0` | Zero uses the mode. The headset has the final say. |
 
 ## input
 

@@ -12,6 +12,7 @@
 
 pub mod compute;
 pub(crate) mod scenes;
+pub mod typing;
 
 use crate::player::Launch;
 use bevy::app::PluginGroup;
@@ -104,6 +105,7 @@ pub fn start_game(
     show_panics();
     crate::add_world(&mut app, mode, launch.into_engine());
     crate::xr::register(&mut app);
+    typing::register(&mut app);
     app.run();
     Ok(())
 }

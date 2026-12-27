@@ -358,6 +358,33 @@ The project's runtime links both. With VOXEL, implement `WorldDriver` and call
 game on its world. Only one plugin in a runtime may use `export_plugin!`, and
 VOXEL does: define your entry with `linked_plugin!`.
 
+A game can be played together on Loom. Turn on the project's multiplayer
+setting, call `export_room!()` beside `export_module!`, and exchange text with
+the other players through `blockloom_engine::room`:
+
+```rust
+use blockloom_engine::room::{self, Event};
+
+if let Some(seat) = room::seat() {
+    for event in room::events() {
+        match event {
+            Event::Roster(seats) => greet(seats),
+            Event::Data { from, text } => read(from, &text),
+            Event::Chat { from, text } => show(from, &text),
+            Event::Save => room::checkpoint(progress()),
+        }
+    }
+    // Seat 0 hosts: what it sends reaches everyone, and guests reach only it.
+    if room::ready() {
+        room::send(if seat == 0 { world() } else { inputs() });
+    }
+}
+```
+
+Everyone runs the whole game, so decide what the host is in charge of. Check
+every value you read: a guest can send anything. `room::take_saved` has the
+checkpoint this player last left with. Outside a room `seat` is `None`.
+
 After `plugin-install`, the Plugin Manager's Engine plugins section (or
 `build-project-runtime`) builds the project's runtime into
 `.blockloom/runtime/bin/`; Play refuses until it is built and again whenever a

@@ -278,6 +278,49 @@ function mouseCapture(canvas) {
   };
 }
 
+// Browsers open a phone's keyboard only for a real field focused inside the tap.
+function touchTyping(canvas, player) {
+  if (!player.text_input_at) return;
+  const field = document.createElement("input");
+  field.setAttribute("aria-label", "Text");
+  field.autocomplete = field.autocapitalize = "off";
+  field.enterKeyHint = "done";
+  field.tabIndex = -1;
+  // Under 16px, Safari zooms the page in on focus.
+  field.style.cssText = "position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;" +
+    "font-size:16px;pointer-events:none";
+  document.body.append(field);
+  // The game stays in focus while its own field types.
+  function between(event) {
+    if (event.target === canvas && event.relatedTarget === field) event.stopImmediatePropagation();
+  }
+  window.addEventListener("blur", between, true);
+  window.addEventListener("focus", between, true);
+  canvas.addEventListener("pointerup", (event) => {
+    if (event.pointerType !== "touch") return;
+    const text = player.text_input_at(event.offsetX, event.offsetY);
+    if (text === undefined) return;
+    // The browser scrolls this spot clear of the keyboard.
+    field.style.left = event.clientX + "px";
+    field.style.top = event.clientY + "px";
+    field.value = text;
+    field.focus();
+  });
+  field.addEventListener("input", () => {
+    const kept = player.type_text(field.value);
+    if (kept !== field.value) field.value = kept;
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    const key = { key: "Enter", code: "Enter", bubbles: true };
+    canvas.dispatchEvent(new KeyboardEvent("keydown", key));
+    // Long enough for a slow frame to see it held.
+    setTimeout(() => canvas.dispatchEvent(new KeyboardEvent("keyup", key)), 120);
+    canvas.focus({ preventScroll: true });
+  });
+}
+
 // The integrated server's worker: the same player module, stepping the
 // simulation on a timer and posting each tick (see `web_server.rs`).
 const WORKER = `
@@ -570,6 +613,7 @@ try {
     if (player.register_engine_modules) player.register_engine_modules();
     hosted?.start(player, server);
     player.start_game(pack, "#blockloom-canvas", game, scripts, server);
+    touchTyping(canvas, player);
     window.blockloomStarted = new Promise((resolve) => {
       // Older players have no warm-up signal.
       function reveal() {

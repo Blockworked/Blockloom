@@ -28,6 +28,8 @@ macro_rules! export_module {
     };
 }
 
+pub mod room;
+
 #[cfg(target_arch = "wasm32")]
 pub use blockloom_runtime::wasm_bindgen;
 

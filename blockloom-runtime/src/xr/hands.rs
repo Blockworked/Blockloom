@@ -106,7 +106,7 @@ pub fn register(app: &mut App) {
                 bare::settle
                     .after(Felt)
                     .run_if(resource_exists::<PlayerSpace>),
-                aim_hands,
+                aim_hands.run_if(resource_exists::<PlayerSpace>),
                 super::keyboard::type_keys,
                 press,
             )

@@ -236,6 +236,9 @@ A game can request full resolution with a resolution scale override of 1.
 When a game opens a menu,
 `web::want_pointer_lock` releases canvas capture and dispatches
 `blockloom-unlock` so the host can release capture on the iframe too.
+A phone opens its keyboard only for a real field focused inside the tap, so
+the page keeps a hidden one: `web/typing.rs` says which text input is under a
+finger (`text_input_at`) and takes what was typed (`type_text`).
 Capture asks for raw movement and falls back where that is unsupported. If the
 browser drops capture (a new tab, Alt+Tab), the page holds back the free
 cursor's movement and asks for a click, so the view can't jump. Closing the tab
@@ -303,6 +306,12 @@ Both direct and worker writes reach the same callback, including deletes.
 The website persists entries in IndexedDB, isolated by viewer, game and
 draft status. Releases share progress by stable game ID. Older players
 without the callback keep hosted saves in memory until Stop.
+
+`scenes.json` also lists `online.players` when the project's multiplayer
+setting is on and an engine plugin calls `export_room!`: the host plus the
+guest limit, at most 8. Loom then offers **Play online** and exchanges text
+with the player through `room_open`, `room_receive`, `room_send` and
+`room_save` (see [Engine plugins](plugins.md)).
 
 Code can assemble a filename dynamically. If it could read another scene's
 media, pass `sharedAssets=["assets/sounds","assets/models/door.glb"]` with
