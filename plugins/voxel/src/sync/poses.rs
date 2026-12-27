@@ -78,6 +78,17 @@ pub(super) struct Poses {
 }
 
 impl Poses {
+    /// The solver clock advances even when a sleeping body is unchanged.
+    pub(super) fn same_motion(&self, next: &Self) -> bool {
+        self.fragments == next.fragments
+            && self.assemblies.len() == next.assemblies.len()
+            && self
+                .assemblies
+                .iter()
+                .zip(&next.assemblies)
+                .all(|(a, b)| b.tick >= a.tick && *b == Pose { tick: b.tick, ..*a })
+    }
+
     pub(super) fn sample(world: &World) -> Self {
         Self {
             assemblies: world.assemblies.values().map(Pose::from).collect(),

@@ -122,6 +122,7 @@ fn an_occupied_link_protects_the_connected_machine_but_not_an_unrelated_fragment
     effects.clear();
     world.pilot = Some(ActivePilot {
         actor: "pilot".into(),
+        guest_epoch: None,
         assembly: 3,
         seat: "cab".into(),
         lease: 1,

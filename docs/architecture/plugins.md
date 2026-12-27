@@ -465,6 +465,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   before keeping the last valid pose with its controller restored.
   `world.actor` and `physics.cast` expose the sensed actor fields and
   capsule/box/ball sweeps those checks use.
+  On a LAN host, `world.actor.guest_epoch` identifies the current guest
+  assignment for a player motor or camera. Zero means vacant. Local
+  actors omit it. A pilot lease binds that assignment at mount. The
+  plugin checks it before input, dismount and each simulation tick.
+  A lost assignment cuts drive power and requests an eject. Runtime
+  checks both the lease and member incarnation even for forced exits.
 - **Static mesh handoff**. When `world.mesh_display` reports `available`,
   send `mesh_handoff` effects with a plugin-local `group`, `phase` and
   `names` (up to 512 distinct names). Send `hold` before removing the old
@@ -755,7 +761,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   incarnations, shape revisions, transforms, velocities, solver ticks
   and trip clocks. `sync/members.rs` checks both stamps and prepares the
   replacement meshes before touching terrain. A later motion sample
-  changes poses alone. Docking publishes a removal in the same batch
+  changes poses alone. The tick on each sample identifies the readback
+  that produced it. Advancing the clock alone does not publish another
+  copy of a resting pose. Every change to position, orientation, velocity
+  or the trip still carries its current tick.
+  Docking publishes a removal in the same batch
   as the restored terrain. Late joiners get the current pose even when
   the stored grid was published at an earlier point along the trip.
 
@@ -775,6 +785,19 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   replica skips local gameplay drivers and autosaves. Playable guests
   keep the presentation hook for streaming. Their seat input goes to
   the host, where game scripts may request a placement or a removal.
+
+  Before starting a dedicated game the player queries each module's
+  `server.capabilities`. Version 1 requires `cpu: true` and
+  `sections: "atomic"`. Within one scene the generation and revision
+  pair must never go backwards. Return only sections newer than
+  `since` in the same generation. If the identity repeats either
+  counter, it must match the batch. The module receives `dedicated: true` on
+  `world.start` and a `server.step` action with the tick and fixed dt
+  for streaming. Gameplay hooks keep their usual order. VOXEL follows
+  viewer actors and swept collision demand. It skips camera LOD,
+  visibility masks and appearance feedback. GPU meshing, packed terrain
+  and smooth worlds fail at start. Missing or malformed section
+  publication closes the server.
 
   Cutout and translucent
   blocks let light and hidden faces through and mesh as their own groups with

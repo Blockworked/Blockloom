@@ -469,14 +469,18 @@ fn run(
     let step = Duration::from_secs_f64(1.0 / tick_rate(rate));
     let mut next = Instant::now();
     while server.step() {
-        next += step;
-        let now = Instant::now();
-        if next > now {
-            std::thread::sleep(next - now);
-        } else if now - next > step * 10 {
-            // Far behind (a debugger, a stall): drop the debt rather than race.
-            next = now;
-        }
+        pace(&mut next, step);
+    }
+}
+
+pub(crate) fn pace(next: &mut Instant, step: Duration) {
+    *next += step;
+    let now = Instant::now();
+    if *next > now {
+        std::thread::sleep(*next - now);
+    } else if now - *next > step * 10 {
+        // Drop the debt after a long stall.
+        *next = now;
     }
 }
 

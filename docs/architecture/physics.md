@@ -210,6 +210,11 @@ none). `Scene::set_character_controller`/`remove_character_controller` edit it a
 the plan carries `PhysicsPlan::controllers`; the shell has `set-character-controller`
 and `remove-character-controller`.
 
+Pilot seats use `controller::set_suspended` while they own the pose.
+Movement and the capsule stay disabled. A game can still set the desired
+enabled state during the ride. Releasing the seat applies the most recent
+write, including a disconnect handler that disabled an absent guest.
+
 - **Contract**: core decides, the runtime installs. `controller::move_call(actor,
   MoveMode, vector)` runs through a `ControllerService` (installed per frame by
   `controller::with_service`, the way queries are). `Move` is a displacement without

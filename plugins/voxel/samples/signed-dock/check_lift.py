@@ -26,7 +26,12 @@ def anchor(body):
 
 
 def check(world, args):
-    expect("save slot", world["settings"]["save_slot"], "lift")
+    expect("save slot", world["settings"]["save_slot"], "crew" if args.crew else "lift")
+    if args.crew:
+        row = [material(world["grid"], [x, 1, 1]) for x in (-1, 0, 1)]
+        expect("shared placement", row, {"empty": [0, 0, 0], "2": [7, 41, 0], "3": [0, 47, 7]}[args.crew])
+    if args.leases is not None:
+        expect("next pilot lease", world.get("next_lease", 1), args.leases + 1)
     expect("members", len(world["assemblies"]), 2)
     expect("joints", len(world["joints"]), 1)
     base, deck = world["assemblies"]
@@ -76,6 +81,25 @@ def check(world, args):
     return f"{angle:.2f} degrees, socket gap {gap:.4f} m"
 
 
+def check_resume(before, after):
+    """Compare parked checkpoints, allowing solver roundoff on the deck's orientation."""
+    def stable(state):
+        base, deck = state["assemblies"]
+        deck = dict(deck)
+        rotation = deck.pop("rotation")
+        payload = dict(state, assemblies=[base, deck])
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(), rotation
+
+    old, a = stable(before)
+    new, b = stable(after)
+    if old != new:
+        raise ValueError("Lift payload changed: compare the parked checkpoints before playing")
+    drift = min(math.dist(a, b), math.dist(a, [-v for v in b]))
+    if not drift <= 1e-6:
+        raise ValueError(f"Lift rotation changed by {drift}: let the deck settle before saving")
+    print("Parked payload", hashlib.sha256(new).hexdigest(), f"quaternion drift {drift:.3g}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path)
@@ -83,9 +107,19 @@ def main():
     parser.add_argument("--clear", action="store_true", help="Expect the stop removed")
     parser.add_argument("--edited", action="store_true", help="Expect the corner board")
     parser.add_argument("--retired", action="store_true", help="Expect a parked pilot drive")
+    parser.add_argument("--crew", choices=["empty", "2", "3"], help="Check the LAN slot and the winning guest")
+    parser.add_argument("--leases", type=int, help="Check the number of driver leases issued since creation")
+    parser.add_argument("--resume-from", type=Path, help="Compare with the parked checkpoint from before a restart")
     args = parser.parse_args()
     data = args.checkpoint.read_bytes()
-    print(args.pose, check(json.loads(data), args), hashlib.sha256(data).hexdigest())
+    world = json.loads(data)
+    print(args.pose, check(world, args), hashlib.sha256(data).hexdigest())
+    if args.resume_from:
+        if args.pose != "level" or not args.retired:
+            parser.error("Resume check needs a parked deck: use level and --retired")
+        before = json.loads(args.resume_from.read_bytes())
+        check(before, args)
+        check_resume(before, world)
 
 
 if __name__ == "__main__":

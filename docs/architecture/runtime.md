@@ -297,6 +297,21 @@ VOXEL sends scoped changes through its plugin event. The generic
 `nav_dirty` request remains available to plugins that need a full
 rebake of the level's static actors.
 
+## Dedicated native host
+
+`lan/native/dedicated.rs` loads a local game with the exported player's
+`--dedicated` entry point. It uses the boot scene, the fixed-step server
+app and the existing LAN protocol. The host starts with no window, audio
+output or render device. The CPU mesh system still supplies Rapier bodies
+and fixed installation receipts. Plugin streaming runs in Last with
+physics queries in scope. A bind, plugin, section or shutdown error
+reaches the server process. See [LAN hosting](../multiplayer-lan.md#host-an-exported-game-without-a-window).
+
+The host assigns a new generation on each guest admission. Input edges
+belong to that assignment. At a disconnect the next sample clears held
+actions and the plugin can revoke seats even if the player number was
+reassigned before the next fixed step.
+
 ## Integrated server
 
 `blockloom-runtime/src/server.rs`. Plan 2's Phase M moves every game onto

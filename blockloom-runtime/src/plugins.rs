@@ -517,7 +517,11 @@ fn event_arg(value: &Value) -> String {
 /// A plugin's share of the project: its records on actors and its resources.
 #[cfg(feature = "plugins")]
 fn records_for(engine: &Engine, plugin: &str, preview: bool) -> Value {
-    records_of(&engine.project, plugin, preview)
+    let mut records = records_of(&engine.project, plugin, preview);
+    if engine.lan.dedicated() {
+        records["dedicated"] = Value::Bool(true);
+    }
+    records
 }
 
 /// A plugin's part of `project`, as `world.start` takes it.
@@ -865,10 +869,63 @@ pub(crate) fn call_workbench_op(
     }
 }
 
+#[cfg(feature = "plugins")]
+fn check_server(engine: &Engine, modules: &mut WorldPlugins) -> Result<(), String> {
+    if let Some(why) = start_error(&modules.drain()) {
+        return Err(format!(
+            "{why}: install the matching server-capable package and rebuild"
+        ));
+    }
+    for plugin in &engine.plugins.loadout.plugins {
+        let id = &plugin.id;
+        let caps = modules.query(id, "server.capabilities", &json!({}))
+            .map_err(|why| format!("{id} cannot run on a dedicated host ({why}): install a server-capable package and rebuild"))?;
+        if caps["version"] != 1 || caps["sections"] != "atomic" || caps["cpu"] != true {
+            return Err(format!(
+                "{id} lacks CPU simulation or atomic section sync: choose a server-compatible module"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Pump authoritative streaming separately from camera and render hooks.
+#[cfg(all(
+    feature = "plugins",
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+pub(crate) fn server_step(engine: &mut Engine, dt: f64) -> Result<(), String> {
+    let Some(world) = engine.plugins.world.clone() else {
+        return Ok(());
+    };
+    world.borrow_mut().forget_reads();
+    let input = json!({"tick":engine.plugins.ticks, "dt":dt});
+    let ids: Vec<_> = world.borrow().plugins().map(str::to_string).collect();
+    for plugin in ids {
+        let (_, outcomes) = world
+            .borrow_mut()
+            .act_with_answer(&plugin, "server.step", &input)?;
+        let effects = applied(outcomes);
+        if let Some(why) = effect_error(&effects) {
+            return Err(why.to_owned());
+        }
+        apply(engine, effects);
+    }
+    Ok(())
+}
+
 /// Starts the opened modules and hosts them for the run.
 #[cfg(feature = "plugins")]
 pub(crate) fn install(engine: &mut Engine, mut world: WorldPlugins) {
     crate::mesh_installation::begin();
+    if engine.lan.dedicated()
+        && let Err(why) = check_server(engine, &mut world)
+    {
+        engine.plugins.start_error = Some(why);
+        return;
+    }
     let started = world.start(&|plugin| records_for(engine, plugin, false));
     engine.plugins.start_error = start_error(&started);
     let world = Rc::new(RefCell::new(world));
@@ -1077,6 +1134,14 @@ pub(crate) fn end_on_exit(mut exit: MessageReader<AppExit>, mut engine: NonSendM
     }
 }
 
+#[cfg(feature = "plugins")]
+fn effect_error(effects: &[Applied]) -> Option<&str> {
+    effects.iter().find_map(|effect| match effect {
+        Applied::Error(message) => Some(message.as_str()),
+        _ => None,
+    })
+}
+
 /// The run ends: tell the modules, then unload them.
 pub fn end(engine: &mut Engine) {
     engine.plugins.start_error = None;
@@ -1090,7 +1155,13 @@ pub fn end(engine: &mut Engine) {
         drop(world);
         engine.plugins.ticks = 0;
         engine.plugins.previewing = None;
-        apply(engine, applied(stopped));
+        let stopped = applied(stopped);
+        if engine.lan.dedicated()
+            && let Some(why) = effect_error(&stopped)
+        {
+            engine.lan.stop_error(why.to_owned());
+        }
+        apply(engine, stopped);
         engine.plugins.replica = false;
         engine.plugins.meshes.push(MeshOp::Clear);
         engine.plugins.joints.push(JointOp::Clear);

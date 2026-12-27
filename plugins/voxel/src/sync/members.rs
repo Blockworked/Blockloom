@@ -79,7 +79,7 @@ pub(super) fn sample(world: &mut World) -> bool {
     if tracker.shape != key {
         tracker.stamps.members = stamp;
         tracker.shape = key;
-    } else if tracker.poses == poses {
+    } else if tracker.poses.same_motion(&poses) {
         return false;
     }
     tracker.stamps.poses = stamp;
@@ -316,5 +316,53 @@ impl Update {
         }
         world.sync.members.stamps = self.stamps;
         self.effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sleeping_member_does_not_publish_its_solver_clock() {
+        let mut host = World::new(&crate::Settings {
+            preset: "empty".into(),
+            size: [16.; 3],
+            ..Default::default()
+        })
+        .unwrap();
+        host.generate("empty", 42).unwrap();
+        let cell = [2; 3];
+        host.grid.set(cell, 1);
+        assembly::assemble(&mut host, cell, cell, "lift", assembly::Authority::Dynamic).unwrap();
+        let body = |w: &mut World, t| {
+            w.assemblies.get_mut(&1).unwrap().solver_tick = t;
+        };
+        body(&mut host, 6);
+        let first = host.sync_sections(0, None);
+        let rev = first["revision"].as_u64().unwrap();
+        let generation = first["generation"].as_u64();
+        for i in 2..=100 {
+            body(&mut host, i * 6);
+            let quiet = host.sync_sections(rev, generation);
+            assert_eq!(quiet["revision"], rev);
+            assert_eq!(quiet["sections"], json!([]));
+        }
+        let mut late = World::new(&host.settings).unwrap();
+        let full = host.sync_sections(0, None);
+        assert_eq!(full, first);
+        late.sync_apply(&full).unwrap();
+        assert_eq!(late.assemblies[&1].solver_tick, 6);
+        body(&mut host, 606);
+        host.assemblies.get_mut(&1).unwrap().position[0] += 0.000001;
+        let moved = host.sync_sections(rev, generation);
+        assert_eq!(moved["revision"], rev + 1);
+        assert_eq!(moved["sections"].as_array().unwrap().len(), 1);
+        assert_eq!(moved["sections"][0]["key"], "poses");
+        late.sync_apply(&moved).unwrap();
+        assert_eq!(late.assemblies[&1].solver_tick, 606);
+        assert_eq!(late.assemblies[&1].position, host.assemblies[&1].position);
+        host.assemblies.get_mut(&1).unwrap().velocity[1] = -0.01;
+        assert_eq!(host.sync_sections(rev + 1, generation)["revision"], rev + 2);
     }
 }

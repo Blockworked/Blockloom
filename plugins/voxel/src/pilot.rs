@@ -43,6 +43,7 @@ fn default_speed() -> f32 {
 #[derive(Clone, Debug)]
 pub struct ActivePilot {
     pub actor: String,
+    pub guest_epoch: Option<u64>,
     pub assembly: u64,
     pub seat: String,
     pub lease: u64,
@@ -243,6 +244,27 @@ fn actor_info(host: &Host, actor: &str) -> Result<Value, Error> {
         .map_err(|why| Error::new(format!("Pilot actor {actor} could not be read: {why}")))
 }
 
+fn check_owner(host: &Host, active: &ActivePilot) -> Result<(), Error> {
+    let info = actor_info(host, &active.actor)?;
+    if info["found"] != true || info["guest_epoch"].as_u64() != active.guest_epoch {
+        return Err(Error::bad_argument(
+            "Pilot assignment expired: join the game and mount again",
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_assignment(world: &mut World, host: &Host) -> Vec<Value> {
+    if world
+        .pilot
+        .as_ref()
+        .is_some_and(|active| check_owner(host, active).is_err())
+    {
+        return revoke(world);
+    }
+    Vec::new()
+}
+
 fn actor_position(info: &Value) -> Option<[f32; 3]> {
     let list = info["position"].as_array()?;
     if list.len() != 3 {
@@ -312,6 +334,12 @@ pub fn mount(
             "Pilot actor {actor} is not in this world: spawn it before seating them"
         )));
     }
+    let guest_epoch = info["guest_epoch"].as_u64();
+    if guest_epoch == Some(0) {
+        return Err(Error::bad_argument(
+            "Empty guest seat: join the game before mounting",
+        ));
+    }
     if info["clone"] == true {
         return Err(Error::bad_argument(format!(
             "Pilot actor {actor} is a clone: seat the host-owned player"
@@ -343,6 +371,7 @@ pub fn mount(
     let mut effects = set_joint_motor(world, seat.joint, JointMotorMode::Off, 0.0);
     let active = ActivePilot {
         actor: actor.to_string(),
+        guest_epoch,
         assembly: id,
         seat: seat_name.to_string(),
         lease,
@@ -380,6 +409,7 @@ pub fn mount(
 /// Accepts sequenced input for the seated actor's lease and drives its hinge.
 pub fn input(
     world: &mut World,
+    host: &Host,
     actor: &str,
     lease: Option<u64>,
     seq: Option<u64>,
@@ -396,6 +426,7 @@ pub fn input(
             active.assembly, active.seat
         )));
     }
+    check_owner(host, &active)?;
     if lease.unwrap_or(0) == 0 && seq.unwrap_or(0) != 0 {
         return Err(Error::bad_argument(
             "Pilot input has no lease: send the current lease with its sequence",
@@ -601,6 +632,7 @@ pub fn dismount(
             active.lease
         )));
     }
+    check_owner(host, &active)?;
     exit_clear(world, host, &active)?;
     let mut effects = set_joint_motor(world, active.joint, JointMotorMode::Off, 0.0);
     effects.push(pilot_effect(&active, "dismount"));

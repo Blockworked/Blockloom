@@ -18,7 +18,8 @@
 //!   box or capsule (`radius`, `half_height`, `rotation?` or `up?`) and answers
 //!   the nearest hit like `physics.ray`; triggers are ignored unless asked.
 //! - `world.actor {actor}` answers `{found, position?, rotation?, clone?,
-//!   controller?}` from the sensed actor snapshot.
+//!   controller?, guest_epoch?}` from the sensed actor snapshot.
+//!   An empty LAN seat has epoch zero. Local actors omit it.
 //! - `world.mesh_display {}` reports pending and confirmed static draw handoffs.
 //! - An optional `display` on `world.mesh_installation` requests a versioned upload receipt.
 //! - `world.mesh_installation {epoch, group, revision, count, incarnation?}` checks fixed
@@ -372,13 +373,27 @@ impl ServiceProvider for WorldQueries {
                                     "up": controller.up,
                                 })
                             });
-                        json!({
+                        let mut info = json!({
                             "found": true,
                             "position": actor.position,
                             "rotation": actor.rotation,
                             "clone": actor.is_clone,
                             "controller": controller,
-                        })
+                        });
+                        if let Some(spec) = &actor.spec {
+                            let player = spec
+                                .components
+                                .character_motor()
+                                .filter(|m| {
+                                    m.owner == blockloom_core::physics::motor::MotorOwner::Player
+                                })
+                                .map(|m| m.player)
+                                .or_else(|| spec.components.player_camera().map(|c| c.player));
+                            if let Some(epoch) = player.and_then(crate::lan::guest_epoch) {
+                                info["guest_epoch"] = json!(epoch);
+                            }
+                        }
+                        info
                     })
             })),
             "physics.ray" => ray(input),

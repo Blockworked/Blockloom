@@ -67,7 +67,7 @@ fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity)
     (app, id, entity)
 }
 
-fn linked_world(project: Project) -> App {
+fn linked_voxel() -> LoadoutPlugin {
     let schema: Value = serde_json::from_str(include_str!(
         "../../../plugins/voxel/package/schemas/voxel.json"
     ))
@@ -92,12 +92,8 @@ fn linked_world(project: Project) -> App {
             serde_json::from_value(block).unwrap()
         })
         .collect();
-    let (_tx, rx) = std::sync::mpsc::channel();
-    let mut engine = Engine::new(rx, Mode::ThreeD);
-    engine.project = project;
-    engine.vm.load(&engine.project);
     crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
-    engine.plugins.loadout.plugins.push(LoadoutPlugin {
+    LoadoutPlugin {
         id: ID.into(),
         runtime: CodeRuntime::Linked(LinkedModule {
             plugin: ID.into(),
@@ -108,7 +104,15 @@ fn linked_world(project: Project) -> App {
         blocks,
         preview: false,
         nodes: vec![],
-    });
+    }
+}
+
+fn linked_world(project: Project) -> App {
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(rx, Mode::ThreeD);
+    engine.project = project;
+    engine.vm.load(&engine.project);
+    engine.plugins.loadout.plugins.push(linked_voxel());
     let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
     app.init_resource::<Assets<StandardMaterial>>()
         .add_systems(Update, crate::plugin_meshes::sync)

@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::PhysicsSet;
-use blockloom_core::physics::controller::{CharacterControllerSpec, ControllerProperty};
+use blockloom_core::physics::controller::{CharacterControllerSpec, set_suspended};
 use blockloom_core::physics::query::{QueryFilter, QueryRequest, QueryShape, TriggerPolicy};
 use blockloom_core::scene::Mode;
 use blockloom_plugin_api::pilot::{PilotAction, PilotEffect};
@@ -31,7 +31,6 @@ struct ActivePilot {
     incarnation: u64,
     anchor: [f32; 3],
     exit: [f32; 3],
-    restore_enabled: bool,
     last_body_position: Vec3,
     last_body_rotation: Quat,
 }
@@ -109,30 +108,8 @@ fn cast_blocking(
     }))
 }
 
-fn clear_controller_and_motor(actor: &str, mode: Mode) -> Result<bool, String> {
-    let was = blockloom_core::physics::controller::spec_of(actor)
-        .ok_or_else(|| {
-            "A pilot seat needs a CharacterController on its player: add one to the actor"
-                .to_string()
-        })?
-        .enabled;
-    let _ = blockloom_core::physics::motor::run_op(actor, "stop", [0.0; 3]);
-    blockloom_core::physics::controller::set_property(
-        actor,
-        ControllerProperty::Enabled,
-        0.0,
-        mode,
-    )?;
-    Ok(was)
-}
-
-fn restore_controller(pilot: &ActivePilot, mode: Mode) {
-    let _ = blockloom_core::physics::controller::set_property(
-        &pilot.actor,
-        ControllerProperty::Enabled,
-        f64::from(pilot.restore_enabled as u8),
-        mode,
-    );
+fn restore_controller(pilot: &ActivePilot) {
+    let _ = set_suspended(&pilot.actor, false);
     let _ = blockloom_core::physics::motor::run_op(&pilot.actor, "stop", [0.0; 3]);
 }
 
@@ -163,7 +140,7 @@ pub fn apply_ops(
         match op {
             PilotOp::Clear => {
                 if let Some(active) = pilots.active.take() {
-                    restore_controller(&active, mode);
+                    restore_controller(&active);
                 }
             }
             PilotOp::Apply { plugin, effect } => match effect.action {
@@ -175,7 +152,6 @@ pub fn apply_ops(
                         &mut pilots,
                         &meshes,
                         &mut transforms,
-                        mode,
                     ) {
                         Ok(()) => {}
                         Err(message) => report_error(message),
@@ -222,7 +198,9 @@ pub fn apply_ops(
         .as_ref()
         .is_some_and(|active| !transforms.contains(active.actor_entity));
     if actor_gone {
-        pilots.active = None;
+        if let Some(active) = pilots.active.take() {
+            let _ = set_suspended(&active.actor, false);
+        }
         return;
     }
     let lost = pilots.active.as_ref().is_some_and(|active| {
@@ -264,7 +242,6 @@ pub fn apply_ops(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn mount(
     plugin: &str,
     effect: &PilotEffect,
@@ -272,7 +249,6 @@ fn mount(
     pilots: &mut PluginPilots,
     meshes: &PluginMeshes,
     transforms: &mut Query<&mut Transform>,
-    mode: Mode,
 ) -> Result<(), String> {
     if pilots.active.is_some() {
         return Err(
@@ -320,7 +296,8 @@ fn mount(
             "Pilot actor {actor} has no transform in this world: spawn it before seating them"
         ));
     }
-    let restore_enabled = clear_controller_and_motor(actor, mode)?;
+    set_suspended(actor, true)?;
+    let _ = blockloom_core::physics::motor::run_op(actor, "stop", [0.0; 3]);
     let seated = body_translation + body_rotation * Vec3::from(effect.anchor);
     if let Ok(mut pose) = transforms.get_mut(actor_entity) {
         pose.translation = seated;
@@ -336,7 +313,6 @@ fn mount(
         incarnation: effect.incarnation,
         anchor: effect.anchor,
         exit: effect.exit,
-        restore_enabled,
         last_body_position: body_translation,
         last_body_rotation: body_rotation,
     });
@@ -362,7 +338,8 @@ fn leave(
         || active.body != effect.body
         || active.seat != effect.seat
         || active.actor != effect.actor
-        || (!forced && active.lease != effect.lease)
+        || active.lease != effect.lease
+        || active.incarnation != effect.incarnation
     {
         return Err(format!(
             "Stale pilot seat {plugin}/{} {} for {}: use the current lease or remount",
@@ -383,7 +360,7 @@ fn leave(
     let base = Vec3::from(active.anchor) + Vec3::from(active.exit);
     let mut offsets = vec![base];
     if forced {
-        let up = body_rotation * Vec3::Y;
+        let up = Vec3::Y;
         offsets.push(base + up * 1.0);
         offsets.push(base + up * 2.0);
         offsets.push(Vec3::from(active.anchor) + up * 1.5);
@@ -428,7 +405,7 @@ fn leave(
             // No clear exit: keep the actor in the last valid seat pose and
             // give the normal controller back rather than clipping anywhere.
             if let Some(active) = pilots.active.take() {
-                restore_controller(&active, mode);
+                restore_controller(&active);
             }
             return Err(format!(
                 "Pilot seat was lost but no clear exit was found near {}: move clear before seating again",
@@ -445,7 +422,7 @@ fn leave(
         pose.rotation = body_rotation;
     }
     if let Some(active) = pilots.active.take() {
-        restore_controller(&active, mode);
+        restore_controller(&active);
     }
     Ok(())
 }

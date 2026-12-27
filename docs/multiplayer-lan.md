@@ -169,6 +169,42 @@ read the seats. Scripts don't see these events yet. When a guest exits
 normally it sends a close packet so a returning player can take the
 vacant seat. An abrupt disconnect or lost close uses the idle timeout.
 
+## Host an exported game without a window
+
+Use a native export with multiplayer enabled. Set `BLOCKLOOM_DATA_DIR`
+to a separate writable directory for this world. Start the exported
+player in a terminal. For example, on Linux with a game called Harbor,
+
+```sh
+BLOCKLOOM_DATA_DIR="$HOME/Games/Harbor-server" ./Harbor --dedicated
+```
+
+The default listener uses an available port on 127.0.0.1. For a second
+machine, add `--bind` with the host's numeric LAN interface and port.
+The host skips discovery and ignores in-game attempts to change the
+listener. With a compatible local player, `--game` selects another
+export folder. The server takes an exclusive lock in the data directory.
+Give each test client its own directory.
+
+The first JSON line with event `ready` includes the private invite,
+project build hash and address. Keep that line private. Use the same
+game export on the other machine and the join instructions below.
+Guest player numbers begin at 2. No one supplies input for player 1,
+so provide guest controls for actions the game needs.
+
+| Console command | Result |
+| --- | --- |
+| `status` | Read guest IDs and player assignments, simulation tick, pause state, scene, region count and plugin revisions. |
+| `kick 3` | Disconnect guest ID 3. Read the ID from `seats` in the status line. |
+| `stop` | End the game and let plugins finish saving. Ctrl+C also requests an orderly exit. |
+
+This mode needs CPU simulation and atomic section sync from each plugin.
+For VOXEL use a 3D cubic world, CPU meshes and unpacked terrain. Guests
+render their local copies. A server has no display receipt. Use a
+collision-qualified surface pick in host code. Enable persistence in
+the project to retain the VOXEL checkpoint. A restart starts scripts
+again and requires a new invitation.
+
 ## Playing as a guest
 
 A guest with a local build of the same game runs that game as a client of the

@@ -440,6 +440,8 @@ pub trait ControllerService {
 #[derive(Debug, Clone)]
 struct Tracked {
     spec: CharacterControllerSpec,
+    /// Game-owned enabled state while the host suspends movement.
+    resume_enabled: Option<bool>,
     /// Downward speed SimpleMove has built up, along `-up`, world units a second.
     fall_speed: f32,
     /// `None` until the first move or probe.
@@ -517,6 +519,7 @@ pub fn register(actor: &str, spec: CharacterControllerSpec) {
             actor.to_string(),
             Tracked {
                 spec,
+                resume_enabled: None,
                 fall_speed: 0.0,
                 grounded: None,
                 pending: [0.0; 3],
@@ -547,6 +550,25 @@ pub fn spec_of(actor: &str) -> Option<CharacterControllerSpec> {
             .controllers
             .get(actor)
             .map(|t| t.spec.clone())
+    })
+}
+
+/// Suspend movement while a seat owns the pose. Script writes still set the return state.
+pub fn set_suspended(actor: &str, suspended: bool) -> Result<(), String> {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(tracked) = registry.controllers.get_mut(actor) else {
+            return Err("Missing controller: add a CharacterController to the actor".into());
+        };
+        let was = tracked.spec.enabled;
+        if suspended {
+            tracked.resume_enabled.get_or_insert(was);
+            tracked.spec.enabled = false;
+        } else if let Some(enabled) = tracked.resume_enabled.take() {
+            tracked.spec.enabled = enabled;
+        }
+        tracked.reshaped |= was != tracked.spec.enabled;
+        Ok(())
     })
 }
 
@@ -618,7 +640,13 @@ pub fn set_property(
         };
         let mut next = tracked.spec.clone();
         match property {
-            ControllerProperty::Enabled => next.enabled = value != 0.0,
+            ControllerProperty::Enabled => {
+                if let Some(enabled) = &mut tracked.resume_enabled {
+                    *enabled = value != 0.0;
+                    return Ok(());
+                }
+                next.enabled = value != 0.0;
+            }
             ControllerProperty::Radius => next.radius = value,
             ControllerProperty::Height => {
                 let up = next.up_unit(mode);
@@ -1425,6 +1453,35 @@ mod tests {
             assert!(result.skipped);
             assert_eq!(result.effective, [0.0; 3]);
             assert_eq!(grounded("a"), Some(true), "standing on the floor");
+        });
+    }
+
+    #[test]
+    fn suspended_motion_keeps_the_last_enabled_write_for_release() {
+        run(|| {
+            register("a", standing(1.0));
+            let enabled = || spec_of("a").unwrap().enabled;
+            let write =
+                |on| set_property("a", ControllerProperty::Enabled, on, Mode::ThreeD).unwrap();
+            set_suspended("a", true).unwrap();
+            set_suspended("a", true).unwrap();
+            assert!(!take_reshaped()[0].1.enabled);
+            write(1.0);
+            assert!(!enabled());
+            assert!(move_call("a", MoveMode::Move, [1.0, 0.0, 0.0]).skipped);
+            write(0.0);
+            set_suspended("a", false).unwrap();
+            assert!(!enabled());
+            assert!(take_reshaped().is_empty());
+            set_suspended("a", true).unwrap();
+            write(1.0);
+            assert!(!enabled());
+            set_suspended("a", false).unwrap();
+            assert!(enabled());
+            assert!(take_reshaped()[0].1.enabled);
+            set_suspended("a", true).unwrap();
+            unregister("a");
+            assert!(set_suspended("a", false).is_err());
         });
     }
 

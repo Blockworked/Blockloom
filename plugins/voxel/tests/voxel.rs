@@ -16,6 +16,10 @@ use blockloom_plugin_host::world::{Effect, Outcome, Preloaded, WorldPlugins};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 const ID: &str = "com.blockworked.voxel";
 mod common;
@@ -1388,7 +1392,77 @@ fn assembly_reporter_and_local_stroke_bind_the_named_moving_deck() {
     assert_eq!(find(&mut world), 2);
 }
 
-fn powered_lift(module: CodeModule) -> Value {
+fn pilot_service(epoch: &Arc<AtomicU64>) -> Box<blockloom_plugin_host::native::ServiceFn> {
+    let epoch = epoch.clone();
+    let fallback = default_services("0.0.1".into());
+    Box::new(move |name, input| {
+        if name != "world.actor" {
+            return fallback(name, input);
+        }
+        let query: Value = serde_json::from_slice(input).unwrap();
+        Ok(serde_json::to_vec(&json!({"found":query["actor"]=="player",
+            "position":[5.5,4.,3.5], "controller":{"enabled":true,"radius":0.35,"height":1.8},
+            "guest_epoch":epoch.load(Ordering::Relaxed)}))
+        .unwrap())
+    })
+}
+
+fn reassigned_pilot(w: &mut WorldPlugins, epoch: &AtomicU64) -> Value {
+    let mount = json!({"actor":"player","id":2,"seat":"driver"});
+    let input = |lease, seq| json!({"actor":"player","lease":lease,"seq":seq,"mode":"velocity","target":31});
+    assert!(w.act_with_answer(ID, "assembly_mount", &mount).is_err());
+    epoch.store(1, Ordering::Relaxed);
+    let first = w.act_with_answer(ID, "assembly_mount", &mount).unwrap().0;
+    let old = first["lease"].as_u64().unwrap();
+    w.act_with_answer(ID, "assembly_pilot_input", &input(old, 1))
+        .unwrap();
+    // A new guest can take the same actor between successive host ticks.
+    epoch.store(2, Ordering::Relaxed);
+    assert!(
+        w.act_with_answer(ID, "assembly_pilot_input", &input(old, 2))
+            .is_err()
+    );
+    assert!(
+        w.act_with_answer(
+            ID,
+            "assembly_dismount",
+            &json!({"actor":"player","lease":old})
+        )
+        .is_err()
+    );
+    let (_, tick) = w
+        .act_with_answer(ID, "hook.tick", &json!({"dt":1./60.}))
+        .unwrap();
+    assert!(
+        tick.iter().any(|o| matches!(
+            o,
+            Outcome::Effect {
+                effect: Effect::Pilot(_),
+                ..
+            }
+        )),
+        "{tick:?}"
+    );
+    assert_eq!(
+        w.query(ID, "pilot_status", &json!({})).unwrap()["seated"],
+        false
+    );
+    let next = w.act_with_answer(ID, "assembly_mount", &mount).unwrap().0;
+    assert_ne!(next["lease"], old);
+    assert!(
+        w.act_with_answer(ID, "assembly_pilot_input", &input(old, 2))
+            .is_err()
+    );
+    epoch.store(0, Ordering::Relaxed);
+    w.act_with_answer(ID, "hook.tick", &json!({"dt":1./60.}))
+        .unwrap();
+    let state = w.query(ID, "world.save", &json!({})).unwrap();
+    assert_eq!(state["state"]["joints"][0]["motor"]["mode"], "off");
+    assert_eq!(state["state"]["next_lease"], 3);
+    state
+}
+
+fn powered_lift(module: CodeModule, epoch: &AtomicU64) -> Value {
     let mut world = hosted(module);
     let settings = json!({"preset":"empty","size":[16,16,16],"lighting":false,"ticks":false,
         "edits":["fill 0 2 0 3 2 3 stone", "fill 4 2 0 7 2 3 wood"]});
@@ -1470,23 +1544,40 @@ fn powered_lift(module: CodeModule) -> Value {
     }
     assert_eq!(bodies[1]["seats"][0]["joint"], 1);
     assert_eq!(saved["state"]["joints"][0]["motor"]["target"], 36.);
+    let retired = reassigned_pilot(&mut world, epoch);
     run(&mut world, "remove_voxel_joint", json!([1.0]));
     assert_eq!(joint(&mut world), 0);
     let after = world.query(ID, "world.save", &json!({})).unwrap();
     assert_eq!(after["state"]["assemblies"][1]["seats"][0]["joint"], 0);
-    json!([saved, after])
+    json!([saved, retired, after])
 }
 
 #[test]
 fn powered_lift_blocks_bind_the_same_face_in_native_and_portable_hosts() {
-    let native = powered_lift(CodeModule::Native(module()));
+    let epoch = Arc::new(AtomicU64::new(0));
+    let module = unsafe {
+        NativeModule::from_entry(
+            blockloom_voxel::blockloom_plugin_entry_v1,
+            BTreeSet::new(),
+            pilot_service(&epoch),
+        )
+    }
+    .unwrap();
+    let native = powered_lift(CodeModule::Native(module), &epoch);
     let Some(path) = build_wasm() else { return };
     let entry = PortableEntry {
         module: "portable/voxel.wasm".into(),
         memory_limit_mib: 256,
         call_limit_ms: 10000,
     };
-    let other = powered_lift(CodeModule::Portable(Box::new(portable(&path, &entry))));
+    let module = PortableModule::load(
+        &std::fs::read(path).unwrap(),
+        &entry,
+        BTreeSet::new(),
+        pilot_service(&epoch),
+    )
+    .unwrap();
+    let other = powered_lift(CodeModule::Portable(Box::new(module)), &epoch);
     assert_eq!(native, other);
 }
 

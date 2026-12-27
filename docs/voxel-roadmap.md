@@ -5,6 +5,29 @@ and multiplayer. Keep test saves and the project library separate from the
 creator's own files. Test the installed package and each shipping target
 independently. A linked Rust test establishes only the behavior it runs.
 
+## What to try
+
+Start with [Signed dock](../plugins/voxel/samples/signed-dock/README.md).
+Each row describes a separate check. Keep the same plugin package, player
+and project settings when comparing a run with its control.
+
+| Area | Exercise | Evidence |
+| --- | --- | --- |
+| Installed project | Open a sealed project, edit it and reopen the exported game | [Player identity](#installed-player), [reload](#restoring-a-moving-structure-and-an-active-spill) |
+| Support | Cut near a walking player, then take away the floor | [Camera and capsule](#first-and-third-person-on-the-signed-dock), [Skyvault](#skyvault-floor) |
+| Block definitions | Author a corner, turn a ramp and pick through the empty space | [Shape panel](#block-shapes-panel), [surface queries](#surface-queries), [mesh costs](#cubes-and-data-defined-mesh-cost) |
+| Game rules | Spend a building material or mine a tagged pillar | [Two games](#two-games-with-project-rules), [edit checks](#transaction-checks) |
+| Materials | Chip a repeating pattern, insert a part and back away | [Tiles and arrays](#tiled-textures-and-seeded-variation) |
+| Distance | Fly past the tree and gate, remove them, return and reopen | [Handoffs](#visible-handoffs-in-the-exported-dock), [ranges](#stream-ranges), [moving bodies](#moving-bodies-at-distance) |
+| Authoring | Compare the generated gate with a rotated selection | [Graph stamps](#generated-and-hand-placed-gates), [GPUI](#capturing-and-placing-stamps-in-gpui) |
+| Simulation | Cut a bridge, move a light and spill water across an unloaded boundary | [Navigation](#navigation-after-a-cut), [light](#relighting), [water](#water-at-a-missing-page) |
+| Assemblies | Ride an editable deck, stall the motor and remove the obstruction | [Moving solids](#moving-custom-solids), [powered lift](#a-powered-lift-with-an-editable-deck) |
+| Multiplayer | Race two clients for one cell, replace the driver and restart | [LAN](#linux-export-and-rejoin), [dedicated server](#dedicated-linux-host) |
+
+The installed runs below used Linux x64. Separate native player processes
+on one machine test a loopback game. They do not measure packet loss or
+travel time across a physical network.
+
 ## Ground snap
 
 Run the focused controller checks from the workspace root.
@@ -583,7 +606,60 @@ GPUI during the turn and starting the export on the same profile
 restored the parked 20,795-byte checkpoint byte for byte.
 
 These checks used one machine and a staged development package. Test
-latency on a real network, dedicated hosting and distribution separately.
+latency on a real network and distribution separately.
+
+### Dedicated Linux host
+
+Use [the guest lift controls](../plugins/voxel/samples/signed-dock/README.md#give-guests-the-lift-controls)
+and the [server commands](multiplayer-lan.md#host-an-exported-game-without-a-window).
+The first Linux export exposed an engine link missing from windowless
+startup. The staged player `bf5df61d32df` linked VOXEL `fa788f0ca76e`
+without building a view. The export used the installed runtime with no
+compiler. The server had no display or desktop session. A missing pack,
+an absent data directory, a second writer, conflicting launch modes and
+a wildcard bind each failed before issuing an invite.
+
+Two graphical players joined the loopback host. Player 2 won the shared
+placement with [7, 41, 0] at x = -1 through 1. Player 3's attempt kept
+those cells. The first driver edited a board, removed the stop and reached
+45° on the lift. Kicking that driver while holding power returned the
+deck to level. Player 3 mounted and drove it. A third process reclaimed
+Player 2, saw the driver and the winning placement and could neither
+rebuild the machine nor take over its occupied seat.
+
+The driver reversed and dismounted before `stop`. A fresh host loaded
+the same profile with `--game game`, served two new clients and shut down
+on Ctrl+C. `check_lift.py --resume-from` matched every field except three
+components of the dynamic deck's rotation after the solver resumed. The
+quaternion distance was 4.66 × 10⁻¹⁰. SHA-256 prefixes were `e1f84633ce48`
+and `1b5fb107a994` for the whole saves and `a40cef69f190` for the shared
+payload excluding that quaternion. Both checkpoints had one unpowered
+hinge, two retired leases, the edited corner, no stop and a socket gap
+under 0.0001 m.
+
+The repeat used player `61cfc17e930a`, VOXEL `5a2eefe8e0ff` and game
+`1cb8059205f1`. Player 3 won the other placement with [0, 47, 7].
+Player 2 drove into the stop at 14.72°, edited the deck and cleared
+the stop while driving. The deck reached 45°. Removing that guest cut
+power and the solver returned to 0°. Player 3 took the seat, kept it
+when a replacement guest joined, reached 45° and reversed to level.
+The two leases stayed retired across restart. The host's parked saves
+were `a55ffbeb568e` and `515aec22eea0`, with the same `9847efedfc71`
+payload and a quaternion distance of 1.32 × 10⁻⁸.
+
+Both clients stayed connected while the deck settled. The earlier
+server sent a new pose revision on every 10 Hz publication even at rest.
+Here the host held revision 130 from tick 6,432 through 7,038 and
+revision 7 of the next generation from tick 856 through 1,101.
+Only the solver clock is ignored. A change of 0.000001 m or a change
+in velocity still publishes a pose.
+
+The exported controller fixture passed with two Bevy gamepads in
+separate guest worlds. It checked the right shoulder binding, competing
+seat requests, blocked travel, deck edit, stop removal, reversal, exit,
+a new driver and power loss after releasing the trigger. It reuses the
+pack's bindings and scripts with a native test build. Physical controllers
+and their drivers were outside that test.
 
 ## Tiled textures and seeded variation
 

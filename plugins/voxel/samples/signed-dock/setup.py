@@ -158,7 +158,7 @@ def display_actions(sh, script):
     ]
 
 
-def lift_actions():
+def lift_actions(suffix=""):
     def read(name, *args):
         return op("PluginRead", PLUGIN, name, *args)
 
@@ -173,7 +173,7 @@ def lift_actions():
 
     def pilot(name, key, speed):
         pulse = run("drive_voxel_pilot", "velocity", speed)
-        loop = {"type": "While", "condition": op("ActionDown", name),
+        loop = {"type": "While", "condition": op("ActionDown", name + suffix),
                 "body": body(pulse, wait(0.033))}
         return name, key, [loop]
 
@@ -281,23 +281,33 @@ def add_courier(sh, script):
            {"type": "SetColor", "color": slot(gold)})
 
 
-def guest(walker, seat, x, color):
+PILOT_CONTROLS = {
+    "Sit on lift": "north", "Leave lift": "rightthumb",
+    "Pilot up": "righttrigger2", "Pilot down": "lefttrigger2",
+}
+CREW_CONTROLS = {"Build lift": "select", "Clear overhead stop": "lefttrigger",
+                 "Edit lift boards": "righttrigger"}
+
+
+def guest(walker, seat, x, color, lift):
     player = copy.deepcopy(walker)
     player["id"] = uuid.uuid4().hex
     player["name"] = f"Walker {seat + 1}"
     player["components"] = [c for c in player["components"]
                             if c["component"] not in ("Camera", "PlayerCamera")]
     parts = {c["component"]: c for c in player["components"]}
-    spawn = [x, 2.08, 6.5]
+    spawn = [x, 2.08, 3.5 if lift else 6.5]
     parts["Place"]["placement"]["position"] = spawn
     parts["Look"]["visual"]["color"] = color
     parts["Render"]["visible"] = False
     parts["CharacterController"]["controller"]["id"] = uuid.uuid4().hex
     parts["CharacterMotor"]["motor"].update(id=uuid.uuid4().hex, player=seat)
 
-    def on(y, event, *steps):
+    def on(y, event, *steps, action=None):
         hat = {"type": event}
-        if event != "WhenStarted":
+        if action:
+            hat["action"] = action
+        elif event != "WhenStarted":
             hat["player"] = str(seat + 1)
         return {"id": uuid.uuid4().hex, "x": 0, "y": y,
                 "instructions": [{"id": uuid.uuid4().hex, "kind": k} for k in (hat, *steps)]}
@@ -314,18 +324,35 @@ def guest(walker, seat, x, color):
         on(740, "WhenPlayerLeaves", enable("SetMotor", False), enable("SetController", False),
            {"type": "SetVisible", "visible": False}),
     ]
+    if lift:
+        suffix = f" P{seat + 1}"
+        for name, _, steps in lift_actions(suffix):
+            if name in PILOT_CONTROLS or (seat == 1 and name in CREW_CONTROLS):
+                player["strands"].append(on(400 * len(player["strands"]), "WhenActionPressed",
+                                             *steps, action=name + suffix))
     return player
 
 
-def add_seats(folder, actor):
+def add_seats(folder, actor, lift):
     # The shell doesn't expose player copies of input actions. Edit only this new, closed project.
     file = folder / "project.blockloom"
     project = json.loads(file.read_text())
     actions = project["settings"]["input"]["actions"]
-    gameplay = [a for a in actions if (a.get("map") == "Gameplay" or a["name"] == "Jump")
+    controls = {**PILOT_CONTROLS, **CREW_CONTROLS} if lift else {}
+    for action in actions:
+        if lift and action["name"] == "Fire":
+            # Reserve the right shoulder for deck edits. Keep the mouse action.
+            action["bindings"] = [b for b in action["bindings"]
+                                  if b.get("button") != controls["Edit lift boards"]]
+        if action["name"] in controls:
+            action["bindings"].append({"binding": "GamepadButton", "button": controls[action["name"]]})
+    gameplay = [a for a in actions if (a.get("map") == "Gameplay" or a["name"] == "Jump"
+                                       or a["name"] in controls)
                 and not a.get("player")]
     for seat in (1, 2):
         for base in gameplay:
+            if lift and seat == 2 and base["name"] in CREW_CONTROLS:
+                continue
             action = copy.deepcopy(base)
             action.update(name=f"{base['name']} P{seat + 1}", player=seat)
             for bindings in [action["bindings"], *action.get("composite", {}).values()]:
@@ -337,8 +364,8 @@ def add_seats(folder, actor):
         data = json.loads(scene.read_text())
         walker = next((a for a in data["actors"] if a["id"] == actor), None)
         if walker:
-            data["actors"].extend([guest(walker, 1, -2.5, "#5089E0"),
-                                   guest(walker, 2, 1.5, "#EF8835")])
+            data["actors"].extend([guest(walker, 1, 0.25 if lift else -2.5, "#5089E0", lift),
+                                   guest(walker, 2, 2.75 if lift else 1.5, "#EF8835", lift)])
             scene.write_text(json.dumps(data, indent=2) + "\n")
             file.write_text(json.dumps(project, indent=2) + "\n")
             return
@@ -444,7 +471,7 @@ def make(process, args):
             "set -1 2 -1 roof[facing=west]",
         ])
     if args.lift:
-        settings.update(save_slot="lift", edits=[
+        settings.update(save_slot="crew" if args.lan else "lift", edits=[
             "fill -16 0 -16 15 0 15 grass",
             "fill -6 0 -6 5 0 7 wood",
             "fill -4 2 -4 -1 2 -1 stone",
@@ -565,7 +592,7 @@ def make(process, args):
     if args.lan:
         sh("save-project")
         sh("close-project")
-        add_seats(folder, actor)
+        add_seats(folder, actor, args.lift)
         sh("open-project", path=str(folder))
         sh("select-actor", actorId=actor)
         # Two seats can ask for one slot. Only the winning stroke lights its marker.
@@ -616,7 +643,7 @@ def main():
     if args.gates and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
                            args.scanner, args.survey, args.ticks, args.markers, args.stamps, args.lift)):
         parser.error("Generated gates need their own project: omit other fixture modes")
-    if args.lift and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
+    if args.lift and any((args.control, args.grove, args.chart, args.bridge, args.lighting,
                           args.scanner, args.survey, args.ticks, args.markers, args.stamps)):
         parser.error("The lift needs its own project: omit other fixture modes")
     if args.stamps and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,

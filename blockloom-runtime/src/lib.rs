@@ -223,6 +223,23 @@ pub fn run_process() {
     // reporter blocks, which have to be registered to evaluate.
     #[cfg(not(target_os = "android"))]
     {
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::env::args().skip(1).any(|arg| arg == "--dedicated") {
+            #[cfg(feature = "multiplayer")]
+            {
+                blockloom_core::init();
+                if let Err(error) =
+                    lan::dedicated::run(&std::env::args().skip(1).collect::<Vec<_>>())
+                {
+                    player::fatal(&error);
+                }
+                return;
+            }
+            #[cfg(not(feature = "multiplayer"))]
+            player::fatal(
+                "Dedicated hosting unavailable: rebuild the native player with multiplayer",
+            );
+        }
         #[cfg(all(
             feature = "multiplayer",
             not(target_arch = "wasm32"),

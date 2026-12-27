@@ -313,6 +313,7 @@ pub struct World {
     pub seed: i64,
     pub settings: Settings,
     preview: bool,
+    dedicated: bool,
     autosave_blocked: bool,
     pub visible: BTreeSet<[i32; 3]>,
     centres: Vec<[i32; 3]>,
@@ -1051,6 +1052,7 @@ impl World {
             last_removed: Value::Null,
             settings: settings.clone(),
             preview: false,
+            dedicated: false,
             autosave_blocked: false,
             serial: 0,
             fragments: BTreeMap::new(),
@@ -2219,7 +2221,12 @@ impl World {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
             }
-            if visual.is_none() && start == 0 && self.surface == Surface::Cubes && !packed {
+            if visual.is_none()
+                && start == 0
+                && self.surface == Surface::Cubes
+                && !packed
+                && !self.dedicated
+            {
                 let began = self.trace.start();
                 // A sliced page publishes its visibility once, before its first mesh.
                 let mask = if whole { grid::ALL_TILES } else { tiles as u8 };
@@ -2800,7 +2807,21 @@ impl Voxel {
         generation: u64,
     ) -> Result<(World, Vec<Value>), Error> {
         let settings = settings_of(host, args)?;
+        let dedicated = args["dedicated"] == true;
+        if dedicated
+            && (args["mode"] != "ThreeD"
+                || args["preview"] == true
+                || args["replica"] == true
+                || settings.packed_terrain
+                || settings.gpu_meshing
+                || settings.surface != Surface::Cubes)
+        {
+            return Err(Error::bad_argument(
+                "Unsupported VOXEL server settings: use a 3D cubic world with packed terrain and GPU meshing off",
+            ));
+        }
         let mut world = World::new(&settings).map_err(Error::new)?;
+        world.dedicated = dedicated;
         if world.worldgen.highlands() {
             world.registry.local_textures(host);
         }
@@ -2851,6 +2872,7 @@ impl Voxel {
         let settings = world.settings.clone();
         world.preview = args["preview"].as_bool().unwrap_or(false);
         if render_enabled
+            && !world.dedicated
             && !world.preview
             && settings.streamed
             && settings.surface == Surface::Cubes
@@ -4006,7 +4028,7 @@ impl Plugin for Voxel {
                 let seq = pilot_counter(&args, "seq")?;
                 let mode = motor_mode(&args)?;
                 let target = joint_number(&args, "target")?;
-                pilot::input(self.world()?, actor, lease, seq, mode, target)
+                pilot::input(self.world()?, host, actor, lease, seq, mode, target)
             }
             "assembly_dismount" => {
                 let actor = args["actor"].as_str().unwrap_or("");
@@ -4117,6 +4139,7 @@ impl Plugin for Voxel {
                 let effects = world.flush();
                 Ok(json!({"effects":effects, "preview_pending":!world.pending.is_empty()}))
             }
+            "server.capabilities" => Ok(json!({"version":1,"cpu":true,"sections":"atomic"})),
             "world.start" => self.start(host, &args),
             "sync.sections" => {
                 let since = args["since"].as_u64().unwrap_or(0);
@@ -4225,7 +4248,10 @@ impl Plugin for Voxel {
                     json!({"effects":effects,"distant_chunks":chunks,"pregen_distant":world.settings.pregen_distant}),
                 )
             }
-            "hook.stream" => {
+            "server.step" if !self.world.as_ref().is_some_and(|world| world.dedicated) => Err(
+                Error::bad_argument("No dedicated world: use the regular streaming hook"),
+            ),
+            "hook.stream" | "server.step" => {
                 let mut points = Vec::new();
                 for actor in &self.invokers {
                     // GoTo reaches the host a frame later. Read the new position with its own origin.
@@ -4266,8 +4292,10 @@ impl Plugin for Voxel {
                 effects.extend(world.flush());
                 let near = trace::elapsed(start);
                 let start = world.trace.start();
-                effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
-                world.member_view(&args["view"], &points, &mut effects);
+                if !world.dedicated {
+                    effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                    world.member_view(&args["view"], &points, &mut effects);
+                }
                 world.measure_stream(host, request, light, near, trace::elapsed(start));
                 world.collision_needed.clear();
                 Ok(json!({"effects":effects}))
@@ -4384,6 +4412,7 @@ impl Plugin for Voxel {
                 };
                 #[cfg(not(feature = "engine"))]
                 let (mut effects, step) = (Vec::new(), dt);
+                effects.extend(pilot::check_assignment(world, host));
                 effects.extend(assembly::tick(world, step));
                 effects.extend(world.tick());
                 Ok(json!({"effects":effects}))

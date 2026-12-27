@@ -377,6 +377,53 @@ for the deck to park and press O on the host. A returning guest
 should see the docked blocks and the same light. Save data belongs
 to the host.
 
+### Give guests the lift controls
+
+Use `--lan --lift --name Harbor` for the two-seat version of the powered
+lift. Build the game once and use that same export for each player.
+You can [host without a window](../../../../docs/multiplayer-lan.md#host-an-exported-game-without-a-window).
+This variant uses the `crew` save slot. The shared placement still uses E.
+Use the west face button on a controller for that placement. This project
+reserves the right shoulder for a board edit. The host can still use the
+left mouse button to chip terrain.
+
+| Player | Action | Key | Gamepad |
+| --- | --- | --- | --- |
+| 2 | Build the lift once | G | Select |
+| 2 | Clear the overhead stop | K | Left shoulder |
+| 2 | Replace a deck board | T | Right shoulder |
+| 2 or 3 | Take the driver seat | P | North |
+| Driver | Hold to raise or lower | I or J | Right or left trigger |
+| Driver | Leave the seat | O | Press right stick |
+
+Raise the deck into the stop, then remove the stop while holding the
+control. Disconnect the driver during travel. The joint should lose power
+and the other guest can take the seat. A returning player has to mount
+again before driving. A checkpoint keeps the hinge and board edit and
+parks the motor.
+
+For a run where Player 2 won the placement, both guests took one turn
+driving and the deck returned to rest, check the host's save with
+`python3 check_lift.py "$checkpoint" level --crew 2 --leases 2 --retired --edited --clear`.
+Copy that parked checkpoint before restarting. Let the host settle and
+stop again without making an edit. Repeat the command with
+`--resume-from "$copy"` to compare every saved field. Only the deck's
+unit quaternion can differ, by at most 0.000001 in Euclidean distance
+after accounting for an equivalent sign. The check prints the full save
+digest, the digest without that rotation and the measured drift.
+
+To exercise both guest controllers with a packed game on Linux, run
+this from the Blockloom workspace. Point `BLOCKLOOM_DOCK_GAME` at the
+directory with `game.pack` in a fresh Harbor export. The test feeds
+buttons to Bevy's gamepads in two client worlds over loopback. It uses
+the game's scripts and bindings and the workspace's native plugin.
+
+```sh
+export BLOCKLOOM_DOCK_GAME="/path/to/Harbor (Linux x64)/game"
+BLOCKLOOM_DATA_DIR="$(mktemp -d)" cargo test --locked -p blockloom-runtime --lib \
+    exported_guest_controllers_drive -- --ignored --test-threads=1
+```
+
 ## Edit a shape before Play
 
 Open Block shapes on the bottom bar. Start with a fresh project copy.
