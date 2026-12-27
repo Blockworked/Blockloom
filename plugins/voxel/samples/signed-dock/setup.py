@@ -131,6 +131,31 @@ def gate_actions(sh):
     ]
 
 
+def support_actions(spawn):
+    tests = [
+        ("Cut another tile", "K", -24, 6),
+        ("Cut this tile", "L", -7, 6),
+        ("Cut across the section", "J", 6, 6),
+        ("Cut at the seam", "I", 0, -2),
+        ("Cut underfoot", "H", -1, 6),
+    ]
+    cuts = [(name, key, [stroke({"op": "remove", "cell": [x, 4, z]})])
+            for name, key, x, z in tests]
+    # Leave room for forward momentum past the eight immediate neighbours.
+    clear = [{"op": "remove", "cell": [x, 4, z]} for x in (-2, -1, 0) for z in range(8)
+             if (x, z) != (-1, 6)]
+    return cuts + [
+        ("Isolate the floor block", "X", [stroke(*clear)]),
+        ("Cut while moving", "up arrow", [
+            {"type": "Wait", "duration": slot(0.05)},
+            stroke({"op": "remove", "cell": [-1, 4, 6]}),
+        ]),
+        ("Return to start", "R", [{"type": "GoTo", **dict(zip("xyz", map(slot, spawn)))}]),
+        ("Undo stroke", "U", [run("voxel_history", "undo")]),
+        ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+    ]
+
+
 def display_actions(sh, script):
     sh("create-variable", name="Target", scope="actor")
     aim = op("PluginRead", PLUGIN, "voxel_display_surface", -0.5, 2.125, 4.5, 0, 0, -1, 8,
@@ -441,6 +466,13 @@ def make(process, args):
     if args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
+    if args.support:
+        settings.update(persistent=False, stream_center=[-0.5, 6, 6.5], edits=[
+            "fill -26 0 -8 15 0 9 grass",
+            "fill -26 4 -8 15 4 9 wood",
+            "fill -3 5 -6 1 9 -6 stone",
+            "fill -3 8 -5 1 8 -2 stone",
+        ])
     if args.display:
         settings.update(save_slot="display", edits=[
             "fill -10 0 -8 9 0 8 grass",
@@ -474,6 +506,8 @@ def make(process, args):
     spawn = [1.5, 2.08, 4.5] if args.lift else [-0.5, 2.08, 6.5]
     if args.gates:
         spawn[0] = 2.5
+    if args.support:
+        spawn[1] = 6.08
     sh("set-actor-placement", actorId=actor, placement={"position": spawn})
     sh("add-plugin-component", actorId=actor, component=f"{PLUGIN}/viewer", payload={})
     sh("select-actor", actorId=actor)
@@ -570,6 +604,8 @@ def make(process, args):
         bindings = lift_actions()
     if args.display:
         bindings = display_actions(sh, script)
+    if args.support:
+        bindings = support_actions(spawn)
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -613,6 +649,7 @@ def main():
     parser.add_argument("--stamps", action="store_true", help="Preview and place a rotated arch across a seam")
     parser.add_argument("--lift", action="store_true", help="Build and ride a powered dockside lift")
     parser.add_argument("--display", action="store_true", help="Check collider and upload receipts at a seam")
+    parser.add_argument("--support", action="store_true", help="Compare the camera and capsule during cuts")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -622,6 +659,10 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.support and any((args.control, args.grove, args.gates, args.chart, args.lan, args.bridge,
+                             args.lighting, args.scanner, args.survey, args.ticks, args.markers,
+                             args.stamps, args.lift, args.display)):
+        parser.error("The floor test needs its own project: omit other fixture modes")
     if args.display and any((args.control, args.grove, args.gates, args.chart, args.lan, args.bridge,
                              args.lighting, args.scanner, args.survey, args.ticks, args.markers,
                              args.stamps, args.lift)):

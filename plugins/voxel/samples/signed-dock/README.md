@@ -185,6 +185,40 @@ has cleared both physics and the renderer, I finds the roof. U restores
 the corner and Y repeats the cut. Save and reopen to check which surface
 remains. Repeat in a standalone game with a fresh profile.
 
+## Check support during edits
+
+Create two new projects with `--support --camera first` and
+`--support --camera third`. Neither saves the edits. Launch the editor
+or exported game with these environment variables. Use a fresh output
+path per run.
+
+```sh
+export BLOCKLOOM_PROFILE_MESHES=/tmp/cuts.jsonl
+export BLOCKLOOM_PROFILE_VSYNC=1
+export BLOCKLOOM_PROFILE_WARMUP=1
+export BLOCKLOOM_PROFILE_SECONDS=120
+export BLOCKLOOM_PROFILE_PASSES=0
+```
+
+1. Wait four seconds on the upper deck. Tap K, L, J and I in order.
+   They cut the floor at x = -24, -7, 6 and 0. Tap U four times.
+2. Hold W and tap K, L, J and I again before reaching the wall.
+   Release W at the wall. Jump once to hit the low ceiling and land.
+3. Press R to return. Wait for the player to settle. H cuts one block
+   underfoot. The capsule should catch the rim of the hole. Wait one
+   second, press U and return with R.
+4. Press X to clear the path around the block. Wait for the deck to
+   settle, then press H. Land on the lower floor. Press U, then R.
+   Wait again. Hold the up arrow for a quarter second. It moves forward and cuts
+   the block 0.05 seconds into the walk.
+
+Leave a few frames between taps. Run `python3 check_support.py /tmp/cuts.jsonl`
+after closing. For a timing control, repeat with O in place of every
+edit key including U, and W in place of the up arrow. Keep jump and R
+unchanged. Pass that second file with `--control /tmp/control.jsonl` to compare the approach to
+the wall. The checker reads the fixed capsule, its drawn position and
+the camera independently.
+
 ## Check navigation after a cut
 
 Use `--bridge` and stay at the starting view. Press H to send the gold

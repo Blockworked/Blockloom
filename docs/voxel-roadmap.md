@@ -27,6 +27,55 @@ normals and a consumed pending move.
 These cases exercise fixed physics. Measure rendered eye movement separately
 from the capsule and controller velocity.
 
+### First and third person on the signed dock
+
+The [support route](../plugins/voxel/samples/signed-dock/README.md#check-support-during-edits)
+records capsule position, interpolated height, eye height, velocity and
+cell revision separately. Linux GPUI and the exported player used
+VOXEL `5802e75d7618` and player `ffbe554aebf6` (SHA-256 prefixes).
+The four checks used both cameras and a fresh start for each run.
+
+Nearby cuts during standing and walking kept every sample grounded.
+Within each interval, capsule height varied by at most 0.00084 units.
+Drawn height and eye height each varied by at most 0.00078. The wall
+stopped the capsule near z = -4.42 and the ceiling limited the jump to
+about y = 6.92. A single hole caught the rim at y = 5.794. Once X made
+room for the capsule, losing the last support produced a first observed
+drop of 0.002725 and a landing near y = 2.080, both from rest and at
+5 units per second. The first airborne sample came three trace ticks
+after the edit revision in all eight falls. Use the fixed tests below
+to check the exact step of collider replacement.
+
+The table gives p95 / p99 in milliseconds on a private 60 Hz Vulkan
+display. Each entry is the median of three 6.25 second approaches
+aligned to the first step. Each edited approach includes four standing
+cuts, four undos and four walking cuts. The control keeps the movement
+and key timing. This window ends before testing the falls.
+
+| Mode | Frame, control | Frame, edits | Fixed, control | Fixed, edits |
+| --- | ---: | ---: | ---: | ---: |
+| First, Play | 17.60 / 18.32 | 18.00 / 21.05 | 1.05 / 1.40 | 1.27 / 1.70 |
+| First, export | 19.15 / 26.29 | 18.78 / 26.14 | 1.26 / 2.59 | 1.01 / 1.41 |
+| Third, Play | 17.74 / 18.53 | 17.99 / 20.81 | 1.20 / 1.60 | 1.04 / 1.37 |
+| Third, export | 18.25 / 24.52 | 18.53 / 23.41 | 0.99 / 1.58 | 1.17 / 1.40 |
+
+All 12 seam cuts in Play took over 20 ms. The mean for nearby terrain
+work on those frames was 4.25 ms, including 0.36 ms inside the mesher.
+Neither of the next two frames reached 20 ms in Play. The exported
+game had more variable frame times even on the control.
+
+### Skyvault floor
+
+Two private copies of the same Skyvault scene compared the 675 terrain
+edits with solid VOXEL collision against the project's 184 invisible
+boxes with terrain collision disabled. GPUI and the Linux export used
+adapter `03e6539e759f` and player `f4501be8b30e`. Each walked from
+z = 80.5 through 64 to below 59, jumped in place, then walked back past
+65. Every moving sample was grounded with zero vertical velocity.
+Capsule height ranged from 11.9772 to 11.9950 on terrain and 12.0000
+to 12.0139 on boxes. Each stationary jump passed y = 13. The original
+project's eleven files matched their starting hashes.
+
 ## Streamed collision
 
 ```sh
