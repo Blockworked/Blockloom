@@ -129,11 +129,11 @@ impl Panels {
         };
         let palette_limits = (190., (code - 180.).clamp(190., 600.));
         let palette = if code >= 370. && ws.palette.unwrap_or(!both || code >= 560.) {
+            // Fit “When Space pressed” on one line when there is also room
+            // for a script beside it. Keep the user's own divider position.
+            let default_palette = (code * 0.45).round().max((code - 292.).min(296.)).min(304.);
             palette.width(
-                ws.layout
-                    .widths
-                    .palette
-                    .unwrap_or_else(|| (code * 0.45).round().min(304.)),
+                ws.layout.widths.palette.unwrap_or(default_palette),
                 palette_limits.0,
                 palette_limits.1,
             )
@@ -1561,6 +1561,17 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn laptop_palette_fits_the_key_event_and_respects_a_saved_width() {
+        let mut ws = Workspace::default();
+        let p = Panels::new(1120., 760., &ws, &Default::default(), &|_| true);
+        assert!(p.palette >= 296. && p.canvas >= 292.);
+        ws.layout.widths.palette = Some(248.);
+        let resized = Panels::new(1120., 760., &ws, &Default::default(), &|_| true);
+        assert_eq!(resized.palette, 248.);
+        assert_eq!(p.code, resized.code);
+    }
+
     #[test]
     fn a_wide_split_fits_an_event_and_its_inputs_beside_the_palette() {
         let ws = Workspace {

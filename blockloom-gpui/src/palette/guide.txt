@@ -2,7 +2,7 @@ WhenStarted|Runs once when you press Play. Snap actions underneath, like “say 
 WhenSceneStarts|Runs each time you enter this scene, including the first scene when you press Play.|level load begin
 WhenSceneEnds|Runs just before you leave this scene. Use it to save progress.|level unload exit
 WhenCloned|Runs inside each new copy of this actor. Put the copy's first actions here.|spawn duplicate
-WhenKeyPressed|Click the key to change it. Runs once per key press. For continuous movement, use “key held?” inside a forever loop.|keyboard space arrow input jump|when key,keyboard,key pressed,press a key,space bar,when space pressed,arrow keys
+WhenKeyPressed|Click the key to change it. Runs once per key press. For continuous movement, use “key held?” inside a forever loop.|keyboard space arrow input jump|when key,keyboard,key pressed,press a key,when a key is pressed,when key pressed,when pressed,space bar,when space pressed,arrow keys
 WhenActionPressed|Runs when a control such as Jump is pressed. Set up controls in Project settings.|bind input keyboard button|action pressed,input action
 WhenTouched|Runs when a finger touches the screen.|tap mobile phone touchscreen|touch,tap
 WhenClicked|Runs when you click this actor.|mouse tap click object|click,click actor,mouse click,when clicked

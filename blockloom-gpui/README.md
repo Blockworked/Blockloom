@@ -476,7 +476,7 @@ hexagonal block into the slot.
 Click **Space** or its arrow in **When Space pressed**. Search for a key
 or click **Record a key** and press it. This also works in **Key held?**.
 Escape cancels recording. To use Escape, select it in the list. You can
-also search Blocks for "when E pressed" or "hold Ctrl". In a dropdown,
+also search Blocks for "when E is pressed" or "hold Ctrl". In a dropdown,
 a check marks the current value. Use the arrow keys to highlight a
 different option and Enter to choose it.
 Use the arrow next to a name to pick from your project. You can still

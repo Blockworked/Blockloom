@@ -1051,8 +1051,9 @@ QtObject {
     ].concat(pluginBlocks.length ? [{ id: "plugins", name: "Plugins", icon: "plug-zap" }] : [])
     // Every block and reporter once, in the order each category shows them.
     readonly property var baseSections: [
-        { category: "events", title: "Starting", items: ["WhenStarted", "WhenSceneStarts", "WhenSceneEnds", "WhenCloned"] },
-        { category: "events", title: "Input", items: ["WhenKeyPressed", "WhenActionPressed", "WhenTouched", "WhenClicked"] },
+        { category: "events", title: "Starting", items: ["WhenStarted"] },
+        { category: "events", title: "Input", items: ["WhenKeyPressed", "WhenClicked", "WhenTouched", "WhenActionPressed"] },
+        { category: "events", title: "Scenes and clones", items: ["WhenSceneStarts", "WhenSceneEnds", "WhenCloned"] },
         { category: "events", title: "Messages", items: ["WhenMessage", "Broadcast"] },
         { category: "events", title: "In the world", items: ["WhenCollision", "WhenEnterRoom", "WhenWeather", "WhenSprouts", "WhenQualityDrops", "WhenParticles", "WhenMotor", "WhenAnimationEnds", "WhenAnimationMarker"] },
         { category: "events", title: "Cutscenes", items: ["WhenCutsceneSignal", "WhenCutsceneEnds"] },

@@ -82,7 +82,10 @@ fn build(three_d: bool) -> Goals {
                 &[
                     &format!("when {name}"),
                     &format!("when i press {name}"),
+                    &format!("when i press the {name} key"),
                     &format!("when {name} pressed"),
+                    &format!("when {name} is pressed"),
+                    &format!("when {name} key is pressed"),
                     &format!("when {name} key pressed"),
                     &format!("press {name}"),
                     &format!("{name} key"),
@@ -94,6 +97,7 @@ fn build(three_d: bool) -> Goals {
                 &[
                     &format!("hold {name}"),
                     &format!("holding {name}"),
+                    &format!("while {name} is held"),
                     &format!("{name} held"),
                 ],
                 json!({"op":"KeyDown","args":[text(key)]}),
@@ -320,6 +324,13 @@ mod tests {
             };
             let presets = config.search_presets.as_ref();
             assert_eq!(presets["when e pressed"]["key"], "e");
+            assert_eq!(presets["when e is pressed"]["key"], "e");
+            assert_eq!(presets["when i press the space key"]["key"], "space");
+            assert_eq!(
+                presets["when right arrow key is pressed"]["key"],
+                "right arrow"
+            );
+            assert_eq!(presets["while ctrl is held"]["args"][0]["value"], "control");
             assert_eq!(presets["press 3"]["key"], "3");
             assert_eq!(presets["when ctrl"]["key"], "control");
             assert_eq!(presets["holding spacebar"]["args"][0]["value"], "space");
