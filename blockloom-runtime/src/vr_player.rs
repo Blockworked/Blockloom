@@ -89,7 +89,36 @@ struct Walker {
 }
 
 #[derive(Resource, Default)]
-struct Walkers(BTreeMap<u8, Walker>);
+pub(crate) struct Walkers(BTreeMap<u8, Walker>);
+
+/// The only pairs that lose contact while a hand is closed.
+#[derive(Resource, Default)]
+pub(crate) struct HeldPairs(Vec<(String, String)>);
+
+impl HeldPairs {
+    pub fn items<'a>(&'a self, player: &'a str) -> impl Iterator<Item = &'a String> {
+        self.0
+            .iter()
+            .filter(move |(p, _)| p == player)
+            .map(|(_, i)| i)
+    }
+
+    pub fn holds(&self, player: &str, item: &str) -> bool {
+        self.items(player).any(|i| i == item)
+    }
+}
+
+pub(crate) fn held_pairs(walkers: Res<Walkers>, held: Res<HeldNow>, mut pairs: ResMut<HeldPairs>) {
+    pairs.0.clear();
+    for item in &held.0 {
+        // Both hands on one object always belong to the same seat.
+        if let Some(((seat, _), _)) = item.hands.first()
+            && let Some(player) = walkers.0.get(seat)
+        {
+            pairs.0.push((player.actor.clone(), item.actor.clone()));
+        }
+    }
+}
 
 /// The actors headsets play now, and how the sticks drive each one's motor.
 #[derive(Resource, Default)]
@@ -120,6 +149,7 @@ impl Drives {
 pub(crate) fn register_simulation(app: &mut App) {
     app.init_resource::<VrStands>()
         .init_resource::<Walkers>()
+        .init_resource::<HeldPairs>()
         .init_resource::<Drives>()
         .add_systems(
             FixedUpdate,

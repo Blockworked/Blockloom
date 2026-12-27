@@ -205,3 +205,61 @@ fn the_vr_starters_toys_come_when_called_and_the_bat_points_ahead() {
     let middle = game.place(&bat) - game.origin();
     assert!(middle.distance(up - Vec3::Z * 0.32) < 0.05, "{middle}");
 }
+
+#[test]
+fn a_held_crate_cannot_push_its_player() {
+    let mut game = starter(0.0, 0.0);
+    let item = game.named("Crate");
+    for _ in 0..60 {
+        game.tick(RESTING);
+    }
+    let start = game.origin();
+    let from = game.place(&item) - start;
+    let hold = |at: Vec3| Headset {
+        hand: at.to_array(),
+        grip: 1.0,
+        ..RESTING
+    };
+    game.tick(hold(from));
+    for i in 1..=60 {
+        game.tick(hold(from.lerp(Vec3::Y * 0.2, i as f32 / 60.0)));
+    }
+    for i in 1..=90 {
+        game.tick(hold(Vec3::Y * (0.2 + i as f32 * 0.005)));
+    }
+    let moved = game.origin() - start;
+    assert!(
+        game.app
+            .world()
+            .resource::<crate::grab::HeldNow>()
+            .actors()
+            .any(|id| id == item)
+    );
+    assert!(moved.length() < 0.03, "{moved:?}");
+    assert!((game.place(&item) - start - Vec3::Y * 0.65).length() < 0.05);
+
+    // The same sweep should hit the crate only after the grip opens.
+    let ahead = Vec3::new(0.0, 0.55, 0.9);
+    for _ in 0..20 {
+        game.tick(hold(ahead));
+    }
+    let sweep = |game: &mut Game| {
+        use bevy::ecs::system::RunSystemOnce;
+        let player = game.player.clone();
+        game.app
+            .world_mut()
+            .run_system_once(move |access: crate::controller::ControllerAccess| {
+                access.scope(0, || {
+                    blockloom_core::physics::controller::probe_move(&player, [0.0, 0.0, 1.2])
+                        .unwrap()[2]
+                })
+            })
+            .unwrap()
+    };
+    assert!(sweep(&mut game) > 1.15);
+    game.tick(Headset {
+        grip: 0.0,
+        ..hold(ahead)
+    });
+    assert!(sweep(&mut game) < 0.6);
+}

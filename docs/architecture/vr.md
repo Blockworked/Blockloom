@@ -383,6 +383,11 @@ tracking, a disabled or detached component, or a deleted actor drops it
 without a throw. A held child of another actor is placed in its parent's
 frame.
 
+While a player holds an actor, it cannot push them or carry them as a platform.
+After each grab step, `vr_player::held_pairs` matches held actors to the player
+body for their seat. Controller sweeps, platform carry and Rapier contacts skip
+that pair until release. Physics holds still collide with scenery and other players.
+
 **Both hands on one actor** (`other_hand`). `Takes` moves it to the second hand
 and is what a game gets without asking. `Steers` keeps it in the first and turns
 it towards the second: a rifle, a bat, a broom. `Shares` carries it midway

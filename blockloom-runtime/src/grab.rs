@@ -204,7 +204,7 @@ pub(crate) fn register_simulation(app: &mut App) {
         .init_resource::<HeldNow>()
         .add_systems(
             FixedUpdate,
-            (reach, step, worn::wear)
+            (reach, step, crate::vr_player::held_pairs, worn::wear)
                 .chain()
                 .in_set(crate::simulation::SimStep::ApplyEffects)
                 .after(crate::physics_install::d3::apply_forces)

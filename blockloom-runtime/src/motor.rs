@@ -315,8 +315,12 @@ pub fn drive_motors(
             MoveSpace::Camera => seat_yaw.or(facing.1).or(camera_yaw).unwrap_or(own_yaw),
         };
         let before_support = motor::support_of(&actor);
+        // The rider may have picked up their platform since the last sweep.
         let info = carry_of(
             &actor,
+            before_support
+                .as_deref()
+                .filter(|id| !access.holds(&actor, id)),
             global.translation(),
             &engine,
             &transforms,
@@ -516,6 +520,7 @@ fn support_pose(
 /// replacement or aliased turn is a discontinuity, not a ride.
 fn carry_of(
     actor: &str,
+    support: Option<&str>,
     at: Vec3,
     engine: &Engine,
     transforms: &Poses,
@@ -531,11 +536,11 @@ fn carry_of(
     dt: f32,
 ) -> CarryInfo {
     let teleport = 5.0 * engine.project.world.mode.units_per_metre();
-    let Some(support) = motor::support_of(actor) else {
+    let Some(support) = support else {
         carried.remove(actor);
         return CarryInfo::default();
     };
-    let Some(now_pose) = support_pose(&support, engine, transforms, decks) else {
+    let Some(now_pose) = support_pose(support, engine, transforms, decks) else {
         carried.remove(actor);
         return CarryInfo::default();
     };
@@ -607,7 +612,7 @@ fn carry_of(
         });
     }
     if let Some(entity) = now_pose.entity
-        && let Some(belt) = engine.actor(&support).and_then(|a| a.components.conveyor())
+        && let Some(belt) = engine.actor(support).and_then(|a| a.components.conveyor())
     {
         let yaw = transforms
             .get(entity)
@@ -623,7 +628,7 @@ fn carry_of(
     carried.insert(
         actor.to_string(),
         CarriedPose {
-            support,
+            support: support.to_owned(),
             entity: now_pose.entity,
             position: now_pose.position,
             rotation: now_pose.rotation,

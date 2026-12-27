@@ -870,3 +870,37 @@ fn a_player_with_smooth_turning_keeps_their_settings_from_the_menu() {
     assert_eq!(play.sticks.unwrap().turn, TurnMode::Smooth);
     blockloom_core::vr_player::reset();
 }
+
+#[test]
+fn held_physics_props_pass_through_their_owner_but_stop_at_walls() {
+    let mut actor = player(None);
+    actor.components.remove("CharacterMotor");
+    actor.components.remove("CharacterController");
+    actor.components.set_physics(Physics {
+        body: BodyKind::Dynamic,
+        lock_rotation: true,
+        ..default()
+    });
+    let mut toy = block("toy", [0.0, 1.2, -0.6], [0.2; 3]);
+    toy.components.set_physics(Physics {
+        body: BodyKind::Dynamic,
+        gravity_scale: 0.0,
+        ..default()
+    });
+    toy.components.insert(ActorComponent::Grabbable {
+        grabbable: default(),
+    });
+    let wall = block("wall", [0.0, 1.0, 0.9], [2.0, 2.0, 0.2]);
+    let mut game = Game::new(actor, vec![toy, wall]);
+    let start = game.body();
+    for i in 0..=80 {
+        game.tick(Headset {
+            hand: [0.0, 1.2, -0.6 + i as f32 * 0.02],
+            grip: 1.0,
+            ..RESTING
+        });
+    }
+    let z = game.place("toy").z;
+    assert!((0.65..0.75).contains(&z), "{z}");
+    assert!(game.body().distance(start) < 0.03, "{}", game.body());
+}

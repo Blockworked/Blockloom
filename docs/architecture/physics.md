@@ -226,6 +226,9 @@ and `remove-character-controller`.
   compiled logic or a script can move a controller where it already asks queries.
   Fixed obstacles the controller meets fire `Event::Collision` (Enter, Stay, Exit by
   move); moving bodies are left to the contact lifecycle.
+  A VR player's sweeps and ground probes exclude what they hold, including child
+  colliders on the held body. The 3D contact hook filters the same pair on
+  grabbable bodies. See [Holding things](vr.md#holding-things).
 - **Blocks**: `ControllerMove` (mode Move or Simple, x y z) and `SetController`
   (property, value) are both `Action::Controller { op, vector }`, `Effect::Controller`,
   `Act::Controller` (`ACT_CONTROLLER` 125 in the logic ABI, 103 in the script ABI) and
