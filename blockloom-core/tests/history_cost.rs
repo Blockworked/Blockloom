@@ -348,13 +348,9 @@ fn the_open_actor_is_the_size_the_study_names() {
     assert_eq!(project.actors.len(), 10);
 }
 
-// Recorded on the control build (blockstitch with plain strands). A change
-// here means the workload or the documents it produces changed. Re-recorded
-// when a scene's interface became a UI v2 tree (study 091), which changes
-// every project's JSON, and again when the 2D bounce light and the stepped
-// cloud dials added saved settings to every project, for the VR edge setting,
-// and for the Android headset setting.
-const EXPECTED: u64 = 0xc2f7_b075_3490_4c41;
+// Includes the Sfx reverb bus, Android headset flag and VR graphics defaults.
+// Omitting just those XR fields reproduces the non-XR control.
+const EXPECTED: u64 = 0x9bab_4ca4_8d1e_1cbd;
 
 #[test]
 fn workload_projects_match_the_control_byte_for_byte() {

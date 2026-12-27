@@ -1,11 +1,12 @@
 //! Keep the chooser inside its pane so the native game surface cannot cover it.
+mod layout;
 use super::{Control, ControlEvent, Field, Kit, StitchControl, frame, rows, text};
 use crate::assets::{
     Drag,
     references::{accepts, files},
 };
-use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::property_form::{PropertyEdit, StitchPropertyForm};
+use blockstitch_gpui::{access::AccessNode, dropdown, list_scroll::ListScroll};
 use blockstitch_view::{
     controls::Slider,
     definition::COLOR_PRESETS,
@@ -14,14 +15,22 @@ use blockstitch_view::{
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 fn label(field: &Value, index: usize) -> &str {
+    let key = text(&field["options"][index]);
     field["labels"][index]
         .as_str()
-        .unwrap_or_else(|| text(&field["options"][index]))
+        .or_else(|| field["ui"]["option_labels"].get(key)?.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(match (key, text(&field["type"])) {
+            ("", "actor") => "Nothing",
+            ("", _) => "None",
+            _ => key,
+        })
 }
 
 fn display(field: &Value, value: &str) -> String {
@@ -105,8 +114,17 @@ pub(crate) fn form(
             let value = text(&target.value);
             let name = display(&target.field, value);
             let accent = kit.c("accent");
+            let region = Rc::new(Cell::new(Bounds::default()));
+            let measured = region.clone();
             let mut row = div()
                 .id(SharedString::from(target.key()))
+                .relative()
+                .child(
+                    canvas(|_, _, _| (), move |bounds, _, _, _| measured.set(bounds))
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
                 .size_full()
                 .flex()
                 .items_center()
@@ -151,7 +169,7 @@ pub(crate) fn form(
             .child(frame::icon(&kit, "chevron-down", 14., "textDim"))
             .on_click(move |_, window, cx| {
                 picker.update(cx, |picker, cx| {
-                    picker.open(&field, &value, edit.clone(), window, cx)
+                    picker.open(&field, &value, edit.clone(), region.get(), window, cx)
                 });
             })
         });
@@ -219,6 +237,9 @@ fn set_channel(value: &str, index: usize, number: u8) -> String {
 }
 
 struct Active {
+    trigger: Bounds<Pixels>,
+    search: bool,
+    label_width: f32,
     edit: PropertyEdit,
     previous: Option<FocusHandle>,
     field: Value,
@@ -240,7 +261,11 @@ impl Active {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.search.contains(&wanted))
+            .filter(|(_, row)| {
+                wanted
+                    .split_whitespace()
+                    .all(|word| row.search.contains(word))
+            })
             .map(|(i, _)| i)
             .collect();
         self.selected = self
@@ -278,7 +303,7 @@ impl Active {
 }
 
 pub(crate) struct Picker {
-    compact: bool,
+    pane: Rc<Cell<Bounds<Pixels>>>,
     kit: Rc<Kit>,
     root: PathBuf,
     active: Option<Active>,
@@ -288,16 +313,9 @@ impl Picker {
     pub(crate) fn new(kit: Rc<Kit>, state: &Value) -> Self {
         Self {
             kit,
-            compact: false,
+            pane: Default::default(),
             root: text(&state["project_path"]).into(),
             active: None,
-        }
-    }
-
-    pub(crate) fn inspector(kit: Rc<Kit>, state: &Value) -> Self {
-        Self {
-            compact: true,
-            ..Self::new(kit, state)
         }
     }
 
@@ -306,10 +324,16 @@ impl Picker {
         field: &Value,
         value: &str,
         edit: PropertyEdit,
+        trigger: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.as_ref().is_some_and(|a| a.trigger == trigger) {
+            self.close(None, window, cx);
+            return;
+        }
         let kind = text(&field["type"]);
+        let search = matches!(kind, "color" | "asset") || rows(&field["options"]).len() >= 10;
         let placeholder = match kind {
             "color" => "#RRGGBB or #RRGGBBAA".to_owned(),
             "actor" => "Search actors".to_owned(),
@@ -329,7 +353,8 @@ impl Picker {
                     },
                     enabled: true,
                     placeholder_text: placeholder.clone(),
-                    font_size: Some(12.),
+                    font_size: Some(13.),
+                    left_padding: (kind != "color").then_some(31.),
                     ..Default::default()
                 }),
                 self.kit.clone(),
@@ -337,7 +362,6 @@ impl Picker {
                 cx,
             );
             input.set_accessible_name(Some(placeholder), cx);
-            input.size = Some((if self.compact { 104. } else { 158. }, 28.));
             input
         });
         cx.subscribe_in(
@@ -375,12 +399,19 @@ impl Picker {
             },
         )
         .detach();
-        let entries = rows(&field["options"])
+        let entries: Vec<_> = rows(&field["options"])
             .iter()
             .enumerate()
             .map(|(i, v)| Entry::new(text(v).to_owned(), label(field, i)))
             .collect();
+        let label_width = entries
+            .iter()
+            .map(|entry| self.kit.painter().measure.advance(&entry.label, 13., 400) as f32)
+            .fold(0., f32::max);
         let mut active = Active {
+            trigger,
+            search,
+            label_width,
             edit,
             previous: window.focused(cx),
             field: field.clone(),
@@ -408,7 +439,6 @@ impl Picker {
                         window,
                         cx,
                     );
-                    control.size = Some((if self.compact { 116. } else { 136. }, 26.));
                     control.set_accessible_name(Some(CHANNELS[i].into()), cx);
                     control
                 });
@@ -479,7 +509,7 @@ impl Picker {
         let Some(active) = self.active.take() else {
             return;
         };
-        if let Some(value) = value {
+        if let Some(value) = value.filter(|value| *value != active.value) {
             active.edit.submit(value.into(), cx);
         }
         if let Some(focus) = active.previous {
@@ -493,7 +523,22 @@ impl Picker {
             return;
         };
         match event.keystroke.key.as_str() {
-            "escape" => self.close(None, window, cx),
+            "escape" | "tab" => self.close(None, window, cx),
+            "enter" | "space" if !active.search => {
+                let chosen = active.pick(active.selected);
+                self.close(chosen, window, cx);
+            }
+            key @ ("home" | "end") if !active.search && !active.matches.is_empty() => {
+                active.selected = if key == "home" {
+                    0
+                } else {
+                    active.matches.len() - 1
+                };
+                active
+                    .scroll
+                    .scroll_to_item(active.selected, ScrollStrategy::Nearest);
+                cx.notify();
+            }
             key @ ("up" | "down") if !active.matches.is_empty() => {
                 active.selected = if key == "up" {
                     active.selected.saturating_sub(1)
@@ -513,112 +558,157 @@ impl Picker {
     fn row(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let active = self.active.as_ref().unwrap();
         let row = &active.entries[active.matches[i]];
-        let hover = self.kit.c("hover");
+        let mut node = AccessNode::new(Role::ListBoxOption, row.label.clone());
+        node.selected = Some(row.value == active.value);
+        node.position = Some((i + 1, active.matches.len()));
+        // A raw ID is only useful for distinguishing duplicate labels.
+        let duplicate = row.label != row.value
+            && active
+                .entries
+                .iter()
+                .any(|other| row.label == other.label && row.value != other.value);
+        let detail = duplicate.then(|| {
+            div()
+                .max_w(relative(0.45))
+                .truncate()
+                .text_size(px(11.))
+                .text_color(self.kit.c("textDim"))
+                .child(row.value.clone())
+                .into_any_element()
+        });
         let value = row.value.clone();
-        div()
-            .id(("picker-option", i))
-            .w_full()
-            .h(px(28.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(5.))
-            .cursor_pointer()
-            .role(Role::Button)
-            .aria_label(row.label.clone())
-            .when(active.selected == i, |d| d.bg(self.kit.c("hover")))
-            .hover(move |s| s.bg(hover))
-            .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
-            .when(row.label != value, |d| {
-                d.child(
-                    div()
-                        .max_w(relative(0.5))
-                        .truncate()
-                        .text_color(self.kit.c("textDim"))
-                        .child(value.clone()),
-                )
-            })
-            .when(row.value == active.value, |d| {
-                d.child(frame::icon(&self.kit, "check", 14., "accent"))
-            })
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.close(Some(value.clone()), window, cx)),
-            )
+        let this = cx.entity().downgrade();
+        let selected = value.clone();
+        dropdown::row(
+            &self.kit,
+            node,
+            i,
+            row.label.clone(),
+            active.selected == i,
+            detail,
+        )
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            let _ = this.update(cx, |view, cx| {
+                view.close(Some(selected.clone()), window, cx)
+            });
+        })
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.close(Some(value.clone()), window, cx)),
+        )
     }
 }
 
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let area = self.pane.clone();
+        let base = div().absolute().top_0().left_0().size_full().child(
+            canvas(|_, _, _| (), move |b, _, _, _| area.set(b))
+                .absolute()
+                .size_full(),
+        );
         let Some(active) = &self.active else {
-            return div().absolute();
+            return base;
         };
         let kit = &self.kit;
         let kind = text(&active.field["type"]);
+        let color = kind == "color";
         let query = active.input.read(cx).text().unwrap_or_default();
-        let mut head = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(active.input.clone());
-        if kind == "color" {
-            if let Some(c) = hex(query.trim()) {
-                let value = c.to_owned();
-                head = head.child(swatch(kit, c)).child(
-                    frame::button(kit, "Apply", true)
-                        .h(px(28.))
-                        .px_2()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close(Some(value.clone()), window, cx)
-                        })),
-                );
+        let layout = layout::place(
+            self.pane.get(),
+            active.trigger,
+            active.matches.len(),
+            active.search,
+            color,
+            active.label_width,
+        );
+        let mut panel = dropdown::panel(kit, layout.width, layout.height)
+            .id("plugin-picker")
+            .absolute()
+            .left(px(layout.left))
+            .top(px(layout.top))
+            .overflow_hidden()
+            .gap(px(5.))
+            .role(if color { Role::Group } else { Role::ListBox })
+            .aria_label(label_of(&active.field))
+            .capture_key_down(cx.listener(Self::key))
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                // Let the same trigger toggle its own menu on click.
+                if this
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| !a.trigger.contains(&event.position))
+                {
+                    this.active = None;
+                    cx.notify();
+                }
+            }));
+        if active.search {
+            let reserve = match kind {
+                "color" => 120.,
+                "asset" => 70.,
+                _ => 35.,
+            };
+            let size = Some((
+                f64::from((layout.width - dropdown::FRAME - reserve).max(50.)),
+                34.,
+            ));
+            if active.input.read(cx).size != size {
+                active.input.update(cx, |input, cx| {
+                    input.size = size;
+                    cx.notify();
+                });
             }
-        } else if kind == "asset" {
-            head = head.child(
-                crate::workspace::tool(kit, "Clear asset", "trash-2", false, false).on_click(
-                    cx.listener(|this, _, window, cx| this.close(Some(String::new()), window, cx)),
-                ),
-            );
-        }
-        let title = label_of(&active.field);
-        head = head
-            .when(!self.compact, |head| {
-                head.child(
+            let mut head = div()
+                .h(px(34.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
-                        .px_1()
-                        .truncate()
-                        .text_color(kit.c("textDim"))
-                        .child(title),
-                )
-            })
-            .child(
+                        .child(active.input.clone())
+                        .when(!color, |field| {
+                            field.child(
+                                div()
+                                    .absolute()
+                                    .left(px(9.))
+                                    .top(px(10.))
+                                    .child(frame::icon(kit, "search", 14., "textDim")),
+                            )
+                        }),
+                );
+            if color {
+                if let Some(c) = hex(query.trim()) {
+                    let value = c.to_owned();
+                    head = head.child(swatch(kit, c)).child(
+                        frame::button(kit, "Apply", true)
+                            .h(px(28.))
+                            .px_2()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close(Some(value.clone()), window, cx)
+                            })),
+                    );
+                }
+            } else if kind == "asset" {
+                head = head.child(
+                    crate::workspace::tool(kit, "Clear asset", "trash-2", false, false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.close(Some(String::new()), window, cx)
+                        }),
+                    ),
+                );
+            }
+            head = head.child(
                 crate::workspace::tool(kit, "Cancel", "x", false, false)
                     .on_click(cx.listener(|this, _, window, cx| this.close(None, window, cx))),
             );
-        let mut panel = div()
-            .id("plugin-picker")
-            .absolute()
-            .left_0()
-            .top_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .gap_1()
-            .p_1()
-            .text_size(px(12.))
-            .bg(kit.c("panel"))
-            .text_color(kit.c("text"))
-            .on_key_down(cx.listener(Self::key))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.active = None;
-                cx.notify();
-            }))
-            .child(head);
+            panel = panel.child(head);
+        } else {
+            panel = panel.track_focus(&active.input.focus_handle(cx));
+        }
         if kind == "color" {
             let mut palette = div()
                 .id("plugin-swatches")
@@ -627,9 +717,9 @@ impl Render for Picker {
                 .flex_1()
                 .min_h_0()
                 .list_scroll_y(window, cx)
-                .gap_1();
+                .gap(px(4.));
             let old = hex(query.trim()).unwrap_or(&active.value);
-            let mut presets = div().flex().flex_none().flex_wrap().gap_1();
+            let mut presets = div().flex().flex_none().flex_wrap().gap(px(4.));
             for (i, c) in COLOR_PRESETS
                 .into_iter()
                 .chain(["#FFFFFF", "#000000"])
@@ -637,9 +727,22 @@ impl Render for Picker {
             {
                 let value = recolor(old, c);
                 let accent = kit.c("accent");
+                let selected = hex(&active.value).is_some_and(|v| v[..7].eq_ignore_ascii_case(c));
                 presets = presets.child(
                     swatch(kit, c)
                         .id(("preset", i))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |el| {
+                            let [r, g, b, _] = components(c).map(u32::from);
+                            let ink = if 299 * r + 587 * g + 114 * b > 135_000 {
+                                "#151515"
+                            } else {
+                                "#FFFFFF"
+                            };
+                            el.child(frame::icon(kit, "check", 14., ink))
+                        })
                         .role(Role::Button)
                         .aria_label(c)
                         .tab_index(0)
@@ -651,19 +754,30 @@ impl Render for Picker {
                         })),
                 );
             }
-            let mut sliders = div().flex().flex_none().flex_wrap().gap_2();
+            let mut sliders = div().flex().flex_col().flex_none().gap(px(8.));
             let values = components(old);
+            let size = Some((
+                f64::from((layout.width - dropdown::FRAME - 74.).max(48.)),
+                26.,
+            ));
             for (i, slider) in active.sliders.iter().enumerate() {
+                if slider.read(cx).size != size {
+                    slider.update(cx, |slider, cx| {
+                        slider.size = size;
+                        cx.notify();
+                    });
+                }
                 sliders = sliders.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(4.))
                         .child(div().w(px(40.)).child(CHANNELS[i]))
                         .child(slider.clone())
                         .child(
                             div()
                                 .w(px(26.))
+                                .text_right()
                                 .text_color(kit.c("textDim"))
                                 .child(values[i].to_string()),
                         ),
@@ -685,30 +799,35 @@ impl Render for Picker {
                 error.clone()
             } else if kind == "asset" && active.accept(&query).is_some() {
                 "Press Enter to use this project path.".to_owned()
+            } else if !active.search || query.trim().is_empty() {
+                if kind == "asset" {
+                    "No matching files in this project.".to_owned()
+                } else {
+                    "No choices available.".to_owned()
+                }
             } else {
                 "No matches. Try another search.".to_owned()
             };
             panel = panel.child(div().text_color(kit.c("textDim")).child(message));
         } else {
-            panel = panel.child(
-                div().flex_1().min_h_0().child(
-                    blockstitch_gpui::list_scroll::vertical_list(
-                        uniform_list(
-                            "plugin-values",
-                            active.matches.len(),
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|i| this.row(i, cx)).collect()
-                            }),
-                        ),
-                        &active.scroll,
-                        window,
-                        cx,
-                    )
-                    .size_full(),
-                ),
+            let rows = uniform_list(
+                "plugin-values",
+                active.matches.len(),
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    range.map(|i| this.row(i, cx)).collect()
+                }),
             );
+            panel = panel.child(div().flex_1().min_h_0().child(dropdown::list(
+                rows,
+                &active.scroll,
+                active.matches.len(),
+                layout.list,
+                kit,
+                window,
+                cx,
+            )));
         }
-        div().absolute().top_0().left_0().size_full().child(panel)
+        base.child(panel)
     }
 }
 
@@ -720,6 +839,18 @@ mod tests {
     use crate::plugins::plugin_choices;
     use blockstitch_view::property_form::{Input, Step, Target, What, zero_of};
     use serde_json::json;
+
+    #[test]
+    fn shape_choices_use_plain_labels_in_the_picker_and_button() {
+        let field = json!({"type":"choice","options":["Rect","Tilemap","Image"],
+            "ui":{"option_labels":{"Rect":"Rectangle","Tilemap":"Tile map"}}});
+        assert_eq!(display(&field, "Rect"), "Rectangle");
+        assert_eq!(super::label(&field, 1), "Tile map");
+        assert_eq!(display(&field, "Image"), "Image");
+        let optional = json!({"type":"choice","options":["","Walk"]});
+        assert_eq!(display(&optional, ""), "None");
+        assert_eq!(super::label(&optional, 0), "None");
+    }
 
     #[test]
     fn nested_actor_and_sourced_choices_show_labels_and_write_ids() {

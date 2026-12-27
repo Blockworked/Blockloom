@@ -154,9 +154,12 @@ to keep. Reopen the project, check the startup scene and test Play and Build.
 ## Editor
 
 Choose **Create** to add an actor, drawing, model or scene. In **Code**,
-select an actor, then click **Add start block** or drag an event onto
-the canvas. Snap an action below it and click **Play**. **Stop** returns
-to scene editing. **Tools > Close game** ends the runtime.
+select an actor, then click **Add When Run** or drag an event onto
+the canvas. Snap an action below it and click **Play**. To see a complete
+script first, choose **Try a sample script**. Edit “Hello!” on the second
+block, then press **Play**. One Undo removes the example. Close the start
+panel with the X to work on an empty canvas. Switching actors resets it.
+**Stop** returns to scene editing. **Tools > Close game** ends the runtime.
 
 Switch between **Code**, **Game**, **Interface** and **Devices** with
 Ctrl+1 through Ctrl+4. Use **Split** or `Ctrl+\` to put Game beside Code.
@@ -334,17 +337,22 @@ Revert one field or all the selected actor's overrides. Applying to the
 prefab replaces the shared file and updates its other instances. Unpack
 keeps the entire instance as independent actors.
 
-With playback stopped, choose **Add component** in the Inspector and search
-by name or category. Click a plus to add a component. Expand an attached
-physics component to edit or remove it. Upgrade legacy physics before
-adding a Rigidbody or collider. A Rigidbody enables constraints.
-Click an existing component in the picker to edit it. The list reflects the scene dimension, with 2D
-lights and conveyor belts in 2D, and light probes and fracture in 3D.
-Open **Advanced** for nested properties such as environment overrides.
-Use the back arrow to choose another component or **Done** to return
-to the inspector. Additions, changes and removals support Undo.
+The Inspector keeps the actor's name and visibility above the settings.
+Expand **Transform** for position, rotation and size. In **Appearance**,
+choose **Shape** for color and dimensions. Each attached component has
+its own heading. Click it to show or hide the controls. You can have
+several sections open at once.
 
-Open **Appearance** beside Visible to change the actor's Look, set sprite
+With playback stopped, choose **Add component** at the bottom. Search
+for a name or what you want to do, such as "follow" or "jump". Click a
+result or use the arrow keys and Enter. New settings open in the Inspector.
+Search for an attached component to open its settings under **On this actor**.
+A 2D scene offers conveyor belts and 2D
+lights. A 3D scene offers light probes and fracture. Expand the existing
+**Physics body** to upgrade it before adding a Rigidbody or collider.
+A Rigidbody enables constraints. Additions, changes and removals support Undo.
+
+Use the other tabs under **Appearance** to set sprite
 effects, or edit animation clips and states. In **Clips**, add a clip and
 choose individual frame files or a sprite sheet. Set its rows, columns,
 first cell and count. Step through the preview or play it at the clip rate.
@@ -439,14 +447,44 @@ Choose **Make this a player** in the inspector and preview a preset for
 the scene's dimension. If Blockloom needs to change the actor's physics,
 review the changes and select **Convert physics** before applying them.
 Adjust the controller, motor and camera, then save a profile to reuse the
-setup on another actor.
+setup on another actor. In **Character motor**, use **Movement** for
+speed and **Jumping** for height and number of jumps. Open **Jump timing**
+to change how late a player can jump after leaving a ledge. Distances
+use pixels in 2D and metres in 3D.
 
 Use the scene name beside the panel toggles to switch scenes, create a 2D
 or 3D scene, rename, duplicate, choose the default or delete a scene.
 Stop playback before changing scenes. Each project keeps at least one scene.
 
-Select an actor, search for blocks, then drag one onto the canvas, a stack
-or a value slot. Drag a block back to the palette to remove it. Undo and
+Select an actor and search **Blocks** by name or by what you want to
+do. Try "walk", "change color", "teleport" or "score". Read the hint
+below a result or hover for more help. Search for "score" to make your
+first variable. Try "when left arrow" and then "move left" to make
+an actor move each time you press the left arrow. The block already has
+the direction and distance filled in. You can change either one.
+Drag events onto the canvas, actions below an event and
+rounded or pointed blocks into a matching input. You can also double-click
+a block or press Enter to add the first search result. A new action can
+connect to the bottom of a single visible script. With several scripts,
+drag to choose where it goes. If you placed an action first, click
+**Add start block** to run that stack when you press Play.
+
+Click an empty hexagon to pick a test. Try **Key held?** in **Wait until**
+to pause until the player holds the chosen key. You can also drag a
+hexagonal block into the slot.
+
+Click **Space** or its arrow in **When Space pressed**. Search for a key
+or click **Record a key** and press it. This also works in **Key held?**.
+Escape cancels recording. To use Escape, select it in the list. You can
+also search Blocks for "when E is pressed" or "hold Ctrl". In a dropdown,
+a check marks the current value. Use the arrow keys to highlight a
+different option and Enter to choose it.
+Use the arrow next to a name to pick from your project. You can still
+type a new name. Color fields accept a swatch or a hex value.
+Click **Mix** on a sound block for volume, pitch, looping and routing.
+You can set inputs before dragging a block or change them in the script.
+
+Drag a block back to the palette to remove it. Undo and
 redo apply to these edits. Right-click a block to duplicate, delete, cut,
 copy or annotate it. Paste on the canvas of any actor in the same project.
 Closing the project clears the block clipboard. Use Make a Block in
@@ -456,9 +494,13 @@ the palette before a drag or edited on the canvas afterward.
 In Data, make a variable, list or dictionary for the current actor or
 share it with every actor. Use the checkboxes to show collection cards.
 
-Run `node export-palette.mjs` after changing the Qt block groups, defaults
-or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
-The Rust vocabulary supplies instruction fields and 3D restrictions.
+Run `node export-palette.mjs` from this directory after changing the
+groups, defaults, input rows or sensing labels in `Blocks.qml`. Commit
+the refreshed `src/palette.json`. Update help and search terms in
+`src/palette/guide.txt` and exact requests in `src/palette/goals.rs`.
+The Rust vocabulary supplies the 3D restrictions.
+Run `node check-blockwork-parity.mjs /path/to/Blockwork` to compare the
+shared entries with Blockwork's catalog.
 Built-in reporter verbs keep their palette labels on the canvas. The Plugins
 category appears when an active package contributes blocks. Its event hats,
 statements and reporters use the package's labels and argument order.

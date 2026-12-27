@@ -2,7 +2,7 @@
 //! Only an open setup card owns controls or requests data from the worker.
 mod components;
 use super::{
-    Command, Control, ControlEvent, Field, Inspector, Selection, StitchControl, icon, physics::Part,
+    Command, Control, ControlEvent, Field, Inspector, Selection, StitchControl, physics::Part,
 };
 use blockloom_core::physics::presets::{PlayerPreset, PlayerProfile};
 use blockstitch_view::controls::{Check, Combo};
@@ -372,7 +372,17 @@ fn preview_text(choice: &Choice, preview: &Value) -> String {
     if matches!(choice, Choice::Profile(_)) {
         return "Uses the saved controller and any saved motor and camera. A saved camera moves the scene view to this actor.".into();
     }
-    let mut lines = Vec::new();
+    let Choice::Preset(preset) = choice else {
+        unreachable!()
+    };
+    let purpose = match preset {
+        PlayerPreset::Platformer2d => "Run left and right and jump between platforms.",
+        PlayerPreset::TopDown2d => "Move in any direction without falling or jumping.",
+        PlayerPreset::FirstPerson3d => "Walk and look through the character's eyes.",
+        PlayerPreset::ThirdPerson3d => "Move with a camera that follows behind you.",
+        PlayerPreset::TopDown3d => "Move across the ground with a view from above.",
+    };
+    let mut lines = vec![purpose.to_owned()];
     let steps = preview["steps"].as_array().into_iter().flatten();
     for (kind, verb) in [("Add", "Adds"), ("Replace", "Replaces")] {
         let parts: Vec<_> = steps
@@ -386,7 +396,7 @@ fn preview_text(choice: &Choice, preview: &Value) -> String {
                     "PlayerCamera" => "player camera",
                     "Camera" => "camera",
                     "Look" => "a basic shape",
-                    "Input" => s["detail"].as_str()?,
+                    "Input" => "keyboard and gamepad controls",
                     other => other,
                 })
             })
@@ -405,7 +415,18 @@ fn preview_text(choice: &Choice, preview: &Value) -> String {
 }
 
 impl Selection {
-    fn has(&self, kind: Kind) -> bool {
+    pub(super) fn player_additions(&self) -> impl Iterator<Item = Kind> + '_ {
+        Kind::ALL.into_iter().filter(|&kind| {
+            !self.has(kind)
+                && (kind != Kind::Controller || !self.physics.iter().any(|part| {
+                    matches!(part, Part::Rigidbody(spec) if spec["body_type"] == "Dynamic")
+                }))
+                && (kind != Kind::Motor || self.has(Kind::Controller))
+                && (kind != Kind::PlayerCamera || self.has(Kind::Camera))
+        })
+    }
+
+    pub(super) fn has(&self, kind: Kind) -> bool {
         self.physics
             .iter()
             .any(|c| matches!(c, Part::Player(k, _) if *k == kind))
@@ -413,6 +434,14 @@ impl Selection {
 }
 
 impl Inspector {
+    pub(super) fn open_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup.is_none()
+            && let Some(actor) = &self.selected
+        {
+            self.setup = Some(Setup::new(self, actor.id.clone(), window, cx));
+        }
+    }
+
     pub(super) fn player_controls(
         &self,
         mut body: Stateful<Div>,
@@ -422,7 +451,6 @@ impl Inspector {
             return body;
         };
         let kit = &self.kit;
-        let hover = kit.c("hover");
         let has_controller = actor.has(Kind::Controller);
         let title = if has_controller {
             "Player setup"
@@ -436,42 +464,14 @@ impl Inspector {
         };
         let hint = |text: String| div().flex_none().text_color(kit.c("textDim")).child(text);
         body = body.child(
-            div()
-                .flex_none()
-                .border_t_1()
-                .border_color(kit.c("borderSoft"))
-                .pt_1()
-                .child(
-                    div()
-                        .id("player-setup")
-                        .role(Role::Button)
-                        .aria_label(title)
-                        .tab_index(0)
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .h(px(28.))
-                        .cursor_pointer()
-                        .rounded(px(5.))
-                        .hover(move |s| s.bg(hover))
-                        .child(icon(
-                            kit,
-                            if self.setup.is_some() {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                        ))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.setup.take().is_none()
-                                && let Some(actor) = &this.selected
-                            {
-                                this.setup = Some(Setup::new(this, actor.id.clone(), window, cx));
-                            }
-                            cx.notify();
-                        })),
-                ),
+            self.section("player-setup", title, "gamepad-2", self.setup.is_some())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.setup.take().is_none() {
+                        this.open_player(window, cx);
+                        this.reveal_section("player-setup");
+                    }
+                    cx.notify();
+                })),
         );
         let Some(setup) = &self.setup else {
             return body;
@@ -487,9 +487,21 @@ impl Inspector {
                 .filter(|c| !c.is_empty())
             {
                 for conflict in conflicts {
-                    if let Some(change) = conflict["conversion"].as_str() {
-                        body = body.child(hint(format!("If converted, {change}.")));
-                    }
+                    let change = match conflict["component"].as_str() {
+                        Some("Body") => {
+                            "The character controller will replace this actor's physics body."
+                                .into()
+                        }
+                        Some("Rigidbody") => {
+                            "The Rigidbody will switch to Kinematic so the controller can move it."
+                                .into()
+                        }
+                        _ => format!(
+                            "If converted, {}.",
+                            conflict["conversion"].as_str().unwrap_or_default()
+                        ),
+                    };
+                    body = body.child(hint(change));
                 }
                 body = body.child(div().flex_none().child(setup.conversion.clone()));
             }
@@ -545,13 +557,7 @@ impl Inspector {
             _ => {}
         }
         let mut first = true;
-        for kind in Kind::ALL {
-            if actor.has(kind)
-                || kind == Kind::Motor && !has_controller
-                || kind == Kind::PlayerCamera && !actor.has(Kind::Camera)
-            {
-                continue;
-            }
+        for kind in actor.player_additions() {
             if first {
                 body = body.child(
                     div()

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
     let mut kit = Kit::new(cx, dark, None, vec![]);
+    kit.styled_choices = true;
     // Use the same extra Lucide paths as the Qt host.
     let source = include_str!("../../blockloom-qt/qml/Start.qml");
     let paths = source

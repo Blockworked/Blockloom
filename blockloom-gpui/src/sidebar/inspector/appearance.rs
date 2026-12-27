@@ -243,10 +243,14 @@ impl Inspector {
             return;
         }
         let form_width = (self.width - 24.).max(176.);
+        let Some(components) = &self.components else {
+            return;
+        };
         let form = cx.new(|_| {
-            StitchPropertyForm::new(
+            crate::plugins::picker::form(
+                &components.picker,
                 self.kit.clone(),
-                form::build(Tab::Look, &Value::Null, 0, self.three_d),
+                form::build(Tab::Look, &parts["Look"], 0, self.three_d),
                 form_width,
             )
         });
@@ -262,7 +266,7 @@ impl Inspector {
             parts,
             gait_warnings,
             terrain,
-            active: None,
+            active: Some(Tab::Look),
             index: 0,
             picture: None,
             overlay,
@@ -272,34 +276,22 @@ impl Inspector {
         cx.notify();
     }
 
+    pub(super) fn show_shape(&mut self, cx: &mut Context<Self>) {
+        self.open_appearance(Some(Tab::Look), cx);
+        self.reveal_section("appearance");
+    }
+
+    pub(super) fn show_animation(&mut self, cx: &mut Context<Self>) {
+        self.open_appearance(Some(Tab::Clips), cx);
+        self.reveal_section("appearance");
+    }
+
     fn open_appearance(&mut self, tab: Option<Tab>, cx: &mut Context<Self>) {
         if let Some(panel) = self.appearance.as_mut() {
             panel.active = tab;
             panel.index = 0;
             panel.refresh(self.three_d, cx);
         }
-    }
-
-    pub(super) fn appearance_toggle(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let open = self.appearance.as_ref()?.active.is_some();
-        Some(
-            crate::frame::button(&self.kit, "Appearance", false)
-                .h(px(26.))
-                .px_2()
-                .gap_1()
-                .text_size(px(12.))
-                .child(super::icon(
-                    &self.kit,
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_appearance((!open).then_some(Tab::Look), cx)
-                })),
-        )
     }
 
     fn choose_art(&self, key: String, cx: &mut Context<Self>) {
@@ -359,18 +351,27 @@ impl Inspector {
         .detach();
     }
 
+    pub(super) fn showing_shape(&self) -> bool {
+        self.appearance
+            .as_ref()
+            .is_none_or(|panel| panel.active == Some(Tab::Look))
+    }
+
     pub(super) fn appearance_controls(
         &self,
         mut body: Stateful<Div>,
-        without_render: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        if without_render {
-            body = body.children(self.appearance_toggle(cx));
-        }
         let Some(p) = &self.appearance else {
             return body;
         };
+        let open = p.active.is_some();
+        body = body.child(
+            self.section("appearance", "Appearance", "palette", open)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_appearance((!open).then_some(Tab::Look), cx)
+                })),
+        );
         let Some(tab) = p.active else { return body };
         let kit = &self.kit;
         let button = |label| {
@@ -381,8 +382,8 @@ impl Inspector {
         };
         let mut tabs = div().flex().flex_none().gap_1();
         for (section, label) in [
-            (Tab::Look, "Look"),
-            (Tab::Sprite, "Sprite"),
+            (Tab::Look, "Shape"),
+            (Tab::Sprite, "Effects"),
             (Tab::Clips, "Clips"),
             (Tab::States, "States"),
         ] {
@@ -419,31 +420,13 @@ impl Inspector {
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_art(key.clone(), cx)))
         };
         let source = p.source();
-        if tab == Tab::Look
-            && !p.terrain
-            && matches!(
-                (self.three_d, source["shape"].as_str()),
-                (false, Some("Rect" | "Circle"))
-                    | (true, Some("Cuboid" | "Sphere" | "Capsule" | "Plane"))
-            )
-        {
-            let label = if self.three_d {
-                "Build model for actor"
-            } else {
-                "Draw for actor"
-            };
-            let args = json!({"scope":p.scope, "model":self.three_d, "originalVisual":source});
-            body = body.child(button(label).on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(("_gpui_edit_art", args.clone()));
-            })));
-        }
         if p.parts["Look"]["shape"] == "Model" && tab == Tab::Clips {
             body = body.child(action("Read clips from model", "from_model"));
         }
         if source.is_null() {
             let label = match tab {
-                Tab::Look => "Add Look",
-                Tab::Sprite => "Add Sprite",
+                Tab::Look => "Add a shape",
+                Tab::Sprite => "Add sprite effects",
                 _ => "Add Animation",
             };
             return body.child(action(label, "add"));
@@ -516,8 +499,26 @@ impl Inspector {
         body = body
             .children(p.picture.clone())
             .child(div().flex_none().child(p.form.clone()));
+        if tab == Tab::Look
+            && !p.terrain
+            && matches!(
+                (self.three_d, source["shape"].as_str()),
+                (false, Some("Rect" | "Circle"))
+                    | (true, Some("Cuboid" | "Sphere" | "Capsule" | "Plane"))
+            )
+        {
+            let label = if self.three_d {
+                "Build model for actor"
+            } else {
+                "Draw for actor"
+            };
+            let args = json!({"scope":p.scope, "model":self.three_d, "originalVisual":source});
+            body = body.child(button(label).on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(("_gpui_edit_art", args.clone()));
+            })));
+        }
         if tab == Tab::Sprite {
-            body = body.child(action("Remove Sprite", "remove"));
+            body = body.child(action("Remove sprite effects", "remove"));
         }
         body.child(
             div()

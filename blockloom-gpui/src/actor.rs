@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
-use blockloom_core::{verbs, vocabulary::BLOCKS};
+use blockloom_core::verbs;
 use blockstitch_gpui::canvas::Document;
 use blockstitch_view::collections::{DictData, ListData};
 use blockstitch_view::comments::{Comment, Floating};
 use blockstitch_view::rows::{
-    Choice, Operator, Options, Piece, PieceIndex, Registry, Resolver, Row, Shape,
+    Choice, Operator, Options, Piece, PieceIndex, Registry, Resolver, Row,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -138,8 +138,21 @@ fn verb_row(spec: &verbs::VerbSpec) -> Option<Row> {
         let (arg, suffix) = tail.split_once('}')?;
         let i = spec.args.iter().position(|a| a.name == arg)?;
         let boolean = matches!(spec.args[i].ty, verbs::ArgType::Bool);
-        row.head
-            .push(slot(&format!("PluginArg:{i}"), "args", boolean, Some(i)));
+        let mut piece = slot(&format!("PluginArg:{i}"), "args", boolean, Some(i));
+        if let verbs::ArgType::Choice(names) = spec.args[i].ty
+            && let Piece::Value { options, .. } = &mut piece
+        {
+            *options = Some(Options::List(
+                names
+                    .iter()
+                    .map(|&s| Choice {
+                        value: s.into(),
+                        label: s.into(),
+                    })
+                    .collect(),
+            ));
+        }
+        row.head.push(piece);
         rest = suffix;
     }
     if !rest.trim().is_empty() {
@@ -176,162 +189,12 @@ fn verb_operator(spec: &verbs::VerbSpec, returns: verbs::Returns) -> Operator {
     }
 }
 
-// Qt exposes these blocks even though the shell vocabulary omits them.
-fn effect_rows(registry: &mut Registry) {
-    let label = |text: &str| label(text.into());
-    let input = |field, key| slot(field, key, false, None);
-    let dropdown = |key: &str, values: &[&str]| Piece::Dropdown {
-        key: key.into(),
-        index: None,
-        placeholder: None,
-        options: Options::List(
-            values
-                .iter()
-                .map(|&value| Choice {
-                    value: value.into(),
-                    label: match value {
-                        "DlssMode" => "DLSS mode".into(),
-                        "VrEdges" => "VR edges".into(),
-                        "VrMode" => "VR graphics mode".into(),
-                        "VrRefreshHz" => "VR refresh rate (Hz)".into(),
-                        _ => words(value),
-                    },
-                })
-                .collect(),
-        ),
-    };
-    let mut register = |ty: &str, icon: &str, head| {
-        registry.rows.insert(
-            ty.into(),
-            Row {
-                icon: Some(icon.into()),
-                shape: ty.starts_with("When").then_some(Shape::Header),
-                head,
-                ..Default::default()
-            },
-        );
-    };
-    register(
-        "WhenQualityDrops",
-        "gauge",
-        vec![label("WHEN QUALITY DROPS")],
-    );
-    register(
-        "WhenParticles",
-        "sparkles",
-        vec![
-            label("WHEN MY PARTICLES"),
-            dropdown("event", &["Spawn", "Die", "Collide"]),
-        ],
-    );
-    register(
-        "WhenGrabbed",
-        "hand",
-        vec![
-            label("WHEN I'M"),
-            dropdown("phase", &["Grabbed", "Released", "InReach", "OutOfReach"]),
-            label("IN VR"),
-        ],
-    );
-    register(
-        "SetRenderSetting",
-        "gauge",
-        vec![
-            label("set"),
-            dropdown(
-                "setting",
-                &[
-                    "Quality",
-                    "ResolutionScale",
-                    "Upscaler",
-                    "DlssMode",
-                    "VrEdges",
-                    "VrMode",
-                    "VrRefreshHz",
-                ],
-            ),
-            label("to"),
-            input("RenderSettingValue", "value"),
-        ],
-    );
-    register(
-        "BurstParticles",
-        "sparkles",
-        vec![
-            label("burst"),
-            input("ParticleCount", "count"),
-            label("particles"),
-        ],
-    );
-    register(
-        "SetEmitterDial",
-        "sliders-horizontal",
-        vec![
-            label("set emitter"),
-            dropdown(
-                "dial",
-                &[
-                    "Rate",
-                    "Lifetime",
-                    "Speed",
-                    "Spread",
-                    "Gravity",
-                    "SizeStart",
-                    "SizeEnd",
-                    "Max",
-                ],
-            ),
-            label("to"),
-            input("EmitterValue", "value"),
-        ],
-    );
-    register(
-        "SetTrailEnabled",
-        "wind",
-        vec![
-            label("trail enabled"),
-            dropdown("enabled", &["true", "false"]),
-        ],
-    );
-    register(
-        "SetEmitterPlaying",
-        "play",
-        vec![
-            label("particles playing"),
-            dropdown("playing", &["true", "false"]),
-        ],
-    );
-    register(
-        "Fracture",
-        "hammer",
-        vec![label("fracture"), input("FractureTarget", "target")],
-    );
-    for (ty, icon, title, amount) in [
-        ("Splash", "droplets", "splash at", "strength"),
-        ("PuffSmoke", "cloud", "puff smoke at", "density"),
-    ] {
-        register(
-            ty,
-            icon,
-            vec![
-                label(title),
-                label("x"),
-                input("FxX", "x"),
-                label("y"),
-                input("FxY", "y"),
-                label("z"),
-                input("FxZ", "z"),
-                label("radius"),
-                input("FxRadius", "radius"),
-                label(amount),
-                input("FxStrength", "strength"),
-            ],
-        );
-    }
+#[cfg(test)]
+pub fn registry() -> Rc<Registry> {
+    registry_for(Default::default())
 }
 
-/// Register once per host. Blockstitch resolves custom calls from Document.definitions.
-pub fn registry() -> Rc<Registry> {
+pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
     let mut registry = Registry::default();
     blockloom_core::value::register_blockloom_operators();
     for descriptor in blockloom_core::value::host_operator_descriptors() {
@@ -348,117 +211,7 @@ pub fn registry() -> Rc<Registry> {
             }),
         );
     }
-    effect_rows(&mut registry);
-    for (event, verb) in [("WhenPlayerJoins", "JOINS"), ("WhenPlayerLeaves", "LEAVES")] {
-        registry.rows.insert(
-            event.into(),
-            Row {
-                shape: Some(Shape::Header),
-                head: vec![
-                    label("WHEN PLAYER".into()),
-                    Piece::Text {
-                        key: "player".into(),
-                        index: None,
-                        placeholder: Some("any".into()),
-                        min_width: Some(36.0),
-                        max_width: None,
-                    },
-                    label(verb.into()),
-                ],
-                ..Row::default()
-            },
-        );
-    }
-    for spec in BLOCKS {
-        let ty = spec.r#type;
-        if registry.row(ty).is_some()
-            || matches!(
-                ty,
-                "BlockHeader" | "CallBlock" | "BranchCallBlock" | "RunBranch"
-            )
-        {
-            continue;
-        }
-        let mut title = words(ty);
-        let shape = if spec.header {
-            title.make_ascii_uppercase();
-            Some(Shape::Header)
-        } else if matches!(ty, "StopAll" | "EscapeLoop" | "ContinueLoop") {
-            Some(Shape::Cap)
-        } else {
-            None
-        };
-        let mut head = vec![label(title)];
-        for dropdown in spec.dropdowns {
-            head.push(Piece::Dropdown {
-                key: dropdown.field.into(),
-                index: None,
-                options: Options::List(
-                    dropdown
-                        .options
-                        .iter()
-                        .map(|&option| Choice {
-                            value: option.into(),
-                            label: option.into(),
-                        })
-                        .collect(),
-                ),
-                placeholder: None,
-            });
-        }
-        for &key in spec.strings {
-            if key == "name"
-                && let Some(source) = crate::palette::name_source(ty)
-            {
-                head.push(Piece::Dropdown {
-                    key: key.into(),
-                    index: None,
-                    options: Options::Named(source.into()),
-                    placeholder: None,
-                });
-                continue;
-            }
-            head.push(Piece::Text {
-                key: key.into(),
-                index: None,
-                placeholder: Some(key.into()),
-                min_width: None,
-                max_width: None,
-            });
-        }
-        for &key in spec.bools {
-            head.push(label(key.into()));
-            head.push(Piece::Dropdown {
-                key: key.into(),
-                index: None,
-                options: Options::List(
-                    ["true", "false"]
-                        .map(|value| Choice {
-                            value: value.into(),
-                            label: value.into(),
-                        })
-                        .into(),
-                ),
-                placeholder: None,
-            });
-        }
-        for value in spec.slots {
-            if value.id.ends_with(":n") {
-                continue;
-            }
-            head.push(label(value.field.replace('_', " ")));
-            head.push(slot(value.id, value.field, value.value == "Bool", None));
-        }
-        registry.rows.insert(
-            ty.into(),
-            Row {
-                shape,
-                head,
-                mouths: spec.bodies.iter().map(|b| b.field.into()).collect(),
-                ..Row::default()
-            },
-        );
-    }
+    crate::palette::register(&mut registry, &inputs);
     for spec in verbs::VERBS {
         let name = crate::palette::verb_name(spec);
         match spec.shape {
@@ -478,7 +231,10 @@ pub fn registry() -> Rc<Registry> {
             }
         }
     }
-    registry.resolver = Some(Resolver(Rc::new(|ty, ins| {
+    registry.resolver = Some(Resolver(Rc::new(move |ty, ins| {
+        if let Some(row) = crate::palette::resolve(ty, ins, &inputs) {
+            return Some(row);
+        }
         if !matches!(ty, "Verb" | "PluginBlock") {
             return None;
         }
@@ -607,9 +363,9 @@ mod tests {
         let registry = registry();
         assert!(registry.is_header("WhenStarted"));
         assert_eq!(registry.operator("MouseX").unwrap().prefix, "mouse x");
-        assert!(
-            matches!(registry.row("Move").unwrap().head.last(), Some(Piece::Value {field, key, ..}) if field == "MoveSteps" && key == "steps")
-        );
+        assert!(matches!(registry.row("Move").unwrap().head.as_slice(),
+                [Piece::Label{text:verb}, Piece::Value {field, key, ..}, Piece::Label{text:unit}]
+                if verb=="move" && field=="MoveSteps" && key=="steps" && unit=="steps"));
         let layout = Layout {
             registry: &registry,
             measure: &Metrics,

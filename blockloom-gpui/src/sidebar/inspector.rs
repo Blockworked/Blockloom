@@ -39,6 +39,8 @@ struct Selection {
     render: Option<RenderSettings>,
     #[cfg(not(target_arch = "wasm32"))]
     physics: Vec<physics::Part>,
+    #[cfg(not(target_arch = "wasm32"))]
+    layer_names: Vec<String>,
 }
 
 impl Selection {
@@ -54,6 +56,8 @@ impl Selection {
             place: Placement::deserialize(&component("Place")?["placement"]).ok()?,
             #[cfg(not(target_arch = "wasm32"))]
             physics: physics::parts(components, actors, id),
+            #[cfg(not(target_arch = "wasm32"))]
+            layer_names: crate::palette::layer_names(&state["project"]),
             render: component("Render").and_then(|c| RenderSettings::deserialize(c).ok()),
         })
     }
@@ -101,15 +105,15 @@ fn rows(three_d: bool) -> &'static [Row] {
         &[
             ("Position (m)", &[Position(0), Position(1), Position(2)]),
             ("Rotation (°)", &[Rotation(0), Rotation(1), Rotation(2)]),
-            ("Size", &[Size]),
-            ("Stretch", &[Stretch(0), Stretch(1), Stretch(2)]),
+            ("Scale", &[Size]),
+            ("Axis scale", &[Stretch(0), Stretch(1), Stretch(2)]),
         ]
     } else {
         &[
             ("Position (px)", &[Position(0), Position(1)]),
             ("Rotation (°)", &[Rotation(2)]),
-            ("Size", &[Size]),
-            ("Stretch", &[Stretch(0), Stretch(1)]),
+            ("Scale", &[Size]),
+            ("Axis scale", &[Stretch(0), Stretch(1)]),
             ("Layer", &[Layer]),
         ]
     }
@@ -186,7 +190,9 @@ struct InputRow {
 
 pub struct Inspector {
     kit: Rc<Kit>,
-    expanded: bool,
+    transform_open: bool,
+    scroll: ScrollHandle,
+    reveal: Option<(String, ScrollAnchor)>,
     width: f64,
     focus: FocusHandle,
     selected: Option<Selection>,
@@ -213,6 +219,10 @@ pub struct Inspector {
 const CAPTION: f64 = 84.;
 const AXIS: f64 = 14.;
 const GAP: f64 = 4.;
+
+fn inline_axes(width: f64, n: f64) -> bool {
+    width >= CAPTION + n * (AXIS + 48.) + GAP * (n - 1.)
+}
 
 impl Inspector {
     pub(crate) fn new(
@@ -295,7 +305,9 @@ impl Inspector {
         .detach();
         let inspector = Self {
             kit: kit.clone(),
-            expanded: true,
+            transform_open: true,
+            scroll: Default::default(),
+            reveal: None,
             width: Self::WIDTH,
             #[cfg(not(target_arch = "wasm32"))]
             three_d,
@@ -347,7 +359,12 @@ impl Inspector {
             let w = if n == 1. {
                 (width - CAPTION).max(60.)
             } else {
-                (((width - GAP * (n - 1.)) / n) - AXIS).floor().max(36.)
+                {
+                    let caption = if inline_axes(width, n) { CAPTION } else { 0. };
+                    (((width - caption - GAP * (n - 1.)) / n) - AXIS)
+                        .floor()
+                        .max(36.)
+                }
             };
             for (_, input) in &row.fields {
                 input.update(cx, |field, cx| {
@@ -379,14 +396,72 @@ impl Inspector {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reveal_section(&mut self, id: &str) {
+        self.reveal = Some((id.to_owned(), ScrollAnchor::for_handle(self.scroll.clone())));
+    }
+
+    fn section(
+        &self,
+        id: &str,
+        caption: impl Into<SharedString>,
+        glyph: &'static str,
+        open: bool,
+    ) -> Stateful<Div> {
+        let kit = &self.kit;
+        let hover = kit.c("hover");
+        let accent = kit.c("accent");
+        let caption = caption.into();
+        div()
+            .id(SharedString::from(id.to_owned()))
+            .anchor_scroll(
+                self.reveal
+                    .as_ref()
+                    .filter(|(target, _)| target == id)
+                    .map(|(_, anchor)| anchor.clone()),
+            )
+            .role(Role::Button)
+            .aria_label(caption.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .h(px(29.))
+            .bg(kit.c("panelRaised"))
+            .border_y_1()
+            .border_color(kit.c("borderSoft"))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .child(icon(
+                kit,
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+            ))
+            .child(icon(kit, glyph))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(caption),
+            )
+    }
+
     pub(crate) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.sync_prefab(state, cx);
             self.sync_tilemap(state, cx);
-            self.sync_appearance(state, cx);
             self.sync_components(state, cx);
             self.sync_screen(state, cx);
+            self.sync_appearance(state, cx);
         }
         let next = Selection::read(state);
         if next == self.selected {
@@ -394,6 +469,10 @@ impl Inspector {
         }
         cx.notify();
         let previous = std::mem::replace(&mut self.selected, next);
+        if previous.as_ref().map(|a| &a.id) != self.selected.as_ref().map(|a| &a.id) {
+            self.scroll.set_offset(Point::default());
+            self.reveal = None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.sync_player(previous.as_ref(), cx);
@@ -454,80 +533,79 @@ impl Render for Inspector {
         };
         let dim = kit.c("textDim");
         let hover = kit.c("hover");
+        let args = json!({"actorId":actor.id,"name":actor.name});
         let header = div()
-            .id("inspector-toggle")
-            .role(Role::Button)
-            .aria_label(format!("Inspect {}", actor.name))
-            .aria_expanded(self.expanded)
-            .tab_index(0)
+            .id("inspector-actor")
             .flex()
             .items_center()
-            .gap_1()
             .flex_none()
-            .h(px(28.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child(icon(
-                kit,
-                if self.expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-            ))
-            .when(cfg!(target_arch = "wasm32"), |header| {
-                header.child(div().text_color(dim).child("Inspector"))
+            .gap_1()
+            .when(cfg!(target_arch = "wasm32"), |h| {
+                h.child(div().text_color(dim).child("Inspector"))
             })
             .child(
                 div()
+                    .id("rename-inspected-actor")
+                    .role(Role::Button)
+                    .aria_label(format!("Rename {}", actor.name))
+                    .tab_index(0)
+                    .cursor_pointer()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(actor.name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(30.))
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(kit, "box"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(actor.name.clone()),
+                    )
+                    .child(icon(kit, "pencil"))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(("rename_actor", args.clone()))),
+                    ),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.expanded = !this.expanded;
-                cx.notify();
-            }));
+            .when(actor.render.is_some(), |h| h.child(self.visible.clone()));
         #[cfg(not(target_arch = "wasm32"))]
-        let header = self.component_header(
-            crate::workspace::handle(
-                header,
-                crate::workspace::PanelId::Inspector,
-                "Inspector",
-                kit,
-            ),
-            cx,
+        let header = crate::workspace::handle(
+            header,
+            crate::workspace::PanelId::Inspector,
+            "Inspector",
+            kit,
         );
-        let panel = panel.child(header);
-        if !self.expanded {
-            return panel;
-        }
+        let panel = panel.relative().child(header);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(components) = self.components.as_ref().filter(|p| p.open) {
             return components.view(
-                panel.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape"
-                        && let Some(p) = &mut this.components
-                    {
-                        p.open = false;
-                        this.focus.focus(window, cx);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                })),
+                panel
+                    .child(self.component_button(cx))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && let Some(p) = &mut this.components
+                        {
+                            p.open = false;
+                            this.focus.focus(window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    })),
                 self,
                 window,
                 cx,
             );
         }
         let body = div()
-            .id("inspector-fields")
+            .id(SharedString::from(format!("inspector-fields-{}", actor.id)))
             .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
-            .list_scroll_y(window, cx)
+            .tracked_list_scroll(window, cx, 1., Some(self.scroll.clone()))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -558,15 +636,15 @@ impl Render for Inspector {
                 }
                 cx.stop_propagation();
             }));
-        #[cfg(not(target_arch = "wasm32"))]
-        let body = self.tilemap_controls(body, window, cx);
-        #[cfg(target_arch = "wasm32")]
-        let body = body.when(crate::is_studio(), |body| {
-            body.child(studio_tool(kit, "Add component", "plus", "Components"))
-        });
-        let mut body = body;
+        let mut body = body.child(
+            self.section("transform", "Transform", "move", self.transform_open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.transform_open = !this.transform_open;
+                    cx.notify();
+                })),
+        );
         for row in &self.rows {
-            if row.fields[0].0 == Layer && actor.render.is_none() {
+            if !self.transform_open || row.fields[0].0 == Layer {
                 continue;
             }
             let caption = div().text_color(dim).child(row.label);
@@ -587,48 +665,67 @@ impl Render for Inspector {
                             .child(input.clone()),
                     );
                 }
-                body = body.child(caption.flex_none()).child(line);
-            }
-        }
-        if actor.render.is_some() {
-            let row = div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(self.visible.clone());
-            #[cfg(not(target_arch = "wasm32"))]
-            let row = row.children(self.appearance_toggle(cx));
-            body = body.child(row);
-        } else {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let command = actor.add_render();
-                body = body.child(
-                    div()
-                        .id("add-render")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(px(28.))
-                        .cursor_pointer()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(kit.c("border"))
-                        .bg(kit.c("panelRaised"))
-                        .hover(move |s| s.bg(hover))
-                        .child("Add Render component")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
-                );
+                if inline_axes(self.width - 24., row.fields.len() as f64) {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .child(caption.w(px(CAPTION as f32)))
+                            .child(line),
+                    );
+                } else {
+                    body = body.child(caption.flex_none()).child(line);
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let body = self.appearance_controls(body, actor.render.is_none(), cx);
+        let mut body = self.appearance_controls(body, cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let show_layer = self.showing_shape();
+        #[cfg(target_arch = "wasm32")]
+        let show_layer = true;
+        if actor.render.is_some()
+            && show_layer
+            && let Some(row) = self.rows.iter().find(|r| r.fields[0].0 == Layer)
+        {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(dim)
+                            .w(px(CAPTION as f32))
+                            .child("Draw layer"),
+                    )
+                    .child(row.fields[0].1.clone()),
+            );
+        }
+        #[cfg(target_arch = "wasm32")]
+        if actor.render.is_none() {
+            let command = actor.add_render();
+            body = body.child(
+                self.section("add-render", "Add visibility", "plus", false)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.tilemap_controls(body, window, cx);
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.prefab_controls(body, cx);
         #[cfg(not(target_arch = "wasm32"))]
-        let body = self.physics_controls(self.player_controls(body, cx), cx);
+        let body = self.physics_controls(body, cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = if let Some(parts) = &self.components {
+            parts.attached(body, self, cx)
+        } else {
+            body
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.player_controls(body, cx);
+
         #[cfg(not(target_arch = "wasm32"))]
         let body = {
             let mut tools = div().flex_none().flex().flex_wrap().gap_1();
@@ -654,9 +751,24 @@ impl Render for Inspector {
             ] {
                 body = body.child(studio_tool(kit, label, glyph, label));
             }
-            body
+            body.child(studio_tool(kit, "Add component", "plus", "Components"))
         });
-        panel.child(body)
+        if let Some((_, anchor)) = self.reveal.take() {
+            anchor.scroll_to(window, cx);
+            // The anchor applies its offset on the next frame, even with a
+            // stationary pointer and no other change to the Inspector.
+            window.request_animation_frame();
+        }
+        let panel = panel.child(body);
+        #[cfg(not(target_arch = "wasm32"))]
+        let panel = if let Some(parts) = &self.components {
+            panel
+                .child(self.component_button(cx))
+                .child(parts.picker.clone())
+        } else {
+            panel
+        };
+        panel
     }
 }
 
@@ -689,6 +801,43 @@ fn studio_tool(
         .child(div().flex_1().child(label))
         .child(icon(kit, "chevron-right"))
         .on_click(move |_, _, _| crate::open_inspector(section))
+}
+
+// Keep choice values stable for editing, including visibility conditions.
+#[cfg(not(target_arch = "wasm32"))]
+fn label_choices(field: &mut Value) {
+    let mut labels = serde_json::Map::new();
+    for name in field["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            field["variants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| &v["name"]),
+        )
+        .filter_map(Value::as_str)
+    {
+        let mut next = String::new();
+        let mut lower = false;
+        for c in name.chars() {
+            if lower && c.is_uppercase() {
+                next.push(' ');
+                next.extend(c.to_lowercase());
+            } else {
+                next.push(c);
+            }
+            lower = c.is_lowercase();
+        }
+        if next != name {
+            labels.insert(name.into(), Value::String(next));
+        }
+    }
+    if !labels.is_empty() {
+        field["ui"]["option_labels"] = Value::Object(labels);
+    }
 }
 
 #[cfg(test)]

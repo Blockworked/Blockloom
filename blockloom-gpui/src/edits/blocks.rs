@@ -115,10 +115,9 @@ pub fn details(ty: &str, def: Option<&Value>) -> Details {
     Details {
         name: humanize(ty),
         identifier: ty.into(),
-        description: BLOCKS
-            .iter()
-            .find(|b| b.r#type == ty)
-            .map_or("", |b| b.purpose)
+        description: crate::palette::guide::help(ty)
+            .or_else(|| BLOCKS.iter().find(|b| b.r#type == ty).map(|b| b.purpose))
+            .unwrap_or_default()
             .into(),
     }
 }

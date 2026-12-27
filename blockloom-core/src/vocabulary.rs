@@ -916,9 +916,9 @@ pub const BLOCKS: &[BlockSpec] = &[
     BlockSpec {
         r#type: "Turn",
         category: "Motion",
-        purpose: "Rotates by degrees around the chosen axis.",
+        purpose: "Turns by degrees. Use the Z axis in 2D.",
         header: false,
-        three_d: true,
+        three_d: false,
         slots: &[Slot {
             field: "degrees",
             id: "TurnDegrees",
@@ -935,9 +935,9 @@ pub const BLOCKS: &[BlockSpec] = &[
     BlockSpec {
         r#type: "SetRotation",
         category: "Motion",
-        purpose: "Sets the rotation to degrees around the chosen axis.",
+        purpose: "Sets an angle in degrees. Use the Z axis in 2D.",
         header: false,
-        three_d: true,
+        three_d: false,
         slots: &[Slot {
             field: "degrees",
             id: "RotationDegrees",

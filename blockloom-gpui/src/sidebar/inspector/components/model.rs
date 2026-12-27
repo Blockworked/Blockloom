@@ -9,7 +9,6 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Room", "Room"),
             ("Parallax", "Parallax"),
-            ("Camera", "Camera"),
             ("EncounterZone", "Encounter zone"),
             ("Persist", "Persist across scenes"),
         ],
@@ -49,15 +48,6 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => three,
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
-}
-
-pub(super) fn title(tag: &str) -> &'static str {
-    GROUPS
-        .iter()
-        .flat_map(|g| g.1)
-        .find(|entry| entry.0 == tag)
-        .unwrap()
-        .1
 }
 
 pub(in super::super) struct Spec {
@@ -100,6 +90,9 @@ impl Spec {
         let mut axes = vec![];
         adapt(&mut fields, &ty.default[&key], "", &mut axes);
         fields.retain(|f| !(tag == "Room" && !three && f["name"] == "depth"));
+        for field in &mut fields {
+            label_field(field, tag, three);
+        }
         Self {
             key,
             multi: false,
@@ -152,7 +145,7 @@ impl Spec {
 
     pub fn form(&self, component: &Value) -> PropertyForm {
         let mut form = PropertyForm::new(self.fields.clone(), self.display(component));
-        form.label_width = 92.;
+        form.label_width = 105.;
         form
     }
 
@@ -182,8 +175,63 @@ impl Spec {
     }
 }
 
+fn label_field(field: &mut Value, tag: &str, three: bool) {
+    let name = field["name"].as_str().unwrap_or_default().to_owned();
+    let unit = if three { "m" } else { "px" };
+    let (label, units) = match (tag, name.as_str()) {
+        ("Room", "size") => {
+            if let Some(axes) = field["fields"].as_array_mut() {
+                for (part, label) in axes.iter_mut().zip(["Width", "Height"]) {
+                    part["ui"]["label"] = label.into();
+                    part["ui"]["unit"] = unit.into();
+                }
+            }
+            return;
+        }
+        ("Room", "depth") => ("Depth", unit),
+        ("Room", "camera") => ("Limit camera", ""),
+        ("Room", "stream") => ("Stream tiles", ""),
+        ("Room", "blend") => ("Camera blend", "s"),
+        ("Parallax", "scroll") => ("Scroll rate", ""),
+        ("Parallax", "wrap") => ("Repeat every", ""),
+        ("Conveyor", "speed") => ("Belt speed", "px/s"),
+        ("Hazard", "knockback") => ("Push speed", "px/s"),
+        ("Hazard", "lift") => ("Upward share", ""),
+        ("Hazard", "invulnerability") => ("Safe time", "s"),
+        ("Hazard", "message") => ("Hit signal", ""),
+        ("Light" | "Light2d", "range") => ("Range", unit),
+        ("Light" | "Light2d", "kind") => ("Light type", ""),
+        ("Light" | "Light2d", "inner_angle") => ("Inner cone", "°"),
+        ("Light" | "Light2d", "outer_angle") => ("Outer cone", "°"),
+        ("Light", "ies") => ("Light profile", ""),
+        ("Light", "cookie") => ("Light pattern", ""),
+        ("Probe", "grid") => ("Grid cells", ""),
+        ("Volume" | "SoundZone", "half_extents") => ("Half size", ""),
+        ("Volume" | "SoundZone", "blend_distance") => ("Blend range", unit),
+        ("Volume" | "SoundZone", "radius") => ("Radius", unit),
+        ("SoundZone", "muffle") => ("Muffling", ""),
+        ("Moisture", "start") => ("Start wetness", ""),
+        ("Moisture", "sprout_at") => ("Sprout level", ""),
+        ("Moisture", "sprout_after") => ("Time to sprout", "s"),
+        ("Trail", "interval") => ("Point interval", "s"),
+        ("Trail", "life") | ("Emitter" | "Fracture", "lifetime") => ("Lifetime", "s"),
+        ("Emitter", "rate") => ("Particles", "/s"),
+        ("Emitter", "max") => ("Particle limit", ""),
+        ("Emitter", "duration") => ("Duration", "s"),
+        ("Fracture", "cells") => ("Pieces", ""),
+        ("Fracture", "sleep_seconds") => ("Sleep after", "s"),
+        ("Fracture", "pool_cap") => ("Piece limit", ""),
+        _ => return,
+    };
+    field["ui"]["label"] = label.into();
+    if !units.is_empty() {
+        field["ui"]["unit"] = units.into();
+    }
+}
+
 fn adapt(fields: &mut [Value], defaults: &Value, path: &str, axes: &mut Vec<String>) {
     for field in fields {
+        super::super::label_choices(field);
         let name = field["name"].as_str().unwrap_or_default().to_owned();
         let value = &defaults[&name];
         let path = format!("{path}/{name}");

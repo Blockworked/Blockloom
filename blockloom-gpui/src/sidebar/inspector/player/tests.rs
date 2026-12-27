@@ -45,6 +45,19 @@ fn only_visible_axes_change_and_registry_filters_dimension_specific_fields() {
                 Kind::Motor => {
                     assert_eq!(has("space"), three);
                     assert_eq!(has("top_down"), !three);
+                    let field =
+                        |name: &str| form.fields.iter().find(|f| f["name"] == name).unwrap();
+                    assert_eq!(field("player")["ui"]["option_labels"]["0"], "Player 1");
+                    assert_eq!(field("player")["ui"]["option_labels"]["7"], "Player 8");
+                    assert_eq!(
+                        field("walk_speed")["ui"]["unit"],
+                        if three { "m/s" } else { "px/s" }
+                    );
+                    assert_eq!(
+                        field("jump_height")["ui"]["unit"],
+                        if three { "m" } else { "px" }
+                    );
+                    assert_eq!(form.groups[2]["collapsed"], true);
                     ("walk_speed", json!(12))
                 }
                 Kind::Camera => {
@@ -129,6 +142,7 @@ fn setup_converts_only_with_consent_and_restores_every_part_with_undo() {
         let id = actor().id;
         run(super::super::physics::add(&id, three, false));
         let before = actor();
+        assert!(!before.player_additions().any(|k| k == Kind::Controller));
         let old_input = input();
         let preview = run((
             "preview_player_preset",
@@ -210,4 +224,20 @@ fn setup_converts_only_with_consent_and_restores_every_part_with_undo() {
         run(("close_project", json!({})));
     }
     backend.shutdown();
+}
+
+#[test]
+fn top_down_hides_jump_controls_and_keeps_previous_jump_height() {
+    let mut spec =
+        json!(registry::default_component("CharacterMotor", Mode::TwoD).unwrap())["motor"].clone();
+    spec["top_down"] = true.into();
+    spec["jump_height"] = 72.into();
+    let form = Kind::Motor.form(&spec, false);
+    assert!(!form.fields.iter().any(|f| f["name"] == "jump_height"));
+    assert!(!form.groups.iter().any(|g| g["label"] == "Jump timing"));
+    let mut changed = form.value;
+    changed["top_down"] = false.into();
+    let form = Kind::Motor.form(&changed, false);
+    assert!(form.fields.iter().any(|f| f["name"] == "jump_height"));
+    assert_eq!(form.value["jump_height"], 72);
 }

@@ -291,6 +291,13 @@ impl Draft {
                 }
                 true
             }
+            "paste_instructions" => {
+                let (x, y) = xy()?;
+                let steps: Vec<blockloom_core::blocks::Instruction> =
+                    from_wire(args["instructions"].clone())?;
+                graph.add_strand(x, y, steps);
+                true
+            }
             "add_strand" => {
                 let (x, y) = xy()?;
                 graph.add_strand(x, y, vec![instruction()?]);

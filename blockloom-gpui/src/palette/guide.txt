@@ -1,0 +1,345 @@
+WhenStarted|Runs once when you press Play. Snap actions underneath, like “say Hello”.|green flag on start begin game run first|start,when run,green flag,when play,start game,on start,run,begin,when game starts
+WhenSceneStarts|Runs each time you enter this scene, including the first scene when you press Play.|level load begin
+WhenSceneEnds|Runs just before you leave this scene. Use it to save progress.|level unload exit
+WhenCloned|Runs inside each new copy of this actor. Put the copy's first actions here.|spawn duplicate
+WhenKeyPressed|Click the key to change it. Runs once per key press. For continuous movement, use “key held?” inside a forever loop.|keyboard space arrow input jump|when key,keyboard,key pressed,press a key,when a key is pressed,when key pressed,when pressed,space bar,when space pressed,arrow keys
+WhenActionPressed|Runs when a control such as Jump is pressed. Set up controls in Project settings.|bind input keyboard button|action pressed,input action
+WhenTouched|Runs when a finger touches the screen.|tap mobile phone touchscreen|touch,tap
+WhenClicked|Runs when you click this actor.|mouse tap click object|click,click actor,mouse click,when clicked
+WhenMessage|Runs when a “send signal” block sends this name. Use the same name in both blocks.|receive broadcast signal event|receive,receive signal,when i receive,listen,receive message
+Broadcast|Starts each “when I receive” script with this name. Choose a signal or type a new name.|signal notify send event broadcast|send message,send signal,signal,notify
+WhenCollision|Choose when contact starts or ends and who to check. Leave the actor blank to match anything.|hit bump touch collide overlap trigger enemy|collide,hit wall,when touching,collision,when i touch
+WhenEnterRoom|Runs when you walk into a Room. Leave the name empty for any room.|door zone
+WhenWeather|Runs when the weather changes to this preset. Leave it empty for any weather.|rain storm
+WhenSprouts|Runs when the chosen plant sprouts. Leave it empty for this actor.|grow water
+WhenQualityDrops|Runs when the game lowers graphics quality to keep up.|performance slow
+WhenParticles|Runs when this actor's particles appear, disappear or collide.|spawn effect hit die
+WhenMotor|Runs when the character jumps, lands or changes stance. Add a character motor first.|player ground jump crouch
+WhenGrabbed|Runs when a VR hand can reach, grab or release this actor. Add Grabbable in VR first.|quest grip pickup drop hand out of reach
+WhenAnimationEnds|Runs when a non-looping animation finishes. Leave the clip empty to match any animation.|finish clip
+WhenAnimationMarker|Runs at a named moment in an animation, like a footstep. Blank matches every marker.|frame event
+WhenCutsceneSignal|Runs at a named cue in a cutscene. Leave the name empty for every cue.|movie timeline
+WhenCutsceneEnds|Runs after a cutscene finishes.|movie end
+WhenTestRuns|Put steps for a play test under this block. Give the test a name.|check automatic
+WhenPlayerJoins|Runs when someone joins the game. Leave the player blank to match anyone.|multiplayer connect
+WhenPlayerLeaves|Runs when someone leaves the game. Leave the player blank to match anyone.|disconnect multiplayer
+PlayerCount|Gives the number of connected players.|multiplayer online
+PlayerConnected|Checks whether this player is connected.|online multiplayer
+PlayerKeyDown|Checks whether a player is holding a key.|multiplayer input
+WhenUiEvent|Choose an interface element and what to watch for, like hovering over a button.|ui mouse drag hover
+WhenUiClicked|Runs when someone clicks the named interface button.|ui menu press|button click,button pressed,click button
+WhenUiChanged|Runs when the value of an interface control changes.|ui slider toggle input
+
+Wait|Pauses just this stack. Try 0.5 for half a second.|delay sleep timer pause cooldown|delay,sleep,pause script,wait seconds,wait for,wait one second
+WaitUntil|Waits until a condition is true. Click the hexagon to choose a test, or drag in a yes/no block.|delay condition pause|wait for condition
+If|Runs the blocks inside only when the test is true. Click the hexagon and try “Key held?”.|condition check then|if then,condition,check
+IfElse|Runs the top group if the test is true and the bottom group otherwise. Click the hexagon to choose a test.|condition check otherwise|if then else,otherwise,else
+Repeat|Runs the blocks inside a set number of times.|loop count times|loop,repeat times,do times,for loop
+Forever|Keeps repeating the blocks inside while the game runs. Put it under an event.|always loop every frame continuously update|keep going,loop forever,always,forever loop,repeat forever
+While|Repeats the blocks inside as long as the test stays true. Click the hexagon to choose a test.|loop condition
+EscapeLoop|Leaves the current loop immediately and continues below it.|break exit stop repeat|break,stop loop
+ContinueLoop|Skips the rest of this turn through the loop.|next skip repeat|skip iteration
+StopAll|Stops all running block scripts, including this one.|end stop everything|stop,end game,stop game,game over
+Return|Ends a custom block and gives its result back to the block that called it.|function output answer
+Timer|Gives elapsed game time in seconds. Drop it into a number or comparison.|clock stopwatch
+SwitchScene|Loads a different scene by name. Choose a transition such as fade or wipe.|level change load map next teleport|level,next level,change scene,load level,go to scene,switch level,change level
+CurrentScene|Gives the name of the scene you are playing.|level name
+SceneNames|Lists the scenes in this project.|levels
+PlayCutscene|Starts a named sequence of camera moves and events.|movie timeline
+SkipCutscene|Skips the current cutscene.|movie
+IsCutscenePlaying|Checks whether a cutscene is running.|movie
+CutsceneTime|Gives the current position in the cutscene in seconds.|timeline movie
+SetTimeScale|Changes how fast the game runs. Use 0.5 for slow motion or 1 for normal speed.|slowmo speed up|slow motion
+Hitstop|Freezes the action briefly, for example when a punch lands.|impact pause frames
+PauseGame|Pauses gameplay. Use Resume game to continue.|freeze menu|pause
+ResumeGame|Continues a paused game.|unpause play|resume,unpause
+GamePaused|Checks whether the game is paused.|pause
+
+Move|Moves this actor forward in the direction it faces. Use a negative number to go backward.|walk run forward steps|walk,run forward,move forward,steps,move steps,move actor
+GoTo|Puts the actor at an exact position. X goes right and Y goes up. Use pixels in 2D or metres in 3D.|teleport set position coordinates move x y|teleport,position,set position,go to,move to,set x,set y,go to x y
+NavigateTo|Moves toward a destination along a path at the speed you choose.|walk chase pathfinding follow ai|pathfinding,walk to
+ChangePosition|Adds to one coordinate. Try X with 10 to move right, or -10 to move left.|move left right up down x y jump|move right,move left,move up,move down,change x,change y,move x,move y,move by
+Glide|Moves smoothly to a position over several seconds. The last menu changes how it speeds up or slows down.|slide move animate tween|slide,move smoothly,glide to
+Turn|Rotates this actor by an amount in degrees. Use a negative angle to turn the other way.|spin rotate direction|rotate,spin,turn right,turn left,rotation
+SetRotation|Points the actor at an exact angle in degrees.|rotate turn direction
+PointTowards|Turns to face the mouse or another actor.|aim look at target|face,look at,point toward
+SetScale|Changes size. Use 2 for twice as big or 0.5 for half size.|grow shrink resize scale|size,change size,resize,grow,shrink
+TweenScale|Changes size gradually. Choose a final size, duration and movement style.|tween grow shrink animate
+TweenRotation|Turns gradually to an angle in degrees.|tween spin rotate animate
+TweenColor|Blends to a new color over time. Choose a color or enter a hex value like #FF8800.|tween colour tint animate
+StopTweens|Stops this actor's smooth changes at their current values.|cancel tween animation
+IsTweening|Checks if a smooth movement or change is still running.|tween busy
+MyPosition|Gives this actor's coordinate along the chosen axis.|where location x y
+MyRotation|Gives this actor's angle in degrees.|direction facing
+MyLocalPosition|Gives this actor's position relative to its parent.|offset
+ActorPosition|Gives another actor's coordinate in the world.|where enemy x y
+ActorLocalPosition|Gives another actor's coordinate relative to its parent.|offset
+DistanceTo|Measures the distance to another actor or the mouse.|near range proximity
+
+SetBody|Choose Dynamic for falling objects, Static for fixed walls, or Kinematic to move a body yourself.|physics rigidbody gravity|rigidbody,body type
+SetTrigger|A solid blocks movement. A trigger detects contact while letting actors through.|collision sensor overlap pickup
+SetCollisionLayer|Puts this actor on one of eight layers. Use the mask to choose what it can touch.|group filter
+SetCollisionMask|Choose all layers, one layer or none. You can also type a custom mask from 0 to 255.|filter ignore
+SetGravity|Changes gravity for the whole world. Try -981 for Y in 2D or -9.81 in 3D to pull things down.|fall weight|gravity,fall
+SetDensity|Sets how heavy a body is for its size.|weight mass
+SetMass|Sets a body's weight directly, overriding the mass calculated from its shape and density.|weight
+ApplyImpulse|Gives a moving physics body a single push. Try positive Y to launch it upward.|jump kick launch push force knockback|push,impulse,launch,kick,knockback
+AddForce|Pushes a body for one physics step. Put it inside a loop to keep pushing.|thrust acceleration impulse|force,accelerate
+AddTorque|Spins a physics body. Negative values reverse the direction.|rotate twist
+SetVelocity|Sets speed and direction in units per second. Zero on every axis stops the body.|speed movement stop jump|speed,velocity,change speed,set speed
+ControllerMove|Moves a character controller by a distance or at a speed while checking for obstacles.|player walk
+SetController|Changes one character controller setting, such as how tall it is or how high it can step.|player collision
+MotorAct|Tells a character motor to walk, jump, sprint or crouch. In the Inspector, add a Character motor and set Driven by to Script.|player controls move jump run|jump,sprint,crouch,make player jump,player jump,make me jump
+SetMotor|Tunes walking speed, jump height and other Character motor settings. Add the motor in the Inspector first.|player settings jump speed|jump height,walk speed
+ControllerNumber|Reads a measurement from the last controller move. Hit numbers start at 1.|contact ground
+ControllerText|Gives the name of something hit by the controller or explains a problem.|contact error
+MotorNumber|Reads a movement value like speed, jumps left or whether the character is grounded.|player falling
+MotorText|Gives the character's movement state or a warning about its setup.|player
+JointAct|Controls a named joint connecting bodies. Choose what to change, like motor speed.|hinge constraint
+JointNumber|Reads a measurement from a joint, like its current angle.|hinge constraint
+CastRay|Checks along a straight line between two points. Read the result with the hit blocks.|raycast line of sight laser
+CastBall|Checks the space a ball would pass through between two points. Use radius to change its size.|spherecast collision sweep
+OverlapBall|Finds bodies inside a circle or sphere around a point.|area range nearby
+FindClosest|Looks for the nearest body within a distance of a point.|nearest enemy search
+RayHit|Gives the first actor a line hits.|raycast
+RayDistance|Measures the distance to the first hit on a line.|raycast
+CircleHit|Checks for a body overlapping a round area.|collision sphere
+QueryNumber|Reads a number from the last search, such as hit count or distance. Hits start at 1.|raycast result
+QueryText|Reads text from the last search, such as the name of the first actor hit.|raycast result
+Velocity|Gives an actor's speed along one axis.|movement
+AngularVelocity|Gives an actor's turning speed in radians per second.|spin rotate
+Mass|Gives an actor's physical mass.|weight
+IsGrounded|Checks whether an actor is standing on the ground.|floor jump landed
+Touching|Checks whether this actor is touching another actor.|collision hit overlap
+IsTrigger|Checks whether an actor detects overlaps without blocking movement.|sensor
+CollisionLayer|Gives the actor's collision layer number.|filter
+
+Say|Shows a speech bubble over this actor. Type words or drop in a value, such as the score.|speak talk chat dialogue print message text|hello,say hello,talk,speech,speak,show message,speech bubble,dialogue
+SetVisible|Shows or hides this actor. Its blocks can keep running while hidden.|invisible disappear show hide|hide,show,visible,visibility,hide actor,show actor,invisible,disappear
+SetColor|Tints a shape. Choose a color or type a hex code like #00AAFF. Images keep their own colors.|colour paint change tint|color,colour,change color,change colour,set colour,tint
+SetEmissiveStrength|Makes this actor glow. Use 0 to turn off the glow.|light bright emission
+SetSpriteDial|Changes how a sprite looks or draws, such as flipping it or adding an outline.|mirror order image flip
+SetLook2d|Changes a 2D lighting or screen effect. For ambient light, try a value between 0 and 1.|brightness pixelation color
+PlayAnimation|Plays a named animation clip. Speed 1 is normal and 2 is twice as fast.|sprite flipbook animate costume|animation,animate,costume
+StopAnimation|Stops the animation playing on this actor.|sprite freeze
+SetAnimationSpeed|Changes playback speed. Try 0.5 for half speed.|slow fast
+FireAnimationTrigger|Sends a named cue to the animation controller to change what plays next.|state transition
+SetRigSlot|Chooses which attachment to show in a skeleton slot.|skeleton bone outfit
+SetSlotTint|Changes the color of one slot on a skeleton.|colour bone
+SetIkTarget|Aims part of a skeleton at an X and Y position relative to this actor.|bone hand reach inverse kinematics
+CurrentClip|Gives the name of the animation playing on this actor.|animation
+CurrentFrame|Gives the current frame of the actor's animation.|sprite
+AnimationPlaying|Checks whether an animation is playing on this actor.|clip
+BurstParticles|Releases this many particles at once. Add an emitter first.|explosion confetti effect|particles,explosion
+SetEmitterDial|Adjusts how particles start, move and disappear. Try changing the rate to make more appear.|effect particle smoke
+SetTrailEnabled|Starts or stops drawing a trail behind this actor.|streak
+SetEmitterPlaying|Turns continuous particle emission on or off.|particles effect
+Fracture|Breaks the chosen destructible actor into pieces.|destroy shatter
+Splash|Creates a splash at a position. Radius controls how wide it spreads.|water effect
+PuffSmoke|Makes a cloud of smoke. Density controls how thick it looks.|effect dust
+SpawnDecal|Places a temporary surface mark. The normal is the direction the surface faces. Try Y of 1 on a floor.|footprint blood scorch
+FadeDecals|Fades out surface marks near a point over a number of seconds.|erase footprint remove
+ParticleCount|Counts this actor's live particles.|emitter
+ParticleEventCount|Counts particles that spawned, disappeared or collided during the event.|effect
+ParticleEventPosition|Gives one coordinate of the last particle that matched this event.|effect location
+SetCameraView|Changes the camera on this actor. Choose first person to see through its eyes.|follow third person
+SetCameraPitch|Tilts a first-person camera by an angle. Positive values look up.|look down aim
+SetCameraFov|Changes how much the camera sees. A smaller angle zooms in.|fov zoom
+CameraShake|Shakes the view for an impact or explosion.|screen hit|shake,shake screen,shake camera
+SetLetterbox|Turns cinematic bars at the top and bottom of the screen on or off.|movie widescreen
+FadeScreen|Covers the screen in black or white. Choose none to reveal it again.|transition
+CameraPosition|Gives one coordinate of the camera's position.|location
+CameraDirection|Reads one axis of the direction the camera faces.|aim
+CameraZoom|Gives the current zoom level of the 2D view.|magnification
+CameraAtBounds|Checks whether the camera has reached the edge of its allowed area.|limit
+IsScreenShaking|Checks whether the screen is shaking.|camera
+ScreenCover|Measures how much a fade hides the view, from 0 for clear to 1 for fully covered.|opacity
+
+SetExposure|Changes how bright the camera makes the scene look.|lighting brightness
+SetLightIntensity|Changes this actor's Light. Try 800 lumens for a household bulb.|brightness lamp
+SetLightShadows|Turns shadows from this actor's light on or off.|lamp
+SetShadowDistance|Sets how far from the camera shadows are drawn, in metres.|lighting range
+EnableVolume|Turns a region's environment effects on or off.|zone
+SetVolumeWeight|Blends in a region's effects. Use 0 for none or 1 for full strength.|zone environment
+CaptureProbes|Updates the scene's lighting probes after the surroundings change.|reflection
+LightLevel|Measures the light at a position.|brightness darkness
+IsNight|Checks whether the sun has gone down.|day night
+CastsShadows|Checks whether the chosen actor casts shadows.|lighting
+ActiveVolumes|Lists the environment regions currently affecting the view.|zone
+SceneLuminance|Measures the brightness of the rendered scene.|light
+SetTimeOfDay|Sets the sky clock from 0 to 24 hours. Try 12 for noon or 0 for midnight.|day night sun sky|day,night,time of day,day night
+AdvanceTime|Moves the sky clock forward by a number of hours.|day night
+SetFogDensity|Changes how hard it is to see through fog. Use 0 to clear it.|mist
+SetClouds|Changes cloud coverage, density or type.|sky
+SetCloudLayer|Changes one cloud layer. Layer 1 is the first in Project settings.|sky
+SetCloudDrift|Sets how fast clouds move along each axis.|wind sky
+SetWind|Changes wind direction, speed, gusts or storm strength.|weather|wind
+SetPrecipitation|Choose rain or snow and set how much falls. Set the amount to 0 to stop it.|weather|rain,snow
+BlendWeather|Changes to a weather preset gradually over the time you choose.|rain storm sun
+SetAurora|Sets the northern lights from 0 for off to 9 for the strongest display.|sky
+StrikeLightning|Creates a lightning strike at a position.|thunder weather storm
+SetLightningRate|Changes how many lightning strikes happen per minute.|thunder storm
+Atmosphere|Reads a sky or weather setting, such as wind speed or rain.|climate
+TimeOfDay|Reads the sky clock in hours from 0 to 24.|day night clock
+SunElevation|Gives the sun's angle above the horizon.|sky
+CurrentWeather|Gives the current weather preset's name.|rain sky
+SetWater|Changes the water level, wave size or foam.|sea ocean
+WaterHeight|Gives the height of the water surface at a location.|wave
+Underwater|Checks whether an actor is below the water surface.|swim
+SetMoisture|Sets how wet the chosen actor is, from 0 for dry to 1 for soaked.|grow plant water
+MoistureOf|Measures how wet the chosen actor is.|plant
+HasSprouted|Checks whether this plant has sprouted.|grow
+PaintTile|Changes the tile at a world position. Use -1 to erase it.|tilemap grid|tile,draw tile
+SetParallax|Sets how a layer scrolls. Use 0 to follow the camera or 1 to move with the world.|background
+TileAt|Gives the tile number at a position, or -1 for empty space.|tilemap grid
+RoomContaining|Gives the name of the smallest room around an actor.|zone
+SetRenderSetting|Changes graphics quality, resolution, upscaling or VR mode. Use 0 Hz to follow the mode's refresh rate.|performance upscaling headset quest refresh rate graphics fps
+SetHdrOutput|Turns high dynamic range output on or off for compatible displays.|brightness monitor
+SetPeakBrightness|Sets the brightest output in nits for a high dynamic range display.|hdr
+SetRayTracing|Switches ray-traced lighting on or off on supported devices.|graphics shadows
+SetGiBounces|Changes how many times indirect light can bounce between surfaces.|global illumination gi
+SetGiSamples|Changes how many samples estimate indirect lighting. More samples take more work.|global illumination gi
+CurrentQuality|Gives the current graphics quality preset.|performance
+DlssAvailable|Checks whether this device can use DLSS upscaling.|graphics
+IsHdrDisplay|Checks whether the display supports high dynamic range.|brightness
+PeakBrightness|Gives the display's peak brightness in nits.|hdr
+IsRayTracing|Checks whether ray tracing is on.|graphics
+RayTracingAvailable|Checks whether this device can use ray tracing.|graphics
+FrameTime|Gives the time in milliseconds to draw a frame. Lower is faster.|fps performance
+DrawCalls|Estimates how many mesh drawing commands make up the frame.|performance
+
+PlaySound|Pick a sound from Assets. Add audio there first, then play it for everyone. Use Mix to loop it or change its volume and pitch.|audio music effect loop|sound,audio,music,play music,play audio,sound effect
+PlaySoundAt|Plays a sound at an actor. Add audio in Assets. Leave the actor empty for this one. Move away to hear it get quieter.|audio spatial 3d
+StopSound|Stops a playing sound.|audio mute|stop music,stop audio
+StopEmitterSound|Stops a sound coming from the chosen actor.|audio spatial
+RetuneEmitterSound|Changes volume and pitch for a sound already playing at an actor.|audio spatial
+SetScoreIntensity|Blends a music layer on the next beat. Use an intensity from 0 to 100.|soundtrack
+SetSoundVolume|Changes the volume of a playing sound from 0 to 100.|loud quiet mute audio|volume,change volume
+SetSoundPitch|Changes how high or low a playing sound is. Use 1 for normal pitch.|audio
+SetBusVolume|Changes a whole group of sounds. Set Music to 0 to mute just the music.|audio mixer
+SetReverb|Makes sounds echo as if they were in the chosen space. Choose Off to remove the effect.|audio room
+MuffleUnderwater|Softens a group of sounds while underwater.|audio
+SoundPlaying|Checks whether a sound is playing.|audio
+BusVolume|Reads the volume of a group of sounds.|audio mixer
+
+CreateClone|Copies an actor and its blocks during play. Use “when I start as a clone” to control the copy.|spawn enemy bullet duplicate|clone,duplicate,clone myself,make a clone
+CreateActor|Makes an empty actor at a position for this run. Use a clone to copy existing behavior.|spawn object new|spawn,create,spawn actor,new actor
+DeleteActor|Removes an actor and stops its scripts during play. Blank removes this actor.|destroy despawn kill remove|destroy,remove actor,delete,destroy actor,delete clone
+IsClone|Checks whether this actor is a copy.|duplicate
+NewActor|Identifies the last actor you created. Drop it into a target field to control that copy.|spawn result
+ActorCount|Counts actors with a given name, including copies. Leave it empty to count every actor.|clones enemies
+AttachComponent|Gives this actor a component during play. Use the Inspector to set one up before play.|add behavior|add component
+DetachComponent|Removes a component from this actor during play.|remove behavior|remove component
+SetComponentField|Changes one value on a custom component. Choose the component first and then its field.|property
+ComponentField|Reads a field on this actor's custom component.|property
+SetParent|Makes this actor move with another actor. Clear the name to detach it.|follow attach child
+MyParent|Identifies the actor this one is attached to.|follow
+OpenScreen|Shows a saved interface screen, like a pause menu.|ui menu hud|open ui,show screen,menu
+CloseScreen|Hides a saved interface screen.|ui menu hud
+SetUiProp|Changes one setting of an interface element. Try changing a label's text to show your score.|ui hud button color
+SetUiTheme|Changes the overall style of the interface.|ui dark light
+SetElementTheme|Changes the theme for one interface element.|ui
+BindUi|Shows a variable on an interface element. Choose a text or value binding. Create a variable first if the list is empty.|ui score
+SetUiItems|Sets the entries in an interface list. Pick an example or drop in a list as JSON.|ui menu
+ScrollUi|Moves a scrollable interface to a position.|ui list
+HideElement|Hides a named interface element.|ui menu
+HideAllUi|Hides all interface elements.|ui hud
+DeleteElement|Removes one interface element during play.|ui remove
+FocusElement|Sends keyboard input to the chosen interface element.|ui typing
+ClearFocus|Stops sending keyboard input to a focused interface element.|ui
+UiValue|Reads an interface control's value, such as a slider position.|ui
+UiText|Reads text from an interface element, such as a name someone typed.|ui input
+UiSelectedIndex|Gives the selected item's position in an interface list.|ui
+UiShown|Checks whether an interface element is visible.|ui
+UiExists|Checks whether a named interface element exists.|ui
+UiFocus|Gives the name of the interface element that has keyboard focus.|ui
+
+KeyDown|True while a key is held. Try this in an if block inside a forever loop to keep moving.|keyboard space arrow pressed input|key held,holding key,hold key,key down
+MouseDown|Checks whether the mouse is pressed.|click input
+MouseButtonDown|Checks whether the chosen mouse button is held.|right click input|right click,left click
+MouseX|Gives the horizontal mouse position.|cursor pointer
+MouseY|Gives the vertical mouse position.|cursor pointer
+MouseDeltaX|Measures how far the mouse moved sideways.|look cursor
+MouseDeltaY|Measures how far the mouse moved up or down.|look cursor
+MouseLocked|Checks whether the game has captured the mouse pointer.|cursor
+SetMouseLocked|Locks the mouse for first-person controls or releases it for menus.|cursor capture
+ActionDown|Checks whether an input like Jump is held down.|controls key
+ActionPressed|Checks if a named input was just pressed.|controls jump
+ActionReleased|Checks if a named input was just released.|controls
+ActionValue|Reads how strongly a named control is pressed.|axis
+BindAction|Adds a control to an action for this run. Try space, mouse:left or gamepad:south.|remap keyboard input
+ClearActionBindings|Removes all controls assigned to an action for this run.|remap input
+TouchCount|Counts fingers touching the screen.|mobile
+TouchX|Gives the horizontal position of a finger on the screen.|mobile
+TouchY|Gives the vertical position of a finger on the screen.|mobile
+GamepadConnected|Checks whether a controller is connected.|joystick
+GamepadAxis|Reads a controller stick or trigger.|joystick
+GamepadButtonDown|Checks whether a controller button is held.|joystick pressed|controller button,gamepad button
+RumbleGamepad|Vibrates connected controllers. Strength ranges from 0 to 100.|haptic vibration
+
+SetVariable|Stores a value under a name. Try setting score to 0 when the game starts.|remember reset points data|set score,set points,set variable to,store value
+ChangeVariable|Adds to a number you are keeping. Try 1 for a point or -1 to lose a life.|increase decrease score counter increment subtract|score,points,add points,change score,increment,add score,increase score
+SaveVariable|Keeps this value for the next time you play using this save slot.|progress persist|save score,save progress
+ClearSavedVariable|Forgets the saved value for next time. The current game keeps its value.|reset erase progress
+SwitchSaveSlot|Loads a named player's progress. Type a new slot name to start fresh.|profile load
+DeleteSaveSlot|Erases the progress stored in this slot.|profile remove
+SaveSlot|Gives the name of the current save slot.|profile
+SaveSlots|Lists available save slots.|profiles
+SetLanguage|Switches the language used to look up translated text.|translation locale
+Language|Gives the current language code.|locale
+LocalizedText|Looks up a string by its key in the current language.|translate translation
+ListItem|Gives the item at a position in a list. The first item is 1.|array inventory
+ListItemNumber|Finds the position of an item in a list.|index search
+ListAmount|Counts how often a value appears in a list.|occurrences
+ListLength|Counts all the items in a list.|size|list size
+ListContains|Checks whether a list includes this value.|find inventory
+ListItemExists|Checks whether the list has an item at this position.|index
+ListIsEmpty|Checks whether a list has no items.|length
+ListAsJson|Turns a list into JSON text so it can be stored or shared.|serialize export
+AddToList|Puts a new item at the end of a list. Try adding a coin to an inventory.|append array|append,add item
+DeleteOfList|Removes the item at a position. The first item is 1.|remove
+DeleteAllOfList|Empties a list while keeping its name.|clear reset
+ShiftList|Rotates the items in a list by the chosen number of places.|cycle
+InsertIntoList|Adds an item at a position and moves the following items along.|array
+ReplaceItemOfList|Changes the item at a position without moving anything else.|update
+ReverseList|Puts the last item first and the first item last.|flip order
+LoadJsonIntoList|Fills a list from JSON text such as ["apple","pear"].|parse import array
+DictValue|Looks up the value saved under a key, like the price of an apple.|dictionary map|read key,lookup
+DictHasKey|Checks whether this key exists in a dictionary.|lookup map
+DictSize|Counts the entries in a dictionary.|length map
+DictKeys|Gives the keys stored in a dictionary.|names map
+DictAsJson|Turns a dictionary into JSON text.|serialize export map
+DictIsEmpty|Checks whether a dictionary has no entries.|map
+SetDictValue|Stores a value under a key. For example, set apple in prices to 3.|dictionary map
+DeleteDictKey|Removes one key and its value from a dictionary.|remove map
+DeleteAllOfDict|Empties a dictionary while keeping its name.|reset map
+LoadJsonIntoDict|Fills a dictionary from JSON text such as {"apple":3}.|parse import map
+Add|Adds two numbers. Drop the result into another block.|plus sum math +|plus,addition,sum,+
+Sub|Takes the second number away from the first.|minus subtract difference math -|minus,subtract,subtraction,-
+Mul|Multiplies two numbers.|times product math multiply *|times,multiply,multiplication,*
+Div|Divides the first number by the second.|divide quotient math /|divide,division,/
+Mod|Gives the remainder after division. Try 7 divided by 3 for a remainder of 1.|modulo math %|remainder,modulo,%
+Round|Rounds a number to the nearest whole number.|integer math
+Math|Choose a calculation, like square root or absolute value, and give it a number.|maths function trigonometry
+Random|Picks a random number between two limits. Try 1 to 6 for a die.|dice chance roll|pick random,random number,dice,roll dice
+Eq|True when the two values are equal. Drop this into an if block.|equals same =|equals,equal,=
+Neq|True when the two values are different.|not equal !=|not equal,!=
+Gt|Checks whether the first number is bigger.|greater more than >|greater,greater than,more than,>
+Lt|Checks whether the first number is smaller.|less than <|less,less than,<
+Gte|Checks whether the first number is at least the second.|greater equal >=
+Lte|Checks whether the first number is at most the second.|less equal <=
+And|True only when both tests are true.|logic both
+Or|True when at least one test is true.|logic either
+Not|Reverses a test. True becomes false and false becomes true.|logic opposite
+True|A yes answer. Drop it into a test or switch.|boolean on
+False|A no answer. Drop it into a test or switch.|boolean off
+Join|Combines two pieces of text. Try joining “Score ” with your points variable.|combine concatenate string|combine text,join text,combine words
+Join3|Combines three pieces of text in order.|combine concatenate string
+Length|Counts the characters in text.|size string|text length,letter count
+LetterOf|Gives the character at a position in the text.|string
+IndexOf|Finds the first position where one piece of text appears inside another.|search string
+LastIndexOf|Finds the last position where one piece of text appears inside another.|search string
+Case|Changes text to uppercase or lowercase letters.|capital string
+NewLine|Starts a new line in text.|enter break
+Tab|Adds tab spacing to text.|indent
+CurrentTime|Gives one part of the current date or time, such as the hour.|clock calendar

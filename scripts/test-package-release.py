@@ -49,6 +49,7 @@ class PackageTests(unittest.TestCase):
             (directory / "players").mkdir(parents=True)
             (directory / "editor").write_bytes(b"exe")
             (directory / "players/web.wasm").write_bytes(b"wasm")
+            os.utime(directory / "players/web.wasm", (86400, 86400))
             archive = root / "archive.zip"
             entry = packaging.archive(directory, archive)
             self.assertEqual(entry["unpacked_size"], 7)
@@ -58,6 +59,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual((root / "out/players/web.wasm").read_bytes(), b"wasm")
             with zipfile.ZipFile(archive) as data:
                 self.assertEqual(data.namelist(), ["editor", "players/web.wasm"])
+                self.assertEqual(data.getinfo("players/web.wasm").date_time, (1980, 1, 1, 0, 0, 0))
 
     def test_deploy_helpers_skip_objects_and_tools(self):
         import struct

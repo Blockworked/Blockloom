@@ -7,31 +7,33 @@ use blockloom_core::components::ActorComponent;
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use gpui::{prelude::*, *};
-use model::{GROUPS, Spec, available, checked, merge, title};
+use model::{GROUPS, Spec, available, checked, merge};
 use serde_json::{Value, json};
 
 pub(super) struct Panel {
     pub open: bool,
     search: Option<Entity<StitchControl>>,
     query: String,
+    cursor: usize,
+    list: ScrollHandle,
     scope: Value,
     parts: Value,
     encounter_trace: Value,
     workbench_rehearsal: Value,
-    active: Option<Detail>,
+    expanded: std::collections::HashMap<&'static str, Detail>,
     pending: Option<&'static str>,
-    picker: Entity<picker::Picker>,
+    pub(super) picker: Entity<picker::Picker>,
 }
 
 impl Panel {
     pub(super) fn set_width(&self, width: f64, cx: &mut Context<Inspector>) {
         if let Some(search) = &self.search {
             search.update(cx, |field, cx| {
-                field.size = Some((width, 28.));
+                field.size = Some((width, 34.));
                 cx.notify();
             });
         }
-        if let Some(detail) = &self.active {
+        for detail in self.expanded.values() {
             detail.form.update(cx, |f, cx| {
                 f.width = width;
                 cx.notify();
@@ -108,9 +110,11 @@ impl Inspector {
                 open: false,
                 search: None,
                 query: String::new(),
-                active: None,
+                cursor: 0,
+                list: Default::default(),
+                expanded: Default::default(),
                 pending: None,
-                picker: cx.new(|_| picker::Picker::inspector(self.kit.clone(), state)),
+                picker: cx.new(|_| picker::Picker::new(self.kit.clone(), state)),
             });
             cx.notify();
         }
@@ -151,23 +155,21 @@ impl Inspector {
         if !changed {
             return;
         }
-        if let Some(tag) = panel.pending.filter(|tag| !panel.parts[*tag].is_null()) {
-            self.open_component(tag, cx);
-            return;
+        panel.expanded.retain(|tag, _| !panel.parts[*tag].is_null());
+        for detail in panel.expanded.values() {
+            let value = detail.schema.display(&panel.parts[detail.tag]);
+            detail.form.update(cx, |form, cx| {
+                if form.form.value != value {
+                    form.form.value = value;
+                    cx.notify();
+                }
+            });
         }
-        if let Some(detail) = &panel.active {
-            let current = &panel.parts[detail.tag];
-            if current.is_null() {
-                panel.active = None;
-            } else {
-                let value = detail.schema.display(current);
-                detail.form.update(cx, |form, cx| {
-                    if form.form.value != value {
-                        form.form.value = value;
-                        cx.notify();
-                    }
-                });
-            }
+        if let Some(tag) = panel.pending.filter(|tag| !panel.parts[*tag].is_null()) {
+            panel.open = false;
+            panel.search = None;
+            self.open_component(tag, cx);
+            self.reveal_section(tag);
         }
         cx.notify();
     }
@@ -182,11 +184,11 @@ impl Inspector {
         let fields = schema.form(current);
         let form_width = (self.width - 24.).max(176.);
         let form = cx.new(|_| picker::form(&panel.picker, self.kit.clone(), fields, form_width));
-        let edited = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
+        let edited = cx.subscribe(&form, move |this, form, event: &PropertyEvent, cx| {
             let Some(p) = &mut this.components else {
                 return;
             };
-            let Some(detail) = p.active.as_ref().filter(|d| d.form == form) else {
+            let Some(detail) = p.expanded.get(tag).filter(|d| d.form == form) else {
                 return;
             };
             let PropertyEvent::Changed(value) = event;
@@ -209,101 +211,285 @@ impl Inspector {
             });
             cx.emit(("_gpui_component", args));
         });
-        panel.active = Some(Detail {
+        panel.expanded.insert(
             tag,
-            schema,
-            form,
-            _edited: edited,
-        });
+            Detail {
+                tag,
+                schema,
+                form,
+                _edited: edited,
+            },
+        );
         cx.notify();
     }
 
-    pub(super) fn component_header(&self, header: Stateful<Div>, cx: &Context<Self>) -> Div {
-        let row = div().flex_none().flex().flex_col().gap_1().child(header);
-        let Some(panel) = &self.components else {
-            return row;
-        };
-        if !self.expanded {
-            return row;
-        }
-        let active = panel.open;
+    pub(super) fn component_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let active = self.components.as_ref().is_some_and(|panel| panel.open);
         let kit = &self.kit;
         let hover = kit.c("hover");
-        let label = if active { "Done" } else { "Add component" };
-        row.child(
-            div()
-                .id("component-toggle")
-                .role(Role::Button)
-                .aria_label(label)
-                .tab_index(0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .cursor_pointer()
-                .h(px(30.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(kit.c("border"))
-                .bg(kit.c("panelRaised"))
-                .hover(move |s| s.bg(hover))
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(frame::icon(
-                    kit,
-                    if active { "check" } else { "plus" },
-                    14.,
-                    "textDim",
-                ))
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let Some(panel) = &mut this.components else {
-                        return;
-                    };
-                    panel.open = !active;
-                    panel.pending = None;
-                    panel.active = None;
-                    panel.search = None;
-                    panel.query.clear();
-                    if !active {
-                        let search = cx.new(|cx| {
-                            let mut field = StitchControl::new(
-                                Control::Field(Field {
-                                    placeholder_text: "Find a component".into(),
-                                    enabled: true,
-                                    font_size: Some(12.),
-                                    ..Default::default()
-                                }),
-                                this.kit.clone(),
-                                window,
-                                cx,
-                            );
-                            field.size = Some(((this.width - 24.).max(176.), 28.));
-                            field.set_accessible_name(Some("Find a component".into()), cx);
-                            field
-                        });
-                        cx.subscribe(&search, |this, source, event: &ControlEvent, cx| {
-                            if let ControlEvent::Edited(text) = event
-                                && let Some(p) = &mut this.components
-                                && p.search.as_ref() == Some(&source)
-                            {
-                                p.query = text.trim().to_lowercase();
-                                cx.notify();
+        let label = if active {
+            "Back to Inspector"
+        } else {
+            "Add component"
+        };
+        div()
+            .id("component-toggle")
+            .flex_none()
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .cursor_pointer()
+            .h(px(30.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(kit.c("border"))
+            .bg(kit.c("panelRaised"))
+            .hover(move |s| s.bg(hover))
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(frame::icon(
+                kit,
+                if active { "chevron-left" } else { "plus" },
+                14.,
+                "textDim",
+            ))
+            .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(panel) = &mut this.components else {
+                    return;
+                };
+                panel.open = !active;
+                panel.pending = None;
+
+                panel.search = None;
+                panel.query.clear();
+                panel.cursor = 0;
+                panel.list.set_offset(Point::default());
+                if !active {
+                    let search = cx.new(|cx| {
+                        let mut field = StitchControl::new(
+                            Control::Field(Field {
+                                placeholder_text: "Search components".into(),
+                                enabled: true,
+                                left_padding: Some(32.),
+                                font_size: Some(13.),
+                                ..Default::default()
+                            }),
+                            this.kit.clone(),
+                            window,
+                            cx,
+                        );
+                        field.size = Some(((this.width - 24.).max(176.), 34.));
+                        field.set_accessible_name(Some("Find a component".into()), cx);
+                        field
+                    });
+                    cx.subscribe_in(
+                        &search,
+                        window,
+                        |this, source, event: &ControlEvent, window, cx| {
+                            let Some(p) = this
+                                .components
+                                .as_mut()
+                                .filter(|p| p.open && p.search.as_ref() == Some(&source))
+                            else {
+                                return;
+                            };
+                            match event {
+                                ControlEvent::Edited(text) => {
+                                    p.query = text.trim().to_lowercase();
+                                    p.cursor = 0;
+                                    p.list.set_offset(Point::default());
+                                    cx.notify();
+                                }
+                                ControlEvent::Accepted => {
+                                    let p = this.components.as_ref().unwrap();
+                                    if let Some(entry) = p.entries(this).get(p.cursor) {
+                                        this.choose_component(entry.tag, window, cx);
+                                    }
+                                }
+                                _ => {}
                             }
-                        })
-                        .detach();
-                        search.focus_handle(cx).focus(window, cx);
-                        panel.search = Some(search);
-                    } else {
-                        this.focus.focus(window, cx);
+                        },
+                    )
+                    .detach();
+                    search.focus_handle(cx).focus(window, cx);
+                    panel.search = Some(search);
+                } else {
+                    this.focus.focus(window, cx);
+                }
+                cx.notify();
+            }))
+    }
+}
+
+const ATTACHED: &str = "On this actor";
+
+struct Entry {
+    tag: &'static str,
+    label: &'static str,
+    group: &'static str,
+    command: Option<super::Command>,
+}
+
+impl Inspector {
+    fn choose_component(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .components
+            .as_ref()
+            .filter(|p| p.open)
+            .and_then(|panel| {
+                panel
+                    .entries(self)
+                    .into_iter()
+                    .find(|entry| entry.tag == tag)
+            })
+        else {
+            return;
+        };
+        let panel = self.components.as_mut().unwrap();
+        panel.open = false;
+        panel.search = None;
+        self.focus.focus(window, cx);
+        if let Some(command) = entry.command {
+            if command.0 == "_gpui_component" {
+                panel.pending = Some(entry.tag);
+            }
+            cx.emit(command);
+        } else {
+            match entry.tag {
+                "Animation" => self.show_animation(cx),
+                "Player" => {
+                    self.open_player(window, cx);
+                    self.reveal_section("player-setup");
+                }
+                "Render" => self.show_shape(cx),
+                tag if self.cards.contains_key(tag) => self.open_physics(tag),
+                tag if available(tag, self.three_d) => {
+                    if !self.components.as_ref().unwrap().expanded.contains_key(tag) {
+                        self.open_component(tag, cx);
                     }
-                    cx.notify();
-                })),
-        )
+                    self.reveal_section(tag);
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
     }
 }
 
 impl Panel {
+    fn entries(&self, inspector: &Inspector) -> Vec<Entry> {
+        let mut entries = vec![];
+        let mut push = |tag: &'static str, label: &'static str, group: &'static str, command| {
+            let keywords = match tag {
+                "Player" => {
+                    "character controller motor walk run jump sprint crouch platformer top down first person third person"
+                }
+                "Body" => "fall bounce gravity friction collision trigger",
+                "Animation" => "animate sprite frames",
+                "Room" => "boundary level area trigger",
+                "CharacterMotor" => "gravity platformer walk move player jump sprint crouch",
+                "Conveyor" => "move walkway platform",
+                "Brain" => "ai enemy patrol",
+                "Camera" => "follow view",
+                "Render" => "visible visibility layer",
+                "SoundZone" => "audio reverb",
+                "Hazard" => "damage",
+                _ => "",
+            };
+            let words = format!("{label} {tag} {group} {keywords} {}", purpose(tag)).to_lowercase();
+            if self
+                .query
+                .split_whitespace()
+                .all(|word| words.contains(word))
+            {
+                entries.push(Entry {
+                    tag,
+                    label,
+                    group,
+                    command,
+                });
+            }
+        };
+        for (label, command) in inspector.additions() {
+            push(
+                label,
+                label,
+                if label == "Brain" {
+                    "Behavior"
+                } else {
+                    "Physics"
+                },
+                Some(command),
+            );
+        }
+        if let Some(actor) = &inspector.selected {
+            for kind in actor.player_additions() {
+                push(
+                    kind.tag(),
+                    kind.label(),
+                    "Player",
+                    Some(kind.add(&actor.id, inspector.three_d)),
+                );
+            }
+        }
+        if let Some(actor) = inspector.selected.as_ref().filter(|a| a.render.is_none()) {
+            push("Render", "Render", "Appearance", Some(actor.add_render()));
+        }
+        for &(group, items) in GROUPS {
+            for &(tag, label) in items {
+                if available(tag, inspector.three_d) && self.parts[tag].is_null() {
+                    let args = json!({"scope":self.scope, "tag":tag, "action":"add"});
+                    push(tag, label, group, Some(("_gpui_component", args)));
+                }
+            }
+        }
+        if inspector.cards.contains_key("Body") {
+            push("Body", "Physics body", "Setup", None);
+        }
+        push("Player", "Player controls", "Setup", None);
+        push("Animation", "Animation", "Setup", None);
+        if !self.query.is_empty() {
+            // A search for an existing component should lead to its controls.
+            // Keep repeatable colliders and constraints available for adding.
+            for &(tag, label) in GROUPS.iter().flat_map(|(_, items)| *items) {
+                if !self.parts[tag].is_null() {
+                    push(tag, label, ATTACHED, None);
+                }
+            }
+            for kind in super::player::Kind::ALL {
+                if inspector.cards.contains_key(kind.tag()) {
+                    push(kind.tag(), kind.label(), ATTACHED, None);
+                }
+            }
+            for tag in ["Rigidbody", "Brain", "Joint"] {
+                if inspector.cards.contains_key(tag) {
+                    push(tag, tag, ATTACHED, None);
+                }
+            }
+            if inspector
+                .selected
+                .as_ref()
+                .is_some_and(|actor| actor.render.is_some())
+            {
+                push("Render", "Render", ATTACHED, None);
+            }
+            entries.sort_by_key(|entry| {
+                let label = entry.label.to_lowercase();
+                (
+                    label != self.query,
+                    !label.starts_with(&self.query),
+                    entry.group != ATTACHED,
+                )
+            });
+        }
+        entries
+    }
+
     pub(super) fn view(
         &self,
         panel: Div,
@@ -319,49 +505,220 @@ impl Panel {
             .flex_1()
             .min_h_0()
             .gap_1()
-            .list_scroll_y(window, cx)
+            .tracked_list_scroll(window, cx, 1., Some(self.list.clone()))
             .text_size(px(12.));
-        if let Some(detail) = &self.active {
-            let tag = detail.tag;
+        let entries = self.entries(inspector);
+        let mut last = None;
+        let mut positions = vec![];
+        let mut index = 0;
+        for (i, entry) in entries.iter().enumerate() {
+            if last != Some(entry.group) {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .py_1()
+                        .text_color(kit.c("textDim"))
+                        .child(entry.group),
+                );
+                last = Some(entry.group);
+                index += 1;
+            }
+            positions.push(index);
+            index += 1;
+            let tag = entry.tag;
+            let setup = entry.command.is_none();
+            let scope = self.scope.clone();
+            let hover = kit.c("hover");
+            let verb = if entry.group == ATTACHED {
+                "Edit"
+            } else if setup {
+                "Set up"
+            } else {
+                "Add"
+            };
+            list = list.child(
+                div()
+                    .id(tag)
+                    .role(Role::Button)
+                    .aria_label(format!("{verb} {}", entry.label))
+                    .tab_index(0)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .when(i == self.cursor, |row| row.bg(kit.c("selection")))
+                    .hover(move |s| s.bg(hover))
+                    .child(description(kit, tag, entry.label))
+                    .child(frame::icon(
+                        kit,
+                        if setup { "chevron-right" } else { "plus" },
+                        15.,
+                        "textDim",
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.components.as_ref().is_some_and(|p| p.scope == scope) {
+                            this.choose_component(tag, window, cx);
+                        }
+                    })),
+            );
+        }
+        if entries.is_empty() {
+            list = list.child(div().text_color(kit.c("textDim")).child(
+                "No matches. Try a shorter name or check the components already on this actor.",
+            ));
+        }
+        panel
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(34.))
+                    .children(self.search.clone())
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(10.))
+                            .top(px(10.))
+                            .child(frame::icon(kit, "search", 14., "textDim")),
+                    ),
+            )
+            .child(list)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let Some(panel) = &mut this.components else {
+                    return;
+                };
+                if positions.is_empty() {
+                    return;
+                }
+                panel.cursor = match event.keystroke.key.as_str() {
+                    "up" => panel.cursor.saturating_sub(1),
+                    "down" => (panel.cursor + 1).min(positions.len() - 1),
+                    _ => return,
+                }
+                .min(positions.len() - 1);
+                blockstitch_gpui::list_scroll::reveal_item(&panel.list, positions[panel.cursor]);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+pub(super) fn purpose(tag: &str) -> &'static str {
+    match tag {
+        "Body" => "Edit physics or upgrade to separate Rigidbody and Collider components.",
+        "Player" => "Set up a character controller, motor and camera together.",
+        "Animation" => "Add clips and switch between animation states.",
+        "Render" => "Show or hide this actor and set its drawing order.",
+        "Rigidbody" => "Make the actor fall, bounce and react to forces.",
+        "Collider" => "Give the actor a shape for collisions and triggers.",
+        "Joint" | "Constraint" => "Connect two bodies with a hinge, spring or other joint.",
+        "Brain" => "Control how a creature acts on its own.",
+        "Room" => "Define an area for camera limits and level loading.",
+        "Parallax" => "Scroll a background at a different speed.",
+        "Camera" => "Move the scene camera to follow this actor.",
+        "CharacterController" => "Move a character through the level with collision detection.",
+        "CharacterMotor" => "Give a character walking, running and jumping.",
+        "PlayerCamera" => "Make the camera follow player movement smoothly.",
+        "EncounterZone" => "Start encounters when players enter an area.",
+        "Persist" => "Keep this actor and its state when changing scenes.",
+        "Light2d" | "Light" => "Light up nearby objects.",
+        "Volume" => "Change the environment when the camera enters an area.",
+        "Probe" => "Capture local lighting and reflections.",
+        "SoundZone" => "Change how sounds echo in an area.",
+        "Water" => "Add a water surface with waves.",
+        "Buoyancy" => "Make a physics body float on water.",
+        "Moisture" => "Track wetness and let plants sprout.",
+        "Conveyor" => "Carry characters standing on this surface.",
+        "Hazard" => "Hurt or push back a character on contact.",
+        "Emitter" => "Release particles such as sparks or smoke.",
+        "Trail" => "Draw a streak behind a moving actor.",
+        "Fracture" => "Let an actor break into pieces.",
+        _ => "",
+    }
+}
+
+fn description(kit: &super::Kit, tag: &str, label: &'static str) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
+}
+
+impl Panel {
+    pub(super) fn attached(
+        &self,
+        mut body: Stateful<Div>,
+        inspector: &Inspector,
+        cx: &Context<Inspector>,
+    ) -> Stateful<Div> {
+        let kit = &inspector.kit;
+        for &(tag, label) in GROUPS.iter().flat_map(|(_, items)| *items) {
+            if self.parts[tag].is_null() {
+                continue;
+            }
+            let detail = self.expanded.get(tag);
+            let glyph = match tag {
+                "Light" | "Light2d" => "sun",
+                "Room" => "square-dashed",
+                "SoundZone" => "volume-2",
+                "Emitter" => "sparkles",
+                "Water" | "Moisture" | "Buoyancy" => "droplets",
+                "Hazard" => "triangle-alert",
+                _ => "box",
+            };
+            let toggle = inspector
+                .section(tag, label, glyph, detail.is_some())
+                .flex_1()
+                .min_w_0()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(panel) = &mut this.components
+                        && panel.expanded.remove(tag).is_some()
+                    {
+                        cx.notify();
+                    } else {
+                        this.open_component(tag, cx);
+                        this.reveal_section(tag);
+                    }
+                }));
             let args = json!({"scope":self.scope,"tag":tag,"action":"remove"});
             let bar = div()
-                .flex()
                 .flex_none()
+                .flex()
                 .items_center()
-                .gap_1()
-                .child(
-                    tool(kit, "All components", "chevron-left", false, false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(p) = &mut this.components {
-                                p.active = None;
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title(tag)),
-                )
-                .child(
-                    tool(kit, "Remove component", "trash-2", false, false).on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(("_gpui_component", args.clone()))),
-                    ),
-                );
+                .bg(kit.c("panelRaised"))
+                .child(toggle)
+                .when(detail.is_some(), |b| {
+                    b.child(
+                        tool(kit, "Remove component", "trash-2", false, false)
+                            .id(SharedString::from(format!("remove-{tag}")))
+                            .aria_label(format!("Remove {label}"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(("_gpui_component", args.clone()))
+                            })),
+                    )
+                });
+            body = body.child(bar);
+            let Some(detail) = detail else {
+                continue;
+            };
             let mut content = div()
-                .id(tag)
-                .flex_1()
-                .min_h_0()
-                .list_scroll_y(window, cx)
-                .text_size(px(12.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
                 .child(detail.form.clone());
-            if tag == "Persist" {
-                content = content.child("Keep this actor and its state across scenes.");
-            }
             if tag == "EncounterZone" {
                 let actor_id = self.scope["actorId"]
                     .as_str()
@@ -461,135 +818,9 @@ impl Panel {
                 }
                 content = content.child(trace_box);
             }
-            return panel.child(bar).child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .flex_1()
-                    .child(content)
-                    .child(self.picker.clone()),
-            );
+
+            body = body.child(content);
         }
-        let panel = panel.children(self.search.clone());
-        let heading = |title: &'static str| {
-            div()
-                .flex_none()
-                .py_1()
-                .text_color(kit.c("textDim"))
-                .child(title)
-        };
-        let matches = |name: &str, group: &str| {
-            name.to_lowercase().contains(&self.query) || group.to_lowercase().contains(&self.query)
-        };
-        let mut found = false;
-        let mut choices = inspector.additions();
-        if let Some(actor) = inspector.selected.as_ref().filter(|a| a.render.is_none()) {
-            choices.push(("Render", actor.add_render()));
-        }
-        for (label, command) in choices {
-            let group = match label {
-                "Brain" => "Behavior",
-                "Render" => "Appearance",
-                _ => "Physics",
-            };
-            if !matches(label, group) {
-                continue;
-            }
-            if !found {
-                list = list.child(heading("Actor components"));
-            }
-            found = true;
-            let hover = kit.c("hover");
-            let scope = self.scope.clone();
-            list = list.child(
-                div()
-                    .id(label)
-                    .role(Role::Button)
-                    .aria_label(format!("Add {label}"))
-                    .tab_index(0)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .h(px(29.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .child(div().flex_1().child(label))
-                    .child(frame::icon(kit, "plus", 15., "textDim"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(panel) = &mut this.components
-                            && panel.scope == scope
-                            && panel.open
-                        {
-                            panel.open = false;
-                            panel.search = None;
-                            this.focus.focus(window, cx);
-                            cx.emit(command.clone());
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        for &(group, items) in GROUPS {
-            let mut first = true;
-            for &(tag, label) in items {
-                if !available(tag, inspector.three_d) || !matches(label, group) {
-                    continue;
-                }
-                if first {
-                    list = list.child(heading(group));
-                    first = false;
-                }
-                found = true;
-                let held = !self.parts[tag].is_null();
-                let args = json!({"scope":self.scope,"tag":tag,"action":"add"});
-                let hover = kit.c("hover");
-                list = list.child(
-                    div()
-                        .id(tag)
-                        .role(Role::Button)
-                        .aria_label(format!("{} {label}", if held { "Edit" } else { "Add" }))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .px_2()
-                        .h(px(29.))
-                        .rounded(px(4.))
-                        .when(held, |r| r.bg(kit.c("panelRaised")))
-                        .hover(move |s| s.bg(hover))
-                        .child(div().flex_1().child(label))
-                        .child(frame::icon(
-                            kit,
-                            if held { "chevron-right" } else { "plus" },
-                            15.,
-                            if held { "accent" } else { "textDim" },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if held {
-                                this.open_component(tag, cx);
-                            } else if let Some(panel) = &mut this.components {
-                                panel.pending = Some(tag);
-                                cx.emit(("_gpui_component", args.clone()));
-                            }
-                        })),
-                );
-            }
-        }
-        if !found {
-            list = list.child(
-                div()
-                    .text_color(kit.c("textDim"))
-                    .child("No matching components"),
-            );
-        }
-        panel.child(list)
+        body
     }
 }
-
-#[cfg(test)]
-mod tests;

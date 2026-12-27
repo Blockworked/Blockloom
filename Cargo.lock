@@ -32,7 +32,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "git+https://github.com/Blockworked/blockstitch?rev=978b263a8ec981a2ce75d4f81baf0f0801087cc5#978b263a8ec981a2ce75d4f81baf0f0801087cc5"
+source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -3315,7 +3315,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=978b263a8ec981a2ce75d4f81baf0f0801087cc5#978b263a8ec981a2ce75d4f81baf0f0801087cc5"
+source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
 dependencies = [
  "chrono",
  "imbl",
@@ -3328,7 +3328,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-gpui"
 version = "0.0.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=978b263a8ec981a2ce75d4f81baf0f0801087cc5#978b263a8ec981a2ce75d4f81baf0f0801087cc5"
+source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3345,7 +3345,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-qml"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=978b263a8ec981a2ce75d4f81baf0f0801087cc5#978b263a8ec981a2ce75d4f81baf0f0801087cc5"
+source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
 dependencies = [
  "cxx-qt",
  "cxx-qt-build",
@@ -3357,7 +3357,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-view"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=978b263a8ec981a2ce75d4f81baf0f0801087cc5#978b263a8ec981a2ce75d4f81baf0f0801087cc5"
+source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
 dependencies = [
  "serde",
  "serde_json",

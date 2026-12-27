@@ -15,6 +15,7 @@ pub(super) struct Panel {
     space: Value,
     schema: Spec,
     form: Entity<StitchPropertyForm>,
+    picker: Entity<picker::Picker>,
     _edited: Subscription,
 }
 
@@ -74,19 +75,22 @@ impl Panel {
         } else {
             "Move, turn and size it in the scene view, or here."
         };
-        panel.child(heading).child(
-            div()
-                .id("screen-place")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .gap_2()
-                .list_scroll_y(window, cx)
-                .text_size(px(12.))
-                .child(div().text_color(kit.c("textDim")).child(hint))
-                .child(self.form.clone()),
-        )
+        panel
+            .child(heading)
+            .child(
+                div()
+                    .id("screen-place")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .list_scroll_y(window, cx)
+                    .text_size(px(12.))
+                    .child(div().text_color(kit.c("textDim")).child(hint))
+                    .child(self.form.clone()),
+            )
+            .child(self.picker.clone())
     }
 }
 
@@ -111,7 +115,7 @@ impl Inspector {
         }
         let schema = Spec::of::<UiSpace>("space");
         let fields = schema.form(&json!({"space": space}));
-        let picker = cx.new(|_| picker::Picker::inspector(self.kit.clone(), state));
+        let picker = cx.new(|_| picker::Picker::new(self.kit.clone(), state));
         let width = (self.width - 24.).max(176.);
         let form = cx.new(|_| picker::form(&picker, self.kit.clone(), fields, width));
         let edited = cx.subscribe(&form, |this, _, event: &PropertyEvent, cx| {
@@ -141,6 +145,7 @@ impl Inspector {
             space,
             schema,
             form,
+            picker,
             _edited: edited,
         });
         cx.notify();

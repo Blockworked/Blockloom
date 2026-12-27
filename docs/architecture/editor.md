@@ -162,14 +162,30 @@ Restoration skips unavailable panels while keeping dormant plugin placement,
 and `fit()` tolerates slightly negative OS window-frame offsets when checking
 bounds against attached displays.
 
-The Inspector's Add component picker filters the component registry by
-dimension and combines it with the actor's available physics, behavior and
-render commands. The native inspector in `src/sidebar/inspector/components.rs` loads one
-component schema on demand. Its property form maps fixed-size arrays to
-named axes. The worker checks the project, scene, selected actor and
-playback state, then merges only changed fields into the latest component.
-Conflicting edits fail without overwriting newer values. Each commit uses
-the backend's existing component commands and undo history.
+The native Inspector keeps actor identity, Transform, Appearance and
+attached components in a single scroll view. The selected actor and
+**Add component** stay within reach. The picker in
+`src/sidebar/inspector/components.rs` searches names and purposes across
+the registry, physics, player and behavior controls. It filters by
+dimension and prerequisites. Existing components expand in place.
+Adding one opens its section and scrolls to it. A search can also
+reveal an existing component. Use the tracked scroll handle to keep
+keyboard selection visible. The physics and player
+editors own their specialized components, including Camera. The physics
+editor shows named collision layers and preserves the other bits when
+a checkbox changes.
+
+Property forms load on demand and keep expanded groups across edits.
+Fixed arrays have named axes. `ui.option_labels` changes the displayed
+names while writes retain schema keys. In `src/plugins/picker.rs` the
+form supplies the field bounds, and the picker fits the choice list or
+color controls inside the same pane. This keeps the native game surface
+clear. Only long lists and file pickers need a search box. The worker
+checks the project,
+scene, selected actor and playback state, then merges only changed fields
+into the latest component. Conflicting edits fail without overwriting
+newer values. Each change uses the existing component commands and
+undo history.
 
 In Appearance, States offers [footsteps](../audio-gait.md) for strided 3D
 blends. `src/sidebar/inspector/appearance/gait.rs` edits by cue ID so a phase
@@ -181,7 +197,12 @@ The Project, Create, Tools and Window menus in `src/workspace/menus.rs`
 share command labels, availability checks and shortcuts. Short windows
 page through menus. The empty Code canvas in `src/first_script.rs` uses
 Blockstitch's palette activation to insert a start event in desktop and
-web Studio. Dragging a block hides the prompt.
+both web views. Closing the start panel affects only the view and
+resets when the selected actor changes. The Hello example uses `paste_instructions` with fresh IDs
+and a visible insertion point so the entire stack undoes together.
+When the only stack starts with an action, a second prompt can prepend
+`WhenStarted` using the usual `add_instruction` command. It leaves the stack
+in place. Dragging a palette block hides these prompts.
 `src/shortcuts.rs` resolves the editor actions against the shared keymap
 and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
@@ -301,7 +322,36 @@ hats take a player number or a blank field for any guest. The same section
 contains player count, player connected and player key down. The number
 slot accepts a reporter, and the key menu offers the arrows and Space.
 The GPUI palette snapshot comes from `node blockloom-gpui/export-palette.mjs`
-after updating the sensing descriptors and rows in `Blocks.qml`.
+after updating the sensing descriptors and rows in `Blocks.qml`. It
+materializes the host's labels, slots, units, toggles and separate flat
+rows. Shared control, collection and operator layouts come from Blockstitch.
+`node blockloom-gpui/check-blockwork-parity.mjs /path/to/Blockwork`
+checks the shared catalog and equivalent host layouts. Engine-specific
+units and supported arguments remain local to each host.
+
+`src/palette/guide.txt` gives each catalog entry a description, extra
+search terms and optional comma-separated aliases. Names and aliases
+rank ahead of description text. Verb and plugin schemas supply their own
+guidance. Both editors enable wrapping for previews and placed rows.
+Zoom leaves line breaks alone. Activating a palette entry can extend the
+only visible stack when its end accepts a connection. A yes/no block can
+fill a single empty condition. If placement is ambiguous, the canvas
+finds room for a separate block. Dragging still selects an explicit target.
+
+`src/palette/guide.rs` also builds the condition menu from the available
+boolean operators. It uses each operator's palette defaults, inserts the
+verb selector and keeps package reporters in editor argument order until
+the usual command conversion. `src/palette/inputs.rs` builds one set of
+choices for drafts, placed instructions and nested reporter arguments.
+It refreshes on selection and project changes. Native asset discovery
+reads the resource index, rig and assigned screens off the UI thread.
+Studio reads its local project library. Menus preserve free typing and
+value drops. Pass the current choice index through the hit target so a
+checkmark follows the saved value while keyboard focus moves. The kit in
+`src/frame_controls.rs` opts form controls into the same dropdown style.
+Studio keeps its native select elements and styles the popup in browsers
+that support customizable selects. The `palette::audit` tests check visible
+fields, dropdown values, reporter arity, default values and 2D restrictions.
 
 ## Optional Qt frontend (`blockloom-qt/qml/`)
 
