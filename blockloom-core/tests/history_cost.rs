@@ -348,12 +348,9 @@ fn the_open_actor_is_the_size_the_study_names() {
     assert_eq!(project.actors.len(), 10);
 }
 
-// Recorded on the control build (blockstitch with plain strands). A change
-// here means the workload or the documents it produces changed. Re-recorded
-// when a scene's interface became a UI v2 tree (study 091), which changes
-// every project's JSON, and again when the 2D bounce light and the stepped
-// cloud dials added saved settings to every project.
-const EXPECTED: u64 = 0xef88_4ed8_1ba7_418d;
+// The original control used an empty reverb bus list. With that setting
+// the old digest still matches. New scenes route effects through Sfx.
+const EXPECTED: u64 = 0x502a_0a00_849e_8fb1;
 
 #[test]
 fn workload_projects_match_the_control_byte_for_byte() {

@@ -114,7 +114,9 @@
           "excursion": 0.2
         },
         "reverb_impulse": "",
-        "reverb_buses": [],
+        "reverb_buses": [
+          "Sfx"
+        ],
         "occlusion": {
           "enabled": false,
           "wall_gain": 0.6,
