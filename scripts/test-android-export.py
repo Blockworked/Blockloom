@@ -21,6 +21,10 @@ KEY = "BLOCKLOOM_ANDROID_KEY_PASS"
 RULES = "base/assets/.blockloom/build/wasm32-unknown-unknown/rules.wasm"
 
 
+def without_secrets(env):
+    return {k: v for k, v in env.items() if k not in (STORE, KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN")}
+
+
 def invoke(shell, commands, env, fail=False):
     data = "".join(f"{name} {json.dumps(args)}\n" for name, args in commands)
     process = subprocess.run([shell, "--no-state"], cwd=shell.parent, env=env, input=data.encode(),
@@ -118,9 +122,48 @@ def check_bundle(result, package, network, abis, key, tally=None, c_script=False
         assert not any(name.endswith((".jks", ".keystore", ".rs", ".c")) for name in archive.namelist())
     subprocess.run([sys.executable, Path(__file__).with_name("play-internal.py"), bundle,
                     "--verify-signature", "--app", package, "--version-code", "7", "--upload-sha256",
-                    report["uploadCertificateSha256"]], check=True)
+                    report["uploadCertificateSha256"]], env=without_secrets(os.environ), check=True)
     print(f"{bundle.name}  {report['verifiedSplits']} splits  {report['bundleBytes']} bytes", flush=True)
     return bundle
+
+
+def test_delivery(bundle, abis, jar, sdk):
+    """Inspect device selections without requiring a connected phone or a signing key."""
+    with tempfile.TemporaryDirectory(dir=bundle.parent) as temp, zipfile.ZipFile(bundle) as archive:
+        work = Path(temp)
+        env = without_secrets(os.environ)
+        env.update(HOME=temp, ANDROID_USER_HOME=temp)
+        java = ["java", f"-Duser.home={temp}", "-jar", str(jar)]
+        aapt = Path(sdk) / "build-tools/36.0.0" / ("aapt2.exe" if os.name == "nt" else "aapt2")
+        apks = work / "variants.apks"
+        subprocess.run([*java, "build-apks", f"--bundle={bundle}", f"--output={apks}",
+                        f"--aapt2={aapt}"], env=env, check=True)
+        assets = {f.filename.split("/", 1)[1]: f.CRC for f in archive.infolist()
+                  if "/assets/" in f.filename and not f.is_dir()}
+        for abi in abis:
+            libs = {f.filename.removeprefix("base/"): f.CRC for f in archive.infolist()
+                    if f.filename.startswith(f"base/lib/{abi}/") and not f.is_dir()}
+            assert libs and "assets/game.pack" in assets
+            for api in (29, 36):
+                spec = work / "device.json"
+                spec.write_text(json.dumps({"supportedAbis": [abi], "supportedLocales": ["en-US"],
+                                            "screenDensity": 420, "sdkVersion": api}), encoding="utf-8")
+                folder = work / f"{abi}-{api}"
+                subprocess.run([*java, "extract-apks", f"--apks={apks}", f"--output-dir={folder}",
+                                f"--device-spec={spec}"], env=env, check=True)
+                delivered = {}
+                for path in folder.glob("*.apk"):
+                    with zipfile.ZipFile(path) as split:
+                        for entry in split.infolist():
+                            if entry.filename.startswith(("lib/", "assets/")) and not entry.is_dir():
+                                assert entry.filename not in delivered, (abi, api, entry.filename)
+                                delivered[entry.filename] = entry.CRC
+                expected = {**assets, **libs}
+                assert delivered.keys() == expected.keys(), (abi, api, delivered.keys() ^ expected.keys())
+                for name, checksum in expected.items():
+                    assert delivered[name] == checksum, (abi, api, name)
+                shutil.rmtree(folder)
+                print(f"Verified {abi} API {api} delivery of {len(libs)} libraries and {len(assets)} assets", flush=True)
 
 
 def test_symbols(shell, env, root, bundle, ndk):
@@ -130,7 +173,7 @@ def test_symbols(shell, env, root, bundle, ndk):
     lines = ["device details stay private"]
     nm = "llvm-nm.exe" if os.name == "nt" else "llvm-nm"
     tool = next((Path(ndk) / "toolchains/llvm/prebuilt").glob("*/bin/" + nm))
-    clean = {key: value for key, value in env.items() if key not in (STORE, KEY)}
+    clean = without_secrets(env)
     with zipfile.ZipFile(bundle) as archive:
         for index, abi in enumerate(report["abis"]):
             entry = f"{abi}/libblockloom_runtime.so"
@@ -195,7 +238,7 @@ def test_registration(shell, env, package, bundle, key, root):
 class Sample:
     def __init__(self, shell, env, device, package):
         self.shell = shell
-        self.env = {k: v for k, v in env.items() if k not in (STORE, KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN")}
+        self.env = without_secrets(env)
         self.adb, self.serial, _ = device
         self.package = package
         self.pid = None
@@ -295,7 +338,7 @@ def install_tally(shell, env, root, reopen, wasm):
     shutil.copytree(Path(__file__).resolve().parent.parent / "plugins/examples/tally/package", package)
     (package / "portable").mkdir(exist_ok=True)
     shutil.copy2(wasm, package / "portable/tally.wasm")
-    clean = {key: value for key, value in env.items() if key not in (STORE, KEY)}
+    clean = without_secrets(env)
     invoke(shell, [("plugin-seal", {"path": str(package)}), reopen,
                    ("plugin-install", {"id": "com.example.tally", "source": f"path:{package}"})], clean)
 
@@ -348,7 +391,7 @@ def check_xr(shell, env, projects, output, key):
             assert f"base/lib/{abi}/libopenxr_loader.so" in archive.namelist()
     subprocess.run([sys.executable, str(Path(__file__).with_name("play-internal.py")),
                     str(bundle), "--app", settings["applicationId"], "--verify-signature"],
-                   env={k: v for k, v in env.items() if k not in (STORE, KEY)}, check=True)
+                   env=without_secrets(env), check=True)
     error = invoke(shell, [("android-listing", {"bundle": str(bundle)})], env, fail=True)
     assert "XR listing" in error, error
     quest = {"path": str(output), "target": "aarch64-linux-android"}
@@ -366,8 +409,8 @@ def check_xr(shell, env, projects, output, key):
 
 
 def check(shell, players, root, serial=None, tally=None, peer=None, c_script=False, xr=False):
-    env = {key: value for key, value in os.environ.items()
-           if key not in (STORE, KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN", "BLOCKLOOM_STAGED_SHELL_SOURCE")
+    env = {key: value for key, value in without_secrets(os.environ).items()
+           if key != "BLOCKLOOM_STAGED_SHELL_SOURCE"
            and not key.startswith("BLOCKLOOM_ANDROID_RUNTIME_SO")}
     status = invoke(shell, [("android-status", {})], env)
     if not (status["licenses_accepted"] and status["ready_arm64"] and status["ready_emulator"]):
@@ -399,8 +442,8 @@ def check(shell, players, root, serial=None, tally=None, peer=None, c_script=Fal
     config.write_text(json.dumps({name: status[name] for name in ("sdk_path", "ndk_path", "licenses_accepted")}))
     env.update(BLOCKLOOM_DATA_DIR=str(root / "data"), BLOCKLOOM_ENGINE_SOURCE=str(root / "absent"))
     archive, = players.glob("blockloom-android-players-*.zip")
-    invoke(shell, [("android-install-players", {"path": str(archive)}),
-                   ("android-install-bundletool", {})], env)
+    jar = invoke(shell, [("android-install-players", {"path": str(archive)}),
+                         ("android-install-bundletool", {})], env)
     assert invoke(shell, [("android-status", {})], env)["players"]["ok"]
     staged = root / "staged shell" / shell.name
     staged.parent.mkdir()
@@ -514,6 +557,7 @@ blockloom::export!(start = start, tick = tick, event = event);
         result = invoke(shell, [reopen, ("build-game", build)], env)
         abis = ["arm64-v8a", "x86_64"] if network else ["arm64-v8a"]
         bundle = check_bundle(result, package, network, abis, key, tally, c_script)
+        test_delivery(bundle, abis, jar, status["sdk_path"])
         if network:
             test_symbols(shell, env, root, bundle, status["ndk_path"])
         prepare = ("android-listing", {"bundle": str(bundle)})
@@ -535,7 +579,7 @@ blockloom::export!(start = start, tick = tick, event = event);
             assert bundle.is_file() and updated != bundle
             subprocess.run([sys.executable, str(Path(__file__).with_name("play-internal.py")),
                             str(updated), "--previous", str(bundle), "--version-code", "8", "--verify-signature",
-                            "--app", package], env={k: v for k, v in env.items() if k not in (STORE, KEY)}, check=True)
+                            "--app", package], env=without_secrets(env), check=True)
             test_startup(shell, env, device, bundle, package, updated, tally, other, c_script)
         if not network:
             test_registration(shell, env, package, bundle, key, root)

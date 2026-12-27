@@ -316,6 +316,10 @@ For SDK licenses, `android-accept-licenses` shows the terms. After review,
 `just android-players` builds the four stock variants with
 `ANDROID_NDK_HOME` set to NDK 27. `just android-release-test` exercises the
 installed-player path with a temporary upload key and isolated projects.
+It asks bundletool to select splits for API 29 and 36 for each included
+ABI and compares the game files and libraries with the signed bundle.
+The selected base APK on a recent device can have a higher minimum SDK
+than the bundle. The older devices receive a different base APK.
 To test a device as well, pass its serial, for example
 `just android-release-test emulator-5554`. This installs the offline debug
 APK and the signed multiplayer bundle's matching splits on the selected
