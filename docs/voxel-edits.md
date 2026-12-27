@@ -4,7 +4,8 @@ Use **pick surface** as the input to **edit surface** in a running cubic
 world. Choose remove or chip for the hit itself. Choose place or source for
 the cell across an outer face. To drain a source, include water in the pick.
 Removing a part leaves the surrounding host in place. Read **last voxel edit
-receipt** after any of these actions. The [pick fields](voxel-picks.md)
+receipt** after yielding for a tick. Use [my voxel edit result](voxel-picks.md#read-a-pick-in-a-block-script)
+to separate this actor's attempts. The [pick fields](voxel-picks.md)
 distinguish the placement cell from the point on the surface.
 
 The **apply voxel edits** block takes a JSON list. This stroke cuts a pocket,
@@ -62,6 +63,10 @@ operation above applies a list of offsets directly in a stroke.
   to be loaded and unchanged. Simulation can make an undo stale.
 - `last_edit` returns `receipt` and the same summary as JSON text in
   `value`. It omits the mesh effects, payloads and tick schedule.
+- `edit_info` returns a flat summary in `value`. With no arguments it
+  reads the global result. With the calling actor's ID in `actor`, pass
+  `back` from 0 through 31 to select a recent attempt by that actor.
+  The ID is a lookup key. The game host still decides who can edit.
 
 An `accepted` terrain receipt includes the edit ID, changed cell count, inclusive
 bounds, affected cell tiles, generation, revisions and next undo and redo

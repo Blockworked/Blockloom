@@ -168,6 +168,27 @@ an eighth-cell offset still chooses the expected surface. The native
 and portable guests compare JSON through the module boundary. See
 [Picking a VOXEL surface](voxel-picks.md) for the result fields.
 
+### Two cuts from one aim
+
+Use [Signed dock with `--display`](../plugins/voxel/samples/signed-dock/README.md#wait-for-a-published-surface).
+In Linux x64 Play and an export, I reported `hit`. K issued two cuts
+against the saved aim. The next tick showed `accepted / not_ready`.
+Only the orange corner disappeared. I then found the teal wedge.
+Testing a single request after a long pause also confirmed the need
+to keep aiming while the renderer obtains its upload receipt.
+
+An immediate read after each command originally showed the previous
+status twice. The script now yields and reads attempts 1 and 0. A
+separate regression interleaves another actor's undo and checks that
+the older receipts expire after 32 further attempts.
+
+The installed development package included surface rules. VOXEL
+hashed to `5802e75d7618` and the player to `ffbe554aebf6` (SHA-256
+prefixes). The shell had no compiler and reused the installed runtime.
+The export reopened the edited world with only the wedge. A separate
+empty profile reproduced the complete Play saves for the cut, undo
+and redo (`b6e1c9cad9b28a29`, `64627fca8d50a8a2`, `b6e1c9cad9b28a29`).
+
 ## Transaction checks
 
 ```sh

@@ -143,7 +143,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 68);
+    assert_eq!(blocks().len(), 70);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -156,6 +156,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "cast",
         "surface_pick",
         "display_surface_pick",
+        "surface_info",
         "surface_edit",
         "member_edit",
         "assembly_id",
@@ -168,6 +169,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "place_stamp",
         "edit_history",
         "last_edit",
+        "edit_info",
         "regions",
         "break",
         "place",
@@ -435,7 +437,23 @@ fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
     let unavailable: Value = serde_json::from_str(waiting.as_str().unwrap()).unwrap();
     assert_eq!(unavailable["status"], "not_ready");
     assert_eq!(unavailable["display"]["status"], "unavailable");
+    let mut details = |v| world.read(ID, "voxel_surface_info", &[v], "me").unwrap();
+    assert_eq!(details(waiting.clone())["display"], "unavailable");
+    assert_eq!(details(json!("{}"))["status"], "invalid");
     let pick = world.read(ID, "voxel_surface", &ray, "me").unwrap();
+    let info = world
+        .read(ID, "voxel_surface_info", std::slice::from_ref(&pick), "me")
+        .unwrap();
+    assert_eq!(info["status"], "hit");
+    assert_eq!(info["x"], 4);
+    assert_eq!(info["place_y"], 5);
+    assert_eq!(info["placement"], true);
+    assert_eq!(
+        world
+            .read(ID, "voxel_edit_info", &[json!(0)], "me")
+            .unwrap()["status"],
+        "none"
+    );
     let edit = [json!("remove"), pick, json!("stone")];
     let mut run = |name: &str, args: &[Value], status: &str| {
         let outcomes = world.run_block(ID, name, args, "me");
@@ -443,6 +461,16 @@ fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
         let receipt = world.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
         let reply: Value = serde_json::from_str(receipt.as_str().unwrap()).unwrap();
         assert_eq!(reply["status"], status, "{reply} {outcomes:?}");
+        let info = world
+            .read(ID, "voxel_edit_info", &[json!(0)], "me")
+            .unwrap();
+        assert_eq!(info["status"], status);
+        assert_eq!(info["changed"], reply["changed"]);
+        if status == "accepted" {
+            assert_eq!(info["edit"], reply["edit"].to_string());
+        } else {
+            assert_eq!(info["reason"], reply["reason"]);
+        }
         assert_eq!(events, usize::from(status == "accepted"), "{outcomes:?}");
         assert!(reply.get("effects").is_none() && reply.get("changes").is_none());
         reply
@@ -463,6 +491,26 @@ fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
     let ops = json!([{"op":"place","cell":[4,4,8],"material":"wood"}]);
     run("voxel_stroke", &[json!(ops.to_string())], "accepted");
     run("voxel_stroke", &[json!(ops.to_string())], "occupied");
+    world.run_block(ID, "voxel_history", &[json!("undo")], "other");
+    let mut result = |actor, back| world.read(ID, "voxel_edit_info", &[back], actor).unwrap();
+    assert_eq!(result("other", json!(0))["status"], "accepted");
+    assert_eq!(result("other", json!(1))["status"], "none");
+    assert_eq!(result("me", json!(0.0))["status"], "occupied");
+    assert_eq!(result("me", json!(1.0))["status"], "accepted");
+    assert_eq!(result("me", json!(4))["status"], "stale");
+    assert_eq!(result("me", json!(5))["edit"], first["edit"].to_string());
+    for back in [json!(0.1), json!(-1), json!(true), json!("0"), json!(7)] {
+        assert_eq!(result("me", back)["status"], "none");
+    }
+    for _ in 0..32 {
+        world.run_block(ID, "voxel_history", &[json!("undo")], "other");
+    }
+    assert_eq!(
+        world
+            .read(ID, "voxel_edit_info", &[json!(0)], "me")
+            .unwrap()["status"],
+        "none"
+    );
 }
 
 #[test]

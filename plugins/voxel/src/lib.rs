@@ -3702,7 +3702,8 @@ impl Plugin for Voxel {
                 | "assembly_cast" | "assembly_joints" | "assembly_joint_id" | "fragments"
                 | "fragment_cast" | "pilot_status" | "pilot_blocked" | "edit_batch"
                 | "member_edit" | "surface_edit" | "edit_history" | "last_edit" | "regions"
-                | "capture_stamp" | "preview_stamp" | "stamp_info" | "place_stamp" => {}
+                | "surface_info" | "edit_info" | "capture_stamp" | "preview_stamp"
+                | "stamp_info" | "place_stamp" => {}
                 _ => {
                     return Err(Error::bad_argument(
                         "This copy follows a host: run changes on the host",
@@ -4750,6 +4751,8 @@ impl Plugin for Voxel {
                     .world()?
                     .regions_since(after, regions::counter(&args, "generation")?))
             }
+            "surface_info" => Ok(json!({"value":pick::details::pick(&args["pick"])})),
+            "edit_info" => Ok(json!({"value":self.world()?.history.details(&args)})),
             "last_edit" => {
                 let last = &self.world()?.history.last;
                 Ok(json!({"value":last.to_string(),"receipt":last}))

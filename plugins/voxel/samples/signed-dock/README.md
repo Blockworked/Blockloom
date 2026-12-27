@@ -174,6 +174,17 @@ Stop, reopen and build the same project. The standalone game should show the
 same edited beacon and respond to M with a deck already afloat. Use a fresh name for
 each independent trial. An exported game starts a new save on a clean device.
 
+## Wait for a published surface
+
+Create a fresh copy with `--display --camera third`. The player aims a
+fixed ray at a corner in front of a roof. Press I to inspect the target.
+After the first upload the status should be `hit`. Press K to attempt
+two cuts in one tick. On the next tick the player should report
+`accepted / not_ready`. Only the corner disappears. When the empty space
+has cleared both physics and the renderer, I finds the roof. U restores
+the corner and Y repeats the cut. Save and reopen to check which surface
+remains. Repeat in a standalone game with a fresh profile.
+
 ## Check navigation after a cut
 
 Use `--bridge` and stay at the starting view. Press H to send the gold

@@ -323,7 +323,7 @@ impl World {
             return self.show_stamp(args["preview"].clone(), read);
         }
         if op == "place_stamp" {
-            return self.with_history(|history, world| {
+            return self.with_history(super::script_actor(&args), |history, world| {
                 let preview = args.get_mut("preview").map(Value::take).unwrap_or_default();
                 let plan = admit(world, preview, read)?;
                 history.record(world, plan)

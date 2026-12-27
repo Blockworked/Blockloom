@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 type Cell = [i32; 3];
 const HISTORY_CELLS: usize = 4096;
 const HISTORY_STEPS: usize = 32;
+const RECENT_ATTEMPTS: usize = 32;
 const MAX_TILES: usize = 64;
 const MAX_PENDING_TILES: u32 = 256;
 
@@ -381,9 +382,41 @@ pub(super) struct History {
     undo: VecDeque<Plan>,
     redo: Vec<Plan>,
     pub last: Value,
+    attempts: VecDeque<(String, Value)>,
 }
 
 impl History {
+    pub(super) fn details(&self, args: &Value) -> Value {
+        let back = args.get("back").map_or(Some(0.), Value::as_f64);
+        if let Some(back) = back
+            && (0.0..RECENT_ATTEMPTS as f64).contains(&back)
+            && back.fract() == 0.
+        {
+            if let Some(actor) = args["actor"].as_str() {
+                if let Some((_, receipt)) = self
+                    .attempts
+                    .iter()
+                    .filter(|(id, _)| id == actor)
+                    .nth(back as usize)
+                {
+                    return receipt.clone();
+                }
+            } else if back == 0. && args.get("actor").is_none() {
+                return crate::pick::details::edit(&self.last);
+            }
+        }
+        crate::pick::details::edit(&Value::Null)
+    }
+
+    fn remember(&mut self, actor: Option<String>) {
+        let Some(actor) = actor else { return };
+        if self.attempts.len() == RECENT_ATTEMPTS {
+            self.attempts.pop_back();
+        }
+        self.attempts
+            .push_front((actor, crate::pick::details::edit(&self.last)));
+    }
+
     /// Only our own consecutive writes can advance earlier undo guards.
     fn advance(&mut self, result: &Value) {
         let Some(id) = result["assembly"].as_u64() else {
@@ -505,11 +538,14 @@ impl World {
         args: Value,
         check: impl FnMut(&Value) -> Option<Value>,
     ) -> Value {
-        self.with_history(|history, world| history.perform(world, op, args, check))
+        self.with_history(script_actor(&args), |history, world| {
+            history.perform(world, op, args, check)
+        })
     }
 
     fn with_history(
         &mut self,
+        actor: Option<String>,
         run: impl FnOnce(&mut History, &mut Self) -> Result<Value, Failure>,
     ) -> Value {
         let mut history = std::mem::take(&mut self.history);
@@ -531,9 +567,17 @@ impl World {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         );
+        history.remember(actor);
         self.history = history;
         result
     }
+}
+
+fn script_actor(args: &Value) -> Option<String> {
+    args["actor"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

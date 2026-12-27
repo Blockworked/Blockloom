@@ -131,6 +131,35 @@ def gate_actions(sh):
     ]
 
 
+def display_actions(sh, script):
+    sh("create-variable", name="Target", scope="actor")
+    aim = op("PluginRead", PLUGIN, "voxel_display_surface", -0.5, 2.125, 4.5, 0, 0, -1, 8,
+             op("False"))
+    # Query each frame to keep the renderer's upload receipt active.
+    watch = {"type": "SetVariable", "name": "Target", "value": aim}
+    script(7, {"type": "WhenStarted"},
+           {"type": "Forever", "body": [{"id": uuid.uuid4().hex, "kind": watch}]})
+    target = {"kind": "Var", "name": "Target"}
+    details = op("PluginRead", PLUGIN, "voxel_surface_info", target)
+
+    def status(back):
+        return op("RecordField", "status", op("PluginRead", PLUGIN, "voxel_edit_info", back))
+
+    return [
+        ("Test two picks", "K", [
+            run("voxel_surface_edit", "remove", target, "stone"),
+            run("voxel_surface_edit", "remove", target, "stone"),
+            {"type": "Wait", "duration": slot(0.01)},
+            {"type": "Say", "text": op("Join", status(1), op("Join", " / ", status(0)))},
+        ]),
+        ("Inspect surface", "I", [
+            {"type": "Say", "text": op("RecordField", "status", details)},
+        ]),
+        ("Undo stroke", "U", [run("voxel_history", "undo")]),
+        ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+    ]
+
+
 def lift_actions():
     def read(name, *args):
         return op("PluginRead", PLUGIN, name, *args)
@@ -412,6 +441,13 @@ def make(process, args):
     if args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
+    if args.display:
+        settings.update(save_slot="display", edits=[
+            "fill -10 0 -8 9 0 8 grass",
+            "fill -3 1 -1 1 1 0 wood",
+            "set -1 2 0 corner[facing=east]",
+            "set -1 2 -1 roof[facing=west]",
+        ])
     if args.lift:
         settings.update(save_slot="lift", edits=[
             "fill -16 0 -16 15 0 15 grass",
@@ -532,6 +568,8 @@ def make(process, args):
         bindings = gate_actions(sh)
     if args.lift:
         bindings = lift_actions()
+    if args.display:
+        bindings = display_actions(sh, script)
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -574,6 +612,7 @@ def main():
     parser.add_argument("--markers", action="store_true", help="Time a visible edit with 512 saved sections")
     parser.add_argument("--stamps", action="store_true", help="Preview and place a rotated arch across a seam")
     parser.add_argument("--lift", action="store_true", help="Build and ride a powered dockside lift")
+    parser.add_argument("--display", action="store_true", help="Check collider and upload receipts at a seam")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -583,6 +622,10 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.display and any((args.control, args.grove, args.gates, args.chart, args.lan, args.bridge,
+                             args.lighting, args.scanner, args.survey, args.ticks, args.markers,
+                             args.stamps, args.lift)):
+        parser.error("The display test needs its own project: omit other fixture modes")
     if args.gates and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
                            args.scanner, args.survey, args.ticks, args.markers, args.stamps, args.lift)):
         parser.error("Generated gates need their own project: omit other fixture modes")

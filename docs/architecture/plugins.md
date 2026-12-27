@@ -923,6 +923,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   rays against occupied cubic geometry and reports the geometric normal,
   an optional cell boundary offset, material, part and data revisions.
   The `voxel_surface` reporter returns the JSON text of `surface_pick`.
+  `voxel_surface_info` reads a stored pick as a flat record. Commands run
+  after the script yields. `voxel_edit_info` selects that actor's receipts
+  from the latest 32 script attempts. IDs use decimal strings. These
+  reporters leave collision and render readiness unchanged.
   A `SurfaceRay` walks in cell units around an integer origin. Residency is
   checked before reading a page, including the cell above a fluid. Terrain
   and local assembly grids compete by distance. The nearest unknown page

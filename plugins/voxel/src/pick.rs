@@ -13,6 +13,7 @@ use super::{
     water::Levels,
 };
 
+pub(super) mod details;
 mod publication;
 use publication::Path;
 

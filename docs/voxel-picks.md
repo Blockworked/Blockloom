@@ -50,6 +50,34 @@ GPU visibility. The `request` object lets the caller repeat the query.
 The gameplay surface query requires a cubic world. Smooth worlds keep
 their existing density ray.
 
+## Read a pick in a block script
+
+Store the JSON text from the picker. Pass it to **surface details of**
+and use **field of record** to read `status` and `hit`. The reporter
+describes the stored result without casting another ray. Use the
+original text with **edit surface** for a fresh check.
+
+On a hit, read `kind`, `block`, `shape`, `space`, `distance` and
+the signed cell coordinates `x`, `y`, `z`. If `placement` is true,
+`place_x`, `place_y`, `place_z` give the adjacent cell. Unavailable
+coordinates read as zero. `fixed` describes physics readiness and
+`display` gives the requested upload status, or empty text. Identifiers
+such as `assembly` and `revision` use decimal text to keep every digit.
+An unreadable pick returns `invalid`.
+
+The game runs plugin commands after the script yields. Wait a tick
+before reading **my voxel edit result**. Use 0 for this actor's latest
+attempt, 1 for the previous one and so on. Two commands on one tick
+still give two results. The record contains `status`, `reason` (up to
+1024 characters), `changed`, `revision`, `edit`, `undo` and `redo`.
+Absent identifiers are empty text.
+
+The world retains the latest 32 script attempts across actors for
+this run. An unavailable result has status `none`. Attempts include
+refusals, undo, redo and stamp placement. Coordinate scripts on the
+same actor if they share a tool. **Last voxel edit receipt** still
+returns the latest JSON summary across the whole world.
+
 ## Require a published surface
 
 On a native player with solid CPU terrain, run **pick published surface**

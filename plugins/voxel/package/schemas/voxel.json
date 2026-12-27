@@ -1577,12 +1577,21 @@
       "action": {"do": "module", "op": "display_surface_pick"}
     },
     {
+      "name": "voxel_surface_info",
+      "summary": "Read a stored surface pick without querying the world again.",
+      "args": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384}
+      ],
+      "action": {"do": "module", "op": "surface_info"}
+    },
+    {
       "name": "voxel_surface_edit",
       "summary": "Edit a picked surface after checking that it still matches the ray and revision.",
       "args": [
         {"name": "action", "type": "choice", "default": "remove", "options": ["remove", "chip", "place", "source", "drain"]},
         {"name": "pick", "type": "text", "default": "", "max_len": 16384},
-        {"name": "material", "type": "text", "default": "stone"}
+        {"name": "material", "type": "text", "default": "stone"},
+        {"name": "actor", "type": "actor"}
       ],
       "action": {"do": "module", "op": "surface_edit"}
     },
@@ -1591,7 +1600,8 @@
       "summary": "Edit the picked assembly in its own coordinates after checking the hit and pose.",
       "args": [
         {"name": "pick", "type": "text", "default": "", "max_len": 16384},
-        {"name": "ops", "type": "text", "default": "[]", "max_len": 524288}
+        {"name": "ops", "type": "text", "default": "[]", "max_len": 524288},
+        {"name": "actor", "type": "actor"}
       ],
       "action": {"do": "module", "op": "member_edit"}
     },
@@ -1611,7 +1621,8 @@
       "name": "voxel_stroke",
       "summary": "Apply a JSON list of voxel operations as one undoable edit.",
       "args": [
-        {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288}
+        {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288},
+        {"name": "actor", "type": "actor"}
       ],
       "action": {"do": "module", "op": "edit_batch"}
     },
@@ -1684,7 +1695,8 @@
       "name": "voxel_place_stamp",
       "summary": "Apply a matching preview as one undoable terrain edit.",
       "args": [
-        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288},
+        {"name": "actor", "type": "actor"}
       ],
       "action": {"do": "module", "op": "place_stamp"}
     },
@@ -1692,9 +1704,19 @@
       "name": "voxel_history",
       "summary": "Undo or redo the latest voxel edit if its cells are unchanged.",
       "args": [
-        {"name": "direction", "type": "choice", "default": "undo", "options": ["undo", "redo"]}
+        {"name": "direction", "type": "choice", "default": "undo", "options": ["undo", "redo"]},
+        {"name": "actor", "type": "actor"}
       ],
       "action": {"do": "module", "op": "edit_history"}
+    },
+    {
+      "name": "voxel_edit_info",
+      "summary": "Read a recent edit attempt by this actor, including a refusal.",
+      "args": [
+        {"name": "back", "type": "int", "min": 0, "max": 31, "default": 0},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "edit_info"}
     },
     {
       "name": "voxel_edit_receipt",
@@ -4414,6 +4436,37 @@
       "help": "Run each frame on native solid CPU terrain. Wait for a hit before editing. The pick checks physics and mesh uploads along the ray."
     },
     {
+      "type_id": "voxel_surface_info",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "surface details of {pick}",
+      "slots": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384}
+      ],
+      "returns": {"type": "struct", "fields": [
+        {"name": "status", "type": "text"},
+        {"name": "hit", "type": "bool"},
+        {"name": "block", "type": "text"},
+        {"name": "kind", "type": "text"},
+        {"name": "shape", "type": "text"},
+        {"name": "space", "type": "text"},
+        {"name": "assembly", "type": "text"},
+        {"name": "x", "type": "int"},
+        {"name": "y", "type": "int"},
+        {"name": "z", "type": "int"},
+        {"name": "placement", "type": "bool"},
+        {"name": "place_x", "type": "int"},
+        {"name": "place_y", "type": "int"},
+        {"name": "place_z", "type": "int"},
+        {"name": "distance", "type": "number"},
+        {"name": "fixed", "type": "bool"},
+        {"name": "display", "type": "text"},
+        {"name": "revision", "type": "text"}
+      ]},
+      "command": "voxel_surface_info",
+      "help": "Read status and hit first. Check placement before reading place_x, place_y and place_z. Pass the original pick to edit."
+    },
+    {
       "type_id": "voxel_surface_edit",
       "kind": "statement",
       "category": "Voxels",
@@ -4567,6 +4620,26 @@
       "help": "History belongs to this run. If another action changed a cell, the edit is refused."
     },
     {
+      "type_id": "voxel_edit_info",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "my voxel edit result {back}",
+      "slots": [
+        {"name": "back", "type": "int", "min": 0, "max": 31, "default": 0}
+      ],
+      "returns": {"type": "struct", "fields": [
+        {"name": "status", "type": "text"},
+        {"name": "reason", "type": "text"},
+        {"name": "changed", "type": "int"},
+        {"name": "revision", "type": "text"},
+        {"name": "edit", "type": "text"},
+        {"name": "undo", "type": "text"},
+        {"name": "redo", "type": "text"}
+      ]},
+      "command": "voxel_edit_info",
+      "help": "Wait one tick after editing. Use 0 for this actor's latest attempt or 1 for the previous one. Missing results have status none."
+    },
+    {
       "type_id": "voxel_edit_receipt",
       "kind": "reporter",
       "category": "Voxels",
@@ -4574,7 +4647,7 @@
       "slots": [],
       "returns": {"type": "text"},
       "command": "voxel_edit_receipt",
-      "help": "Read this after a surface, batch or history edit. A failed edit includes the reason."
+      "help": "Wait one tick to read the latest result across all actors. Use my voxel edit result for this actor's attempts."
     },
     {
       "type_id": "when_voxel_regions",
