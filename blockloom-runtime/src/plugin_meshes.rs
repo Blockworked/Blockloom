@@ -142,7 +142,7 @@ pub struct PluginMeshes {
     retired: Vec<Entity>,
     hidden: HashSet<(String, String)>,
     /// What each mesh draws with, so a set of copies can share it.
-    assets: HashMap<(String, String), draw::Published>,
+    assets: BTreeMap<(String, String), draw::Published>,
     instances: HashMap<(String, String), Vec<Entity>>,
     materials: draw::Materials,
     quads: HashMap<
@@ -725,6 +725,8 @@ pub fn sync(
                     state.members.remove(&key);
                 }
                 #[cfg(feature = "plugins")]
+                handoff::probe::changed(&key);
+                #[cfg(feature = "plugins")]
                 if shape_changed {
                     crate::mesh_installation::changed(&key, mesh.member.is_some() && mesh.collider);
                 }
@@ -738,6 +740,10 @@ pub fn sync(
             } => {
                 let key = (plugin, name);
                 if let Some(&entity) = state.live.get(&key) {
+                    #[cfg(feature = "plugins")]
+                    if visible == state.hidden.contains(&key) {
+                        handoff::probe::changed(&key);
+                    }
                     if visible {
                         state.hidden.remove(&key);
                     } else {
@@ -785,6 +791,8 @@ pub fn sync(
                 }
                 let key = (plugin.clone(), name.clone());
                 state.members.remove(&key);
+                #[cfg(feature = "plugins")]
+                handoff::probe::changed(&key);
                 #[cfg(feature = "plugins")]
                 crate::mesh_installation::changed(&key, false);
                 if let Some(joints) = joints.as_deref_mut() {
@@ -895,6 +903,8 @@ pub fn sync(
                 state.transitions.clear();
                 state.hidden.clear();
                 state.assets.clear();
+                #[cfg(feature = "plugins")]
+                handoff::probe::begin();
                 state.materials = default();
                 if let Some(arrays) = textures.arrays.as_mut() {
                     arrays.clear();

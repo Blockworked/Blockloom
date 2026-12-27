@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 const MAX_HELD: usize = 128;
 
-fn group([x, y, z]: Page) -> String {
+pub(crate) fn group([x, y, z]: Page) -> String {
     format!("section/{x}/{y}/{z}")
 }
 

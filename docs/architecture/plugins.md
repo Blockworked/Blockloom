@@ -484,6 +484,18 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   For a moving body, send its own `incarnation` in addition to the scene
   epoch. A matching single body returns its fixed collider position and
   rotation. A pose update can invalidate a pick without replacing the shape.
+- **Display receipts**. Add `"display":{"count":2,"cover":"section/1"}`
+  to a mesh installation request to check the draw independently.
+  Count all mesh names, including non-colliders. The optional cover is a
+  handoff group that must have retired. A draw must match the incarnation
+  and revision. Hidden groups and unprepared material children block the
+  receipt. The render cleanup checks vertex and index storage and material
+  availability after extraction. Even an empty replacement needs a frame.
+  Read `display.status`, `display.count` and `display.frame` separately
+  from the fixed-step `ready` and `tick`. An off-camera object can pass
+  this upload check. Poll while aiming. The runtime expires checks after
+  16 updates and tracks at most 128 groups, 256 surfaces per group and
+  2,048 surfaces total per update. An exhausted queue returns `busy`.
 - **Voxel plugin** (`plugins/voxel`, `com.blockworked.voxel`, phase 3's first
   slice): a finite world of cubes, SDK-built. Since 0.4.0 it is engine-tier
   only (adapter, no portable module, so desktop builds only): the workspace

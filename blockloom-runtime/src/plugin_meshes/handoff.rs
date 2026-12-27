@@ -15,6 +15,8 @@ use bevy::{
     },
 };
 use blockloom_plugin_api::lod::{MeshHandoff, Phase};
+#[cfg(feature = "plugins")]
+pub(crate) mod probe;
 #[cfg(test)]
 mod tests;
 use std::{
@@ -85,7 +87,10 @@ pub(crate) fn register(app: &mut App) {
     app.insert_resource(bridge)
         .add_systems(Update, finish.after(super::sync));
     #[cfg(feature = "plugins")]
-    DISPLAY.with_borrow_mut(|slot| *slot = Some(HashMap::new()));
+    {
+        probe::register(app);
+        DISPLAY.with_borrow_mut(|slot| *slot = Some(HashMap::new()));
+    }
 }
 
 fn acknowledge(
@@ -93,14 +98,24 @@ fn acknowledge(
     meshes: Res<RenderAssets<RenderMesh>>,
     allocator: Res<MeshAllocator>,
     materials: Res<ErasedRenderAssets<PreparedMaterial>>,
+    #[cfg(feature = "plugins")] batch: Res<probe::Batch>,
+    #[cfg(feature = "plugins")] mut frame: Local<u64>,
 ) {
-    let mut tracked = bridge.0.lock().unwrap();
-    for (id, upload) in tracked.iter_mut() {
-        upload.ready = meshes.get(*id).is_some_and(|mesh| {
+    let prepared = |id: &AssetId<Mesh>, material: UntypedAssetId| {
+        meshes.get(*id).is_some_and(|mesh| {
             allocator.mesh_vertex_slice(id).is_some()
                 && (!mesh.indexed() || allocator.mesh_index_slice(id).is_some())
-                && materials.get(upload.material).is_some()
-        });
+                && materials.get(material).is_some()
+        })
+    };
+    #[cfg(feature = "plugins")]
+    {
+        *frame = frame.wrapping_add(1).max(1);
+        batch.acknowledge(*frame, prepared);
+    }
+    let mut tracked = bridge.0.lock().unwrap();
+    for (id, upload) in tracked.iter_mut() {
+        upload.ready = prepared(id, upload.material);
     }
 }
 
@@ -116,6 +131,22 @@ pub(crate) fn status(plugin: &str) -> serde_json::Value {
         serde_json::json!({"available":display.is_some(),"trace":crate::profile::meshes::enabled(), "held":s.held, "pending":s.pending, "shown":s.shown,
         "cancelled":s.cancelled, "bypassed":s.bypassed, "timed_out":s.timed_out, "peak_frames":s.peak_frames})
     })
+}
+
+impl Surface {
+    fn material_id(
+        &self,
+        textures: Option<&crate::plugin_arrays::TextureArrays>,
+        arrays: Option<&Assets<crate::plugin_arrays::ArrayMaterial>>,
+    ) -> Option<UntypedAssetId> {
+        match &self.material {
+            Material::Standard(handle) => Some(handle.id().untyped()),
+            Material::Array(handle) => {
+                let array = &arrays?.get(handle)?.extension.array;
+                textures?.ready(array).then_some(handle.id().untyped())
+            }
+        }
+    }
 }
 
 impl Published {
@@ -339,19 +370,10 @@ fn finish(
             }
             for surface in draw.surfaces() {
                 let id = surface.mesh.id();
-                let material = match &surface.material {
-                    Material::Standard(handle) => handle.id().untyped(),
-                    Material::Array(handle) => {
-                        if let (Some(textures), Some(arrays)) = (&textures, &arrays)
-                            && arrays
-                                .get(handle)
-                                .is_none_or(|m| !textures.ready(&m.extension.array))
-                        {
-                            ready = false;
-                            continue;
-                        }
-                        handle.id().untyped()
-                    }
+                let Some(material) = surface.material_id(textures.as_deref(), arrays.as_deref())
+                else {
+                    ready = false;
+                    continue;
                 };
                 let present = uploads
                     .get(&id)

@@ -91,6 +91,13 @@ the same generation. `relight` is true while this tile has deferred
 color work. A mesh rebuild also samples current lighting. Publication
 means VOXEL emitted the mesh. Use the renderer trace for display time.
 
+`tile_status.display` requests a separate upload receipt for the same
+tile. Compare its `revision` to `collision.submitted`. A ready upload
+can precede `collision.installed` or follow it. Check `display.fixed`
+and `display.status` together, or use the
+[published surface picker](voxel-picks.md#require-a-published-surface).
+The tile's top-level `ready` remains the collision check at that cell.
+
 ## React to local terrain changes
 
 Use **when voxel regions change** for changes to loaded terrain, including

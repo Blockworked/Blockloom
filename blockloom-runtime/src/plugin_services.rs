@@ -20,6 +20,7 @@
 //! - `world.actor {actor}` answers `{found, position?, rotation?, clone?,
 //!   controller?}` from the sensed actor snapshot.
 //! - `world.mesh_display {}` reports pending and confirmed static draw handoffs.
+//! - An optional `display` on `world.mesh_installation` requests a versioned upload receipt.
 //! - `world.mesh_installation {epoch, group, revision, count, incarnation?}` checks fixed
 //!   shapes and a moving member's pose. An empty request gives the scene epoch.
 //! - `world.mesh_pose {name}` answers the fixed latest pose and member

@@ -10,7 +10,7 @@ use crate::{
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSubmission};
 use blockloom_plugin_sdk::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-mod handoff;
+pub(crate) mod handoff;
 
 const MAX_PAGES: usize = 4096;
 pub const MAX_WORDS: usize = 8 * 1024 * 1024;

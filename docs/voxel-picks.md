@@ -20,7 +20,7 @@ Check `status` before using a hit.
 | `hit` | The first occupied surface meets every requested check. |
 | `empty` | The ray crossed no target within reach. |
 | `unloaded` | A page needed for the ray is unavailable. Try again after streaming. |
-| `not_ready` | The required fixed physics readback is missing or stale. Wait or use a supported target. |
+| `not_ready` | Physics or a requested upload is still pending, unavailable or stale. Wait or use a supported target. |
 | `missing` | A requested assembly no longer exists. |
 | `occluded` | The nearest surface belongs to a different subject than the requested assembly. |
 
@@ -49,6 +49,31 @@ It stays unready for players without this readback. Physical installation does n
 GPU visibility. The `request` object lets the caller repeat the query.
 The gameplay surface query requires a cubic world. Smooth worlds keep
 their existing density ray.
+
+## Require a published surface
+
+On a native player with solid CPU terrain, run **pick published surface**
+each frame while aiming. Pass the result to **edit surface** only when
+`status` is `hit`. The first request can return `not_ready` while the
+renderer checks the group. Repeating the request also keeps the upload
+receipt active. From a plugin, use the same `surface_pick` ray with
+`"display":true`. This requires both the fixed collider and a render
+upload even if `collision` is false.
+
+The check covers the crossed terrain tiles, including any emptied
+tile in front of the target, and intersected assembly bounds up to
+the hit. An assembly must also have its matching fixed pose. The edit
+repeats the same checks before changing anything. A stale surface
+cannot expose a block behind it for a second edit.
+
+`display.groups` counts the checked groups. `display.fixed` reports
+whether all of their colliders match. Check `display.status` and
+`display.group` to locate a pending upload. A ready frame confirms
+that the renderer processed the group and its material buffers.
+An off-camera, occluded or out-of-frame surface can still be uploaded.
+Use camera or pixel checks for visibility. Display checks do not grant
+edit permission. Headless hosts, previews and players without a render
+readback can use the original picker.
 
 The scene paint and ball tools require a free adjacent cell. Erase and
 shape target the first occupied cell. A moving body cannot produce an

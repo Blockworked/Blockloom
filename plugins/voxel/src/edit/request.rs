@@ -69,6 +69,17 @@ pub(super) fn batch(world: &World, mut args: Value) -> Result<(Option<u64>, Vec<
         })
 }
 
+fn wait_for(hit: &Value) -> String {
+    match hit["display"]["status"].as_str() {
+        Some("unavailable" | "unsupported") => {
+            "No display readback: run native solid CPU terrain or omit the display check"
+        }
+        None | Some("ready") => "Collision is pending: wait for fixed physics",
+        _ => "Surface upload is pending: repeat the pick after the next frame",
+    }
+    .into()
+}
+
 pub(super) fn surface(
     world: &mut World,
     stroke: bool,
@@ -87,7 +98,11 @@ pub(super) fn surface(
         return Err(Failure {
             status,
             cell: None,
-            reason: "No usable surface: pick a loaded surface again".into(),
+            reason: if status == "not_ready" {
+                wait_for(&pick)
+            } else {
+                "No usable surface: pick a loaded surface again".into()
+            },
         });
     }
     let from = super::super::parse_cell_array(&pick["cell"]).map_err(Failure::invalid)?;
@@ -98,11 +113,7 @@ pub(super) fn surface(
         return Err(Failure::unloaded(from));
     }
     if hit["status"] == "not_ready" {
-        return Err(Failure::at(
-            "not_ready",
-            from,
-            "Collision is pending: wait for fixed physics",
-        ));
+        return Err(Failure::at("not_ready", from, wait_for(&hit)));
     }
     if hit["status"] != "hit"
         || [

@@ -127,7 +127,7 @@ pub fn cast_surface(
         dir,
         reach,
     }
-    .trace(grid, None, |_| true)
+    .trace(grid, None, |_, _| true)
     .ok()
     .flatten()
 }
@@ -155,19 +155,23 @@ pub struct SurfaceRay {
 }
 
 impl SurfaceRay {
+    pub(super) fn entry(&self, size: [i32; 3]) -> Option<f32> {
+        clip(self.origin, self.dir, self.reach, [0; 3], size).map(|span| span.near)
+    }
+
     pub fn resident(
         &self,
         grid: &Grid,
         fluids: Option<&crate::water::Levels>,
     ) -> Result<Option<SurfaceHit>, Unloaded> {
-        self.trace(grid, fluids, |at| grid.resident_at(at))
+        self.trace(grid, fluids, |at, _| grid.resident_at(at))
     }
 
-    fn trace(
+    pub(super) fn trace(
         &self,
         grid: &Grid,
         fluids: Option<&crate::water::Levels>,
-        ready: impl Fn([i32; 3]) -> bool,
+        mut ready: impl FnMut([i32; 3], f32) -> bool,
     ) -> Result<Option<SurfaceHit>, Unloaded> {
         use crate::grid::Shape;
         let Self {
@@ -191,7 +195,7 @@ impl SurfaceRay {
                 at[1].checked_add(shift[1])?,
                 at[2].checked_add(shift[2])?,
             ];
-            if !ready(cell) {
+            if !ready(cell, start) {
                 return Some(Err(Unloaded {
                     cell,
                     distance: start,
@@ -218,7 +222,7 @@ impl SurfaceRay {
             };
             if let Some(levels) = fluids.filter(|l| l.is_fluid(material)) {
                 let above = [cell[0], cell[1] + 1, cell[2]];
-                if grid.contains(above) && !ready(above) {
+                if grid.contains(above) && !ready(above, start) {
                     return Some(Err(Unloaded {
                         cell: above,
                         distance: start,
@@ -429,14 +433,14 @@ pub fn water_shifted(
     .filter(|hit| hit.distance.is_finite())
 }
 
-fn walk<T>(
-    origin: [f32; 3],
+struct Span {
     dir: [f32; 3],
-    reach: f32,
-    lo: [i32; 3],
-    hi: [i32; 3],
-    mut visit: impl FnMut([i32; 3], f32, f32, [i32; 3], [f32; 3]) -> Option<T>,
-) -> Option<T> {
+    near: f32,
+    far: f32,
+    normal: [i32; 3],
+}
+
+fn clip(origin: [f32; 3], dir: [f32; 3], reach: f32, lo: [i32; 3], hi: [i32; 3]) -> Option<Span> {
     let len = dir.iter().map(|d| d * d).sum::<f32>().sqrt();
     if origin.iter().any(|v| !v.is_finite())
         || !len.is_finite()
@@ -470,9 +474,28 @@ fn walk<T>(
         }
         far = far.min(t0.max(t1));
     }
-    if near > far {
-        return None;
-    }
+    (near <= far).then_some(Span {
+        dir,
+        near,
+        far,
+        normal,
+    })
+}
+
+fn walk<T>(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+    lo: [i32; 3],
+    hi: [i32; 3],
+    mut visit: impl FnMut([i32; 3], f32, f32, [i32; 3], [f32; 3]) -> Option<T>,
+) -> Option<T> {
+    let Span {
+        dir,
+        near,
+        far,
+        mut normal,
+    } = clip(origin, dir, reach, lo, hi)?;
     // Start a hair inside so the first cell is the one the ray enters.
     let start = [0, 1, 2].map(|a| origin[a] + dir[a] * (near + 1e-4));
     let max = hi.map(|s| s - 1);

@@ -57,6 +57,13 @@ fn readback_has_no_empty_frame_while_near_and_far_trade_places() {
         });
     let surface = |near| {
         let mut mesh = cube(if near { "near" } else { "far" }, [-0.5, 0., -0.5], near);
+        mesh.member = Some(blockloom_plugin_api::mesh::MeshMember {
+            incarnation: 7,
+            shape_revision: 3,
+            grid_origin: [0.; 3],
+            sockets: default(),
+            center_of_mass: None,
+        });
         mesh.colors = if near {
             [1., 0., 0., 1.]
         } else {
@@ -74,11 +81,36 @@ fn readback_has_no_empty_frame_while_near_and_far_trade_places() {
     push(&mut app, vec![surface(true)]);
     advance(&mut app, 24);
     stream.lock().unwrap().clear();
+    #[cfg(feature = "plugins")]
+    let check = |name: &str, count: usize| {
+        probe::query(
+            "p",
+            name,
+            7,
+            3,
+            &serde_json::json!({"count":count,"cover":"west"}),
+        )
+        .unwrap()
+    };
     for (old, new, near) in [("near", "far", false), ("far", "near", true)] {
+        #[cfg(feature = "plugins")]
+        for (name, n) in [(old, 0), (new, 1)] {
+            assert_eq!(check(name, n)["status"], "pending");
+        }
         push(&mut app, vec![change(Phase::Hold, &[old]), remove(old)]);
         advance(&mut app, 5);
+        #[cfg(feature = "plugins")]
+        for (name, n) in [(old, 0), (new, 1)] {
+            assert_eq!(check(name, n)["status"], "held");
+        }
         push(&mut app, vec![surface(near), change(Phase::Show, &[new])]);
         advance(&mut app, 12);
+        #[cfg(feature = "plugins")]
+        for (name, n) in [(old, 0), (new, 1)] {
+            let draw = check(name, n);
+            assert_eq!(draw["status"], "ready", "{draw}");
+            assert!(draw["frame"].as_u64().unwrap() > 0);
+        }
         assert_eq!(count::<With<Collider>>(&mut app), usize::from(near));
     }
     let data = stream.lock().unwrap();

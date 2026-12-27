@@ -143,7 +143,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 67);
+    assert_eq!(blocks().len(), 68);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -155,6 +155,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "height",
         "cast",
         "surface_pick",
+        "display_surface_pick",
         "surface_edit",
         "member_edit",
         "assembly_id",
@@ -428,6 +429,12 @@ fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
         json!(10),
     ];
     ray.extend([json!(false), json!(false)]);
+    let waiting = world
+        .read(ID, "voxel_display_surface", &ray[..8], "me")
+        .unwrap();
+    let unavailable: Value = serde_json::from_str(waiting.as_str().unwrap()).unwrap();
+    assert_eq!(unavailable["status"], "not_ready");
+    assert_eq!(unavailable["display"]["status"], "unavailable");
     let pick = world.read(ID, "voxel_surface", &ray, "me").unwrap();
     let edit = [json!("remove"), pick, json!("stone")];
     let mut run = |name: &str, args: &[Value], status: &str| {
@@ -440,6 +447,11 @@ fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
         assert!(reply.get("effects").is_none() && reply.get("changes").is_none());
         reply
     };
+    run(
+        "voxel_surface_edit",
+        &[json!("remove"), waiting, json!("stone")],
+        "not_ready",
+    );
     let first = run("voxel_surface_edit", &edit, "accepted");
     assert_eq!(first["bounds"], json!([[4, 4, 8], [4, 4, 8]]));
     run("voxel_surface_edit", &edit, "stale");

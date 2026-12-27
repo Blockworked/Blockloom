@@ -1562,6 +1562,21 @@
       "action": {"do": "module", "op": "surface_pick"}
     },
     {
+      "name": "voxel_display_surface",
+      "summary": "Pick only after physics and the renderer confirm the same surface revision.",
+      "args": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false}
+      ],
+      "action": {"do": "module", "op": "display_surface_pick"}
+    },
+    {
       "name": "voxel_surface_edit",
       "summary": "Edit a picked surface after checking that it still matches the ray and revision.",
       "args": [
@@ -4378,6 +4393,25 @@
       "returns": {"type": "text"},
       "command": "voxel_surface",
       "help": "Use the result for a surface edit. An empty or unloaded ray cannot edit. A collision check needs native streamed terrain."
+    },
+    {
+      "type_id": "voxel_display_surface",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "pick published surface from x {x} y {y} z {z} toward x {dx} y {dy} z {dz} within {reach} include water {fluids}",
+      "slots": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_display_surface",
+      "help": "Run each frame on native solid CPU terrain. Wait for a hit before editing. The pick checks physics and mesh uploads along the ray."
     },
     {
       "type_id": "voxel_surface_edit",

@@ -27,6 +27,7 @@ thread_local! {
 }
 
 pub(crate) fn begin() {
+    crate::plugin_meshes::handoff::probe::begin();
     RECEIPTS.with_borrow_mut(|r| {
         *r = Receipts {
             epoch: r.epoch.wrapping_add(1).max(1),
@@ -49,19 +50,18 @@ pub(crate) fn changed(key: &Key, solid: bool) {
 }
 
 /// Include a named member and its slash-delimited children, never a sibling.
-fn group<'a, T>(
+pub(crate) fn group<'a, T>(
     map: &'a BTreeMap<Key, T>,
     plugin: &'a str,
     name: &str,
-) -> impl Iterator<Item = &'a T> {
+) -> impl Iterator<Item = (&'a Key, &'a T)> {
     let key = (plugin.to_owned(), name.to_owned());
-    let root = map.get(&key);
+    let root = map.get_key_value(&key);
     let prefix = format!("{name}/");
     let start = (key.0, prefix.clone());
     root.into_iter().chain(
         map.range(start..)
-            .take_while(move |((id, member), _)| id == plugin && member.starts_with(&prefix))
-            .map(|(_, member)| member),
+            .take_while(move |((id, member), _)| id == plugin && member.starts_with(&prefix)),
     )
 }
 
@@ -92,13 +92,20 @@ pub(crate) fn query(plugin: &str, input: &Value) -> Result<Value, String> {
         let ready = r.tick != 0
             && input["epoch"].as_u64() == Some(r.epoch)
             && group(&r.pending, plugin, name).next().is_none()
-            && group(&r.installed, plugin, name).all(|installed| {
+            && group(&r.installed, plugin, name).all(|(_, installed)| {
                 actual += 1;
                 installed.tag.incarnation == expected && installed.tag.shape_revision == revision
             })
             && actual == count;
         let mut answer =
             json!({"epoch":r.epoch, "tick":r.tick,"revision":revision,"group":name,"ready":ready});
+        if let Some(display) = input.get("display")
+            && input["epoch"].as_u64() == Some(r.epoch)
+        {
+            answer["display"] = crate::plugin_meshes::handoff::probe::query(
+                plugin, name, expected, revision, display,
+            )?;
+        }
         if let Some(value) = input.get("incarnation") {
             answer["incarnation"] = value.clone();
             if ready

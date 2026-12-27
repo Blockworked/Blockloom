@@ -13,6 +13,9 @@ use super::{
     water::Levels,
 };
 
+mod publication;
+use publication::Path;
+
 type Point = [f64; 3];
 type Cell = [i32; 3];
 const MAX_REACH: f64 = 1024.;
@@ -24,6 +27,7 @@ struct Aim {
     reach: f64,
     fluids: bool,
     collision: bool,
+    display: bool,
     assembly: Option<u64>,
 }
 
@@ -65,6 +69,7 @@ impl Aim {
             reach,
             fluids: flag("fluids")?,
             collision: flag("collision")?,
+            display: flag("display")?,
             assembly,
         })
     }
@@ -137,23 +142,6 @@ impl Target {
             }))
         })
     }
-}
-
-fn intersects(ray: &SurfaceRay, size: Cell) -> bool {
-    let (mut near, mut far) = (0., ray.reach);
-    for (a, extent) in size.into_iter().enumerate() {
-        let (at, speed) = (ray.origin[a], ray.dir[a]);
-        if speed.abs() < 1e-9 {
-            if at < 0. || at >= extent as f32 {
-                return false;
-            }
-            continue;
-        }
-        let (t0, t1) = (-at / speed, (extent as f32 - at) / speed);
-        near = f32::max(near, t0.min(t1));
-        far = f32::min(far, t0.max(t1));
-    }
-    near <= far
 }
 
 fn empty(status: &str) -> Value {
@@ -230,7 +218,16 @@ impl World {
         }
         let ray = aim.world_ray(self)?;
         let levels = aim.fluids.then(|| Levels::new(&self.registry));
-        let world_hit = ray.resident(&self.grid, levels.as_ref());
+        let mut path = aim.display.then(Path::default);
+        let world_hit = ray.trace(&self.grid, levels.as_ref(), |cell, distance| {
+            if !self.grid.resident_at(cell) {
+                return false;
+            }
+            if let Some(path) = &mut path {
+                path.visit(cell, distance);
+            }
+            true
+        });
         let mut nearest = world_hit
             .ok()
             .flatten()
@@ -242,8 +239,11 @@ impl World {
         };
         for body in self.assemblies.values() {
             let local = aim.local_ray(body, self.voxel);
-            if !intersects(&local, body.grid.size) {
+            let Some(distance) = local.entry(body.grid.size) else {
                 continue;
+            };
+            if let Some(path) = &mut path {
+                path.body(body.id, distance);
             }
             let grid = body.restore(self)?;
             if let Some(hit) = local
@@ -253,6 +253,17 @@ impl World {
             {
                 limit = hit.distance;
                 nearest = Some(Target::new(hit, local, &grid, Some(body.id)));
+            }
+        }
+        let mut display = Value::Null;
+        if let Some(path) = path
+            && (nearest.is_some() || world_hit.is_ok())
+        {
+            let owner = nearest.as_ref().and_then(|hit| hit.owner);
+            display = path.check(self, owner, limit, &mut read);
+            if display["status"] != "ready" || display["fixed"] != true {
+                return Ok(json!({"status":"not_ready","hit":false,"distance":-1.,
+                    "collision_ready":display["fixed"]==true,"display":display}));
             }
         }
         let Some(target) = nearest else {
@@ -313,14 +324,16 @@ impl World {
             |b| b.version(self),
         );
         version["contents"] = json!(hit.contents_revision);
-        let ready = !aim.collision || fixed;
+        let ready = !(aim.collision || aim.display) || fixed;
         let mut request = json!({"x":aim.origin[0],"y":aim.origin[1],"z":aim.origin[2],
             "reach":aim.reach,"fluids":aim.fluids,"collision":aim.collision,"assembly":aim.assembly});
         for key in ["dx", "dy", "dz"] {
             request[key] = args[key].clone();
         }
-        Ok(
-            json!({"status":if ready {"hit"}else{"not_ready"},"hit":ready,
+        if aim.display {
+            request["display"] = json!(true);
+        }
+        let mut answer = json!({"status":if ready {"hit"}else{"not_ready"},"hit":ready,
             "kind":kind,"cell":cell,"tile":tile,"section":section,
             "space":if body.is_some() {"assembly"} else {"world"},"assembly":target.owner,
             "pose":body.map(Assembly::pose_stamp),
@@ -329,8 +342,11 @@ impl World {
             "subcell":target.subcell(),"part":hit.part,"fluid":fluid,"shape":hit.shape.name(),"model":defined,
             "material":hit.material,"block":self.registry.get(hit.material).map(|b|&b.name),"host_material":target.host,
             "version":version,"collision_ready":fixed,"collision":collision,
-            "request":request}),
-        )
+            "request":request});
+        if aim.display {
+            answer["display"] = display;
+        }
+        Ok(answer)
     }
 }
 
@@ -341,6 +357,8 @@ mod tests {
         Settings, Shape,
         assembly::{self, Authority},
     };
+
+    mod publication;
 
     fn world() -> World {
         let mut world = World::new(&Settings {
@@ -481,7 +499,7 @@ mod tests {
         assert_eq!(cast(&mut world, &ray)["status"], "not_ready");
         world.coverage.epoch = 8;
         world.coverage.submit([0; 3], 0, world.grid.revision());
-        world.coverage.solid([0; 3], 0);
+        world.coverage.member([0; 3], 0, true);
         let pick = |world: &mut World, epoch| {
             world.surface_pick(&ray,|request|Some(json!({
             "ready":true, "group":request["group"], "revision":request["revision"], "tick":5, "epoch":epoch

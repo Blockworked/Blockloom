@@ -1,4 +1,4 @@
-//! Collision coverage of the published 16-cell mesh tiles.
+//! Collision and display coverage of the published 16-cell mesh tiles.
 
 use super::{
     Value, chunk_name,
@@ -36,6 +36,7 @@ struct Tile {
     installed: u64,
     fixed_tick: u64,
     solids: u32,
+    draws: u32,
     queued: bool,
     changed: Option<Bounds>,
     sites: Option<Box<Sites>>,
@@ -121,12 +122,14 @@ impl Coverage {
             tile.queued = false;
         }
         tile.solids = 0;
+        tile.draws = 0;
         tile.submitted
     }
 
-    pub fn solid(&mut self, page: Cell, index: usize) {
+    pub fn member(&mut self, page: Cell, index: usize, solid: bool) {
         if let Some(tile) = self.tiles.get_mut(&address(page, index)) {
-            tile.solids += 1;
+            tile.draws += 1;
+            tile.solids += u32::from(solid);
         }
     }
 
@@ -164,18 +167,8 @@ impl Coverage {
             let request = json!({"epoch":self.epoch,"group":chunk_name(at,None,None),
                 "revision":tile.submitted,"count":tile.solids});
             if let Some(answer) = check(&request)
-                && answer["ready"] == true
-                && answer["epoch"].as_u64() == Some(self.epoch)
-                && answer["revision"].as_u64() == Some(tile.submitted)
-                && answer["group"] == request["group"]
-                && let Some(tick) = answer["tick"].as_u64()
-                && tick > 0
-                && tick >= tile.fixed_tick
+                && Self::accept(tile, &request, &answer)
             {
-                tile.installed = tile.submitted;
-                tile.fixed_tick = tick;
-                tile.changed = None;
-                tile.sites = None;
                 return true;
             }
         }
@@ -188,6 +181,43 @@ impl Coverage {
                 || tile.changed.is_some_and(|(lo, hi)| {
                     (0..3).any(|a| hi[a] < sweep.0[a] || lo[a] > sweep.1[a])
                 }))
+    }
+
+    /// A partial support receipt cannot qualify the surface of a whole tile.
+    pub fn inspect(&mut self, at: Cell, check: &mut impl FnMut(&Value) -> Option<Value>) -> Value {
+        let Some(tile) = self.tiles.get_mut(&at) else {
+            return json!({"status":"unpublished"});
+        };
+        if tile.queued || tile.submitted == 0 {
+            return json!({"status":"queued"});
+        }
+        let page = at.map(|v| v.div_euclid(SECTION / TILE));
+        let request = json!({"epoch":self.epoch,"group":chunk_name(at,None,None),
+            "revision":tile.submitted,"count":tile.solids,
+            "display":{"count":tile.draws,"cover":crate::lod_far::handoff::group(page)}});
+        let Some(answer) = check(&request) else {
+            return json!({"status":"unavailable"});
+        };
+        let fixed = Self::accept(tile, &request, &answer);
+        display(&request, &answer, fixed)
+    }
+
+    fn accept(tile: &mut Tile, request: &Value, answer: &Value) -> bool {
+        let tick = answer["tick"].as_u64().unwrap_or(0);
+        if answer["ready"] != true
+            || tick == 0
+            || tick < tile.fixed_tick
+            || ["epoch", "revision", "group"]
+                .iter()
+                .any(|k| answer[*k] != request[*k])
+        {
+            return false;
+        }
+        tile.installed = tile.submitted;
+        tile.fixed_tick = tick;
+        tile.changed = None;
+        tile.sites = None;
+        true
     }
 
     pub fn committed(
@@ -209,9 +239,24 @@ impl Coverage {
         };
         json!({"epoch":self.epoch,"data_revision":tile.data,
             "submitted":tile.submitted,"installed":tile.installed,
-            "fixed_tick":tile.fixed_tick,"solids":tile.solids,
+            "fixed_tick":tile.fixed_tick,"solids":tile.solids,"draws":tile.draws,
             "queued":tile.queued,"changed":tile.changed})
     }
+}
+
+pub(super) fn display(request: &Value, answer: &Value, fixed: bool) -> Value {
+    let display = &answer["display"];
+    let frame = display["frame"].as_u64().unwrap_or_default();
+    let mut status = display["status"].as_str().unwrap_or("unavailable");
+    if ["epoch", "revision", "group", "incarnation"]
+        .iter()
+        .any(|k| answer[*k] != request[*k])
+        || status == "ready" && (frame == 0 || display["count"] != request["display"]["count"])
+    {
+        status = "stale";
+    }
+    json!({"status":status,"frame":frame,"fixed":fixed,"group":request["group"],
+        "count":request["display"]["count"],"revision":request["revision"]})
 }
 
 #[cfg(test)]
@@ -233,8 +278,8 @@ mod tests {
             )
         };
         coverage.submit(left, 1, 1);
-        coverage.solid(left, 1);
-        coverage.solid(left, 1);
+        coverage.member(left, 1, true);
+        coverage.member(left, 1, true);
         assert!(coverage.covers(left, sweep, &mut |request| {
             assert_eq!(request["group"], "chunk/-1/0/0");
             assert_eq!(request["count"], 2);

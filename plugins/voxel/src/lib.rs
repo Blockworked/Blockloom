@@ -2418,8 +2418,8 @@ impl World {
                                 cull_cell: (!packed && self.surface == Surface::Cubes)
                                     .then(|| base.map(|c| c.div_euclid(visibility::TILE))),
                             };
-                            if mesh.collider && publication != 0 {
-                                self.coverage.solid(chunk, index);
+                            if publication != 0 {
+                                self.coverage.member(chunk, index, mesh.collider);
                             }
                             let effect = terrain_effect(&mesh, group.tile_texture);
                             effects.push(effect);
@@ -3672,6 +3672,15 @@ impl Plugin for Voxel {
     }
 
     fn call_json(&mut self, host: &Host, op: &str, args: Value) -> Result<Value, Error> {
+        let (op, args) = if op == "display_surface_pick" {
+            let mut args = args;
+            args.as_object_mut()
+                .ok_or_else(|| Error::bad_argument("Invalid pick: provide the ray as an object"))?
+                .insert("display".into(), json!(true));
+            ("surface_pick", args)
+        } else {
+            (op, args)
+        };
         let replica = self
             .world
             .as_ref()
@@ -4671,9 +4680,12 @@ impl Plugin for Voxel {
                         host.call_json("world.mesh_installation", req).ok()
                     });
                 let light = world.light_status(at);
+                let display = world.inspect_display(tile, &mut |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                });
                 Ok(
                     json!({"tile":tile,"section":page,"revision":world.grid.revision(),
-                    "collision":world.coverage.status(tile),"ready":ready,
+                    "collision":world.coverage.status(tile),"ready":ready,"display":display,
                     "fixed_readback":world.coverage.epoch != 0,"stream_frame":world.stream_frame,
                     "pending":world.pending.contains(&page),"relight":!light["queued"].is_null(),
                     "light":light}),
