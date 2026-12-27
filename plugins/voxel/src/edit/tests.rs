@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Settings, decode_checkpoint};
 
+mod rules;
 mod stamps;
 
 fn dock(streamed: bool) -> World {

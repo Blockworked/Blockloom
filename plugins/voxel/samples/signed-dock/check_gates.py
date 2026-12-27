@@ -5,6 +5,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from saved_cells import check_grid, expect
 
 STAMP = "assets/stamps/gate.blockstamp"
 GATE = [
@@ -15,11 +19,6 @@ GATE = [
     [7, 47, 7, 45, 7],
 ]
 WALL = [[2] * 5] * 4 + [[7] * 5]
-
-
-def expect(name, actual, target):
-    if actual != target:
-        raise ValueError(f"Unexpected {name} {actual!r}: expected {target!r}")
 
 
 def check_preview(preview):
@@ -35,31 +34,6 @@ def check_preview(preview):
                       for p in stats["plans"]], expected)
     source, = stats["plans"][0]["sources"]
     expect("gate", (source["file"], source["turns"], source["cells"]), (STAMP, 1, 23))
-
-
-def check_pages(grid, edits):
-    width = grid["page_size"]
-    expect("section width", width, 32)
-    expect("shape overrides", grid["shapes"], [])
-    seen = set()
-    for page in grid["pages"]:
-        chunk = tuple(page["chunk"])
-        if chunk in seen:
-            raise ValueError(f"Duplicate section {chunk}: check the checkpoint")
-        seen.add(chunk)
-        offset = 0
-        for count, value in page["runs"]:
-            if count <= 0 or offset + count > width ** 3:
-                raise ValueError(f"Invalid run in {chunk}: check the checkpoint")
-            # A skipped base cell differs from an explicit air edit.
-            if value != 65535:
-                for i in range(offset, offset + count):
-                    coords = (i % width, i // width % width, i // width ** 2)
-                    at = tuple(c * width + x for c, x in zip(chunk, coords))
-                    expect(f"override at {at}", value, edits.pop(at, "no override"))
-            offset += count
-        expect(f"section length at {chunk}", offset, width ** 3)
-    expect("missing overrides", edits, {})
 
 
 def check(world, stage, preview):
@@ -80,7 +54,7 @@ def check(world, stage, preview):
     if stage == "cut":
         edits[(-3, 4, -4)] = 0
     count = len(edits)
-    check_pages(world["grid"], edits)
+    check_grid(world["grid"], edits)
     return count
 
 

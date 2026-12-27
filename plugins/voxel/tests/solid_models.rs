@@ -1,5 +1,7 @@
 //! Real block assets through the converter, native and portable plugin hosts.
 mod common;
+#[path = "solid_models/games.rs"]
+mod games;
 #[path = "solid_models/stamps.rs"]
 mod stamps;
 

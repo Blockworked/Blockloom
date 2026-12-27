@@ -3,6 +3,7 @@
 mod member;
 mod plan;
 mod request;
+mod rule;
 mod stamp;
 pub(crate) mod transfer;
 pub(super) use stamp::{Outline, prefab_stamp};
@@ -507,12 +508,19 @@ impl History {
         if op == "edit_history" {
             return self.replay(world, &args);
         }
+        let ruled = op == "surface_edit" && args.get("rule").is_some();
         let (owner, commands) = if matches!(op, "surface_edit" | "member_edit") {
             request::surface(world, op == "member_edit", &args, check)?
         } else {
             request::batch(world, args)?
         };
+        let required = commands.len();
         let plan = plan::prepare(world, owner, commands)?;
+        if ruled && plan.cells.len() != required {
+            return Err(Failure::invalid(
+                "Rule would leave a cell unchanged: pick a different surface",
+            ));
+        }
         self.record(world, plan)
     }
 }

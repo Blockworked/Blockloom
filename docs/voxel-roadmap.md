@@ -269,6 +269,35 @@ Fixed steps measured 1.23 ms p95 and 1.74 ms p99. This was a smoke test
 with an idle interval, camera movement and a jump. Use matched routes
 and a control before changing any distance defaults.
 
+### Two games with project rules
+
+Run the [builder and quarry](../plugins/voxel/samples/shape-games)
+with the same VOXEL package. The rule tests in `edit::tests::rules`
+check rejection, costs, output slots and history. The `games` cases
+of `solid_models` exercise the actual sample data in native and Wasmi
+modules. A package missing the new reporters or tool command fails
+sample setup before creating the project.
+
+On Linux x64 the installed shell had neither Cargo nor an engine
+checkout available. Both builds reused adapter `70bfc93b7e74` and
+player `8148e7fb894a`. GPUI Play and independent fresh exports agreed
+byte for byte at all eleven checkpoints. The table shows SHA-256
+prefixes. Each export also opened its GPUI save on the original test
+profile, showed the final edit and closed without changing the file.
+
+| Game | Result | Saved cells | Checkpoint |
+| --- | --- | ---: | --- |
+| Builder | Fit the board, then refuse a second use of the supply | 955 | `2e50c912712b` |
+| Builder | Fit the pitched roof or undo the notch | 956 | `2afa65f6ad93` |
+| Builder | Cut the board to 127 subcells or redo the cut | 956 | `25bc1b445801` |
+| Quarry | Clear the tray or undo the whole harvest | 4 | `dcc29637e105` |
+| Quarry | Trade the bit and ore for two bars, try again or redo | 6 | `70f35df65191` |
+
+Neither the wrong grade nor a blocked second output created a quarry
+save. The player saw the refusal, then the reason on pressing I.
+The tests used fixed rays. Aiming through the camera is a separate
+input check.
+
 ### Reload after a stroke and during a spill
 
 ```sh

@@ -143,7 +143,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 70);
+    assert_eq!(blocks().len(), 71);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -1488,4 +1488,49 @@ fn powered_lift_blocks_bind_the_same_face_in_native_and_portable_hosts() {
     };
     let other = powered_lift(CodeModule::Portable(Box::new(portable(&path, &entry))));
     assert_eq!(native, other);
+}
+
+#[test]
+fn surface_rules_match_through_native_and_portable_calls() {
+    let Some(wasm) = build_wasm() else {
+        return;
+    };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut portable = portable(&wasm, &entry);
+    let native = module();
+    let mut both = |op: &str, args: Value| {
+        let result = native.call_json(op, &args).unwrap();
+        assert_eq!(portable.call_json(op, &args).unwrap(), result, "{op}");
+        result
+    };
+    both(
+        "world.start",
+        json!({"resources":[{"type_id":"world","payload":{
+            "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],"solid":true,
+            "blocks":[r#"{"name":"ore","id":60,"tags":["mineral"],"properties":{"grade":["low","high"]}}"#],
+            "edits":["set -1 1 2 ore[grade=high]","set 1 1 2 wood"]
+        }}]}),
+    );
+    let initial = both("world.save", json!({}));
+    let pick = both(
+        "surface_pick",
+        json!({"x":-0.5,"y":3.5,"z":2.5,"dx":0,"dy":-1,"dz":0,"reach":5}),
+    )["value"]
+        .take();
+    let info = both("surface_info", json!({"pick":pick}));
+    assert_eq!(info["value"]["x"], -1);
+    assert_eq!(info["value"]["hit"], true);
+    let rule = json!({"version":1,"when":{"tags":["mineral"],"state":{"grade":"high"}},"action":"remove",
+        "inputs":[{"cell":[1,1,2],"material":"wood"}],"outputs":[{"cell":[1,1,3],"material":"glow"}]});
+    let edit = json!({"pick":pick,"rule":rule.to_string()});
+    assert_eq!(both("surface_edit", edit.clone())["status"], "accepted");
+    assert_eq!(both("edit_info", json!({}))["value"]["changed"], 3);
+    assert_eq!(both("surface_edit", edit)["status"], "stale");
+    assert_eq!(both("edit_info", json!({}))["value"]["status"], "stale");
+    both("edit_history", json!({"direction":"undo"}));
+    assert_eq!(both("world.save", json!({})), initial);
 }

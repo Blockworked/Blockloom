@@ -8,29 +8,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import uuid
 
-PLUGIN = "com.blockworked.voxel"
 HERE = Path(__file__).resolve().parent
-
-
-def slot(value):
-    if isinstance(value, dict):
-        return value
-    return {"kind": "Text" if isinstance(value, str) else "Number", "value": value}
-
-
-def op(name, *args):
-    return {"kind": "Op", "op": name, "args": [slot(x) for x in args], "saved": slot(0)}
-
-
-def run(name, *args):
-    return {"type": "PluginBlock", "plugin": PLUGIN, "block": name,
-            "args": [slot(x) for x in args]}
-
-
-def stroke(*operations):
-    return run("voxel_stroke", json.dumps(operations, separators=(",", ":")))
+sys.path.insert(0, str(HERE.parent))
+from stock_project import PLUGIN, add_script, command, create, finish, op, player, run, slot, stroke
 
 
 def lamp(cell):
@@ -40,16 +23,6 @@ def lamp(cell):
         {"op": "embed", "cell": cell, "region": [[3, 2, 3], [5, 8, 5]], "material": "lamp"},
         {"op": "pour", "cell": cell, "sub": [1, 2, 1], "material": "water", "amount": 96},
     )
-
-
-def command(process, command_name, **args):
-    line = command_name + "".join(f" {k}={json.dumps(v)}" for k, v in args.items())
-    process.stdin.write(line + "\n")
-    process.stdin.flush()
-    reply = json.loads(process.stdout.readline())
-    if not reply["ok"]:
-        raise RuntimeError(f"{command_name}: {reply['error']}")
-    return reply["result"]
 
 
 def terrain(control):
@@ -376,17 +349,7 @@ def make(process, args):
     def sh(name_, **fields):
         return command(process, name_, **fields)
 
-    location = args.folder.resolve()
-    if (location / args.name).exists():
-        raise RuntimeError("Project already exists: choose a new name")
-    location.mkdir(exist_ok=True, parents=True)
-    project = sh("create-project", name=args.name, location=str(location), mode="ThreeD")
-    folder = Path(project["path"] if isinstance(project, dict) and "path" in project else location / args.name)
-    package = folder / "plugins" / PLUGIN
-    shutil.copytree(args.package, package)
-    if not args.control:
-        shutil.copytree(HERE / "assets", folder / "assets", dirs_exist_ok=True)
-    sh("plugin-install", id=PLUGIN, source=f"path:plugins/{PLUGIN}", offline=True)
+    folder = create(sh, args, None if args.control else HERE / "assets")
     settings = {
         "min_cell": [-128, 0, -128], "size": [256, 32, 256],
         "seed": 221, "preset": "empty", "surface": "cubes", "solid": True,
@@ -494,29 +457,15 @@ def make(process, args):
             "set -3 1 2 wood",
         ])
     sh("set-plugin-resource", resource=f"{PLUGIN}/world", payload=settings)
-    result = sh("add-actor", shape="Capsule", name="Walker")
-    actor = result["id"] if isinstance(result, dict) else result
-    sh("save-project")
-    for scene in (folder / "assets/scenes").glob("*.blockscene"):
-        for other in json.loads(scene.read_text())["actors"]:
-            if other["id"] != actor:
-                sh("remove-actor", actorId=other["id"])
-    sh("rename-actor", actorId=actor, name="Walker")
-    sh("apply-player-preset", actorId=actor, preset=f"{args.camera}-person-3d")
     spawn = [1.5, 2.08, 4.5] if args.lift else [-0.5, 2.08, 6.5]
     if args.gates:
         spawn[0] = 2.5
     if args.support:
         spawn[1] = 6.08
-    sh("set-actor-placement", actorId=actor, placement={"position": spawn})
-    sh("add-plugin-component", actorId=actor, component=f"{PLUGIN}/viewer", payload={})
-    sh("select-actor", actorId=actor)
+    actor = player(sh, folder, spawn, args.camera)
 
     def script(i, hat, *body):
-        made = sh("add-strand", x=0, y=185 * i, instruction=hat)
-        sid = made["id"] if isinstance(made, dict) else made
-        for index, instruction in enumerate(body, 1):
-            sh("add-instruction", strandId=sid, path=[{"index": index, "slot": None}], instruction=instruction)
+        add_script(sh, i, hat, *body)
 
     def strand(i, action, *body):
         script(i, {"type": "WhenActionPressed", "action": action}, *body)
@@ -624,10 +573,7 @@ def make(process, args):
             strand(len(bindings) + seat, f"Interact P{seat}",
                    stroke({"op": "place", "cell": [0, 1, 1], "material": shape},
                           {"op": "place", "cell": [side, 1, 1], "material": "glow"}))
-    sh("save-project")
-    sh("plugin-sync", offline=True)
-    runtime = sh("build-project-runtime")
-    print(json.dumps({"project": str(folder), "actor": actor, "runtime": runtime}))
+    finish(sh, folder, actor)
 
 
 def main():

@@ -80,6 +80,22 @@ fn wait_for(hit: &Value) -> String {
     .into()
 }
 
+pub(super) fn placement(hit: &Value, from: super::Cell) -> Result<super::Cell, Failure> {
+    super::super::parse_cell_array(&hit["placement_cell"]).map_err(|_| {
+        Failure::at(
+            "no_placement_face",
+            from,
+            "Inset or slope: choose a cell boundary",
+        )
+    })
+}
+
+pub(super) fn chip(hit: &Value) -> Result<[[u8; 3]; 2], Failure> {
+    let sub: [u8; 3] = serde_json::from_value(hit["subcell"].clone())
+        .map_err(|_| Failure::invalid("No subcell here: choose a solid face"))?;
+    Ok([sub, sub.map(|v| v + 1)])
+}
+
 pub(super) fn surface(
     world: &mut World,
     stroke: bool,
@@ -138,6 +154,20 @@ pub(super) fn surface(
     if owner.is_some() && hit["pose"] != pick["pose"] {
         return Err(Failure::stale(from));
     }
+    if let Some(rule) = args.get("rule") {
+        if stroke
+            || args.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "pick" | "rule" | "actor"))
+            })
+        {
+            return Err(Failure::invalid(
+                "Conflicting edits: pass a surface pick and a rule alone",
+            ));
+        }
+        return super::rule::commands(world, from, &hit, rule).map(|ops| (None, ops));
+    }
     if stroke {
         let Some(id) = owner else {
             return Err(Failure::at(
@@ -151,21 +181,7 @@ pub(super) fn surface(
             blockloom_plugin_sdk::json!({"assembly":id,"expected":hit["version"],"ops":args["ops"]}),
         );
     }
-    let placement = || {
-        super::super::parse_cell_array(&hit["placement_cell"]).map_err(|_| {
-            Failure::at(
-                "no_placement_face",
-                from,
-                "Inset or slope: choose a cell boundary",
-            )
-        })
-    };
     let material = args["material"].clone();
-    let chip = || -> Result<[[u8; 3]; 2], Failure> {
-        let sub: [u8; 3] = serde_json::from_value(hit["subcell"].clone())
-            .map_err(|_| Failure::invalid("No subcell here: choose a solid face"))?;
-        Ok([sub, sub.map(|v| v + 1)])
-    };
     let op = match args["action"].as_str() {
         Some("remove") => {
             if let Some(part) = hit["part"].as_u64() {
@@ -176,14 +192,14 @@ pub(super) fn surface(
         }
         Some("chip") if hit["kind"] == "solid" => Op::Chip {
             cell: from,
-            region: chip()?,
+            region: chip(&hit)?,
         },
         Some("place") => Op::Place {
-            cell: placement()?,
+            cell: placement(&hit, from)?,
             material,
         },
         Some("source") => Op::Source {
-            cell: placement()?,
+            cell: placement(&hit, from)?,
             material,
         },
         Some("drain") if hit["fluid"]["source"] == true => Op::Drain {

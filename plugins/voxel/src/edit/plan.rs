@@ -16,6 +16,11 @@ type Region = [Sub; 2];
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Op {
+    #[serde(skip)]
+    Consume {
+        cell: Cell,
+        material: Value,
+    },
     Set {
         cell: Cell,
         material: Value,
@@ -289,6 +294,25 @@ impl<'a> Draft<'a> {
             ));
         }
         match op {
+            Op::Consume { cell, material } => {
+                let block = self.material(&material)?;
+                let old = self.read(cell)?;
+                if block == 0
+                    || old.block != block
+                    || self.levels.is_fluid(block)
+                    || old.contents.is_some()
+                    || old.shape.is_some()
+                    || old.color.is_some()
+                    || self.plan.cells[&cell].before.entity.is_some()
+                {
+                    return Err(Failure::at(
+                        "rejected",
+                        cell,
+                        "Rule input unavailable: supply the required intact block without stored data",
+                    ));
+                }
+                self.put(cell, Payload::whole(0));
+            }
             Op::Set { cell, material } => self.set(cell, self.material(&material)?, false)?,
             Op::Remove { cell } => self.set(cell, 0, false)?,
             Op::Place { cell, material } => self.set(cell, self.material(&material)?, true)?,

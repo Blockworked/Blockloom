@@ -938,6 +938,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   checks the incarnation and shape revision, preserves the moving frame
   and submits one body mesh. Either emits one event. `assembly_id`
   resolves an unambiguous label or returns zero.
+  The optional [surface rule](../voxel-edits.md#project-tools-and-costs)
+  on `surface_edit` checks live terrain filters and compiles the hit,
+  costs and outputs to one plan. The host game's script supplies this
+  data. The internal consume step has no public stroke opcode.
   `last_edit` exposes the compact [receipt](../voxel-edits.md). Checkpoint
   version 6 adds water source IDs whenever a source ID has been allocated.
   Scene tools use `tool_place` and `tool_cell` for occupied surfaces.

@@ -47,11 +47,65 @@ For a reusable selection with a pivot, explicit openings, rotation and
 conflict checks, use [voxel stamps](voxel-stamps.md). The `stamp`
 operation above applies a list of offsets directly in a stroke.
 
+## Project tools and costs
+
+Use **edit surface with rule** to check a block's current tags and state
+before changing it. Give the block a [surface pick](voxel-picks.md) and a
+[version 1 rule](voxel-surface-rule.schema.json) as JSON. In the
+[quarry](../plugins/voxel/samples/shape-games), one drill bit buys two bars.
+
+```json
+{
+  "version": 1,
+  "when": {"type": "ore", "tags": ["mineral", "hard"], "state": {"grade": "high"}},
+  "action": "remove",
+  "inputs": [{"cell": [-3, 1, 1], "material": "bit"}],
+  "outputs": [
+    {"cell": [1, 1, 1], "material": "bar"},
+    {"cell": [2, 1, 1], "material": "bar"}
+  ]
+}
+```
+
+The host repeats the pick and reads the registry entry at the hit.
+Supply a block type, one or more tags, or both. All tests must match.
+Type and tag names ignore case. State keys and values match exactly.
+Omit `state` to match every variant. Write a block name or a named
+state such as `awning[facing=west]` wherever a material is required.
+
+| Action | Hit | Change |
+| --- | --- | --- |
+| `remove` | Intact block | Clear the hit cell. |
+| `chip` | Carvable solid | Cut one eighth-cell cube at the hit. |
+| `place` | Outer cell boundary | Set the adjacent empty cell to the rule's `material`. |
+
+Only `place` takes a top-level `material`. Inputs consume the named
+intact block. A carving, shape override, paint, fluid or stored entity
+prevents consumption. Outputs require empty cells. Every slot uses
+absolute signed coordinates. Keep the hit, placement and all slots
+distinct. Each change must take effect. A blocked second output leaves
+the first slot, the ore and the drill bit untouched. One undo restores
+the whole exchange, including generated blocks.
+
+Keep the rule within 8192 UTF-8 bytes and 16 inputs and outputs combined.
+Use loaded cubic terrain. Parts, moving grids and water have their own
+edit operations. The schema checks the document shape. The module also
+checks the combined budget, unique cells, live registry, occupancy and
+the normal stroke limits. There are no callbacks, files or random draws.
+
+The host's game scripts choose the tool, enforce permissions and supply
+the rule. Accept a player's action and compute its ray on the host.
+Never take a cost list or a success claim from a guest. These examples
+use visible supply cells. A separate inventory would need its own
+atomic exchange before charging a player.
+
 ## Module calls
 
 - `surface_edit` takes `pick` (the object or its reporter text), `action`
   and, for placement, `material`. It repeats the ray and checks identity,
   state and revision. A moving hit must also match the current pose.
+  For a project rule, pass `pick` and `rule` alone, with an optional
+  calling `actor`. A rule can be a JSON object or its text.
 - `edit_batch` takes `ops` as an array or its JSON text. Optional `expected`
   for terrain accepts `generation`, `revision` and an optional fixed physics
   `epoch`. For a local stroke pass `assembly` and the required `expected`

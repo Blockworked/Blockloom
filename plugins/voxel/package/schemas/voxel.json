@@ -1596,6 +1596,16 @@
       "action": {"do": "module", "op": "surface_edit"}
     },
     {
+      "name": "voxel_surface_rule",
+      "summary": "Check a picked terrain block against a project rule and apply all cell changes together.",
+      "args": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "rule", "type": "text", "default": "{\"version\":1,\"when\":{\"type\":\"stone\"},\"action\":\"chip\"}", "max_len": 8192},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "surface_edit"}
+    },
+    {
       "name": "voxel_member_stroke",
       "summary": "Edit the picked assembly in its own coordinates after checking the hit and pose.",
       "args": [
@@ -4478,6 +4488,18 @@
       ],
       "command": "voxel_surface_edit",
       "help": "Use a pick surface block. Place and source use the empty cell across a boundary. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_surface_rule",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "edit surface {pick} with rule {rule}",
+      "slots": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "rule", "type": "text", "default": "{\"version\":1,\"when\":{\"type\":\"stone\"},\"action\":\"chip\"}", "max_len": 8192}
+      ],
+      "command": "voxel_surface_rule",
+      "help": "Check a terrain block's type, tags and state. A rule can use and place other cells in the same undo step. Check the last voxel edit receipt."
     },
     {
       "type_id": "voxel_member_stroke",

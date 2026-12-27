@@ -1,0 +1,25 @@
+{
+  "block_set": "assets/blocks/yard.blockset",
+  "preset": "empty",
+  "edits": [
+    "fill -15 0 -16 14 0 12 grass",
+    "fill -3 0 -6 2 0 4 stone",
+    "fill -2 1 -5 1 1 -2 wood",
+    "fill -1 1 -2 0 1 -2 joist",
+    "fill -2 1 -1 -2 1 -1 board",
+    "set 1 1 -1 board",
+    "fill -2 2 -5 -2 3 -5 wood",
+    "fill 1 2 -5 1 3 -5 wood",
+    "fill -2 2 -3 -2 3 -3 wood",
+    "fill 1 2 -3 1 3 -3 wood",
+    "fill -2 3 -5 1 3 -3 beam",
+    "fill -1 4 -5 -1 4 -3 awning[facing=east]",
+    "fill 0 4 -5 0 4 -4 awning[facing=west]",
+    "set -3 1 1 wood",
+    "set 2 1 1 wood",
+    "fill -6 1 -4 -6 4 -4 wood",
+    "fill -7 4 -5 -5 5 -3 leaves",
+    "fill 5 1 -7 5 5 -7 wood",
+    "fill 4 5 -8 6 6 -6 leaves"
+  ]
+}
