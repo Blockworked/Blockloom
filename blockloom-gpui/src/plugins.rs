@@ -486,16 +486,12 @@ impl Plugins {
                             }
                         }
                         Request::Create(plugin) => self.created(plugin, &value, cx)?,
+                        Request::Panel(call) if call.apply.is_some() => {
+                            self.message = format!("Applied to {}.", text(&value["applied"]));
+                            cx.emit(Action::ShowData);
+                        }
                         Request::Panel(call) => {
-                            match panels::picture(&value)? {
-                                Some(mut picture) => {
-                                    picture.caption = call.caption(token, &value)?;
-                                    self.panels.pictures.insert(call.name(), picture);
-                                }
-                                None => {
-                                    self.panels.pictures.remove(&call.name());
-                                }
-                            }
+                            self.panels.answered(&call, token, &value)?;
                             self.board_answer(&call, &value, cx)?;
                             self.message = format!("Completed {}.", call.name());
                             cx.emit(Action::ShowData);

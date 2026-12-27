@@ -3,7 +3,8 @@ use super::*;
 const STAMP: &str = "assets/stamps/arch.blockstamp";
 
 fn call(m: &NativeModule, op: &str, args: Value) -> Value {
-    m.call_json(op, &args).unwrap()
+    m.call_json(op, &args)
+        .unwrap_or_else(|e| panic!("{e}: {:?}", m.take_logs()))
 }
 
 fn removed(v: &Value) -> bool {
@@ -168,4 +169,132 @@ fn ordinary_edits_and_hiding_retire_the_outline_without_changing_the_undo_stack(
         call(&m, "edit_history", json!({"direction":"undo"}))["undo"],
         Value::Null
     );
+}
+
+fn editor_args(start: &Value) -> Value {
+    json!({"$project":start,"file":STAMP,"pivot":[-1.0,1,0],"turns":1,"mode":"replace"})
+}
+
+#[test]
+fn editor_queries_copy_project_terrain_and_save_exact_independent_lines() {
+    let temp = project();
+    let root = temp.path();
+    let (mut setup, _) = arch(root);
+    let data = &mut setup["resources"][0]["payload"];
+    data["streamed"] = json!(true);
+    data["stream_radius"] = json!(1);
+    data["pages_per_tick"] = json!(4);
+    data["vertical_radius"] = json!(0);
+    data["stream_center"] = json!([-0.5, 2.0, 6.5]);
+    let original = setup.clone();
+    let m = native(root);
+    let take = json!({"$project":setup,"name":"my_gate","from":[-10.0,1,1],"to":[-10,5,5],
+        "pivot":[-10,1.0,3],"opening":true,"opening_from":[-10,1,2],"opening_to":[-10,3,4]});
+    let saved = call(&m, "editor.capture_stamp", take.clone());
+    let value: Value = serde_json::from_str(saved["output"].as_str().unwrap()).unwrap();
+    assert_eq!(value, read(&root.join(STAMP)));
+    assert_eq!(saved["picture"]["width"], 80);
+    assert_eq!(saved["picture"]["height"], 80);
+    assert_eq!(saved["picture"]["sampling"], "nearest");
+    assert!(
+        saved["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Place 14, clear 9, leave 2")
+    );
+    let mut args = editor_args(&setup);
+    args["mode"] = json!("strict");
+    let blocked = call(&m, "editor.preview_stamp", args.clone());
+    assert!(blocked["output"].is_null());
+    assert!(blocked["summary"].as_str().unwrap().contains("Blocked"));
+    args["mode"] = json!("replace");
+    let result = call(&m, "editor.preview_stamp", args.clone());
+    assert_eq!(result, call(&m, "editor.preview_stamp", args.clone()));
+    assert_ne!(blocked["picture"], result["picture"]);
+    let lines = result["output"].as_array().unwrap();
+    assert_eq!(lines.len(), 20, "{lines:?}");
+    assert!(lines.contains(&json!("override -1 4 0 wood stair north")));
+    assert!(lines.contains(&json!("override -3 4 0 corner[facing=west]")));
+    assert!(lines.contains(&json!("override -2 5 0 roof[facing=east]")));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|v| v.as_str().unwrap().ends_with(" air"))
+            .count(),
+        6
+    );
+    assert!(!root.join("native").exists());
+    setup["resources"][0]["payload"]["edits"]
+        .as_array_mut()
+        .unwrap()
+        .extend_from_slice(lines);
+    let no_change = call(&m, "editor.preview_stamp", editor_args(&setup));
+    assert!(no_change["output"].is_null());
+    assert!(
+        no_change["summary"]
+            .as_str()
+            .unwrap()
+            .contains("already match")
+    );
+    call(&m, "world.start", original.clone());
+    let frame = call(&m, "preview_stamp", request(json!(STAMP), "replace"));
+    assert_eq!(frame["status"], "ready", "{frame}");
+    let receipt = call(&m, "place_stamp", json!({"preview":frame["value"]}));
+    assert_eq!(receipt["changed"], 20, "{receipt}");
+    let runtime = call(&m, "world.save", json!({}));
+    assert_eq!(result, call(&m, "editor.preview_stamp", args));
+    assert_eq!(saved, call(&m, "editor.capture_stamp", take));
+    assert_eq!(runtime, call(&m, "world.save", json!({})));
+    call(&m, "world.stop", json!({}));
+    fs::remove_file(root.join(STAMP)).unwrap();
+    let other = native(root);
+    setup["resources"][0]["payload"]["save_slot"] = json!("authored");
+    call(&other, "world.start", setup);
+    let replayed = call(&other, "world.save", json!({}));
+    assert_eq!(replayed["state"]["grid"], runtime["state"]["grid"]);
+    assert!(runtime["state"]["grid"].is_object());
+}
+
+#[test]
+fn editor_queries_reject_bad_coordinates_and_placements_that_cannot_be_replayed() {
+    let tmp = project();
+    let root = tmp.path();
+    let (mut s, _) = arch(root);
+    let m = native(root);
+    let mut selection = json!({"$project":s,"from":[-10,1,1],"to":[-10,5,5],"pivot":[-10,1,3]});
+    for invalid in [
+        json!([0.01, 2, 3]),
+        json!([2147483648_i64, 0, 0]),
+        json!([0, 0]),
+        json!("test"),
+    ] {
+        selection["pivot"] = invalid;
+        assert!(m.call_json("editor.capture_stamp", &selection).is_err());
+    }
+    for file in [
+        "assets/../a.blockstamp",
+        "assets/blocks/dock.blockset",
+        "../stamps/a.blockstamp",
+    ] {
+        let mut args = editor_args(&s);
+        args["file"] = json!(file);
+        assert!(m.call_json("editor.preview_stamp", &args).is_err());
+    }
+    s["resources"][0]["payload"]["edits"]
+        .as_array_mut()
+        .unwrap()
+        .resize(4090, json!("set -10 1 1 stone"));
+    m.take_logs();
+    assert!(
+        m.call_json("editor.preview_stamp", &editor_args(&s))
+            .is_err()
+    );
+    let messages = m.take_logs();
+    assert!(
+        messages
+            .iter()
+            .any(|(_, m)| m.contains("Too many saved edits")),
+        "{messages:?}"
+    );
+    assert!(!root.join("native").exists());
 }

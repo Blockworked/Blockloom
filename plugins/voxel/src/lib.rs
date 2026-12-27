@@ -1660,7 +1660,7 @@ impl World {
 
     /// Applies one saved edit line: `set X Y Z material`, `fill X1 Y1 Z1 X2
     /// Y2 Z2 material`, `sphere X Y Z radius material` or `shape X Y Z
-    /// shape` (which only reshapes a solid cell).
+    /// shape`. A stamp's `override X Y Z material [shape]` retains explicit air.
     pub fn apply_edit(&mut self, line: &str) -> Result<u64, String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (verb, rest) = words.split_first().ok_or("an empty edit")?;
@@ -1683,6 +1683,28 @@ impl World {
             self.material_id(&value)
         };
         match *verb {
+            "override" => {
+                let c = cells(0, 3)?;
+                let at = [c[0], c[1], c[2]];
+                if !self.grid.contains(at) || self.surface != Surface::Cubes {
+                    return Err("Invalid override: choose a cell inside cubic terrain".into());
+                }
+                let id = material(3)?;
+                let shape = if rest.len() > 4 {
+                    let name = rest[4..].join(" ");
+                    let parsed = grid::parse_override(&name)?;
+                    if id == 0 || parsed.map(grid::override_name).as_deref() != Some(name.as_str())
+                    {
+                        return Err(
+                            "Invalid shape: omit it for air or use a saved stock shape".into()
+                        );
+                    }
+                    parsed
+                } else {
+                    None
+                };
+                Ok(u64::from(self.grid.set_authored(at, id, shape)))
+            }
             "set" => {
                 let c = cells(0, 3)?;
                 let m = material(3)?;
@@ -2706,13 +2728,17 @@ impl Voxel {
     }
 
     /// Reads project data without opening player saves or publishing a mesh.
-    fn project_world(&self, host: &Host, args: &Value) -> Result<(World, Vec<Value>), Error> {
+    fn project_world(
+        host: &Host,
+        args: &Value,
+        generation: u64,
+    ) -> Result<(World, Vec<Value>), Error> {
         let settings = settings_of(host, args)?;
         let mut world = World::new(&settings).map_err(Error::new)?;
         if world.worldgen.highlands() {
             world.registry.local_textures(host);
         }
-        world.lod_generation = self.lod_generation;
+        world.lod_generation = generation;
         if !settings.worldgen_file.is_empty() {
             read_asset(host, &settings.worldgen_file)
                 .and_then(|text| {
@@ -2755,7 +2781,7 @@ impl Voxel {
 
     fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
         let render_enabled = args["mode"].as_str() != Some("TwoD");
-        let (mut world, problems) = self.project_world(host, args)?;
+        let (mut world, problems) = Self::project_world(host, args, self.lod_generation)?;
         let settings = world.settings.clone();
         world.preview = args["preview"].as_bool().unwrap_or(false);
         if render_enabled
@@ -3636,8 +3662,20 @@ impl Plugin for Voxel {
             assembly::validate_expected(self.world()?, id, &args)?;
         }
         let mut answer = match op {
+            "editor.capture_stamp" | "editor.preview_stamp" => {
+                let (mut world, warnings) = Self::project_world(host, &args["$project"], 0)?;
+                if let Some(warning) = warnings.first() {
+                    return Err(Error::new(format!(
+                        "Invalid existing terrain edit ({}): correct the edit before using stamps",
+                        warning["message"]
+                    )));
+                }
+                world
+                    .stamp_editor(op, &args, |p| read_asset(host, p))
+                    .map_err(Error::bad_argument)
+            }
             "editor.check" => {
-                let (world, mut warnings) = self.project_world(host, &args)?;
+                let (world, mut warnings) = Self::project_world(host, &args, 0)?;
                 warnings.extend(
                     world
                         .registry

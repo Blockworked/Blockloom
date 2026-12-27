@@ -1,6 +1,7 @@
 {
   "preflight": ["world"],
   "editor_queries": [
+    "capture_selection", "plan_stamp",
     "preview_worldgen", "worldgen_catalog", "outline_worldgen", "set_worldgen_value", "expose_worldgen_value"
   ],
   "resources": [
@@ -115,7 +116,7 @@
           },
           "max_len": 4096,
           "default": [],
-          "description": "Edits laid over the terrain in order: `set X Y Z material`, `fill X1 Y1 Z1 X2 Y2 Z2 material`, `sphere X Y Z radius material`."
+          "description": "Terrain edits in order. Use set, fill, sphere and shape. Stamp placements use override X Y Z material [shape] to preserve explicit clears."
         },
         {
           "name": "world_file",
@@ -1592,6 +1593,34 @@
         {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288}
       ],
       "action": {"do": "module", "op": "edit_batch"}
+    },
+    {
+      "name": "capture_selection",
+      "summary": "Choose inclusive corners and a pivot. Mark an empty box to clear the opening or leave empty cells untouched.",
+      "args": [
+        {"name": "name", "type": "text", "max_len": 64, "default": "selection"},
+        {"name": "from", "type": "vec3", "default": [0, 0, 0]},
+        {"name": "to", "type": "vec3", "default": [2, 2, 0]},
+        {"name": "pivot", "type": "vec3", "default": [1, 0, 0]},
+        {"name": "opening", "type": "bool", "default": false},
+        {"name": "opening_from", "type": "vec3", "default": [1, 0, 0]},
+        {"name": "opening_to", "type": "vec3", "default": [1, 1, 0]},
+        {"name": "leave", "type": "list", "item": {"type": "vec3"}, "max_len": 1024, "default": []}
+      ],
+      "editor_output": {"kind": "create_text", "folder": "stamps", "extension": "blockstamp"},
+      "action": {"do": "module", "op": "editor.capture_stamp"}
+    },
+    {
+      "name": "plan_stamp",
+      "summary": "Pick a stamp and its destination pivot. A minus clears a cell. A cross blocks placement. A slash marks a replacement.",
+      "args": [
+        {"name": "file", "type": "asset", "kind": "blockstamp", "default": "assets/stamps/selection.blockstamp"},
+        {"name": "pivot", "type": "vec3", "default": [0, 0, 0]},
+        {"name": "turns", "type": "int", "min": 0, "max": 3, "default": 0},
+        {"name": "mode", "type": "choice", "options": ["strict", "replace"], "default": "strict"}
+      ],
+      "editor_output": {"kind": "append_lines", "resource": "world", "field": "edits"},
+      "action": {"do": "module", "op": "editor.preview_stamp"}
     },
     {
       "name": "voxel_capture_stamp",
@@ -3804,6 +3833,15 @@
       "name": "solids",
       "title": "Block shapes",
       "items": [{"kind": "asset", "resource": "world", "field": "block_set"}]
+    },
+    {
+      "name": "stamps",
+      "title": "Voxel stamps",
+      "description": "Work on the project terrain. Player saves are separate. Green cells place blocks, blue cells clear them and gray cells stay untouched.",
+      "items": [
+        {"kind": "command", "command": "capture_selection", "label": "Capture a selection"},
+        {"kind": "command", "command": "plan_stamp", "label": "Place a stamp"}
+      ]
     }
   ],
   "tools": [

@@ -65,9 +65,11 @@ fn validate_answer(id: &str, answer: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(PartialEq)]
 pub(super) struct Query {
     player: PathBuf,
     request: Value,
+    pub(super) output: Option<blockloom_plugin_api::schema::EditorOutput>,
 }
 
 impl Query {
@@ -99,16 +101,28 @@ impl Query {
             "project":plugins::project_resources(&open.project,id),
             "query":{"op":op,"args":args.take()}
         });
-        Ok(Some(Self { player, request }))
+        let output = package
+            .contributions
+            .command(name)
+            .and_then(|c| c.editor_output.clone());
+        Ok(Some(Self {
+            player,
+            request,
+            output,
+        }))
     }
 
-    pub(super) fn run(self) -> Result<Value, String> {
+    pub(super) fn run(&self) -> Result<Value, String> {
         let id = self.request["plugin"].as_str().unwrap();
         let op = self.request["query"]["op"].as_str().unwrap();
         let answer = check_player(&self.player, &self.request).map_err(|e| {
             format!("Cannot query {id} ({e}): update Blockloom and rebuild the project runtime")
         })?;
-        query_result(id, op, answer)
+        let value = query_result(id, op, answer)?;
+        match &self.output {
+            Some(spec) => plugins::output::present(spec, &self.request, value),
+            None => Ok(value),
+        }
     }
 }
 

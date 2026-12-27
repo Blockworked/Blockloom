@@ -4890,6 +4890,29 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "plugin-apply-output",
+        cmd: "plugin_apply_output",
+        aliases: &[],
+        summary: "Apply a reviewed editor query. Pass the command and arguments from plugin-call with its review object as expected.",
+        args: &[
+            ArgSpec {
+                name: "command",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "args",
+                ty: "object {...}",
+                required: true,
+            },
+            ArgSpec {
+                name: "expected",
+                ty: "object {...}",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "plugin-importers",
         cmd: "plugin_importers",
         aliases: &[],

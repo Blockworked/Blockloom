@@ -78,9 +78,23 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   project storage. No storage or player saves are mounted. This limits
   host services. Native engine plugins still run with full user access.
   The editor checks both the plugin and operation on the reply and limits
-  it to 16 MiB. VOXEL opts in for the five world generation commands.
+  it to 16 MiB. VOXEL uses this for world generation and stamp previews.
   A panel can name a typed asset widget with
   `{"kind":"asset","resource":"world","field":"block_set"}`.
+- **Applying a preview**. An editor query command can declare
+  `editor_output`. The `create_text` kind names one asset folder and a
+  block document extension. Its text argument `name` supplies the file
+  stem. The `append_lines` kind names a resource and text list field
+  belonging to the same plugin. Return `output` as a string or array of
+  strings respectively. A null output gives a preview with no action.
+  The host supplies a `review` object covering the destination, normalized
+  request, package hash, plugin resources and complete response.
+  `plugin_apply_output` takes the same command and arguments plus that
+  review as `expected`. It reruns the query in a fresh player, checks
+  the review, then rechecks the request under the project lock before
+  using the new output. Create refuses an existing path or redirected
+  folder. Append validates the resulting resource and uses one project
+  undo step. Both require a stopped game.
 - **Catalog and plugins panel**: every project can reach the Blockworked
   Community plugin catalog as the `blockworked` registry
   (`https://community.blockworked.com/api/catalog/v1/plugins`,

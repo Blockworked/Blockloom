@@ -23,7 +23,7 @@ pub(super) struct Request {
     mode: Mode,
 }
 
-fn number(v: &Value) -> Option<i32> {
+pub(super) fn number(v: &Value) -> Option<i32> {
     let n = v.as_f64()?;
     (n.fract() == 0. && (i32::MIN as f64..=i32::MAX as f64).contains(&n)).then_some(n as i32)
 }
@@ -49,7 +49,7 @@ impl Request {
         Ok(request)
     }
 
-    fn at(&self, stamp: &Stamp, local: Cell) -> Result<Cell, Failure> {
+    pub(super) fn at(&self, stamp: &Stamp, local: Cell) -> Result<Cell, Failure> {
         if !inside(local, stamp.size) {
             return Err(Failure::at(
                 "outside",
@@ -238,6 +238,33 @@ pub(super) fn info(report: Value) -> Value {
         "writes":writes}})
 }
 
+pub(super) fn asset(
+    path: &str,
+    read: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(Stamp, String), Failure> {
+    if !path.starts_with("assets/")
+        || !path.ends_with(".blockstamp")
+        || path.len() > 4096
+        || path.contains('\\')
+        || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+    {
+        return Err(Failure::invalid(
+            "Invalid stamp path: select a .blockstamp under assets/",
+        ));
+    }
+    let text = read(path).map_err(|why| {
+        Failure::invalid(format!(
+            "Stamp unavailable ({why}): restore the file and preview again"
+        ))
+    })?;
+    if text.len() > MAX_BYTES {
+        return Err(small());
+    }
+    let stamp = decode(Value::String(text.clone()))?;
+
+    Ok((stamp, text))
+}
+
 pub(super) fn prepare(
     world: &World,
     mut request: Request,
@@ -245,30 +272,22 @@ pub(super) fn prepare(
 ) -> Result<Prepared, Failure> {
     let (stamp, asset): (Stamp, _) =
         if let Some(path) = request.stamp.as_str().filter(|s| s.starts_with("assets/")) {
-            if !path.ends_with(".blockstamp")
-                || path.len() > 4096
-                || path.contains('\\')
-                || path.split('/').any(|s| matches!(s, "" | "." | ".."))
-            {
-                return Err(Failure::invalid(
-                    "Invalid stamp path: select a .blockstamp under assets/",
-                ));
-            }
-            let text = read(path).map_err(|why| {
-                Failure::invalid(format!(
-                    "Stamp unavailable ({why}): restore the file and preview again"
-                ))
-            })?;
-            if text.len() > MAX_BYTES {
-                return Err(small());
-            }
-            let stamp = decode(Value::String(text.clone()))?;
+            let (stamp, text) = asset(path, read)?;
             (stamp, Some(text))
         } else {
             let stamp: Stamp = decode(request.stamp.take())?;
             request.stamp = json!(stamp);
             (stamp, None)
         };
+    prepare_loaded(world, request, stamp, asset)
+}
+
+pub(super) fn prepare_loaded(
+    world: &World,
+    request: Request,
+    stamp: Stamp,
+    asset: Option<String>,
+) -> Result<Prepared, Failure> {
     let (leave, cells) = targets(world, &stamp, &request)?;
     let mut ops = Vec::with_capacity(cells.len());
     let mut before = BTreeMap::new();

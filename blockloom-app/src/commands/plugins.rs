@@ -41,6 +41,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod output;
+
 /// The engine version plugins are checked against.
 fn engine_version() -> Version {
     env!("CARGO_PKG_VERSION")
@@ -641,10 +643,11 @@ fn panels_json(active: &ActivePlugins) -> Vec<Value> {
                     if let PanelItem::Command { command, .. } = item
                         && let Some(c) = loaded.package.contributions.command(command)
                     {
-                        commands.insert(
-                            command.clone(),
-                            json!({ "summary": c.summary, "args": c.args }),
-                        );
+                        let mut description = json!({ "summary": c.summary, "args": c.args });
+                        if let Some(output) = &c.editor_output {
+                            description["editor_output"] = json!(output);
+                        }
+                        commands.insert(command.clone(), description);
                     }
                 }
             }

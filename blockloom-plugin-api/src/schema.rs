@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod output;
+pub use output::EditorOutput;
+
 /// The type of one field, and the bounds a value must be inside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1143,6 +1146,9 @@ pub struct CommandSchema {
     #[serde(default)]
     pub args: Vec<FieldSchema>,
     pub action: CommandAction,
+    /// Propose a reviewed project change from an isolated editor query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_output: Option<EditorOutput>,
 }
 
 impl CommandSchema {
@@ -1699,6 +1705,11 @@ impl Contributions {
                 return Err(format!(
                     "Invalid editor query {name}: list each declared module command at most once"
                 ));
+            }
+        }
+        for command in &self.commands {
+            if let Some(output) = &command.editor_output {
+                output.check(command, self)?;
             }
         }
         let mut names = BTreeSet::new();

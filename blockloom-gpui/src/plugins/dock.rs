@@ -335,7 +335,7 @@ impl Plugins {
                         .id(("docked-panel", self.panels.selected))
                         .min_h_0()
                         .flex_1()
-                        .list_scroll_y(window, cx)
+                        .list_scroll_y_with_scale(window, cx, self.panels.scroll_scale())
                         .child(body),
                 ),
             )

@@ -220,6 +220,27 @@ The [source selection](arch.json) and [saved stamp](arch.blockstamp)
 are independent after capture. See [voxel stamps](../../../../docs/voxel-stamps.md)
 for the block inputs and file format.
 
+### Author the same arch
+
+Start a separate `--stamps` project. Before playing, open **Voxel stamps**
+under **Plugins**, **Panels**. Name the selection `selection`.
+
+| Field | X | Y | Z |
+| --- | ---: | ---: | ---: |
+| From | -10 | 1 | 1 |
+| To | -10 | 5 | 5 |
+| Pivot | -10 | 1 | 3 |
+| Opening from | -10 | 1 | 2 |
+| Opening to | -10 | 3 | 4 |
+
+Enable **Opening** and leave **Leave** empty. Preview the 14 blocks,
+nine clears and two untouched cells, then choose **Create file**.
+Under **Place a stamp**, select `selection.blockstamp`, set the pivot to
+(-1, 1, 0) and use one turn. Preview in strict mode to see six conflicts.
+Choose replace and preview again. Apply adds 20 edits. Three cells of
+the opening were already empty. Undo, redo and save the project. Open
+Play with a fresh player profile to start with the arch already built.
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

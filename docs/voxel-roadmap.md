@@ -917,3 +917,28 @@ equivalent hand-authored stroke after renumbering the corner block.
 The native and Wasmi hosts returned matching reports, outline mesh,
 commit, stale refusal and undo for a smaller signed arch. This tests
 the plugin boundary. The visual checks used the native Linux builds.
+
+### Capturing and placing stamps in GPUI
+
+On Linux x64, the installed stock editor (`028408de140d`, adapter
+`d5bd144d4530`, player `ee704e0adb20`) captured the signed dock arch
+from X = -10. The Voxel stamps panel showed 14 blocks, nine clear
+cells and two untouched corners. Moving focus out of an unchanged
+coordinate preserved the review. Create file wrote a new
+`selection.blockstamp` whose parsed contents matched `arch.blockstamp`.
+
+After reopening, a quarter turn at [-1, 1, 0] in strict mode marked
+six occupied cells and offered no Apply action. Replace marked those
+same six cells. Changing the rotation dismissed the review. Previewing
+the original turn and applying appended 20 edits, including six clears.
+Save, undo and redo through the attached shell restored exactly 36, 16
+and 36 lines. The editor also refused a changed input, a changed file,
+a stale review after a project edit and an attempt to overwrite the file.
+
+Reopened Play and a standalone export with a fresh save directory
+showed the two inward slopes and open passage. The export reused the
+sealed player without compiling. Both passed the 50-cell check in
+`check_arch.py` and saved identical checkpoints (`09b5a72d178d`).
+The SHA-256 prefix of the sorted, compact JSON grid was
+`4411204d5d94d539` in both and in the independent in-game placement
+above. The project edits account for a different whole-save hash.

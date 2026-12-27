@@ -150,6 +150,16 @@ siblings in deterministic key order, dirty record forms edited elsewhere keep
 their local draft behind an explicit Overwrite or Revert conflict prompt, and
 absent plugins with unsaved drafts stay dormant without losing edits.
 
+For a command with `editor_output`, the panel keeps the preview picture,
+summary and host review together on that form. A review shares a row
+with its picture where space permits. These forms scroll directly so
+the wheel still works when the list shrinks after a review. Changing a
+value clears the review. Leaving a field unchanged keeps it.
+Apply flushes the focused field and submits the host review
+only if it still belongs to the active form. The player repeats the
+query before the editor writes anything. [Voxel stamps](../voxel-stamps.md)
+use these controls to create documents and append terrain edits.
+
 The Block shapes panel (`src/plugins/solids.rs`) mounts for a declared
 `asset` item bound to a blockset field. It edits one local draft at a
 time. Save checks the resource payload, then submits one change to the

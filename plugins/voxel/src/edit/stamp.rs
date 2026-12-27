@@ -1,4 +1,5 @@
 //! A reusable selection records local coordinates, explicit holes and a state dictionary.
+mod editor;
 mod outline;
 mod placement;
 pub(crate) use outline::Outline;

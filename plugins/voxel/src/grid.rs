@@ -1204,6 +1204,30 @@ impl Grid {
         self.set_shaped(cell, material, Shape::Cube)
     }
 
+    // An authored clear must survive even when the current generator also returns air.
+    pub(crate) fn set_authored(
+        &mut self,
+        cell: [i32; 3],
+        material: Block,
+        shape: Option<Shape>,
+    ) -> bool {
+        if !self.contains(cell) {
+            return false;
+        }
+        let prior = self.edits.get(&cell).copied();
+        let changed = self.write_cell(cell, material, shape);
+        if self.generator.is_none() {
+            return changed;
+        }
+        if self.edits.insert(cell, material).is_none() {
+            self.override_count(cell, false, true);
+        }
+        if !changed && prior != Some(material) {
+            self.dirty_sample(cell);
+        }
+        changed || prior != Some(material)
+    }
+
     /// Changes the shape of a solid cell; true when that changed it.
     pub fn reshape(&mut self, cell: [i32; 3], shape: Shape) -> bool {
         match self.get(cell) {
@@ -1265,7 +1289,13 @@ impl Grid {
             self.dropped
                 .extend(contents.parts.into_iter().map(|part| (cell, part)));
         }
-        if self.generator.is_some() {
+        if self.generator.is_none() {
+            self.sections
+                .entry(chunk)
+                .or_insert_with(|| Box::new(Cells::filled(0)))
+                .set(local(cell), material);
+        } else if before != material {
+            // A shape-only edit keeps the material's inherited or explicit binding.
             if self.base(cell) == material {
                 let old = self.edits.remove(&cell);
                 self.override_count(cell, old.is_some(), false);
@@ -1273,11 +1303,6 @@ impl Grid {
                 let old = self.edits.insert(cell, material);
                 self.override_count(cell, old.is_some(), true);
             }
-        } else {
-            self.sections
-                .entry(chunk)
-                .or_insert_with(|| Box::new(Cells::filled(0)))
-                .set(local(cell), material);
         }
         // A resident page without a buffer was entirely air before this write.
         if material != 0 && self.resident.contains(&chunk) {
@@ -2321,7 +2346,9 @@ impl Grid {
             if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
                 return Err("invalid checkpoint shape".into());
             }
-            grid.write_cell(cell, grid.get(cell), shape);
+            // Material overrides were restored from the page runs, including values equal to base.
+            grid.write_shape(cell, shape);
+            grid.dirty_sample(cell);
         }
         for (cell, density) in snapshot.densities {
             if !seen.insert(cell)
@@ -2428,7 +2455,9 @@ impl Grid {
                     continue;
                 }
                 let now = self.get(cell);
-                if now != base.get(cell) {
+                if now != base.get(cell)
+                    || (self.edits.contains_key(&cell) && !base.edits.contains_key(&cell))
+                {
                     *slot = now;
                     changed = true;
                 }
@@ -2545,7 +2574,7 @@ impl Grid {
                 if material != KEEP {
                     for i in offset..offset + count {
                         let cell = decoded_cell(page.chunk, i, SECTION);
-                        self.set(cell, material);
+                        self.set_authored(cell, material, None);
                         written += 1;
                     }
                 }
@@ -3087,6 +3116,53 @@ mod tests {
                     i += 1;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn authored_air_and_shaped_base_material_survive_world_regions_and_eviction() {
+        for (preset, cell, id, shape) in [
+            ("empty", [3, 1, 2], 0, None),
+            ("flat", [2, 4, 3], 3, Some(Shape::Slab)),
+        ] {
+            let make = || {
+                let mut grid = Grid::new([32, 16, 32]);
+                grid.stream(preset, 7);
+                grid
+            };
+            let base = make();
+            assert_eq!(base.get(cell), id);
+            let mut edited = make();
+            assert!(edited.set_authored(cell, id, shape));
+            assert!(!edited.set_authored(cell, id, shape));
+            assert_eq!(edited.edits.get(&cell), Some(&id));
+            if id != 0 {
+                assert!(edited.reshape_named(cell, "post").unwrap());
+                assert!(edited.reshape(cell, shape.unwrap()));
+                assert_eq!(edited.edits.get(&cell), Some(&id));
+            }
+            let regions = edited.edit_regions(&base);
+            assert_eq!(regions.pages.len(), 1);
+            let mut imported = make();
+            assert_eq!(imported.apply_regions(&regions, 8).unwrap(), 1);
+            assert_eq!(imported.edits, edited.edits);
+            assert_eq!(imported.shapes, edited.shapes);
+            assert_eq!(imported.authored, edited.authored);
+            for _ in 0..2 {
+                imported.load_page([0; 3]);
+                assert_eq!(imported.get(cell), id);
+                assert!(imported.capture(cell).authored);
+                assert_eq!(imported.capture(cell).shape, shape);
+                imported.retain_pages(&BTreeSet::new());
+            }
+            let restored = Grid::restore(imported.snapshot(), 8).unwrap();
+            assert_eq!(restored.edits, edited.edits);
+            assert_eq!(restored.authored, edited.authored);
+            assert_eq!(restored.shapes, edited.shapes);
+            let mut ordinary = make();
+            assert!(ordinary.set(cell, if id == 0 { 1 } else { 0 }));
+            assert!(ordinary.set(cell, id));
+            assert!(!ordinary.authored([0; 3]));
         }
     }
 
