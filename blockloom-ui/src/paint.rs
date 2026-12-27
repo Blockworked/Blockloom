@@ -57,7 +57,7 @@ pub fn background_for(theme: UiTheme, kind: UiKind, focused: bool) -> Rgba {
     };
     match kind {
         UiKind::Panel | UiKind::List | UiKind::ListView | UiKind::Tooltip => panel,
-        UiKind::Button | UiKind::Toggle => button,
+        UiKind::Button | UiKind::Toggle | UiKind::Select => button,
         UiKind::Input if focused => focused_input,
         UiKind::Input => input,
         _ => NONE,
@@ -123,7 +123,7 @@ impl Palette {
             UiKind::Panel | UiKind::List | UiKind::ListView | UiKind::Tooltip => {
                 self.pick(theme, |t| &t.panel)
             }
-            UiKind::Button | UiKind::Toggle => self.pick(theme, |t| &t.button),
+            UiKind::Button | UiKind::Toggle | UiKind::Select => self.pick(theme, |t| &t.button),
             UiKind::Input if focused => self.pick(theme, |t| &t.input_focused),
             UiKind::Input => self.pick(theme, |t| &t.input),
             _ => None,
@@ -176,9 +176,18 @@ mod tests {
     fn tokens_only_cover_the_theme_they_were_loaded_with() {
         let tokens = UiTokens {
             panel: Some("#102030".into()),
+            button: Some("#345678".into()),
             ..Default::default()
         };
         let palette = Palette::new(UiTheme::Dark, tokens);
+        assert_eq!(
+            palette.background(UiTheme::Dark, UiKind::Select, false),
+            color("#345678")
+        );
+        assert_eq!(
+            palette.background(UiTheme::Light, UiKind::Select, false),
+            background_for(UiTheme::Light, UiKind::Button, false)
+        );
         assert_eq!(
             palette.background(UiTheme::Dark, UiKind::Panel, false),
             color("#102030")
