@@ -1090,3 +1090,60 @@ The gate visits 23 stored offsets per plan and the sparse span visits
 three. All four stamp p95 times were within 10% of equivalent boxes
 in this run and the initial paired pass. The machine was shared.
 This measures graph pages, separate from meshing and display.
+
+## Cubes and data-defined mesh cost
+
+```sh
+python3 plugins/voxel/tools/mesh_cost.py /tmp/voxel.csv --cpu 6 --samples 90
+```
+
+Run with Python 3.12 or newer and Cargo dependencies cached locally.
+Choose an available CPU on Linux or omit `--cpu`. The tool uses
+`git archive` in a temporary folder and the current lockfile to build
+three release binaries. It interleaves workers in seeded random order.
+Here `7253a164` is the research snapshot and `29751795` is the last
+commit before `solid_v1`. The measured source at `8b2ab23d`
+uses the same slab and south ramp as those controls,
+then replaces both with inline definitions.
+The new and pre-solid builds produced identical buffer fingerprints
+for indices, positions, normals, colors and UVs on an untimed pass.
+The older research control matched triangle counts and bytes but
+had different fingerprints. These are untextured CPU meshes.
+
+On a shared Intel Core Ultra 9 275HX with Linux and Rust 1.100.0,
+five warm-ups preceded 90 rounds. Each cell below is the p95 in
+milliseconds across round medians. Each median covers seven 32³
+mesh builds or five seam edit pairs. A pair removes and replaces one
+ramp at x = -1, rebuilding both sides of the seam after each edit.
+The mix includes 655 or 8,192 shaped cells in a full volume.
+
+| Scene | Research | Pre-solid | Current aliases | Inline | Triangles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dense | 0.808 | 0.216 | 0.220 | | 12 |
+| Uneven surface | 1.039 | 0.651 | 0.654 | | 6,246 |
+| Two materials | 0.814 | 0.216 | 0.219 | | 132 |
+| 2% shapes | 2.921 | 1.960 | 1.200 | 1.230 | 9,645 |
+| 25% shapes | 13.709 | 12.696 | 10.164 | 10.769 | 88,834 |
+| Seam pair | 7.271 | 4.375 | 2.904 | 2.883 | 34,857 |
+
+On CPU 6 the largest clean-cube p95 increase was 1.6% against pre-solid.
+A second run on CPU 5 over 180 rounds measured dense at 216 vs 220 µs,
+uneven at 664 vs 646 µs and two materials at 230 vs 224 µs.
+No clean scene exceeded the proposed 5% threshold in either run.
+The second inline 2% p95 was 1.581 ms against 2.553 ms pre-solid.
+These results exclude frame presentation, collision and serialization.
+
+| Scene | Pre-solid requests | Current requests | Pre-solid bytes | Current bytes | Mesh bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dense | 34 | 34 | 178,880 | 178,880 | 1,104 |
+| Uneven surface | 70 | 70 | 1,944,896 | 1,944,896 | 574,632 |
+| Two materials | 48 | 48 | 214,336 | 214,336 | 12,144 |
+| 2% shapes | 1,559 | 1,568 | 2,748,268 | 2,836,028 | 888,180 |
+| 25% shapes | 30,068 | 30,080 | 30,028,016 | 30,224,560 | 8,336,328 |
+| Seam pair | 23,427 | 23,463 | 11,830,204 | 12,157,644 | 3,288,724 |
+
+The meter counts cumulative requested bytes, including reallocations.
+Inline and aliases had equal counts. The 2% case used 3.2% more
+heap traffic than pre-solid. Clean scenes used 67,648 bytes more
+than the older research snapshot and the same as pre-solid.
+The CSV retains each round and output fingerprint.
