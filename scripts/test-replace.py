@@ -102,6 +102,30 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(replace.run_builds("release"), 0)
         self.assertTrue(self.marker.exists())
 
+    def test_editor_exit_after_pipe_eof_still_stages_native_player(self):
+        self.stub("build")
+        self.stub("web-player")
+        self.stub("_stage-release-player", OK)
+        update = replace._update
+        delayed = False
+
+        def after_eof(status, processes, profile, launch):
+            nonlocal delayed
+            if not delayed:
+                running = [p for p in processes if p is not None]
+                if all(p.stdout.closed for p in running):
+                    # Both processes finish between the last update and the loop check.
+                    for process in running:
+                        process.wait(timeout=5)
+                    delayed = True
+                return
+            update(status, processes, profile, launch)
+
+        with patch.object(replace, "_update", after_eof):
+            self.assertEqual(replace.run_builds("release"), 0)
+        self.assertTrue(delayed)
+        self.assertEqual(self.statuses[-1].states, ["done", "done", "done"])
+
     def test_editor_failure_skips_staging(self):
         self.stub("build", FAIL)
         self.stub("web-player")
@@ -117,6 +141,8 @@ class RunnerTests(unittest.TestCase):
             self.assertIsNone(processes[0].poll())
             replace.stop(processes)
             self.assertIsNotNone(processes[0].wait(timeout=30))
+            if not replace.WINDOWS:
+                self.assertTrue(processes[0].stdout.closed)
         finally:
             try:
                 processes[0].kill()

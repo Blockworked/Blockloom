@@ -214,6 +214,13 @@ def stop(processes):
             except ProcessLookupError:
                 pass
             process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+def _unfinished(status):
+    # Only _update may observe an exit. It also starts the native staging step.
+    return any(state in ("building", "waiting", "staging") for state in status.states)
 
 
 def run_builds(native_profile):
@@ -239,8 +246,8 @@ def run_builds(native_profile):
                 if index != 1 or native_profile == "dist":
                     launch_selector(index, recipe)
             status.draw(changed=True)
-            while selector.get_map() or any(process and process.poll() is None for process in processes):
-                for key, _ in selector.select(timeout=0.5):
+            while selector.get_map() or _unfinished(status):
+                for key, _ in selector.select(timeout=0.5 if selector.get_map() else 0.05):
                     index = key.data
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if chunk:
@@ -303,9 +310,9 @@ def _run_threaded(status, processes, buffers, env, native_profile):
     while True:
         drained()
         _update(status, processes, native_profile, launch_threaded)
-        if pending or any(process and process.poll() is None for process in processes):
+        if pending or _unfinished(status):
             try:
-                index, chunk = outbox.get(timeout=0.5)
+                index, chunk = outbox.get(timeout=0.5 if pending else 0.05)
             except queue.Empty:
                 continue
             if not handle(index, chunk):
