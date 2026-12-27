@@ -1582,6 +1582,12 @@ impl Actor {
     pub fn set_vr_edges(&self, edges: &str) {
         self.set_render_setting("VrEdges", edges);
     }
+    pub fn set_vr_mode(&self, mode: &str) {
+        self.set_render_setting("VrMode", mode);
+    }
+    pub fn set_vr_refresh_hz(&self, hz: u16) {
+        self.set_render_setting("VrRefreshHz", &hz.to_string());
+    }
 
     /// The camera's exposure in EV100 for the rest of the run: lower is
     /// brighter. Outranks auto-exposure and the project's own value.

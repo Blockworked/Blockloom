@@ -54,6 +54,11 @@ Editor protocol 44 adds headset status and spatial screen selection and placemen
 LAN schema 9 includes headset input, poses and held actors alongside the sound
 effects. Rebuild both sides together before playing with a headset.
 
+Editor protocol 45 carries the VR graphics mode, refresh preference and
+Android room opt-in in project loads. Rebuild the editor, player and any
+project runtime together. Older projects keep the headset's default rate
+and leave room access off. Performance readings stay on the local player.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

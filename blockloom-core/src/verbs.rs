@@ -537,6 +537,31 @@ pub static VERBS: &[VerbSpec] = &[
         },
     },
     VerbSpec {
+        name: "vr_performance",
+        label: "VR {reading}",
+        category: "events",
+        section: "VR",
+        purpose: "A live reading from this headset. Refresh rate is the display speed, FPS counts game frames. Unavailable readings return zero.",
+        icon: "gauge",
+        args: &[VerbArg {
+            name: "reading",
+            ty: ArgType::Choice(&[
+                "refresh Hz",
+                "maximum Hz",
+                "FPS",
+                "CPU ms",
+                "GPU ms",
+                "dropped frames",
+                "resolution scale",
+            ]),
+            default: "refresh Hz",
+        }],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_vr_performance,
+        },
+    },
+    VerbSpec {
         name: "vr_tracked",
         label: "is VR {part} tracked?",
         category: "events",
@@ -1153,6 +1178,21 @@ fn read_vr_room(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Bool(vr_of(me).room))
 }
 
+fn read_vr_performance(_: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let vr = sense::read(|s| s.performance.vr);
+    let value = match args[0].as_text().as_str() {
+        "refresh Hz" => f64::from(vr.refresh_hz),
+        "maximum Hz" => f64::from(vr.max_hz),
+        "FPS" => f64::from(vr.fps),
+        "CPU ms" => f64::from(vr.cpu_ms),
+        "GPU ms" => f64::from(vr.gpu_ms),
+        "dropped frames" => f64::from(vr.dropped_frames),
+        "resolution scale" => f64::from(vr.scale),
+        _ => 0.0,
+    };
+    Ok(Evaluated::Number(value))
+}
+
 fn read_vr_can_teleport(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Bool(
         crate::vr_player::landing(crate::vr_player::seat_of(me)).is_some(),
@@ -1382,6 +1422,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn display_speed_and_rendered_frames_are_distinct() {
+        let reading = |key: &str| read("vr_performance", &[Evaluated::Text(key.into())]);
+        sense::publish(sense::Sensors::default());
+        assert_eq!(reading("FPS"), Ok(Evaluated::Number(0.0)));
+        let mut sensors = sense::Sensors::default();
+        sensors.performance.vr = crate::quality::VrPerformance {
+            refresh_hz: 120.0,
+            max_hz: 144.0,
+            fps: 93.0,
+            cpu_ms: 3.0,
+            gpu_ms: 9.0,
+            scale: 0.5,
+            dropped_frames: 17,
+        };
+        sense::publish(sensors);
+        for (key, expected) in [
+            ("refresh Hz", 120.0),
+            ("maximum Hz", 144.0),
+            ("fps", 93.0),
+            ("CPU ms", 3.0),
+            ("GPU ms", 9.0),
+            ("resolution scale", 0.5),
+            ("dropped frames", 17.0),
+        ] {
+            assert_eq!(reading(key), Ok(Evaluated::Number(expected)), "{key}");
+        }
+        sense::publish(sense::Sensors::default());
     }
 
     #[test]

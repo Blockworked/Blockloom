@@ -10,6 +10,10 @@ Only `bevy_mod_xr` (from `crates/bevy_xr`) and `bevy_mod_openxr` (from
 
 - The manifests spell out versions instead of using upstream's workspace.
 - The D3D12 backend is gone. It was already switched off.
+- An optional `OxrProjectionFilter` supplies `XR_FB_composition_layer_settings`
+  on the projection layer when the session supports it.
+- Instance startup checks prerequisites for optional hand aim, room raycasts
+  and scene access after intersecting the requested and available extensions.
 - `init.rs` passes Bevy's `raw_vulkan_init` features, which Blockloom turns on
   (upstream issue 204).
 - `XrProjection::get_frustum_corners` keeps left and right the right way round

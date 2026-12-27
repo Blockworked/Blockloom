@@ -218,6 +218,42 @@ impl VrEdges {
     }
 }
 
+/// A headset-only trade between pixel count, battery use and refresh rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+pub enum VrMode {
+    #[default]
+    Default,
+    Battery,
+    Clarity,
+    Balanced,
+    Performance,
+}
+
+impl VrMode {
+    /// Zero leaves the choice to the headset.
+    pub fn target_hz(self) -> u16 {
+        match self {
+            Self::Default => 0,
+            Self::Battery | Self::Clarity => 72,
+            Self::Balanced => 90,
+            Self::Performance => 120,
+        }
+    }
+}
+
+/// The local headset's last readings. Zero means unavailable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrPerformance {
+    pub refresh_hz: f32,
+    pub max_hz: f32,
+    pub fps: f32,
+    pub cpu_ms: f32,
+    pub gpu_ms: f32,
+    pub dropped_frames: u32,
+    pub scale: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(default)]
 pub struct Settings {
@@ -233,6 +269,9 @@ pub struct Settings {
     pub sharpness: f32,
     /// Detail towards the edges of a VR headset's view.
     pub vr_edges: VrEdges,
+    pub vr_mode: VrMode,
+    /// Zero uses the mode. The headset has the final say.
+    pub vr_refresh_hz: u16,
 }
 
 impl Default for Settings {
@@ -249,11 +288,21 @@ impl Default for Settings {
             dlss_mode: DlssMode::Auto,
             sharpness: 0.0,
             vr_edges: VrEdges::Full,
+            vr_mode: VrMode::Default,
+            vr_refresh_hz: 0,
         }
     }
 }
 
 impl Settings {
+    pub fn requested_hz(&self) -> u16 {
+        if self.vr_refresh_hz == 0 {
+            self.vr_mode.target_hz()
+        } else {
+            self.vr_refresh_hz
+        }
+    }
+
     pub fn normalize(&mut self) {
         fn finite(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
             if value.is_finite() {
@@ -267,6 +316,7 @@ impl Settings {
         self.target_ms = finite(self.target_ms, 16.667, 4.0, 100.0);
         self.sharpness = finite(self.sharpness, 0.0, 0.0, 1.0);
         self.over_budget_frames = self.over_budget_frames.clamp(15, 3600);
+        self.vr_refresh_hz = self.vr_refresh_hz.min(360);
     }
 }
 
@@ -498,6 +548,36 @@ mod tests {
     }
 
     #[test]
+    fn vr_modes_keep_old_games_on_the_headsets_default() {
+        let mut settings: Settings = serde_json::from_str(r#"{"vr_edges":"Softer"}"#).unwrap();
+        assert_eq!(settings.requested_hz(), 0);
+        for (mode, target) in [
+            ("Battery", 72),
+            ("Clarity", 72),
+            ("Balanced", 90),
+            ("Performance", 120),
+        ] {
+            settings
+                .set(Setting::parse("VrMode").unwrap(), mode)
+                .unwrap();
+            assert_eq!(settings.requested_hz(), target);
+        }
+        settings
+            .set(Setting::parse("VrRefreshHz").unwrap(), "80")
+            .unwrap();
+        assert_eq!(settings.requested_hz(), 80);
+        for bad in ["", "Infinity", "-2", "3.14", "361"] {
+            assert!(settings.set(Setting::VrRefreshHz, bad).is_err());
+            assert_eq!(settings.requested_hz(), 80);
+        }
+        settings.set(Setting::VrRefreshHz, "0").unwrap();
+        assert_eq!(settings.requested_hz(), 120);
+        assert_eq!(settings.vr_edges, VrEdges::Softer);
+        assert!(settings.set(Setting::VrMode, "Turbo").is_err());
+        assert_eq!(Setting::parse("NotASetting"), None);
+    }
+
+    #[test]
     fn softer_edges_in_vr_leave_less_drawn_in_full() {
         let mut settings = Settings::default();
         let sharp = ["Full", "Softer", "Softest"].map(|name| {
@@ -580,6 +660,14 @@ pub enum Setting {
     Upscaler,
     DlssMode,
     VrEdges,
+    VrMode,
+    VrRefreshHz,
+}
+
+impl Setting {
+    pub fn parse(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+    }
 }
 
 impl Settings {
@@ -602,6 +690,14 @@ impl Settings {
             Setting::Upscaler => self.upscaler = named(value)?,
             Setting::DlssMode => self.dlss_mode = named(value)?,
             Setting::VrEdges => self.vr_edges = named(value)?,
+            Setting::VrMode => self.vr_mode = named(value)?,
+            Setting::VrRefreshHz => {
+                self.vr_refresh_hz = value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|hz| *hz <= 360)
+                    .ok_or("Invalid VR rate: use whole Hz up to 360 or 0 for automatic")?;
+            }
         }
         self.normalize();
         Ok(())
@@ -614,4 +710,6 @@ pub struct Sample {
     pub draw_calls: u32,
     pub quality: Quality,
     pub dlss_available: bool,
+    #[serde(default)]
+    pub vr: VrPerformance,
 }

@@ -1755,13 +1755,9 @@ pub fn act_for(ctx: &mut Ctx, what: u32, a: &str, b: &str, c: &str, numbers: &[f
             }
         }
         abi::ACT_SET_RENDER_SETTING => Effect::SetRenderSetting {
-            setting: match a {
-                "Quality" => blockloom_core::quality::Setting::Quality,
-                "ResolutionScale" => blockloom_core::quality::Setting::ResolutionScale,
-                "Upscaler" => blockloom_core::quality::Setting::Upscaler,
-                "DlssMode" => blockloom_core::quality::Setting::DlssMode,
-                "VrEdges" => blockloom_core::quality::Setting::VrEdges,
-                _ => return,
+            setting: match blockloom_core::quality::Setting::parse(a) {
+                Some(setting) => setting,
+                None => return,
             },
             value: b.to_string(),
         },

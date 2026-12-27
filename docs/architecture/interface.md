@@ -99,7 +99,11 @@ a v2 screen.
 A `.blockui` file is one `UiScreen` (`blockloom-core/src/ui_layers.rs`). A
 scene lists the files it draws in `World.screens` (a `Screens` scene
 component, saved only when there are some) and the game in
-`GameSettings.screens`; each is a `UiLayer { screen, open }`.
+`GameSettings.screens`. Each `UiLayer` also carries its placement in `space`.
+The VR Starter's wrist screen uses a regular Select widget. Its change event
+clears the refresh override and picks the selected mode. A text label reads
+the headset's active Hz and game FPS once per second. An open Select brings
+its list in front of nearby controls and gives each row an opaque background.
 `ui_layers::scene_interface` is what the world draws at every rebuild: the
 scene's own interface, then its screens, then the game's, each file once,
 lowered and merged (a widget id another layer took, or a style, component or
@@ -178,7 +182,9 @@ widgets hang off (`UiManager::home`) and a quad. `ui_core::place_from_core` lays
 each panel out on its own, in its own pixels, and `place` puts the quads where
 what they are on has got to, after transforms propagate. A screen on a head or a
 hand moves back to the window without a headset, and one on an actor goes when
-the actor does.
+the actor does. On standalone Android headsets a panel outside both eyes
+can skip drawing its texture after visibility is known. The next sync restores
+the camera before layout and input. The flat interface and keyboard keep drawing.
 
 The scene view picks, moves, turns and sizes screens as it does actors
 (`edit.rs`). `hold_for_editing` gives every panel the pose drags work on and

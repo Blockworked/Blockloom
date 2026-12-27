@@ -52,11 +52,89 @@ a Vulkan GPU hang on Quest 3. The driver log did not identify a single cause.
 Start with Low quality and dynamic resolution. In that combination the working
 resolution is capped at 70% per axis within the project's minimum and maximum.
 The OpenXR output stays at the headset's requested size.
+Android handles session changes in the same frame that polls them. The
+activity can sleep after `STOPPING`, so deferring `xrEndSession` by even
+one frame can leave the old session open until the next wake.
 
 For an unworn check, look in logcat for `OpenXR session FOCUSED` and
 `GPU completed stereo frame`. The last marker is at frame 1200. Check for
 session stops, stale frames and GPU faults too. A window recording can be black
 even while the eyes draw.
+
+Capture a short run from before launch with `adb logcat -b all -v threadtime`.
+Pipe the log to `python3 scripts/quest_frames.py` or pass a saved log as its
+argument. It separates startup from later samples for each focus interval,
+groups by actual Hz and ignores other apps' compositor counters. It lists
+frame submission failures and cursor errors for the focused player. If
+the headset logs session calls, it times `READY` to `xrBeginSession`
+and `STOPPING` to `xrEndSession`. GPU faults cover the whole capture.
+
+Use `--check` to reject a startup-only log or repeated stalls. After the
+first three seconds of focus, two consecutive samples below 40% of the
+display rate or above 55% stale frames trigger this check. It's a way to
+flag severe slowdowns. A passing log cannot confirm a smooth image.
+
+## Graphics modes and frame timing
+
+In Project settings, Performance, choose **VR graphics mode** and leave
+**VR refresh rate (Hz)** at 0 to use the mode's target. An explicit whole
+number overrides the target. A new VR Starter uses Balanced. Point the
+right hand at the left wrist to change modes while playing. The wrist shows
+the active display rate and the game's measured FPS separately.
+
+| Mode | Target | Android working scale per axis | Compositor sharpening |
+| --- | --- | --- | --- |
+| Default | Headset choice | Project settings, with the Low cap above | Off |
+| Battery | 72 Hz | Up to 55% | Off |
+| Clarity | 72 Hz | Up to 70% | Quality |
+| Balanced | 90 Hz | Up to 60% | Normal |
+| Performance | 120 Hz | Up to 50% | Normal |
+
+The four named modes enable dynamic resolution and automatic quality drops
+in VR. On standalone Android they use Low and respect the project's scale
+range. The scale is relative to each eye target. Changing modes restores the
+project's limits before applying the new ones. Flat play keeps its own settings.
+
+`xr/display.rs` uses `XR_FB_display_refresh_rate` to enumerate rates on each
+new OpenXR session. Requests use the highest advertised rate at or below the
+target, allowing for fractional rates. A headset can decline. Zero in Default
+releases a previous request. On WebXR the page serializes requests through
+`updateTargetFrameRate` where available and remembers the starting rate.
+The actual frame period sets the rendering budget. 120 Hz gives the game
+8.33 ms per frame before reserving compositor time. It does not guarantee
+120 rendered frames per second.
+
+The Android player identifies its main thread via `XR_KHR_android_thread_settings`.
+With `XR_EXT_performance_settings`, Battery requests sustained low CPU and
+GPU levels. Other named modes request sustained high. Thermal warnings lower
+the hints and limit the requested rate to 72 Hz.
+
+On Android, the game measures one second of frames before requesting a
+higher startup rate. Targets above 90 Hz start at a supported rate up to 90 Hz
+when available. Two consecutive one-second samples must reach 98% of this
+rate. Each available CPU and GPU timer must fit within 95% of the faster
+frame budget. This check repeats on focus, mode changes and thermal recovery.
+The menu can show 90 Hz in Performance mode if the scene needs more time.
+
+OpenXR players step down one rate after a full second below half speed
+above 90 Hz. At lower rates two full seconds below half speed count after
+two settling samples, so waking the headset can finish first. Less severe
+misses below 97% get two samples to settle, then four seconds at minimum resolution
+or six seconds with room to scale. The ceiling lasts until the next mode or
+target change. Losing focus resets the measurement window.
+
+The **VR** performance reporter and the profiler's `xr/` rows expose local
+readings. FPS counts renderable game frames over real time. The active and
+maximum rates come from the session. CPU time, GPU time and cumulative
+compositor drops use supported `XR_META_performance_metrics` counters once
+per second. Missing readings are zero. For device checks compare the
+`OpenXR display` logs with the compositor's `VrApi` FPS and stale counts.
+
+`xr/meta.rs` requests optional Quest extensions. It adds sharpening to the
+stereo projection layer with `XR_FB_composition_layer_settings`, offers
+Touch Plus and Touch Pro bindings, and reads the hand aim ray alongside
+the joints when `XR_FB_hand_tracking_aim` returns a valid pose. Other
+headsets keep ordinary bindings and joint-based pointing.
 
 ## How it draws
 
@@ -453,6 +531,14 @@ the player puts the headset on. Where none of those works the sky stays, and
 `does the VR player see their real room?` answers no. The window and other
 players see the game as ever.
 
+The optional [Meta room surfaces plugin](../../plugins/meta-room/README.md)
+provides a local hit point and normal. A live pointer uses
+`XR_META_environment_raycast` and a saved layout uses
+`XR_META_spatial_entity_discovery`, `XR_FB_spatial_entity` and `XR_FB_scene`.
+It requests access only after an explicit start in an opted-in Android game
+with a visible room. Stopping, pausing or losing focus releases the live
+raycaster and any open scene spaces. No room geometry goes into LAN poses.
+
 ## Other players
 
 A LAN game can have up to 16 guests, each in a headset or at a desk
@@ -492,8 +578,8 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 
 - Speech bubbles are flat, so they are on the flat panel rather than over their
   actor. The keyboard has one layout (US letters and common signs).
-- Placing things on the player's real walls and tables, and hiding them behind
-  real things: the room is only a picture.
+- Physical occlusion, a full room mesh and persistent shared placements.
+  The optional pointer only reports the current hit.
 - Transparent meshes are drawn for each eye, and a browser draws every mesh
   twice: WebGPU has no multiview.
 - LAN multiplayer in Android builds, so on a headset with no PC: the transport's

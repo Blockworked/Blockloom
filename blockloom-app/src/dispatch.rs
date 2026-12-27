@@ -290,12 +290,9 @@ impl Backend {
             "set_android_settings" => to_json(commands::set_android_settings(
                 state,
                 app,
-                arg(&args, "applicationId").ok().flatten(),
-                arg(&args, "versionCode").ok().flatten(),
-                arg(&args, "versionName").ok().flatten(),
-                arg(&args, "keystore").ok().flatten(),
-                arg(&args, "keyAlias").ok().flatten(),
-                arg(&args, "headset").ok().flatten(),
+                serde_json::from_value(args).map_err(|e| {
+                    format!("Invalid Android settings: check the field values ({e}).")
+                })?,
             )?),
             "android_create_keystore" => to_json(commands::android_create_keystore(
                 arg(&args, "path")?,

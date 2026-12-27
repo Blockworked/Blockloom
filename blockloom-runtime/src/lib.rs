@@ -385,6 +385,11 @@ fn run_launch(launch: Launch) {
             ..default()
         })
         .set(asset_plugin());
+    #[cfg(openxr)]
+    if wants_xr && matches!(&launch, Launch::Android { pack } if pack.project.android.room_surfaces)
+    {
+        app.insert_resource(api::xr::RoomSurfacesEnabled(()));
+    }
     let headset = xr::add_plugins(&mut app, plugins, &title, wants_xr);
     if let Some(refused) = refused {
         let problem = refused.or((!headset).then_some(xr::NO_ANSWER));

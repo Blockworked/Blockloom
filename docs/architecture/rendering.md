@@ -118,11 +118,19 @@ depth pyramid measured 3.4 ms a frame on an Arrow Lake iGPU at 1920x1440,
 more than a small scene saves. Counts reach
 the profiler as `culling/*`.
 
+Standalone Android XR caps the software depth grid at 96 pixels wide and
+uses 256 light clusters with eight depth slices per eye. Both grids are
+rebuilt on the CPU for each eye.
+
 ## Quality and scaling
 
 `blockloom-core/src/quality.rs` owns saved settings, preset budgets and frame-time
 feedback. `blockloom-runtime/src/quality.rs` applies run-only overrides, LOD and
 render-target scaling, and publishes `quality/*` and `budget/*` profiler rows.
+In a headset the controller also uses the actual display period and any
+available Meta GPU timing. It keeps the requested settings separate from the
+effective eye budget, so [changing VR modes](vr.md#graphics-modes-and-frame-timing)
+can raise the working scale again in the same frame.
 Geometry pressure drops density/distance without reducing pixel rate; frame-time
 pressure lowers resolution to its floor first. Draw counts estimate mesh and
 material groups in the active world camera's visible list, excluding shadow/post

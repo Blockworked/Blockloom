@@ -44,6 +44,11 @@ pub const NDK_MAJOR: &str = "27";
 pub const MIN_SDK: u32 = 29;
 /// The API a v1 APK targets, beside the platform pin.
 pub const TARGET_SDK: u32 = 35;
+/// Keep the player, engine plugins, scripts and compiled blocks aligned alike.
+pub const NATIVE_LINK_ARGS: [&str; 2] = [
+    "-Clink-arg=-Wl,-z,max-page-size=16384",
+    "-Clink-arg=-Wl,--build-id=sha1",
+];
 /// JDK 25 is the latest LTS, and the Gradle line the APK template pins
 /// needs it. Installing one silently is not v1, so a missing JDK reports
 /// where to get one instead.
@@ -230,6 +235,9 @@ pub struct AndroidSettings {
     /// Quest, and opens in VR.
     #[serde(default)]
     pub headset: bool,
+    /// Let an XR plugin ask the player to use physical room surfaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub room_surfaces: bool,
 }
 
 impl Default for AndroidSettings {
@@ -241,6 +249,7 @@ impl Default for AndroidSettings {
             keystore: String::new(),
             key_alias: String::new(),
             headset: false,
+            room_surfaces: false,
         }
     }
 }
@@ -2340,6 +2349,7 @@ const HEADSET_NEEDS: &str = r#"
     <uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1" />
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+    <uses-permission android:name="horizonos.permission.HAND_TRACKING" />
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
@@ -2395,10 +2405,18 @@ pub fn render_manifest(settings: &AndroidSettings, project_name: &str) -> Result
     } else {
         (TARGET_SDK, "Theme.NoTitleBar.Fullscreen")
     };
+    let mut headset_needs = vr(HEADSET_NEEDS).to_owned();
+    if settings.headset && settings.room_surfaces {
+        headset_needs.push_str(
+            r#"    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+"#,
+        );
+    }
     let manifest = MANIFEST_TEMPLATE
         .replace("__TARGET_SDK__", &target.to_string())
         .replace("__THEME__", theme)
-        .replace("__HEADSET_NEEDS__", vr(HEADSET_NEEDS))
+        .replace("__HEADSET_NEEDS__", &headset_needs)
         .replace("__HEADSET_DEVICES__", vr(HEADSET_DEVICES))
         .replace("__HEADSET_ACTIVITY__", vr(HEADSET_ACTIVITY))
         .replace("__HEADSET_CATEGORIES__", vr(HEADSET_CATEGORIES))
@@ -3344,7 +3362,7 @@ fn runtime_stamp_path(so: &Path) -> PathBuf {
 fn runtime_stamp_wanted(config: &AppConfig, triple: &str, linker: &Path) -> Result<String, String> {
     let toolchain = script::toolchain_version()?;
     Ok(format!(
-        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default plugins xr lib release\n",
+        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default plugins xr lib release {NATIVE_LINK_ARGS:?}\n",
         abi_stamp(),
         toolchain,
         linker.display(),
@@ -3354,12 +3372,25 @@ fn runtime_stamp_wanted(config: &AppConfig, triple: &str, linker: &Path) -> Resu
 
 /// The workspace crates a runtime `.so` is built from. App and Qt changes
 /// never reach it, so they must not bust its cache.
-fn runtime_crate_dirs(root: &Path) -> [PathBuf; 3] {
+fn runtime_crate_dirs(root: &Path) -> [PathBuf; 9] {
     [
+        root.join("blockloom-plugin-api"),
+        root.join("blockloom-script-host"),
+        root.join("blockloom-plugin-gpu"),
+        root.join("blockloom-schema-derive"),
+        root.join("blockloom-plugin-host"),
+        root.join("blockloom-ui"),
         root.join("blockloom-runtime"),
         root.join("blockloom-core"),
         root.join("blockloom-protocol"),
     ]
+}
+
+/// Recheck the local engine sources for both stock and plugin Android players.
+pub fn runtime_sources_current(root: &Path, so: &Path) -> bool {
+    std::fs::metadata(so)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|mtime| !runtime_sources_newer_than(mtime, root))
 }
 
 /// Whether any workspace source is newer than the built `.so`. Walks only
@@ -3382,8 +3413,14 @@ fn runtime_sources_newer_than(so_mtime: std::time::SystemTime, root: &Path) -> b
         }
     }
     let mut stack: Vec<PathBuf> = runtime_crate_dirs(root).into_iter().collect();
-    // Both patch inputs and generated crates affect the Android runtime.
-    for directory in ["patches", ".patched-deps"] {
+    // The vendored OpenXR bridge and engine plugins also ship in standalone players.
+    for directory in [
+        "patches",
+        ".patched-deps",
+        "third-party/bevy_oxr",
+        "blockloom-engine",
+        "blockloom-plugin-sdk",
+    ] {
         let directory = root.join(directory);
         if directory.is_dir() {
             stack.push(directory);
@@ -3463,10 +3500,8 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
         let stamp = runtime_stamp_path(&so);
         let wanted = runtime_stamp_wanted(config, triple, &linker);
         let previous = std::fs::read_to_string(&stamp).unwrap_or_default();
-        let fresh = wanted.is_ok_and(|wanted| previous == wanted)
-            && std::fs::metadata(&so)
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|mtime| !runtime_sources_newer_than(mtime, &root));
+        let fresh =
+            wanted.is_ok_and(|wanted| previous == wanted) && runtime_sources_current(&root, &so);
         if fresh {
             return Ok(so);
         }
@@ -3475,7 +3510,8 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
     crate::build_control::step("Compiling Android runtime")?;
     let mut command = crate::process::background_command("cargo");
     command
-        .arg("build")
+        .arg("rustc")
+        .arg("--locked")
         .arg("--release")
         .arg("--target")
         .arg(triple)
@@ -3491,6 +3527,8 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
         // back so a touched engine crate rebuilds fast instead of whole.
         .arg("--config")
         .arg("profile.release.incremental=true")
+        .arg("--")
+        .args(NATIVE_LINK_ARGS)
         .current_dir(&root);
     // Same switch as env, in case the outer env disabled it (CI sets 0).
     command.env("CARGO_INCREMENTAL", "1");
@@ -4026,6 +4064,24 @@ mod tests {
     }
 
     #[test]
+    fn room_permissions_need_an_explicit_headset_opt_in() {
+        for headset in [true, false] {
+            for room_surfaces in [true, false] {
+                let settings = AndroidSettings {
+                    headset,
+                    room_surfaces,
+                    ..Default::default()
+                };
+                let manifest = render_manifest(&settings, "Pond").unwrap();
+                for permission in ["USE_SCENE", "USE_ANCHOR_API"] {
+                    assert_eq!(manifest.contains(permission), headset && room_surfaces);
+                }
+                assert!(!manifest.contains("android.permission.CAMERA"));
+            }
+        }
+    }
+
+    #[test]
     fn a_headsets_manifest_opens_in_vr() {
         let settings = AndroidSettings {
             headset: true,
@@ -4036,6 +4092,8 @@ mod tests {
             "com.oculus.intent.category.VR",
             "org.khronos.openxr.intent.category.IMMERSIVE_HMD",
             "com.oculus.supportedDevices",
+            "horizonos.permission.HAND_TRACKING",
+            "com.oculus.permission.HAND_TRACKING",
             "org.khronos.openxr.system_runtime_broker",
             "android:targetSdkVersion=\"34\"",
             "android:screenOrientation=\"landscape\"",
@@ -4044,7 +4102,9 @@ mod tests {
         }
         assert!(!manifest.contains("__"), "{manifest}");
         let phone = render_manifest(&AndroidSettings::default(), "Pond").unwrap();
-        assert!(!phone.contains("oculus") && !phone.contains("openxr"));
+        assert!(
+            !phone.contains("oculus") && !phone.contains("horizonos") && !phone.contains("openxr")
+        );
     }
 
     #[test]
@@ -5236,9 +5296,9 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
     #[test]
     fn touched_sources_beat_an_old_so() {
         let root = temp_root("runtime-fresh");
-        for crate_dir in ["blockloom-runtime", "blockloom-core", "blockloom-protocol"] {
-            std::fs::create_dir_all(root.join(crate_dir).join("src")).unwrap();
-            std::fs::write(root.join(crate_dir).join("src/lib.rs"), b"// lib").unwrap();
+        for crate_dir in runtime_crate_dirs(&root) {
+            std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+            std::fs::write(crate_dir.join("src/lib.rs"), b"// lib").unwrap();
         }
         std::fs::write(root.join("Cargo.toml"), b"[workspace]").unwrap();
         let so = root.join("libblockloom_runtime.so");
@@ -5262,15 +5322,17 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
         for (index, input) in [
             "patches/dependencies.txt",
             "patches/wgpu-hal/mali-workarounds.patch",
+            "third-party/bevy_oxr/bevy_mod_openxr/src/openxr/layer_builder.rs",
+            "blockloom-plugin-sdk/src/lib.rs",
             "scripts/prepare-patched-deps.sh",
         ]
         .into_iter()
         .enumerate()
         {
             let root = temp_root(&format!("runtime-patch-input-{index}"));
-            for dir in ["blockloom-runtime", "blockloom-core", "blockloom-protocol"] {
-                std::fs::create_dir_all(root.join(dir).join("src")).unwrap();
-                std::fs::write(root.join(dir).join("src/lib.rs"), b"// lib").unwrap();
+            for dir in runtime_crate_dirs(&root) {
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(dir.join("src/lib.rs"), b"// lib").unwrap();
             }
             let input = root.join(input);
             std::fs::create_dir_all(input.parent().unwrap()).unwrap();
@@ -5289,14 +5351,12 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
     #[test]
     fn touched_patched_sources_beat_an_old_so() {
         let root = temp_root("runtime-patched-fresh");
-        for dir in [
-            "blockloom-runtime",
-            "blockloom-core",
-            "blockloom-protocol",
-            ".patched-deps/wgpu-hal",
-        ] {
-            std::fs::create_dir_all(root.join(dir).join("src")).unwrap();
-            std::fs::write(root.join(dir).join("src/lib.rs"), b"// lib").unwrap();
+        for dir in runtime_crate_dirs(&root)
+            .into_iter()
+            .chain([root.join(".patched-deps/wgpu-hal")])
+        {
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), b"// lib").unwrap();
         }
         let so = root.join("libblockloom_runtime.so");
         std::fs::write(&so, b"fake-so").unwrap();

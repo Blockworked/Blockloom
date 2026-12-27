@@ -206,9 +206,26 @@ fn furnish(app: &mut App) {
 #[test]
 #[ignore = "needs a GPU or lavapipe"]
 fn standalone_eyes_keep_distinct_stable_pictures() {
+    use bevy::light::cluster::ClusterConfig;
     use bevy::render::batching::gpu_preprocessing::GpuPreprocessingSupport;
     let mut stage = Stage::with_renderer(Msaa::Off, true);
+    assert_eq!(
+        stage
+            .app
+            .world()
+            .resource::<crate::culling::OcclusionPolicy>()
+            .width,
+        96
+    );
     for eye in stage.eyes {
+        assert!(matches!(
+            stage.app.world().get::<ClusterConfig>(eye),
+            Some(ClusterConfig::FixedZ {
+                total: 256,
+                z_slices: 8,
+                ..
+            })
+        ));
         stage
             .app
             .world_mut()

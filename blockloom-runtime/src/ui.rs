@@ -1460,7 +1460,7 @@ pub fn background_for(theme: UiTheme, kind: UiKind, focused: bool) -> Color {
     };
     match kind {
         UiKind::Panel | UiKind::List | UiKind::ListView | UiKind::Tooltip => panel,
-        UiKind::Button | UiKind::Toggle => button,
+        UiKind::Button | UiKind::Toggle | UiKind::Select => button,
         UiKind::Input if focused => focused_input,
         UiKind::Input => input,
         _ => Color::NONE,
@@ -1499,7 +1499,7 @@ impl Palette {
             UiKind::Panel | UiKind::List | UiKind::ListView | UiKind::Tooltip => {
                 self.pick(theme, |t| &t.panel)
             }
-            UiKind::Button | UiKind::Toggle => self.pick(theme, |t| &t.button),
+            UiKind::Button | UiKind::Toggle | UiKind::Select => self.pick(theme, |t| &t.button),
             UiKind::Input if focused => self.pick(theme, |t| &t.input_focused),
             UiKind::Input => self.pick(theme, |t| &t.input),
             _ => None,

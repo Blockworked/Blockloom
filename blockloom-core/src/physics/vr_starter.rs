@@ -15,11 +15,12 @@ use crate::blocks::{InstructionKind as K, Strand, VariableDef};
 use crate::components::ActorComponent;
 use crate::grab::{GrabPhase, GrabbableSpec, Hand, OtherHand, VrPart, VrWornSpec};
 use crate::project::{Actor, Project};
+use crate::quality::{Setting, VrMode};
 use crate::scene::{BodyKind, Mode, Visual};
 use crate::ui::{UiAnchor, UiBinding, UiConverter, UiKind, UiProp, UiSource};
 use crate::ui_layers::UiLayer;
 use crate::ui_space::{UiPlace, UiSpace};
-use crate::ui_tree::{LayoutItem, Placement, UiNode, UiScreen, Widget};
+use crate::ui_tree::{LayoutItem, Placement, Spacing, UiNode, UiScreen, Widget};
 use crate::value::{Evaluated, Op, Value};
 use crate::vr_player::{TurnMode, VrPlayerSpec, VrSticksSpec};
 
@@ -30,6 +31,12 @@ pub const CANS: usize = 6;
 
 const HANDS: [&str; 2] = ["left hand", "right hand"];
 const AXES: [&str; 3] = ["x", "y", "z"];
+const MODES: [VrMode; 4] = [
+    VrMode::Battery,
+    VrMode::Clarity,
+    VrMode::Balanced,
+    VrMode::Performance,
+];
 /// How far the toy's muzzle is from its middle, which sets a dart's speed.
 const BARREL: f32 = 0.2;
 
@@ -245,6 +252,28 @@ fn menu_strands() -> Vec<Strand> {
     };
     let value = |element: &str| ext("UiValue", vec![word(element)]);
     let choose = |setting: &str, to: Value| act("vr_set", vec![word(setting), to]);
+    let mut graphics = vec![K::SetRenderSetting {
+        setting: Setting::VrRefreshHz,
+        value: num(0.0),
+    }];
+    for (index, mode) in MODES.iter().enumerate() {
+        graphics.push(when(
+            op(
+                Op::Eq,
+                vec![value("graphics mode"), num((index + 1) as f64)],
+            ),
+            vec![K::SetRenderSetting {
+                setting: Setting::VrMode,
+                value: word(&format!("{mode:?}")),
+            }],
+        ));
+    }
+    let reading = |name| op(Op::Round, vec![ask("vr_performance", vec![word(name)])]);
+    let join = |first, rest| op(Op::Join, vec![first, rest]);
+    let stats = join(
+        reading("refresh Hz"),
+        join(word(" Hz   "), join(reading("FPS"), word(" FPS"))),
+    );
     vec![
         strand(
             900,
@@ -268,6 +297,26 @@ fn menu_strands() -> Vec<Strand> {
         strand(
             2100,
             changed("real room", vec![choose("real room", value("real room"))]),
+        ),
+        strand(2400, changed("graphics mode", graphics)),
+        strand(
+            3000,
+            vec![
+                K::WhenStarted,
+                K::Forever {
+                    body: body(vec![
+                        K::Wait { duration: num(1.0) },
+                        when(
+                            op(Op::Gt, vec![reading("refresh Hz"), num(0.0)]),
+                            vec![K::SetUiProp {
+                                prop: UiProp::Text,
+                                element: word("display stats"),
+                                value: stats,
+                            }],
+                        ),
+                    ]),
+                },
+            ],
         ),
         strand(
             1800,
@@ -429,6 +478,7 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
     global(&mut project, "cans down", 0.0);
     // Late pictures are what makes people sick, so sharpness gives way first.
     project.settings.quality.dynamic_resolution = true;
+    project.settings.quality.vr_mode = VrMode::Balanced;
     let scene = project.active_scene_mut();
 
     let actor = scene.actor_mut(&player).ok_or("the player went missing")?;
@@ -726,7 +776,7 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
                 position: [-0.05, 0.1, 0.0],
                 rotation: [90.0, -90.0, 0.0],
                 width: 0.18,
-                resolution: [360, 380],
+                resolution: [360, 440],
                 ..UiSpace::default()
             },
             ..UiLayer::new(WRIST)
@@ -794,6 +844,7 @@ pub(super) fn vr_co_op(name: &str, mode: Mode) -> Result<Project, String> {
         vec![climb]
     })?;
     let scene = project.active_scene_mut();
+    scene.world.screens[0].space.resolution[1] = 540;
     for seat in 0..=GUESTS {
         let color = match seat {
             0 => "#4C97FF",
@@ -840,7 +891,7 @@ fn column(name: &str, children: Vec<UiNode>) -> UiScreen {
     UiScreen {
         nodes: vec![UiNode {
             name: name.into(),
-            widget: Widget::blank(UiKind::VerticalBox),
+            widget: Widget::blank(UiKind::Panel),
             place: LayoutItem {
                 mode: Placement::at(UiAnchor::Center, [0.0, 0.0]),
                 ..LayoutItem::default()
@@ -854,10 +905,30 @@ fn column(name: &str, children: Vec<UiNode>) -> UiScreen {
 
 /// The menu on the left wrist, worked by pointing with the right hand.
 pub fn wrist() -> UiScreen {
-    column(
+    let mut wrist = column(
         "wrist menu",
         vec![
-            label("wrist title", "Comfort"),
+            label("display stats", "Display and comfort"),
+            UiNode {
+                name: "graphics mode".into(),
+                widget: Widget::Select {
+                    placeholder: "Choose graphics mode".into(),
+                    items: MODES
+                        .iter()
+                        .map(|mode| format!("{mode:?} ({} Hz)", mode.target_hz()))
+                        .collect(),
+                    selected: 0.0,
+                },
+                place: LayoutItem {
+                    size: [0.0, 40.0],
+                    ..LayoutItem::default()
+                },
+                spacing: Spacing {
+                    row_height: Some(40.0),
+                    ..Spacing::default()
+                },
+                ..UiNode::default()
+            },
             UiNode {
                 name: "smooth turning".into(),
                 widget: Widget::Toggle {
@@ -899,7 +970,9 @@ pub fn wrist() -> UiScreen {
                 ..UiNode::default()
             },
         ],
-    )
+    );
+    wrist.nodes[0].place.size[0] = 332.0;
+    wrist
 }
 
 /// The wrist menu of the game for several, which opens and joins games too.

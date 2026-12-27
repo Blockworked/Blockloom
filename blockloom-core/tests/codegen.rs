@@ -5826,6 +5826,14 @@ fn render_settings_match_compiled_logic() {
                 setting: Setting::DlssMode,
                 value: Value::text("Balanced"),
             },
+            K::SetRenderSetting {
+                setting: Setting::VrMode,
+                value: Value::text("Performance"),
+            },
+            K::SetRenderSetting {
+                setting: Setting::VrRefreshHz,
+                value: number(120.0),
+            },
         ],
         &[],
     );

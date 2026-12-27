@@ -189,7 +189,13 @@ fn effect_rows(registry: &mut Registry) {
                 .iter()
                 .map(|&value| Choice {
                     value: value.into(),
-                    label: words(value),
+                    label: match value {
+                        "DlssMode" => "DLSS mode".into(),
+                        "VrEdges" => "VR edges".into(),
+                        "VrMode" => "VR graphics mode".into(),
+                        "VrRefreshHz" => "VR refresh rate (Hz)".into(),
+                        _ => words(value),
+                    },
                 })
                 .collect(),
         ),
@@ -240,6 +246,8 @@ fn effect_rows(registry: &mut Registry) {
                     "Upscaler",
                     "DlssMode",
                     "VrEdges",
+                    "VrMode",
+                    "VrRefreshHz",
                 ],
             ),
             label("to"),

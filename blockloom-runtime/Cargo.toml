@@ -86,6 +86,7 @@ wasmtime-wasi = { workspace = true, optional = true }
 [target.'cfg(target_os = "android")'.dependencies]
 bevy_android = "0.20.1"
 bevy = { workspace = true, features = ["android-native-activity"] }
+libc = "0.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # WebGPU, not Bevy's WebGL2 default: the world's compute passes (sky cubes,

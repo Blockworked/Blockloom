@@ -130,6 +130,60 @@ fn the_vr_starters_wrist_menu_sets_comfort_and_tidies() {
 }
 
 #[test]
+fn the_vr_starters_graphics_menu_selects_modes_and_clears_the_rate_override() {
+    use blockloom_core::quality::Setting;
+    use blockloom_core::value::Evaluated;
+    use blockloom_core::vm::{Effect, Event};
+
+    #[derive(Resource, Default)]
+    struct Choices(Vec<(Setting, String)>);
+    let mut game = starter(0.0, 0.0);
+    game.app.init_resource::<Choices>().add_systems(
+        FixedUpdate,
+        (|effects: Res<PendingEffects>, mut choices: ResMut<Choices>| {
+            for effect in &effects.0 {
+                if let Effect::SetRenderSetting { setting, value } = effect {
+                    choices.0.push((*setting, value.clone()));
+                }
+            }
+        })
+        .after(SimStep::Common)
+        .before(SimStep::ClearEffects),
+    );
+    for (index, mode) in ["Battery", "Clarity", "Balanced", "Performance"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = "graphics mode".to_owned();
+        let value = Evaluated::Number((index + 1) as f64);
+        game.ui.insert(
+            id.clone(),
+            blockloom_core::sense::UiSense {
+                value: value.clone(),
+                text: String::new(),
+                shown: true,
+            },
+        );
+        game.app
+            .world_mut()
+            .non_send_mut::<Engine>()
+            .fire(Event::UiChanged { id, value });
+        for _ in 0..8 {
+            game.tick(RESTING);
+        }
+        let mut choices = game.app.world_mut().resource_mut::<Choices>();
+        assert_eq!(
+            choices.0,
+            [
+                (Setting::VrRefreshHz, "0".into()),
+                (Setting::VrMode, mode.into())
+            ]
+        );
+        choices.0.clear();
+    }
+}
+
+#[test]
 fn the_vr_starters_gloves_sit_on_the_hands_and_close_with_the_grip() {
     let mut game = starter(0.0, 0.0);
     let [glove, fingers, left] =

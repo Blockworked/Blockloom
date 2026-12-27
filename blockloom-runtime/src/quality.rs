@@ -21,7 +21,9 @@ use bevy::render::view::{ExtractedView, Msaa};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::ui::IsDefaultUiCamera;
 pub use blockloom_core::quality::DrawCost;
-use blockloom_core::quality::{Budget, Controller, GeometryController, Settings, Upscaler};
+use blockloom_core::quality::{
+    Budget, Controller, GeometryController, Settings, Upscaler, VrMode, VrPerformance,
+};
 use std::collections::HashMap;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -30,6 +32,9 @@ mod mobile;
 #[derive(Resource)]
 pub struct Scaling {
     pub settings: Settings,
+    // A mode change starts from authored values, before headset limits.
+    requested: Settings,
+    vr: VrPerformance,
     pub controller: Controller,
     pub geometry: GeometryController,
     overrides: Vec<(blockloom_core::quality::Setting, String)>,
@@ -60,7 +65,9 @@ impl Default for Scaling {
         Self {
             controller: Controller::new(&settings),
             geometry: GeometryController::default(),
+            requested: settings.clone(),
             settings,
+            vr: VrPerformance::default(),
             overrides: Vec::new(),
             dropped: false,
             draw_calls: 0,
@@ -80,6 +87,7 @@ impl Scaling {
             draw_calls: self.draw_calls,
             quality: self.controller.quality,
             dlss_available: self.dlss_available,
+            vr: self.vr,
         }
     }
     pub fn particle_budget(&self, authored: u32) -> u32 {
@@ -327,7 +335,7 @@ fn insert_encode(overlay: &mut EntityCommands, is_3d: bool, encode: crate::hdr::
 const HEADSET_SHARE: f32 = 0.85;
 
 #[allow(clippy::too_many_arguments)]
-fn feedback(
+pub(crate) fn feedback(
     engine: NonSend<Engine>,
     headset: Option<Res<crate::xr::Headset>>,
     design: Option<Res<crate::ui_design::DesignSession>>,
@@ -353,12 +361,9 @@ fn feedback(
         settings.auto_drop = false;
         settings.upscaler = Upscaler::Spatial;
     }
-    if cfg!(target_os = "android") && headset.is_some() {
-        standalone_budget(&mut settings);
-    }
-    if let Some(ms) = headset.and_then(|headset| headset.frame_ms) {
-        settings.target_ms = settings.target_ms.min(ms * HEADSET_SHARE);
-    }
+    scaling.vr = headset.as_ref().map(|h| h.performance).unwrap_or_default();
+    scaling.requested = settings.clone();
+    headset_budget(&mut settings, headset.as_deref());
     settings.normalize();
     if settings != scaling.settings || engine.rebuild {
         scaling.controller = Controller::new(&settings);
@@ -370,7 +375,8 @@ fn feedback(
             .as_ref()
             .and_then(|d| d.get(&crate::gpu::FRAME_GPU))
             .and_then(|d| d.value())
-            .unwrap_or(0.0);
+            .unwrap_or(0.0)
+            .max(f64::from(scaling.vr.gpu_ms));
         // Work time excludes the embedded view's presentation wait.
         let cpu = pace.map_or(0.0, |p| p.update_ms.max(p.main_ms));
         let limits = scaling.budget();
@@ -383,6 +389,9 @@ fn feedback(
                 .sample_with_cost(&settings, gpu.max(cpu) as f32, geometry_over);
         scaling.dropped |= dropped && engine.running;
     }
+    if headset.is_some() {
+        scaling.vr.scale = scaling.controller.scale;
+    }
     let budget = scaling.budget();
     if let Some(mut lod) = lod {
         lod.bias = budget.distance;
@@ -392,11 +401,36 @@ fn feedback(
     }
 }
 
+fn headset_budget(settings: &mut Settings, headset: Option<&crate::xr::Headset>) {
+    let Some(headset) = headset else { return };
+    if settings.vr_mode != VrMode::Default {
+        settings.dynamic_resolution = true;
+        settings.auto_drop = true;
+    }
+    if cfg!(target_os = "android") {
+        standalone_budget(settings);
+    }
+    if let Some(ms) = headset.frame_ms {
+        settings.target_ms = settings.target_ms.min(ms * HEADSET_SHARE);
+    }
+}
+
 // Bound both eye targets from the first frame, before timing feedback arrives.
 fn standalone_budget(settings: &mut Settings) {
-    if settings.dynamic_resolution && settings.preset == blockloom_core::quality::Quality::Low {
-        settings.resolution_scale = settings.resolution_scale.min(settings.min_scale.max(0.7));
+    use blockloom_core::quality::Quality;
+    let cap: f32 = match settings.vr_mode {
+        VrMode::Default if !settings.dynamic_resolution || settings.preset != Quality::Low => {
+            return;
+        }
+        VrMode::Clarity | VrMode::Default => 0.70,
+        VrMode::Balanced => 0.60,
+        VrMode::Performance => 0.50,
+        VrMode::Battery => 0.55,
+    };
+    if settings.vr_mode != VrMode::Default {
+        settings.preset = Quality::Low;
     }
+    settings.resolution_scale = settings.resolution_scale.min(settings.min_scale.max(cap));
 }
 
 /// PCI vendor id for NVIDIA adapters, the only DLSS target.
@@ -893,16 +927,22 @@ fn scale_views(mut views: Query<(&ViewScale, &mut ExtractedCamera, &mut Extracte
     }
 }
 
-fn apply_effects(mut scaling: ResMut<Scaling>, effects: Res<crate::engine::PendingEffects>) {
+fn apply_effects(
+    mut scaling: ResMut<Scaling>,
+    effects: Res<crate::engine::PendingEffects>,
+    headset: Option<Res<crate::xr::Headset>>,
+) {
     for effect in &effects.0 {
         if let blockloom_core::vm::Effect::SetRenderSetting { setting, value } = effect {
-            let mut settings = scaling.settings.clone();
+            let mut settings = scaling.requested.clone();
             if let Err(error) = settings.set(*setting, value) {
                 tracing::warn!("{error}");
                 continue;
             }
             scaling.overrides.retain(|(key, _)| key != setting);
             scaling.overrides.push((*setting, value.clone()));
+            scaling.requested = settings.clone();
+            headset_budget(&mut settings, headset.as_deref());
             scaling.controller = Controller::new(&settings);
             scaling.geometry = GeometryController::default();
             scaling.settings = settings;
@@ -1051,9 +1091,15 @@ fn triangle_count(mesh: &Mesh) -> Option<u64> {
     Some(vertices as u64 / 3)
 }
 
-fn reset(engine: NonSend<Engine>, mut scaling: ResMut<Scaling>) {
+fn reset(
+    engine: NonSend<Engine>,
+    mut scaling: ResMut<Scaling>,
+    headset: Option<Res<crate::xr::Headset>>,
+) {
     if engine.rebuild {
         let mut settings = engine.project.settings.quality.clone();
+        scaling.requested = settings.clone();
+        headset_budget(&mut settings, headset.as_deref());
         settings.normalize();
         scaling.controller = Controller::new(&settings);
         scaling.geometry = GeometryController::default();
@@ -1199,12 +1245,79 @@ mod tests {
     }
 
     #[test]
+    fn headset_modes_stay_within_the_projects_resolution_range() {
+        for (mode, cap) in [
+            (VrMode::Performance, 0.50),
+            (VrMode::Balanced, 0.60),
+            (VrMode::Clarity, 0.70),
+            (VrMode::Battery, 0.55),
+        ] {
+            let mut settings = Settings {
+                vr_mode: mode,
+                ..default()
+            };
+            let authored = settings.clone();
+            headset_budget(&mut settings, None);
+            assert_eq!(settings, authored);
+            headset_budget(&mut settings, Some(&crate::xr::Headset::default()));
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, cap);
+            assert!(settings.dynamic_resolution && settings.auto_drop);
+            assert_eq!(settings.preset, Quality::Low);
+            settings.min_scale = 0.8;
+            settings.resolution_scale = 0.9;
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, 0.8);
+            settings.min_scale = 0.25;
+            settings.resolution_scale = 0.4;
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, 0.4);
+        }
+    }
+
+    #[test]
+    fn rebuild_and_live_changes_keep_the_headset_budget() {
+        let (_, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, blockloom_core::scene::Mode::ThreeD);
+        engine.rebuild = true;
+        engine.project.settings.quality.vr_mode = VrMode::Balanced;
+        let mut app = App::new();
+        app.insert_engine(engine)
+            .insert_resource(crate::xr::Headset {
+                frame_ms: Some(1000.0 / 120.0),
+                ..default()
+            })
+            .init_resource::<Scaling>()
+            .insert_resource(crate::engine::PendingEffects(vec![]))
+            .add_systems(Update, (reset, apply_effects).chain());
+        app.update();
+        let check = |app: &App, mode| {
+            let settings = &app.world().resource::<Scaling>().settings;
+            assert_eq!(settings.vr_mode, mode);
+            assert!(settings.dynamic_resolution);
+            assert!((7.0..7.2).contains(&settings.target_ms));
+        };
+        check(&app, VrMode::Balanced);
+        app.world_mut().non_send_mut::<Engine>().rebuild = false;
+        app.world_mut()
+            .resource_mut::<crate::engine::PendingEffects>()
+            .0
+            .push(Effect::SetRenderSetting {
+                setting: Setting::VrMode,
+                value: "Performance".into(),
+            });
+        app.update();
+        check(&app, VrMode::Performance);
+    }
+
+    #[test]
     fn a_headset_sets_a_tighter_budget_than_the_window() {
         let (_, incoming) = std::sync::mpsc::channel();
         let mut app = App::new();
         app.insert_engine(Engine::new(incoming, blockloom_core::scene::Mode::ThreeD))
             .insert_resource(crate::xr::Headset {
                 frame_ms: Some(1000.0 / 90.0),
+                ..default()
             })
             .init_resource::<Scaling>()
             .add_systems(Update, feedback);
@@ -1847,6 +1960,41 @@ mod tests {
         let scaling = app.world().resource::<Scaling>();
         assert_eq!(scaling.costs[5].triangles, 4);
         assert_eq!(scaling.costs[2].triangles, 2);
+    }
+
+    #[test]
+    fn leaving_a_vr_mode_restores_the_authored_budget_immediately() {
+        let mut app = App::new();
+        app.init_resource::<Scaling>()
+            .init_resource::<crate::xr::Headset>()
+            .insert_resource(crate::engine::PendingEffects(vec![
+                Effect::SetRenderSetting {
+                    setting: Setting::VrMode,
+                    value: "Performance".into(),
+                },
+            ]))
+            .add_systems(Update, apply_effects);
+        let original = Settings {
+            dynamic_resolution: false,
+            auto_drop: false,
+            ..default()
+        };
+        app.world_mut().resource_mut::<Scaling>().requested = original.clone();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Scaling>()
+                .settings
+                .dynamic_resolution
+        );
+        app.world_mut()
+            .resource_mut::<crate::engine::PendingEffects>()
+            .0[0] = Effect::SetRenderSetting {
+            setting: Setting::VrMode,
+            value: "Default".into(),
+        };
+        app.update();
+        assert_eq!(app.world().resource::<Scaling>().settings, original);
     }
 
     #[test]

@@ -13,6 +13,8 @@ use blockloom_core::sense::{VrPoseSense, VrSense};
 mod bare;
 #[cfg(openxr)]
 mod controls;
+#[cfg(openxr)]
+mod display;
 #[cfg(headset)]
 mod edges;
 #[cfg(headset)]
@@ -23,6 +25,8 @@ mod frame;
 mod hands;
 #[cfg(headset)]
 mod keyboard;
+#[cfg(openxr)]
+mod meta;
 #[cfg(openxr)]
 mod native;
 #[cfg(headset)]
@@ -48,6 +52,36 @@ mod veil;
 pub struct Headset {
     /// How long it shows each picture for, once it says.
     pub frame_ms: Option<f32>,
+    pub performance: blockloom_core::quality::VrPerformance,
+}
+
+/// Count renderable game frames in real time, independently of display Hz.
+#[cfg(headset)]
+#[derive(Default, Resource)]
+struct FrameMeter {
+    elapsed: f32,
+    frames: u32,
+    samples: u32,
+}
+
+#[cfg(headset)]
+impl FrameMeter {
+    fn tick(&mut self, seconds: f32) -> Option<f32> {
+        if !seconds.is_finite() || seconds <= 0.0 || seconds > 0.5 {
+            *self = default();
+            return None;
+        }
+        self.elapsed += seconds;
+        self.frames += 1;
+        if self.elapsed < 1.0 {
+            return None;
+        }
+        let fps = self.frames as f32 / self.elapsed;
+        self.elapsed = 0.0;
+        self.frames = 0;
+        self.samples = self.samples.saturating_add(1);
+        Some(fps)
+    }
 }
 
 /// On both eyes' cameras: they show the player the world in the world camera's

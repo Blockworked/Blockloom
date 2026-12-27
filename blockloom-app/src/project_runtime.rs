@@ -777,10 +777,19 @@ pub fn build_for(
             "Engine plugins build for {triple} only from the Blockloom source tree (set BLOCKLOOM_ENGINE_SOURCE)"
         ));
     }
-    let stamp = serde_json::to_vec_pretty(&stamp_of(crates, &engine.identity))
-        .map_err(|e| e.to_string())?;
+    let android = blockloom_core::android::is_android(triple);
+    let mut identity = engine.identity.clone();
+    if android {
+        let inputs = serde_json::to_vec(&(env, blockloom_core::android::NATIVE_LINK_ARGS))
+            .map_err(|e| e.to_string())?;
+        identity.push(':');
+        identity.push_str(&short_hash(&inputs));
+    }
+    let stamp =
+        serde_json::to_vec_pretty(&stamp_of(crates, &identity)).map_err(|e| e.to_string())?;
     if out.is_file()
         && std::fs::read(target_stamp(project, triple)).ok().as_deref() == Some(&stamp[..])
+        && (!android || blockloom_core::android::runtime_sources_current(&engine.src, &out))
     {
         return Ok(out);
     }
@@ -810,6 +819,11 @@ pub fn build_for(
         ])
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_INCREMENTAL", "0");
+    if android {
+        cargo
+            .arg("--")
+            .args(blockloom_core::android::NATIVE_LINK_ARGS);
+    }
     for (key, value) in env {
         cargo.env(key, value);
     }

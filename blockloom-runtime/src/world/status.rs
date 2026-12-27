@@ -347,6 +347,23 @@ pub fn report_status(
                 });
             }
         }
+        let vr = scaling.sample().vr;
+        if vr.scale > 0.0 {
+            for (name, value, unit) in [
+                ("xr/refresh", f64::from(vr.refresh_hz), "Hz"),
+                ("xr/max_refresh", f64::from(vr.max_hz), "Hz"),
+                ("xr/game_fps", f64::from(vr.fps), "fps"),
+                ("xr/app_cpu", f64::from(vr.cpu_ms), "ms"),
+                ("xr/app_gpu", f64::from(vr.gpu_ms), "ms"),
+                ("xr/compositor_drops", f64::from(vr.dropped_frames), "count"),
+            ] {
+                render_metrics.push(RenderMetric {
+                    name: name.into(),
+                    value,
+                    unit: unit.into(),
+                });
+            }
+        }
         for (name, value, unit) in [
             (
                 "quality/preset",
@@ -602,7 +619,7 @@ pub fn apply_cursor_lock(
         }
     }
     let effective_lock = engine.running && engine.wants_cursor_locked && !fenced;
-    let Ok((mut window, mut cursor)) = targets.single_mut() else {
+    let Ok((window, cursor)) = targets.single_mut() else {
         // Embedded there is no window: the editor's view holds the pointer.
         if effective_lock != wanted {
             crate::bridge::send(&RuntimeMessage::PointerLock {
@@ -614,11 +631,11 @@ pub fn apply_cursor_lock(
     // A browser grants a lock only inside a click, which `web` waits for.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (&mut window, &mut cursor);
+        let _ = (window, cursor);
         crate::web::want_pointer_lock(effective_lock);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    lock_window_cursor(&engine, fenced, &mut window, &mut cursor);
+    lock_window_cursor(&engine, fenced, window, cursor);
 }
 
 /// Grabs or frees a native window's pointer to match what the game wants.
@@ -626,11 +643,14 @@ pub fn apply_cursor_lock(
 pub(crate) fn lock_window_cursor(
     engine: &Engine,
     fenced: bool,
-    window: &mut Window,
-    cursor: &mut CursorOptions,
+    mut window: Mut<Window>,
+    mut cursor: Mut<CursorOptions>,
 ) {
     if !engine.running || fenced {
-        set_cursor_locked(cursor, false);
+        // A mutable dereference makes winit retry the unsupported grab on every Quest frame.
+        if cursor.grab_mode != CursorGrabMode::None || !cursor.visible {
+            set_cursor_locked(&mut cursor, false);
+        }
         return;
     }
     // Re-asserted every tick, not just when the block runs. The first request
@@ -652,9 +672,9 @@ pub(crate) fn lock_window_cursor(
             let center = Vec2::new(window.width(), window.height()) / 2.0;
             window.set_cursor_position(Some(center));
         }
-        set_cursor_locked(cursor, true);
+        set_cursor_locked(&mut cursor, true);
     } else if cursor.grab_mode != CursorGrabMode::None {
-        set_cursor_locked(cursor, false);
+        set_cursor_locked(&mut cursor, false);
     }
 }
 

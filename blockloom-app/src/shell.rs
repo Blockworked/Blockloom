@@ -768,7 +768,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-android-settings",
         cmd: "set_android_settings",
         aliases: &["set_android_settings"],
-        summary: "Write the open project's Android rows: applicationId override (empty for the default), version code and name, release keystore file plus key alias (empty signs debug), and headset=true to build for a VR headset that runs its own games, like a Quest. Passwords are never stored.",
+        summary: "Set the Android application ID, version code and name, release keystore and alias. Set headset=true for standalone VR. Only enable roomSurfaces for games that ask the player for access to physical surfaces.",
         args: &[
             ArgSpec {
                 name: "applicationId",
@@ -797,6 +797,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "headset",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "roomSurfaces",
                 ty: "bool",
                 required: false,
             },
@@ -1643,7 +1648,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-quality",
         cmd: "set_quality",
         aliases: &["set_quality"],
-        summary: "Set rendering quality: preset (Low, Medium, High, Ultra), resolution_scale, dynamic_resolution, min_scale, target_ms, auto_drop, over_budget_frames, upscaler (Spatial, Taa, Dlss), dlss_mode, sharpness and vr_edges (Full, Softer, Softest).",
+        summary: "Set rendering quality: preset (Low, Medium, High, Ultra), resolution_scale, dynamic_resolution, min_scale, target_ms, auto_drop, over_budget_frames, upscaler (Spatial, Taa, Dlss), dlss_mode, sharpness, vr_edges (Full, Softer, Softest), vr_mode (Default, Battery, Clarity, Balanced, Performance) and vr_refresh_hz (0 uses the mode).",
         args: &[ArgSpec {
             name: "quality",
             ty: "object",

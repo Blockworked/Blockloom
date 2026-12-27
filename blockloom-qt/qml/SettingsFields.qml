@@ -258,6 +258,13 @@ Item {
                     ChoiceField { options: ["Auto", "Dlaa", "Quality", "Balanced", "Performance", "UltraPerformance"].map(v => ({ value: v, label: v === "Auto" ? "Auto (SDK picks)" : v })); value: root.qualityOf().dlss_mode; onChosen: v => root.writeQuality({ dlss_mode: v }) } }
                 InspectorRow { label: "Sharpness"; labelWidth: 110; Layout.fillWidth: true
                     NumberField { value: root.qualityOf().sharpness; onCommitted: v => root.writeQuality({ sharpness: v }) } }
+                InspectorRow { label: "VR graphics mode"; labelWidth: 110; Layout.fillWidth: true
+                    ChoiceField { objectName: "vr-graphics-mode"; options: ["Default", "Battery", "Clarity", "Balanced", "Performance"].map(v => ({ value: v, label: v })); value: root.qualityOf().vr_mode || "Default"; onChosen: v => root.writeQuality({ vr_mode: v }) } }
+                InspectorRow { label: "VR refresh rate (Hz)"; labelWidth: 110; Layout.fillWidth: true
+                    NumberField { objectName: "vr-refresh-hz"; value: root.qualityOf().vr_refresh_hz || 0; onCommitted: v => root.writeQuality({ vr_refresh_hz: Math.max(0, Math.min(360, Math.round(v))) }) } }
+                InspectorRow { label: "Detail at VR edges"; labelWidth: 110; Layout.fillWidth: true
+                    ChoiceField { objectName: "vr-edges"; options: ["Full", "Softer", "Softest"].map(v => ({ value: v, label: v })); value: root.qualityOf().vr_edges || "Full"; onChosen: v => root.writeQuality({ vr_edges: v }) } }
+                Note { text: "Battery and Clarity aim for 72 Hz, Balanced for 90 and Performance for 120. A rate of 0 follows the mode. The headset chooses the final rate." }
                 Note { visible: root.qualityOf().upscaler === "Dlss"; text: "DLSS runs where available (RTX GPU + DLSS player build), otherwise TAA + spatial in 3D, spatial in 2D. Manual modes step down with dynamic resolution; Auto lets the SDK decide." }
                 Note { text: "Scale is 0.25 to 1. Dynamic scaling lowers resolution before auto-drop reduces density and distance. Profiler quality rows show the live result. Custom sub-viewports retain native resolution." }
             }
@@ -314,7 +321,7 @@ Item {
                     const current = { application_id: "", version_code: 1, version_name: "1.0.0", keystore: "", key_alias: "", headset: false };
                     Object.assign(current, root.project && root.project.android ? root.project.android : {});
                     Object.assign(current, next);
-                    root.invoke("set_android_settings", { applicationId: current.application_id || "", versionCode: Math.max(1, Math.round(current.version_code || 1)), versionName: current.version_name || "1.0.0", keystore: current.keystore || "", keyAlias: current.key_alias || "", headset: !!current.headset });
+                    root.invoke("set_android_settings", { applicationId: current.application_id || "", versionCode: Math.max(1, Math.round(current.version_code || 1)), versionName: current.version_name || "1.0.0", keystore: current.keystore || "", keyAlias: current.key_alias || "", headset: !!current.headset, roomSurfaces: !!current.room_surfaces });
                 }
                 InspectorRow { label: "Application ID"; labelWidth: 110; Layout.fillWidth: true
                     StitchTextField {
@@ -353,6 +360,9 @@ Item {
                     } }
                 InspectorRow { label: "VR headset"; labelWidth: 110; Layout.fillWidth: true
                     SwitchField { value: !!androidSection.android.headset; onToggled: on => androidSection.writeAndroid({ headset: on }) } Item { Layout.fillWidth: true } }
+                InspectorRow { label: "Room surfaces"; visible: !!androidSection.android.headset; labelWidth: 110; Layout.fillWidth: true
+                    SwitchField { objectName: "android-room-surfaces"; value: !!androidSection.android.room_surfaces; onToggled: on => androidSection.writeAndroid({ room_surfaces: on }) } Item { Layout.fillWidth: true } }
+                Note { visible: !!androidSection.android.headset; text: "Enable room surfaces only for games that ask players to use physical surfaces. Passthrough works without it." }
                 Note { text: "Empty signs every build with the debug key, which the Play store refuses. A release key asks for its passwords on each build (or reads them from the env headless) and never stores them." }
             }
             Section {

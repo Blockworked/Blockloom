@@ -210,6 +210,9 @@ pub fn collections(
         let theme = n.theme;
         let mut row_style = n.styles.clone();
         row_style.normal.background = None;
+        if kind == UiKind::Select {
+            row_style.normal.radius.get_or_insert(0.0);
+        }
         let items: Vec<_> = range.clone().map(|i| n.items[i].clone()).collect();
         let node = manager.get_mut(&id).unwrap();
         node.collection_range = Some(span);
@@ -339,7 +342,10 @@ pub fn activate(manager: &mut UiManager, engine: &mut Engine, id: &str) {
             });
         }
         if let Some(parent) = manager.get_mut(&node.parent) {
-            parent.expanded = false;
+            if parent.expanded {
+                parent.expanded = false;
+                parent.dirty = true;
+            }
             parent.collection_dirty = true;
         }
     } else if node.kind == UiKind::Toggle {
@@ -355,6 +361,7 @@ pub fn activate(manager: &mut UiManager, engine: &mut Engine, id: &str) {
     {
         n.expanded = !n.expanded;
         n.collection_dirty = true;
+        n.dirty = true;
     }
     manager.focus_on((node.kind == UiKind::Input).then_some(id));
     for target in manager.bubble(id) {
@@ -1069,6 +1076,61 @@ mod tests {
             Evaluated::Text("Grace".into())
         );
     }
+    #[test]
+    fn an_open_select_draws_over_siblings_and_drops_back_when_closed() {
+        let mut app = app();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_systems(Update, (collections, crate::overlay::draw_ui).chain());
+        let mut ui = app.world_mut().resource_mut::<UiManager>();
+        ui.show_widget(UiWidget {
+            element: UiElement {
+                id: "mode".into(),
+                kind: UiKind::Select,
+                ..default()
+            },
+            items: vec!["Balanced".into(), "Performance".into()],
+            ..default()
+        });
+        ui.show(UiElement {
+            id: "seated".into(),
+            kind: UiKind::Toggle,
+            ..default()
+        });
+        app.update();
+        app.update();
+        let click = |app: &mut App, id: &str| {
+            app.world_mut()
+                .resource_scope(|world, mut ui: Mut<UiManager>| {
+                    activate(&mut ui, &mut world.non_send_mut::<Engine>(), id);
+                });
+            app.update();
+            app.update();
+        };
+        let mode = app
+            .world()
+            .resource::<UiManager>()
+            .get("mode")
+            .unwrap()
+            .entity;
+        let order = |app: &App| app.world().get::<ZIndex>(mode).unwrap().0;
+        assert_eq!(order(&app), 0);
+        click(&mut app, "mode");
+        assert!(order(&app) > 0);
+        click(&mut app, "mode::row:1");
+        assert_eq!(order(&app), 0);
+        assert_eq!(label(&app, "mode"), "Performance");
+        assert!(
+            app.world()
+                .resource::<UiManager>()
+                .get("mode::row:1")
+                .is_none()
+        );
+        click(&mut app, "mode");
+        click(&mut app, "mode::row:1");
+        assert_eq!(order(&app), 0);
+    }
+
     #[test]
     fn drawing_all_widget_kinds_has_disjoint_queries_and_retains_entities() {
         let mut app = app();

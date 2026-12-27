@@ -490,6 +490,12 @@ pub fn draw_ui(
         let old_size = (node.width, node.height);
         let was_hidden = node.display == Display::None;
         *node = crate::ui::layout_node(element, canvas);
+        // The open list extends over later siblings, including wrist controls.
+        if element.kind == UiKind::Select {
+            commands
+                .entity(element.entity)
+                .insert(ZIndex(i32::from(element.expanded)));
+        }
         if element.transition > 0. {
             node.display = if element.kind == UiKind::Grid {
                 Display::Grid
@@ -519,7 +525,18 @@ pub fn draw_ui(
                 .background
                 .as_ref()
                 .map(|hex| world::parse_color(hex))
-                .unwrap_or_else(|| palette.background(local_theme, element.kind, id == focused)),
+                .unwrap_or_else(|| {
+                    let fill = palette.background(local_theme, element.kind, id == focused);
+                    // Keep the next control's text from showing through an open list.
+                    if manager
+                        .get(&element.parent)
+                        .is_some_and(|n| n.kind == UiKind::Select)
+                    {
+                        fill.with_alpha(1.0)
+                    } else {
+                        fill
+                    }
+                }),
             fade,
         );
         if element.transition > 0. {

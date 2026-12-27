@@ -17,6 +17,8 @@ blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 default = []
 # The desktop player's whole feature set.
 desktop = ["blockloom-runtime/default"]
+# Allows a native XR adapter to use the player's session types directly.
+xr = ["blockloom-runtime/xr", "blockloom-runtime/plugins"]
 # The web and Android players' set, with the project runtime's own entry.
 portable = ["blockloom-runtime/plugins", "blockloom-runtime/xr", "blockloom-runtime/embedder"]
 

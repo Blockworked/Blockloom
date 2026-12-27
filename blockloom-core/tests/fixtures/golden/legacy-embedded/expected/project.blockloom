@@ -35,7 +35,9 @@
       "upscaler": "Spatial",
       "dlss_mode": "Auto",
       "sharpness": 0.0,
-      "vr_edges": "Full"
+      "vr_edges": "Full",
+      "vr_mode": "Default",
+      "vr_refresh_hz": 0
     },
     "input": {
       "actions": [

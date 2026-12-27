@@ -260,6 +260,9 @@ pub fn compile_for_with_linker(
     let stamp = build.join(format!("{LOGIC_STEM}.stamp"));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
+    if target.is_some_and(crate::android::is_android) {
+        crate::android::NATIVE_LINK_ARGS.hash(&mut hasher);
+    }
     if let Some(linker) = linker {
         linker.display().to_string().hash(&mut hasher);
     }
@@ -275,6 +278,9 @@ pub fn compile_for_with_linker(
     std::fs::write(&source_path, source)
         .map_err(|error| format!("{}: {error}", source_path.display()))?;
     let mut command = crate::script::rustc_command();
+    if target.is_some_and(crate::android::is_android) {
+        command.args(crate::android::NATIVE_LINK_ARGS);
+    }
     if let Some(triple) = target {
         command.arg("--target").arg(triple);
         if let Some(linker) = linker {

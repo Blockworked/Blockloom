@@ -60,6 +60,8 @@ fn invalid_numbers_paths_and_app_ids_are_rejected_before_dispatch() {
         ("workbench", "approved_tiles", "1, nope"),
         ("quality", "sharpness", "-1"),
         ("quality", "target_ms", "inf"),
+        ("quality", "vr_refresh_hz", "120.5"),
+        ("quality", "vr_refresh_hz", "361"),
         ("display", "paper_white_nits", "1100"),
         ("sound", "music_volume", "204"),
         ("android", "applicationId", "com.3d"),
@@ -118,8 +120,12 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
         ("workbench", "approved_materials", "stone, brick"),
         ("workbench", "approved_tiles", "2, 4"),
         ("quality", "preset", "Low"),
+        ("quality", "vr_mode", "Performance"),
+        ("quality", "vr_refresh_hz", "120"),
         ("sound", "music_volume", "50"),
         ("android", "applicationId", "com.example.draft"),
+        ("android", "headset", "true"),
+        ("android", "roomSurfaces", "true"),
         ("display", "space", "Hdr10"),
         ("world", "gravity", "0, -320, 0"),
         ("world", "fixed_rate", "90"),
@@ -156,6 +162,15 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
         std::fs::read(path.join("assets/logo 2.png")).unwrap(),
         std::fs::read(source).unwrap()
     );
+    run("set_android_settings", json!({"versionCode": 7}));
+    assert!(
+        backend
+            .dispatch(
+                "set_android_settings",
+                json!({"headset": false, "roomSurfaces": "no"})
+            )
+            .is_err()
+    );
     run("close_project", json!({}));
     run("open_project", json!({"path":path}));
     let saved = current();
@@ -172,11 +187,21 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
     );
     assert_eq!(saved["workbench"]["approved_tiles"], json!([2, 4]));
     assert_eq!(saved["settings"]["quality"]["preset"], "Low");
+    assert_eq!(saved["settings"]["quality"]["vr_mode"], "Performance");
+    assert_eq!(saved["settings"]["quality"]["vr_refresh_hz"], 120);
+    assert_eq!(saved["android"]["version_code"], 7);
+    assert_eq!(saved["android"]["headset"], true);
+    assert_eq!(saved["android"]["room_surfaces"], true);
     assert_eq!(saved["settings"]["sound"]["music_volume"], 0.5);
     assert_eq!(saved["settings"]["display"]["space"], "Hdr10");
     assert_eq!(saved["android"]["application_id"], "com.example.draft");
     assert_eq!(saved["world"]["gravity"][1], -320.);
     assert_eq!(saved["world"]["fixed_rate"], 90.);
+    run("set_android_settings", json!({"roomSurfaces": false}));
+    assert_ne!(current()["android"]["room_surfaces"], true);
+    assert_eq!(current()["android"]["headset"], true);
+    run("undo", json!({}));
+    assert_eq!(current()["android"]["room_surfaces"], true);
     backend.shutdown();
 }
 

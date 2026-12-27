@@ -122,6 +122,11 @@ impl Actor {
         self.verb_number("vr_on", &[]).map(|n| n != 0.0)
     }
 
+    /// A live reading from this headset. Refresh rate is the display speed, FPS counts game frames. Unavailable readings return zero.
+    pub fn vr_performance(&self, reading: &str) -> Option<f64> {
+        self.verb_number("vr_performance", &[PluginArg::from(reading)])
+    }
+
     /// Whether the headset knows where the player's head or a controller is right now.
     pub fn vr_tracked(&self, part: &str) -> Option<bool> {
         self.verb_number("vr_tracked", &[PluginArg::from(part)]).map(|n| n != 0.0)

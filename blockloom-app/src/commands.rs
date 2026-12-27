@@ -4400,33 +4400,35 @@ pub(crate) fn android_set_ndk_path(path: String) -> Result<String, String> {
     Ok(android::set_ndk_path(&path)?.to_string_lossy().into_owned())
 }
 
-/// Writes the per-project Android rows (applicationId override, version
-/// code and name, release keystore plus alias). Each is optional so a caller
-/// can change one row without resending the rest; an invalid id refuses the
-/// edit, empty clears back to the default id from the project name. A
-/// keystore row must name a file that exists; passwords are never stored
-/// here, each build asks for them.
-pub(crate) fn set_android_settings(
-    state: &SharedState,
-    app: &AppHandle,
+/// Only supplied rows change. The signing dialog sends just the keystore and alias.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AndroidSettingsEdit {
     application_id: Option<String>,
     version_code: Option<u32>,
     version_name: Option<String>,
     keystore: Option<String>,
     key_alias: Option<String>,
     headset: Option<bool>,
+    room_surfaces: Option<bool>,
+}
+
+pub(crate) fn set_android_settings(
+    state: &SharedState,
+    app: &AppHandle,
+    edit: AndroidSettingsEdit,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     if s.open.is_none() {
         return Err("Open a project first.".to_string());
     }
-    if let Some(id) = &application_id {
+    if let Some(id) = &edit.application_id {
         let trimmed = id.trim();
         if !trimmed.is_empty() {
             android::validate_application_id(trimmed)?;
         }
     }
-    if let Some(path) = &keystore {
+    if let Some(path) = &edit.keystore {
         let trimmed = path.trim();
         if !trimmed.is_empty() && !std::path::Path::new(trimmed).is_file() {
             return Err(format!(
@@ -4436,27 +4438,30 @@ pub(crate) fn set_android_settings(
     }
     let current = s.project().map(|project| project.android.clone());
     let mut next = current.clone().unwrap_or_default();
-    if let Some(id) = application_id {
+    if let Some(id) = edit.application_id {
         next.application_id = id.trim().to_string();
     }
-    if let Some(code) = version_code {
+    if let Some(code) = edit.version_code {
         next.version_code = code.max(1);
     }
-    if let Some(name) = version_name {
+    if let Some(name) = edit.version_name {
         next.version_name = if name.trim().is_empty() {
             "1.0.0".to_string()
         } else {
             name.trim().to_string()
         };
     }
-    if let Some(path) = keystore {
+    if let Some(path) = edit.keystore {
         next.keystore = path.trim().to_string();
     }
-    if let Some(alias) = key_alias {
+    if let Some(alias) = edit.key_alias {
         next.key_alias = alias.trim().to_string();
     }
-    if let Some(headset) = headset {
+    if let Some(headset) = edit.headset {
         next.headset = headset;
+    }
+    if let Some(enabled) = edit.room_surfaces {
+        next.room_surfaces = enabled;
     }
     if current.is_some_and(|current| current == next) {
         return Ok(());

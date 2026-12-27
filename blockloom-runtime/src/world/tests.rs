@@ -544,6 +544,50 @@ fn lock_after(app: &mut App, window_entity: Entity) -> (bool, CursorGrabMode, bo
 }
 
 #[test]
+fn a_headset_releases_the_cursor_once_and_leaves_it_alone() {
+    let (_sender, incoming) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(incoming, Mode::ThreeD);
+    engine.running = true;
+    engine.window_focused = true;
+    engine.wants_cursor_locked = true;
+    let mut app = App::new();
+    app.insert_engine(engine);
+    app.insert_resource(PendingEffects(vec![]))
+        .add_systems(Update, apply_cursor_lock);
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), CursorOptions::default(), PrimaryWindow))
+        .id();
+    assert_eq!(
+        lock_after(&mut app, window),
+        (true, CursorGrabMode::Locked, false)
+    );
+    app.init_resource::<crate::xr::Headset>();
+    assert_eq!(
+        lock_after(&mut app, window),
+        (true, CursorGrabMode::None, true)
+    );
+    let tick = |app: &App| {
+        app.world()
+            .entity(window)
+            .get_ref::<CursorOptions>()
+            .unwrap()
+            .last_changed()
+    };
+    let freed = tick(&app);
+    assert_eq!(
+        lock_after(&mut app, window),
+        (true, CursorGrabMode::None, true)
+    );
+    assert_eq!(tick(&app), freed);
+    app.world_mut().remove_resource::<crate::xr::Headset>();
+    assert_eq!(
+        lock_after(&mut app, window),
+        (true, CursorGrabMode::Locked, false)
+    );
+}
+
+#[test]
 fn a_lock_request_waits_for_focus_then_grabs() {
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::ThreeD);

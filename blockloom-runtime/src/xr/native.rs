@@ -5,6 +5,7 @@ use super::bare::{Bare, JOINTS, Joint, Seen};
 use super::edges::Hidden;
 use super::room::{Room, Shown};
 use super::{Headset, PlayerSpace};
+use crate::module::{AddModule, BlockloomModule};
 use crate::world::WorldCamera;
 use bevy::app::{AppExit, PluginGroupBuilder};
 use bevy::camera::ManualTextureViewHandle;
@@ -45,9 +46,12 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> b
                 version: Version(0, 0, 1),
             },
             exts: {
-                let mut exts = OxrExtensions::default();
+                let world = app.world();
+                let mut exts = crate::api::engine_extensions(world)
+                    | OxrExtensions::from(super::display::DisplayPlugin.openxr_extensions(world))
+                    | OxrExtensions::from(super::meta::MetaXr.openxr_extensions(world));
                 exts.khr_visibility_mask = true;
-                exts.enable_hand_tracking().enable_fb_passthrough();
+                exts.enable_hand_tracking();
                 exts
             },
             ..default()
@@ -57,18 +61,108 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> b
             default_primary_ref_space: openxr::ReferenceSpaceType::LOCAL,
         })
         .disable::<HandTrackingPlugin>();
+    #[cfg(target_os = "android")]
+    let plugins = plugins.set(bevy_mod_xr::session::XrSessionPlugin { auto_handle: false });
     app.add_plugins(plugins);
+    #[cfg(target_os = "android")]
+    standalone_sessions(app);
     *app.world().resource::<XrState>() != XrState::Unavailable
+}
+
+#[cfg(any(target_os = "android", test))]
+fn standalone_sessions(app: &mut App) {
+    use bevy_mod_openxr::init::should_run_frame_loop;
+    use bevy_mod_xr::session::{XrFirst, XrHandleEvents, auto_handle_session};
+    // Android can suspend the activity immediately after STOPPING. Handle it
+    // between polling and xrEndSession, before the event loop goes to sleep.
+    app.add_systems(
+        XrFirst,
+        auto_handle_session.in_set(XrHandleEvents::ExitEvents),
+    )
+    .add_systems(
+        XrFirst,
+        park_eyes
+            .after(XrHandleEvents::FrameLoop)
+            .run_if(not(should_run_frame_loop)),
+    );
+}
+
+// No image was acquired this tick. Never draw into the last released image.
+#[cfg(any(target_os = "android", test))]
+fn park_eyes(mut eyes: Query<&mut Camera, With<XrCamera>>) {
+    for mut eye in &mut eyes {
+        if eye.is_active {
+            eye.is_active = false;
+        }
+    }
+}
+
+#[test]
+fn standalone_ends_the_session_in_the_last_frame_before_suspend() {
+    use bevy_mod_openxr::resources::OxrSessionStarted;
+    use bevy_mod_xr::session::{
+        XrEndSessionMessage, XrFirst, XrHandleEvents, XrSessionPlugin, XrStateChanged,
+    };
+    let mut app = App::new();
+    app.add_plugins(XrSessionPlugin { auto_handle: false });
+    standalone_sessions(&mut app);
+    let eye = app.world_mut().spawn(XrCamera(0)).id();
+    let other = app.world_mut().spawn(Camera::default()).id();
+    app.insert_resource(OxrSessionStarted(true))
+        .insert_resource(XrState::Running);
+    app.world_mut().run_schedule(XrFirst);
+    assert!(app.world().get::<Camera>(eye).unwrap().is_active);
+    app.insert_resource(XrState::Stopping);
+    app.add_systems(
+        XrFirst,
+        (|state: Res<XrState>, mut events: MessageWriter<XrStateChanged>| {
+            events.write(XrStateChanged(*state));
+        })
+        .in_set(XrHandleEvents::Poll),
+    )
+    .add_systems(
+        XrFirst,
+        (|state: Res<XrState>, mut stops: MessageReader<XrEndSessionMessage>| {
+            assert_eq!(
+                stops.read().count(),
+                usize::from(*state == XrState::Stopping)
+            );
+        })
+        .in_set(XrHandleEvents::SessionStateUpdateEvents),
+    );
+    app.world_mut().run_schedule(XrFirst);
+    assert!(!app.world().get::<Camera>(eye).unwrap().is_active);
+    assert!(app.world().get::<Camera>(other).unwrap().is_active);
+    app.insert_resource(OxrSessionStarted(false))
+        .insert_resource(XrState::Idle);
+    let fresh = app.world_mut().spawn(XrCamera(1)).id();
+    app.world_mut().run_schedule(XrFirst);
+    assert!(!app.world().get::<Camera>(fresh).unwrap().is_active);
 }
 
 // The Quest 3 driver can hang with many indirect submissions outstanding.
 // Select CPU mesh preparation before plugin finish and again on device recovery.
 #[cfg(any(target_os = "android", test))]
 pub(super) fn standalone_rendering(app: &mut App) {
+    use bevy::light::cluster::ClusterConfig;
     use bevy::render::batching::gpu_preprocessing::{
         GpuPreprocessingMode, GpuPreprocessingSupport,
     };
     use bevy::render::{RenderStartup, init_gpu_resource};
+    // Both CPU grids are rebuilt for each eye, even in a room with no local lights.
+    app.init_resource::<crate::culling::OcclusionPolicy>();
+    let mut occlusion = app
+        .world_mut()
+        .resource_mut::<crate::culling::OcclusionPolicy>();
+    occlusion.width = occlusion.width.min(96);
+    app.register_required_components_with::<super::EyeCamera, ClusterConfig>(|| {
+        ClusterConfig::FixedZ {
+            total: 256,
+            z_slices: 8,
+            z_config: default(),
+            dynamic_resizing: true,
+        }
+    });
     let cpu = GpuPreprocessingSupport {
         max_supported_mode: GpuPreprocessingMode::None,
     };
@@ -82,9 +176,17 @@ pub(super) fn standalone_rendering(app: &mut App) {
 pub fn register(app: &mut App) {
     #[cfg(target_os = "android")]
     standalone_rendering(app);
-    app.configure_sets(PostUpdate, super::Stood.after(update_views))
+    app.add_module(super::display::DisplayPlugin)
+        .add_module(super::meta::MetaXr)
+        .configure_sets(PostUpdate, super::Stood.after(update_views))
         .add_systems(XrSessionCreated, find_floor)
-        .add_systems(PreUpdate, (note_pace, ask_what_is_hidden))
+        .add_systems(
+            PreUpdate,
+            (
+                note_pace.before(crate::quality::feedback),
+                ask_what_is_hidden,
+            ),
+        )
         .add_oxr_event_handler(forget_what_is_hidden)
         .add_systems(PostUpdate, note_floor.before(super::Stood));
     if super::controls::register(app) {
@@ -205,7 +307,7 @@ fn see_hands(
     let when = openxr::Time::from_nanos(frame.predicted_display_time.as_nanos() + ahead);
     let known = openxr::SpaceLocationFlags::POSITION_VALID;
     bare.0 = trackers.0.each_ref().map(|tracker| {
-        let joints = session.locate_hand_joints(tracker, &base, when).ok()??;
+        let (joints, aim) = super::meta::hand(&session, tracker, &base, when)?;
         let mut seen = [Joint::default(); JOINTS];
         for (seen, joint) in seen.iter_mut().zip(&joints) {
             if !joint.location_flags.contains(known) {
@@ -217,10 +319,7 @@ fn see_hands(
                 radius: joint.radius,
             };
         }
-        Some(Seen {
-            joints: seen,
-            aim: None,
-        })
+        Some(Seen { joints: seen, aim })
     });
 }
 

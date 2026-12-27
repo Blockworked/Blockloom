@@ -343,6 +343,11 @@ pub struct OxrPassthroughLayerFB(pub openxr::PassthroughLayerFB);
 #[derive(Resource, Deref, DerefMut, Default)]
 pub struct OxrRenderLayers(pub Vec<Box<dyn LayerProvider + Send + Sync>>);
 
+/// Optional XR_FB_composition_layer_settings flags for the stereo projection.
+#[derive(Clone, Copy, Resource, ExtractResource, PartialEq)]
+#[extract_app(RenderApp)]
+pub struct OxrProjectionFilter(pub openxr::sys::CompositionLayerSettingsFlagsFB);
+
 /// Resource storing graphics info for the currently running session.
 #[derive(Clone, Copy, Resource, ExtractResource)]
 #[extract_app(RenderApp)]

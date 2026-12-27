@@ -124,6 +124,8 @@ fn on_panel(space: &UiSpace, worn: bool) -> bool {
 }
 
 pub fn register(app: &mut App) {
+    #[cfg(all(headset, target_os = "android"))]
+    app.add_systems(Last, skip_unseen_panels.run_if(resource_exists::<Headset>));
     app.init_resource::<Aimed>()
         .add_systems(
             FixedUpdate,
@@ -139,6 +141,20 @@ pub fn register(app: &mut App) {
                 .after(TransformSystems::Propagate)
                 .before(VisibilitySystems::CheckVisibility),
         );
+}
+
+// The panel stays interactive. Sync reactivates its texture camera before visibility each frame.
+#[cfg(any(all(headset, target_os = "android"), test))]
+fn skip_unseen_panels(panels: Query<(&Panel, &ViewVisibility)>, mut cameras: Query<&mut Camera>) {
+    for (panel, seen) in &panels {
+        if !seen.get()
+            && ![FLAT, KEYBOARD].contains(&panel.key.as_str())
+            && let Ok(mut camera) = cameras.get_mut(panel.camera)
+            && camera.is_active
+        {
+            camera.is_active = false;
+        }
+    }
 }
 
 /// Makes a panel for every screen that is on something, moves screens'
@@ -1048,6 +1064,56 @@ pub fn fit(manager: &UiManager, size: Vec2, insets: [f32; 4]) -> (Node, f32, Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_only_skips_textures_for_panels_outside_both_views() {
+        let mut app = App::new();
+        app.add_systems(Last, skip_unseen_panels);
+        let mut views = Vec::new();
+        for (key, seen) in [
+            ("world", ViewVisibility::HIDDEN),
+            ("wrist", ViewVisibility::VISIBLE),
+            (FLAT, ViewVisibility::HIDDEN),
+            (KEYBOARD, ViewVisibility::HIDDEN),
+        ] {
+            let camera = app.world_mut().spawn(Camera::default()).id();
+            let panel = app
+                .world_mut()
+                .spawn((
+                    Panel {
+                        key: key.into(),
+                        camera,
+                        space: space(),
+                        root: None,
+                        rest: None,
+                        base: Transform::IDENTITY,
+                        make: Make {
+                            pixels: UVec2::ONE,
+                            scale: 1.0,
+                            bend: None,
+                            on_top: false,
+                        },
+                    },
+                    seen,
+                ))
+                .id();
+            views.push((camera, panel));
+        }
+        app.update();
+        for (index, &(camera, _)) in views.iter().enumerate() {
+            assert_eq!(
+                app.world().get::<Camera>(camera).unwrap().is_active,
+                index != 0
+            );
+        }
+        let (camera, panel) = views[0];
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
+        app.world_mut()
+            .entity_mut(panel)
+            .insert(ViewVisibility::VISIBLE);
+        app.update();
+        assert!(app.world().get::<Camera>(camera).unwrap().is_active);
+    }
 
     fn space() -> UiSpace {
         UiSpace {

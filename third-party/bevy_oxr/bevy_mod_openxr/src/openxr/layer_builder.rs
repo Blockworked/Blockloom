@@ -34,7 +34,7 @@ impl LayerProvider for ProjectionLayer {
             return None;
         }
 
-        Some(Box::new(
+        let mut layer = Box::new(
             CompositionLayerProjection::new()
                 .layer_flags(CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
                 .space(stage)
@@ -58,7 +58,24 @@ impl LayerProvider for ProjectionLayer {
                                 .image_rect(rect),
                         ),
                 ]),
-        ))
+        );
+        if let Some(filter) = world.get_resource::<OxrProjectionFilter>()
+            && !filter.0.is_empty()
+            && world
+                .get_resource::<crate::session::OxrSession>()
+                .is_some_and(|session| {
+                    session
+                        .instance()
+                        .exts()
+                        .fb_composition_layer_settings
+                        .is_some()
+                })
+        {
+            // Only link the chain after boxing. Both objects live through xrEndFrame.
+            layer.settings.layer_flags = filter.0;
+            layer.inner.next = std::ptr::from_ref(&layer.settings).cast();
+        }
+        Some(layer)
     }
 }
 
@@ -181,6 +198,7 @@ pub unsafe trait CompositionLayer<'a> {
 #[derive(Clone)]
 pub struct CompositionLayerProjection<'a> {
     inner: sys::CompositionLayerProjection,
+    settings: sys::CompositionLayerSettingsFB,
     swapchain: Option<&'a OxrSwapchain>,
     views: Vec<sys::CompositionLayerProjectionView>,
 }
@@ -191,6 +209,11 @@ impl<'a> CompositionLayerProjection<'a> {
             inner: sys::CompositionLayerProjection {
                 ty: sys::StructureType::COMPOSITION_LAYER_PROJECTION,
                 ..unsafe { mem::zeroed() }
+            },
+            settings: sys::CompositionLayerSettingsFB {
+                ty: sys::CompositionLayerSettingsFB::TYPE,
+                next: std::ptr::null(),
+                layer_flags: sys::CompositionLayerSettingsFlagsFB::EMPTY,
             },
             swapchain: None,
             views: Vec::new(),

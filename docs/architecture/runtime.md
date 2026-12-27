@@ -78,7 +78,8 @@ locks the pointer while it has the keyboard - Wayland pointer constraints and
 relative pointer (the generated glue is vendored in `blockloom-qt/src/wayland/`),
 cursor warping on X11 - and forwards raw motion. Escape always releases it and
 a click takes it back. While a headset drives the view, pointer lock stays
-off so the mirror window leaves the desktop cursor free.
+off so the mirror window leaves the desktop cursor free. The player releases
+a grab once, avoiding repeated unsupported cursor requests on Android.
 
 HDR frames can't go through the 8-bit ring or Qt's 8-bit window. On Wayland
 the view makes a subsurface *under* its window (`makePlane` in
@@ -423,6 +424,11 @@ signed axes of `Move P2` and Space to `Jump P2`, and likewise for later seats.
 Native projects need those player action copies for guest controls.
 
 ## Per-frame cost
+
+On a headset, `xr/display.rs` samples optional native timing counters once
+per second. The renderer uses the predicted display period on each frame.
+See [graphics modes](vr.md#graphics-modes-and-frame-timing) for the
+resolution and refresh fallback rules.
 
 `publish_sensors` rebuilds the snapshot every frame, so it is the first thing
 a crowded scene pays for. It refreshes last frame's `ActorSense` entries in

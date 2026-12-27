@@ -3665,6 +3665,7 @@ mod tests {
             keystore: "/keys/release.keystore".to_string(),
             key_alias: "upload".to_string(),
             headset: true,
+            room_surfaces: true,
         };
         let dir = create_project(&project, &temp.0).unwrap();
         save_project(&project, &dir).unwrap();

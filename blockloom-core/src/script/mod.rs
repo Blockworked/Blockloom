@@ -455,6 +455,9 @@ pub fn compile_for_with_linker(
     wanted.push_str(&symbols::project_symbols_for_dir(project_dir).1);
     wanted.push('\n');
     wanted.push_str("metered 1\n");
+    if target.is_some_and(crate::android::is_android) {
+        wanted.push_str(&format!("android {:?}\n", crate::android::NATIVE_LINK_ARGS));
+    }
     // A moved SDK row moves the linker: without it in the stamp a stale
     // library would survive the move.
     if let Some(linker) = linker {
@@ -495,6 +498,9 @@ pub fn compile_for_with_linker(
     };
     let rlib = build_prelude(&build, project_dir, &toolchain, target, compiler())?;
     let mut command = compiler();
+    if target.is_some_and(crate::android::is_android) {
+        command.args(crate::android::NATIVE_LINK_ARGS);
+    }
     if target.is_some()
         && let Some(linker) = linker
     {

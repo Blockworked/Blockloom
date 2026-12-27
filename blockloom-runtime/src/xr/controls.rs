@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
+use bevy_mod_openxr::exts::OxrEnabledExtensions;
 use bevy_mod_openxr::openxr_session_running;
 use bevy_mod_openxr::resources::OxrInstance;
 use bevy_mod_openxr::session::OxrSession;
@@ -42,6 +43,7 @@ const POSES: &[(Control, &str)] = &[
 
 /// What each kind of controller calls them: both hands, then the left's own
 /// and the right's own. One path a runtime doesn't know loses it the profile.
+#[derive(Clone, Copy)]
 struct Profile {
     path: &'static str,
     both: &'static [(Control, &'static str)],
@@ -49,23 +51,24 @@ struct Profile {
     right: &'static [(Control, &'static str)],
 }
 
+const TOUCH: Profile = Profile {
+    path: "/interaction_profiles/oculus/touch_controller",
+    both: &[
+        (Stick, "input/thumbstick"),
+        (StickClick, "input/thumbstick/click"),
+        (Trigger, "input/trigger/value"),
+        (Squeeze, "input/squeeze/value"),
+    ],
+    left: &[
+        (Lower, "input/x/click"),
+        (Upper, "input/y/click"),
+        (Menu, "input/menu/click"),
+    ],
+    right: &[(Lower, "input/a/click"), (Upper, "input/b/click")],
+};
+
 const PROFILES: &[Profile] = &[
-    // Quest, and Rift.
-    Profile {
-        path: "/interaction_profiles/oculus/touch_controller",
-        both: &[
-            (Stick, "input/thumbstick"),
-            (StickClick, "input/thumbstick/click"),
-            (Trigger, "input/trigger/value"),
-            (Squeeze, "input/squeeze/value"),
-        ],
-        left: &[
-            (Lower, "input/x/click"),
-            (Upper, "input/y/click"),
-            (Menu, "input/menu/click"),
-        ],
-        right: &[(Lower, "input/a/click"), (Upper, "input/b/click")],
-    },
+    TOUCH,
     Profile {
         path: "/interaction_profiles/valve/index_controller",
         both: &[
@@ -248,9 +251,30 @@ pub fn register(app: &mut App) -> bool {
     true
 }
 
-fn suggest(controls: Res<Controls>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
-    for profile in PROFILES {
-        for (control, path) in paths(profile) {
+fn profiles(plus: bool, pro: bool) -> impl Iterator<Item = Profile> {
+    PROFILES
+        .iter()
+        .copied()
+        .chain(plus.then_some(Profile {
+            path: "/interaction_profiles/meta/touch_controller_plus",
+            ..TOUCH
+        }))
+        .chain(pro.then_some(Profile {
+            path: "/interaction_profiles/facebook/touch_controller_pro",
+            ..TOUCH
+        }))
+}
+
+fn suggest(
+    controls: Res<Controls>,
+    enabled: Res<OxrEnabledExtensions>,
+    mut bindings: MessageWriter<OxrSuggestActionBinding>,
+) {
+    for profile in profiles(
+        enabled.meta_touch_controller_plus,
+        enabled.fb_touch_controller_pro,
+    ) {
+        for (control, path) in paths(&profile) {
             bindings.write(OxrSuggestActionBinding {
                 action: controls.raw(control),
                 interaction_profile: profile.path.into(),
@@ -330,8 +354,10 @@ mod tests {
 
     #[test]
     fn every_profile_tracks_points_buzzes_and_clicks_with_both_hands() {
-        for profile in PROFILES {
-            let paths = paths(profile);
+        assert_eq!(profiles(false, false).count(), PROFILES.len());
+        assert_eq!(profiles(true, true).count(), PROFILES.len() + 2);
+        for profile in profiles(true, true) {
+            let paths = paths(&profile);
             for (_, user) in HANDS {
                 for control in [Grip, Aim, Buzz, Trigger] {
                     assert_eq!(

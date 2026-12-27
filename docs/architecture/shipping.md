@@ -412,6 +412,18 @@ Loom.
 An Android build with VR headset on is for a standalone headset instead of a phone
 (see Running a game on a headset in `vr.md`). On a headset, Android auto-pause
 uses OpenXR input focus. A visible game behind the system menu stays paused.
+Hand tracking is optional. The manifest includes the Horizon OS and Oculus
+names for the same permission so older headsets can use it too.
+Graphics modes need no extra Android permissions. Only a headset build with
+`set-android-settings headset=true roomSurfaces=true` declares
+`com.oculus.permission.USE_SCENE` and `com.oculus.permission.USE_ANCHOR_API`.
+The [room plugin](../../plugins/meta-room/README.md) has a separate runtime
+permission check. It needs the engine source tree for Android export.
+Android exports pass `android::NATIVE_LINK_ARGS` to the final link of both
+the stock and project player, compiled blocks and native scripts. These
+include 16 KB ELF load alignment and a build ID for matching crash symbols.
+The flags participate in each artifact's build stamp. Before reusing a player,
+both export paths check the engine sources and the vendored OpenXR bridge.
 Regaining focus only resumes a game that lost focus while playing.
 
 The APK's libraries go in compressed and without their function names

@@ -26,6 +26,10 @@ extern "C" {
     fn eyes(this: &Page) -> js_sys::Array;
     #[wasm_bindgen(method, setter, structural)]
     fn set_drawn(this: &Page, drawn: bool);
+    #[wasm_bindgen(method, setter, structural, js_name = targetHz)]
+    fn set_target_hz(this: &Page, hz: u16);
+    #[wasm_bindgen(method, getter, structural, js_name = maxHz)]
+    fn max_hz(this: &Page) -> f32;
     /// Whether to ask for the player's room when they put the headset on.
     #[wasm_bindgen(method, setter, structural, js_name = wantsRoom)]
     fn set_wants_room(this: &Page, wants: bool);
@@ -93,7 +97,10 @@ pub fn register(app: &mut App) {
         (wear, read.run_if(resource_exists::<PlayerSpace>), draw_on).chain(),
     )
     // Bevy draws right after the main world is done, in the same frame.
-    .add_systems(Last, (tell_room.after(super::room::Shown), hand_over))
+    .add_systems(
+        Last,
+        (tell_room.after(super::room::Shown), display, hand_over),
+    )
     .add_observer(buzz)
     .init_resource::<Frame>();
 }
@@ -268,6 +275,32 @@ fn tell_room(room: Res<super::room::Room>, window: NonSend<Window>) {
     if room.is_changed() {
         window.page.set_wants_room(room.asked);
         window.page.set_room_shown(room.shown);
+    }
+}
+
+fn display(
+    headset: Option<ResMut<Headset>>,
+    window: NonSend<Window>,
+    scaling: Res<crate::quality::Scaling>,
+    time: Res<Time<Real>>,
+    mut meter: Local<super::FrameMeter>,
+    mut sent: Local<Option<u16>>,
+) {
+    let Some(mut headset) = headset else {
+        *meter = default();
+        *sent = None;
+        return;
+    };
+    let target = scaling.settings.requested_hz();
+    if *sent != Some(target) {
+        window.page.set_target_hz(target);
+        headset.performance.max_hz = window.page.max_hz();
+        *sent = Some(target);
+    }
+    headset.performance.refresh_hz = headset.frame_ms.map_or(0.0, |ms| 1000.0 / ms);
+    headset.performance.scale = scaling.controller.scale;
+    if let Some(fps) = meter.tick(time.delta_secs()) {
+        headset.performance.fps = fps;
     }
 }
 

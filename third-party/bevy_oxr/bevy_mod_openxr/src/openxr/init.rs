@@ -301,7 +301,11 @@ impl OxrInitPlugin {
         }
         .ok_or(OxrError::NoAvailableBackend)?;
 
-        let exts = self.exts.clone() & available_exts;
+        let mut exts = self.exts.clone() & available_exts;
+        // A missing prerequisite must not stop an otherwise usable headset.
+        exts.fb_hand_tracking_aim &= exts.ext_hand_tracking;
+        exts.meta_environment_raycast &= exts.ext_future;
+        exts.fb_scene &= exts.fb_spatial_entity;
 
         let instance = entry.create_instance(self.app_info.clone(), exts.clone(), &[], backend)?;
         let instance_props = instance.properties()?;

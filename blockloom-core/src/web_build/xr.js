@@ -17,6 +17,30 @@ const blockloomXr = (() => {
   // for them first as a session starts. Those stay the window's.
   const games = new WeakSet(), simulators = new WeakSet();
   let starting = false, canShowRoom = false;
+  let rates = [], originalRate = 0, requestedRate = 0;
+  let pending = null;
+
+  // A new choice can arrive while the browser is still applying the last one.
+  const changeRate = async () => {
+    if (pending || !session?.updateTargetFrameRate) return;
+    const active = session;
+    pending = active;
+    let sent;
+    try {
+      do {
+        sent = requestedRate;
+        // frameRate can still reflect the previous request until the next frame.
+        if (!sent) break;
+        try {
+          await active.updateTargetFrameRate(sent);
+        } catch {
+          // A runtime can withdraw a rate or end the session mid-request.
+        }
+      } while (session === active && sent !== requestedRate);
+    } finally {
+      if (pending === active) pending = null;
+    }
+  };
 
   // The headset's own pace drives the game while it is on: the window's
   // frames stop when a headset takes over the screen.
@@ -208,6 +232,14 @@ const blockloomXr = (() => {
     /** Called when the headset stops showing the game. */
     onleave: null,
     get playing() { return !!session; },
+    get maxHz() { return rates.at(-1) ?? 0; },
+    set targetHz(hz) {
+      if (!session || !rates.length) return;
+      const next = rates.filter(rate => rate <= hz + 0.1).at(-1) ?? originalRate;
+      if (next === requestedRate) return;
+      requestedRate = next;
+      changeRate();
+    },
     /** Whether this browser has a headset to play on. */
     async supported(project) {
       page.wantsRoom = startsInRoom(project);
@@ -239,13 +271,19 @@ const blockloomXr = (() => {
         throw error;
       }
       started.addEventListener("end", () => {
+        if (session !== started) return;
         session = null;
+        rates = [];
+        pending = null;
         frame.fill(0);
         page.drawn = page.roomShown = false;
         askWindow();
         page.onleave?.();
       });
       session = started;
+      rates = Array.from(started.supportedFrameRates ?? [])
+        .filter(hz => Number.isFinite(hz) && hz > 0).sort((a, b) => a - b);
+      originalRate = requestedRate = rates.find(rate => Math.abs(rate - started.frameRate) < 0.1) ?? 0;
       session.requestAnimationFrame(step);
     },
     /** Rumbles one controller; no strength stops it. */
