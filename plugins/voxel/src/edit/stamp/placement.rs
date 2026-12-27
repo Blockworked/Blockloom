@@ -265,6 +265,40 @@ pub(super) fn asset(
     Ok((stamp, text))
 }
 
+/// Graph pages store block IDs. Resolve the same offsets and states as a manual stroke.
+pub(crate) fn prefab_stamp(
+    world: &World,
+    path: &str,
+    read: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<crate::graphgen::prefab::Prefab, String> {
+    let (stamp, text) = asset(path, read).map_err(|e| e.reason)?;
+    let cells = |turns| {
+        let request = Request {
+            stamp: Value::Null,
+            x: 0,
+            y: 0,
+            z: 0,
+            turns,
+            mode: Mode::Replace,
+        };
+        let (_, placed) = targets(world, &stamp, &request).map_err(|e| e.reason)?;
+        placed.into_iter().map(|(at,(block,shape))| {
+            if shape.is_some() {
+                Err(format!("Shape override at offset {at:?}: use a named solid state for generated terrain"))
+            } else {
+                Ok((at, block))
+            }
+        }).collect::<Result<Vec<_>,String>>()
+    };
+    let base = cells(0)?;
+    let palette = world
+        .registry
+        .describe_palette(base.iter().map(|&(_, id)| (id, id)))?;
+    let lo = stamp.pivot.map(|n| -n);
+    let hi = [0, 1, 2].map(|i| lo[i] + stamp.size[i] - 1);
+    crate::graphgen::prefab::Prefab::stamp(path, text, lo, hi, base, [1, 2, 3].map(cells), &palette)
+}
+
 pub(super) fn prepare(
     world: &World,
     mut request: Request,

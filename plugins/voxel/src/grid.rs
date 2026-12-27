@@ -2247,11 +2247,19 @@ impl Grid {
     }
 
     pub fn restore(snapshot: Snapshot, palette_len: Block) -> Result<Self, String> {
-        Self::restore_inner(snapshot, palette_len, None)
+        Self::restore_inner(snapshot, palette_len, None, None)
     }
 
     pub(crate) fn restore_for(snapshot: Snapshot, world: &crate::World) -> Result<Self, String> {
-        let grid = Self::restore_inner(snapshot, world.palette.len(), Some(&world.grid))?;
+        Self::restore_generated(snapshot, world, None)
+    }
+
+    pub(crate) fn restore_generated(
+        snapshot: Snapshot,
+        world: &crate::World,
+        graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
+    ) -> Result<Self, String> {
+        let grid = Self::restore_inner(snapshot, world.palette.len(), Some(&world.grid), graph)?;
         grid.check_source_bindings(&crate::water::Levels::new(&world.registry))?;
         Ok(grid)
     }
@@ -2260,6 +2268,7 @@ impl Grid {
         snapshot: Snapshot,
         palette_len: Block,
         source: Option<&Grid>,
+        graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
     ) -> Result<Self, String> {
         if snapshot.page_size != SECTION {
             return Err("unsupported voxel checkpoint page size".into());
@@ -2286,7 +2295,7 @@ impl Grid {
             grid.block_shapes = source.block_shapes.clone();
             grid.solids = source.solids.clone();
             grid.passable = source.passable.clone();
-            grid.graph = source.graph.clone();
+            grid.graph = graph.or_else(|| source.graph.clone());
             grid.worldgen = source.worldgen.clone();
             grid.block_ids = source.block_ids.clone();
         }

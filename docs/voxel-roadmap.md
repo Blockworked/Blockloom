@@ -982,3 +982,88 @@ opened a copy, settled to level and reported no pilot. A new pilot
 could drive and dismount. The next checkpoint reserved lease 3.
 These steps exercised a local driver. The LAN ferry test above uses
 its own controls.
+
+## Generated and hand-placed gates
+
+Follow the [two-wall check](../plugins/voxel/samples/signed-dock/README.md#compare-a-generated-gate-with-a-hand-placement).
+One `.blockstamp` supplies both gates. A 90° turn remaps the two
+corner states to 41 and 43 and the slopes to 47 and 45. All 91 cells
+of the slice matched native Play in the module test. The 23 claims
+from the higher priority plan include nine air cells. The wall still
+owns both ends of the top row. Reversing priority blocked all 23,
+including the nine clears. A cropped preview counted just the claims
+inside the slice.
+
+The signed boundary test uses 256 seeds, four turns and three orders
+for eight clipped pages. Across 8,192 distinct plan IDs the 1, 2 and
+5 weight variants won 1,019, 2,111 and 5,062 times. Reordering the list
+and moving the files kept their keys and results. Tests also restored
+a world before its first visit, including an unselected variant, and
+refused corrupt or incomplete pins without replacing live state.
+The native and Wasmi hosts agreed on the preview, the cut and restored
+checkpoint. This exercises the plugin's portable entry point only.
+
+On Linux x64 GPUI and an independent export of the seed 7 fixture
+used generator `63d5ce3383b7fee0`. The captured preview had 69,632
+samples over two pages. Running the form twice in a detached window
+and scrolling back to the image showed the source, turn and counts
+both times. The first installed check used player `f1b569e16c2f`.
+The export reported `compiled: false`. Checkpoints matched byte for
+byte at placement and after cutting the left gate.
+
+| Stage | Saved overrides | Checkpoint SHA-256 prefix |
+| --- | ---: | --- |
+| Undo the placement | 0 | `fee575ff5f51` |
+| Place the right gate | 22 | `e250253bedf5` |
+| Cut the left corner | 23 | `1cfd2f6bc8cd` |
+
+The export returned from the flight with both changes. The cut also
+survived an interrupted editor process. In a copy of the export, removing
+the middle column of clears left the resumed game untouched. A new
+profile showed a pillar of dirt in both openings after placement,
+generator `450398158a73523b`. Moving the wall in the graph refused
+the old slot and left its hash unchanged.
+
+After adding the upload budget to preview, the sealed plugin
+`9eed35498caa` reported one candidate and 23 cell visits. Player
+`d735f400c6f0` reopened the cut in GPUI and the five-asset export
+with no compilation. Both kept checkpoint `1cfd2f6bc8cd`. Changing
+only the wall anchor from x = 5 to x = 6 in a copy displayed the slot
+name, both generator revisions and the instruction to restore the
+matching recipe or choose another slot in the standalone window.
+Closing it preserved the same bytes.
+
+### Cost of a generated stamp
+
+```sh
+cargo test --release --locked -p blockloom-voxel --lib -- stamp_page_cost --ignored --nocapture --test-threads=1
+```
+
+On an Intel Core Ultra 9 275HX running Linux, two warm-up seeds preceded
+30 measured seeds. The order of each pair alternated. Each row reports
+the median cold compile from in-memory text and the median and p95 of
+per-seed median times over seven warm 32³ pages. Every pair checked
+identical blocks, chest owners and sample counts. The 128 plans come
+from eight rules of 16 anchors. The 256-cell example has two end blocks
+and a centre clear. The test also checked both ends on separate pages
+and rejected a 257-cell asset before generation.
+
+| Span | Plans | Source | Input bytes | Compile ms | Compile heap bytes | Warm p50 µs | Warm p95 µs |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 5 | 1 | Boxes | 908 | 0.46 | 1,264,830 | 502 | 602 |
+| 5 | 1 | Stamp | 1,951 | 0.17 | 322,311 | 496 | 570 |
+| 5 | 128 | Boxes | 6,725 | 19.39 | 45,154,404 | 545 | 572 |
+| 5 | 128 | Stamp | 3,673 | 1.48 | 2,988,068 | 526 | 545 |
+| 256 | 1 | Boxes | 440 | 0.22 | 373,166 | 518 | 526 |
+| 256 | 1 | Stamp | 549 | 0.22 | 265,765 | 518 | 526 |
+| 256 | 128 | Boxes | 2,981 | 3.34 | 7,236,892 | 616 | 651 |
+| 256 | 128 | Stamp | 2,271 | 1.44 | 2,930,692 | 527 | 636 |
+
+Heap counts are cumulative requested bytes including reallocations.
+Both routes requested 1,075,520 bytes per warm page with one plan
+and 1,100,608 with 128. Each request generated only its own page
+with 34,816 samples. There are no runs to decode on the warm path.
+The gate visits 23 stored offsets per plan and the sparse span visits
+three. All four stamp p95 times were within 10% of equivalent boxes
+in this run and the initial paired pass. The machine was shared.
+This measures graph pages, separate from meshing and display.

@@ -261,12 +261,11 @@ pub(super) struct Panels {
 
 impl Panels {
     pub(super) fn scroll_scale(&self) -> f64 {
-        // Applying or invalidating a review clamps the list mid-glide. Scroll these forms directly.
-        if self
-            .definitions
-            .get(self.selected)
-            .is_some_and(|panel| (0..items(panel).len()).any(|i| output(panel, i)))
-        {
+        // A pending preview or review can collapse the list mid-glide. Scroll these forms directly.
+        if self.definitions.get(self.selected).is_some_and(|panel| {
+            (0..items(panel).len())
+                .any(|i| output(panel, i) || preview::board_for(panel, i).is_some())
+        }) {
             0.
         } else {
             1.
@@ -918,6 +917,20 @@ mod tests {
         ] {
             assert!(bgra(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_graph_answer_can_resize_the_form_without_resuming_a_stale_scroll() {
+        let panel = json!({"panel":{"items":[
+            {"command":"sample","preview_of":"graph"}, {"command":"graph"}
+        ]}});
+        let mut forms = super::Panels {
+            definitions: vec![panel, json!({"panel":{"items":[{"command":"other"}]}})],
+            ..Default::default()
+        };
+        assert_eq!(forms.scroll_scale(), 0.);
+        forms.selected = 1;
+        assert_eq!(forms.scroll_scale(), 1.);
     }
 
     #[test]

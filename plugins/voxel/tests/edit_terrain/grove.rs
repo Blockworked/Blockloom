@@ -1,5 +1,7 @@
 //! Generated trees and a gate share signed page seams with editable terrain.
 use super::*;
+#[path = "gates.rs"]
+mod gates;
 
 const GRAPH_FILE: &str = "assets/worlds/grove.blockgen";
 

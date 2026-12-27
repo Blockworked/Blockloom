@@ -78,7 +78,7 @@ pub fn answer(
             .as_i64()
             .ok_or("the preview seed is a whole number, or empty for the world's")?,
     };
-    let graph = world.compile_graph(text, seed, prefabs)?;
+    let mut graph = world.compile_graph(text, seed, prefabs)?;
     let (min, max) = (world.grid.min(), world.grid.max());
     graph
         .page(worldgen::seed32(seed), min.map(|m| m.div_euclid(SECTION)))
@@ -86,7 +86,6 @@ pub fn answer(
     let generator = graph.generator_id();
     let mut grid = Grid::with_bounds(min, world.grid.size());
     grid.stream("graph", seed);
-    grid.set_graph(std::sync::Arc::new(graph));
 
     let view = args["view"].as_str().unwrap_or("map");
     let x0 = int(args, "x0", min[0])?.max(min[0]);
@@ -115,6 +114,8 @@ pub fn answer(
                     "a map of {w} by {d} columns is empty, outside the world or too big: keep it under {MAX_CELLS} columns"
                 ));
             }
+            graph.inspect_plans([x0, min[1], z0], [x1 - 1, max[1] - 1, z1 - 1]);
+            grid.set_graph(std::sync::Arc::new(graph));
             let mut heights = Vec::with_capacity((w * d) as usize);
             let mut blocks = Vec::with_capacity((w * d) as usize);
             for z in z0..z1 {
@@ -159,6 +160,8 @@ pub fn answer(
                     "a slice of {w} by {h} cells at z {z} is empty, outside the world or too big: keep it under {MAX_CELLS} cells"
                 ));
             }
+            graph.inspect_plans([x0, y0, z], [x1 - 1, y1 - 1, z]);
+            grid.set_graph(std::sync::Arc::new(graph));
             // Rows top down, as the editor draws them.
             let mut blocks = Vec::with_capacity((w * h) as usize);
             for y in (y0..y1).rev() {
@@ -178,6 +181,7 @@ pub fn answer(
         }
         other => return Err(format!("no preview view called {other} (try map or slice)")),
     }
+    answer["generation"] = grid.graph().unwrap().plan_report();
     let mut colors = Map::new();
     let mut names = Map::new();
     for id in used.into_iter().filter(|id| *id != 0) {

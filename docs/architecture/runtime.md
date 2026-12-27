@@ -127,6 +127,15 @@ window or ending a timed run calls `world.stop` on any remaining modules.
 This gives persistent worlds their final poses even between autosaves.
 An editor Stop that already unloaded them leaves no second run to save.
 
+The local runtime keeps the first plugin host error during startup,
+scene restart or module reload. `overlay::update_status` shows it in the
+game view and standalone window, including the suggested fix at the end
+of long messages. If a failed start returns an ABI code, its own
+immediately preceding SDK error provides the detail.
+Ordinary log entries and gameplay effects stay out of
+this overlay. Successful startup or stopping clears it. The headless
+runtime still uses the log.
+
 For a frame-by-frame comparison of the camera, character and streamed
 meshes, use the [optional mesh trace](rendering.md#gpu-measurement).
 

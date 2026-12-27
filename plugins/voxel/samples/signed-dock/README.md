@@ -49,6 +49,44 @@ and redo one stroke. **F** flies out and back. On return and after reopening,
 the gate and pit retain the edits. A new graph preview always shows the
 original trees and gates. It samples the generator without player saves.
 
+## Compare a generated gate with a hand placement
+
+Add `--gates --name Gates` to the setup command. This creates a pair
+of dirt walls on grass at z = -4. The left wall shares its anchor with
+a higher-priority gate. The gate spans x = -3 through 1. Its two
+empty roof corners let the lower wall's lamps through.
+
+Open Plugins, Panels, World generation. Leave File and Text empty.
+Choose slice, set X0 to -4, X1 to 9, Y0 to 0, Y1 to 7 and Z to -4.
+Run should report two pages, three plans, `gate.blockstamp` at 90°,
+14 blocks placed and nine cells cleared. The middle of the left gate
+is open, the right wall solid. Save the same preview from the shell
+with the project open before Play.
+
+```sh
+blockloom-shell --attach --eval 'plugin-call command=com.blockworked.voxel/preview_worldgen args={"view":"slice","x0":-4,"x1":9,"y0":0,"y1":7,"z":-4}' > slice.json
+```
+
+In Play press X to outline the right gate, H to hide it or P to
+place it. The sides, slopes and opening should match the left gate.
+Press U to undo and Y to redo. K removes the left gate's outer corner.
+Press F and wait for the return trip before stopping. Reopen in Play
+or the Linux export. Both gates and the cut should survive.
+
+Use the checkpoint from the project's `com.blockworked.voxel/voxel`
+save directory and the slice you saved above. The checker expects
+the original sample recipe. Use `initial` after undo, `placed` after
+placement and `cut` after removing the corner on the left.
+
+```sh
+python3 check_gates.py /path/to/gates.json cut slice.json
+```
+
+In a disposable copy, delete the three `clear` entries whose last
+coordinate is 2. A new slot leaves a dirt post in the centre. An
+existing checkpoint keeps the open gate it started with. Changing a
+wall position in the graph itself should refuse the old save.
+
 ## Check the distant view
 
 Create a project with `--survey --far 6`. Face forward at spawn. F flies

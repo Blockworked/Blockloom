@@ -5,7 +5,7 @@ mod plan;
 mod request;
 mod stamp;
 pub(crate) mod transfer;
-pub(super) use stamp::Outline;
+pub(super) use stamp::{Outline, prefab_stamp};
 
 use crate::{
     Surface, Value, World,

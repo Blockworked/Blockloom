@@ -239,6 +239,12 @@ source listing, project and requested file type, then check that the
 file still exists before submitting a project-relative path to the form.
 Saving follows the same validation and undo path as a picker selection.
 
+Graph previews can add a bounded placement report under the source and
+generator in `src/plugins/preview.rs`. Invalid or missing optional counts
+leave the picture and its provenance intact. Paired graph forms and write
+reviews use direct scrolling. Replacing their contents while a request is
+pending can clamp the scroll position while a wheel animation is running.
+
 `src/problems.rs` debounces checks and discards superseded replies.
 `src/profiler.rs` samples runtime status while visible and keeps a
 rolling window of 30 samples. Pausing the profiler leaves playback running.

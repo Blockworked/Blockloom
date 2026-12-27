@@ -3,6 +3,7 @@ mod editor;
 mod outline;
 mod placement;
 pub(crate) use outline::Outline;
+pub(crate) use placement::prefab_stamp;
 
 use super::{Cell, Failure, Plan, Value, World, json, plan, request};
 use crate::{

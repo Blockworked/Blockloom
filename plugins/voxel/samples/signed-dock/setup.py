@@ -112,6 +112,25 @@ def stamp_actions(sh, arch):
     ]
 
 
+def gate_actions(sh):
+    sh("create-variable", name="Plan", scope="actor")
+    plan = {"kind": "Var", "name": "Plan"}
+    preview = op("PluginRead", PLUGIN, "voxel_preview_stamp",
+                 "assets/stamps/gate.blockstamp", 5, 1, -4, 1, "replace")
+    return [
+        ("Preview right gate", "X", [
+            {"type": "SetVariable", "name": "Plan", "value": preview},
+            run("voxel_show_stamp", plan),
+        ]),
+        ("Place right gate", "P", [run("voxel_place_stamp", plan)]),
+        ("Hide preview", "H", [run("voxel_show_stamp", "")]),
+        ("Cut left gate", "K", [stroke({"op": "remove", "cell": [-3, 4, -4]})]),
+        ("Undo stroke", "U", [run("voxel_history", "undo")]),
+        ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+        ("Fly out and return", "F", flight(False, 2.5)),
+    ]
+
+
 def lift_actions():
     def read(name, *args):
         return op("PluginRead", PLUGIN, name, *args)
@@ -191,7 +210,7 @@ def scanner():
     ]
 
 
-def flight(vertical):
+def flight(vertical, home=-0.5):
     def enable(kind, active):
         return {"type": kind, "property": "Enabled", "value": slot(int(active))}
 
@@ -209,7 +228,7 @@ def flight(vertical):
             [pitch(-7), glide(4, -0.5, 18, 112), wait(1), glide(3, 47.5, 11, 48),
              wait(1), glide(3, -0.5, 18, 112), wait(1), glide(4, -0.5, 4, 10)])
     return [enable("SetMotor", False), enable("SetController", False), *legs,
-            pitch(0), glide(0.5, -0.5, 2.08, 6.5), wait(0.5),
+            pitch(0), glide(0.5, home, 2.08, 6.5), wait(0.5),
             enable("SetController", True), enable("SetMotor", True)]
 
 
@@ -321,7 +340,7 @@ def make(process, args):
         "max_pages": 12, "pages_per_tick": 4, "stream_center": [-0.5, 2, 6.5],
         "render_distance": 32, "distant_chunks": args.far, "visual_lod": args.far > 0,
         "lighting": False, "ticks": False, "persistent": True, "save_slot": "dock",
-        "edits": [] if args.grove or args.markers or args.stamps else terrain(args.control),
+        "edits": [] if args.grove or args.gates or args.markers or args.stamps else terrain(args.control),
     }
     if not args.control:
         settings["block_set"] = "assets/blocks/dock.blockset"
@@ -332,13 +351,19 @@ def make(process, args):
                         "layer": "translucent", "fluid": {"rate": 4}}),
         ]
         settings["ticks"] = args.ticks
-    if args.grove:
-        world = folder / "assets/worlds/grove.blockgen"
+    if args.grove or args.gates:
+        graph = "gate.blockgen" if args.gates else "grove.blockgen"
+        world = folder / "assets/worlds" / graph
         world.parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(HERE / "grove.blockgen", world)
-        settings.update(preset="graph", worldgen_file="assets/worlds/grove.blockgen",
+        shutil.copyfile(HERE / graph, world)
+        settings.update(preset="graph", worldgen_file=f"assets/worlds/{graph}",
                         min_cell=[-128, -32, -128], size=[256, 64, 256], vertical_radius=1,
                         max_pages=24, seed=args.seed, save_slot="grove")
+        if args.gates:
+            asset = folder / "assets/stamps/gate.blockstamp"
+            asset.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(HERE / asset.name, asset)
+            settings.update(save_slot="gates", stream_center=[2.5, 2, 6.5])
     if args.stamps:
         arch = json.loads((HERE / "arch.json").read_text())
         asset = folder / "assets/stamps/arch.blockstamp"
@@ -411,6 +436,8 @@ def make(process, args):
     sh("rename-actor", actorId=actor, name="Walker")
     sh("apply-player-preset", actorId=actor, preset=f"{args.camera}-person-3d")
     spawn = [1.5, 2.08, 4.5] if args.lift else [-0.5, 2.08, 6.5]
+    if args.gates:
+        spawn[0] = 2.5
     sh("set-actor-placement", actorId=actor, placement={"position": spawn})
     sh("add-plugin-component", actorId=actor, component=f"{PLUGIN}/viewer", payload={})
     sh("select-actor", actorId=actor)
@@ -501,6 +528,8 @@ def make(process, args):
         ]
     if args.stamps:
         bindings = stamp_actions(sh, arch)
+    if args.gates:
+        bindings = gate_actions(sh)
     if args.lift:
         bindings = lift_actions()
     for index, (name, key, steps) in enumerate(bindings, 2):
@@ -535,7 +564,8 @@ def main():
     parser.add_argument("--name", default="Signed dock")
     parser.add_argument("--control", action="store_true", help="Use only legacy stock shapes")
     parser.add_argument("--grove", action="store_true", help="Generate a grove and gates from an editable terrain graph")
-    parser.add_argument("--seed", type=int, help="Set the grove seed (default 7)")
+    parser.add_argument("--gates", action="store_true", help="Compare a generated gate with a manual stamp")
+    parser.add_argument("--seed", type=int, help="Set the graph seed (default 7)")
     parser.add_argument("--lan", action="store_true", help="Add two guest seats and a shared placement")
     parser.add_argument("--survey", action="store_true", help="Fly across signed sections and return to the dock")
     parser.add_argument("--bridge", action="store_true", help="Send a courier across an editable bridge")
@@ -553,6 +583,9 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.gates and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
+                           args.scanner, args.survey, args.ticks, args.markers, args.stamps, args.lift)):
+        parser.error("Generated gates need their own project: omit other fixture modes")
     if args.lift and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
                           args.scanner, args.survey, args.ticks, args.markers, args.stamps)):
         parser.error("The lift needs its own project: omit other fixture modes")
@@ -564,8 +597,8 @@ def main():
         parser.error("The save test needs its own project: omit other fixture modes")
     if args.grove and (args.control or args.chart or args.lan or args.bridge or args.lighting or args.scanner):
         parser.error("Grove needs its own project: omit other fixture modes")
-    if args.seed is not None and (not args.grove or not -(2**31) <= args.seed < 2**31):
-        parser.error("Invalid seed: use --grove and a signed 32-bit integer")
+    if args.seed is not None and (not (args.grove or args.gates) or not -(2**31) <= args.seed < 2**31):
+        parser.error("Invalid seed: use --grove or --gates and a signed 32-bit integer")
     if args.seed is None:
         args.seed = 7
     if args.lan and args.control:

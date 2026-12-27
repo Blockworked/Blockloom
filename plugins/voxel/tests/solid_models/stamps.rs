@@ -298,3 +298,69 @@ fn editor_queries_reject_bad_coordinates_and_placements_that_cannot_be_replayed(
     );
     assert!(!root.join("native").exists());
 }
+
+#[test]
+fn portable_and_native_agree_on_generated_claims_and_an_edited_checkpoint() {
+    let temp = project();
+    let root = temp.path();
+    let graph = "assets/worlds/gate.blockgen";
+    let gate = "assets/stamps/gate.blockstamp";
+    for (file, contents) in [
+        (
+            graph,
+            include_str!("../../samples/signed-dock/gate.blockgen"),
+        ),
+        (
+            gate,
+            include_str!("../../samples/signed-dock/gate.blockstamp"),
+        ),
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let Some(mut guest) = portable(root) else {
+        return;
+    };
+    let native = native(root);
+    let mut both = |op: &str, args: Value| {
+        let answer = call(&native, op, args.clone());
+        let other = guest
+            .call_json(op, &args)
+            .unwrap_or_else(|e| panic!("{op}: {e}"));
+        assert_eq!(answer, other, "{op}");
+        answer
+    };
+    let settings = json!({
+        "seed":7,"preset":"graph","worldgen_file":graph,"block_set":"assets/blocks/dock.blockset",
+        "min_cell":[-32,0,-32],"size":[64,32,32],"streamed":true,"stream_center":[-1.,2.,-4.],
+        "stream_radius":1,"vertical_radius":0,"lighting":false,"ticks":false,"pages_per_tick":1
+    });
+    let start = json!({"resources":[{"type_id":"world","payload":settings}]});
+    let preview = both(
+        "worldgen.preview",
+        json!({
+            "$project":start,"view":"slice","x0":-4,"x1":9,"y0":0,"y1":7,"z":-4
+        }),
+    );
+    assert_eq!(preview["generation"]["plans"][0]["cleared"], 9);
+    both("world.start", start);
+    for _ in 0..8 {
+        if both("stream", json!({"x":-1,"y":2,"z":-4}))["pending"] == 0 {
+            break;
+        }
+    }
+    let corner = json!({"x":-3,"y":4,"z":-4});
+    assert_eq!(both("get", corner.clone())["material"], 41);
+    let receipt = both(
+        "edit_batch",
+        json!({"ops":[{"op":"remove","cell":[-3,4,-4]}]}),
+    );
+    assert_eq!(receipt["status"], "accepted");
+    let save = both("world.save", json!({}));
+    assert_eq!(save["state"]["version"], 11);
+    assert_eq!(save["state"]["worldgen"], preview["generator"]);
+    both("world.restore", save.clone());
+    assert_eq!(both("world.save", json!({})), save);
+    assert_eq!(both("get", corner)["material"], 0);
+}

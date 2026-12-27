@@ -98,6 +98,7 @@ const CHECKPOINT_VERSION_TRIP: u64 = 7;
 const CHECKPOINT_VERSION_SPILL: u64 = 8;
 const CHECKPOINT_VERSION_IDS: u64 = 9;
 const CHECKPOINT_VERSION_LEASE: u64 = 10;
+const CHECKPOINT_VERSION_STAMPS: u64 = 11;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -484,7 +485,9 @@ impl World {
 
     /// The generator id a checkpoint is held to: none over Highlands land.
     fn saved_worldgen(&self) -> Value {
-        if self.settings.preset == "infinite" {
+        if self.settings.preset == "infinite"
+            && !self.graph.as_ref().is_some_and(|graph| graph.has_stamps())
+        {
             return Value::Null;
         }
         self.worldgen_id()
@@ -508,8 +511,14 @@ impl World {
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "joints":self.saved_joints(),
             "ticks":self.ticks,"entities":self.entities});
-        if self.next_lease > 1 {
-            value["version"] = json!(CHECKPOINT_VERSION_LEASE);
+        let stamps = self.graph.as_ref().filter(|graph| graph.has_stamps());
+        if self.next_lease > 1 || stamps.is_some() {
+            if let Some(graph) = stamps {
+                value["version"] = json!(CHECKPOINT_VERSION_STAMPS);
+                value["stamps"] = json!(graph.stamp_files());
+            } else {
+                value["version"] = json!(CHECKPOINT_VERSION_LEASE);
+            }
             value["payload_version"] = json!(version);
             value["next_ids"] = json!(NextIds::live(self));
             value["next_lease"] = json!(self.next_lease);
@@ -613,7 +622,7 @@ fn decode_fragments(
 fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     let format = value["version"].as_u64().unwrap_or(0);
     let version = match (format, value.get("payload_version")) {
-        (CHECKPOINT_VERSION_IDS | CHECKPOINT_VERSION_LEASE, Some(v)) => v.as_u64().unwrap_or(0),
+        (CHECKPOINT_VERSION_IDS..=CHECKPOINT_VERSION_STAMPS, Some(v)) => v.as_u64().unwrap_or(0),
         (n, None) => n,
         _ => 0,
     };
@@ -651,11 +660,7 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     } else {
         &world.registry
     };
-    if value["worldgen"] != world.saved_worldgen() {
-        return Err(Error::new(
-            "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
-        ));
-    }
+    let graph = world.restored_graph(format, &value)?;
     let snapshot: grid::Snapshot = serde_json_from(value["grid"].clone()).map_err(Error::new)?;
     if snapshot.size != world.grid.size()
         || snapshot.min != world.grid.min()
@@ -687,7 +692,25 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
             "Incompatible voxel generator: restore the saved terrain settings and seed",
         ));
     }
-    let grid = Grid::restore_for(snapshot, world).map_err(Error::new)?;
+    let generated = if format == CHECKPOINT_VERSION_STAMPS {
+        match snapshot
+            .generator
+            .as_ref()
+            .map(|(preset, _)| preset.as_str())
+        {
+            Some("infinite") if seed != settings.seed => graph
+                .as_ref()
+                .map(|g| g.reseeded(seed, &|name| world.registry.state_id(name)))
+                .transpose()
+                .map_err(Error::new)?
+                .map(std::sync::Arc::new),
+            Some("infinite" | "graph") => graph.clone(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let grid = Grid::restore_generated(snapshot, world, generated).map_err(Error::new)?;
     if (version >= CHECKPOINT_VERSION_SOURCES && value["grid"]["next_source"].as_u64().is_none())
         || (version <= CHECKPOINT_VERSION_SOURCES
             && (version == CHECKPOINT_VERSION_SOURCES) != (grid.next_source_id() > 1))
@@ -738,6 +761,7 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     let (joints, _) = assembly::decode_joints(&assemblies, &value)?;
     Restored::check(
         (grid, table, seed, (ticks, entities), assemblies, joints),
+        graph,
         format,
         &value,
     )
@@ -2777,7 +2801,7 @@ impl Voxel {
         if !settings.worldgen_file.is_empty() {
             read_asset(host, &settings.worldgen_file)
                 .and_then(|text| {
-                    let prefabs = load_prefabs(host, &text)?;
+                    let prefabs = load_prefabs(host, &world, &text)?;
                     world.load_graph(&text, settings.seed, &prefabs)
                 })
                 .map_err(|why| {
@@ -2852,7 +2876,9 @@ impl Voxel {
                     data: (grid, fragments, seed, (ticks, entities), assemblies, joints),
                     ids,
                     next_lease,
+                    graph,
                 })) => {
+                    world.graph = graph;
                     world.seed = seed;
                     // A restored grid replaces what guests hold.
                     world.sync.reset();
@@ -3493,13 +3519,29 @@ fn read_bytes(host: &Host, path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The prefabs a `.blockgen` names, read from the project's files.
-fn load_prefabs(host: &Host, text: &str) -> Result<graphgen::prefab::Prefabs, String> {
-    graphgen::prefab::paths(text)
+fn load_prefabs(
+    host: &Host,
+    world: &World,
+    text: &str,
+) -> Result<graphgen::prefab::Prefabs, String> {
+    let paths = graphgen::prefab::paths(text);
+    let stamps = paths.iter().filter(|p| p.ends_with(".blockstamp")).count();
+    graphgen::prefab::pins::check_budget(stamps, 0)?;
+    let mut bytes = 0usize;
+    paths
         .into_iter()
         .map(|path| {
-            let prefab = read_bytes(host, &path)
-                .and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
-                .map_err(|why| format!("prefab {path}: {why}"))?;
+            let prefab = if path.ends_with(".blockstamp") {
+                edit::prefab_stamp(world, &path, |p| {
+                    let text = read_asset(host, p)?;
+                    bytes += text.len();
+                    graphgen::prefab::pins::check_budget(stamps, bytes)?;
+                    Ok(text)
+                })
+            } else {
+                read_bytes(host, &path).and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
+            }
+            .map_err(|why| format!("prefab {path}: {why}"))?;
             Ok((path, std::sync::Arc::new(prefab)))
         })
         .collect()
@@ -4784,7 +4826,7 @@ impl Plugin for Voxel {
                     }
                 };
                 let (text, source) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
-                let prefabs = load_prefabs(host, &text).map_err(Error::bad_argument)?;
+                let prefabs = load_prefabs(host, world, &text).map_err(Error::bad_argument)?;
                 let mut answer = graph_preview::answer(world, &text, &prefabs, &args)
                     .map_err(Error::bad_argument)?;
                 answer["source"] = source;
@@ -4826,7 +4868,7 @@ impl Plugin for Voxel {
                     graph_catalog::check(&text, &|name| registry.state_id(name).is_ok())
                         .unwrap_or_default()
                 );
-                let compiled = load_prefabs(host, &text)
+                let compiled = load_prefabs(host, world, &text)
                     .and_then(|prefabs| world.compile_graph(&text, world.seed, &prefabs));
                 match compiled {
                     Ok(graph) => {

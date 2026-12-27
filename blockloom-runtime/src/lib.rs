@@ -546,12 +546,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     edit::configure(app);
     workbench::register_presentation(app);
     api::build_engine_modules(app);
-    // Both of these only exist to talk to an editor, and a built game has
-    // none: no corner status, no handshake.
-    app.add_systems(
-        Startup,
-        (overlay::spawn, announce_ready).run_if(bridge::editor_attached),
-    );
+    app.add_systems(Startup, announce_ready.run_if(bridge::editor_attached));
     // Split each frame into fixed-step sim versus the rest, for the profiler.
     app.init_resource::<performance::SimSplit>()
         .add_systems(FixedFirst, performance::mark_step_start)
@@ -886,7 +881,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 overlay::update_speech_bubbles,
                 (
                     world::report_status.run_if(bridge::editor_attached),
-                    overlay::update_status.run_if(bridge::editor_attached),
+                    overlay::update_status,
                     ray_tracing::report_ray_tracing
                         .run_if(bridge::editor_attached)
                         .run_if(is_3d),

@@ -166,6 +166,8 @@ pub enum PilotOp {
 #[derive(Default)]
 pub struct PluginHost {
     pub loadout: Loadout,
+    /// Local start failures also need to reach players who have no run log.
+    pub(crate) start_error: Option<String>,
     pub meshes: Vec<MeshOp>,
     pub joints: Vec<JointOp>,
     pub pilots: Vec<PilotOp>,
@@ -291,6 +293,49 @@ enum Applied {
         plugin: String,
         command: blockloom_plugin_api::compute::GpuCommand,
     },
+}
+
+#[cfg(feature = "plugins")]
+fn start_error(outcomes: &[Outcome]) -> Option<String> {
+    outcomes.iter().enumerate().find_map(|(index, outcome)| {
+        let Outcome::Error { plugin, message } = outcome else {
+            return None;
+        };
+        let label = if plugin.is_empty() {
+            "Plugin"
+        } else {
+            plugin.as_str()
+        };
+        // The SDK logs the explanation just before returning the ABI status.
+        let detail = match outcomes[..index].last() {
+            Some(Outcome::Log {
+                plugin: owner,
+                level,
+                text,
+            }) if owner == plugin
+                && *level == blockloom_plugin_api::abi::LOG_ERROR
+                && !text.trim().is_empty()
+                && matches!(
+                    message.as_str(),
+                    "world.start: Error"
+                        | "world.start: BadArgument"
+                        | "world.start: Panicked"
+                        | "world.start: VersionMismatch"
+                ) =>
+            {
+                text
+            }
+            _ => message,
+        };
+        let line = format!("{label}\n{detail}");
+        if line.chars().count() <= 480 {
+            return Some(line);
+        }
+        // Keep the explanation at the front and the suggested fix at the end.
+        let head = line.char_indices().nth(300)?.0;
+        let tail = line.char_indices().rev().nth(175)?.0;
+        Some(format!("{} … {}", &line[..head], &line[tail..]))
+    })
 }
 
 #[cfg(feature = "plugins")]
@@ -683,6 +728,7 @@ pub fn scene_changed(engine: &mut Engine) {
         let outcomes = world
             .borrow_mut()
             .restart_scene(&|plugin| records_for(engine, plugin, false));
+        engine.plugins.start_error = start_error(&outcomes);
         engine.plugins.meshes.push(MeshOp::Clear);
         engine.plugins.joints.push(JointOp::Clear);
         engine.plugins.pilots.push(PilotOp::Clear);
@@ -824,6 +870,7 @@ pub(crate) fn call_workbench_op(
 pub(crate) fn install(engine: &mut Engine, mut world: WorldPlugins) {
     crate::mesh_installation::begin();
     let started = world.start(&|plugin| records_for(engine, plugin, false));
+    engine.plugins.start_error = start_error(&started);
     let world = Rc::new(RefCell::new(world));
     let reader = Rc::clone(&world);
     let guards_collision = engine.plugins.loadout.plugins.iter().any(|plugin| {
@@ -873,6 +920,7 @@ pub fn reload(engine: &mut Engine, old: &Loadout) {
             };
             world.reload(old, &engine.plugins.loadout, &records)
         };
+        engine.plugins.start_error = start_error(&outcomes);
         apply(engine, applied(outcomes));
         let mut lines = Vec::new();
         for id in &report.reloaded {
@@ -1031,6 +1079,7 @@ pub(crate) fn end_on_exit(mut exit: MessageReader<AppExit>, mut engine: NonSendM
 
 /// The run ends: tell the modules, then unload them.
 pub fn end(engine: &mut Engine) {
+    engine.plugins.start_error = None;
     #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.take() {
         // Reporters stop answering before the modules are told to stop.
@@ -1633,11 +1682,106 @@ mod tests {
         // A plugin the runtime doesn't link says so instead of loading.
         assert_eq!(world.plugins().collect::<Vec<_>>(), vec![ID]);
         install(&mut engine, world);
+        assert!(
+            engine
+                .plugins
+                .start_error
+                .as_deref()
+                .unwrap()
+                .contains("com.example.not-linked")
+        );
         let ops = &engine.plugins.meshes;
         let puts = ops.iter().filter(|op| matches!(op, MeshOp::Put { .. }));
         assert_eq!(puts.count(), 4);
         // The cave masks for those tiles ride along.
         assert!(ops.iter().any(|op| matches!(op, MeshOp::CullCells { .. })));
+        end(&mut engine);
+        assert!(engine.plugins.start_error.is_none());
+
+        let loadout = Loadout {
+            plugins: vec![linked(ID)],
+            ..Loadout::default()
+        };
+        engine.project.plugin_resources[0] = PluginRecord::new(
+            ID,
+            "world",
+            1,
+            json!({"preset":"flat","size":[32, 16, 32],"save_slot":"../bad"}),
+        );
+        install(&mut engine, WorldPlugins::load(&loadout, "0.0.1"));
+        let error = engine.plugins.start_error.as_deref().unwrap();
+        assert!(error.contains("slot"), "{error}");
+        end(&mut engine);
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn start_failure_reaches_the_local_view_without_an_editor_and_clears_on_retry() {
+        let mut app = App::new();
+        let (_, rx) = std::sync::mpsc::channel();
+        app.insert_non_send(Engine::new(rx, Mode::ThreeD))
+            .init_resource::<Assets<Font>>()
+            .add_systems(Update, crate::overlay::update_status);
+        let messages = |app: &mut App| {
+            app.update();
+            let w = app.world_mut();
+            w.query_filtered::<&Text, With<crate::overlay::OverlayText>>()
+                .iter(w)
+                .map(|t| t.0.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(messages(&mut app).is_empty());
+        let log = Outcome::Log {
+            plugin: "demo".into(),
+            level: blockloom_plugin_api::abi::LOG_ERROR,
+            text: "The plugin logged an error".into(),
+        };
+        assert!(start_error(std::slice::from_ref(&log)).is_none());
+        for owner in ["demo", "other"] {
+            let status = Outcome::Error {
+                plugin: owner.into(),
+                message: "world.start: Error".into(),
+            };
+            let outcomes = [
+                Outcome::Log {
+                    plugin: "demo".into(),
+                    level: blockloom_plugin_api::abi::LOG_ERROR,
+                    text: "Bad save: restore the old recipe".into(),
+                },
+                status,
+            ];
+            assert_eq!(
+                start_error(&outcomes).unwrap(),
+                if owner == "demo" {
+                    "demo\nBad save: restore the old recipe"
+                } else {
+                    "other\nworld.start: Error"
+                }
+            );
+        }
+        let fail = |app: &mut App, message| {
+            app.world_mut().non_send_mut::<Engine>().plugins.start_error =
+                start_error(&[Outcome::Error {
+                    plugin: "demo".into(),
+                    message,
+                }]);
+        };
+        fail(&mut app, "Save incompatible: choose another slot".into());
+        assert_eq!(
+            messages(&mut app),
+            ["demo\nSave incompatible: choose another slot"]
+        );
+        fail(
+            &mut app,
+            format!("Bad preset {}: restore the preset", "ñ".repeat(800)),
+        );
+        let shown = messages(&mut app);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].chars().count() <= 480);
+        assert!(shown[0].starts_with("demo\nBad preset "));
+        assert!(shown[0].ends_with(": restore the preset"));
+        end(&mut app.world_mut().non_send_mut::<Engine>());
+        assert!(messages(&mut app).is_empty());
     }
 
     /// A mob told to navigate on VOXEL ground walks round a wall the baked

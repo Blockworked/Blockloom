@@ -202,11 +202,26 @@ fn solid_converter_preserves_original_lines_on_any_failure() {
     }
 }
 
+fn portable(root: &Path) -> Option<PortableModule> {
+    let wasm = common::build_wasm()?;
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    Some(
+        PortableModule::load(
+            &fs::read(wasm).unwrap(),
+            &entry,
+            BTreeSet::from([Capability::ProjectStorage]),
+            services(root, "portable").for_plugin(ID),
+        )
+        .unwrap(),
+    )
+}
+
 #[test]
 fn solid_world_matches_portable_geometry_and_reload() {
-    let Some(wasm) = common::build_wasm() else {
-        return;
-    };
     let temp = project();
     let root = temp.path();
     let roof = root.join("assets/blocks/wedge.blockdef");
@@ -214,18 +229,9 @@ fn solid_world_matches_portable_geometry_and_reload() {
     def["emission"] = json!(2);
     fs::write(roof, def.to_string()).unwrap();
     convert(root).unwrap();
-    let entry = PortableEntry {
-        module: "portable/voxel.wasm".into(),
-        memory_limit_mib: 256,
-        call_limit_ms: 10000,
+    let Some(mut guest) = portable(root) else {
+        return;
     };
-    let mut guest = PortableModule::load(
-        &fs::read(wasm).unwrap(),
-        &entry,
-        BTreeSet::from([Capability::ProjectStorage]),
-        services(root, "portable").for_plugin(ID),
-    )
-    .unwrap();
     let player = native(root);
     for (op, args) in [
         ("world.start", start(root)),

@@ -128,6 +128,18 @@ Keep a selection within 1,024 cells, 256 cells per axis, 128 KiB of
 stamp text and the [stroke limits](voxel-edits.md). An unloaded write
 target cancels the entire operation. Run it on the authority.
 
+## Generate a copy
+
+A [structure piece](voxel-worldgen.md#selection-stamps) can use the same
+file, pivot and quarter turns as a manual placement. Give each facing a
+named state in the block set. A per-cell shape override works for manual
+edits only. The generator refuses it before sampling. Use a structure
+when empty cells must stay open. A prop can only fill space.
+
+A saved game keeps its original generated stamps even when you edit
+the source file. Manual placements still use the file you choose now.
+Start a separate save slot to try a changed generator.
+
 ## Module calls
 
 | Operation | Inputs | Output |

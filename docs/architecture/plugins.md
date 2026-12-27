@@ -596,6 +596,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   keep the larger lease counter. The saved copy switches the pilot's
   motor off while preserving its tuning, other drives and body motion.
   An active pilot and lease are never serialized.
+  A generator that uses selection stamps writes v11 with those counters
+  and the original stamp texts under `stamps`. `checkpoint.rs` rebuilds
+  the project recipe with the pinned choices and validates `worldgen`
+  before restoring the signed pages. This also pins a stamped graph over
+  Highlands. A world without stamps still saves in its earlier format.
   `assemble` moves only ticks in selected cells, leaving unselected ticks
   inside the box in place. Docking remaps any part ID that collides with an
   existing part in the world grid to a fresh world ID before the first
@@ -813,7 +818,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   on the surface; y-independent nodes are cached per column, columns per
   graph, and `Grid::set_graph` samples it for streamed pages.
   `graphgen/positions.rs` holds the positions trees that densities, props and
-  structures share, `graphgen/prefab.rs` the `.blockworld` prefabs they stamp.
+  structures share. `graphgen/prefab.rs` reads `.blockworld` prefabs and
+  `.blockstamp` choices. `edit/stamp/placement.rs` resolves both generated
+  and manual stamp offsets and named states. Only structures reserve air.
+  `graphgen/prefab/pins.rs` keeps the stable keys. `structures/budget.rs`
+  checks work per cubic page before sampling. `structures/report.rs`
+  collects claims only on the preview's own graph.
   Over Highlands land the graph fills the cells from `worldgen::LAND` up
   (`Grid::graph_from`), reseeded for the world being played, and
   `horizon/sky_mesh.rs` draws it far away from `graphgen/runs.rs` columns.

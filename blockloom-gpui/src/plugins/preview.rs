@@ -107,9 +107,50 @@ pub(super) fn caption(
     {
         return Err("The preview settings changed: run the preview again.".into());
     }
-    Ok(format!(
+    let mut caption = format!(
         "Last preview #{token}\n{label}\n{view}, {region}\nSeed {seed}, generator {generator}"
-    ))
+    );
+    if let Some(report) = generation(&answer["generation"]) {
+        caption.push('\n');
+        caption.push_str(&report);
+    }
+    Ok(caption)
+}
+
+fn generation(report: &Value) -> Option<String> {
+    let pages = report["pages"].as_u64()?;
+    let samples = report["samples"].as_u64()?;
+    let plans = report["plans"].as_array()?;
+    if plans.len() > 32 {
+        return None;
+    }
+    let mut result = format!("Pages {pages}, samples {samples}, plans {}", plans.len());
+    if report["truncated"] == true {
+        result.push_str(" (partial)");
+    }
+    let mut blocked = 0u64;
+    for plan in plans {
+        blocked = blocked.checked_add(plan["blocked_clears"].as_u64()?)?;
+    }
+    if blocked > 0 {
+        result.push_str(&format!("\nBlocked clears {blocked}"));
+    }
+    if let Some(p) = plans.iter().find(|p| p["sources"][0].is_object()) {
+        let source = &p["sources"][0];
+        let file = source["file"].as_str()?.rsplit('/').next()?;
+        let turns = source["turns"].as_u64()?;
+        if file.is_empty() || file.len() > 128 || file.chars().any(char::is_control) || turns > 3 {
+            return None;
+        }
+        let placed = p["placed"].as_u64()?;
+        let cleared = p["cleared"].as_u64()?;
+        let lost = p["blocked"].as_u64()?;
+        result.push_str(&format!(
+            "\n{file}, {}°\nPlan placed {placed}, cleared {cleared}, blocked {lost}",
+            turns * 90
+        ));
+    }
+    Some(result)
 }
 
 #[cfg(test)]
@@ -166,6 +207,29 @@ mod tests {
         assert_eq!(board_for(&panel, 1), Some("graph"));
         assert_eq!(preview_for(&panel, 2), Some(1));
         assert!(paired(&panel, 1) && paired(&panel, 2));
+    }
+
+    #[test]
+    fn graph_reports_show_the_sampled_work_and_blocked_openings() {
+        let mut report = json!({"pages":2,"samples":910,"plans":[
+            {"placed":14,"cleared":9,"blocked":0,"blocked_clears":0,
+             "sources":[{"file":"assets/stamps/gate.blockstamp","turns":1}]},
+            {"blocked_clears":6}
+        ],"truncated":true});
+        let shown = generation(&report).unwrap();
+        for detail in [
+            "Pages 2",
+            "samples 910",
+            "plans 2 (partial)",
+            "Blocked clears 6",
+            "gate.blockstamp, 90°",
+            "placed 14, cleared 9, blocked 0",
+        ] {
+            assert!(shown.contains(detail), "{shown}");
+        }
+        report["plans"][0]["sources"][0]["file"] = json!("bad\nlabel");
+        assert!(generation(&report).is_none());
+        assert!(generation(&Value::Null).is_none());
     }
 
     #[test]

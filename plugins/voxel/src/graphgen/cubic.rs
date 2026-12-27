@@ -316,6 +316,9 @@ impl Graph {
         let mut samples = 0u64;
         let mut canvas = Canvas::new([ox, oy, oz], [SECTION; 3], 1);
         let chests = self.fill(seed, &mut canvas, b, &mut samples);
+        if let Some(inspection) = &self.inspection {
+            inspection.lock().unwrap().generated(samples);
+        }
         Ok(Page {
             page,
             blocks: canvas.blocks,
