@@ -31,6 +31,12 @@ use std::path::{Path, PathBuf};
 /// dir, so scripts ride beside it and resolve the same way.
 const OWN_LIB: &str = "libblockloom_runtime.so";
 
+/// Keep the player versions readable by the NDK without loading target code.
+#[used]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".blockloom.abi")]
+pub static BLOCKLOOM_ANDROID_ABI: [u32; 4] = blockloom_core::android::PLAYER_ABI;
+
 /// The exporter checks this capability before shipping a multiplayer game.
 #[cfg(feature = "multiplayer")]
 #[unsafe(no_mangle)]

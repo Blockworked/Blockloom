@@ -70,16 +70,7 @@ pub fn step(text: &str) -> Result<(), String> {
 
 /// Drains both pipes while waiting, so long compiler output cannot block Cancel.
 pub fn output(command: &mut Command) -> io::Result<Output> {
-    // Pass signing credentials only to tools which explicitly request them.
-    for key in [
-        crate::android::STORE_PASS_ENV,
-        crate::android::KEY_PASS_ENV,
-        "BLOCKLOOM_PLAY_ACCESS_TOKEN",
-    ] {
-        if !command.get_envs().any(|(name, _)| name == key) {
-            command.env_remove(key);
-        }
-    }
+    crate::process::protect_signing_environment(command);
     let control = ACTIVE.with(|active| active.borrow().clone());
     let Some(control) = control else {
         return command.output();

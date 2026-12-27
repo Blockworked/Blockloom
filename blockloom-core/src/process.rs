@@ -18,15 +18,48 @@ pub fn editor_directory() -> Option<std::path::PathBuf> {
 }
 
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
-    let command = Command::new(program);
+    let mut command = Command::new(program);
+    protect_signing_environment(&mut command);
     #[cfg(windows)]
-    let command = {
-        let mut command = command;
+    {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW avoids stealing focus.
-        command
-    };
+    }
     command
+}
+
+/// Pass signing credentials only to the tools that explicitly request them.
+pub(crate) fn protect_signing_environment(command: &mut Command) {
+    for key in [
+        crate::android::STORE_PASS_ENV,
+        crate::android::KEY_PASS_ENV,
+        "BLOCKLOOM_PLAY_ACCESS_TOKEN",
+    ] {
+        if !command.get_envs().any(|(name, _)| name == key) {
+            command.env_remove(key);
+        }
+    }
+}
+
+#[test]
+fn background_tools_never_inherit_play_credentials() {
+    for command in [
+        background_command("adb"),
+        crate::script::rustc_command(),
+        crate::script::lang::tool_command("clang"),
+    ] {
+        for key in [
+            crate::android::STORE_PASS_ENV,
+            crate::android::KEY_PASS_ENV,
+            "BLOCKLOOM_PLAY_ACCESS_TOKEN",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value.is_none())
+            );
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

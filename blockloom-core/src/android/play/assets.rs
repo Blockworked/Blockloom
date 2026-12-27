@@ -81,6 +81,12 @@ impl Modules {
                 .last()
                 .is_none_or(|p| p.bytes + file.bytes > PACK_BYTES)
             {
+                if modules.packs.len() == 100 {
+                    return Err(
+                        "More than 100 Play asset packs: reduce or compress the game's media"
+                            .into(),
+                    );
+                }
                 modules.packs.push(Pack::default());
             }
             let pack = modules.packs.last_mut().unwrap();
@@ -88,6 +94,10 @@ impl Modules {
             pack.files.push(file);
         }
         Ok(modules)
+    }
+
+    pub fn has_packs(&self) -> bool {
+        !self.packs.is_empty()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -187,6 +197,13 @@ mod tests {
         assert_eq!(modules.packs[0].files[0].name, "assets/art/a.PNG");
         assert_eq!(modules.names().count(), 5);
         assert!(Modules::new(vec![file("music.wav", PACK_BYTES + 1)], true).is_err());
+    }
+
+    #[test]
+    fn rejects_a_game_that_exceeds_the_play_pack_limit() {
+        let files = |n| (0..n).map(|_| file("audio.ogg", PACK_BYTES)).collect();
+        assert_eq!(Modules::new(files(100), true).unwrap().packs.len(), 100);
+        assert!(Modules::new(files(101), true).is_err());
     }
 
     #[test]

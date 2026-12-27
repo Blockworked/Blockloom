@@ -170,7 +170,7 @@ pub fn symbolize(bundle: &Path, log: &Path) -> Result<String, String> {
         if lines.len() != frames.len() * 2 {
             return Err("Unexpected symbolizer output: check the Android NDK installation".into());
         }
-        for ((line, number, pc), pair) in frames.into_iter().zip(lines.chunks_exact(2)) {
+        for ((line, number, pc), pair) in frames.into_iter().zip(lines.as_chunks::<2>().0) {
             let function = if pair[0] == "??" {
                 "Unknown function"
             } else {

@@ -63,7 +63,15 @@ def check_bundle(result, package, network, abis, key, tally=None, c_script=False
     assert report["orientation"] == ("Landscape" if network else "Portrait")
     assert report["keepScreenOn"] == network and report["allowBackup"] is False
     assert report["abis"] == abis and report["nativePageSize"] == 16384
+    for name in ("scriptAbi", "logicAbi", "gamePack", "pluginAbi"):
+        assert report["playerVersions"][name] > 0
     assert report["verifiedSplits"] >= 2 and report["estimatedDownloadBytes"]["max"] > 0
+    base = report["estimatedBaseDownloadBytes"]
+    assert 0 < base["min"] <= base["max"]
+    if network:
+        assert base["max"] < report["estimatedDownloadBytes"]["max"]
+    else:
+        assert base == report["estimatedDownloadBytes"]
     assert report["permissions"] == (["android.permission.INTERNET"] if network else [])
     symbols = bundle.with_name("native-debug-symbols.zip")
     assert report["nativeDebugSymbolsSha256"] == digest(symbols)
@@ -436,6 +444,11 @@ def check(shell, players, root, serial=None, tally=None, peer=None, c_script=Fal
             script = """
 use blockloom::*;
 const WITH_TALLY: bool = __WITH_TALLY__;
+const _: () = {
+    assert!(option_env!("BLOCKLOOM_ANDROID_STORE_PASS").is_none());
+    assert!(option_env!("BLOCKLOOM_ANDROID_KEY_PASS").is_none());
+    assert!(option_env!("BLOCKLOOM_PLAY_ACCESS_TOKEN").is_none());
+};
 fn report(_msg: &std::ffi::CStr) {
     #[cfg(target_os = "android")]
     {

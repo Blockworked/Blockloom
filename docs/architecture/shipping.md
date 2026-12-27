@@ -431,14 +431,20 @@ its digest against the editor's release index. Engine plugins get a custom
 player through `project_runtime::build_for`.
 
 `android::native` checks the ELF machine, load alignment and runtime entry point
-for each ABI. It checks every direct dependency against the libraries in that
+for each ABI. The player's `.blockloom.abi` section records the script, compiled
+logic, game pack and plugin versions. The exporter reads them with the NDK
+and rejects mismatches before signing, even on the same editor version.
+It checks every direct dependency against the libraries in that
 ABI and the NDK's public system library list at the minimum API level. It adds
 the matching C++ runtime when required. APK reuse checks the hashes of both
-outputs. `android::play` keeps crash symbols, signs the bundle with jarsigner and generates test splits
-with bundletool. It checks their signatures, alignment and contents before
-publishing the release folder. The local test splits use the debug key. The
-upload key stays outside the project, and the exported pack drops the signing
-path and alias on every platform. The report records the upload certificate's
+outputs. `android::play` keeps crash symbols, signs the bundle with jarsigner
+and generates test splits with bundletool. It checks their signatures,
+alignment and contents and measures the base module separately when the
+download includes asset packs. The local test splits use the debug key. The
+upload key stays outside the project. The exported pack drops the signing
+path and alias on every platform. Background tools and compilers discard
+inherited signing variables. The signer receives its passwords explicitly.
+The report records the upload certificate's
 SHA-256 and the release carries a public PEM. `android::listing` prepares
 non-destructive local store files and validates the phone artwork and text.
 Capture requires the selected game to hold focus before and after screencap.

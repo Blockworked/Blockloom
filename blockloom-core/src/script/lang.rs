@@ -260,7 +260,7 @@ pub fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn command_in(root: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(program);
+    let mut command = crate::process::background_command(program);
     let hub = hub_bin_dirs(root);
     if hub.is_empty() {
         return command;
@@ -478,8 +478,7 @@ fn run_guest_build(
     static NPX: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _npx = matches!(language, Language::TypeScript | Language::JavaScript)
         .then(|| NPX.lock().unwrap_or_else(|p| p.into_inner()));
-    let output = command
-        .output()
+    let output = crate::build_control::output(&mut command)
         .map_err(|e| format!("couldn't start the {} toolchain: {e}", language.name()))?;
     if output.status.success() {
         return Ok(());

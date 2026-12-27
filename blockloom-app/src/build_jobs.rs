@@ -62,6 +62,29 @@ struct Jobs {
 #[derive(Clone, Default)]
 pub(crate) struct BuildJobs(Arc<Mutex<Jobs>>);
 
+// Java prints startup notices and environment options on stderr. Keep the
+// current build step visible, and leave diagnostics in the tool result.
+fn progress_detail(line: String) -> String {
+    if [
+        "WARNING: A terminally deprecated method in sun.misc.Unsafe",
+        "WARNING: sun.misc.Unsafe::",
+        "WARNING: Please consider reporting this to the maintainers of",
+        "WARNING: A restricted method in java.lang.System",
+        "WARNING: java.lang.System::",
+        "WARNING: Use --enable-native-access",
+        "WARNING: Restricted methods will be blocked",
+        "Picked up JAVA_TOOL_OPTIONS:",
+        "Picked up _JAVA_OPTIONS:",
+        "NOTE: Picked up JDK_JAVA_OPTIONS:",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
+    {
+        return String::new();
+    }
+    line
+}
+
 impl BuildJobs {
     pub(crate) fn running(&self) -> Result<bool, String> {
         let jobs = self.0.lock().map_err(|e| e.to_string())?;
@@ -174,7 +197,7 @@ impl BuildJobs {
             if !step.is_empty() {
                 status.step = step;
             }
-            status.detail = detail;
+            status.detail = progress_detail(detail);
             if job.control.cancelled() {
                 status.step = "Cancelling...".into();
             }
@@ -290,6 +313,14 @@ mod tests {
             control: BuildControl::default(),
             worker: None,
         }
+    }
+
+    #[test]
+    fn progress_omits_java_startup_messages_but_keeps_build_warnings() {
+        assert!(progress_detail("WARNING: sun.misc.Unsafe::arrayBaseOffset".into()).is_empty());
+        assert!(progress_detail("Picked up JAVA_TOOL_OPTIONS: -Dkey=test".into()).is_empty());
+        let warning = "WARNING: Missing Android resource";
+        assert_eq!(progress_detail(warning.into()), warning);
     }
 
     #[test]

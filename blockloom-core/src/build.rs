@@ -4207,7 +4207,12 @@ mod tests {
         std::fs::create_dir_all(&metadata).unwrap();
         std::fs::write(metadata.join("system_libs.json"), "{}").unwrap();
         let reader = ndk_bin.join("llvm-readelf");
-        std::fs::write(&reader, "#!/bin/sh\necho 'Machine: AArch64\nType: DYN\nLOAD R E 0x4000\n1 ANativeActivity_onCreate'\n").unwrap();
+        let versions = android::PLAYER_ABI
+            .map(|v| format!("{:08x}", v.swap_bytes()))
+            .join(" ");
+        std::fs::write(&reader, format!(
+            "#!/bin/sh\ncat <<'EOF'\nMachine: AArch64\nType: DYN\nLOAD R E 0x4000\n1 ANativeActivity_onCreate\nHex dump of section '.blockloom.abi':\n0x00000488 {versions} ................\nEOF\n"
+        )).unwrap();
         std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o755)).unwrap();
         let strip = ndk_bin.join("llvm-strip");
         std::fs::write(&strip, "#!/bin/sh\ncp \"$4\" \"$3\"\n").unwrap();

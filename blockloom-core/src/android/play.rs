@@ -250,9 +250,7 @@ fn parse_certificate(text: &str) -> Result<(String, String), String> {
 pub struct ReleaseReport {
     pub bytes: u64,
     pub warnings: Vec<String>,
-    min: u64,
-    max: u64,
-    splits: usize,
+    delivery: SplitReport,
     symbols: Vec<String>,
     identifiers: std::collections::BTreeMap<String, String>,
     abis: Vec<String>,
@@ -285,6 +283,27 @@ pub struct Summary {
 pub struct Download {
     pub min: u64,
     pub max: u64,
+}
+
+struct SplitReport {
+    total: Download,
+    base: Download,
+    count: usize,
+}
+
+impl SplitReport {
+    fn warn(&self, warnings: &mut Vec<String>) {
+        let base = self.base.max;
+        let total = self.total.max;
+        if base > 500_000_000 {
+            warnings.push(format!("The base module download is estimated at {base} bytes: reduce the base below 500 MB or move media to Play asset packs."));
+        }
+        if total > 4_000_000_000 {
+            warnings.push(format!("The install download is estimated at {total} bytes: reduce the combined modules and install-time packs below 4 GB."));
+        } else if total > 200_000_000 && base <= 500_000_000 {
+            warnings.push(format!("Estimated download is {total} bytes. Play may warn users on mobile data. Check module sizes in Play Console."));
+        }
+    }
 }
 
 impl ReleaseReport {
@@ -322,9 +341,16 @@ impl ReleaseReport {
             "bundleBytes": self.bytes,
             "bundleSha256": digest(binary)?,
             "uploadCertificateSha256": upload_certificate(binary)?,
-            "estimatedDownloadBytes": {"min":self.min,"max":self.max},
-            "verifiedSplits": self.splits,
+            "estimatedDownloadBytes": self.delivery.total,
+            "estimatedBaseDownloadBytes": self.delivery.base,
+            "verifiedSplits": self.delivery.count,
             "nativePageSize": 16384,
+            "playerVersions": {
+                "scriptAbi": PLAYER_ABI[0],
+                "logicAbi": PLAYER_ABI[1],
+                "gamePack": PLAYER_ABI[2],
+                "pluginAbi": PLAYER_ABI[3],
+            },
             "nativeDebugSymbols": self.symbols,
             "nativeBuildIds": self.identifiers,
             "nativeDebugSymbolsSha256": if self.symbols.is_empty() {None} else {Some(digest(&binary.with_file_name("native-debug-symbols.zip"))?)},
@@ -485,7 +511,7 @@ fn delivery(
     tools: &ApkTools,
     libraries: &[(String, PathBuf)],
     modules: &assets::Modules,
-) -> Result<(u64, u64, usize), String> {
+) -> Result<SplitReport, String> {
     step("Generating and checking Google Play splits")?;
     let apks = work.join("test.apks");
     test_splits(jar, signed, tools, &apks)?;
@@ -525,15 +551,25 @@ fn delivery(
             needed.first().unwrap()
         ));
     }
-    let (min, max) = sizes(&bundletool(
-        jar,
-        &[
+    let estimate = |base: bool| -> Result<Download, String> {
+        let mut args = vec![
             "get-size".into(),
             "total".into(),
             format!("--apks={}", apks.display()),
-        ],
-    )?)?;
-    Ok((min, max, count))
+        ];
+        if base {
+            args.push("--modules=base".into());
+        }
+        let (min, max) = sizes(&bundletool(jar, &args)?)?;
+        Ok(Download { min, max })
+    };
+    let total = estimate(false)?;
+    let base = if modules.has_packs() {
+        estimate(true)?
+    } else {
+        total.clone()
+    };
+    Ok(SplitReport { total, base, count })
 }
 
 struct Libraries {
@@ -706,25 +742,19 @@ pub fn assemble(
                 .map_err(|_| format!("Missing crash metadata for {entry}: reinstall bundletool"))?;
         }
     }
-    let (min, max, splits) = delivery(&jar, &signed, work, tools, &files, &modules)?;
+    let delivery = delivery(&jar, &signed, work, tools, &files, &modules)?;
     let abis = files
         .iter()
         .map(|(abi, _)| abi.clone())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    if max > 4_000_000_000 || (packs.is_empty() && max > 500_000_000) {
-        warnings.push(format!("Estimated download is {max} bytes. Check the Play size limits and reduce the game's assets before publishing."));
-    } else if max > 200_000_000 {
-        warnings.push(format!("Estimated download is {max} bytes. Play may warn users on mobile data. Check module sizes in Play Console."));
-    }
+    delivery.warn(&mut warnings);
     let size = fs::metadata(&signed).map_err(|e| e.to_string())?.len();
     fs::rename(&signed, dest).map_err(|e| e.to_string())?;
     Ok(ReleaseReport {
         bytes: size,
-        min,
-        max,
-        splits,
+        delivery,
         symbols,
         identifiers,
         warnings,
@@ -778,6 +808,25 @@ mod tests {
         s.version_code = 5;
         s.key_alias = "AndroidDebugKey".into();
         assert!(check_settings(&s, ARM64_TRIPLE).is_err());
+    }
+
+    #[test]
+    fn base_module_and_install_time_limits_are_independent() {
+        let warnings = |base, total| {
+            let report = SplitReport {
+                base: Download { min: 1, max: base },
+                total: Download { min: 1, max: total },
+                count: 3,
+            };
+            let mut warnings = vec![];
+            report.warn(&mut warnings);
+            warnings.join("\n")
+        };
+        assert!(warnings(45_000_000, 60_000_000).is_empty());
+        assert!(warnings(500_000_000, 4_000_000_000).contains("mobile data"));
+        assert!(warnings(500_000_001, 800_000_000).contains("base module"));
+        assert!(warnings(400_000_000, 4_000_000_001).contains("4 GB"));
+        assert_eq!(warnings(500_000_001, 4_000_000_001).lines().count(), 2);
     }
 
     #[test]

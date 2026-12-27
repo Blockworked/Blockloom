@@ -51,6 +51,38 @@ impl Libraries {
     }
 }
 
+fn check_versions(text: &str, abi: &str) -> Result<(), String> {
+    let missing = || {
+        format!(
+            "Missing {abi} player versions: install the Android players for this editor or rebuild the runtime"
+        )
+    };
+    let row = text
+        .split_once("Hex dump of section '.blockloom.abi':")
+        .and_then(|(_, dump)| dump.trim_start().lines().next())
+        .ok_or_else(missing)?;
+    let mut words = row.split_whitespace().skip(1);
+    let names = [
+        "script ABI",
+        "compiled blocks ABI",
+        "game pack format",
+        "plugin ABI",
+    ];
+    for (name, expected) in names.into_iter().zip(super::PLAYER_ABI) {
+        // llvm-readelf prints bytes in file order. Both Android targets are little-endian.
+        let word = words.next().filter(|w| w.len() == 8).ok_or_else(missing)?;
+        let actual = u32::from_str_radix(word, 16)
+            .map_err(|_| missing())?
+            .swap_bytes();
+        if actual != expected {
+            return Err(format!(
+                "The {abi} player uses {name} {actual}, expected {expected}: install matching Android players or rebuild the runtime"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_player(text: &str, abi: &str, multiplayer: bool, headset: bool) -> Result<(), String> {
     let exports = |name| {
         text.lines().any(|line| {
@@ -74,7 +106,7 @@ fn check_player(text: &str, abi: &str, multiplayer: bool, headset: bool) -> Resu
             "The {abi} player lacks OpenXR: install the matching players or rebuild with the xr feature"
         ));
     }
-    Ok(())
+    check_versions(text, abi)
 }
 
 pub(crate) fn prepare(
@@ -108,16 +140,15 @@ pub(crate) fn prepare(
     }
     let mut needed = BTreeSet::new();
     for (abi, path) in files.iter() {
-        let text = run_tool(
-            &reader,
-            &[
-                "-hlWd".into(),
-                "--dyn-syms".into(),
-                path.display().to_string(),
-            ],
-        )?;
+        let player = path.file_name().is_some_and(|name| name == PLAYER);
+        let mut args = vec!["-hlWd".into(), "--dyn-syms".into()];
+        if player {
+            args.push("--hex-dump=.blockloom.abi".into());
+        }
+        args.push(path.display().to_string());
+        let text = run_tool(&reader, &args)?;
         inspect_headers(&text, abi).map_err(|e| format!("{}: {e}", path.display()))?;
-        if path.file_name().is_some_and(|name| name == PLAYER) {
+        if player {
             check_player(&text, abi, multiplayer, headset)?;
         }
         if libraries
@@ -221,11 +252,34 @@ mod tests {
 
     #[test]
     fn imports_cannot_masquerade_as_player_capabilities() {
-        let text = " 5 ANativeActivity_onCreate\n UND BLOCKLOOM_ANDROID_MULTIPLAYER";
-        assert!(check_player(text, "arm64-v8a", false, false).is_ok());
-        assert!(check_player(text, "arm64-v8a", true, false).is_err());
-        assert!(check_player(text, "arm64-v8a", false, true).is_err());
+        let text = format!(
+            " 5 ANativeActivity_onCreate\n UND BLOCKLOOM_ANDROID_MULTIPLAYER\n{}",
+            dump(super::super::PLAYER_ABI)
+        );
+        assert!(check_player(&text, "arm64-v8a", false, false).is_ok());
+        assert!(check_player(&text, "arm64-v8a", true, false).is_err());
+        assert!(check_player(&text, "arm64-v8a", false, true).is_err());
         assert!(check_player(" UND ANativeActivity_onCreate", "arm64-v8a", false, false).is_err());
+    }
+
+    fn dump(words: [u32; 4]) -> String {
+        let hex = words.map(|w| format!("{:08x}", w.swap_bytes())).join(" ");
+        format!("Hex dump of section '.blockloom.abi':\n0x00000488 {hex} ................")
+    }
+
+    #[test]
+    fn signing_refuses_older_players_even_when_the_package_version_matches() {
+        let abi = "x86_64";
+        assert!(check_versions("", abi).is_err());
+        assert!(
+            check_versions("Hex dump of section '.blockloom.abi':\n0x0 39000000", abi).is_err()
+        );
+        for index in 0..4 {
+            let mut old = super::super::PLAYER_ABI;
+            old[index] -= 1;
+            let error = check_versions(&dump(old), abi).unwrap_err();
+            assert!(error.contains("expected") && error.contains(abi), "{error}");
+        }
     }
 
     #[test]

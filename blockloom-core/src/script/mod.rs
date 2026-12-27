@@ -243,9 +243,9 @@ fn stamp_path(project_dir: &Path, relative: &str, target: Option<&str>) -> PathB
 /// does.
 pub fn rustc_command() -> Command {
     if let Some(bundled) = bundled_rustc() {
-        return Command::new(bundled);
+        return crate::process::background_command(bundled);
     }
-    let mut command = Command::new("rustc");
+    let mut command = crate::process::background_command("rustc");
     if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
         && let Some(root) = crate::android::workspace_root()
     {

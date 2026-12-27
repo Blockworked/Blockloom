@@ -119,6 +119,11 @@ also enables this automatically when staged assets reach 350 MB. Each pack
 holds up to 1.4 GB before compression. Code, game logic, plugins and the
 game pack stay in the base module.
 
+Blockloom checks each player's script, compiled block, game pack and plugin
+versions before it signs a build. If a check fails, reinstall the players
+for this editor. For a custom player, rebuild it from the same source as
+the editor and update any runtime library overrides.
+
 Enter the keystore password and, if different, the key password.
 **Remember passwords** is optional. On a trusted machine you can save them
 in Windows Credential Manager, macOS Keychain or Linux Secret Service
@@ -142,12 +147,14 @@ your records. Upload the **.aab** to Google Play.
 | `upload-certificate.pem` | Public upload certificate for comparison with Play Console. The report includes its SHA-256 fingerprint. |
 | `play-icon.png` | 512 by 512 listing icon to review |
 
-Blockloom checks ELF machine types and 16 KB load alignment, signs and
+Blockloom checks ELF machine types, native dependencies and 16 KB load alignment, signs and
 verifies the AAB with jarsigner, validates it with bundletool, generates
 splits, and checks their contents, signatures and ZIP alignment. Review
 warnings, especially missing symbols and downloads near the
 [Play size limits](https://support.google.com/googleplay/android-developer/answer/9859372).
-The estimate is local. Check the final download size in Play Console.
+The report estimates the compressed download for the base module (500 MB
+limit) and the full installation including asset packs (4 GB limit).
+Check the final download size in Play Console.
 Blockloom stages a new release before replacing an earlier export of the
 same version. Keep copies of all versions you submit.
 
@@ -338,8 +345,9 @@ python3 scripts/test-android-export.py --shell target/release/blockloom-shell \
   --device emulator-5554 --peer emulator-5556
 ```
 
-The optional `--xr` check exports the 3D VR co-op sample, verifies the
-loader in both ABI splits and checks the signature without installing it.
+The optional `--xr` check exports the 3D VR co-op sample as a Play bundle
+and a Quest APK. It checks the loader, permissions and signatures without
+installing either headset build.
 
 Package workflows build and index the Android players. To run the Linux
 signed export test in package CI, the repository owner can set the variable

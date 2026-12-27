@@ -33,6 +33,14 @@ pub const ARM64_TRIPLE: &str = "aarch64-linux-android";
 /// x86_64 emulator image, for the dev loop.
 pub const EMULATOR_TRIPLE: &str = "x86_64-linux-android";
 
+/// The four little-endian words in the Android player's .blockloom.abi section.
+pub const PLAYER_ABI: [u32; 4] = [
+    script::abi::ABI_VERSION,
+    crate::codegen::LOGIC_ABI_VERSION,
+    crate::pack::PACK_VERSION,
+    blockloom_plugin_api::versions::PLUGIN_ABI,
+];
+
 /// The one platform `sdkmanager` installs.
 pub const PLATFORM: &str = "android-36";
 /// The build-tools line matching that platform.
@@ -3771,8 +3779,7 @@ fn runtime_stamp_wanted(
 ) -> Result<String, String> {
     let toolchain = script::toolchain_version()?;
     Ok(format!(
-        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default {features} lib release {NATIVE_LINK_ARGS:?}\n",
-        abi_stamp(),
+        "runtime {PLAYER_ABI:?}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default {features} lib release {NATIVE_LINK_ARGS:?}\n",
         toolchain,
         linker.display(),
         ndk_revision(config),
@@ -3856,10 +3863,6 @@ fn runtime_sources_newer_than(so_mtime: std::time::SystemTime, root: &Path) -> b
         }
     }
     false
-}
-
-fn abi_stamp() -> u32 {
-    script::abi::ABI_VERSION
 }
 
 /// Compiles `blockloom-runtime` for `triple` (release, SDR-only feature
