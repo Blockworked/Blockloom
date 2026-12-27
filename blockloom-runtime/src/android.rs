@@ -248,10 +248,34 @@ pub fn register(app: &mut App) {
         );
     #[cfg(openxr)]
     if app.world().contains_resource::<crate::xr::Headset>() {
+        use bevy::render::{Render, RenderApp, RenderSystems};
         use bevy_mod_openxr::poll_events::OxrEventHandlerExt;
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            note_eye_frames
+                .after(RenderSystems::Render)
+                .before(bevy_mod_xr::session::XrRenderSystems::PostRender),
+        );
         app.init_resource::<HeadsetFocus>()
             .add_oxr_event_handler(note_focus)
             .add_systems(Update, pause_unworn);
+    }
+}
+
+// Count completed GPU work only for frames with both eye targets.
+#[cfg(openxr)]
+fn note_eye_frames(
+    queue: Res<bevy::render::renderer::RenderQueue>,
+    eyes: Query<&bevy::render::view::ViewTarget, With<bevy_mod_xr::camera::XrCamera>>,
+    mut frames: Local<u32>,
+) {
+    if *frames >= 1200 || eyes.iter().len() != 2 {
+        return;
+    }
+    *frames += 1;
+    let frame = *frames;
+    if matches!(frame, 1 | 60 | 300 | 600 | 1200) {
+        queue.on_submitted_work_done(move || info!("OpenXR: GPU completed stereo frame {frame}"));
     }
 }
 
@@ -263,6 +287,7 @@ struct HeadsetFocus(bool);
 #[cfg(openxr)]
 fn note_focus(event: bevy_mod_openxr::poll_events::OxrEventIn, mut focus: ResMut<HeadsetFocus>) {
     if let openxr::Event::SessionStateChanged(state) = *event {
+        info!("OpenXR session {:?}", state.state());
         focus.0 = state.state() == openxr::SessionState::FOCUSED;
     }
 }

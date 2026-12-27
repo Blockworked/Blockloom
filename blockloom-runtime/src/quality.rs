@@ -353,6 +353,9 @@ fn feedback(
         settings.auto_drop = false;
         settings.upscaler = Upscaler::Spatial;
     }
+    if cfg!(target_os = "android") && headset.is_some() {
+        standalone_budget(&mut settings);
+    }
     if let Some(ms) = headset.and_then(|headset| headset.frame_ms) {
         settings.target_ms = settings.target_ms.min(ms * HEADSET_SHARE);
     }
@@ -386,6 +389,13 @@ fn feedback(
     }
     if let Some(mut batches) = batches {
         batches.instance_threshold = 2;
+    }
+}
+
+// Bound both eye targets from the first frame, before timing feedback arrives.
+fn standalone_budget(settings: &mut Settings) {
+    if settings.dynamic_resolution && settings.preset == blockloom_core::quality::Quality::Low {
+        settings.resolution_scale = settings.resolution_scale.min(settings.min_scale.max(0.7));
     }
 }
 
@@ -1163,6 +1173,28 @@ mod tests {
                     "{msaa:?}: {off} values differ"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn standalone_caps_low_dynamic_quality_within_the_authored_range() {
+        use blockloom_core::quality::Quality;
+        for (dynamic, preset, max, min, expected) in [
+            (true, Quality::Low, 1.0, 0.5, 0.7),
+            (true, Quality::Low, 1.0, 0.8, 0.8),
+            (true, Quality::Low, 0.6, 0.5, 0.6),
+            (false, Quality::Low, 1.0, 0.5, 1.0),
+            (true, Quality::High, 1.0, 0.5, 1.0),
+        ] {
+            let mut settings = Settings {
+                preset,
+                dynamic_resolution: dynamic,
+                resolution_scale: max,
+                min_scale: min,
+                ..default()
+            };
+            standalone_budget(&mut settings);
+            assert_eq!(settings.resolution_scale, expected);
         }
     }
 

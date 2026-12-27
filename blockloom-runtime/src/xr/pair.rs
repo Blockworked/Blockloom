@@ -21,7 +21,12 @@ use super::BothSee;
 
 pub fn register(app: &mut App) {
     // For comparing the two.
-    let apart = std::env::var_os("BLOCKLOOM_XR_TWO_PASSES").is_some();
+    let apart =
+        cfg!(target_os = "android") || std::env::var_os("BLOCKLOOM_XR_TWO_PASSES").is_some();
+    register_views(app, apart);
+}
+
+pub(super) fn register_views(app: &mut App, apart: bool) {
     app.add_systems(
         PostUpdate,
         (pair.run_if(move || !apart), see_both)

@@ -24,6 +24,10 @@ pub struct Stage {
 
 impl Stage {
     pub fn new(msaa: Msaa) -> Self {
+        Self::with_renderer(msaa, false)
+    }
+
+    fn with_renderer(msaa: Msaa, standalone: bool) -> Self {
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -42,7 +46,12 @@ impl Stage {
         );
         app.register_required_components::<XrCamera, super::EyeCamera>();
         super::sun::register(&mut app);
-        super::pair::register(&mut app);
+        if standalone {
+            super::native::standalone_rendering(&mut app);
+            super::pair::register_views(&mut app, true);
+        } else {
+            super::pair::register(&mut app);
+        }
         super::edges::draw(&mut app);
         app.init_resource::<crate::quality::Scaling>();
         crate::quality::scale_drawing(&mut app);
@@ -192,4 +201,45 @@ fn furnish(app: &mut App) {
         },
         Transform::from_xyz(3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+}
+
+#[test]
+#[ignore = "needs a GPU or lavapipe"]
+fn standalone_eyes_keep_distinct_stable_pictures() {
+    use bevy::render::batching::gpu_preprocessing::GpuPreprocessingSupport;
+    let mut stage = Stage::with_renderer(Msaa::Off, true);
+    for eye in stage.eyes {
+        stage
+            .app
+            .world_mut()
+            .entity_mut(eye)
+            .remove::<bevy::camera::Hdr>();
+    }
+    stage
+        .app
+        .world_mut()
+        .resource_mut::<crate::quality::Scaling>()
+        .controller
+        .scale = 0.7;
+    let first = stage.draw();
+    assert!(!stage.draws_together());
+    let render = stage.app.sub_app(RenderApp).world();
+    assert!(!render.resource::<GpuPreprocessingSupport>().is_available());
+    assert!(differ(&first[0], &first[1], 8) > 5_000);
+    // Compare every readback. Sampling every twelfth frame misses alternating images.
+    let frames = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let counts = frames.clone();
+    stage.app.add_observer(move |event: On<ReadbackComplete>| {
+        let mut counts = counts.lock().unwrap();
+        let (baseline, count) = counts
+            .entry(event.entity)
+            .or_insert_with(|| (event.data.clone(), 0));
+        let changed = differ(baseline, &event.data, 2);
+        assert!(changed < 40, "{changed} values changed on frame {count}");
+        *count += 1;
+    });
+    stage.draw();
+    let frames = frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert!(frames.values().all(|(_, count)| *count >= 6));
 }

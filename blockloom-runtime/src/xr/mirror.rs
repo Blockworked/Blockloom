@@ -23,6 +23,10 @@ pub struct Mirrored;
 pub struct Mirror;
 
 pub fn register(app: &mut App) {
+    if cfg!(target_os = "android") {
+        app.add_systems(Last, skip_window);
+        return;
+    }
     app.add_systems(Last, show);
     if app.get_sub_app(RenderApp).is_none() {
         return;
@@ -36,6 +40,15 @@ pub fn register(app: &mut App) {
         .add_systems(RenderStartup, init)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
         .add_systems(Core2d, draw.after(Core2dSystems::MainPass));
+}
+
+// A standalone headset has no desktop mirror, even while the eyes start or stop.
+fn skip_window(mut worlds: Query<&mut Camera, With<WorldCamera>>) {
+    for mut world in &mut worlds {
+        if world.is_active {
+            world.is_active = false;
+        }
+    }
 }
 
 /// While an eye draws the game, its picture takes the window over from the
@@ -71,11 +84,8 @@ fn show(
         }
         return;
     };
-    // Nobody sees a standalone headset's window, and drawing it takes time
-    // from the eyes.
-    let seen = worn && cfg!(not(target_os = "android"));
-    if mirror.is_active != seen {
-        mirror.is_active = seen;
+    if mirror.is_active != worn {
+        mirror.is_active = worn;
     }
     if !same(&window, target) {
         *window = target.clone();
@@ -187,6 +197,28 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_skips_the_window_before_during_and_after_tracking() {
+        let mut app = App::new();
+        app.add_systems(Last, skip_window);
+        let world = app.world_mut().spawn((WorldCamera, Camera::default())).id();
+        app.update();
+        assert!(!app.world().get::<Camera>(world).unwrap().is_active);
+        let eye = app.world_mut().spawn((Mirrored, Camera::default())).id();
+        app.update();
+        assert!(app.world().get::<Camera>(eye).unwrap().is_active);
+        assert!(
+            app.world_mut()
+                .query::<&Mirror>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
+        app.world_mut().despawn(eye);
+        app.update();
+        assert!(!app.world().get::<Camera>(world).unwrap().is_active);
+    }
 
     #[test]
     fn the_window_shows_an_eye_only_while_one_draws() {

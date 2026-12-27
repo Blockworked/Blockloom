@@ -44,9 +44,19 @@ The build adds what such a headset asks for: its manifest rows
 for these) and Khronos's OpenXR loader, downloaded once from Maven Central and
 checked against its SHA-256. The game waits while the headset shows its own menu
 or is off the player's head, since its window never has focus, and draws nothing
-on that window. Android builds have no LAN multiplayer. A headset's own chip is
-much slower than a PC: start from the Low quality preset. None of this has run on
-a headset yet.
+on that window. Android builds have no LAN multiplayer.
+
+Standalone Android draws each eye separately and prepares mesh instances on
+the CPU. It runs simulation and rendering in sequence. These precautions follow
+a Vulkan GPU hang on Quest 3. The driver log did not identify a single cause.
+Start with Low quality and dynamic resolution. In that combination the working
+resolution is capped at 70% per axis within the project's minimum and maximum.
+The OpenXR output stays at the headset's requested size.
+
+For an unworn check, look in logcat for `OpenXR session FOCUSED` and
+`GPU completed stereo frame`. The last marker is at frame 1200. Check for
+session stops, stale frames and GPU faults too. A window recording can be black
+even while the eyes draw.
 
 ## How it draws
 
@@ -79,7 +89,7 @@ browser (see The browser's side).
   window: no motion blur, depth of field, vignette, chromatic aberration, grain,
   screen-space reflections or ambient occlusion. Temporal anti-aliasing, DLSS,
   ray tracing and planar water reflections are off too.
-- **The window shows the left eye** (`xr/mirror.rs`). While the headset draws,
+- **The desktop window shows the left eye** (`xr/mirror.rs`). While the headset draws,
   the world camera is switched off (`is_active`) and a 2D camera copies that
   eye's finished picture to the window, cut to its shape, so the scene is drawn
   twice and not three times. The world camera keeps its place: read it from
@@ -130,9 +140,9 @@ instancing), and the right eye's skip the meshes.
 - **The left eye keeps what either sees.** Its frustum goes round both
   (`BothSee`), for the CPU's culling and the GPU's. Each eye still has its own
   light clusters.
-- **Two passes are the fallback**, and the picture is the same: a browser, a GPU
-  without multiview, MSAA without `MULTISAMPLE_ARRAY` (D3D12), or a prepass a pass
-  for both has no place for (normals, motion vectors, deferred, GPU occlusion).
+- **Two passes** are used on standalone Android, in browsers and on GPUs
+  without multiview. MSAA without `MULTISAMPLE_ARRAY` (D3D12) and certain
+  prepasses (normals, motion vectors, deferred, GPU occlusion) also need them.
   `BLOCKLOOM_XR_TWO_PASSES=1` asks for them, to compare.
 - **Look out for whole textures.** A layer's view is fine anywhere, but copying
   the eye's main or depth *texture* has to say which layer (`StereoEye::layer`).

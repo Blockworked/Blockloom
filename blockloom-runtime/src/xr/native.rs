@@ -35,6 +35,9 @@ use std::path::PathBuf;
 /// Bevy's plugins with OpenXR making the GPU device, since the headset's
 /// runtime picks which GPU it can show.
 pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> bool {
+    // Keep OpenXR frame ownership on one loop on standalone Vulkan devices.
+    #[cfg(target_os = "android")]
+    let plugins = plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
     let plugins = bevy_mod_openxr::add_xr_plugins(plugins)
         .set(OxrInitPlugin {
             app_info: AppInfo {
@@ -58,7 +61,27 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> b
     *app.world().resource::<XrState>() != XrState::Unavailable
 }
 
+// The Quest 3 driver can hang with many indirect submissions outstanding.
+// Select CPU mesh preparation before plugin finish and again on device recovery.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn standalone_rendering(app: &mut App) {
+    use bevy::render::batching::gpu_preprocessing::{
+        GpuPreprocessingMode, GpuPreprocessingSupport,
+    };
+    use bevy::render::{RenderStartup, init_gpu_resource};
+    let cpu = GpuPreprocessingSupport {
+        max_supported_mode: GpuPreprocessingMode::None,
+    };
+    app.sub_app_mut(RenderApp).insert_resource(cpu).add_systems(
+        RenderStartup,
+        (move |mut support: ResMut<GpuPreprocessingSupport>| *support = cpu)
+            .after(init_gpu_resource::<GpuPreprocessingSupport>),
+    );
+}
+
 pub fn register(app: &mut App) {
+    #[cfg(target_os = "android")]
+    standalone_rendering(app);
     app.configure_sets(PostUpdate, super::Stood.after(update_views))
         .add_systems(XrSessionCreated, find_floor)
         .add_systems(PreUpdate, (note_pace, ask_what_is_hidden))
