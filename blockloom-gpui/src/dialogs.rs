@@ -446,12 +446,37 @@ impl Editor {
         }
     }
 
+    fn set_mix(&self, id: &str, expanded: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.dialog_editor() else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        let inputs = &self.inputs;
+        #[cfg(not(target_arch = "wasm32"))]
+        let inputs = &self.plugins.inputs;
+        inputs.set_mix(id, expanded);
+        let canvas = editor.read(cx).canvas.clone();
+        let palette = editor.read(cx).palette.clone();
+        canvas.update(cx, |c, cx| c.refresh_suggestions(cx));
+        palette.update(cx, |p, cx| {
+            p.invalidate_catalog();
+            cx.notify();
+        });
+    }
+
     pub(crate) fn canvas_dialog(
         &mut self,
         event: &CanvasEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let CanvasEvent::PieceActionRequested { action, at } = event
+            && let Some((_, expanded)) = crate::palette::mix_request(action)
+            && let Some(id) = at.instruction["id"].as_str()
+        {
+            self.set_mix(id, expanded, cx);
+            return true;
+        }
         let (CanvasEvent::Menu(menu), Some(editor)) = (event, self.dialog_editor()) else {
             return false;
         };
@@ -509,6 +534,12 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let PaletteEvent::Action(name) = event
+            && let Some((ty, expanded)) = crate::palette::mix_request(name)
+        {
+            self.set_mix(&format!("palette-{ty}"), expanded, cx);
+            return;
+        }
         let action = match event {
             // Remove the first-script hint while dragging over the empty canvas.
             PaletteEvent::DragStarted { .. }

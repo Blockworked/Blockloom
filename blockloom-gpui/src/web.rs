@@ -60,12 +60,14 @@ extern "C" {
 }
 
 struct Editor {
+    start_panel_hidden: bool,
     actors: Option<Entity<sidebar::Actors>>,
     layout: studio::Layout,
     interface: interface::Interface,
     state: Value,
     reported: Option<(bool, bool, bool)>,
     session: Session,
+    inputs: palette::Inputs,
     kit: Rc<Kit>,
     editor: Entity<StitchEditor>,
     modal: Option<dialogs::Modal>,
@@ -86,12 +88,15 @@ impl Editor {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let kit = frame::kit(cx, if is_studio() { studio_dark() } else { dark });
-        let registry = actor::registry();
-        let config = palette::config(
+        let inputs = palette::Inputs::default();
+        inputs.sync_web(session.project(), session.selection());
+        let registry = actor::registry_for(inputs.clone());
+        let mut config = palette::config(
             &registry,
             &actor.document,
             session.project().world.mode.is_3d(),
         );
+        inputs.prefill(&mut config);
         let palette =
             cx.new(|cx| StitchPalette::new(kit.clone(), registry.clone(), config, window, cx));
         let canvas = cx.new(|cx| {
@@ -103,6 +108,7 @@ impl Editor {
                 (32., 32.),
                 cx,
             );
+            canvas.set_wrap_rows(true);
             canvas.accessible_name = Some(format!("{} blocks", actor.name));
             canvas.set_menu_setup(blockstitch_view::menus::MenuSetup {
                 offer_clear: false,
@@ -130,6 +136,9 @@ impl Editor {
                         | CanvasEvent::PaletteDragEnded(_)
                         | CanvasEvent::PaletteDragCanceled
                 ) {
+                    if !matches!(event, CanvasEvent::PaletteDragMoved(_)) {
+                        cx.notify();
+                    }
                     return;
                 }
                 if let Some((cmd, args)) =
@@ -144,12 +153,14 @@ impl Editor {
         )
         .detach();
         let mut this = Self {
+            start_panel_hidden: false,
             actors: None,
             layout: Default::default(),
             interface: Default::default(),
             state: Value::Null,
             reported: None,
             session,
+            inputs,
             kit,
             editor,
             focus: cx.focus_handle(),
@@ -226,23 +237,31 @@ impl Editor {
         if let Ok(actor) = result.or_else(|_| self.session.canvas()) {
             let canvas = self.editor.read(cx).canvas.clone();
             let old = canvas.read(cx).document();
-            if actor.id != previous
+            let names_changed = self
+                .inputs
+                .sync_web(self.session.project(), self.session.selection());
+            if names_changed
+                || actor.id != previous
                 || old.definitions != actor.document.definitions
                 || old.variables != actor.document.variables
                 || old.list_editors != actor.document.list_editors
                 || old.dict_editors != actor.document.dict_editors
             {
-                let config = palette::config(
+                let mut config = palette::config(
                     &canvas.read(cx).registry(),
                     &actor.document,
                     self.session.project().world.mode.is_3d(),
                 );
+                self.inputs.prefill(&mut config);
                 self.editor
                     .read(cx)
                     .palette
                     .clone()
                     .update(cx, |palette, cx| {
                         palette.config = config;
+                        if names_changed {
+                            palette.invalidate_catalog();
+                        }
                         cx.notify();
                     });
             }
@@ -254,6 +273,7 @@ impl Editor {
                 .collect();
             canvas.update(cx, |canvas, _| canvas.set_commented(commented));
             if actor.id != previous {
+                self.start_panel_hidden = false;
                 self.editor
                     .update(cx, |editor, cx| editor.switch_document(actor.document, cx));
                 canvas.update(cx, |canvas, _| {
@@ -365,7 +385,7 @@ impl Render for Editor {
         let root = if embedded {
             root.child(self.studio_body(window, cx))
         } else {
-            root.child(self.standalone(cx))
+            root.child(self.standalone(panel as f32, cx))
         };
         root.children(self.modal.as_ref().map(|m| m.view.clone()))
             .children(self.error.as_ref().map(|message| {
@@ -382,7 +402,7 @@ impl Render for Editor {
 }
 
 impl Editor {
-    fn standalone(&self, cx: &Context<Self>) -> Div {
+    fn standalone(&self, palette: f32, cx: &Context<Self>) -> Div {
         let mut bar = div()
             .flex()
             .flex_none()
@@ -491,7 +511,14 @@ impl Editor {
                     .flex_1()
                     .min_h_0()
                     .bg(self.kit.c("canvas"))
-                    .child(self.editor.clone()),
+                    .child(self.editor.clone())
+                    .children(first_script::hint(
+                        self.editor.read(cx),
+                        &self.kit,
+                        palette,
+                        self.start_panel_hidden,
+                        cx,
+                    )),
             )
     }
 }

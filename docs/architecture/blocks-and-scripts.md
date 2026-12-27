@@ -2,6 +2,26 @@
 
 Declared block verbs, Rust and guest-language scripts, the sandbox, and blocks compiled to native code. Split out of `CLAUDE.md`; the index there lists every page.
 
+## Finding and configuring a block
+
+The desktop and web editors share the GPUI palette in
+`blockloom-gpui/src/palette.rs`. The exported rows in `palette.json` supply
+the labels, defaults and slot IDs. For a new built-in, add a description,
+search words and optional comma-separated aliases in `palette/guide.txt`.
+The vocabulary controls availability by dimension. A request like
+"move left" in `palette/goals.rs` resolves to a regular block and patches
+its initial inputs. Blockstitch keeps that draft separate from other
+searches and the category draft. No new instruction type is saved.
+
+`palette/inputs.rs` derives choices from the actor and project. Discrete
+choices use stored keys and display labels. Open inputs accept suggestions,
+a typed value or a nested expression. Project resources come from
+`palette/assets.rs` on desktop and the Studio project on web. Rebuild
+suggestions when the project changes. The palette audit tests check the
+rows, choices and presets against the wire format in both dimensions.
+Run `node blockloom-gpui/check-blockwork-parity.mjs /path/to/Blockwork`
+to compare the shared rows after a catalog change.
+
 ## Block verbs
 
 `blockloom-core/src/verbs.rs` declares a block once: a `VerbSpec` with a
@@ -23,7 +43,13 @@ logic (through the generic sense read) and scripts (`READ_VERB` 76,
 read_text` and C has `BL_ACT_VERB`. The vocabulary (`blocks` in the shell,
 `blockloom://blocks` in MCP) lists them under `verbs`, and the palette draws
 them from the generated `builtinVerbs` table in `Blocks.qml` with the plugin
-block row builders (`tst_Verbs.qml`). The runtime acts on a statement by
+block row builders (`tst_Verbs.qml`). The desktop and web GPUI hosts also
+read verb names, purposes and choices directly from their specs. The
+first argument of a saved reporter is its selector. The corresponding
+palette draft omits the selector, so nested picker paths must account
+for that offset. The vocabulary exposes Turn and SetRotation in both
+dimensions. A flat draft uses Z and omits the axis selector.
+The runtime acts on a statement by
 name: `crate::verbs::calls(&effects, "name")` in a system of the module that
 owns it. So a new block is one row, one runtime system, and `BLESS=1 cargo
 test -p blockloom-core --test verbs`; no ABI constant. `logic::tests::

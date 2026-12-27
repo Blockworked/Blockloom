@@ -32,8 +32,8 @@ impl Kind {
 
     pub(in crate::sidebar::inspector) fn label(self) -> &'static str {
         match self {
-            Self::Controller => "Controller",
-            Self::Motor => "Motor",
+            Self::Controller => "Character controller",
+            Self::Motor => "Character motor",
             Self::Camera => "Camera",
             Self::PlayerCamera => "Player camera",
         }
@@ -113,6 +113,7 @@ impl Kind {
     pub(in crate::sidebar::inspector) fn form(self, spec: &Value, three_d: bool) -> PropertyForm {
         let mut fields = Vec::new();
         let mut values = spec.clone();
+        let distance = if three_d { "m" } else { "px" };
         for field in self.schema(three_d) {
             let key = field["name"].as_str().unwrap_or_default();
             let mut field = field.clone();
@@ -122,7 +123,7 @@ impl Kind {
                 "center" | "offset" | "up" | "dead_zone" => {
                     let label = match key {
                         "center" => "Centre",
-                        "offset" => "Eye",
+                        "offset" => "Offset",
                         "up" => "Up",
                         _ => "Dead zone",
                     };
@@ -134,9 +135,19 @@ impl Kind {
                     {
                         let path = format!("/{key}/{i}");
                         values[&path] = spec[key][i].clone();
-                        fields.push(json!({"name":path,"type":"number","ui":{"label":format!("{label} {axis}"),"advanced":key=="up"}}));
+                        let unit = if key == "up" { "" } else { distance };
+                        fields.push(json!({"name":path,"type":"number","ui":{"label":format!("{label} {axis}"),"unit":unit,"advanced":key=="up"}}));
                     }
                     continue;
+                }
+                "player" if self == Self::Motor => {
+                    field["type"] = "choice".into();
+                    field["options"] = json!((0..8).collect::<Vec<_>>());
+                    field["ui"]["option_labels"] = Value::Object(
+                        (0..8)
+                            .map(|i| (i.to_string(), format!("Player {}", i + 1).into()))
+                            .collect(),
+                    );
                 }
                 "layer" => {
                     field =
@@ -152,12 +163,17 @@ impl Kind {
                 "distance" if !three_d || spec["view"] != "ThirdPerson" => continue,
                 "distance" => field["min"] = json!(0.01),
                 "pitch" if !three_d || spec["view"] == "Follow" => continue,
+                "pitch" => field["ui"]["unit"] = "°".into(),
                 "fov" if !three_d => continue,
                 "fov" => {
-                    field["ui"]["label"] = "FOV (°)".into();
+                    field["ui"]["label"] = "Field of view".into();
+                    field["ui"]["unit"] = "°".into();
                     field["min"] = 1.into();
                     field["max"] = 179.into();
                 }
+                "step_offset" => field["ui"]["label"] = "Step height".into(),
+                "coyote_time" => field["ui"]["label"] = "Ledge grace".into(),
+                "jump_cut" => field["ui"]["label"] = "Jump release".into(),
                 "detect_collisions" => field["ui"]["label"] = "Collisions".into(),
                 "overlap_recovery" => field["ui"]["label"] = "Push out".into(),
                 "min_move_distance" => field["ui"]["label"] = "Min. move".into(),
@@ -168,10 +184,57 @@ impl Kind {
                 "look_ahead_smoothing" => field["ui"]["label"] = "Lead ease".into(),
                 _ => {}
             }
+            match key {
+                "radius"
+                | "height"
+                | "skin_width"
+                | "step_offset"
+                | "min_move_distance"
+                | "jump_height"
+                | "crouch_height"
+                | "ground_snap_distance"
+                | "distance" => field["ui"]["unit"] = distance.into(),
+                "walk_speed"
+                | "sprint_speed"
+                | "crouch_speed"
+                | "terminal_fall_speed"
+                | "slide_speed" => field["ui"]["unit"] = format!("{distance}/s").into(),
+                "ground_acceleration" | "ground_braking" | "air_acceleration" | "external_drag" => {
+                    field["ui"]["unit"] = format!("{distance}/s²").into()
+                }
+                _ => {}
+            }
+            super::super::label_choices(&mut field);
             fields.push(field);
         }
         let mut form = PropertyForm::new(fields, values);
-        form.label_width = 93.;
+        form.groups = match self {
+            Self::Controller => vec![
+                json!({"label":"Capsule and collisions","fields":["enabled","radius","height","detect_collisions","layer"]}),
+                json!({"label":"Contact tuning","collapsed":true,"fields":["slope_limit","step_offset","skin_width","min_move_distance","overlap_recovery","layer_overrides"]}),
+                json!({"label":"Capsule alignment","collapsed":true,"fields":["/center/0","/center/1","/center/2","/up/0","/up/1","/up/2"]}),
+            ],
+            Self::Motor => vec![
+                json!({"label":"Movement","fields":["enabled","owner","player","space","top_down","walk_speed","sprint_speed","crouch_speed"]}),
+                json!({"label":"Jumping","fields":["jump_height","max_jumps","gravity_scale"]}),
+                json!({"label":"Jump timing","collapsed":true,"fields":["coyote_time","jump_buffer","jump_cut"]}),
+                json!({"label":"Movement tuning","collapsed":true,"fields":["ground_acceleration","ground_braking","air_acceleration","air_control","turn_speed","terminal_fall_speed","ground_snap_distance","crouch_height","external_drag","normalize_input","slide_on_steep","slide_speed"]}),
+            ],
+            _ => Vec::new(),
+        };
+        if self == Self::Motor && !three_d && spec["top_down"] == true {
+            // The motor ignores gravity and jumping in this mode. Preserve
+            // the saved values so switching back restores the same tuning.
+            form.groups.retain(|group| {
+                if !matches!(group["label"].as_str(), Some("Jumping" | "Jump timing")) {
+                    return true;
+                }
+                let keys = group["fields"].as_array().unwrap();
+                form.fields.retain(|field| !keys.contains(&field["name"]));
+                false
+            });
+        }
+        form.label_width = 101.;
         form
     }
 }

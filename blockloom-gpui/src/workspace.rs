@@ -1210,7 +1210,13 @@ impl Editor {
                         }),
                 );
         };
-        let hint = crate::first_script::hint(editor.read(cx), kit, layout.palette as f32, cx);
+        let hint = crate::first_script::hint(
+            editor.read(cx),
+            kit,
+            layout.palette as f32,
+            self.start_panel_hidden,
+            cx,
+        );
         if layout.palette == 0. {
             return pane.child(editor.read(cx).canvas.clone()).children(hint);
         }

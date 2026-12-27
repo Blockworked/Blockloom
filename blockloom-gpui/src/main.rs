@@ -67,6 +67,7 @@ struct Editor {
     shortcuts: shortcuts::Shortcuts,
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
+    start_panel_hidden: bool,
     actors: Option<Entity<sidebar::Actors>>,
     inspector: Option<Entity<sidebar::Inspector>>,
     workspace: Workspace,
@@ -96,6 +97,7 @@ struct Editor {
     dirty: updates::Dirty,
     editor_3d: bool,
     plugins: palette::Plugins,
+    asset_choices: Option<Task<()>>,
     can_paste: bool,
     state: Value,
     error: Option<String>,
@@ -251,6 +253,7 @@ impl Editor {
                                 }
                             }
                             Some(backend::PanelReply::Assets(token, result)) => {
+                                this.refresh_asset_choices(cx);
                                 if let Some(panel) = &this.assets {
                                     panel.update(cx, |p, cx| p.receive(token, result, cx));
                                 }
@@ -312,6 +315,8 @@ impl Editor {
                             this.inspector = None;
                             this.dirty = updates::Dirty::all();
                             this.assets = None;
+                            this.plugins = Default::default();
+                            this.refresh_asset_choices(cx);
                             this.plugin_manager = None;
                             this.plugin_views.clear();
                             this.run_log = None;
@@ -364,6 +369,7 @@ impl Editor {
             appearance,
             reports: Default::default(),
             editor: None,
+            start_panel_hidden: false,
             actors: None,
             inspector: None,
             workspace: Default::default(),
@@ -392,6 +398,7 @@ impl Editor {
             dirty: Default::default(),
             editor_3d: false,
             plugins: Default::default(),
+            asset_choices: None,
             can_paste: false,
             commands,
             state: Value::Null,
@@ -403,6 +410,40 @@ impl Editor {
             Startup::NewForm | Startup::Library => {}
         }
         editor
+    }
+
+    fn refresh_choices(&self, cx: &mut Context<Self>) {
+        if let Some((_, editor)) = &self.editor {
+            let palette = editor.read(cx).palette.clone();
+            let canvas = editor.read(cx).canvas.clone();
+            palette.update(cx, |p, cx| {
+                p.invalidate_catalog();
+                cx.notify();
+            });
+            canvas.update(cx, |c, cx| c.refresh_suggestions(cx));
+        }
+    }
+
+    fn refresh_asset_choices(&mut self, cx: &mut Context<Self>) {
+        self.asset_choices = None;
+        let Some(dir) = self.state["project_path"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        let references = self.plugins.inputs.references();
+        self.asset_choices = Some(cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move { references.load(&dir) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugins.inputs.set_files(files) {
+                    this.refresh_choices(cx);
+                }
+            });
+        }));
     }
 
     fn sync_actor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,6 +468,11 @@ impl Editor {
         let mode_changed = std::mem::replace(&mut self.editor_3d, three_d) != three_d;
         if self.plugins.sync(&self.state["plugins"]["blocks"]) {
             self.editor = None;
+            self.refresh_asset_choices(cx);
+        }
+        let choices_changed = self.plugins.inputs.sync(&self.state["project"], &actor.id);
+        if self.plugins.inputs.files_changed() {
+            self.refresh_asset_choices(cx);
         }
         self.plugins.prepare(&mut actor.document);
         if let Some((id, editor)) = &mut self.editor {
@@ -434,7 +480,8 @@ impl Editor {
             let canvas = editor.read(cx).canvas.clone();
             let palette = editor.read(cx).palette.clone();
             let old = canvas.read(cx).document();
-            if mode_changed
+            if choices_changed
+                || mode_changed
                 || old.variables != actor.document.variables
                 || old.definitions != actor.document.definitions
                 || old.list_editors != actor.document.list_editors
@@ -445,6 +492,9 @@ impl Editor {
                         .config(&canvas.read(cx).registry(), &actor.document, three_d);
                 palette.update(cx, |p, cx| {
                     p.config = config;
+                    if choices_changed || mode_changed {
+                        p.invalidate_catalog();
+                    }
                     cx.notify();
                 });
             }
@@ -454,6 +504,7 @@ impl Editor {
                 canvas.set_commented(commented);
             });
             if changed_actor {
+                self.start_panel_hidden = false;
                 *id = actor.id;
                 editor.update(cx, |editor, cx| editor.switch_document(actor.document, cx));
                 canvas.update(cx, |canvas, _| {
@@ -481,6 +532,7 @@ impl Editor {
                 (32., 32.),
                 cx,
             );
+            canvas.set_wrap_rows(true);
             canvas.set_commented(commented);
             canvas.set_menu_setup(menu);
             canvas.accessible_name = Some(format!("{} blocks", actor.name));
@@ -533,6 +585,7 @@ impl Editor {
             },
         )
         .detach();
+        self.start_panel_hidden = false;
         self.editor = Some((actor.id, editor));
     }
 
@@ -984,6 +1037,20 @@ impl Render for Editor {
             self.sync_panel_hosts(window, cx);
             self.sync_detached_windows(cx);
             self.save_layout(cx);
+        }
+        if open
+            && self.workspace.code_shown()
+            && std::mem::take(&mut self.dirty.choices)
+            && !sync_canvas
+            && self.plugins.inputs.sync(
+                &self.state["project"],
+                self.state["selected_actor"].as_str().unwrap_or_default(),
+            )
+        {
+            if self.plugins.inputs.files_changed() {
+                self.refresh_asset_choices(cx);
+            }
+            self.refresh_choices(cx);
         }
         if sync_canvas {
             self.dirty.canvas = false;

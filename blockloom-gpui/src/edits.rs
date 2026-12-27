@@ -16,7 +16,7 @@ fn pixel(n: f64) -> i32 {
 }
 
 // Blockstitch writes all dropdown choices as text, including boolean switches.
-fn instruction_args(ins: &Value) -> Value {
+pub(crate) fn instruction_args(ins: &Value) -> Value {
     let mut ins = ins.clone();
     if ins["type"]
         .as_str()
@@ -40,7 +40,7 @@ fn instruction_args(ins: &Value) -> Value {
     ins
 }
 
-fn palette_value(value: &Value) -> Value {
+pub(crate) fn palette_value(value: &Value) -> Value {
     let mut value = value.clone();
     if let Some(name) = value["op"]
         .as_str()

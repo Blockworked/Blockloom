@@ -215,6 +215,7 @@ impl Editor {
                 editor,
                 &self.kit,
                 layout.palette,
+                self.start_panel_hidden,
                 cx,
             )));
         }

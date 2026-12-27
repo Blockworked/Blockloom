@@ -26,7 +26,10 @@ impl Fields<'_> {
         } else {
             json!(["Rect", "Circle", "Image", "Tilemap"])
         };
-        self.choice("/shape", "Shape", shapes);
+        let shape = self.field("/shape", "Shape", "choice");
+        shape["options"] = shapes;
+        shape["ui"]["option_labels"] =
+            json!({"Rect":"Rectangle","Cuboid":"Box","Tilemap":"Tile map"});
         let look = self.source;
         let model = look["shape"] == "Model";
         if look["path"].is_string() {
@@ -38,7 +41,15 @@ impl Fields<'_> {
             ("/animation", "Animation"),
         ] {
             if look.pointer(key).is_some() {
-                self.field(key, label, "string");
+                self.field(
+                    key,
+                    label,
+                    if key == "/animation" {
+                        "string"
+                    } else {
+                        "color"
+                    },
+                );
             }
         }
         for (key, label) in [
@@ -61,6 +72,7 @@ impl Fields<'_> {
             if look.pointer(key).is_some() {
                 let field = self.field(key, label, "number");
                 if !model {
+                    field["ui"]["unit"] = if three { "m" } else { "px" }.into();
                     field["min"] = json!(0.001);
                 }
             }
@@ -77,7 +89,7 @@ impl Fields<'_> {
         self.field("/casts_shadow", "Cast shadow", "bool");
         self.field("/glow", "Glow", "number")["min"] = json!(0);
         self.field("/outline_width", "Outline px", "number")["min"] = json!(0);
-        self.field("/outline_color", "Outline color", "string");
+        self.field("/outline_color", "Outline color", "color");
         self.field("/palette", "Palette", "string");
         self.field("/palette_index", "Palette row", "int")["min"] = json!(0);
         self.field("/slice", "9-slice", "bool");

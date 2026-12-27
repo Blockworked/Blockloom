@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc};
 
 pub struct Plugins {
+    pub inputs: super::Inputs,
     source: Value,
     registry: Rc<Registry>,
     palette: Config,
@@ -55,6 +56,23 @@ fn default_arg(slot: &Value, hat: bool) -> Value {
     }
 }
 
+fn choices(slot: &Value) -> Option<Vec<blockstitch_view::rows::Choice>> {
+    if slot["type"] != "choice" {
+        return None;
+    }
+    let values = slot["options"].as_array()?;
+    (!values.is_empty()).then(|| {
+        values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| blockstitch_view::rows::Choice {
+                value: s.into(),
+                label: s.into(),
+            })
+            .collect()
+    })
+}
+
 fn row(hat: bool) -> Row {
     Row {
         shape: hat.then_some(Shape::Header),
@@ -71,9 +89,11 @@ impl Default for Plugins {
 
 impl Plugins {
     fn new(source: &Value) -> Self {
+        let inputs = super::Inputs::default();
         let mut plugins = Self {
             source: source.clone(),
-            registry: crate::actor::registry(),
+            registry: crate::actor::registry_for(inputs.clone()),
+            inputs,
             palette: Config::default(),
             reporters: HashMap::new(),
         };
@@ -125,6 +145,7 @@ impl Plugins {
 
     pub fn config(&self, registry: &Registry, doc: &Document, three_d: bool) -> Config {
         let mut config = super::config(registry, doc, three_d);
+        self.inputs.prefill(&mut config);
         let extra = &self.palette;
         if !extra.sections.is_empty() {
             config.app_categories.push(Category {
@@ -141,6 +162,7 @@ impl Plugins {
             config
                 .extra_operators
                 .extend_from_slice(&extra.extra_operators);
+            super::guide::conditions(registry, &config);
         }
         config
     }
@@ -174,6 +196,9 @@ impl Plugins {
         }
 
         let registry = Rc::make_mut(&mut self.registry);
+        if let Some(help) = schema["description"].as_str().filter(|s| !s.is_empty()) {
+            registry.help.insert(key.clone(), help.into());
+        }
         if prefix == PLUGIN_READ {
             // An argument can only be edited once. Give repeated placeholders
             // one editable slot each, keeping all inputs in schema order.
@@ -193,7 +218,13 @@ impl Plugins {
                     suffix: words.pop().unwrap_or_default(),
                     infix: words,
                     result,
-                    enum_arg: None,
+                    enum_arg: order.iter().enumerate().find_map(|(index, &i)| {
+                        Some(blockstitch_view::rows::EnumArg {
+                            index,
+                            options: choices(&slots[i])?,
+                            source: None,
+                        })
+                    }),
                     pick_arg: None,
                     pick_op: None,
                 },
@@ -234,12 +265,18 @@ impl Plugins {
                         max_width: None,
                     }
                 } else {
-                    crate::actor::slot(
+                    let mut piece = crate::actor::slot(
                         &format!("PluginArg:{i}"),
                         "args",
                         slots[i]["type"] == "bool",
                         Some(i),
-                    )
+                    );
+                    if let Piece::Value { options, .. } = &mut piece
+                        && let Some(values) = choices(&slots[i])
+                    {
+                        *options = Some(blockstitch_view::rows::Options::List(values));
+                    }
+                    piece
                 });
             }
             let args: Vec<_> = slots.iter().map(|s| default_arg(s, hat)).collect();

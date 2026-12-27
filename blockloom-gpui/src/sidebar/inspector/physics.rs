@@ -1,12 +1,13 @@
 //! Physics edits replace a whole component. Keep the backend snapshot, including
 //! hidden axes and project-specific material data, until the next patch arrives.
 mod brain;
+mod layers;
 mod linked;
 pub(super) use linked::LinkKind;
 use linked::Linked;
 pub(super) use linked::parts;
 
-use super::{Command, Inspector, Kit, icon, player::Kind};
+use super::{Command, Inspector, Kit, player::Kind};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::{PropertyForm, shown};
 use gpui::{prelude::*, *};
@@ -54,8 +55,21 @@ impl Part {
             Self::Rigidbody(body) => rows.rigidbody(body, three_d),
             Self::Collider(c) => rows.collider(c, three_d),
         }
+        rows.fields.iter_mut().for_each(super::label_choices);
         let mut form = PropertyForm::new(rows.fields, rows.values);
         form.label_width = 91.;
+        form
+    }
+
+    fn inspector_form(&self, three_d: bool, layers: &[String], controller: bool) -> PropertyForm {
+        let mut form = self.named_form(three_d, layers);
+        if controller
+            && matches!(self, Self::Rigidbody(_))
+            && let Some(field) = form.fields.iter_mut().find(|f| f["name"] == "body_type")
+            && let Some(types) = field["options"].as_array_mut()
+        {
+            types.retain(|t| t != "Dynamic");
+        }
         form
     }
 
@@ -526,6 +540,7 @@ impl Rows {
 pub(super) struct Card {
     form: Entity<StitchPropertyForm>,
     expanded: bool,
+    layers_open: bool,
     _subscription: Subscription,
 }
 
@@ -545,20 +560,30 @@ impl Inspector {
             return;
         };
         let old = old.filter(|old| old.id == actor.id);
-        if old.is_some_and(|old| old.physics == actor.physics) {
+        if old
+            .is_some_and(|old| old.physics == actor.physics && old.layer_names == actor.layer_names)
+        {
             return;
         }
+        let controller = actor.has(Kind::Controller);
+        let make_form =
+            |part: &Part| part.inspector_form(self.three_d, &actor.layer_names, controller);
         let mut previous = std::mem::take(&mut self.cards);
+        let mut reveal = None;
         for component in &actor.physics {
             let key = component.key().to_owned();
             if let Some(old) = old
                 && let Some(card) = previous.remove(&key)
             {
-                if !old.physics.contains(component) {
-                    let update = component.form(self.three_d);
+                if !old.physics.contains(component)
+                    || old.layer_names != actor.layer_names
+                    || old.has(Kind::Controller) != controller
+                {
+                    let update = make_form(component);
                     card.form.update(cx, |f, cx| {
                         // Retain the user's expanded groups and any in-progress field edits.
                         f.form.fields = update.fields;
+                        f.form.groups = update.groups;
                         f.form.value = update.value;
                         cx.notify();
                     });
@@ -568,11 +593,8 @@ impl Inspector {
             }
             let form_width = (self.width - 24.).max(176.);
             let form = cx.new(|_| {
-                let form = StitchPropertyForm::new(
-                    self.kit.clone(),
-                    component.form(self.three_d),
-                    form_width,
-                );
+                let form =
+                    StitchPropertyForm::new(self.kit.clone(), make_form(component), form_width);
                 if matches!(component, Part::Linked(link) if link.kind == LinkKind::Brain) {
                     brain::with_actions(form, self.kit.clone())
                 } else {
@@ -583,6 +605,7 @@ impl Inspector {
                 let Some(actor) = &mut this.selected else {
                     return;
                 };
+                let controller = actor.has(Kind::Controller);
                 let Some(component) = actor.physics.iter_mut().find(|part| {
                     this.cards
                         .get(part.key())
@@ -598,23 +621,39 @@ impl Inspector {
                 // Publish the edit before that paint so a subsequent blur cannot
                 // send the old value while the backend patch is in flight.
                 *component = next;
-                let updated = component.form(this.three_d);
+                let updated =
+                    component.inspector_form(this.three_d, &actor.layer_names, controller);
                 form.update(cx, |view, cx| {
                     view.form.fields = updated.fields;
+                    view.form.groups = updated.groups;
                     view.form.value = updated.value;
                     cx.notify();
                 });
                 cx.emit(component.save(&actor.id));
                 cx.notify();
             });
+            if old.is_some() && reveal.is_none() {
+                reveal = Some(format!("physics-{key}"));
+            }
             self.cards.insert(
                 key,
                 Card {
                     form,
-                    expanded: !matches!(component, Part::Player(..)),
+                    expanded: old.is_some(),
+                    layers_open: false,
                     _subscription: subscription,
                 },
             );
+        }
+        if let Some(target) = reveal {
+            self.reveal_section(&target);
+        }
+    }
+
+    pub(super) fn open_physics(&mut self, key: &str) {
+        if let Some(card) = self.cards.get_mut(key) {
+            card.expanded = true;
+            self.reveal_section(&format!("physics-{key}"));
         }
     }
 
@@ -627,8 +666,6 @@ impl Inspector {
             return body;
         };
         let kit = &self.kit;
-        let hover = kit.c("hover");
-        let mut legacy = false;
 
         let mut count = 0;
         let mut constraints = 0;
@@ -646,10 +683,7 @@ impl Inspector {
                     link.label(constraints)
                 }
                 Part::Rigidbody(_) => "Rigidbody".to_owned(),
-                Part::Body(_) => {
-                    legacy = true;
-                    "Body".to_owned()
-                }
+                Part::Body(_) => "Physics body".to_owned(),
                 Part::Collider(c) => {
                     count += 1;
                     let name = c["name"].as_str().unwrap_or_default().trim();
@@ -660,65 +694,102 @@ impl Inspector {
                     }
                 }
             };
+            let needs_motor_removal =
+                matches!(component, Part::Player(Kind::Controller, _)) && actor.has(Kind::Motor);
             let remove = component.remove(&actor.id);
+            let glyph = match component {
+                Part::Linked(_) => "link",
+                Part::Player(Kind::Camera | Kind::PlayerCamera, _) => "camera",
+                Part::Player(..) => "user",
+                _ => "box",
+            };
             let header = div()
                 .flex_none()
                 .flex()
-                .gap_1()
                 .items_center()
-                .border_t_1()
-                .border_color(kit.c("borderSoft"))
-                .pt_1()
+                .bg(kit.c("panelRaised"))
                 .child(
-                    div()
-                        .id(SharedString::from(format!("physics-{key}")))
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .tab_index(0)
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .h(px(28.))
-                        .cursor_pointer()
-                        .rounded(px(5.))
-                        .hover(move |s| s.bg(hover))
-                        .child(icon(
-                            kit,
+                    self.section(
+                        &format!("physics-{key}"),
+                        label.clone(),
+                        glyph,
+                        card.expanded,
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(card) = this.cards.get_mut(&key) {
+                            card.expanded = !card.expanded;
                             if card.expanded {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                        ))
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(label.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(card) = this.cards.get_mut(&key) {
-                                card.expanded = !card.expanded;
-                                cx.notify();
+                                this.reveal_section(&format!("physics-{key}"));
                             }
-                        })),
+                            cx.notify();
+                        }
+                    })),
                 )
-                .when(card.expanded && self.components.is_some(), |row| {
-                    row.child(
-                        crate::workspace::tool(kit, "Remove component", "trash-2", false, false)
+                .when(
+                    card.expanded && self.components.is_some() && !needs_motor_removal,
+                    |row| {
+                        row.child(
+                            crate::workspace::tool(
+                                kit,
+                                "Remove component",
+                                "trash-2",
+                                false,
+                                false,
+                            )
                             .id(SharedString::from(format!("remove-{}", component.key())))
                             .aria_label(format!("Remove {label}"))
                             .tab_index(0)
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(remove.clone()))),
-                    )
-                });
+                        )
+                    },
+                );
             body = body.child(header);
             if !card.expanded {
                 continue;
             }
+            let help = match component {
+                Part::Player(Kind::Controller, _) if needs_motor_removal => {
+                    "The capsule bumps into walls and floors. Remove the character motor first to remove this controller."
+                }
+                Part::Player(Kind::Controller, _) => {
+                    "The capsule is the shape that bumps into walls and floors."
+                }
+                Part::Player(Kind::Motor, m) if m["owner"] == "Script" => {
+                    "Use motor blocks to steer, jump or stop this character."
+                }
+                Part::Player(Kind::Motor, m) if m["top_down"] == true => {
+                    "Top-down movement uses both axes. Turn it off to use gravity and jumping."
+                }
+                Part::Player(Kind::Motor, _) => {
+                    "Choose Script to use motor blocks. Set Max jumps to 2 for a double jump."
+                }
+                Part::Player(kind, _) => super::components::purpose(kind.tag()),
+                Part::Rigidbody(_) if actor.has(Kind::Controller) => {
+                    "The character controller moves this actor. Remove it to use a Dynamic body."
+                }
+                Part::Body(_) | Part::Rigidbody(_) => {
+                    "Static stays put. Dynamic reacts to gravity. Kinematic follows your movement blocks."
+                }
+                Part::Collider(_) => {
+                    "This shape detects contact. Use a trigger to sense overlaps without blocking movement."
+                }
+                _ => "",
+            };
+            if !help.is_empty() {
+                body = body.child(div().flex_none().text_color(kit.c("textDim")).child(help));
+            }
             body = body.child(div().flex_none().child(card.form.clone()));
+            if let Some(mask) = component.mask() {
+                body = body.child(self.layer_picker(
+                    component.key(),
+                    &actor.layer_names,
+                    mask,
+                    card.layers_open,
+                    cx,
+                ));
+            }
             if let Part::Linked(link) = component {
                 body = body.child(
                     div()
@@ -746,20 +817,18 @@ impl Inspector {
                     ));
                 }
             }
-        }
-        if legacy {
-            return body
-                .child(
-                    div().flex_none().text_color(kit.c("textDim")).child(
+            if matches!(component, Part::Body(_)) {
+                body = body
+                    .child(div().flex_none().text_color(kit.c("textDim")).child(
                         "Upgrade this actor to edit its Rigidbody and colliders separately.",
-                    ),
-                )
-                .child(action(
-                    kit,
-                    "Upgrade physics",
-                    ("migrate_physics", json!({"actorId":actor.id})),
-                    cx,
-                ));
+                    ))
+                    .child(action(
+                        kit,
+                        "Upgrade physics",
+                        ("migrate_physics", json!({"actorId":actor.id})),
+                        cx,
+                    ));
+            }
         }
         body
     }
@@ -778,7 +847,14 @@ fn additions(id: &str, three: bool, parts: &[Part]) -> Vec<(&'static str, Comman
         if parts.iter().any(|p| matches!(p, Part::Rigidbody(_))) {
             choices.push(("Constraint", LinkKind::Constraint.add(id, three)));
         } else {
-            choices.push(("Rigidbody", add(id, three, false)));
+            let mut command = add(id, three, false);
+            if parts
+                .iter()
+                .any(|p| matches!(p, Part::Player(Kind::Controller, _)))
+            {
+                command.1["rigidbody"]["body_type"] = "Kinematic".into();
+            }
+            choices.push(("Rigidbody", command));
         }
         choices.push(("Collider", add(id, three, true)));
     }
@@ -834,6 +910,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(labels(&[]), ["Rigidbody", "Collider", "Joint", "Brain"]);
+        let controller = Part::Player(super::Kind::Controller, json!({}));
+        let with_controller = super::additions("a", true, &[controller]);
+        assert_eq!(
+            with_controller[0].1.1["rigidbody"]["body_type"],
+            "Kinematic"
+        );
         assert_eq!(labels(&[Part::Body(json!({}))]), ["Joint", "Brain"]);
         assert_eq!(
             labels(&[Part::Rigidbody(json!({})), Part::Collider(json!({}))]),

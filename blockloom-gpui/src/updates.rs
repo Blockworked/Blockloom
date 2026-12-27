@@ -44,6 +44,7 @@ struct Actors {
 #[derive(Default)]
 pub struct Dirty {
     pub canvas: bool,
+    pub choices: bool,
     pub actors: bool,
     pub selection: bool,
     pub game: bool,
@@ -55,6 +56,7 @@ impl Dirty {
     pub fn all() -> Self {
         Self {
             canvas: true,
+            choices: true,
             actors: true,
             selection: true,
             game: true,
@@ -104,6 +106,10 @@ impl Dirty {
             state[key] = value;
         }
         for (key, value) in patch.project.set {
+            self.choices |= matches!(
+                key.as_str(),
+                "scenes" | "world" | "localization" | "settings"
+            );
             match key.as_str() {
                 "globals" | "global_lists" | "global_dicts" => self.canvas = true,
                 "active_scene" => self.actors = true,
@@ -124,6 +130,7 @@ impl Dirty {
         if set.is_empty() && order.is_none() && remove.is_empty() {
             return;
         }
+        self.choices = true;
         let selected = state["selected_actor"]
             .as_str()
             .unwrap_or_default()

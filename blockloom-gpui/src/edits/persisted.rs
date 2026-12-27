@@ -141,6 +141,28 @@ fn local_list_and_global_dict_keep_their_items_and_positions() {
 }
 
 #[test]
+fn add_a_start_event_to_an_action_then_undo_and_redo() {
+    isolated(|project| {
+        let id = project.run("add_strand", json!({
+            "x":27,"y":45, "instruction":{"id":"say","type":"Say","text":{"kind":"Text","value":"Go!"}}
+        }));
+        let find = |doc: Document| doc.strands.into_iter().find(|s| s["id"] == id).unwrap();
+        let original = find(project.doc());
+        project.run(
+            "add_instruction",
+            crate::first_script::start_on_play(id.as_str().unwrap()),
+        );
+        let started = find(project.doc());
+        assert_eq!(started["instructions"][0]["type"], "WhenStarted");
+        assert_eq!(started["instructions"][1], original["instructions"][0]);
+        project.run("undo", json!({}));
+        assert_eq!(find(project.doc()), original);
+        project.run("redo", json!({}));
+        assert_eq!(find(project.reopen()), started);
+    });
+}
+
+#[test]
 fn boolean_switch_and_nested_verbs_survive_reopen() {
     isolated(|project| {
         let registry = actor::registry();
