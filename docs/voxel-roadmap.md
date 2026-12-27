@@ -199,6 +199,29 @@ Fixed steps measured 1.23 ms p95 and 1.74 ms p99. This was a smoke test
 with an idle interval, camera movement and a jump. Use matched routes
 and a control before changing any distance defaults.
 
+### Reload after a stroke and during a spill
+
+```sh
+cargo test --locked -p blockloom-voxel --test live_world -- session::
+```
+
+The native plugin test uses a fresh disk store, two signed pages and
+two scheduled cells per tick. A brush builds a shelf and a channel.
+A carved socket holds a lamp and 96 wet subcells. Across x = 0 the
+lamp brightens the same 51 square units of exposed floor. A second
+stroke cuts the bridge and adds a source. It produces one region
+change. A drain using the wrong source ID leaves the bridge broken.
+
+Fresh modules rebuild from disk before the first water tick, during
+flow and after the drain and repair. Each checkpoint, mesh buffer,
+part and pocket matches the incremental world, as does the walking
+route. Only the run-local mesh and contents revision counters are
+excluded. The first 24 simulation checkpoints match tick by tick.
+At tick 60 the channel is dry and the separate pocket still holds
+96 wet subcells. This exercises native module storage and mesh
+publication. Physics installation and render uploads have separate
+checks.
+
 ## Saving a deck in motion
 
 The Signed dock M block uses a four-second kinematic round trip. A script

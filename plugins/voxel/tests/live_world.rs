@@ -1,4 +1,7 @@
 //! Checkpoints and streamed edits through the actual native plugin boundary.
+#[path = "live_world/session.rs"]
+mod session;
+
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{
     native::NativeModule,
