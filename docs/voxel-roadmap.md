@@ -16,12 +16,14 @@ and project settings when comparing a run with its control.
 | Installed project | Open a sealed project, edit it and reopen the exported game | [Player identity](#installed-player), [reload](#restoring-a-moving-structure-and-an-active-spill) |
 | Support | Cut near a walking player, then take away the floor | [Camera and capsule](#first-and-third-person-on-the-signed-dock), [Skyvault](#skyvault-floor) |
 | Block definitions | Author a corner, turn a ramp and pick through the empty space | [Shape panel](#block-shapes-panel), [surface queries](#surface-queries), [mesh costs](#cubes-and-data-defined-mesh-cost) |
+| Board game | Choose a priced route over a cubic world, cut a tile and replay | [Hex crossing](#hex-crossing) |
 | Game rules | Spend a building material or mine a tagged pillar | [Two games](#two-games-with-project-rules), [edit checks](#transaction-checks) |
 | Materials | Chip a repeating pattern, insert a part and back away | [Tiles and arrays](#tiled-textures-and-seeded-variation), [painted posts](#square-and-triangular-art) |
 | Distance | Fly past the tree and gate, remove them, return and reopen | [Handoffs](#visible-handoffs-in-the-exported-dock), [ranges](#stream-ranges), [moving bodies](#moving-bodies-at-distance) |
 | Authoring | Compare the generated gate with a rotated selection | [Graph stamps](#generated-and-hand-placed-gates), [GPUI](#capturing-and-placing-stamps-in-gpui) |
 | Simulation | Cut a bridge, move a light and spill water across an unloaded boundary | [Navigation](#navigation-after-a-cut), [light](#relighting), [water](#water-at-a-missing-page) |
 | Assemblies | Ride an editable deck, stall the motor and remove the obstruction | [Moving solids](#moving-custom-solids), [powered lift](#a-powered-lift-with-an-editable-deck) |
+| Walking | Stop a sliding foot, remove the floor and change the pilot | [Two runners](#two-runners-and-four-sliders) |
 | Multiplayer | Race two clients for one cell, replace the driver and restart | [LAN](#linux-export-and-rejoin), [dedicated server](#dedicated-linux-host) |
 
 The installed runs below used Linux x64. Separate native player processes
@@ -266,6 +268,27 @@ the player asked for matching definitions and preserved every byte on
 exit. Undoing both changes and saving restored the original bytes. Play
 resumed the cut wall. A new Hex post draft offered the free material 65
 and turned west without changing the saved block set.
+
+## Hex crossing
+
+The [finite board](../plugins/voxel/samples/hex-crossing/README.md) uses
+one bevelled model, a project script and the cubic world below the stones.
+It tests whether a game needs new world coordinates just to route a piece
+in six directions. The radius-four mask has 60 playable cells. The pure
+rules tests check 4,575 projection cases over three transforms, all
+start and goal pairs, blocked edges, a hole, revision changes and distinct
+equal-cost paths.
+
+In a 960 by 720 Linux build, dragging a selection changed the preview
+from three points to one. Releasing above the rock, leaving the board or
+closing help over a held pointer could not spend an old offer. In GPUI
+Play at 656 by 583, the next preview went around a two-point tile. The
+same save reopened at the flag in the standalone game. The five moves
+cost 1, 3, 3, 2 and 1. A copy with the wrong board version and one with
+a forged zero price both kept their original bytes after attempted edits.
+The exported gamepad test compares the entire journal using alternating
+7, 39, 18 and 25 ms input frames in a headless runtime. This is a local
+game with one player and a fixed camera.
 
 ## Surface queries
 
@@ -1278,6 +1301,104 @@ opened a copy, settled to level and reported no pilot. A new pilot
 could drive and dismount. The next checkpoint reserved lease 3.
 These steps exercised a local driver. The LAN ferry test above uses
 its own controls.
+
+## Two runners and four sliders
+
+The [walking workshop](../plugins/voxel/samples/signed-dock/README.md#walk-on-two-runners)
+has a wooden chassis, two carriages and two feet. A foot is one dynamic
+body with two rails, posts and a crossbar. The rails alternate so either
+foot can carry the load. Four limited sliders move the carriages along
+the chassis and the feet up and down. The game requests positions.
+Rapier determines where the five bodies land.
+
+The project reads the last solved positions and impulses. It waits
+for both feet to plant, lifts the first, advances it, transfers weight
+and brings the second forward. A landing needs three consecutive
+loaded readings. Each swing needs a supporting surface
+with the same identity and revision. Neither a speculative contact nor
+a wall with a horizontal normal qualifies. The game stops sending power
+on release, a lost stance, a stall or a missing pilot. The seat also
+cuts all four motors after twelve ticks without input.
+
+The sample builds the bodies first, then reads their IDs to join them
+and finally reads the joint IDs to bind the seat. A setup with all
+three steps in one tick produced five bodies and zero joints in Play.
+The long carriage travels 0.9 units either way. Restricting the rear
+guide to 0.025 units each way keeps the unpowered chassis over the foot.
+With two long guides the feet stayed at the stop but the chassis slid
+back 0.875 units. With the short guide in GPUI Play, it moved 0.014.
+
+In the Linux build, removing two trenches under the rear foot during
+a swing stopped the drive. A one-cell trench could leave a turned rail
+on the adjacent cell. Repair raises the rear foot while the front foot
+bears weight, checks the difference in height and then fills the floor.
+The rear foot settled at y = 1.000. After repair the chassis advanced
+1.583 units, then reversed 1.237. The position checks use saved poses
+after coasting with all four motors off.
+
+The same Linux player reopened the editor's blocked save with the first
+lease retired. The driver could only move after mounting again. Clearing
+the wall and stepping forward moved the chassis 1.27 units from its
+spawn. The VOXEL package and player hashes began with `e0f17831ac00`
+and `b15beba1a9ce` in both exports.
+
+The [guest controller test](../plugins/voxel/samples/signed-dock/README.md#share-the-walker)
+runs a dedicated host and two guest worlds in one headless process.
+A second mount failed while the first guest held the seat. A wall stalled
+the machine without a timeout. After clearing the wall, the host kicked
+the moving pilot and parked all four drives. Both guests saw five
+members after rejoin. A fresh lease went to the other actor, who reversed,
+released the controls and dismounted. Three runs passed with separate
+saves. Each guest has its own Bevy gamepad, including the idle returning
+guest. Without that idle pad, the test could sample one controller twice.
+
+### Native measurements
+
+Use the focused 3D runtime fixture at 60 Hz. The test drives the plugin
+directly and reads back the installed bodies after physics.
+
+```sh
+cargo test --locked -p blockloom-runtime --lib -- plugin_joints::voxel_integration_tests::stepper:: --include-ignored --nocapture --test-threads=1
+```
+
+With input every two, three and four ticks, three forward steps moved
+the chassis from x = 5.500 to 7.365, 7.369 and 7.389. Two reverse
+steps returned it to 6.185, 6.178 and 6.189 respectively. The test
+projects the five members' mass centres into the supporting foot's
+11 by 7 footprint, weighted by their installed masses. The minimum
+margin was 2.498 world units on the flat run. All six mid-step releases
+allowed a fresh start.
+
+The stop at x = 11 held both leading toes within 0.02 of the wall
+and limited chassis drift to 0.1 after five seconds without power.
+Removing it allowed a step to x = 6.111. Separate checks landed a foot
+on a 0.125 rise and tracked a contact in the local frame of a turning
+platform. Editing that platform
+invalidated the point. Removing the entire floor invalidated support
+before the next solve and the chassis dropped by more than one unit in
+32 ticks. Splitting a foot revoked the lease and disconnected the seat.
+The three surviving motors stayed off across restore.
+
+For the cost comparison, use the same command with a release build
+and `--config 'profile.release.package.blockloom-runtime.opt-level=0'`
+and `--config 'profile.release.package.blockloom-core.opt-level=0'`
+before the test separator. After a warmup, record 12 walking cycles.
+Replay the same positions and yaw with five kinematic bodies and no
+joints. The update timer excludes pilot commands, pose requests and
+trace capture. Each edit sample includes a material change on the
+chassis and two updates to reach the next collider sync. Physics covers
+the last sync through writeback. All times are headless milliseconds.
+
+| Case | Samples | Physics p50 / p95 / p99 | Update p50 / p95 / p99 |
+| --- | ---: | ---: | ---: |
+| Walk | 2,202 | 0.426 / 0.669 / 0.763 | 1.338 / 1.906 / 2.100 |
+| Replay | 2,202 | 0.176 / 0.204 / 0.225 | 0.667 / 0.760 / 0.866 |
+| Walk edit | 128 | 0.217 / 0.259 / 0.294 | 2.827 / 3.203 / 3.356 |
+| Replay edit | 128 | 0.190 / 0.216 / 0.224 | 2.321 / 2.488 / 2.578 |
+
+Other builds were running. The replay skips roll, pitch and all contact
+decisions. These measurements estimate the cost of this rig in one
+simulation. They do not establish a frame rate or a crowd size.
 
 ## Generated and hand-placed gates
 

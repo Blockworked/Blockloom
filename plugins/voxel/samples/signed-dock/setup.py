@@ -310,14 +310,13 @@ CREW_CONTROLS = {"Build lift": "select", "Clear overhead stop": "lefttrigger",
                  "Edit lift boards": "righttrigger"}
 
 
-def guest(walker, seat, x, color, lift):
+def guest(walker, seat, spawn, color, bindings, controls, column):
     player = copy.deepcopy(walker)
     player["id"] = uuid.uuid4().hex
     player["name"] = f"Walker {seat + 1}"
     player["components"] = [c for c in player["components"]
                             if c["component"] not in ("Camera", "PlayerCamera")]
     parts = {c["component"]: c for c in player["components"]}
-    spawn = [x, 2.08, 3.5 if lift else 6.5]
     parts["Place"]["placement"]["position"] = spawn
     parts["Look"]["visual"]["color"] = color
     parts["Render"]["visible"] = False
@@ -345,39 +344,55 @@ def guest(walker, seat, x, color, lift):
         on(740, "WhenPlayerLeaves", enable("SetMotor", False), enable("SetController", False),
            {"type": "SetVisible", "visible": False}),
     ]
-    if lift:
+    if bindings:
         suffix = f" P{seat + 1}"
-        for name, _, steps in lift_actions(suffix):
-            if name in PILOT_CONTROLS or (seat == 1 and name in CREW_CONTROLS):
-                player["strands"].append(on(400 * len(player["strands"]), "WhenActionPressed",
-                                             *steps, action=name + suffix))
+        for name, _, steps in bindings(suffix):
+            if name in controls:
+                x = column(name) if column else 0
+                item = on(0 if x else 400 * len(player["strands"]), "WhenActionPressed",
+                          *steps, action=name + suffix)
+                item["x"] = x
+                player["strands"].append(item)
     return player
 
 
-def add_seats(folder, actor, lift):
+def set_players(folder, actor, args):
     # The shell doesn't expose player copies of input actions. Edit only this new, closed project.
     file = folder / "project.blockloom"
     project = json.loads(file.read_text())
     actions = project["settings"]["input"]["actions"]
-    controls = {**PILOT_CONTROLS, **CREW_CONTROLS} if lift else {}
+    pilot, crew, bindings, column = {}, {}, None, None
+    spawns = [[-2.5, 2.08, 6.5], [1.5, 2.08, 6.5]]
+    if args.lift:
+        pilot, crew, bindings = PILOT_CONTROLS, CREW_CONTROLS, lift_actions
+        spawns = [[0.25, 2.08, 3.5], [2.75, 2.08, 3.5]]
+    if args.stepper:
+        import stepper
+        pilot, crew = stepper.PILOT_CONTROLS, stepper.CREW_CONTROLS
+        bindings, column = stepper.bindings, stepper.column
+        spawns = [[3.5, 8.08, 4.5], [7.5, 8.08, 4.5]]
+    controls = {**pilot, **crew}
     for action in actions:
-        if lift and action["name"] == "Fire":
-            # Reserve the right shoulder for deck edits. Keep the mouse action.
+        if controls and action["name"] == "Fire":
+            # Reserve the right shoulder for workshop edits. Keep the mouse action.
             action["bindings"] = [b for b in action["bindings"]
-                                  if b.get("button") != controls["Edit lift boards"]]
+                                  if b.get("button") != "righttrigger"]
         if action["name"] in controls:
             action["bindings"].append({"binding": "GamepadButton", "button": controls[action["name"]]})
+    if not args.lan:
+        file.write_text(json.dumps(project, indent=2) + "\n")
+        return
     gameplay = [a for a in actions if (a.get("map") == "Gameplay" or a["name"] == "Jump"
                                        or a["name"] in controls)
                 and not a.get("player")]
     for seat in (1, 2):
         for base in gameplay:
-            if lift and seat == 2 and base["name"] in CREW_CONTROLS:
+            if seat == 2 and base["name"] in crew:
                 continue
             action = copy.deepcopy(base)
             action.update(name=f"{base['name']} P{seat + 1}", player=seat)
-            for bindings in [action["bindings"], *action.get("composite", {}).values()]:
-                bindings[:] = [b for b in bindings if b["binding"].startswith("Gamepad")]
+            for buttons in [action["bindings"], *action.get("composite", {}).values()]:
+                buttons[:] = [b for b in buttons if b["binding"].startswith("Gamepad")]
             actions.append(action)
     if not any(a["name"] == "Interact P3" for a in actions):
         raise RuntimeError("Missing Interact action: create the sample with a player preset")
@@ -385,8 +400,10 @@ def add_seats(folder, actor, lift):
         data = json.loads(scene.read_text())
         walker = next((a for a in data["actors"] if a["id"] == actor), None)
         if walker:
-            data["actors"].extend([guest(walker, 1, 0.25 if lift else -2.5, "#5089E0", lift),
-                                   guest(walker, 2, 2.75 if lift else 1.5, "#EF8835", lift)])
+            data["actors"].extend([
+                guest(walker, 1, spawns[0], "#5089E0", bindings, controls, column),
+                guest(walker, 2, spawns[1], "#EF8835", bindings, pilot, column),
+            ])
             scene.write_text(json.dumps(data, indent=2) + "\n")
             file.write_text(json.dumps(project, indent=2) + "\n")
             return
@@ -507,13 +524,23 @@ def make(process, args):
             "set -3 1 1 roof[facing=south]",
             "set -3 1 2 wood",
         ])
+    if args.stepper:
+        import stepper
+        settings.update(stepper.floor())
     sh("set-plugin-resource", resource=f"{PLUGIN}/world", payload=settings)
     spawn = [1.5, 2.08, 4.5] if args.lift else [-0.5, 2.08, 6.5]
+    if args.stepper:
+        # Leave the driver's anchor and exit clear for a guest.
+        spawn = [5.5, 8.08, 3.45 if args.lan else 4.5]
     if args.gates:
         spawn[0] = 2.5
     if args.support:
         spawn[1] = 6.08
     actor = player(sh, folder, spawn, args.camera)
+    if args.stepper and args.camera == "third":
+        sh("set-actor-component", actorId=actor, name="Camera", component={
+            "component": "Camera", "camera": {"view": "ThirdPerson", "offset": [0, 0.15, 0],
+                                               "distance": 12, "pitch": 22, "fov": 82}})
     if args.inlay and args.camera == "first":
         # Keep the inspection camera's own shadow off the inlay.
         sh("set-actor-visible", actorId=actor, visible=False)
@@ -522,7 +549,8 @@ def make(process, args):
         add_script(sh, i, hat, *body)
 
     def strand(i, action, *body):
-        script(i, {"type": "WhenActionPressed", "action": action}, *body)
+        x = stepper.column(action) if args.stepper else 0
+        add_script(sh, 0 if x else i, {"type": "WhenActionPressed", "action": action}, *body, x=x)
 
     aim = [op("CameraPosition", a) for a in "XYZ"] + [op("CameraDirection", a) for a in "XYZ"] + [9]
     if args.control:
@@ -607,6 +635,8 @@ def make(process, args):
         bindings = gate_actions(sh)
     if args.lift:
         bindings = lift_actions()
+    if args.stepper:
+        bindings = stepper.actions(sh)
     if args.display:
         bindings = display_actions(sh, script)
     if args.support:
@@ -618,12 +648,13 @@ def make(process, args):
     if args.bridge:
         add_courier(sh, script)
         sh("select-actor", actorId=actor)
-    if args.lan:
+    if args.lan or args.stepper:
         sh("save-project")
         sh("close-project")
-        add_seats(folder, actor, args.lift)
+        set_players(folder, actor, args)
         sh("open-project", path=str(folder))
         sh("select-actor", actorId=actor)
+    if args.lan and not args.stepper:
         # Two seats can ask for one slot. Only the winning stroke lights its marker.
         for seat, shape, side in [(2, "corner[facing=west]", -1), (3, "roof[facing=east]", 1)]:
             strand(len(bindings) + seat, f"Interact P{seat}",
@@ -650,6 +681,7 @@ def main():
     parser.add_argument("--markers", action="store_true", help="Time a visible edit with 512 saved sections")
     parser.add_argument("--stamps", action="store_true", help="Preview and place a rotated arch across a seam")
     parser.add_argument("--lift", action="store_true", help="Build and ride a powered dockside lift")
+    parser.add_argument("--stepper", action="store_true", help="Pilot a five-body walker on two sliding feet")
     parser.add_argument("--display", action="store_true", help="Check collider and upload receipts at a seam")
     parser.add_argument("--support", action="store_true", help="Compare the camera and capsule during cuts")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
@@ -663,6 +695,11 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.stepper and any((args.control, args.grove, args.gates, args.chart, args.bridge,
+                             args.lighting, args.scanner, args.markers, args.lift, args.display, args.survey,
+                             args.support, args.stamps, args.ticks, args.far, args.simulation is not None,
+                             args.detail is not None, args.member_pixels is not None)):
+        parser.error("Stepper uses its own workshop: combine --stepper only with --camera and --lan")
     if args.support and any((args.control, args.grove, args.gates, args.chart, args.lan, args.bridge,
                              args.lighting, args.scanner, args.survey, args.ticks, args.markers,
                              args.stamps, args.lift, args.display)):

@@ -1,32 +1,14 @@
 //! Exercise the exported project's bindings through Bevy, a guest and the LAN host.
+use super::super::packed;
 use super::*;
 use bevy::input::gamepad::GamepadButton as Button;
-use std::path::PathBuf;
 
 fn controller(guest: &mut Guest) -> Entity {
-    let app = &mut guest.app;
-    app.init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<ButtonInput<MouseButton>>()
-        .init_resource::<bevy::input::touch::Touches>()
-        .add_message::<bevy::input::mouse::MouseMotion>()
-        .add_message::<bevy::window::WindowFocused>()
-        // Both clients share a thread. Refresh each pad before that client's fixed input sample.
-        .add_systems(PreUpdate, crate::world::publish_sensors);
-    let world = app.world_mut();
-    world.non_send_mut::<Engine>().window_focused = true;
-    world.spawn((Window::default(), bevy::window::PrimaryWindow));
-    world.spawn(Gamepad::default()).id()
+    packed::controller(&mut guest.app)
 }
 
 fn hold(guest: &mut Guest, pad: Entity, buttons: &[Button]) {
-    let mut gamepad = guest.app.world_mut().get_mut::<Gamepad>(pad).unwrap();
-    for button in Button::all() {
-        if buttons.contains(&button) {
-            gamepad.digital_mut().press(button);
-        } else {
-            gamepad.digital_mut().release(button);
-        }
-    }
+    packed::hold(&mut guest.app, pad, buttons);
 }
 
 #[track_caller]
@@ -56,19 +38,8 @@ fn pilot(host: &App) -> Value {
     query(host, "pilot_status", json!({}))
 }
 
-#[test]
-#[ignore = "needs a fresh signed-dock --lan --lift export and an empty BLOCKLOOM_DATA_DIR"]
-fn exported_guest_controllers_drive_and_release_one_lift() {
-    let directory = PathBuf::from(std::env::var_os("BLOCKLOOM_DATA_DIR").unwrap());
-    assert!(
-        !directory.as_os_str().is_empty()
-            && (!directory.exists() || directory.read_dir().unwrap().next().is_none())
-    );
-    let pack = PathBuf::from(std::env::var_os("BLOCKLOOM_DOCK_GAME").unwrap());
-    assert!(pack.join("game.pack").is_file());
-    crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
-    blockloom_core::value::register_blockloom_operators();
-    let launch = crate::player::Launch::player(&pack);
+fn workshop(path: &str, shoulder_action: &str) -> App {
+    let launch = packed::launch(path);
     let mut host = crate::lan::dedicated::host(launch.into_engine(), Mode::ThreeD, 60.);
     host.update();
     let e = host.world().non_send::<Engine>();
@@ -79,9 +50,16 @@ fn exported_guest_controllers_drive_and_release_one_lift() {
     let shoulder = blockloom_core::input::InputBinding::GamepadButton {
         button: "righttrigger".into(),
     };
-    assert!(action("Edit lift boards").bindings.contains(&shoulder));
+    assert!(action(shoulder_action).bindings.contains(&shoulder));
     assert!(!action("Fire").bindings.contains(&shoulder));
     open(&mut host);
+    host
+}
+
+#[test]
+#[ignore = "needs a fresh signed-dock --lan --lift export and an empty BLOCKLOOM_DATA_DIR"]
+fn exported_guest_controllers_drive_and_release_one_lift() {
+    let mut host = workshop("BLOCKLOOM_DOCK_GAME", "Edit lift boards");
     let mut guests = [Guest::join(&host), Guest::join(&host)];
     let a = controller(&mut guests[0]);
     let b = controller(&mut guests[1]);
@@ -141,5 +119,99 @@ fn exported_guest_controllers_drive_and_release_one_lift() {
     hold(&mut guests[1], b, &[]);
     advance(&mut host, &mut guests, |h| pilot(h)["timed_out"] == true);
     assert_eq!(pilot(&host)["mode"], "off");
+    crate::lan::close(&mut host.world_mut().non_send_mut::<Engine>());
+}
+
+#[test]
+#[ignore = "needs a fresh signed-dock --lan --stepper export and an empty BLOCKLOOM_DATA_DIR"]
+fn exported_walker_stops_at_a_wall_and_changes_pilots_over_lan() {
+    let mut host = workshop("BLOCKLOOM_STEPPER_GAME", "Block runner");
+    let mut guests = vec![Guest::join(&host)];
+    let a = controller(&mut guests[0]);
+    wait_for(&mut host, &mut guests, |gs| gs[0].ready());
+    let first = crate::lan::status(host.world().non_send::<Engine>()).guests[0];
+    guests.push(Guest::join(&host));
+    let b = controller(&mut guests[1]);
+    wait_for(&mut host, &mut guests, |gs| gs.iter().all(Guest::ready));
+
+    let x = |h: &App| {
+        query(h, "assemblies", json!({}))["assemblies"][0]["position"][0]
+            .as_f64()
+            .unwrap()
+    };
+    let parked = |h: &App| {
+        let live = query(h, "assembly_joints", json!({}));
+        let drives = live["joints"].as_array().unwrap();
+        drives.len() == 4
+            && drives.iter().all(|j| {
+                j["motor"]["mode"] == "off" && j["motor"]["max_force"].as_f64().unwrap() > 0.
+            })
+    };
+    hold(&mut guests[0], a, &[Button::Select]);
+    advance(&mut host, &mut guests, parked);
+    hold(&mut guests[0], a, &[Button::North, Button::RightTrigger]);
+    advance(&mut host, &mut guests, |h| pilot(h)["seated"] == true);
+    let driver = pilot(&host);
+    assert_eq!(driver["links"], json!([2, 3, 4]));
+    let actor_id = |name: &str| {
+        let e = host.world().non_send::<Engine>();
+        e.project
+            .actors
+            .iter()
+            .find(|actor| actor.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    assert_eq!(driver["actor"], actor_id("Walker 2"));
+    let second = actor_id("Walker 3");
+    hold(&mut guests[0], a, &[Button::RightTrigger2]);
+    hold(&mut guests[1], b, &[Button::North, Button::LeftTrigger2]);
+    advance(&mut host, &mut guests, |h| !parked(h));
+    advance(&mut host, &mut guests, parked);
+    let stopped = pilot(&host);
+    assert_eq!(stopped["actor"], driver["actor"]);
+    assert_eq!(stopped["lease"], driver["lease"]);
+    assert_eq!(stopped["timed_out"], false);
+    assert!((x(&host) - 5.5).abs() < 0.1);
+
+    hold(&mut guests[1], b, &[]);
+    hold(&mut guests[0], a, &[Button::LeftTrigger]);
+    let clear = stopped["tick"].as_u64().unwrap() + 18;
+    advance(&mut host, &mut guests, |h| {
+        pilot(h)["tick"].as_u64().unwrap() >= clear
+    });
+    hold(&mut guests[0], a, &[Button::RightTrigger2]);
+    advance(&mut host, &mut guests, |h| x(h) > 6.25);
+    assert!(!parked(&host));
+    crate::lan::kick(&mut host.world_mut().non_send_mut::<Engine>(), first);
+    guests.remove(0);
+    advance(&mut host, &mut guests, |h| {
+        parked(h) && pilot(h)["seated"] == false
+    });
+
+    guests.push(Guest::join(&host));
+    // Give the returning guest an idle pad so it cannot sample the other client's buttons.
+    controller(&mut guests[1]);
+    wait_for(&mut host, &mut guests, |gs| {
+        gs.iter_mut().all(|g| {
+            g.ready()
+                && g.member("assembly/1").is_some_and(|(_, _, p)| p.x > 6.)
+                && (2..=5).all(|id| g.member(&format!("assembly/{id}")).is_some())
+        })
+    });
+    hold(&mut guests[0], b, &[Button::North]);
+    advance(&mut host, &mut guests, |h| pilot(h)["seated"] == true);
+    let other = pilot(&host);
+    assert_eq!(other["actor"], second);
+    assert_ne!(other["lease"], driver["lease"]);
+    hold(&mut guests[0], b, &[Button::LeftTrigger2]);
+    let start = x(&host);
+    advance(&mut host, &mut guests, |h| x(h) < start - 0.55);
+    hold(&mut guests[0], b, &[]);
+    advance(&mut host, &mut guests, parked);
+    assert_eq!(pilot(&host)["timed_out"], false);
+    hold(&mut guests[0], b, &[Button::RightThumb]);
+    advance(&mut host, &mut guests, |h| pilot(h)["seated"] == false);
     crate::lan::close(&mut host.world_mut().non_send_mut::<Engine>());
 }

@@ -29,6 +29,29 @@ Use `--simulation 1 --detail 3 --far 6` to set the three
 explicitly. The dock is only 256 cells wide. Its edited sections always
 keep full geometry, even at the maximum `--far 256`.
 
+## Check a build against the project
+
+Keep the complete project folder, including the sealed local plugin
+and `plugins.lock`. For a second desktop platform, open a copy in the
+matching editor on that platform. Sync, build the runtime and use
+Build game. On Android the editor needs the matching source checkout
+in `BLOCKLOOM_ENGINE_SOURCE` as well as the SDK, NDK and Rust target.
+Use one ABI per APK for this check.
+
+```sh
+python3 check_export.py "$project" "$build_directory" --player "$installed_player"
+python3 check_export.py "$project" "$apk" --player "$project/.blockloom/runtime/bin/x86_64-linux-android/libblockloom_runtime.so"
+```
+
+On Windows run `py check_export.py "C:\Tests\Stepper" "C:\Builds\Stepper (Windows x64)"`.
+Pass the folder containing `game` and the application, or the APK
+itself. The check compares the project ID, actors and scripts, input
+bindings, world settings, adapter version and hash, sealed source files
+and packaged assets. It prints the target and the player SHA-256 after
+reading the executable header. Supply `--player` to verify that the build
+used the expected binary. Run the game on the target to check its view,
+controls and saved world.
+
 ## Generate a grove and two gates
 
 Add `--grove --name Grove` to the setup command. This creates a
@@ -390,6 +413,57 @@ distance between the two socket centres.
 python3 check_lift.py "$checkpoint" blocked
 python3 check_lift.py "$checkpoint" raised --edited --clear
 python3 check_lift.py "$checkpoint" level --edited --clear --retired
+```
+
+## Walk on two runners
+
+Add `--stepper --camera third --name Stepper` to the setup command.
+Start on the wooden chassis. Its two feet each have a pair of long
+wooden runners. Each foot can rise on its own carriage and slide along
+the chassis. The five bodies are dynamic. Open the Walker's blocks to
+change the stride, contact checks or controls in the project.
+
+1. Press **G** once to build the machine. Let it settle and press **P**
+   to take the seat. Hold **I** to move right. The leading foot lifts
+   while the other bears the load. When it lands, the rear foot lifts
+   and the chassis catches up. Release to turn off all four motors.
+   **J** reverses the direction. **O** leaves the seat.
+2. In a fresh save, press **F** before walking. The glowing stop at
+   x = 11 blocks the first foot. Hold **I**. A stalled swing stops
+   the drive. Release, clear the stop with **K** and try again.
+3. **T** cuts two trenches under the second foot. A lost support
+   or a change of its revision stops the stride. **M** shows the last
+   result. Release the control and stay seated. Press **U** to raise
+   the rear foot. The floor returns once the front foot is planted
+   and the rear foot is clear. Wait for the repair message before
+   starting another step.
+
+Use `check_stepper.py` with the saved `com.blockworked.voxel/voxel/stepper.json`.
+It checks the cells inside each member and their former locations, slider
+travel and alignment, seat links and that the saved drives are off.
+Use separate saves for the following two checks.
+
+```sh
+python3 check_stepper.py "$blocked" --wall --leases 1 --minimum -0.1 --maximum 0.1
+python3 check_stepper.py "$walked" --leases 1 --minimum 0.5
+```
+
+### Share the walker
+
+Add `--lan` to the stepper setup. Player 2 can build the walker with
+Select, place the stop with the right shoulder and clear it with the
+left. Both guests can try the seat with the top face button. Hold the
+right trigger to step forward or the left to reverse. Release to coast.
+Click the right stick to dismount. These controls also work for the
+local player in a single-player project.
+
+Use a fresh build with the same engine and plugin sources for this
+headless check. Set `BLOCKLOOM_STEPPER_GAME` to the exported `game`
+folder. Run from the repository root.
+
+```sh
+BLOCKLOOM_DATA_DIR="$(mktemp -d)" cargo test --locked -p blockloom-runtime --lib \
+    exported_walker_stops_at_a_wall -- --ignored --test-threads=1
 ```
 
 ## Share the dock

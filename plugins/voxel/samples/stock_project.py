@@ -67,8 +67,8 @@ def player(sh, folder, spawn, camera):
     return actor
 
 
-def add_script(sh, index, hat, *body):
-    made = sh("add-strand", x=0, y=185 * index, instruction=hat)
+def add_script(sh, index, hat, *body, x=0):
+    made = sh("add-strand", x=x, y=185 * index, instruction=hat)
     sid = made["id"] if isinstance(made, dict) else made
     for i, instruction in enumerate(body, 1):
         sh("add-instruction", strandId=sid, path=[{"index": i, "slot": None}], instruction=instruction)
