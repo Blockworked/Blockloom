@@ -149,10 +149,14 @@ struct Trackers([openxr::HandTracker; 2]);
 fn follow_hands(
     mut commands: Commands,
     session: Res<OxrSession>,
+    instance: Res<OxrInstance>,
+    system: Res<OxrSystemId>,
     extensions: Option<Res<OxrEnabledExtensions>>,
 ) {
     commands.remove_resource::<Trackers>();
-    if !extensions.is_some_and(|on| on.ext_hand_tracking) {
+    if !extensions.is_some_and(|on| on.ext_hand_tracking)
+        || !instance.supports_hand_tracking(system.0).unwrap_or(false)
+    {
         return;
     }
     let track = |hand| session.create_hand_tracker(hand);

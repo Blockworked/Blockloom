@@ -247,10 +247,24 @@ pub fn register(app: &mut App) {
             ),
         );
     #[cfg(openxr)]
-    app.add_systems(
-        Update,
-        pause_unworn.run_if(resource_exists::<crate::xr::Headset>),
-    );
+    if app.world().contains_resource::<crate::xr::Headset>() {
+        use bevy_mod_openxr::poll_events::OxrEventHandlerExt;
+        app.init_resource::<HeadsetFocus>()
+            .add_oxr_event_handler(note_focus)
+            .add_systems(Update, pause_unworn);
+    }
+}
+
+// OpenXR keeps rendering behind the system menu even after input focus leaves.
+#[cfg(openxr)]
+#[derive(Resource, Default)]
+struct HeadsetFocus(bool);
+
+#[cfg(openxr)]
+fn note_focus(event: bevy_mod_openxr::poll_events::OxrEventIn, mut focus: ResMut<HeadsetFocus>) {
+    if let openxr::Event::SessionStateChanged(state) = *event {
+        focus.0 = state.state() == openxr::SessionState::FOCUSED;
+    }
 }
 
 /// The same for a headset's game, whose window never has the player's focus:
@@ -259,10 +273,10 @@ pub fn register(app: &mut App) {
 fn pause_unworn(
     mut engine: NonSendMut<crate::engine::Engine>,
     time: Res<Time<Fixed>>,
-    session: Res<bevy_mod_xr::session::XrState>,
+    focus: Res<HeadsetFocus>,
     mut state: ResMut<AutoPaused>,
 ) {
-    let playing = *session == bevy_mod_xr::session::XrState::Running;
+    let playing = focus.0;
     if !engine.running || playing != state.0 {
         return;
     }

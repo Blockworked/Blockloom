@@ -77,7 +77,8 @@ world answers `lock mouse` with `RuntimeMessage::PointerLock`; the view then
 locks the pointer while it has the keyboard - Wayland pointer constraints and
 relative pointer (the generated glue is vendored in `blockloom-qt/src/wayland/`),
 cursor warping on X11 - and forwards raw motion. Escape always releases it and
-a click takes it back.
+a click takes it back. While a headset drives the view, pointer lock stays
+off so the mirror window leaves the desktop cursor free.
 
 HDR frames can't go through the 8-bit ring or Qt's 8-bit window. On Wayland
 the view makes a subsurface *under* its window (`makePlane` in

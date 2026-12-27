@@ -385,7 +385,9 @@ Loom.
 ## Android devices and the emulator
 
 An Android build with VR headset on is for a standalone headset instead of a phone
-(see Running a game on a headset in `vr.md`).
+(see Running a game on a headset in `vr.md`). On a headset, Android auto-pause
+uses OpenXR input focus. A visible game behind the system menu stays paused.
+Regaining focus only resumes a game that lost focus while playing.
 
 The APK's libraries go in compressed and without their function names
 (`strip_native_libs`). To read a crash log, give `ndk-stack` the folder with the

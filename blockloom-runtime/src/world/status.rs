@@ -580,9 +580,11 @@ pub fn apply_cursor_lock(
     mut engine: NonSendMut<Engine>,
     effects: Res<PendingEffects>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut targets: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    let fenced = workbench.is_some_and(|w| w.is_fenced());
+    // The headset owns the view. Leave the mirror window's pointer free.
+    let fenced = headset.is_some() || workbench.is_some_and(|w| w.is_fenced());
     let wanted = engine.wants_cursor_locked && !fenced;
     if !engine.running {
         engine.wants_cursor_locked = false;
