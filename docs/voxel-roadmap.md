@@ -942,3 +942,43 @@ sealed player without compiling. Both passed the 50-cell check in
 The SHA-256 prefix of the sorted, compact JSON grid was
 `4411204d5d94d539` in both and in the independent in-game placement
 above. The project edits account for a different whole-save hash.
+
+## A powered lift with an editable deck
+
+Use the [Signed dock lift](../plugins/voxel/samples/signed-dock/README.md#ride-the-lift).
+Its chassis and deck start as 32 terrain cells. G promotes the deck to
+dynamic, marks two face sockets and creates a limited hinge. The motor,
+brake and driver seat are separate project actions.
+
+Two native regressions failed before the runtime fix. One submitted a
+joint while its promoted members were waiting for mesh sync. The other
+attached a hinge to bodies already touching. Old contact data held the
+second deck at 0.16 degrees. Both now pass, along with the long-idle
+start, reverse, removal of a separate stop, rider jump and walk-off,
+blocked dismount, split, stale input and restart cases. The runtime
+suite ran 28 joint tests. The assembly, sync and plugin checks also
+covered rotating the centre offset before inheriting point velocity,
+a stale endpoint with a missing partner and refusing a bearing edit.
+
+On Linux x64, stock GPUI Play and a fresh export used adapter
+`4c46c13d952d` and player `a0110d58a578`. Setup reused the installed
+player and export reported `compiled: false`. The checks below compare
+each complete saved file across the two runs. The socket gap rounded
+to 0.0000 m at every stop. The board edit advanced the deck revision
+from 2 to 3 and kept the incarnation, hinge and driver binding.
+
+| Action | Deck angle | Checkpoint SHA-256 prefix |
+| --- | ---: | --- |
+| Raise to the stop and try to remove the pin | 14.72° | `71b10fe72bb5` |
+| Fit the corner board at the stop | 14.72° | `99f8abfb8e0a` |
+| Clear the stop without issuing a new motor command | 45.00° | `abf044c0779c` |
+
+The export named the protected pin and refused the cut. Its final file
+still matched after closing. In a second check, GPUI mounted the driver,
+raised the deck and reported `blocked` at the limit. A checkpoint taken
+during that drive (`2957cdb54dfb`) recorded 30.85°, a nonzero angular
+velocity, the motor off and the next lease set to 2. The exported game
+opened a copy, settled to level and reported no pilot. A new pilot
+could drive and dismount. The next checkpoint reserved lease 3.
+These steps exercised a local driver. The LAN ferry test above uses
+its own controls.

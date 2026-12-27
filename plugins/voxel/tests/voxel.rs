@@ -49,7 +49,7 @@ fn blocks() -> Vec<LoadoutBlock> {
                 type_id: b.type_id.clone(),
                 op: op.clone(),
                 slots: b.slots.clone(),
-                wants_actor: false,
+                wants_actor: command.args.iter().any(|a| a.name == "actor"),
                 returns: b.returns.clone(),
             }
         })
@@ -143,7 +143,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 65);
+    assert_eq!(blocks().len(), 67);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -158,6 +158,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "surface_edit",
         "member_edit",
         "assembly_id",
+        "assembly_joint_id",
         "edit_batch",
         "capture_stamp",
         "preview_stamp",
@@ -1325,4 +1326,106 @@ fn assembly_reporter_and_local_stroke_bind_the_named_moving_deck() {
     assert_eq!(find(&mut world), 0);
     world.run_block(ID, "dock_voxel_assembly", &[json!(1)], "me");
     assert_eq!(find(&mut world), 2);
+}
+
+fn powered_lift(module: CodeModule) -> Value {
+    let mut world = hosted(module);
+    let settings = json!({"preset":"empty","size":[16,16,16],"lighting":false,"ticks":false,
+        "edits":["fill 0 2 0 3 2 3 stone", "fill 4 2 0 7 2 3 wood"]});
+    world.start(&resources(settings));
+    let run = |w: &mut WorldPlugins, block: &str, args: Value| {
+        let result = w.run_block(ID, block, args.as_array().unwrap(), "player");
+        assert!(
+            !result
+                .iter()
+                .any(|event| matches!(event, Outcome::Error { .. })),
+            "{block} {result:?}"
+        );
+        result
+    };
+    let joint = |w: &mut WorldPlugins| {
+        w.read(ID, "voxel_joint_id", &[json!("lift")], "player")
+            .unwrap()
+    };
+    assert_eq!(joint(&mut world), 0);
+    run(
+        &mut world,
+        "assemble_voxels",
+        json!([0, 2, 0, 3, 2, 3, "chassis", "kinematic"]),
+    );
+    run(
+        &mut world,
+        "assemble_voxels",
+        json!([4, 2, 0, 7, 2, 3, "deck", "kinematic"]),
+    );
+    run(
+        &mut world,
+        "set_voxel_assembly_authority",
+        json!([2.0, "dynamic"]),
+    );
+    run(
+        &mut world,
+        "voxel_face_socket",
+        json!([1.0, "base", "east", 3, 0, 2, 0, 0, 1]),
+    );
+    run(
+        &mut world,
+        "voxel_face_socket",
+        json!([2.0, "pin", "west", 0, 0, 2, 0, 0, 1]),
+    );
+    let joined = run(
+        &mut world,
+        "join_voxel_assembly",
+        json!([2.0, "pin", 1.0, "base", "lift", "hinge", 0, 45]),
+    );
+    assert!(joined.iter().any(|o| matches!(
+        o,
+        Outcome::Effect {
+            effect: Effect::MeshJoint(_),
+            ..
+        }
+    )));
+    assert_eq!(joint(&mut world), 1);
+    run(
+        &mut world,
+        "drive_voxel_joint",
+        json!([1.0, "velocity", 36, 2000000, 100, 1000000, true]),
+    );
+    run(
+        &mut world,
+        "add_voxel_assembly_seat",
+        json!([2.0, "driver", 1, 0, 3, 1.0, 36, 0, 0.1, 2.5]),
+    );
+    run(
+        &mut world,
+        "edit_voxel_assembly",
+        json!([2, 0, 0, 0, "stone"]),
+    );
+    let saved = world.query(ID, "world.save", &json!({})).unwrap();
+    let bodies = &saved["state"]["assemblies"];
+    for (i, dx) in [(0, 2.), (1, -2.)] {
+        let anchor = &bodies[i]["sockets"][0]["anchor"];
+        assert_eq!(anchor, &json!([dx, 0.5, 0.5]));
+        assert_eq!(bodies[i]["position"][0].as_f64().unwrap() + dx, 4.);
+    }
+    assert_eq!(bodies[1]["seats"][0]["joint"], 1);
+    assert_eq!(saved["state"]["joints"][0]["motor"]["target"], 36.);
+    run(&mut world, "remove_voxel_joint", json!([1.0]));
+    assert_eq!(joint(&mut world), 0);
+    let after = world.query(ID, "world.save", &json!({})).unwrap();
+    assert_eq!(after["state"]["assemblies"][1]["seats"][0]["joint"], 0);
+    json!([saved, after])
+}
+
+#[test]
+fn powered_lift_blocks_bind_the_same_face_in_native_and_portable_hosts() {
+    let native = powered_lift(CodeModule::Native(module()));
+    let Some(path) = build_wasm() else { return };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let other = powered_lift(CodeModule::Portable(Box::new(portable(&path, &entry))));
+    assert_eq!(native, other);
 }

@@ -1,8 +1,8 @@
 //! Keep retired body and joint IDs reserved when a save has no live witness.
 
 use super::{
-    BTreeMap, CHECKPOINT_VERSION_IDS, Checkpoint, Deserialize, Error, Serialize, Value, World,
-    assembly, fracture, serde_json_from,
+    BTreeMap, CHECKPOINT_VERSION_IDS, CHECKPOINT_VERSION_LEASE, Checkpoint, Deserialize, Error,
+    Serialize, Value, World, assembly, fracture, serde_json_from,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,26 @@ impl NextIds {
 pub(super) struct Restored {
     pub(super) data: Checkpoint,
     pub(super) ids: NextIds,
+    pub(super) next_lease: u64,
+}
+
+impl World {
+    // A checkpoint keeps autonomous drives. A pilot's drive ends with its lease.
+    pub(super) fn saved_joints(&self) -> Vec<std::borrow::Cow<'_, assembly::AssemblyJoint>> {
+        self.joints
+            .values()
+            .map(|joint| {
+                if self.pilot.as_ref().is_some_and(|p| p.joint == joint.id) {
+                    let mut coast = joint.clone();
+                    coast.motor.mode = assembly::JointMotorMode::Off;
+                    coast.motor.target = 0.0;
+                    std::borrow::Cow::Owned(coast)
+                } else {
+                    std::borrow::Cow::Borrowed(joint)
+                }
+            })
+            .collect()
+    }
 }
 
 impl Restored {
@@ -66,18 +86,30 @@ impl Restored {
         let first = NextIds::minimum(&data.4, &data.5, &data.1);
         let invalid =
             || Error::new("Inconsistent voxel ID counters: restore a matching checkpoint");
+        let next_lease = match (version, value.get("next_lease")) {
+            (CHECKPOINT_VERSION_LEASE, Some(n)) => n
+                .as_u64()
+                .filter(|n| (2..=assembly::MAX_ID).contains(n))
+                .ok_or_else(invalid)?,
+            (CHECKPOINT_VERSION_LEASE, None) | (_, Some(_)) => return Err(invalid()),
+            (_, None) => 1,
+        };
         let ids = match (version >= CHECKPOINT_VERSION_IDS, value.get("next_ids")) {
             (false, None) => first,
             (true, Some(encoded)) => {
                 let ids: NextIds = serde_json_from(encoded.clone()).map_err(|_| invalid())?;
-                if !ids.valid(first) || ids == first {
+                if !ids.valid(first) || (version == CHECKPOINT_VERSION_IDS && ids == first) {
                     return Err(invalid());
                 }
                 ids
             }
             _ => return Err(invalid()),
         };
-        Ok(Self { data, ids })
+        Ok(Self {
+            data,
+            ids,
+            next_lease,
+        })
     }
 
     pub(super) fn install(self, world: &mut World) -> Result<Vec<Value>, Error> {
@@ -86,6 +118,7 @@ impl Restored {
         effects.extend(world.replace_assemblies(assemblies)?);
         effects.extend(world.replace_joints(joints, self.ids.joint)?);
         self.ids.install(world);
+        world.next_lease = world.next_lease.max(self.next_lease);
         grid.resume_after(world.grid.revision());
         world.grid = grid;
         world.seed = seed;

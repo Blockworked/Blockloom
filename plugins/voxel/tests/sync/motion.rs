@@ -275,3 +275,87 @@ fn fragments_and_retired_ids_survive_late_join_and_cannot_be_reused() {
     assert!(guest.call_json("sync.apply", &reused).is_err());
     assert_eq!(state(&guest), checkpoint);
 }
+
+#[test]
+fn a_rejoining_guest_sees_a_split_lift_without_reviving_its_driver() {
+    let settings = json!({"size":[16,16,16],"preset":"empty"});
+    let host = start(&settings);
+    let guest = start(&settings);
+    call(
+        &host,
+        "fill",
+        json!({"x1":1,"y1":1,"z1":1,"x2":6,"y2":1,"z2":1,"material":"stone"}),
+    );
+    for (id, x, local, face, label) in [(1, 1, 2, "east", "base"), (2, 4, 0, "west", "deck")] {
+        call(
+            &host,
+            "assemble",
+            json!({"x1":x,"y1":1,"z1":1,"x2":x+2,"y2":1,"z2":1,"label":label}),
+        );
+        call(
+            &host,
+            "assembly_socket",
+            json!({"id":id,"name":"pin","x":local,"y":0,"z":0,"face":face}),
+        );
+    }
+    call(
+        &host,
+        "assembly_authority",
+        json!({"id":2,"authority":"dynamic"}),
+    );
+    let hinge = json!({"a":2,"socket_a":"pin","b":1,"socket_b":"pin","name":"lift"});
+    call(&host, "assembly_join", hinge.clone());
+    call(
+        &host,
+        "assembly_seat",
+        json!({"id":1,"name":"driver","x":1,"y":0,"z":0,"joint":1}),
+    );
+    let initial = sync(&host, &guest, 0, None);
+    assert_eq!(projected(&host), state(&guest));
+    call(
+        &host,
+        "assembly_joint_motor",
+        json!({"id":1,"mode":"velocity","target":36}),
+    );
+    let motor = next(&host, &initial);
+    assert_eq!(keys(&motor), ["members", "poses"]);
+    let before = state(&guest);
+    for (path, val) in [
+        ("/assemblies/0/sockets/0/anchor/0", json!(0.875)),
+        ("/joints/0/name", json!("other")),
+    ] {
+        let mut bad = motor.clone();
+        *bad["sections"][0]["data"].pointer_mut(path).unwrap() = val;
+        assert!(guest.call_json("sync.apply", &bad).is_err(), "{path}");
+        assert_eq!(state(&guest), before);
+    }
+    call(&guest, "sync.apply", motor.clone());
+    assert_eq!(projected(&host), state(&guest));
+    assert!(
+        guest
+            .call_json("assembly_joint_remove", &json!({"id":1}))
+            .is_err()
+    );
+    call(
+        &host,
+        "assembly_split",
+        json!({"id":2,"axis":"x","at":2,"label":"edge"}),
+    );
+    let split = next(&host, &motor);
+    call(&guest, "sync.apply", split.clone());
+    let late = start(&settings);
+    sync(&host, &late, 0, None);
+    call(&host, "assembly_join", hinge);
+    let rejoined = next(&host, &split);
+    for client in [&guest, &late] {
+        call(client, "sync.apply", rejoined.clone());
+        assert_eq!(
+            call(client, "sync.apply", motor.clone())["effects"],
+            json!([])
+        );
+        let save = state(client);
+        assert_eq!(save, projected(&host));
+        assert_eq!(save["joints"][0]["id"], 2);
+        assert_eq!(save["assemblies"][0]["seats"][0]["joint"], 0);
+    }
+}

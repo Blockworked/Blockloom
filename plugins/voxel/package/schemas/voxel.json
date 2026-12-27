@@ -1587,6 +1587,12 @@
       "action": {"do": "module", "op": "assembly_id"}
     },
     {
+      "name": "voxel_joint_id",
+      "summary": "Find a joint by its unique name. Zero means it is absent.",
+      "args": [{"name": "name", "type": "text", "default": "lift", "max_len": 128}],
+      "action": {"do": "module", "op": "assembly_joint_id"}
+    },
+    {
       "name": "voxel_stroke",
       "summary": "Apply a JSON list of voxel operations as one undoable edit.",
       "args": [
@@ -3169,6 +3175,7 @@
       "name": "add_voxel_assembly_socket",
       "summary": "Mark a labeled attachment socket on a solid assembly cell.",
       "args": [
+        {"name":"face","type":"choice","options":["center","west","east","bottom","top","north","south"],"default":"center"},
         {
           "name": "id",
           "type": "int",
@@ -4408,6 +4415,16 @@
       "help": "Returns zero when no assembly has this name or more than one matches."
     },
     {
+      "type_id": "voxel_joint_id",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "joint ID named {name}",
+      "slots": [{"name": "name", "type": "text", "default": "lift", "max_len": 128}],
+      "returns": {"type": "number"},
+      "command": "voxel_joint_id",
+      "help": "Returns zero when the joint does not exist."
+    },
+    {
       "type_id": "voxel_stroke",
       "kind": "statement",
       "category": "Voxels",
@@ -5186,6 +5203,25 @@
       ]
     },
         {
+      "type_id": "voxel_face_socket",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "mark assembly {id} socket {name} on {face} of {x} {y} {z} axis {ax} {ay} {az}",
+      "command": "add_voxel_assembly_socket",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "pin"},
+        {"name": "face", "type": "choice", "options": ["center","west","east","bottom","top","north","south"], "default": "east"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "ax", "type": "number", "default": 0},
+        {"name": "ay", "type": "number", "default": 0},
+        {"name": "az", "type": "number", "default": 1}
+      ],
+      "help": "Join opposite faces of neighboring cells at their shared center. Use the same local axis on both sides."
+    },
+    {
       "type_id": "join_voxel_assembly",
       "kind": "statement",
       "category": "Voxels",

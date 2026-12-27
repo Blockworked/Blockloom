@@ -62,7 +62,7 @@ impl Authority {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Socket {
     pub name: String,
     /// The local cell that bears this socket; edits may not remove it.
@@ -817,6 +817,53 @@ fn grown(grid: &Grid, cell: [i32; 3]) -> Result<(Grid, [i32; 3]), Error> {
     Ok((bigger, shift))
 }
 
+pub(super) fn socket_point(cell: [i32; 3], args: &Value) -> Result<[f32; 3], Error> {
+    let mut point = cell.map(|c| c as f32 + 0.5);
+    let face = match args.get("face") {
+        None => "center",
+        Some(face) => face.as_str().unwrap_or(""),
+    };
+    if face == "center" {
+        for (i, key) in ["px", "py", "pz"].into_iter().enumerate() {
+            if let Some(n) = args.get(key) {
+                point[i] = n
+                    .as_f64()
+                    .map(|n| n as f32)
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| {
+                        Error::bad_argument(
+                            "Invalid socket point: enter three finite local coordinates",
+                        )
+                    })?;
+            }
+        }
+        return Ok(point);
+    }
+    if ["px", "py", "pz"]
+        .iter()
+        .any(|key| args.get(*key).is_some())
+    {
+        return Err(Error::bad_argument(
+            "Two socket points supplied: choose a face or local coordinates",
+        ));
+    }
+    let (axis, delta) = match face {
+        "west" => (0, -0.5),
+        "east" => (0, 0.5),
+        "bottom" => (1, -0.5),
+        "top" => (1, 0.5),
+        "north" => (2, -0.5),
+        "south" => (2, 0.5),
+        _ => {
+            return Err(Error::bad_argument(
+                "Unknown socket face: choose east, west, top, bottom, north or south",
+            ));
+        }
+    };
+    point[axis] += delta;
+    Ok(point)
+}
+
 /// Adds a stable socket frame to an assembly. `cell` is the local bearing
 /// cell; `point` and `axis` are in local grid cell units and local axes.
 pub fn socket(
@@ -830,7 +877,7 @@ pub fn socket(
     crate::pilot::check_name(name, "socket")?;
     let mut assembly = get(world, id)?.clone();
     let grid = assembly.restore(world)?;
-    if !grid.contains(cell) || grid.get(cell) == 0 {
+    if !grid.contains(cell) || !grid.stops(cell) {
         return Err(Error::bad_argument(format!(
             "Socket {name} needs a solid bearing cell at {} {} {}: mark a solid block first",
             cell[0], cell[1], cell[2]
@@ -856,15 +903,24 @@ pub fn socket(
     }
     let axis = axis.map(|a| a / n);
     let anchor = [0, 1, 2].map(|a| point[a] * v - assembly.pivot[a]);
+    if anchor.iter().any(|v| !v.is_finite()) {
+        return Err(Error::bad_argument(
+            "Socket anchor out of range: move it closer to the assembly",
+        ));
+    }
     assembly.sockets.push(Socket {
         name: name.to_string(),
         cell,
         anchor,
         axis,
     });
+    assembly.advance_revision()?;
     let mesh = assembly.mesh_from(world, &grid)?;
+    let version = assembly.version(world);
     world.assemblies.insert(id, assembly);
-    Ok(json!({"id":id,"socket":name,"anchor":anchor,"axis":axis,"effects":[mesh]}))
+    Ok(
+        json!({"id":id,"socket":name,"anchor":anchor,"axis":axis,"version":version,"effects":[mesh]}),
+    )
 }
 
 /// Removes an unloaded socket. Joints must be removed first.
@@ -883,9 +939,61 @@ pub fn remove_socket(world: &mut World, id: u64, name: &str) -> Result<Value, Er
     }
     let mut assembly = get(world, id)?.clone();
     assembly.sockets.retain(|socket| socket.name != name);
+    assembly.advance_revision()?;
     let mesh = assembly.mesh(world)?;
+    let version = assembly.version(world);
     world.assemblies.insert(id, assembly);
-    Ok(json!({"id":id,"removed":name,"effects":[mesh]}))
+    Ok(json!({"id":id,"removed":name,"version":version,"effects":[mesh]}))
+}
+
+fn joint_version(world: &World, joint: &AssemblyJoint) -> Value {
+    let version = |id| {
+        world
+            .assemblies
+            .get(&id)
+            .map(|member| member.version(world))
+    };
+    json!({"joint":joint.id,"a":version(joint.a),"b":version(joint.b)})
+}
+
+pub(super) fn validate_joint(
+    world: &World,
+    a: u64,
+    b: u64,
+    id: Option<u64>,
+    args: &Value,
+) -> Result<(), Error> {
+    let Some(expected) = args.get("expected") else {
+        if args.get("expected_pose").is_some() {
+            return Err(Error::bad_argument(
+                "Missing joint versions: supply both member versions with the poses",
+            ));
+        }
+        return Ok(());
+    };
+    let current = |key: &str, member: &Assembly| {
+        expected[key] == member.version(world)
+            && args
+                .get("expected_pose")
+                .is_none_or(|poses| poses[key] == member.pose_stamp())
+    };
+    if expected.get("joint") != id.map(Value::from).as_ref()
+        || !current("a", get(world, a)?)
+        || !current("b", get(world, b)?)
+    {
+        return Err(Error::bad_argument(
+            "Stale joint endpoints: refresh both members and their sockets",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_drive(world: &World, id: u64, args: &Value) -> Result<(), Error> {
+    let joint = world
+        .joints
+        .get(&id)
+        .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
+    validate_joint(world, joint.a, joint.b, Some(id), args)
 }
 
 pub(crate) fn joint_effect(world: &World, joint: &AssemblyJoint) -> Result<Value, Error> {
@@ -983,12 +1091,12 @@ pub fn join(
         limit_max: limit.map_or(0.0, |l| l.1),
         motor: JointMotor::default(),
     };
-    world.next_joint = id + 1;
     let effect = joint_effect(world, &joint)?;
+    world.next_joint = id + 1;
     world.joints.insert(id, joint.clone());
     Ok(
         json!({"id":id,"value":id,"name":joint.name,"kind":joint.kind.name(),
-        "effects":[effect]}),
+        "version":joint_version(world,&joint),"effects":[effect]}),
     )
 }
 
@@ -1066,6 +1174,22 @@ pub fn configure_joint(
     )
 }
 
+// A seat belongs to its bearing cell even when the other end of its hinge disappears.
+fn detach(world: &mut World, id: u64) -> Option<AssemblyJoint> {
+    let joint = world.joints.remove(&id)?;
+    world.joint_status.remove(&id);
+    for end in [joint.a, joint.b] {
+        if let Some(member) = world.assemblies.get_mut(&end) {
+            for seat in &mut member.seats {
+                if seat.joint == id {
+                    seat.joint = 0;
+                }
+            }
+        }
+    }
+    Some(joint)
+}
+
 /// Disconnects and removes a joint.
 pub fn remove_joint(world: &mut World, id: u64) -> Result<Value, Error> {
     if world
@@ -1077,11 +1201,8 @@ pub fn remove_joint(world: &mut World, id: u64) -> Result<Value, Error> {
             "Pilot is driving joint {id}: dismount before removing it"
         )));
     }
-    let joint = world
-        .joints
-        .remove(&id)
+    let joint = detach(world, id)
         .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
-    world.joint_status.remove(&id);
     Ok(json!({"removed":id,"name":joint.name,
         "effects":[json!({"effect":"remove_mesh_joint","name":joint.name})]}))
 }
@@ -1094,6 +1215,7 @@ pub fn joints(world: &World) -> Value {
         .map(|joint| {
             json!({
                 "id":joint.id,
+                "version":joint_version(world,joint),
                 "name":joint.name,
                 "kind":joint.kind.name(),
                 "enabled":joint.enabled,
@@ -1512,7 +1634,7 @@ pub fn split(
         };
     let grid_low = fill(&low_cells, min_low, size_low)?;
     let grid_high = fill(&high_cells, min_high, size_high)?;
-    let valid_cells = |grid: &Grid, cell: [i32; 3]| grid.contains(cell) && grid.get(cell) != 0;
+    let valid_cells = |grid: &Grid, cell: [i32; 3]| grid.contains(cell) && grid.stops(cell);
     let low_side = |cell: [i32; 3]| cell[axis] < plane;
     for socket in &old.sockets {
         if !valid_cells(&source, socket.cell) {
@@ -1644,7 +1766,8 @@ pub fn split(
             [0, 1, 2].map(|a| com[a] - old_com[a])
         };
         let dv = |delta: [f32; 3]| {
-            let spin = cross(old.angular_velocity, delta);
+            // Mass centres are local to the member. The solver reports world angular velocity.
+            let spin = cross(old.angular_velocity, rotate(old.rotation, delta));
             [0, 1, 2].map(|a| old.velocity[a] + spin[a])
         };
         (dv(offset(low_com)), dv(offset(high_com)))
@@ -1700,14 +1823,19 @@ pub fn split(
         .filter(|joint| joint.a == id || joint.b == id)
         .map(|joint| (joint.id, joint.name.clone()))
         .collect();
-    let ejected = world
-        .pilot
-        .as_ref()
-        .is_some_and(|active| active.assembly == id);
-    let mut effects = crate::pilot::revoke_for(world, id);
+    let ejected = world.pilot.as_ref().is_some_and(|active| {
+        active.assembly == id
+            || removed_joints
+                .iter()
+                .any(|(joint, _)| *joint == active.joint)
+    });
+    let mut effects = if ejected {
+        crate::pilot::revoke(world)
+    } else {
+        Vec::new()
+    };
     for (joint_id, joint_name) in &removed_joints {
-        world.joints.remove(joint_id);
-        world.joint_status.remove(joint_id);
+        detach(world, *joint_id);
         effects.push(json!({"effect":"remove_mesh_joint","name":joint_name}));
     }
     let axis_name = ["x", "y", "z"][axis];
@@ -1852,7 +1980,7 @@ pub(crate) fn decode_members(
                     .chain(&socket.axis)
                     .any(|v| !v.is_finite())
                 || !grid.contains(socket.cell)
-                || grid.get(socket.cell) == 0
+                || !grid.stops(socket.cell)
             {
                 return Err(Error::new("invalid checkpoint assembly socket"));
             }
@@ -1867,7 +1995,7 @@ pub(crate) fn decode_members(
                 || seat.speed <= 0.0
                 || seat.speed > 720.0
                 || !grid.contains(seat.cell)
-                || grid.get(seat.cell) == 0
+                || !grid.stops(seat.cell)
             {
                 return Err(Error::new("invalid checkpoint assembly seat"));
             }

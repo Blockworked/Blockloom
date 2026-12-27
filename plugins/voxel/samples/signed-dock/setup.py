@@ -112,6 +112,58 @@ def stamp_actions(sh, arch):
     ]
 
 
+def lift_actions():
+    def read(name, *args):
+        return op("PluginRead", PLUGIN, name, *args)
+
+    def body(*steps):
+        return [{"id": uuid.uuid4().hex, "kind": step} for step in steps]
+
+    def wait(seconds):
+        return {"type": "Wait", "duration": slot(seconds)}
+
+    def drive(mode, target):
+        return run("drive_voxel_joint", hinge, mode, target, 2000000, 100, 1000000, op("True"))
+
+    def pilot(name, key, speed):
+        pulse = run("drive_voxel_pilot", "velocity", speed)
+        loop = {"type": "While", "condition": op("ActionDown", name),
+                "body": body(pulse, wait(0.033))}
+        return name, key, [loop]
+
+    chassis = read("voxel_assembly_id", "chassis")
+    deck = read("voxel_assembly_id", "deck")
+    hinge = read("voxel_joint_id", "lift")
+    build = [
+        run("assemble_voxels", -4, 2, -4, -1, 2, -1, "chassis", "kinematic"),
+        run("assemble_voxels", 0, 2, -4, 3, 2, -1, "deck", "kinematic"),
+        wait(0.1),
+        run("set_voxel_assembly_authority", deck, "dynamic"),
+        run("voxel_face_socket", chassis, "base", "east", 3, 0, 2, 0, 0, 1),
+        run("voxel_face_socket", deck, "pin", "west", 0, 0, 2, 0, 0, 1),
+        run("join_voxel_assembly", deck, "pin", chassis, "base", "lift", "hinge", 0, 45),
+        wait(0.1),
+        drive("velocity", 0),
+        run("add_voxel_assembly_seat", deck, "driver", 1, 0, 3, hinge, 36, 0, 0.1, 2.5),
+    ]
+    return [
+        ("Build lift", "G", [{"type": "If", "condition": op("Eq", deck, 0), "body": body(*build)}]),
+        ("Raise lift", "R", [drive("velocity", 36)]),
+        ("Lower lift", "L", [drive("velocity", -36)]),
+        ("Brake lift", "H", [drive("velocity", 0)]),
+        ("Clear overhead stop", "K", [stroke({"op": "remove", "cell": [3, 4, -3]})]),
+        ("Edit lift boards", "T", [run("edit_voxel_assembly", deck, 0, 0, 0, "corner[facing=south]")]),
+        ("Check bearing", "B", [run("edit_voxel_assembly", deck, 0, 0, 2, "air")]),
+        ("Sit on lift", "P", [run("mount_voxel_pilot", deck, "driver")]),
+        ("Leave lift", "O", [run("dismount_voxel_pilot")]),
+        pilot("Pilot up", "I", 36),
+        pilot("Pilot down", "J", -36),
+        ("Check pilot", "M", [{"type": "Say", "text": read("voxel_pilot_status")}]),
+        ("Undo stroke", "U", [run("voxel_history", "undo")]),
+        ("Redo stroke", "Y", [run("voxel_history", "redo")]),
+    ]
+
+
 def scanner():
     def field(key, record):
         return op("RecordField", key, record)
@@ -335,6 +387,19 @@ def make(process, args):
     if args.chart:
         from chart import wall
         inserts = wall(folder, settings, args.chart == "array", args.variation)
+    if args.lift:
+        settings.update(save_slot="lift", edits=[
+            "fill -16 0 -16 15 0 15 grass",
+            "fill -6 0 -6 5 0 7 wood",
+            "fill -4 2 -4 -1 2 -1 stone",
+            "fill 0 2 -4 3 2 -1 wood",
+            "fill -4 1 -4 -4 1 -1 stone",
+            "fill 5 1 -3 5 4 -3 stone",
+            "set 4 4 -3 stone",
+            "set 3 4 -3 glow",
+            "set -3 1 1 roof[facing=south]",
+            "set -3 1 2 wood",
+        ])
     sh("set-plugin-resource", resource=f"{PLUGIN}/world", payload=settings)
     result = sh("add-actor", shape="Capsule", name="Walker")
     actor = result["id"] if isinstance(result, dict) else result
@@ -345,7 +410,8 @@ def make(process, args):
                 sh("remove-actor", actorId=other["id"])
     sh("rename-actor", actorId=actor, name="Walker")
     sh("apply-player-preset", actorId=actor, preset=f"{args.camera}-person-3d")
-    sh("set-actor-placement", actorId=actor, placement={"position": [-0.5, 2.08, 6.5]})
+    spawn = [1.5, 2.08, 4.5] if args.lift else [-0.5, 2.08, 6.5]
+    sh("set-actor-placement", actorId=actor, placement={"position": spawn})
     sh("add-plugin-component", actorId=actor, component=f"{PLUGIN}/viewer", payload={})
     sh("select-actor", actorId=actor)
 
@@ -435,6 +501,8 @@ def make(process, args):
         ]
     if args.stamps:
         bindings = stamp_actions(sh, arch)
+    if args.lift:
+        bindings = lift_actions()
     for index, (name, key, steps) in enumerate(bindings, 2):
         sh("create-input-action", name=name)
         sh("add-input-binding", name=name, binding=key)
@@ -475,6 +543,7 @@ def main():
     parser.add_argument("--scanner", action="store_true", help="Inspect a marker and a locker without creating records")
     parser.add_argument("--markers", action="store_true", help="Time a visible edit with 512 saved sections")
     parser.add_argument("--stamps", action="store_true", help="Preview and place a rotated arch across a seam")
+    parser.add_argument("--lift", action="store_true", help="Build and ride a powered dockside lift")
     parser.add_argument("--chart", choices=["array", "tile"], help="Compare repeating texture paths on a test wall")
     parser.add_argument("--variation", action="store_true", help="Mark the wall with seeded colors and turns")
     parser.add_argument("--ticks", action="store_true", help="Let water flow in the custom world")
@@ -484,6 +553,9 @@ def main():
     parser.add_argument("--detail", type=int, choices=range(65), metavar="0..64")
     parser.add_argument("--member-pixels", type=int, choices=range(257), metavar="0..256")
     args = parser.parse_args()
+    if args.lift and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
+                          args.scanner, args.survey, args.ticks, args.markers, args.stamps)):
+        parser.error("The lift needs its own project: omit other fixture modes")
     if args.stamps and any((args.control, args.grove, args.chart, args.lan, args.bridge, args.lighting,
                             args.scanner, args.survey, args.ticks, args.markers)):
         parser.error("The arch needs its own project: omit other fixture modes")

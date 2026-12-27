@@ -591,6 +591,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and fragment). Its `payload_version` keeps the v3 to v8 data checks.
   Startup, load and restore refuse missing, overlapping or out-of-range
   counters. Older saves can reserve only the IDs implied by live objects.
+  After the first pilot mounts, v10 also records `next_lease`. It keeps
+  v9's counters and the underlying payload version. Restore and load
+  keep the larger lease counter. The saved copy switches the pilot's
+  motor off while preserving its tuning, other drives and body motion.
+  An active pilot and lease are never serialized.
   `assemble` moves only ticks in selected cells, leaving unselected ticks
   inside the box in place. Docking remaps any part ID that collides with an
   existing part in the world grid to a fresh world ID before the first
@@ -603,24 +608,33 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   pieces get fresh incarnations and bodies; every joint touching the split
   assembly is removed with `remove_mesh_joint`, so old anchors never rebind
   and the moved sockets can be reconnected explicitly. A dynamic piece
-  inherits the old rigid velocity field at its own centre of mass, using the
-  member's explicit `center_of_mass` channel. `assembly_socket` marks stable
-  socket frames on solid bearing
-  cells, `assembly_join` creates a native hinge or fixed joint, and
+  inherits the old rigid velocity field at its own centre of mass.
+  Rotate the local centre offset into world space before applying
+  angular velocity. `assembly_socket` marks a colliding bearing cell
+  with a point or a face centre. Adding or removing a socket advances
+  the member revision. `assembly_join` creates a native hinge or fixed joint, and
   `assembly_joint_motor`/`assembly_joint_remove` drive or detach it. A bearing
   cell cannot be edited while its socket exists, and jointed assemblies cannot
   be docked. `assembly_seat` binds a named pilot seat to a solid bearing cell
   and a hinge joint, carrying a body-frame anchor, exit offset, joint id and
-  clamped speed; growth shifts the bearing cell with its cells, split carries
-  each seat to the piece owning its cell and leaves it unbound (`joint` zero),
-  and checkpoints validate seat names, cells, numbers and joint bindings.
+  clamped speed. Growth shifts a seat with its bearing. Splitting carries
+  the seat to the piece containing that cell. Detaching a joint, including
+  during a split, unbinds seats at both ends (`joint` zero). Rejoining
+  never binds them automatically. Checkpoints validate names, cells,
+  numbers and joint bindings.
+  A guarded join takes `expected` with the member versions under `a`
+  and `b`. Motor changes and removal take the joint's reported `version`,
+  which includes its ID. Optional `expected_pose` checks both pose stamps.
+  `assembly_joint_id` reports zero when no joint has that name.
   `assembly_mount` seats one host-owned actor and issues a fresh lease tied to
-  the member incarnation; `assembly_pilot_input` accepts sequenced input only
-  for the current actor, lease and increasing sequence, clamps velocity to the
+  the member incarnation. Local blocks leave the sequence to the host.
+  An explicit input sequence requires the current lease and must increase.
+  `assembly_pilot_input` checks the actor, clamps velocity to the
   seat speed and position to joint limits, and drives the bound motor while the
   standing controller is suspended. Twelve ticks without input switch the motor
   off without changing body velocity, and a stalled driven motor reports
-  `blocked` from the solver joint state. `assembly_dismount` refuses a blocked
+  `blocked` from the solver joint state even with input every tick.
+  `assembly_dismount` refuses a blocked
   exit sweep, `assembly_split` and checkpoint restore eject a seated pilot, and
   direct motor changes, joint removal, authority changes, docking and seat
   removal are refused while a pilot owns them. `pilot_status` and

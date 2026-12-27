@@ -241,6 +241,38 @@ Choose replace and preview again. Apply adds 20 edits. Three cells of
 the opening were already empty. Undo, redo and save the project. Open
 Play with a fresh player profile to start with the arch already built.
 
+## Ride the lift
+
+Add `--lift --camera third --name Lift` to the setup command. Face the
+wooden deck. Its left edge touches the stone base at x = 0. The glowing
+block above the right edge is a physical stop.
+
+1. Press **G** once to extract the two 4 by 4 members and pin them
+   together. **R** raises the deck. It should stop against the glow
+   block near 15 degrees. **B** tries to remove a bearing and should
+   report the socket that protects it.
+2. Press **T** to fit a corner board. The deck should stay attached.
+   **K** clears the stop. The same motor should continue to 45 degrees.
+   **L** lowers the deck. At level, press **H** to brake.
+3. Press **P** from the starting spot to mount. Hold **I** to raise or
+   **J** to lower. Tap **M** while holding to check the pilot status.
+   A limit or the overhead stop should report `blocked`. Release the
+   key to let the motor coast. The deck settles back to level.
+   Press **O** to leave once the exit is clear.
+4. Save or close the player during a ride. On reopening, the seat is
+   empty and the pilot drive is off. Mount again to start a new lease.
+
+Use `check_lift.py` on the saved `com.blockworked.voxel/voxel/lift.json`
+at each stop. The checks cover all 32 moved cells and their old locations,
+member and joint identities, the driver binding and the world-space
+distance between the two socket centres.
+
+```sh
+python3 check_lift.py "$checkpoint" blocked
+python3 check_lift.py "$checkpoint" raised --edited --clear
+python3 check_lift.py "$checkpoint" level --edited --clear --retired
+```
+
 ## Share the dock
 
 Use `--lan` when creating a fresh custom project. It adds two walkers,

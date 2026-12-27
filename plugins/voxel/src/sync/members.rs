@@ -137,9 +137,17 @@ impl Layout {
         if !reset {
             // IDs retired in this generation cannot name a later replacement.
             if !ids.valid(NextIds::live(world))
-                || joints
-                    .keys()
-                    .any(|id| *id < world.next_joint && !world.joints.contains_key(id))
+                || joints.values().any(|j| match world.joints.get(&j.id) {
+                    None => j.id < world.next_joint,
+                    Some(prev) => {
+                        j.a != prev.a
+                            || j.b != prev.b
+                            || j.socket_a != prev.socket_a
+                            || j.socket_b != prev.socket_b
+                            || j.name != prev.name
+                            || j.kind != prev.kind
+                    }
+                })
                 || assemblies
                     .values()
                     .any(|a| match world.assemblies.get(&a.id) {
@@ -150,7 +158,8 @@ impl Layout {
                                 || (a.incarnation == prev.incarnation
                                     && a.authority != prev.authority)
                                 || (a.shape_revision == prev.shape_revision
-                                    && json!(a.grid) != json!(prev.grid))
+                                    && (a.sockets != prev.sockets
+                                        || json!(a.grid) != json!(prev.grid)))
                         }
                     })
                 || fragments

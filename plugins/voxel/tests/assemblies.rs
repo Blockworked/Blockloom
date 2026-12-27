@@ -1,5 +1,8 @@
 //! Moving assemblies through the native plugin boundary: lift, sail, edit,
 //! save, and dock back without losing a block, a chest or its contents.
+#[path = "assemblies/lift.rs"]
+mod lift;
+
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{
     native::NativeModule,
@@ -460,7 +463,7 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
         .find(|e| e["effect"] == "mesh")
         .unwrap();
     assert_eq!(mesh["member"]["incarnation"], 2);
-    assert_eq!(mesh["member"]["shape_revision"], 2);
+    assert_eq!(mesh["member"]["shape_revision"], 3);
     let bearing = a.call_json(
         "assembly_set",
         &json!({"id":deck_id,"x":0,"y":0,"z":2,"material":"air"}),
@@ -495,7 +498,7 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
         .find(|a| a["id"] == deck_id)
         .unwrap();
     assert_eq!(deck["incarnation"], 2);
-    assert_eq!(deck["shape_revision"], 2);
+    assert_eq!(deck["shape_revision"], 3);
     let joints = call(&b, "assembly_joints", json!({}));
     assert_eq!(joints["joints"][0]["name"], "lift");
     assert_eq!(joints["joints"][0]["motor"]["target"], 30.0);
@@ -1146,7 +1149,7 @@ fn split_carries_rich_payload_sockets_and_invalidates_joints() {
         .find(|e| e["effect"] == "mesh" && e["name"] == format!("assembly/{new_id}"))
         .unwrap();
     assert_eq!(low_mesh["member"]["incarnation"], 2);
-    assert_eq!(low_mesh["member"]["shape_revision"], 2);
+    assert_eq!(low_mesh["member"]["shape_revision"], 4);
     assert!(low_mesh["member"]["sockets"].get("hinge").is_some());
     assert!(low_mesh["member"]["sockets"].get("tip").is_none());
     assert_eq!(high_mesh["member"]["incarnation"], 1);

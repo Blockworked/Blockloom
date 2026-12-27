@@ -634,7 +634,8 @@ fn member_edits_protect_bearings_and_never_cross_identities() {
     let state = w.checkpoint();
     let both = json!([{"op":"remove","cell":[1,0,0]},{"op":"remove","cell":[2,0,0]}]);
     assert_eq!(member_edit(&mut w, both)["status"], "bearing");
-    assert_eq!(history(&mut w, "undo")["status"], "bearing");
+    // Adding the socket invalidates the older undo frame before checking bearings.
+    assert_eq!(history(&mut w, "undo")["status"], "stale");
     assert_eq!(w.checkpoint(), state);
     assembly::remove_socket(&mut w, 1, "pivot").unwrap();
     let detached = accepted(member_edit(&mut w, json!([{"op":"remove","cell":[1,0,0]}])));

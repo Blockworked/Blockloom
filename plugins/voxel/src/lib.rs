@@ -97,6 +97,7 @@ const CHECKPOINT_VERSION_SOURCES: u64 = 6;
 const CHECKPOINT_VERSION_TRIP: u64 = 7;
 const CHECKPOINT_VERSION_SPILL: u64 = 8;
 const CHECKPOINT_VERSION_IDS: u64 = 9;
+const CHECKPOINT_VERSION_LEASE: u64 = 10;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -505,9 +506,14 @@ impl World {
         };
         let mut value = json!({"version":version,"settings":self.settings,"worldgen":self.saved_worldgen(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
-            "joints":self.joints.values().collect::<Vec<_>>(),
+            "joints":self.saved_joints(),
             "ticks":self.ticks,"entities":self.entities});
-        if let Some(ids) = NextIds::retired(self) {
+        if self.next_lease > 1 {
+            value["version"] = json!(CHECKPOINT_VERSION_LEASE);
+            value["payload_version"] = json!(version);
+            value["next_ids"] = json!(NextIds::live(self));
+            value["next_lease"] = json!(self.next_lease);
+        } else if let Some(ids) = NextIds::retired(self) {
             value["version"] = json!(CHECKPOINT_VERSION_IDS);
             value["payload_version"] = json!(version);
             value["next_ids"] = json!(ids);
@@ -607,7 +613,7 @@ fn decode_fragments(
 fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     let format = value["version"].as_u64().unwrap_or(0);
     let version = match (format, value.get("payload_version")) {
-        (CHECKPOINT_VERSION_IDS, Some(v)) => v.as_u64().unwrap_or(0),
+        (CHECKPOINT_VERSION_IDS | CHECKPOINT_VERSION_LEASE, Some(v)) => v.as_u64().unwrap_or(0),
         (n, None) => n,
         _ => 0,
     };
@@ -2668,23 +2674,52 @@ fn fragment_id(args: &Value) -> Result<u64, Error> {
     Ok(id as u64)
 }
 
-fn assembly_joint_id(args: &Value) -> Result<u64, Error> {
-    match args.get("id").and_then(Value::as_i64) {
-        Some(id) if id > 0 => Ok(id as u64),
-        _ => Err(Error::bad_argument(
-            "joint id must be a positive integer: assembly_join returns one",
-        )),
-    }
+fn pilot_counter(args: &Value, key: &str) -> Result<Option<u64>, Error> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (0.0..=assembly::MAX_ID as f64).contains(n))
+        .map(|n| Some(n as u64))
+        .ok_or_else(|| {
+            Error::bad_argument(format!(
+                "Invalid pilot {key}: supply a nonnegative whole number"
+            ))
+        })
+}
+
+fn member_number(args: &Value, key: &str, what: &str) -> Result<u64, Error> {
+    args[key]
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (1.0..assembly::MAX_ID as f64).contains(n))
+        .map(|n| n as u64)
+        .ok_or_else(|| {
+            Error::bad_argument(format!(
+                "Invalid {what} ID: use a positive whole number from the {what} list"
+            ))
+        })
 }
 
 fn assembly_id(args: &Value) -> Result<u64, Error> {
-    let id = number(args, "id")?;
-    if !(1.0..1000000000.0).contains(&id) || id.fract() != 0.0 {
-        return Err(Error::bad_argument(
-            "assembly id must be a positive integer: assemble returns one",
-        ));
-    }
-    Ok(id as u64)
+    member_number(args, "id", "assembly")
+}
+
+fn joint_number(args: &Value, key: &str) -> Result<Option<f32>, Error> {
+    args.get(key)
+        .map(|v| {
+            v.as_f64()
+                .map(|n| n as f32)
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| Error::bad_argument(format!("Invalid {key}: enter a finite number")))
+        })
+        .transpose()
+}
+
+fn motor_mode(args: &Value) -> Result<Option<assembly::JointMotorMode>, Error> {
+    args.get("mode")
+        .map(|v| assembly::JointMotorMode::parse(v.as_str().unwrap_or("")))
+        .transpose()
 }
 
 /// A ray's reach in metres: 32 unless the args say otherwise.
@@ -2816,6 +2851,7 @@ impl Voxel {
                 Ok(Some(Restored {
                     data: (grid, fragments, seed, (ticks, entities), assemblies, joints),
                     ids,
+                    next_lease,
                 })) => {
                     world.seed = seed;
                     // A restored grid replaces what guests hold.
@@ -2829,6 +2865,7 @@ impl Voxel {
                     world.fragments = fragments;
                     world.assemblies = assemblies;
                     ids.install(&mut world);
+                    world.next_lease = next_lease;
                     world.joints = joints;
                 }
                 Ok(None) => {}
@@ -2846,9 +2883,6 @@ impl Voxel {
             }
         }
         let mut effects = Vec::new();
-        if let Some(previous) = &mut self.world {
-            effects.extend(previous.hide_stamp());
-        }
         if render_enabled {
             let mut centres: Vec<_> = args["records"]
                 .as_array()
@@ -2872,6 +2906,16 @@ impl Voxel {
             for joint in world.joints.values() {
                 effects.push(assembly::joint_effect(&world, joint)?);
             }
+        }
+        // Revoke only after preparing all replacement meshes and joints.
+        if let Some(previous) = &mut self.world {
+            let mut retire = Vec::new();
+            retire.extend(previous.hide_stamp());
+            if !world.preview {
+                world.next_lease = world.next_lease.max(previous.next_lease);
+                retire.extend(pilot::revoke(previous));
+            }
+            effects.splice(..0, retire);
         }
         effects.extend(problems);
         let line = format!(
@@ -3604,10 +3648,10 @@ impl Plugin for Voxel {
                 | "cast" | "water_cast" | "water_at" | "submerged" | "tool_cell" | "tool_place"
                 | "collision_ready" | "tile_status" | "walk_step" | "paint_preview"
                 | "lod_sample" | "lod_select" | "lod_mesh" | "assemblies" | "assembly_id"
-                | "assembly_cast" | "assembly_joints" | "fragments" | "fragment_cast"
-                | "pilot_status" | "pilot_blocked" | "edit_batch" | "member_edit"
-                | "surface_edit" | "edit_history" | "last_edit" | "regions" | "capture_stamp"
-                | "preview_stamp" | "stamp_info" | "place_stamp" => {}
+                | "assembly_cast" | "assembly_joints" | "assembly_joint_id" | "fragments"
+                | "fragment_cast" | "pilot_status" | "pilot_blocked" | "edit_batch"
+                | "member_edit" | "surface_edit" | "edit_history" | "last_edit" | "regions"
+                | "capture_stamp" | "preview_stamp" | "stamp_info" | "place_stamp" => {}
                 _ => {
                     return Err(Error::bad_argument(
                         "This copy follows a host: run changes on the host",
@@ -3787,19 +3831,11 @@ impl Plugin for Voxel {
                 let id = assembly_id(&args)?;
                 let name = args["name"].as_str().unwrap_or("");
                 let cell = cell(&args)?;
-                let point = [
-                    args["px"].as_f64().unwrap_or(cell[0] as f64 + 0.5),
-                    args["py"].as_f64().unwrap_or(cell[1] as f64 + 0.5),
-                    args["pz"].as_f64().unwrap_or(cell[2] as f64 + 0.5),
-                ]
-                .map(|v| v as f32);
-                if point.iter().any(|v| !v.is_finite()) {
-                    return Err(Error::bad_argument("socket point must be finite"));
-                }
+                let point = assembly::socket_point(cell, &args)?;
                 let axis = [
-                    args["ax"].as_f64().unwrap_or(0.0) as f32,
-                    args["ay"].as_f64().unwrap_or(0.0) as f32,
-                    args["az"].as_f64().unwrap_or(1.0) as f32,
+                    joint_number(&args, "ax")?.unwrap_or(0.0),
+                    joint_number(&args, "ay")?.unwrap_or(0.0),
+                    joint_number(&args, "az")?.unwrap_or(1.0),
                 ];
                 assembly::socket(self.world()?, id, name, cell, point, axis)
             }
@@ -3809,15 +3845,20 @@ impl Plugin for Voxel {
                 assembly::remove_socket(self.world()?, id, name)
             }
             "assembly_join" => {
-                let a = int(&args, "a")? as u64;
-                let b = int(&args, "b")? as u64;
+                let a = member_number(&args, "a", "assembly")?;
+                let b = member_number(&args, "b", "assembly")?;
+                assembly::validate_joint(self.world()?, a, b, None, &args)?;
                 let socket_a = args["socket_a"].as_str().unwrap_or("");
                 let socket_b = args["socket_b"].as_str().unwrap_or("");
                 let name = args["name"].as_str().unwrap_or("");
-                let kind = assembly::JointKind::parse(args["kind"].as_str().unwrap_or("hinge"))?;
+                let kind = args
+                    .get("kind")
+                    .map(|v| assembly::JointKind::parse(v.as_str().unwrap_or("")))
+                    .transpose()?
+                    .unwrap_or(assembly::JointKind::Hinge);
                 let limit = if args.get("min").is_some() || args.get("max").is_some() {
-                    let min = args["min"].as_f64().unwrap_or(0.0) as f32;
-                    let max = args["max"].as_f64().unwrap_or(0.0) as f32;
+                    let min = joint_number(&args, "min")?.unwrap_or(0.0);
+                    let max = joint_number(&args, "max")?.unwrap_or(0.0);
                     Some((min, max))
                 } else {
                     None
@@ -3825,23 +3866,23 @@ impl Plugin for Voxel {
                 assembly::join(self.world()?, a, socket_a, b, socket_b, name, kind, limit)
             }
             "assembly_joint_motor" => {
-                let id = assembly_joint_id(&args)?;
-                let mode = args["mode"]
-                    .as_str()
-                    .map(assembly::JointMotorMode::parse)
+                let id = member_number(&args, "id", "joint")?;
+                assembly::validate_drive(self.world()?, id, &args)?;
+                let mode = motor_mode(&args)?;
+                let target = joint_number(&args, "target")?;
+                let max_force = joint_number(&args, "max_force")?;
+                let stiffness = joint_number(&args, "stiffness")?;
+                let damping = joint_number(&args, "damping")?;
+                let enabled = args
+                    .get("enabled")
+                    .map(|v| {
+                        v.as_bool().ok_or_else(|| {
+                            Error::bad_argument(
+                                "Invalid joint switch: set enabled to true or false",
+                            )
+                        })
+                    })
                     .transpose()?;
-                let number_arg = |key: &str| -> Result<Option<f32>, Error> {
-                    match args.get(key).and_then(Value::as_f64) {
-                        Some(v) if v.is_finite() => Ok(Some(v as f32)),
-                        Some(_) => Err(Error::bad_argument(format!("{key} must be finite"))),
-                        None => Ok(None),
-                    }
-                };
-                let target = number_arg("target")?;
-                let max_force = number_arg("max_force")?;
-                let stiffness = number_arg("stiffness")?;
-                let damping = number_arg("damping")?;
-                let enabled = args.get("enabled").and_then(Value::as_bool);
                 assembly::configure_joint(
                     self.world()?,
                     id,
@@ -3854,21 +3895,27 @@ impl Plugin for Voxel {
                 )
             }
             "assembly_joint_remove" => {
-                let id = assembly_joint_id(&args)?;
+                let id = member_number(&args, "id", "joint")?;
+                assembly::validate_drive(self.world()?, id, &args)?;
                 assembly::remove_joint(self.world()?, id)
             }
             "assembly_joints" => Ok(assembly::joints(self.world()?)),
+            "assembly_joint_id" => {
+                let name = args["name"].as_str().unwrap_or("");
+                let id = self
+                    .world()?
+                    .joints
+                    .values()
+                    .find(|joint| joint.name == name)
+                    .map(|j| j.id);
+                Ok(json!({"id":id,"value":id.unwrap_or(0)}))
+            }
             "assembly_seat" => {
                 let id = assembly_id(&args)?;
                 let name = args["name"].as_str().unwrap_or("");
                 let cell = cell(&args)?;
-                let number_or = |key: &str, default: f64| -> Result<f32, Error> {
-                    match args.get(key).and_then(Value::as_f64) {
-                        Some(v) if v.is_finite() => Ok(v as f32),
-                        Some(_) => Err(Error::bad_argument(format!("{key} must be finite"))),
-                        None => Ok(default as f32),
-                    }
-                };
+                let number_or =
+                    |key: &str, default| joint_number(&args, key).map(|n| n.unwrap_or(default));
                 let offset = [
                     number_or("px", 0.5)?,
                     number_or("py", 2.0)?,
@@ -3879,14 +3926,7 @@ impl Plugin for Voxel {
                     number_or("ey", 0.0)?,
                     number_or("ez", 0.0)?,
                 ];
-                let joint = match args.get("joint").and_then(Value::as_i64) {
-                    Some(id) if id > 0 => id as u64,
-                    _ => {
-                        return Err(Error::bad_argument(
-                            "seat joint must be a positive integer: assembly_join returns one",
-                        ));
-                    }
-                };
+                let joint = member_number(&args, "joint", "joint")?;
                 let speed = number_or("speed", 90.0)?;
                 pilot::define_seat(self.world()?, id, name, cell, offset, exit, joint, speed)
             }
@@ -3903,23 +3943,15 @@ impl Plugin for Voxel {
             }
             "assembly_pilot_input" => {
                 let actor = args["actor"].as_str().unwrap_or("");
-                let lease = args.get("lease").and_then(Value::as_u64);
-                let seq = args.get("seq").and_then(Value::as_u64);
-                let mode = args
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .map(assembly::JointMotorMode::parse)
-                    .transpose()?;
-                let target = match args.get("target").and_then(Value::as_f64) {
-                    Some(v) if v.is_finite() => Some(v as f32),
-                    Some(_) => return Err(Error::bad_argument("target must be finite")),
-                    None => None,
-                };
+                let lease = pilot_counter(&args, "lease")?;
+                let seq = pilot_counter(&args, "seq")?;
+                let mode = motor_mode(&args)?;
+                let target = joint_number(&args, "target")?;
                 pilot::input(self.world()?, actor, lease, seq, mode, target)
             }
             "assembly_dismount" => {
                 let actor = args["actor"].as_str().unwrap_or("");
-                let lease = args.get("lease").and_then(Value::as_u64);
+                let lease = pilot_counter(&args, "lease")?;
                 pilot::dismount(self.world()?, host, actor, lease)
             }
             "pilot_status" => {

@@ -151,7 +151,7 @@ pub fn define_seat(
     }
     let assembly = assembly_of(world, id)?.clone();
     let grid = assembly.restore(world)?;
-    if !grid.contains(cell) || grid.get(cell) == 0 {
+    if !grid.contains(cell) || !grid.stops(cell) {
         return Err(Error::bad_argument(format!(
             "Seat {name} needs a solid bearing cell at {} {} {}: pick a solid block",
             cell[0], cell[1], cell[2]
@@ -183,6 +183,11 @@ pub fn define_seat(
         cell[2] as f32 + offset[2],
     ];
     let anchor = [0, 1, 2].map(|a| point[a] * v - assembly.pivot[a]);
+    if anchor.iter().any(|v| !v.is_finite()) {
+        return Err(Error::bad_argument(
+            "Seat anchor out of range: move it closer to the assembly",
+        ));
+    }
     let seat = Seat {
         name: name.to_string(),
         cell,
@@ -329,8 +334,11 @@ pub fn mount(
             "Pilot actor {actor} is {distance:.1} m from seat {seat_name}: move within {MOUNT_REACH:.0} m and mount again"
         )));
     }
-    let lease = world.next_lease.max(1);
-    world.next_lease = lease.saturating_add(1);
+    let lease = world.next_lease;
+    if !(1..assembly::MAX_ID).contains(&lease) {
+        return Err(Error::new("Pilot leases are exhausted: use a new world"));
+    }
+    world.next_lease += 1;
     let incarnation = assembly.incarnation;
     let mut effects = set_joint_motor(world, seat.joint, JointMotorMode::Off, 0.0);
     let active = ActivePilot {
@@ -388,6 +396,11 @@ pub fn input(
             active.assembly, active.seat
         )));
     }
+    if lease.unwrap_or(0) == 0 && seq.unwrap_or(0) != 0 {
+        return Err(Error::bad_argument(
+            "Pilot input has no lease: send the current lease with its sequence",
+        ));
+    }
     if let Some(lease) = lease
         && lease != 0
         && lease != active.lease
@@ -398,7 +411,12 @@ pub fn input(
         )));
     }
     let next_seq = match seq {
-        Some(0) | None => active.last_seq.saturating_add(1),
+        Some(0) | None if active.last_seq < assembly::MAX_ID => active.last_seq + 1,
+        Some(0) | None => {
+            return Err(Error::bad_argument(
+                "Pilot sequence exhausted: dismount and mount to start another lease",
+            ));
+        }
         Some(seq) if seq <= active.last_seq => {
             return Err(Error::bad_argument(format!(
                 "Stale pilot input sequence {seq} after {}: send increasing sequences",
@@ -445,18 +463,25 @@ pub fn input(
             }
         }
     };
-    let mut effects = set_joint_motor(world, active.joint, mode, target);
+    let changed = active.mode != mode || active.target != target;
+    let effects = if changed {
+        set_joint_motor(world, active.joint, mode, target)
+    } else {
+        Vec::new()
+    };
     let active = world.pilot.as_mut().unwrap();
     active.last_seq = next_seq;
     active.last_input_tick = world.pilot_tick;
     active.drive_active = mode != JointMotorMode::Off;
     active.mode = mode;
     active.target = target;
-    active.stall_ticks = 0;
-    active.blocked = false;
-    active.reason.clear();
+    // Holding a control can refresh the lease every tick, even against a dead stop.
+    if changed {
+        active.stall_ticks = 0;
+        active.blocked = false;
+        active.reason.clear();
+    }
     active.timed_out = false;
-    effects.extend(Vec::new());
     Ok(json!({
         "id": active.assembly,
         "seat": active.seat,
@@ -639,7 +664,7 @@ pub fn tick(world: &mut World) -> Vec<Value> {
     if active.drive_active
         && world.pilot_tick.saturating_sub(active.last_input_tick) >= PILOT_TIMEOUT_TICKS
     {
-        let mut effects = set_joint_motor(world, active.joint, JointMotorMode::Off, 0.0);
+        let effects = set_joint_motor(world, active.joint, JointMotorMode::Off, 0.0);
         if let Some(active) = world.pilot.as_mut() {
             active.drive_active = false;
             active.mode = JointMotorMode::Off;
@@ -649,7 +674,6 @@ pub fn tick(world: &mut World) -> Vec<Value> {
             active.reason.clear();
             active.timed_out = true;
         }
-        effects.extend(Vec::new());
         return effects;
     }
     Vec::new()

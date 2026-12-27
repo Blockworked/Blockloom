@@ -419,13 +419,24 @@ shell, MCP): `add-constraint`, `set-constraint`, `remove-constraint`,
 Plugin members (`blockloom-runtime/src/plugin_joints.rs`) use the same Rapier
 recipe without becoming project actors. A `mesh_joint` effect names two
 `(plugin, member, socket, incarnation, shape_revision)` endpoints; the native
-joint resolves them at `SimStep::Joints`, refuses stale or missing endpoints,
-updates motor/limit changes in place, and keeps the joint entity and member body
-through shape-only mesh updates. `publish_fixed_joints` runs after
+joint resolves them at `SimStep::Joints`. Missing members can wait up to
+600 fixed ticks. A stale endpoint fails immediately unless its exact new
+incarnation and revision are in the pending mesh batch. In that case the
+fixed step retries the new joint after mesh sync. Only the last command
+for each joint can create a solver link. Adding a joint that disables
+contacts or changing its collision rule marks one collider changed so
+Rapier reevaluates an existing touching pair. Motor changes and shape-only
+edits preserve the joint entity and member body. `publish_fixed_joints` runs after
 `PhysicsSet::Writeback` and publishes measured angle, speed, force and torque to
 `world.mesh_joint`; `publish_fixed_poses` publishes the fixed pose and collider
 generation to `world.mesh_pose` before post-physics plugin hooks. Removing or
 replacing a member drops its installed joints, and old endpoints never rebind.
+In VOXEL, adding a socket and editing a board advance the shape revision
+separately. The lift tests check that the board edit keeps the same native
+body and joint. Repeated pilot input refreshes the lease without restarting
+the stall counter. A checkpoint parks that drive without resetting the
+body's motion. Splitting either endpoint of a piloted joint revokes the
+lease, even when the driver sits on the member that stayed intact.
 Changing draw visibility leaves the Rapier handles, collision and fixed pose
 updates intact. The native VOXEL test `a_hidden_deck_moves` checks this
 through a turn and return to view.

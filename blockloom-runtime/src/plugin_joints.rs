@@ -15,12 +15,12 @@ use blockloom_plugin_api::mesh::{
     MeshJoint, MeshJointEnd, MeshJointKind, MeshJointMotorMode, MeshSocket,
 };
 use blockloom_protocol::RuntimeMessage;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::bridge;
 use crate::engine::Engine;
 use crate::plugin_meshes::{PluginMember, PluginMeshes};
-use crate::plugins::JointOp;
+use crate::plugins::{JointOp, MeshOp};
 
 /// Marks a joint entity created from a plugin joint effect.
 #[derive(Component, Clone, Debug)]
@@ -57,11 +57,30 @@ struct PendingJoint {
     waited: u32,
 }
 
-fn same_joint(plugin: &str, name: &str, op: &JointOp) -> bool {
-    matches!(
-        op,
-        JointOp::Set { plugin: p, joint } if p == plugin && joint.name == name
-    )
+fn latest(pending: &mut Vec<PendingJoint>, queued: Vec<JointOp>) -> Vec<(JointOp, u32)> {
+    let mut seen = HashSet::new();
+    let mut work = Vec::new();
+    let waiting = pending.drain(..).map(|item| (item.op, item.waited));
+    for (op, waited) in waiting.chain(queued.into_iter().map(|op| (op, 0))).rev() {
+        // Retain removals before a recreation but install just the final Set.
+        match &op {
+            JointOp::Set { plugin, joint } => {
+                if !seen.insert((plugin.clone(), joint.name.clone())) {
+                    continue;
+                }
+            }
+            JointOp::Remove { plugin, name } => {
+                seen.insert((plugin.clone(), name.clone()));
+            }
+            JointOp::Clear => {
+                work.push((op, waited));
+                break;
+            }
+        }
+        work.push((op, waited));
+    }
+    work.reverse();
+    work
 }
 
 /// Every installed plugin joint and effects waiting for their member meshes.
@@ -79,17 +98,55 @@ impl PluginJoints {
 }
 
 enum Resolved {
+    Installing,
     Ready(Endpoint, MeshSocket),
     Missing,
     Stale(String),
 }
 
-fn resolve_endpoint(plugin: &str, end: &MeshJointEnd, members: &PluginMeshes) -> Resolved {
+// The fixed step may see the joint before Update installs its matching meshes.
+fn publishing(plugin: &str, end: &MeshJointEnd, ops: &[MeshOp]) -> bool {
+    for op in ops.iter().rev() {
+        match op {
+            MeshOp::Clear => break,
+            MeshOp::Remove {
+                plugin: owner,
+                name,
+            } if owner == plugin && *name == end.body => break,
+            MeshOp::Put {
+                plugin: owner,
+                mesh,
+            } if owner == plugin && mesh.name == end.body => {
+                return mesh.member.as_ref().is_some_and(|member| {
+                    member.incarnation == end.incarnation
+                        && member.shape_revision == end.shape_revision
+                });
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn resolve_endpoint(
+    plugin: &str,
+    end: &MeshJointEnd,
+    members: &PluginMeshes,
+    changes: &[MeshOp],
+    resetting: bool,
+) -> Resolved {
     let key = (plugin.to_string(), end.body.clone());
-    let Some(member) = members.members.get(&key) else {
+    let member = members.members.get(&key);
+    let current = member.is_some_and(|m| {
+        m.incarnation == end.incarnation && m.shape_revision == end.shape_revision
+    });
+    if (resetting || !current) && publishing(plugin, end, changes) {
+        return Resolved::Installing;
+    }
+    let Some(member) = member else {
         return Resolved::Missing;
     };
-    if member.incarnation != end.incarnation || member.shape_revision != end.shape_revision {
+    if !current {
         return Resolved::Stale(format!(
             "{plugin}: joint endpoint {} is at incarnation {} revision {}, not incarnation {} revision {}: use the current member or remove the stale joint",
             end.body,
@@ -174,6 +231,15 @@ fn report_error(message: String) {
     });
 }
 
+// Rapier can recycle touching pairs without consulting a new joint filter.
+fn refilter_contacts(commands: &mut Commands, body: Entity) {
+    commands.entity(body).queue(|mut entity: EntityWorldMut| {
+        if let Some(mut shape) = entity.get_mut::<rp::Collider>() {
+            shape.set_changed();
+        }
+    });
+}
+
 fn install(
     commands: &mut Commands,
     joint: &MeshJoint,
@@ -186,6 +252,9 @@ fn install(
     let spec = make_spec(joint);
     let plan = make_plan(plugin, joint, &spec, a, b);
     let data = crate::constraints::d3::build(&plan, &spec);
+    if !spec.enable_collision {
+        refilter_contacts(commands, a_end.entity);
+    }
     let mut entity = commands.spawn((
         Name::new(format!("plugin joint {plugin}/{}", joint.name)),
         rp::ImpulseJoint::new(b_end.entity, data),
@@ -223,6 +292,9 @@ fn update_existing(
     let spec = make_spec(joint);
     let plan = make_plan(plugin, joint, &spec, a, b);
     let data = crate::constraints::d3::build(&plan, &spec);
+    if spec.enable_collision != item.spec.enable_collision {
+        refilter_contacts(commands, a_end.entity);
+    }
     if spec.enabled {
         commands
             .entity(item.entity)
@@ -257,78 +329,48 @@ pub fn apply_ops(
         return;
     }
     let queued = std::mem::take(&mut engine.plugins.joints);
-    // A newer Set for the same joint name supersedes an older waiting job,
-    // including one still queued behind it in this batch.
-    let incoming: Vec<(String, String)> = queued
+    let work = latest(&mut joints.pending, queued);
+    let resetting = engine
+        .plugins
+        .meshes
         .iter()
-        .filter_map(|op| match op {
-            JointOp::Set { plugin, joint } => Some((plugin.clone(), joint.name.clone())),
-            _ => None,
-        })
-        .collect();
-    let mut work: Vec<(JointOp, u32)> = joints
-        .pending
-        .drain(..)
-        .filter(|pending| match &pending.op {
-            JointOp::Set { plugin, joint } => !incoming
-                .iter()
-                .any(|(p, n)| p == plugin && n == &joint.name),
-            _ => true,
-        })
-        .map(|pending| (pending.op, pending.waited))
-        .collect();
-    work.extend(queued.into_iter().map(|op| (op, 0)));
+        .any(|op| matches!(op, MeshOp::Clear));
     let mut pending = Vec::new();
     for (op, waited) in work {
         match op {
-            JointOp::Clear => {
-                pending.clear();
-                clear(&mut joints, &mut commands);
-            }
+            JointOp::Clear => clear(&mut joints, &mut commands),
             JointOp::Remove { plugin, name } => {
-                pending.retain(|pending: &PendingJoint| match &pending.op {
-                    JointOp::Set { plugin: p, joint } => !(p == &plugin && joint.name == name),
-                    _ => true,
-                });
                 if let Some(item) = joints.items.remove(&(plugin.clone(), name.clone())) {
                     commands.entity(item.entity).despawn();
                 }
             }
             JointOp::Set { plugin, joint } => {
-                // The latest Set is the only one that may wait or install.
-                pending.retain(|pending: &PendingJoint| {
-                    !same_joint(&plugin, &joint.name, &pending.op)
-                });
                 if let Err(message) = joint.check() {
                     report_error(format!("{plugin}: {message}"));
                     continue;
                 }
-                let a = resolve_endpoint(&plugin, &joint.a, &meshes);
-                let b = resolve_endpoint(&plugin, &joint.b, &meshes);
-                let a = match a {
-                    Resolved::Ready(end, socket) => Some((end, socket)),
-                    Resolved::Missing => None,
-                    Resolved::Stale(message) => {
-                        report_error(message);
-                        None
-                    }
+                let resolve = |end: &MeshJointEnd| {
+                    let changes = if waited == 0 {
+                        engine.plugins.meshes.as_slice()
+                    } else {
+                        &[]
+                    };
+                    resolve_endpoint(&plugin, end, &meshes, changes, resetting)
                 };
-                let b = match b {
-                    Resolved::Ready(end, socket) => Some((end, socket)),
-                    Resolved::Missing => None,
-                    Resolved::Stale(message) => {
+                let (a_end, a_socket, b_end, b_socket) = match (
+                    resolve(&joint.a),
+                    resolve(&joint.b),
+                ) {
+                    (Resolved::Stale(message), _) | (_, Resolved::Stale(message)) => {
                         report_error(message);
-                        None
+                        continue;
                     }
-                };
-                let (Some((a_end, a_socket)), Some((b_end, b_socket))) = (a, b) else {
-                    if matches!(
-                        resolve_endpoint(&plugin, &joint.a, &meshes),
-                        Resolved::Missing
-                    ) || matches!(
-                        resolve_endpoint(&plugin, &joint.b, &meshes),
-                        Resolved::Missing
-                    ) {
+                    (Resolved::Installing, _) | (_, Resolved::Installing) => {
+                        // Replacing members cancels old waits. Keep the new Set with its puts.
+                        engine.plugins.joints.push(JointOp::Set { plugin, joint });
+                        continue;
+                    }
+                    (Resolved::Missing, _) | (_, Resolved::Missing) => {
                         if waited >= PENDING_JOINT_TICKS {
                             report_error(format!(
                                 "{plugin}: joint {} endpoints never appeared after {PENDING_JOINT_TICKS} ticks: check the member meshes",
@@ -340,12 +382,15 @@ pub fn apply_ops(
                                 waited: waited + 1,
                             });
                         }
+                        continue;
                     }
-                    continue;
+                    (Resolved::Ready(a, sa), Resolved::Ready(b, sb)) => (a, sa, b, sb),
                 };
                 let key = (plugin.clone(), joint.name.clone());
                 if let Some(item) = joints.items.get_mut(&key)
                     && live.contains(item.entity)
+                    && item.a.entity == a_end.entity
+                    && item.b.entity == b_end.entity
                 {
                     update_existing(
                         &mut commands,
@@ -358,6 +403,11 @@ pub fn apply_ops(
                         b_end,
                     );
                 } else {
+                    if let Some(old) = joints.items.remove(&key)
+                        && live.contains(old.entity)
+                    {
+                        commands.entity(old.entity).despawn();
+                    }
                     let item = install(
                         &mut commands,
                         &joint,
@@ -977,6 +1027,101 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_queued_with_promoted_members_uses_the_new_sockets_on_the_first_step() {
+        let mut app = app();
+        let (mut chassis, mut deck) = member_meshes();
+        deck.body.as_mut().unwrap().kinematic = true;
+        chassis.member.as_mut().unwrap().sockets.clear();
+        deck.member.as_mut().unwrap().sockets.clear();
+        queue(
+            &mut app,
+            vec![put("chassis", chassis), put("deck", deck)],
+            vec![],
+        );
+        step(&mut app, 4);
+        let old = deck_entity(&mut app);
+
+        let (mut chassis, mut deck) = member_meshes();
+        chassis.member.as_mut().unwrap().shape_revision = 2;
+        let member = deck.member.as_mut().unwrap();
+        member.incarnation = 2;
+        member.shape_revision = 2;
+        let mut join = hinge(30.0, 500.0);
+        let JointOp::Set { joint, .. } = &mut join else {
+            unreachable!()
+        };
+        joint.a.incarnation = 2;
+        joint.a.shape_revision = 2;
+        joint.b.shape_revision = 2;
+        queue(
+            &mut app,
+            vec![put("chassis", chassis), put("deck", deck)],
+            vec![join],
+        );
+        step(&mut app, 2);
+        let deck = deck_entity(&mut app);
+        assert_ne!(deck, old);
+        let joints = app.world().resource::<PluginJoints>();
+        let link = &joints.items[&(PLUGIN.into(), "lift".into())];
+        assert_eq!(link.a.entity, deck);
+        assert_eq!(link.b.shape_revision, 2);
+        assert!(joints.pending.is_empty());
+    }
+
+    #[test]
+    fn a_stale_endpoint_never_waits_for_the_other_missing_member() {
+        let mut app = app();
+        let (mut chassis, _) = member_meshes();
+        chassis.member.as_mut().unwrap().shape_revision = 2;
+        queue(&mut app, vec![put("chassis", chassis)], vec![]);
+        step(&mut app, 2);
+        queue(&mut app, vec![], vec![hinge(30.0, 500.0)]);
+        step(&mut app, 1);
+        let joints = app.world().resource::<PluginJoints>();
+        assert!(joints.pending.is_empty() && joints.items.is_empty());
+        assert!(app.world().non_send::<Engine>().plugins.joints.is_empty());
+    }
+
+    #[test]
+    fn a_late_remove_cancels_the_batch_and_repeated_sets_create_one_solver_joint() {
+        let mut app = app();
+        let (chassis, deck) = member_meshes();
+        let remove = || JointOp::Remove {
+            plugin: PLUGIN.into(),
+            name: "lift".into(),
+        };
+        queue(
+            &mut app,
+            vec![put("chassis", chassis), put("deck", deck)],
+            vec![hinge(30.0, 500.0), remove()],
+        );
+        step(&mut app, 2);
+        let joints = app.world().resource::<PluginJoints>();
+        assert!(joints.pending.is_empty() && joints.items.is_empty());
+        queue(
+            &mut app,
+            vec![],
+            vec![
+                hinge(10.0, 500.0),
+                remove(),
+                hinge(30.0, 500.0),
+                hinge(-30.0, 500.0),
+            ],
+        );
+        step(&mut app, 2);
+        let joints = app.world().resource::<PluginJoints>();
+        assert_eq!(
+            joints.items[&(PLUGIN.into(), "lift".into())]
+                .spec
+                .motor
+                .target,
+            -30.0
+        );
+        let world = app.world_mut();
+        assert_eq!(world.query::<&PluginJointLink>().iter(world).count(), 1);
+    }
+
+    #[test]
     fn a_pending_joint_waits_for_missing_members_then_reconnects() {
         let mut app = app();
         queue(&mut app, vec![], vec![hinge(30.0, 500.0)]);
@@ -1304,6 +1449,16 @@ mod voxel_integration_tests {
         target: f32,
         limit: Option<(f32, f32)>,
     ) {
+        setup_deck(app, with_stop, target, limit, false);
+    }
+
+    fn setup_deck(
+        app: &mut App,
+        with_stop: bool,
+        target: f32,
+        limit: Option<(f32, f32)>,
+        late_joint: bool,
+    ) {
         for x in 0..4 {
             for z in 0..4 {
                 act(app, "set", json!({"x":x,"y":1,"z":z,"material":"stone"}));
@@ -1353,6 +1508,10 @@ mod voxel_integration_tests {
             "assembly_socket",
             json!({"id":deck,"name":"bearing","x":0,"y":0,"z":2,"px":0.0,"py":0.5,"pz":2.5,"ax":0.0,"ay":0.0,"az":1.0}),
         );
+        if late_joint {
+            // Simulate contacts established before the creator attaches the hinge.
+            step(app, 6);
+        }
         let mut join = json!({"a":deck,"socket_a":"bearing","b":chassis,"socket_b":"base","name":"lift","kind":"hinge"});
         if let Some((min, max)) = limit {
             join["min"] = json!(min);
@@ -1762,6 +1921,52 @@ mod voxel_integration_tests {
     }
 
     #[test]
+    fn a_joint_added_after_contact_releases_the_existing_pair() {
+        let mut app = voxel_app();
+        setup_deck(&mut app, false, 0.0, Some((0.0, 45.0)), true);
+        let joint = lift_joint(&mut app);
+        step(&mut app, 300);
+        drive_lift(&mut app, joint, 36.0);
+        step(&mut app, 180);
+        let raised = mesh_angle(&mut app);
+        assert!((0.73..0.83).contains(&raised), "raised to {raised}");
+    }
+
+    #[test]
+    fn a_resting_voxel_lift_starts_reverses_and_resumes_after_a_long_stop() {
+        let mut app = voxel_app();
+        setup_voxel_machine_limited(&mut app, false, 0.0, Some((0.0, 45.0)));
+        let joint = lift_joint(&mut app);
+        step(&mut app, 300);
+        let parked = mesh_angle(&mut app);
+        assert!(parked.abs() < 0.03, "parked at {parked}");
+        drive_lift(&mut app, joint, 36.0);
+        step(&mut app, 300);
+        let raised = mesh_angle(&mut app);
+        assert!((0.73..0.83).contains(&raised), "raised to {raised}");
+        drive_lift(&mut app, joint, -36.0);
+        step(&mut app, 300);
+        let lowered = mesh_angle(&mut app);
+        assert!(lowered.abs() < 0.03, "returned to {lowered}");
+        push_stop(&mut app);
+        drive_lift(&mut app, joint, 36.0);
+        step(&mut app, 300);
+        let blocked = mesh_angle(&mut app);
+        assert!((0.02..0.4).contains(&blocked), "blocked at {blocked}");
+        app.world_mut()
+            .non_send_mut::<Engine>()
+            .plugins
+            .meshes
+            .push(MeshOp::Remove {
+                plugin: VOXEL.into(),
+                name: "lift_stop".into(),
+            });
+        step(&mut app, 180);
+        let resumed = mesh_angle(&mut app);
+        assert!((0.73..0.83).contains(&resumed), "resumed to {resumed}");
+    }
+
+    #[test]
     fn a_loaded_voxel_lift_stalls_and_resumes_after_the_stop_is_removed() {
         let (mut app, player) = voxel_app_with_rider(Some([13.0, 7.0, 10.5]));
         let player = player.unwrap();
@@ -1842,6 +2047,7 @@ mod voxel_integration_tests {
             deck["solver_tick"].as_u64().unwrap() > 0,
             "solver tick was not copied back: {deck}"
         );
+        assert_eq!(deck["shape_revision"], 2, "socket attachment");
         let joint = query(&mut blocked, "assembly_joints", &json!({}));
         assert!(joint["joints"][0]["state"]["tick"].as_u64().is_some());
 
@@ -1896,7 +2102,7 @@ mod voxel_integration_tests {
             .find(|a| a["id"] == 2)
             .unwrap();
         assert_eq!(deck["incarnation"], 2);
-        assert_eq!(deck["shape_revision"], 2);
+        assert_eq!(deck["shape_revision"], 3, "attached board edit");
 
         // Clear the independent stop; the same joint resumes rising.
         {
@@ -2070,6 +2276,107 @@ mod voxel_integration_tests {
             mesh_angle(&mut app) > start_angle + 0.1,
             "valid leased input should turn the hinge: {start_angle} -> {}",
             mesh_angle(&mut app)
+        );
+    }
+
+    #[test]
+    fn restoring_a_driven_lift_parks_the_motor_and_retires_the_lease() {
+        let start = [9.5, 7.0, 9.5];
+        let (mut app, player) = voxel_app_with_rider(Some(start));
+        let player = player.unwrap();
+        setup_voxel_machine_limited(&mut app, false, 0.0, Some((-5.0, 42.0)));
+        add_seat(&mut app, "driver", [1, 0, 1], [0.0, 0.0, -2.5]);
+        let parked = query(&mut app, "world.save", &json!({}));
+        let lease = mount_driver(&mut app, &player)["lease"].as_u64().unwrap();
+        drive_pilot_for(&mut app, &player, lease, 1, 40.0, 20);
+        let saved = query(&mut app, "world.save", &json!({}));
+        let state = &saved["state"];
+        let motor = &state["joints"][0]["motor"];
+        assert_eq!(motor["mode"], "off", "unattended motor {motor}");
+        assert_eq!(motor["target"], 0.0);
+        assert_eq!(state["next_lease"], lease + 1);
+        let running = query(&mut app, "assembly_joints", &json!({}));
+        assert_eq!(running["joints"][0]["motor"]["target"], 40.0);
+        assert_eq!(
+            motor["max_force"],
+            running["joints"][0]["motor"]["max_force"]
+        );
+        assert_eq!(
+            query(&mut app, "pilot_status", &json!({}))["state"],
+            "driving"
+        );
+        let carry = &state["assemblies"][1]["angular_velocity"];
+        assert!(carry[2].as_f64().unwrap().abs() > 0.1, "{carry}");
+
+        // Loading an older slot must not rewind the host's pilot counter either.
+        act(&mut app, "world.restore", parked);
+        step(&mut app, 3);
+        assert_eq!(query(&mut app, "pilot_status", &json!({}))["seated"], false);
+        assert!(player_controller_enabled(&player));
+        assert_eq!(mount_driver(&mut app, &player)["lease"], lease + 1);
+        assert!(drive_pilot(&mut app, &player, lease, 105, 40.0).is_err());
+        drop(app);
+
+        let (mut reopened, player) = voxel_app_with_rider(Some(start));
+        let player = player.unwrap();
+        act(&mut reopened, "world.restore", saved.clone());
+        assert_eq!(query(&mut reopened, "world.save", &json!({})), saved);
+        step(&mut reopened, 4);
+        let joint = query(&mut reopened, "assembly_joints", &json!({}));
+        assert_eq!(joint["joints"][0]["motor"]["mode"], "off");
+        assert!(joint["joints"][0]["state"]["enabled"].as_bool().unwrap());
+        let new = mount_driver(&mut reopened, &player)["lease"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(new, lease + 1);
+        let stale = drive_pilot(&mut reopened, &player, lease, 106, 40.0).unwrap_err();
+        assert!(stale.contains("Stale pilot lease"), "{stale}");
+        drive_pilot(&mut reopened, &player, new, 1, -40.0).unwrap();
+        step(&mut reopened, 4);
+        assert_eq!(
+            query(&mut reopened, "pilot_status", &json!({}))["target"],
+            -40.0
+        );
+    }
+
+    #[test]
+    fn a_held_pilot_control_reports_stall_and_rejects_invalid_counters() {
+        let (mut app, player) = voxel_app_with_rider(Some([9.5, 7.0, 9.5]));
+        let player = player.unwrap();
+        setup_voxel_machine_limited(&mut app, true, 0.0, Some((-5.0, 80.0)));
+        add_seat(&mut app, "driver", [1, 0, 1], [0.0, 0.0, -2.5]);
+        let lease = mount_driver(&mut app, &player)["lease"].as_u64().unwrap();
+        for seq in 1..=120 {
+            drive_pilot(&mut app, &player, lease, seq, 40.0).unwrap();
+            step(&mut app, 1);
+        }
+        let status = query(&mut app, "pilot_status", &json!({}));
+        assert_eq!(status["state"], "blocked", "{status}");
+        for (key, invalid) in [
+            ("lease", json!(-1)),
+            ("lease", json!(0)),
+            ("lease", json!(1.5)),
+            ("lease", json!("1")),
+            ("mode", json!(true)),
+            ("target", json!("10")),
+            ("seq", json!(null)),
+            ("seq", json!(-1)),
+            ("seq", json!(1.1)),
+            ("seq", json!(u64::MAX)),
+        ] {
+            let mut args =
+                json!({"actor":player,"lease":lease,"seq":121,"mode":"velocity","target":-40.0});
+            args[key] = invalid;
+            assert!(
+                try_act_scoped(&mut app, "assembly_pilot_input", args.clone()).is_err(),
+                "{args}"
+            );
+            assert_eq!(query(&mut app, "pilot_status", &json!({})), status);
+        }
+        drive_pilot(&mut app, &player, lease, 121, -40.0).unwrap();
+        assert_eq!(
+            query(&mut app, "pilot_status", &json!({}))["state"],
+            "driving"
         );
     }
 
@@ -2270,6 +2577,32 @@ mod voxel_integration_tests {
         let status = query(&mut app, "pilot_status", &json!({}));
         assert_eq!(status["lease"], second_lease);
         assert_eq!(status["state"], "driving");
+    }
+
+    #[test]
+    fn splitting_the_other_end_of_a_driven_hinge_releases_the_chassis_pilot() {
+        let (mut app, player) = voxel_app_with_rider(Some([9.5, 7.0, 9.5]));
+        let player = player.unwrap();
+        setup_voxel_machine(&mut app, false, 0.0);
+        add_seat(&mut app, "driver", [1, 0, 1], [0.0, 0.0, -2.5]);
+        let lease = mount_driver(&mut app, &player)["lease"].as_u64().unwrap();
+        drive_pilot(&mut app, &player, lease, 1, 40.0).unwrap();
+        step(&mut app, 2);
+        act(
+            &mut app,
+            "assembly_split",
+            json!({"id":2,"axis":"x","at":2}),
+        );
+        assert_eq!(query(&mut app, "pilot_status", &json!({}))["seated"], false);
+        let state = query(&mut app, "world.save", &json!({}));
+        assert_eq!(state["state"]["assemblies"][0]["seats"][0]["joint"], 0);
+        assert_eq!(state["state"]["joints"], json!([]));
+        step(&mut app, 3);
+        assert!(player_controller_enabled(&player));
+        assert!(drive_pilot(&mut app, &player, lease, 2, 40.0).is_err());
+        act(&mut app, "world.restore", state);
+        step(&mut app, 2);
+        assert_eq!(query(&mut app, "assemblies", &json!({}))["value"], 3);
     }
 
     #[test]
