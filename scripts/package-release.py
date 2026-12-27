@@ -266,7 +266,10 @@ def deploy(directory, qmake=None):
 
 def archive(directory, destination):
     size = 0
-    with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+    # Bundled tools can carry a reproducible timestamp older than ZIP supports.
+    with zipfile.ZipFile(
+        destination, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False
+    ) as bundle:
         for file in sorted(directory.rglob("*")):
             if file.is_file():
                 size += file.stat().st_size

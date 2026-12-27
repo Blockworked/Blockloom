@@ -115,6 +115,8 @@ all:
 Component jobs transfer binaries and players to a clean packaging checkout.
 Before creating the engine kit, `package-release.py` prepares the pinned
 patches in that checkout so Cargo can vendor the staged engine sources.
+The packager clamps file timestamps to the ZIP date range so bundled tools
+with dates before 1980 can ship without changing the source files.
 On Windows the editor and Hub each link their own icon and version directly
 into the executable. The shared GPUI library carries neither resource.
 
