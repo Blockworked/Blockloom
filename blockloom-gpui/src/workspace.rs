@@ -602,9 +602,14 @@ impl Editor {
             - 2. * frame::inset(window)
             - if frame::client(window) { 134. } else { 0. };
         let close = self.game.is_some() && (width >= 600. || !running);
+        let multiplayer = running && width >= 560. && self.state["lan_session"]["enabled"] == true;
         // Reserve the title drag area and playback before expanding optional controls.
-        let mut room =
-            width - 33. * [close, running, paused].into_iter().filter(|v| *v).count() as f64;
+        let mut room = width
+            - 33.
+                * [close, running, paused, multiplayer]
+                    .into_iter()
+                    .filter(|v| *v)
+                    .count() as f64;
         let sharing = !self.state["coedit"].is_null();
         let collaboration = room >= if sharing { 830. } else { 1130. };
         if collaboration {
@@ -689,6 +694,22 @@ impl Editor {
         }
         if collaboration {
             row = self.coedit_tools(row, cx);
+        }
+        if multiplayer {
+            row = row.child(
+                tool(
+                    kit,
+                    "Multiplayer",
+                    "signal",
+                    self.state["lan_session"]["open"] == true
+                        || self.state["lan_session"]["guest_player"].is_number(),
+                    false,
+                )
+                .tab_index(0)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_action("editor.multiplayer", window, cx)
+                })),
+            );
         }
         if close {
             row = row.child(

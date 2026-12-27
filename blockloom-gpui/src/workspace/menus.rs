@@ -148,6 +148,7 @@ impl Editor {
         match menu {
             Menu::Project => {
                 group(&["editor.projectSettings", "editor.appSettings"]);
+                group(&["editor.multiplayer"]);
                 group(&[
                     "save_project",
                     "editor.import",

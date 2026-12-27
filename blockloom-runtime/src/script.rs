@@ -280,12 +280,18 @@ impl LoadedScript {
 
 /// The browser's host for a guest language's component: a function body
 /// taking `(host, codes)` and returning `run(instantiate, getCoreModule)`.
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "components", not(target_os = "android"))
+))]
 pub(crate) const WEB_COMPONENT_HOST: &str = include_str!("script_web_component.js");
 
 /// The ABI numbers [`WEB_COMPONENT_HOST`] maps the WIT interfaces onto, the
 /// same ones the desktop component host uses, as a JSON object.
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "components", not(target_os = "android"))
+))]
 pub(crate) fn web_component_codes() -> String {
     let codes = [
         ("READ_DATA", abi::READ_DATA),
@@ -328,17 +334,29 @@ pub(crate) fn web_component_codes() -> String {
     serde_json::Value::Object(json).to_string()
 }
 
-#[cfg(feature = "components")]
+#[cfg(all(
+    feature = "components",
+    not(any(target_os = "android", target_arch = "wasm32"))
+))]
 pub use blockloom_script_host::act_for_asked;
 #[cfg(not(target_arch = "wasm32"))]
 use blockloom_script_host::missing_export;
+#[cfg(any(
+    target_arch = "wasm32",
+    all(feature = "components", not(target_os = "android"))
+))]
+pub use blockloom_script_host::pose_bytes_for;
 pub use blockloom_script_host::{
     Asked, ScriptEvent, clear_script_data, forget_script_data, with_event_words, with_script_stores,
 };
 #[cfg(target_arch = "wasm32")]
 use blockloom_script_host::{Ctx, act_for, missing_export};
-#[cfg(any(target_arch = "wasm32", feature = "components", test))]
-pub use blockloom_script_host::{number_for, pose_bytes_for, text_for};
+#[cfg(any(
+    target_arch = "wasm32",
+    all(feature = "components", not(target_os = "android")),
+    test
+))]
+pub use blockloom_script_host::{number_for, text_for};
 
 /// Tells the shared host where its run-log messages go: this player's
 /// bridge. Safe to call any number of times.

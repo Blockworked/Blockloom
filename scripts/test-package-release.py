@@ -24,6 +24,7 @@ def load(name):
 packaging = load("package-release")
 build = load("ci-build")
 catalogs = load("release-catalog")
+android = load("android-players")
 
 
 class PackageTests(unittest.TestCase):
@@ -263,7 +264,7 @@ class PackageTests(unittest.TestCase):
                 directory = Path("target/release")
                 directory.mkdir(parents=True)
                 suffix = ".exe" if os.name == "nt" else ""
-                for name in ("blockloom", "blockloom-hub", "blockloom-runtime", "blockloom-shell",
+                for name in ("blockloom", "blockloom-hub", "blockloom-runtime", "blockloom-server", "blockloom-shell",
                              "blockloom-mcp", "blockloom-plugin-worker"):
                     binary = directory / (name + suffix)
                     binary.write_bytes(b"exe")
@@ -280,7 +281,8 @@ class PackageTests(unittest.TestCase):
                     with tarfile.open("build-output.tar") as archive:
                         names = archive.getnames()
                         if component == "editor":
-                            self.assertEqual(len(names), 6)
+                            self.assertEqual(len(names), 7)
+                            self.assertIn("target/release/blockloom-server" + suffix, names)
                             self.assertIn("target/release/blockloom-mcp" + suffix, names)
                             self.assertEqual(archive.getmember("target/release/blockloom" + suffix).mode & 0o111, 0o111)
                         else:
@@ -295,6 +297,20 @@ class PackageTests(unittest.TestCase):
             content = root / "content"
             content.mkdir()
             (content / "editor").write_bytes(b"exe")
+            def resolve(target, features):
+                player = root / "test-player"
+                player.write_text(f"{target} {features}", encoding="utf-8")
+                return player
+            index = android.package(root, "0.1.0", resolve)
+            (content / "players").mkdir()
+            (root / "android-players.json").rename(content / "players/android-players.json")
+            players = root / "blockloom-android-players-0.1.0.zip"
+            with zipfile.ZipFile(players) as bundle:
+                self.assertEqual(len(index["players"]), 4)
+                for triple in android.TRIPLES:
+                    for variant, features in android.VARIANTS.items():
+                        path = f"{triple}/{variant}/{android.LIBRARY}"
+                        self.assertEqual(bundle.read(path).decode(), f"{triple} {features}")
             for target in ("windows", "linux", "macos"):
                 name = target + ".zip"
                 entry = {**packaging.archive(content, root / name), "version": "0.1.0", "target": target,
@@ -302,6 +318,18 @@ class PackageTests(unittest.TestCase):
                 (root / ("catalog-" + target + ".json")).write_text(json.dumps({"schema": 1, "releases": [entry]}))
             catalogs.combine(root)
             self.assertEqual(len(json.loads((root / "blockloom-catalog.json").read_bytes())["releases"]), 3)
+            wrong = index["players"].copy()
+            wrong[path] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "Wrong checksum"):
+                catalogs.verify_players(players, {**index, "players": wrong})
+            wrong["unknown.so"] = wrong.pop(path)
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                catalogs.verify_players(players, {**index, "players": wrong})
+            data = players.read_bytes()
+            players.write_bytes(b"bad archive")
+            with self.assertRaisesRegex(ValueError, "size"):
+                catalogs.combine(root)
+            players.write_bytes(data)
             (root / "linux.zip").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "size"):
                 catalogs.combine(root)

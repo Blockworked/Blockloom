@@ -69,6 +69,11 @@ mod ik3d;
 mod indirect;
 mod input_caret;
 mod lan;
+#[cfg(all(
+    feature = "dedicated",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+pub use lan::dedicated::DedicatedServer;
 mod light2d;
 mod light_probes;
 mod lightning;
@@ -232,45 +237,17 @@ pub fn run_process() {
         ))]
         {
             let args: Vec<_> = std::env::args().collect();
-            if let Some(index) = args.iter().position(|a| a == "--join") {
-                let result = (|| {
-                    let invite = args.get(index + 1).ok_or("--join needs a LAN invite")?;
-                    let trusted = args
-                        .iter()
-                        .position(|a| a == "--trusted-build")
-                        .and_then(|i| args.get(i + 1))
-                        .ok_or("--trusted-build needs the trusted content hash")?;
-                    // Plugins come only from a local copy of the game.
-                    let game = args
-                        .iter()
-                        .position(|a| a == "--game")
-                        .and_then(|i| args.get(i + 1))
-                        .map(std::path::PathBuf::from)
-                        .or_else(blockloom_core::pack::beside_exe);
-                    // The diagnostic viewer, or the game itself as a client.
-                    if args.iter().any(|a| a == "--spectate") || game.is_none() {
-                        lan::guest::run(invite, trusted, game.as_deref())?;
-                        return Ok(None);
-                    }
-                    lan::remote::set_join(lan::remote::JoinTarget {
-                        invite: invite.clone(),
-                        trusted: trusted.clone(),
-                    });
-                    Ok::<_, String>(game)
-                })();
-                match result {
-                    Err(error) => {
-                        eprintln!("{error}");
-                        std::process::exit(1);
-                    }
-                    Ok(None) => return,
-                    Ok(Some(game)) => {
-                        blockloom_core::init();
-                        let play = ["--play".to_string(), game.to_string_lossy().into_owned()];
-                        run_launch(Launch::from_args(play.into_iter()));
-                        return;
-                    }
+            if args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--join" | "--join-file"))
+            {
+                blockloom_core::init();
+                match lan::remote::launch(&args) {
+                    Ok(Some(launch)) => run_launch(launch),
+                    Ok(None) => (),
+                    Err(error) => player::fatal(&error),
                 }
+                return;
             }
         }
         blockloom_core::init();

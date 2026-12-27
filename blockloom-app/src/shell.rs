@@ -107,7 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "create-project",
         cmd: "create_project",
         aliases: &["create_project"],
-        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a 2D sample.",
+        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D.",
         args: &[
             ArgSpec {
                 name: "name",
@@ -350,6 +350,26 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 required: false,
             },
             ArgSpec {
+                name: "dedicated",
+                ty: "boolean (sealed headless server for this computer)",
+                required: false,
+            },
+            ArgSpec {
+                name: "playBundle",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "playAssetPacks",
+                ty: "boolean (deliver media in install-time Play asset packs)",
+                required: false,
+            },
+            ArgSpec {
+                name: "playX64",
+                ty: "boolean (add an x86_64 split to the Play bundle)",
+                required: false,
+            },
+            ArgSpec {
                 name: "sealWorkbench",
                 ty: "boolean (strip Workbench to Off in export, default: off)",
                 required: false,
@@ -405,6 +425,26 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "rememberPasswords",
                 ty: "boolean (default: off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "dedicated",
+                ty: "boolean (sealed headless server for this computer)",
+                required: false,
+            },
+            ArgSpec {
+                name: "playBundle",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "playAssetPacks",
+                ty: "boolean (deliver media in install-time Play asset packs)",
+                required: false,
+            },
+            ArgSpec {
+                name: "playX64",
+                ty: "boolean (add an x86_64 split to the Play bundle)",
                 required: false,
             },
             ArgSpec {
@@ -488,10 +528,35 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "android-install-players",
+        cmd: "android_install_players",
+        aliases: &["android_install_players"],
+        summary: "Install verified stock players for this release. Supply a local archive to install offline.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "file path",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "android-install-bundletool",
+        cmd: "android_install_bundletool",
+        aliases: &["android_install_bundletool"],
+        summary: "Download and verify Google's bundletool for Play exports.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "android-install-page-image",
+        cmd: "android_install_page_image",
+        aliases: &["android_install_page_image"],
+        summary: "Install the optional Android 16 emulator image with 16 KB pages.",
+        args: &[],
+    },
+    CommandSpec {
         name: "android-install-sdk",
         cmd: "android_install_sdk",
         aliases: &["android_install_sdk", "android-sdk-install"],
-        summary: "Download the cmdline-tools bootstrap when missing and install the pinned platform, build-tools, platform-tools and NDK. Licenses stay unaccepted until android-accept-licenses.",
+        summary: "Install the pinned SDK, NDK and emulator after reviewing the stable SDK agreement with android-accept-licenses.",
         args: &[],
     },
     CommandSpec {
@@ -504,6 +569,125 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ty: "bool",
             required: false,
         }],
+    },
+    CommandSpec {
+        name: "android-registration",
+        cmd: "android_registration",
+        aliases: &["android_registration"],
+        summary: "Create a separate signed package registration APK for manual verification in Play Console. Pass the snippet file path and eligible certificate fingerprint. Uses environment or keyring passwords. No upload.",
+        args: &[
+            ArgSpec {
+                name: "app",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "keystore",
+                ty: "file path",
+                required: true,
+            },
+            ArgSpec {
+                name: "alias",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "certificateSha256",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "snippet",
+                ty: "file path",
+                required: true,
+            },
+            ArgSpec {
+                name: "path",
+                ty: "file path",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "android-listing",
+        cmd: "android_listing",
+        aliases: &["android_listing"],
+        summary: "Prepare local listing files beside the Play export. Keep existing artwork and text.",
+        args: &[ArgSpec {
+            name: "bundle",
+            ty: "file path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "android-check-listing",
+        cmd: "android_check_listing",
+        aliases: &["android_check_listing"],
+        summary: "Check one locale's text, icon, feature graphic and phone screenshots for Google Play.",
+        args: &[ArgSpec {
+            name: "folder",
+            ty: "folder path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "android-capture",
+        cmd: "android_capture",
+        aliases: &["android_capture"],
+        summary: "Save a phone screenshot to the listing when this bundle's game is in front.",
+        args: &[
+            ArgSpec {
+                name: "bundle",
+                ty: "file path",
+                required: true,
+            },
+            ArgSpec {
+                name: "device",
+                ty: "string",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "android-smoke",
+        cmd: "android_smoke",
+        aliases: &["android_smoke"],
+        summary: "Install the specified APK or AAB and verify two game frames from its process. Select a device for a bundle.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "app",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "device",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "android-test-bundle",
+        cmd: "android_test_bundle",
+        aliases: &["android_test_bundle"],
+        summary: "Install debug-signed APK splits from an AAB and launch on the selected device.",
+        args: &[
+            ArgSpec {
+                name: "bundle",
+                ty: "file path",
+                required: true,
+            },
+            ArgSpec {
+                name: "device",
+                ty: "string",
+                required: true,
+            },
+        ],
     },
     CommandSpec {
         name: "android-install",
@@ -532,7 +716,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "android-logcat",
         cmd: "android_logcat",
         aliases: &["android_logcat"],
-        summary: "Dump the device log, keeping the runtime's blockloom markers and any Rust panic. One shot for the dev loop and smoke tests.",
+        summary: "Show Blockloom markers and crash reports from the device log.",
         args: &[ArgSpec {
             name: "device",
             ty: "string",
@@ -543,7 +727,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "android-logcat-tail",
         cmd: "android_logcat_tail",
         aliases: &["android_logcat_tail"],
-        summary: "Poll the device log the way the Build dialog streams it: dump, clear the buffer for the next poll, and append every kept line to the RunLog. Each call reads only what arrived since the last.",
+        summary: "Append new device log lines to the RunLog in this session. Keeps the device log intact.",
         args: &[ArgSpec {
             name: "device",
             ty: "string",
@@ -575,12 +759,19 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "android-create-avd",
         cmd: "android_create_avd",
         aliases: &["android_create_avd"],
-        summary: "Make an AVD on the pinned Android 35 x86_64 image. Empty names the managed default. Needs no device.",
-        args: &[ArgSpec {
-            name: "name",
-            ty: "string",
-            required: false,
-        }],
+        summary: "Make an Android 15 AVD or use page16k for an Android 16 AVD with 16 KB pages.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "page16k",
+                ty: "bool",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "android-rename-avd",
@@ -768,7 +959,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-android-settings",
         cmd: "set_android_settings",
         aliases: &["set_android_settings"],
-        summary: "Write the open project's Android rows: applicationId override (empty for the default), version code and name, release keystore file plus key alias (empty signs debug). Passwords are never stored.",
+        summary: "Set Android app identity, version, orientation, screen timeout, backup and upload key. Leave the key blank for debug APKs.",
         args: &[
             ArgSpec {
                 name: "applicationId",
@@ -783,6 +974,21 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "versionName",
                 ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "orientation",
+                ty: "Automatic|Landscape|Portrait",
+                required: false,
+            },
+            ArgSpec {
+                name: "keepScreenOn",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "allowBackup",
+                ty: "bool",
                 required: false,
             },
             ArgSpec {
@@ -3207,6 +3413,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "add-guest-player",
+        cmd: "add_guest_player",
+        aliases: &["add_guest_player"],
+        summary: "Add one guest using Player 1's look and movement, plus join and leave blocks and missing input actions. Stop playback first.",
+        args: &[ArgSpec {
+            name: "player",
+            ty: "number",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "add-guest-actions",
+        cmd: "add_guest_actions",
+        aliases: &["add_guest_actions"],
+        summary: "Add missing action copies for all guest seats, preserving existing bindings.",
+        args: &[],
+    },
+    CommandSpec {
         name: "set-multiplayer",
         cmd: "set_multiplayer",
         aliases: &["set_multiplayer"],
@@ -3304,10 +3528,39 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "lock-lan",
+        cmd: "lock_lan",
+        aliases: &["lock_lan"],
+        summary: "Pause or resume new joins and announcements without disconnecting existing players.",
+        args: &[ArgSpec {
+            name: "locked",
+            ty: "boolean",
+            required: true,
+        }],
+    },
+    CommandSpec {
         name: "close-lan",
         cmd: "close_lan",
         aliases: &["close_lan"],
         summary: "Disconnect LAN guests and keep the host's current run.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "join-lan",
+        cmd: "join_lan",
+        aliases: &["join_lan"],
+        summary: "Join a host from a running copy of the same game using its private invite.",
+        args: &[ArgSpec {
+            name: "invite",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "leave-lan",
+        cmd: "leave_lan",
+        aliases: &["leave_lan"],
+        summary: "Leave the host and return to a local run of the game.",
         args: &[],
     },
     CommandSpec {

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 4;
+pub const PACK_VERSION: u32 = 5;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -37,6 +37,9 @@ const PACK_SYSTEMS: u32 = 3;
 
 /// A pack whose project opts into Workbench or Encounter Zones.
 const PACK_WORKBENCH: u32 = 4;
+
+/// A multiplayer game whose source identity survives different target ABIs.
+const PACK_MULTIPLAYER: u32 = 5;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -78,6 +81,8 @@ pub struct GamePack {
     /// The plugins the game ships with, by what the lock resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PackedPlugin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplayer_content: Option<String>,
 }
 
 fn yes() -> bool {
@@ -120,7 +125,19 @@ impl GamePack {
             project,
             hdr: true,
             plugins: Vec::new(),
+            multiplayer_content: None,
         }
+    }
+
+    pub fn bind_multiplayer(&mut self, root: &Path) -> Result<(), String> {
+        if self.project.multiplayer.enabled {
+            crate::multiplayer::players::check_inputs(&self.project.settings.input)?;
+            let digest = crate::multiplayer::source_digest(root)?;
+            self.pack = self.pack.max(PACK_MULTIPLAYER);
+            self.project.multiplayer.packed_content = Some(digest.clone());
+            self.multiplayer_content = Some(digest);
+        }
+        Ok(())
     }
 
     /// True when this pack opts into the in-game Workbench surface. Players
@@ -178,6 +195,18 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        if pack.pack >= PACK_MULTIPLAYER {
+            let Some(digest) = pack
+                .multiplayer_content
+                .as_ref()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            else {
+                return Err(format!(
+                    "{origin} has no valid multiplayer content hash: rebuild the game"
+                ));
+            };
+            pack.project.multiplayer.packed_content = Some(digest.clone());
+        }
         pack.project.normalize();
         Ok(pack)
     }

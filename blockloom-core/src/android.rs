@@ -1,19 +1,5 @@
-//! Android builds from a desktop PC (Phase 6.5, player only).
-//!
-//! A project builds into an installable APK and runs standalone on a phone
-//! or tablet. There is no Android editor and no Play path to a device: Qt
-//! stays desktop-only and Android is a Build dialog row.
-//!
-//! v1 scope: arm64 devices (`aarch64-linux-android`) first, the x86_64
-//! emulator (`x86_64-linux-android`) second, APK only, no 32-bit targets,
-//! SDR only, no ray tracing. This module holds the pieces that need no
-//! device and no Gradle run: the pinned toolchain versions, the app-level
-//! config (SDK/NDK paths plus the license stamp, beside `projects.json`),
-//! the status probes the Settings dialog and `just android-check` report,
-//! the `applicationId` rules, the SDK install and license flow, the APK
-//! assembly and signing (debug keystore, or the project's release key with
-//! per-build passwords from the args, the env or the OS keyring), and the
-//! install plus logcat tail behind the Build dialog's device rows.
+//! Android SDK, NDK and device tools for APK and Google Play exports.
+//! Both targets run the SDR player with optional native multiplayer.
 
 use crate::{project, script};
 use blockloom_schema_derive::Schema;
@@ -21,8 +7,19 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod device_log;
+pub use device_log::{Startup, smoke};
+mod icons;
 #[path = "android_keyring.rs"]
 mod keyring;
+#[cfg(not(target_arch = "wasm32"))]
+mod license;
+pub mod listing;
+pub mod modules;
+pub mod play;
+pub mod players;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod registration;
 #[path = "android_tuning.rs"]
 mod tuning;
 
@@ -34,19 +31,20 @@ pub const ARM64_TRIPLE: &str = "aarch64-linux-android";
 pub const EMULATOR_TRIPLE: &str = "x86_64-linux-android";
 
 /// The one platform `sdkmanager` installs.
-pub const PLATFORM: &str = "android-35";
+pub const PLATFORM: &str = "android-36";
 /// The build-tools line matching that platform.
-pub const BUILD_TOOLS: &str = "35.0.0";
+pub const BUILD_TOOLS: &str = "36.0.0";
 /// The NDK major Blockloom pins. Patch bumps are fine; a new major is a
 /// deliberate change, since the linker path below moves with it.
 pub const NDK_MAJOR: &str = "27";
 /// The lowest API a v1 APK runs on.
 pub const MIN_SDK: u32 = 29;
 /// The API a v1 APK targets, beside the platform pin.
-pub const TARGET_SDK: u32 = 35;
-/// JDK 25 is the latest LTS, and the Gradle line the APK template pins
-/// needs it. Installing one silently is not v1, so a missing JDK reports
-/// where to get one instead.
+pub const TARGET_SDK: u32 = 36;
+pub const PAGE_LINK_ARG: &str = "link-arg=-Wl,-z,max-page-size=16384";
+/// The stripped library and its crash symbols must have the same build ID.
+pub const BUILD_ID_FLAG: &str = "-Clink-arg=-Wl,--build-id=sha1";
+/// SDK command line tools, keytool, jarsigner and bundletool share this JDK.
 pub const JDK_MAJOR: u32 = 25;
 
 /// Whether `triple` is one of the Android targets.
@@ -204,27 +202,54 @@ pub fn ndk_dir(config: &AppConfig) -> PathBuf {
 // above. Empty means the default: the id from the project name, version
 // 1 / 1.0.0.
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub enum Orientation {
+    #[default]
+    Automatic,
+    Landscape,
+    Portrait,
+}
+
+impl Orientation {
+    fn manifest(self) -> &'static str {
+        match self {
+            Self::Automatic => "unspecified",
+            Self::Landscape => "userLandscape",
+            Self::Portrait => "userPortrait",
+        }
+    }
+    fn automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
+fn is_allowed(enabled: &bool) -> bool {
+    *enabled
+}
+
 /// The Play-store-style rows of Project settings. Old project files carry
 /// none of these, so everything defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+#[serde(default)]
 pub struct AndroidSettings {
     /// Overrides `com.blockloom.game.<sanitized name>` when non-empty.
-    #[serde(default)]
     pub application_id: String,
     /// 0 in an old file means 1.
-    #[serde(default)]
     pub version_code: u32,
     /// Empty in an old file means `1.0.0`.
-    #[serde(default)]
     pub version_name: String,
+    #[serde(skip_serializing_if = "Orientation::automatic")]
+    pub orientation: Orientation,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_screen_on: bool,
+    #[serde(skip_serializing_if = "is_allowed")]
+    pub allow_backup: bool,
     /// Release keystore for this game, as an absolute path. Empty signs
     /// with the debug keystore instead. Passwords are never stored here;
     /// each build asks for them (or reads the env, see below).
-    #[serde(default)]
     pub keystore: String,
     /// Which key inside that keystore signs the APK. Empty is only fine
     /// when no keystore is set.
-    #[serde(default)]
     pub key_alias: String,
 }
 
@@ -234,6 +259,9 @@ impl Default for AndroidSettings {
             application_id: String::new(),
             version_code: 1,
             version_name: "1.0.0".to_string(),
+            orientation: Orientation::Automatic,
+            keep_screen_on: false,
+            allow_backup: true,
             keystore: String::new(),
             key_alias: String::new(),
         }
@@ -619,6 +647,9 @@ pub struct AndroidStatus {
     pub jdk: ToolStatus,
     pub sdk: ToolStatus,
     pub ndk: ToolStatus,
+    pub bundletool: ToolStatus,
+    #[serde(default)]
+    pub players: Option<ToolStatus>,
     pub rust_arm64: ToolStatus,
     pub rust_emulator: ToolStatus,
     /// Whether each row could build today.
@@ -648,6 +679,8 @@ fn status_for(config: &AppConfig) -> AndroidStatus {
         sdk_path: sdk_dir(config),
         ndk_path: ndk_dir(config),
         licenses_accepted: config.licenses_accepted,
+        bundletool: play::status(),
+        players: players::status(),
         jdk,
         sdk,
         ndk,
@@ -679,10 +712,7 @@ fn readiness(
             "The SDK licenses aren't accepted yet. Read them in App Settings first.".to_string(),
         );
     }
-    (
-        true,
-        "Ready: the NDK cross-builds the runtime, no staged player needed.".to_string(),
-    )
+    (true, "Ready to build for Android.".to_string())
 }
 
 /// Whether `triple` could build today, and why not. The desktop NDK
@@ -708,6 +738,71 @@ pub struct Device {
     pub serial: String,
     pub state: String,
     pub emulator: bool,
+    #[serde(default)]
+    pub abis: Vec<String>,
+    #[serde(default)]
+    pub api_level: u32,
+    #[serde(default)]
+    pub page_size: u32,
+}
+
+impl Device {
+    fn read_properties(&mut self, output: &str) {
+        let mut lines = output.lines().map(str::trim);
+        self.abis = lines
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|abi| !abi.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.api_level = lines
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default();
+        self.page_size = lines
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default();
+    }
+
+    /// Prefer the device's first supported ABI, including on ARM emulators.
+    pub fn build_target(&self) -> Result<&'static str, &'static str> {
+        if self.api_level != 0 && self.api_level < MIN_SDK {
+            return Err("Android too old: use Android 10 or newer.");
+        }
+        for abi in &self.abis {
+            match abi.as_str() {
+                "arm64-v8a" => return Ok(ARM64_TRIPLE),
+                "x86_64" => return Ok(EMULATOR_TRIPLE),
+                _ => {}
+            }
+        }
+        if self.abis.is_empty() {
+            return Ok(if self.emulator && !cfg!(target_arch = "aarch64") {
+                EMULATOR_TRIPLE
+            } else {
+                ARM64_TRIPLE
+            });
+        }
+        Err("Unsupported CPU: choose an arm64 or x86_64 device.")
+    }
+
+    pub fn build_detail(&self) -> String {
+        let mut text = match self.build_target() {
+            Ok(ARM64_TRIPLE) => "Android arm64".to_string(),
+            Ok(_) => "Android x86_64".to_string(),
+            Err(error) => return error.to_string(),
+        };
+        if self.api_level > 0 {
+            text.push_str(&format!(", API {}", self.api_level));
+        }
+        if self.page_size >= 1024 {
+            text.push_str(&format!(", {} KB pages", self.page_size / 1024));
+        }
+        text
+    }
 }
 
 /// `adb devices` from the installed platform-tools, or why there is none.
@@ -717,7 +812,21 @@ pub fn device_status() -> Result<Vec<Device>, String> {
     if !adb.is_file() {
         return Err("No adb: install platform-tools in App Settings first.".to_string());
     }
-    devices_with_adb(&adb)
+    let mut devices = devices_with_adb(&adb)?;
+    for device in devices.iter_mut().filter(|d| d.state == "device") {
+        let output = crate::process::background_command(&adb)
+            .args([
+                "-s",
+                &device.serial,
+                "shell",
+                "getprop ro.product.cpu.abilist; getprop ro.build.version.sdk; getconf PAGE_SIZE",
+            ])
+            .output();
+        if let Ok(output) = output {
+            device.read_properties(&String::from_utf8_lossy(&output.stdout));
+        }
+    }
+    Ok(devices)
 }
 
 fn devices_with_adb(adb: &Path) -> Result<Vec<Device>, String> {
@@ -738,20 +847,28 @@ fn devices_with_adb(adb: &Path) -> Result<Vec<Device>, String> {
             emulator: serial.starts_with("emulator-"),
             serial: serial.to_string(),
             state: state.to_string(),
+            abis: Vec::new(),
+            api_level: 0,
+            page_size: 0,
         });
     }
     Ok(devices)
 }
 
 // ─── Emulator ──────────────────────────────────────────────────────────
-// The x86_64 dev loop, managed from App Settings rather than a terminal:
-// the install flow brings the emulator package plus one pinned system
-// image, Blockloom keeps AVDs on it, and the Build dialog installs on
-// whoever is booted (an emulator counts as a device on the x86_64 row).
-
-/// The emulator system image the dev loop boots: API 35 with Google APIs,
-/// x86_64 to match the emulator build triple.
+/// The default SDK image pin read by Hub catalogs.
 pub const EMULATOR_IMAGE: &str = "system-images;android-35;google_apis;x86_64";
+/// Optional Android 16 image for testing native code with 16 KB pages.
+pub const PAGE_IMAGE: &str = "system-images;android-36;google_apis_ps16k;x86_64";
+
+pub fn host_image(image: &str) -> String {
+    if cfg!(target_arch = "aarch64")
+        && let Some(prefix) = image.strip_suffix(";x86_64")
+    {
+        return format!("{prefix};arm64-v8a");
+    }
+    image.to_owned()
+}
 /// The AVD name used when none is given.
 pub const DEFAULT_AVD: &str = "blockloom";
 /// How long a start waits for boot by default: first boots are slow.
@@ -775,6 +892,10 @@ pub struct EmulatorState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct EmulatorStatus {
     pub available: bool,
+    #[serde(default)]
+    pub default_image: bool,
+    #[serde(default)]
+    pub page_image: bool,
     pub detail: String,
     pub avds: Vec<EmulatorState>,
     /// Whether the host can run the guest with a hypervisor. Unset (None)
@@ -803,17 +924,9 @@ fn avdmanager_bin(config: &AppConfig) -> Option<PathBuf> {
     script_tool(&dir, "avdmanager")
 }
 
-/// The system image dir on disk: `system-images/android-35/google_apis/x86_64`.
-fn system_image_dir(config: &AppConfig) -> PathBuf {
-    let mut dir = sdk_dir(config).join("system-images");
-    for part in EMULATOR_IMAGE
-        .strip_prefix("system-images;")
-        .unwrap_or(EMULATOR_IMAGE)
-        .split(';')
-    {
-        dir.push(part);
-    }
-    dir
+fn image_installed(sdk: &Path, image: &str) -> bool {
+    let dir = sdk.join(image.split(';').collect::<PathBuf>());
+    dir.join("package.xml").is_file() && dir.join("system.img").is_file()
 }
 
 /// The emulator rows as they stand: binary, image, and every AVD with its
@@ -823,19 +936,25 @@ pub fn emulator_status() -> EmulatorStatus {
 }
 
 fn emulator_status_for(config: &AppConfig) -> EmulatorStatus {
+    let sdk = sdk_dir(config);
+    let default_image = image_installed(&sdk, &host_image(EMULATOR_IMAGE));
+    let page_image = image_installed(&sdk, &host_image(PAGE_IMAGE));
     if !emulator_bin(config).is_file() {
         return EmulatorStatus {
             available: false,
+            default_image,
+            page_image,
             detail: "No emulator package: run Install / update SDK to fetch it.".to_string(),
             avds: vec![],
             acceleration: None,
         };
     }
-    if !system_image_dir(config).is_dir() {
+    if !default_image && !page_image {
         return EmulatorStatus {
             available: false,
-            detail: "No Android 35 x86_64 system image: run Install / update SDK to fetch it."
-                .to_string(),
+            default_image,
+            page_image,
+            detail: "No system image: run Install or update SDK to fetch one.".to_string(),
             avds: vec![],
             acceleration: None,
         };
@@ -845,6 +964,8 @@ fn emulator_status_for(config: &AppConfig) -> EmulatorStatus {
         Err(error) => {
             return EmulatorStatus {
                 available: false,
+                default_image,
+                page_image,
                 detail: error,
                 avds: vec![],
                 acceleration: None,
@@ -880,7 +1001,13 @@ fn emulator_status_for(config: &AppConfig) -> EmulatorStatus {
         .clone();
     EmulatorStatus {
         available: true,
-        detail: "Emulator and the Android 35 x86_64 image are installed.".to_string(),
+        default_image,
+        page_image,
+        detail: if page_image {
+            "Emulator ready, including the Android 16 image with 16 KB pages.".into()
+        } else {
+            "Emulator and the Android 15 image are installed.".into()
+        },
         acceleration: Some(accel_cached(&emulator_bin(config))),
         avds: names
             .into_iter()
@@ -960,21 +1087,36 @@ fn list_avds_with(emulator: &Path) -> Result<Vec<String>, String> {
 /// managed default. Refuses names avdmanager would choke on and ones
 /// already taken, with the fix attached.
 pub fn create_avd(name: Option<&str>) -> Result<String, String> {
+    create_avd_for(name, false)
+}
+
+pub fn create_avd_for(name: Option<&str>, page_16k: bool) -> Result<String, String> {
     let config = load();
     let Some(manager) = avdmanager_bin(&config) else {
         return Err("No avdmanager: run Install / update SDK to fetch it.".to_string());
     };
+    let image = if page_16k { PAGE_IMAGE } else { EMULATOR_IMAGE };
     create_avd_with(
         &emulator_bin(&config),
         &manager,
-        system_image_dir(&config).is_dir(),
+        image,
+        image_installed(&sdk_dir(&config), &host_image(image)),
         name,
     )
+}
+
+fn valid_avd_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn create_avd_with(
     emulator: &Path,
     manager: &Path,
+    image: &str,
     image_present: bool,
     name: Option<&str>,
 ) -> Result<String, String> {
@@ -982,18 +1124,22 @@ fn create_avd_with(
         return Err("No emulator: run Install / update SDK to fetch it.".to_string());
     }
     if !image_present {
+        if image == PAGE_IMAGE {
+            return Err("Missing 16 KB image: install it in App settings under Android.".into());
+        }
         return Err(
-            "No Android 35 x86_64 system image: run Install / update SDK to fetch it.".to_string(),
+            "No Android 15 system image: run Install or update SDK to fetch it.".to_string(),
         );
     }
     let name = name
         .map(str::trim)
         .filter(|n| !n.is_empty())
-        .unwrap_or(DEFAULT_AVD);
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-    {
+        .unwrap_or(if image == PAGE_IMAGE {
+            "blockloom-16k"
+        } else {
+            DEFAULT_AVD
+        });
+    if !valid_avd_name(name) {
         return Err(format!(
             "\"{name}\" can't be an AVD name: letters, digits, dots, dashes and underscores only."
         ));
@@ -1009,7 +1155,7 @@ fn create_avd_with(
         .arg("-n")
         .arg(name)
         .arg("-k")
-        .arg(EMULATOR_IMAGE)
+        .arg(host_image(image))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1033,7 +1179,7 @@ fn create_avd_with(
     }
     // avdmanager's defaults are a postage stamp: size a fresh AVD like the
     // phone it stands in for, the way Studio's Pixel template does.
-    size_avd(name);
+    size_avd(&tuning::avd_dir(), name);
     Ok(name.to_string())
 }
 
@@ -1076,11 +1222,7 @@ fn manage_avd_with(
     }
     let new_name = new_name.map(str::trim);
     if let Some(new_name) = new_name {
-        if new_name.is_empty()
-            || !new_name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-        {
+        if !valid_avd_name(new_name) {
             return Err(
                 "Use letters, digits, dots, dashes and underscores for the device name."
                     .to_string(),
@@ -1116,16 +1258,8 @@ fn manage_avd_with(
 /// Sizes a fresh AVD to a phone screen (1080x2400): what avdmanager writes
 /// by default is far too small to test a game on. Best effort after the
 /// fact; a running emulator picks it up on its next boot.
-fn size_avd(name: &str) {
-    let home = std::env::var_os("ANDROID_SDK_HOME")
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let config = home
-        .join(".android")
-        .join("avd")
-        .join(format!("{name}.avd"))
-        .join("config.ini");
+fn size_avd(dir: &Path, name: &str) {
+    let config = dir.join(format!("{name}.avd")).join("config.ini");
     let Ok(text) = std::fs::read_to_string(&config) else {
         return;
     };
@@ -1183,7 +1317,7 @@ pub fn start_emulator_with_options(
     start_emulator_with(
         &emulator_bin(&config),
         &sdk_dir(&config).join("platform-tools").join(exe("adb")),
-        system_image_dir(&config).is_dir(),
+        image_installed(&sdk_dir(&config), &host_image(EMULATOR_IMAGE)),
         avd,
         wait_secs.unwrap_or(BOOT_WAIT_SECS),
         headless,
@@ -1202,11 +1336,6 @@ fn start_emulator_with(
     if !emulator.is_file() {
         return Err("No emulator: run Install / update SDK to fetch it.".to_string());
     }
-    if !image_present {
-        return Err(
-            "No Android 35 x86_64 system image: run Install / update SDK to fetch it.".to_string(),
-        );
-    }
     let avd = avd
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -1220,7 +1349,7 @@ fn start_emulator_with(
             .and_then(|bin| bin.parent())
             .and_then(|sdk| script_tool(&sdk.join("cmdline-tools/latest/bin"), "avdmanager"))
             .ok_or_else(|| "No avdmanager: run Install / update SDK to fetch it.".to_string())?;
-        create_avd_with(emulator, &manager, true, None)?;
+        create_avd_with(emulator, &manager, EMULATOR_IMAGE, image_present, None)?;
     } else if !names.iter().any(|name| name == avd) {
         return Err(format!(
             "No AVD named {avd}. Create one in App Settings first."
@@ -1428,27 +1557,7 @@ pub fn mirror_frame(device: Option<&str>, max_width: Option<u32>) -> Result<Mirr
         return Err("No adb: install platform-tools in App Settings first.".to_string());
     }
     let serial = resolve_mirror_serial(&adb, device)?;
-    let output = crate::process::background_command(&adb)
-        .arg("-s")
-        .arg(&serial)
-        .arg("exec-out")
-        .arg("screencap")
-        .arg("-p")
-        .output()
-        .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Couldn't grab {serial}'s screen: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    // `adb exec-out` is raw binary, but some hosts mangle LF into CRLF on
-    // the way out, which corrupts the PNG. Decode untouched first: PNG
-    // data holds lone CRs of its own (its signature starts with one), so
-    // stripping them up front breaks every screenshot where no mangling
-    // happened. Only normalize CRLF back when the raw bytes won't decode.
-    let shot = decode_screenshot(&output.stdout)
-        .map_err(|e| format!("Couldn't decode {serial}'s screenshot: {e}"))?;
+    let shot = capture_screen(&adb, &serial)?;
     let width = max_width
         .unwrap_or(MIRROR_DEFAULT_WIDTH)
         .clamp(MIRROR_MIN_WIDTH, MIRROR_MAX_WIDTH)
@@ -1472,6 +1581,30 @@ pub fn mirror_frame(device: Option<&str>, max_width: Option<u32>) -> Result<Mirr
         device_width,
         device_height,
     })
+}
+
+fn capture_screen(adb: &Path, serial: &str) -> Result<image::DynamicImage, String> {
+    let output = crate::process::background_command(adb)
+        .arg("-s")
+        .arg(serial)
+        .arg("exec-out")
+        .arg("screencap")
+        .arg("-p")
+        .output()
+        .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Couldn't grab {serial}'s screen: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    // `adb exec-out` is raw binary, but some hosts mangle LF into CRLF on
+    // the way out, which corrupts the PNG. Decode untouched first: PNG
+    // data holds lone CRs of its own (its signature starts with one), so
+    // stripping them up front breaks every screenshot where no mangling
+    // happened. Only normalize CRLF back when the raw bytes won't decode.
+    decode_screenshot(&output.stdout)
+        .map_err(|e| format!("Couldn't decode {serial}'s screenshot: {e}"))
 }
 
 /// Decodes an `adb exec-out screencap -p` capture. Raw bytes first, since
@@ -1697,18 +1830,30 @@ pub fn mirror_key(device: Option<&str>, code: &str) -> Result<String, String> {
 // is already there and only missing pieces download. Licenses are never
 // accepted here; that is `accept_licenses` below, on the user's click.
 
-/// Google's cmdline-tools bootstrap per host OS. The build number goes
-/// stale over time; sdkmanager updates itself once it runs.
-pub fn cmdline_tools_url(os: &str) -> &'static str {
-    match os {
-        "macos" => {
-            "https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip"
-        }
-        "windows" => {
-            "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
-        }
-        _ => "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip",
+/// Google Android SDK command-line tools 24.0, verified per host.
+fn cmdline_tools(os: &str, arch: &str) -> (&'static str, &'static str) {
+    match (os, arch) {
+        ("macos", "aarch64") => (
+            "https://dl.google.com/android/repository/commandlinetools-mac_arm64-17093898_latest.zip",
+            "ad8b5eb52d4c3138caa7cc23533d6ac2fb2768276c4c2ccf903965e89a39bb9a",
+        ),
+        ("macos", _) => (
+            "https://dl.google.com/android/repository/commandlinetools-mac_x86_64-17093898_latest.zip",
+            "68fff08b9029a454da85def3ecba2063853e59ec68895734ab64bee222d83bda",
+        ),
+        ("windows", _) => (
+            "https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip",
+            "38b020bc7228564ced7ca5657410569f2528e1a64d4987d9a3eb5ca19c2fdf4a",
+        ),
+        _ => (
+            "https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip",
+            "c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3",
+        ),
     }
+}
+
+pub fn cmdline_tools_url(os: &str) -> &'static str {
+    cmdline_tools(os, std::env::consts::ARCH).0
 }
 
 pub fn host_cmdline_tools_url() -> &'static str {
@@ -1823,15 +1968,20 @@ fn ensure_cmdline_tools(config: &AppConfig) -> Result<Option<(String, u64)>, Str
     }
     let sdk = sdk_dir(config);
     std::fs::create_dir_all(&sdk).map_err(|e| format!("{}: {e}", sdk.display()))?;
-    let url = host_cmdline_tools_url();
-    let dest = std::env::temp_dir().join(format!("blockloom-cmdtools-{}.zip", std::process::id()));
-    let bytes = download(url, &dest)?;
-    let fetched = (url.to_string(), bytes);
-    if let Err(error) = unzip_cmdline_tools(&dest, &sdk) {
-        let _ = std::fs::remove_file(&dest);
-        return Err(error);
-    }
+    let (url, checksum) = cmdline_tools(std::env::consts::OS, std::env::consts::ARCH);
+    let dest =
+        std::env::temp_dir().join(format!("blockloom-cmdtools-{}.zip", uuid::Uuid::new_v4()));
+    let result = download(url, &dest).and_then(|bytes| {
+        if play::digest(&dest)? != checksum {
+            return Err(
+                "SDK tools checksum mismatch: check the network and retry the download.".into(),
+            );
+        }
+        unzip_cmdline_tools(&dest, &sdk)?;
+        Ok((url.to_string(), bytes))
+    });
     let _ = std::fs::remove_file(&dest);
+    let fetched = result?;
     if sdkmanager_path(config).is_none() {
         return Err(
             "The download unpacked but holds no sdkmanager. Google may have moved the bootstrap."
@@ -1841,22 +1991,32 @@ fn ensure_cmdline_tools(config: &AppConfig) -> Result<Option<(String, u64)>, Str
     Ok(Some(fetched))
 }
 
-/// Picks NDK `27.x` revisions out of `sdkmanager --list` output, oldest
-/// first. Pure text, so tests cover it without running anything.
+/// Both the old SDK manager and Android CLI list NDK revisions.
 pub fn available_ndk_revisions_from(listing: &str) -> Vec<String> {
     let mut revisions: Vec<String> = listing
         .lines()
-        .filter_map(|line| line.split('|').next())
-        .map(str::trim)
-        .filter_map(|path| path.strip_prefix("ndk;"))
-        .filter(|rev| {
-            rev.split('.')
-                .next()
-                .is_some_and(|major| major == NDK_MAJOR)
+        .filter_map(|line| {
+            let mut fields = line.split([' ', '\t', '|']).filter(|s| !s.is_empty());
+            let path = fields.next()?;
+            let rev = path
+                .strip_prefix("ndk;")
+                .or_else(|| path.strip_prefix("ndk/"))?;
+            let mut parts = rev.split('.');
+            if parts.next()? != NDK_MAJOR
+                || !parts.all(|part| part.parse::<u32>().is_ok())
+                || rev.split('.').count() != 3
+                || fields.next().is_some_and(|v| v.contains('-'))
+            {
+                return None;
+            }
+            Some(rev.to_owned())
         })
-        .map(str::to_string)
         .collect();
-    revisions.sort();
+    revisions.sort_by_cached_key(|rev| {
+        rev.split('.')
+            .filter_map(|v| v.parse::<u32>().ok())
+            .collect::<Vec<_>>()
+    });
     revisions.dedup();
     revisions
 }
@@ -1948,14 +2108,8 @@ fn package_present(sdk: &Path, package: &str) -> bool {
     if package == "emulator" {
         return sdk.join("emulator").join(exe("emulator")).is_file();
     }
-    if let Some(image) = package.strip_prefix("system-images;") {
-        let mut dir = sdk.join("system-images");
-        for part in image.split(';') {
-            dir.push(part);
-        }
-        // The image payload, not the dir: sdkmanager builds the skeleton
-        // first, so an interrupted download probes present otherwise.
-        return dir.join("package.xml").is_file() && dir.join("system.img").is_file();
+    if package.starts_with("system-images;") {
+        return image_installed(sdk, package);
     }
     false
 }
@@ -2083,6 +2237,28 @@ pub struct InstallReport {
     pub still_missing: Vec<String>,
 }
 
+/// Keep the extra system image out of a normal SDK install.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_page_image() -> Result<String, String> {
+    let config = load();
+    let sdk = sdk_dir(&config);
+    let image = host_image(PAGE_IMAGE);
+    if image_installed(&sdk, &image) {
+        return Ok("The 16 KB image is already installed.".into());
+    }
+    license::require(&config)?;
+    let manager =
+        sdkmanager_path(&config).ok_or("Missing sdkmanager: install the Android SDK first.")?;
+    let output = license::install(&manager, &sdk, &["--install", &image], &config)?;
+    if !output.status.success() || !image_installed(&sdk, &image) {
+        let tail = sdkmanager_error_tail(&String::from_utf8_lossy(&output.stderr));
+        return Err(format!(
+            "Couldn't install the 16 KB image: update Android SDK command-line tools and retry.\n{tail}"
+        ));
+    }
+    Ok("Installed Android 16 with 16 KB pages. Create a device in the Devices panel.".into())
+}
+
 /// Downloads the bootstrap when needed and installs the pinned platform,
 /// build-tools, platform-tools, NDK, emulator and one x86_64 system image.
 /// Offline or proxy failure reports what is missing and keeps any existing
@@ -2090,6 +2266,7 @@ pub struct InstallReport {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_sdk() -> Result<InstallReport, String> {
     let config = load();
+    license::require(&config)?;
     let fetched = ensure_cmdline_tools(&config)?;
     let manager = sdkmanager_path(&config)
         .ok_or_else(|| "No sdkmanager even after the bootstrap. See above.".to_string())?;
@@ -2109,7 +2286,7 @@ pub fn install_sdk() -> Result<InstallReport, String> {
         format!("platforms;{PLATFORM}"),
         format!("build-tools;{BUILD_TOOLS}"),
         "emulator".to_string(),
-        EMULATOR_IMAGE.to_string(),
+        host_image(EMULATOR_IMAGE),
     ];
     let ndk_present = ndk_dir(&config).join("source.properties").is_file();
     let ndk_package = if ndk_present {
@@ -2132,7 +2309,7 @@ pub fn install_sdk() -> Result<InstallReport, String> {
     if !missing.is_empty() {
         let mut install_args = vec!["--install"];
         install_args.extend(missing.iter().copied());
-        let output = run_sdkmanager(&manager, &install_args, std::process::Stdio::inherit())?;
+        let output = license::install(&manager, &sdk, &install_args, &config)?;
         let tail = sdkmanager_error_tail(&String::from_utf8_lossy(&output.stderr));
         let refused: Vec<&str> = missing
             .iter()
@@ -2140,12 +2317,6 @@ pub fn install_sdk() -> Result<InstallReport, String> {
             .filter(|package| !package_present(&sdk, package))
             .collect();
         if !refused.is_empty() {
-            if !config.licenses_accepted {
-                return Err(format!(
-                    "sdkmanager installed nothing: the SDK licenses aren't accepted yet, so {} stayed missing. Read them with android-accept-licenses, then re-run with accept=true.",
-                    refused.join(", ")
-                ));
-            }
             return Err(if tail.is_empty() {
                 format!(
                     "sdkmanager couldn't install {}. Check the network or proxy and try again.",
@@ -2161,17 +2332,8 @@ pub fn install_sdk() -> Result<InstallReport, String> {
         installed.extend(missing.iter().map(|package| package.to_string()));
     }
     if let Some(package) = ndk_package {
-        let output = run_sdkmanager(
-            &manager,
-            &["--install", &package],
-            std::process::Stdio::inherit(),
-        )?;
+        let output = license::install(&manager, &sdk, &["--install", &package], &config)?;
         if !output.status.success() || !ndk_dir(&config).join("source.properties").is_file() {
-            if !config.licenses_accepted {
-                return Err(format!(
-                    "sdkmanager installed nothing: the SDK licenses aren't accepted yet, so {package} stayed missing. Read them with android-accept-licenses, then re-run with accept=true."
-                ));
-            }
             let tail = sdkmanager_error_tail(&String::from_utf8_lossy(&output.stderr));
             return Err(if tail.is_empty() {
                 format!(
@@ -2187,10 +2349,6 @@ pub fn install_sdk() -> Result<InstallReport, String> {
     }
 
     let mut still_missing = Vec::new();
-    if !config.licenses_accepted {
-        still_missing
-            .push("SDK licenses: read them with android-accept-licenses, then accept.".to_string());
-    }
     let after = status_for(&load());
     for (label, ok) in [
         ("JDK", after.jdk.ok),
@@ -2219,82 +2377,22 @@ pub struct LicenseReport {
     pub accepted: bool,
 }
 
-/// Shows the SDK licenses (`accept` false), or accepts them on the user's
-/// explicit opt-in and records the stamp. Piping yes with no prompt is not
-/// allowed, which is why showing is the default.
+/// Record only the user's explicit choice about the stable Android SDK terms.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn accept_licenses(accept: bool) -> Result<LicenseReport, String> {
-    let config = load();
-    let manager = sdkmanager_path(&config)
-        .ok_or_else(|| "No sdkmanager yet. Run android-install-sdk first.".to_string())?;
-    let jdk = jdk_status();
-    if !jdk.ok {
-        return Err(format!("sdkmanager needs Java first: {}", jdk.detail));
+    let mut config = load();
+    let text = license::review(&config)?;
+    if accept {
+        config.licenses_accepted = true;
+        save(&config)?;
     }
-    if !accept {
-        let output = run_sdkmanager(&manager, &["--licenses"], std::process::Stdio::null())?;
-        let raw = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = sanitize_sdkmanager_output(&raw);
-        return Ok(LicenseReport {
-            text: if text.is_empty() {
-                "sdkmanager showed no licenses. They may all be accepted already.".to_string()
-            } else {
-                text
-            },
-            accepted: false,
-        });
-    }
-    // The user has read the texts above and opted in: answer every prompt
-    // with yes, then stamp the config.
-    let mut child = tool_command(&manager)
-        .arg("--licenses")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Couldn't run {}: {e}", manager.display()))?;
-    if let Some(stdin) = child.stdin.take() {
-        std::thread::spawn(move || {
-            use std::io::Write;
-            let mut stdin = stdin;
-            // Bounded: enough yeses for every license, then stop even if the
-            // child keeps asking.
-            for _ in 0..1000 {
-                if stdin.write_all(b"y\n").is_err() || stdin.flush().is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Couldn't finish {}: {e}", manager.display()))?;
-    if !output.status.success() {
-        let tail = sdkmanager_error_tail(&String::from_utf8_lossy(&output.stderr));
-        return Err(if tail.is_empty() {
-            "sdkmanager --licenses failed. Check the network or proxy and try again.".to_string()
-        } else {
-            format!("sdkmanager --licenses failed.\n{tail}")
-        });
-    }
-    let mut config = config;
-    config.licenses_accepted = true;
-    save(&config)?;
-    let accepted = sanitize_sdkmanager_output(&format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    ));
     Ok(LicenseReport {
-        text: if accepted.is_empty() {
-            "Licenses accepted.".to_string()
+        accepted: config.licenses_accepted,
+        text: if accept {
+            "Android SDK license accepted.".into()
         } else {
-            accepted
+            text
         },
-        accepted: true,
     })
 }
 
@@ -2312,6 +2410,9 @@ pub fn accept_licenses(accept: bool) -> Result<LicenseReport, String> {
 /// This has to match `blockloom-runtime`'s crate name; the assembly test
 /// below pins the spelling.
 pub const LIB_NAME: &str = "blockloom_runtime";
+/// Play can map the library directly from an ABI split, without a file on disk.
+pub const LOGIC_MARKER: &str = ".blockloom/native-logic";
+pub const RELEASE_MARKER: &str = ".blockloom/release";
 
 /// The checked-in manifest, with `__TOKENS__` for the per-build rows.
 const MANIFEST_TEMPLATE: &str = include_str!("android-template/AndroidManifest.xml");
@@ -2344,8 +2445,33 @@ fn xml_escape(text: &str) -> String {
 /// stem. The label is XML-escaped; the id and versions are validated
 /// before they get here, so they substitute raw.
 pub fn render_manifest(settings: &AndroidSettings, project_name: &str) -> Result<String, String> {
+    game_manifest(settings, project_name, false)
+}
+
+pub fn game_manifest(
+    settings: &AndroidSettings,
+    project_name: &str,
+    multiplayer: bool,
+) -> Result<String, String> {
     let id = settings.application_id_for(project_name)?;
+    let permission = if multiplayer {
+        r#"<uses-permission android:name="android.permission.INTERNET" />"#
+    } else {
+        ""
+    };
     let manifest = MANIFEST_TEMPLATE
+        .replace("__MIN_SDK__", &MIN_SDK.to_string())
+        .replace("__TARGET_SDK__", &TARGET_SDK.to_string())
+        .replace("__NETWORK__", permission)
+        .replace("__ORIENTATION__", settings.orientation.manifest())
+        .replace(
+            "__BACKUP__",
+            if settings.allow_backup {
+                "true"
+            } else {
+                "false"
+            },
+        )
         .replace("__APPLICATION_ID__", &id)
         .replace(
             "__VERSION_CODE__",
@@ -2396,7 +2522,7 @@ pub fn launcher_icons(
 // ─── Build-tools paths ─────────────────────────────────────────────────
 // Resolved off the SDK row, never PATH: the install flow owns these files.
 
-/// The pinned build-tools dir, e.g. `<sdk>/build-tools/35.0.0`.
+/// The pinned build-tools dir, e.g. `<sdk>/build-tools/36.0.0`.
 pub fn build_tools_dir(config: &AppConfig) -> PathBuf {
     sdk_dir(config).join("build-tools").join(BUILD_TOOLS)
 }
@@ -2498,25 +2624,19 @@ pub struct KeyringStatus {
 /// Reads one password from each source in turn: the explicit arg, the env,
 /// then the OS keyring. Empty strings never count, from anywhere.
 fn password_from(arg: Option<&str>, env: &str, account: Option<&str>) -> Option<String> {
-    arg.map(str::trim)
-        .filter(|pass| !pass.is_empty())
+    arg.filter(|pass| !pass.is_empty())
         .map(str::to_string)
-        .or_else(|| {
-            std::env::var(env)
-                .ok()
-                .filter(|pass| !pass.trim().is_empty())
-        })
+        .or_else(|| std::env::var(env).ok().filter(|pass| !pass.is_empty()))
         .or_else(|| {
             account.and_then(|account| {
                 keyring::Keyring::probe()
                     .and_then(|ring| ring.read(account).ok().flatten())
-                    .filter(|pass| !pass.trim().is_empty())
+                    .filter(|pass| !pass.is_empty())
             })
         })
 }
 
-/// Whether this machine can keep passwords between builds: macOS Keychain
-/// or Linux Secret Service. Windows answers false in v1.
+/// Whether an OS credential store is available on this platform.
 pub fn keyring_available() -> bool {
     keyring::Keyring::probe().is_some()
 }
@@ -2579,16 +2699,16 @@ pub fn remember_signing(
     let (store_account, key_account) = keyring_accounts(settings)
         .ok_or_else(|| "Set a release key file plus alias first.".to_string())?;
     let store = password_from(store_pass, STORE_PASS_ENV, Some(&store_account))
-        .filter(|pass| !pass.trim().is_empty())
+        .filter(|pass| !pass.is_empty())
         .ok_or_else(|| "There is no keystore password to remember.".to_string())?;
-    ring.write(&store_account, store.trim())?;
+    ring.write(&store_account, &store)?;
     // One entry is enough when the key shares the store's password.
     let key =
         password_from(key_pass, KEY_PASS_ENV, Some(&key_account)).unwrap_or_else(|| store.clone());
-    if key.trim() != store.trim() {
-        ring.write(&key_account, key.trim())?;
+    if key != store {
+        ring.write(&key_account, &key)?;
     } else {
-        let _ = ring.delete(&key_account);
+        ring.delete(&key_account)?;
     }
     Ok(())
 }
@@ -2657,7 +2777,7 @@ pub fn resolve_signing(
         ));
     }
     let alias = settings.key_alias.trim();
-    if alias.is_empty() {
+    if alias.is_empty() || alias.starts_with('-') || alias.chars().any(char::is_control) {
         return Err(
             "The release keystore names no alias. Add the key's alias in Project settings."
                 .to_string(),
@@ -2693,6 +2813,7 @@ pub fn resolve_signing(
 /// `path`, creating the file when it names nothing yet. Answers the aliases
 /// the file holds afterwards. Passwords come from the args, the env, then
 /// the OS keyring; keytool wants at least 6 characters for each.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn create_keystore(
     path: &Path,
     alias: &str,
@@ -2700,8 +2821,8 @@ pub fn create_keystore(
     key_pass: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let alias = alias.trim();
-    if alias.is_empty() {
-        return Err("Name the key's alias, so the build knows which key signs.".to_string());
+    if alias.is_empty() || alias.starts_with('-') || alias.chars().any(char::is_control) {
+        return Err("Invalid key alias: enter a name such as upload.".to_string());
     }
     let path_text = path.to_string_lossy();
     let store_account = keyring::account_for(&path_text, alias, keyring::Purpose::Store);
@@ -2709,18 +2830,24 @@ pub fn create_keystore(
     let store_pass = password_from(store_pass, STORE_PASS_ENV, Some(&store_account)).ok_or_else(|| {
         format!("A new key needs a keystore password: type one in, or set {STORE_PASS_ENV} headless.")
     })?;
-    if store_pass.len() < 6 {
+    if store_pass.chars().count() < 6 {
         return Err("The keystore password needs at least 6 characters.".to_string());
     }
     let key_pass = password_from(key_pass, KEY_PASS_ENV, Some(&key_account))
         .unwrap_or_else(|| store_pass.clone());
-    if key_pass.len() < 6 {
+    if key_pass.chars().count() < 6 {
         return Err("The key password needs at least 6 characters.".to_string());
     }
+    if path.is_symlink() {
+        return Err("Linked keystore: choose a regular file in a private folder".into());
+    }
+    let new_key_file = !path
+        .try_exists()
+        .map_err(|e| format!("Cannot inspect the keystore ({e}): check permissions"))?;
     if path.is_file()
         && keystore_aliases(path, &store_pass)?
             .iter()
-            .any(|name| name == alias)
+            .any(|name| name.eq_ignore_ascii_case(alias))
     {
         return Err(format!(
             "{} already holds a key named \"{alias}\". Pick another alias.",
@@ -2730,10 +2857,35 @@ pub fn create_keystore(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    // A new key stays private while keytool runs and cannot replace a concurrent creation.
+    let scratch = if new_key_file {
+        let mut temporary = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temporary.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Some(
+            temporary
+                .prefix(".blockloom-key-")
+                .tempdir_in(dir)
+                .map_err(|e| {
+                    format!("Cannot prepare the upload key ({e}): choose a writable private folder")
+                })?,
+        )
+    } else {
+        None
+    };
+    let generated = scratch.as_ref().map(|dir| dir.path().join("new.jks"));
+    let destination = generated.as_deref().unwrap_or(path);
     let output = crate::process::background_command(keytool()?)
         .arg("-genkeypair")
         .arg("-keystore")
-        .arg(path)
+        .arg(destination)
         .arg("-alias")
         .arg(alias)
         .arg("-keyalg")
@@ -2742,10 +2894,11 @@ pub fn create_keystore(
         .arg("2048")
         .arg("-validity")
         .arg("10950")
-        .arg("-storepass")
-        .arg(&store_pass)
-        .arg("-keypass")
-        .arg(&key_pass)
+        .args(["-storepass:env", STORE_PASS_ENV])
+        .env(STORE_PASS_ENV, &store_pass)
+        .args(["-keypass:env", KEY_PASS_ENV])
+        .env(KEY_PASS_ENV, &key_pass)
+        .args(["-storetype", "JKS"])
         .arg("-dname")
         .arg(format!("CN={alias}"))
         .output()
@@ -2756,7 +2909,27 @@ pub fn create_keystore(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    keystore_aliases(path, &store_pass)
+    let aliases = keystore_aliases(destination, &store_pass)?;
+    if let Some(file) = generated {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).map_err(
+                |e| {
+                    format!("Cannot protect the new upload key ({e}): restrict access to its owner")
+                },
+            )?;
+        }
+        tempfile::TempPath::try_from_path(file)
+            .map_err(|e| format!("Cannot open the new upload key ({e}): check folder permissions"))?
+            .persist_noclobber(path)
+            .map_err(|e| {
+                format!(
+                    "Cannot save the new upload key ({e}): choose a new file in a private folder"
+                )
+            })?;
+    }
+    Ok(aliases)
 }
 
 /// The key aliases a keystore file holds, for the create step's duplicate
@@ -2766,8 +2939,8 @@ pub fn keystore_aliases(path: &Path, store_pass: &str) -> Result<Vec<String>, St
         .arg("-list")
         .arg("-keystore")
         .arg(path)
-        .arg("-storepass")
-        .arg(store_pass)
+        .args(["-storepass:env", STORE_PASS_ENV])
+        .env(STORE_PASS_ENV, store_pass)
         .output()
         .map_err(|e| format!("Couldn't run keytool: {e}"))?;
     if !output.status.success() {
@@ -2878,13 +3051,18 @@ pub struct ApkReport {
 }
 
 fn run_tool(tool: &Path, args: &[String]) -> Result<String, String> {
-    let output = crate::build_control::output(tool_command(tool).args(args))
+    run_command(tool, tool_command(tool).args(args))
+}
+
+fn run_command(tool: &Path, command: &mut Command) -> Result<String, String> {
+    let output = crate::build_control::output(command)
         .map_err(|e| format!("Couldn't run {}: {e}", tool.display()))?;
     if !output.status.success() {
         return Err(format!(
-            "{} failed: {}",
+            "{} failed: {} {}",
             tool.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -2907,7 +3085,6 @@ pub fn aapt2_link_args(
     tools: &ApkTools,
     manifest: &Path,
     compiled_res: &Path,
-    assets: &Path,
     out: &Path,
 ) -> Vec<String> {
     [
@@ -2918,8 +3095,6 @@ pub fn aapt2_link_args(
         &tools.android_jar.to_string_lossy(),
         "--manifest",
         &manifest.to_string_lossy(),
-        "-A",
-        &assets.to_string_lossy(),
         &compiled_res.to_string_lossy(),
     ]
     .iter()
@@ -2933,6 +3108,71 @@ pub fn aapt2_link_args(
 /// manifest sets `extractNativeLibs`, so the installer unpacks them itself
 /// and no page-alignment dance is needed before zipalign.
 pub fn inject_native_libs(apk: &Path, libs: &[(String, PathBuf)]) -> Result<(), String> {
+    inject_files(apk, libs, &[])
+}
+
+struct GameFile {
+    name: String,
+    path: PathBuf,
+    bytes: u64,
+}
+
+pub(crate) fn check_asset_path(path: &Path) -> Result<(), String> {
+    if path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("adi-registration.properties"))
+    {
+        return Err(
+            "Registration snippet in game assets: move it to a private folder before building"
+                .into(),
+        );
+    }
+    if path.extension().is_some_and(|ext| {
+        ["jks", "keystore", "jceks", "p12", "pfx", "bks"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    }) {
+        return Err(format!(
+            "Possible signing key {}: move keystores outside game assets",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+// aapt2 -A silently skips .blockloom, including the sprite atlas.
+fn game_files(root: &Path) -> Result<Vec<GameFile>, String> {
+    let mut paths = Vec::new();
+    crate::distribution::collect_files(root, &mut paths)?;
+    let mut files = Vec::new();
+    for path in paths {
+        check_asset_path(&path)?;
+        let name = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("Invalid Android asset name: use UTF-8 filenames")?
+            .replace('\\', "/");
+        if name
+            .split('/')
+            .any(|part| part.starts_with('.') && part != ".blockloom")
+        {
+            continue;
+        }
+        let bytes = path
+            .metadata()
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        files.push(GameFile {
+            name: format!("assets/{name}"),
+            path,
+            bytes,
+        });
+    }
+    Ok(files)
+}
+
+fn inject_files(apk: &Path, libs: &[(String, PathBuf)], assets: &[GameFile]) -> Result<(), String> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -2942,6 +3182,14 @@ pub fn inject_native_libs(apk: &Path, libs: &[(String, PathBuf)]) -> Result<(), 
         zip::ZipWriter::new_append(file).map_err(|e| format!("{}: {e}", apk.display()))?;
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for asset in assets {
+        crate::build_control::check()?;
+        archive
+            .start_file(&asset.name, zip::write::SimpleFileOptions::default())
+            .map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::open(&asset.path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut file, &mut archive).map_err(|e| e.to_string())?;
+    }
     for (abi, so) in libs {
         let file_name = so
             .file_name()
@@ -2961,10 +3209,17 @@ pub fn inject_native_libs(apk: &Path, libs: &[(String, PathBuf)]) -> Result<(), 
 }
 
 pub fn zipalign_args(from: &Path, to: &Path) -> Vec<String> {
-    ["-f", "4", &from.to_string_lossy(), &to.to_string_lossy()]
-        .iter()
-        .map(|arg| arg.to_string())
-        .collect()
+    [
+        "-f",
+        "-P",
+        "16",
+        "4",
+        &from.to_string_lossy(),
+        &to.to_string_lossy(),
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect()
 }
 
 pub fn apksigner_args(signing: &Signing, from: &Path, to: &Path) -> Vec<String> {
@@ -2973,7 +3228,7 @@ pub fn apksigner_args(signing: &Signing, from: &Path, to: &Path) -> Vec<String> 
         "--ks".to_string(),
         signing.keystore.to_string_lossy().into_owned(),
         "--ks-pass".to_string(),
-        format!("pass:{}", signing.store_pass),
+        format!("env:{STORE_PASS_ENV}"),
     ];
     if let Some(alias) = &signing.alias {
         args.push("--ks-key-alias".to_string());
@@ -2983,12 +3238,156 @@ pub fn apksigner_args(signing: &Signing, from: &Path, to: &Path) -> Vec<String> 
     // the store's needs no extra flag.
     if signing.key_pass != signing.store_pass {
         args.push("--key-pass".to_string());
-        args.push(format!("pass:{}", signing.key_pass));
+        args.push(format!("env:{KEY_PASS_ENV}"));
     }
     args.push("--out".to_string());
     args.push(to.to_string_lossy().into_owned());
     args.push(from.to_string_lossy().into_owned());
     args
+}
+
+fn link_resources(
+    contents: &ApkContents,
+    work: &Path,
+    tools: &ApkTools,
+    proto: bool,
+) -> Result<PathBuf, String> {
+    if contents.native_libs.is_empty() {
+        return Err("Nothing to run: the build produced no runtime library.".to_string());
+    }
+    std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let manifest = work.join("AndroidManifest.xml");
+    std::fs::write(&manifest, &contents.manifest)
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let res = work.join("res");
+    icons::write(&res, &contents.icons)?;
+
+    let compiled_res = work.join("compiled_res.zip");
+    crate::build_control::step("Compiling Android resources")?;
+    run_tool(&tools.aapt2, &aapt2_compile_args(&res, &compiled_res))?;
+    crate::build_control::step("Packaging Android resources")?;
+    let out = work.join(if proto {
+        "resources.zip"
+    } else {
+        "unaligned.apk"
+    });
+    let mut args = aapt2_link_args(tools, &manifest, &compiled_res, &out);
+    if proto {
+        args.push("--proto-format".into());
+    }
+    run_tool(&tools.aapt2, &args)?;
+    Ok(out)
+}
+
+fn align_and_sign(
+    unaligned: &Path,
+    work: &Path,
+    tools: &ApkTools,
+    signing: &Signing,
+    dest: &Path,
+) -> Result<(), String> {
+    let aligned = work.join("aligned.apk");
+    crate::build_control::step("Aligning APK")?;
+    run_tool(&tools.zipalign, &zipalign_args(unaligned, &aligned))?;
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    crate::build_control::step("Signing APK")?;
+    run_command(
+        &tools.apksigner,
+        tool_command(&tools.apksigner)
+            .args(apksigner_args(signing, &aligned, dest))
+            .env(STORE_PASS_ENV, &signing.store_pass)
+            .env(KEY_PASS_ENV, &signing.key_pass),
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn verify_apk(tools: &ApkTools, apk: &Path) -> Result<String, String> {
+    run_tool(
+        &tools.zipalign,
+        &[
+            "-c".into(),
+            "-P".into(),
+            "16".into(),
+            "4".into(),
+            apk.display().to_string(),
+        ],
+    )?;
+    run_tool(
+        &tools.apksigner,
+        &[
+            "verify".into(),
+            "--print-certs".into(),
+            "--min-sdk-version".into(),
+            MIN_SDK.to_string(),
+            apk.display().to_string(),
+        ],
+    )
+}
+
+pub(crate) fn strip_apk_libraries(
+    contents: &mut ApkContents,
+    work: &Path,
+    config: &AppConfig,
+) -> Result<(), String> {
+    let strip = ndk_dir(config)
+        .join("toolchains/llvm/prebuilt")
+        .join(host_tag())
+        .join("bin")
+        .join(exe("llvm-strip"));
+    for (abi, source) in &mut contents.native_libs {
+        let dest = work.join(abi).join(
+            source
+                .file_name()
+                .ok_or("Invalid Android library: check its filename")?,
+        );
+        std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+        run_tool(
+            &strip,
+            &[
+                "--strip-unneeded".into(),
+                "-o".into(),
+                dest.display().to_string(),
+                source.display().to_string(),
+            ],
+        )?;
+        *source = dest;
+    }
+    Ok(())
+}
+
+/// Stream the finished files from the private staging directory.
+pub(super) fn archive(root: &Path, dest: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let mut files = Vec::new();
+    crate::distribution::collect_files(root, &mut files)?;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).map_err(|e| e.to_string())?);
+    let mut chunk = vec![0; 256 * 1024];
+    for path in files {
+        let entry = path
+            .strip_prefix(root.parent().unwrap())
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let large = file.metadata().map_err(|e| e.to_string())?.len() >= u64::from(u32::MAX);
+        let mut options = zip::write::SimpleFileOptions::default().large_file(large);
+        if path.extension().is_some_and(|ext| ext != "apk") {
+            options = options.compression_method(zip::CompressionMethod::Stored);
+        }
+        zip.start_file(&entry, options).map_err(|e| e.to_string())?;
+        loop {
+            crate::build_control::check()?;
+            let count = file.read(&mut chunk).map_err(|e| e.to_string())?;
+            if count == 0 {
+                break;
+            }
+            zip.write_all(&chunk[..count]).map_err(|e| e.to_string())?;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Links, packs, aligns and signs: `work` is scratch space beside the
@@ -3001,47 +3400,14 @@ pub fn assemble_apk(
     signing: &Signing,
     dest: &Path,
 ) -> Result<ApkReport, String> {
-    if contents.native_libs.is_empty() {
-        return Err("Nothing to run: the build produced no runtime library.".to_string());
-    }
-    std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let manifest = work.join("AndroidManifest.xml");
-    std::fs::write(&manifest, &contents.manifest)
-        .map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let res = work.join("res");
-    for (folder, png) in &contents.icons {
-        let dir = res.join(folder);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        std::fs::write(dir.join("ic_launcher.png"), png)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-
-    let compiled_res = work.join("compiled_res.zip");
-    crate::build_control::step("Compiling Android resources")?;
-    run_tool(&tools.aapt2, &aapt2_compile_args(&res, &compiled_res))?;
-    crate::build_control::step("Packaging APK")?;
-    let unaligned = work.join("unaligned.apk");
-    run_tool(
-        &tools.aapt2,
-        &aapt2_link_args(
-            tools,
-            &manifest,
-            &compiled_res,
-            &contents.assets_dir,
-            &unaligned,
-        ),
-    )?;
+    let unaligned = link_resources(contents, work, tools, false)?;
     crate::build_control::step("Adding native libraries to APK")?;
-    inject_native_libs(&unaligned, &contents.native_libs)?;
-    let aligned = work.join("aligned.apk");
-    crate::build_control::step("Aligning APK")?;
-    run_tool(&tools.zipalign, &zipalign_args(&unaligned, &aligned))?;
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    crate::build_control::step("Signing APK")?;
-    run_tool(&tools.apksigner, &apksigner_args(signing, &aligned, dest))?;
-
+    inject_files(
+        &unaligned,
+        &contents.native_libs,
+        &game_files(&contents.assets_dir)?,
+    )?;
+    align_and_sign(&unaligned, work, tools, signing, dest)?;
     let mut abis: Vec<String> = contents
         .native_libs
         .iter()
@@ -3061,9 +3427,8 @@ pub fn assemble_apk(
 }
 
 // ─── The runtime `.so` ─────────────────────────────────────────────────
-// Android has no staged player: the desktop NDK cross-builds
-// `blockloom-runtime` into `lib/<abi>/libblockloom_runtime.so`. A build
-// farm may hand one over instead through the env below.
+// Release editors use the verified player cache. A source checkout can
+// cross-compile or supply its own library.
 
 /// Hand the build a prebuilt runtime library instead of compiling one.
 /// Per-triple wins over the bare name when both are set.
@@ -3087,10 +3452,9 @@ pub fn runtime_so_override(triple: &str) -> Option<PathBuf> {
 pub fn workspace_root() -> Option<PathBuf> {
     workspace_root_from(
         [
+            std::env::var_os("BLOCKLOOM_ENGINE_SOURCE").map(PathBuf::from),
             std::env::current_dir().ok(),
-            std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf)),
+            crate::process::editor_directory(),
             Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
         ]
         .into_iter()
@@ -3129,6 +3493,14 @@ pub fn ndk_cargo_env(config: &AppConfig, triple: &str) -> Option<Vec<(String, St
         format!("CARGO_TARGET_{upper}_LINKER"),
         clang.to_string_lossy().into_owned(),
     )];
+    env.push((
+        "ANDROID_NDK_HOME".into(),
+        ndk_dir(config).to_string_lossy().into_owned(),
+    ));
+    env.push((
+        format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
+        format!("-C{PAGE_LINK_ARG}"),
+    ));
     for (tool, path) in [("CC", cc), ("CXX", cxx), ("AR", ar)] {
         if path.is_file() {
             env.push((
@@ -3178,10 +3550,15 @@ fn runtime_stamp_path(so: &Path) -> PathBuf {
 
 /// What a fresh `.so` for `triple` must record: toolchain, target, linker
 /// and NDK. Change any of it and the cache misses.
-fn runtime_stamp_wanted(config: &AppConfig, triple: &str, linker: &Path) -> Result<String, String> {
+fn runtime_stamp_wanted(
+    config: &AppConfig,
+    triple: &str,
+    linker: &Path,
+    features: &str,
+) -> Result<String, String> {
     let toolchain = script::toolchain_version()?;
     Ok(format!(
-        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default plugins lib release\n",
+        "runtime {}\n{}\ntriple {triple}\nlinker {}\nndk {}\nfeatures no-default {features} lib release {PAGE_LINK_ARG} {BUILD_ID_FLAG}\n",
         abi_stamp(),
         toolchain,
         linker.display(),
@@ -3191,8 +3568,15 @@ fn runtime_stamp_wanted(config: &AppConfig, triple: &str, linker: &Path) -> Resu
 
 /// The workspace crates a runtime `.so` is built from. App and Qt changes
 /// never reach it, so they must not bust its cache.
-fn runtime_crate_dirs(root: &Path) -> [PathBuf; 3] {
+fn runtime_crate_dirs(root: &Path) -> [PathBuf; 10] {
     [
+        root.join("blockloom-plugin-api"),
+        root.join("blockloom-script-host"),
+        root.join("blockloom-plugin-gpu"),
+        root.join("blockloom-schema-derive"),
+        root.join("blockloom-net"),
+        root.join("blockloom-plugin-host"),
+        root.join("blockloom-ui"),
         root.join("blockloom-runtime"),
         root.join("blockloom-core"),
         root.join("blockloom-protocol"),
@@ -3258,7 +3642,16 @@ fn abi_stamp() -> u32 {
 /// toolchain, the NDK and the workspace sources are all unchanged, so a
 /// second launch costs no cargo run at all. First run needs the network
 /// for the target's crates, like the SDK install did.
-pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, String> {
+pub fn build_runtime_so(
+    config: &AppConfig,
+    triple: &str,
+    multiplayer: bool,
+) -> Result<PathBuf, String> {
+    let features = if multiplayer {
+        "plugins,multiplayer"
+    } else {
+        "plugins"
+    };
     crate::build_control::step("Preparing Android runtime")?;
     let root = workspace_root().ok_or_else(|| {
         "The Blockloom source tree wasn't found near the working directory, executable or original build location, so the runtime can't be cross-built. Set BLOCKLOOM_ANDROID_RUNTIME_SO to a prebuilt libblockloom_runtime.so instead.".to_string()
@@ -3298,7 +3691,7 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
     // covers the sources. Hit means cargo would report fresh anyway.
     if so.is_file() {
         let stamp = runtime_stamp_path(&so);
-        let wanted = runtime_stamp_wanted(config, triple, &linker);
+        let wanted = runtime_stamp_wanted(config, triple, &linker, features);
         let previous = std::fs::read_to_string(&stamp).unwrap_or_default();
         let fresh = wanted.is_ok_and(|wanted| previous == wanted)
             && std::fs::metadata(&so)
@@ -3312,7 +3705,8 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
     crate::build_control::step("Compiling Android runtime")?;
     let mut command = crate::process::background_command("cargo");
     command
-        .arg("build")
+        .arg("rustc")
+        .arg("--locked")
         .arg("--release")
         .arg("--target")
         .arg(triple)
@@ -3322,14 +3716,10 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
         .arg("--no-default-features")
         // Portable plugin modules run in wasmi, which needs no native code.
         .arg("--features")
-        .arg("plugins")
-        // Release disables incremental by default; the dev loop wants it
-        // back so a touched engine crate rebuilds fast instead of whole.
-        .arg("--config")
-        .arg("profile.release.incremental=true")
+        .arg(features)
+        // Play archives the symbols before stripping its copy.
+        .args(["--", "-Cstrip=none", BUILD_ID_FLAG, "-C", PAGE_LINK_ARG])
         .current_dir(&root);
-    // Same switch as env, in case the outer env disabled it (CI sets 0).
-    command.env("CARGO_INCREMENTAL", "1");
     for (key, value) in &env {
         command.env(key, value);
     }
@@ -3342,7 +3732,7 @@ pub fn build_runtime_so(config: &AppConfig, triple: &str) -> Result<PathBuf, Str
         ));
     }
     if so.is_file() {
-        if let Ok(wanted) = runtime_stamp_wanted(config, triple, &linker) {
+        if let Ok(wanted) = runtime_stamp_wanted(config, triple, &linker, features) {
             let stamp = runtime_stamp_path(&so);
             let _ = std::fs::write(&stamp, wanted);
         }
@@ -3397,11 +3787,11 @@ fn trim_cargo_output(stderr: &str) -> String {
 }
 
 /// A prebuilt `.so` when the env names one, else a fresh cross-build.
-pub fn runtime_so_for(triple: &str) -> Result<PathBuf, String> {
+pub fn runtime_so_for(triple: &str, multiplayer: bool) -> Result<PathBuf, String> {
     if let Some(so) = runtime_so_override(triple) {
         return Ok(so);
     }
-    build_runtime_so(&load(), triple)
+    build_runtime_so(&load(), triple, multiplayer)
 }
 
 // ─── Install ───────────────────────────────────────────────────────────
@@ -3412,6 +3802,8 @@ pub fn runtime_so_for(triple: &str) -> Result<PathBuf, String> {
 pub struct ApkInstall {
     pub component: String,
     pub device: String,
+    #[serde(default)]
+    pub started: String,
 }
 
 /// `adb install` plus `am start` on `device` (or the only device when
@@ -3448,7 +3840,17 @@ fn install_apk_with_adb(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    launch_with_adb(adb, application_id, device)
+}
+
+fn launch_with_adb(
+    adb: &Path,
+    application_id: &str,
+    device: Option<&str>,
+) -> Result<ApkInstall, String> {
+    validate_application_id(application_id)?;
     crate::build_control::step("Launching game on device")?;
+    let started = device_log::before_launch(adb, device);
     let component = format!("{application_id}/android.app.NativeActivity");
     let mut start = crate::process::background_command(adb);
     if let Some(serial) = device {
@@ -3459,21 +3861,21 @@ fn install_apk_with_adb(
             .arg("shell")
             .arg("am")
             .arg("start")
+            .arg("-W")
             .arg("-n")
             .arg(&component),
     )
     .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
-    if !output.status.success() {
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).contains("Error:") {
         return Err(format!(
-            "The APK installed but wouldn't start: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "The APK installed but wouldn't start: {} {}",
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
         ));
     }
-    // A fresh buffer means the first logcat poll after this reads only the
-    // new run. Failure just makes that poll noisier, never fails a launch.
-    let _ = clear_logcat_with_adb(adb, device);
     Ok(ApkInstall {
         component,
+        started,
         device: device.unwrap_or_default().to_string(),
     })
 }
@@ -3486,35 +3888,14 @@ pub struct Logcat {
     pub panics: Vec<String>,
 }
 
-/// Dumps the device log (`adb logcat -d`) and keeps the lines naming
-/// `needle` - the runtime's `blockloom:` markers - plus any Rust panic,
-/// fatal exception or native fatal signal anywhere, which fail a smoke run.
-/// One shot, not a stream: `logcat_tail` below polls this into the RunLog;
-/// this stays for the dev loop and `just android-smoke`.
+/// Manual one-shot dump for diagnosing a failed launch.
 pub fn logcat(device: Option<&str>, needle: &str) -> Result<Logcat, String> {
     logcat_with_adb(&adb_path(), device, needle)
 }
 
-/// Clears the device log buffer (`adb logcat -c`), so a later dump reads
-/// only what happened after. Best effort: the install step calls this and
-/// ignores a failure, leaving a noisier first poll rather than no install.
-pub fn clear_logcat(device: Option<&str>) -> Result<(), String> {
-    clear_logcat_with_adb(&adb_path(), device)
-}
-
-/// Dumps like `logcat`, then clears the buffer so the next poll reads only
-/// new lines. The Build dialog polls this after an install: each answer
-/// lands in the RunLog, which is the streaming half of the signing bullet.
+/// Read only new lines in this editor session without clearing the device log.
 pub fn logcat_tail(device: Option<&str>, needle: &str) -> Result<Logcat, String> {
-    let adb = adb_path();
-    logcat_tail_with_adb(&adb, device, needle)
-}
-
-fn logcat_tail_with_adb(adb: &Path, device: Option<&str>, needle: &str) -> Result<Logcat, String> {
-    let dumped = logcat_with_adb(adb, device, needle)?;
-    // A failed clear only repeats lines next poll; the dump already won.
-    let _ = clear_logcat_with_adb(adb, device);
-    Ok(dumped)
+    device_log::tail(&adb_binary()?, device, needle)
 }
 
 fn adb_path() -> PathBuf {
@@ -3542,28 +3923,6 @@ pub fn emulator_grpc_port(serial: &str) -> Option<u16> {
         .ok()
 }
 
-fn clear_logcat_with_adb(adb: &Path, device: Option<&str>) -> Result<(), String> {
-    if !adb.is_file() {
-        return Err("No adb: install platform-tools in App Settings first.".to_string());
-    }
-    let mut clear = crate::process::background_command(adb);
-    if let Some(serial) = device {
-        clear.arg("-s").arg(serial);
-    }
-    let output = clear
-        .arg("logcat")
-        .arg("-c")
-        .output()
-        .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
-    if !output.status.success() {
-        return Err(format!(
-            "adb logcat -c failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(())
-}
-
 fn logcat_with_adb(adb: &Path, device: Option<&str>, needle: &str) -> Result<Logcat, String> {
     if !adb.is_file() {
         return Err("No adb: install platform-tools in App Settings first.".to_string());
@@ -3587,20 +3946,29 @@ fn logcat_with_adb(adb: &Path, device: Option<&str>, needle: &str) -> Result<Log
     let mut lines = Vec::new();
     let mut panics = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let lower = line.to_lowercase();
-        if lower.contains("panicked")
-            || lower.contains("fatal exception")
-            || lower.contains("fatal:")
-            || lower.contains("fatal signal")
-            || lower.contains("abort message")
-        {
-            panics.push(logcat_message(line).to_string());
-        }
-        if !needle.is_empty() && lower.contains(&needle) {
-            lines.push(logcat_message(line).to_string());
-        }
+        collect_log_line(logcat_message(line), &needle, &mut lines, &mut panics);
     }
     Ok(Logcat { lines, panics })
+}
+
+fn collect_log_line(line: &str, needle: &str, lines: &mut Vec<String>, panics: &mut Vec<String>) {
+    let lower = line.to_lowercase();
+    if [
+        "panicked",
+        "blockloom: panic:",
+        "fatal exception",
+        "fatal:",
+        "fatal signal",
+        "abort message",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    {
+        panics.push(line.to_owned());
+    }
+    if !needle.is_empty() && lower.contains(needle) {
+        lines.push(line.to_owned());
+    }
 }
 
 /// Strips the `adb logcat` threadtime prefix (`09-28 22:12:31.290 19629
@@ -3813,7 +4181,7 @@ mod tests {
             "{manifest}"
         );
         assert!(
-            manifest.contains("android:targetSdkVersion=\"35\""),
+            manifest.contains("android:targetSdkVersion=\"36\""),
             "{manifest}"
         );
         assert!(
@@ -3825,12 +4193,16 @@ mod tests {
         // no dex code of its own: without this the installer rejects it as
         // codeless (INSTALL_FAILED_INVALID_APK, "code is missing").
         assert!(manifest.contains("android:hasCode=\"false\""), "{manifest}");
+        assert!(manifest.contains("android:enableOnBackInvokedCallback=\"false\""));
         assert!(
             manifest.contains(&format!("android:value=\"{LIB_NAME}\"")),
             "{manifest}"
         );
         assert!(!manifest.contains("INTERNET"), "{manifest}");
         assert!(!manifest.contains("uses-permission"), "{manifest}");
+        let online = game_manifest(&settings, "Game", true).unwrap();
+        assert_eq!(online.matches("uses-permission").count(), 1);
+        assert!(online.contains("android.permission.INTERNET"));
         for token in ["__APPLICATION_ID__", "__APP_LABEL__", "__LIB_NAME__"] {
             assert!(!manifest.contains(token), "{manifest}");
         }
@@ -3843,6 +4215,47 @@ mod tests {
             ..AndroidSettings::default()
         };
         assert!(render_manifest(&settings, "Pond").is_err());
+    }
+
+    #[test]
+    fn old_games_rotate_normally_and_display_preferences_reach_the_manifest() {
+        let mut settings: AndroidSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings, AndroidSettings::default());
+        assert!(!settings.keep_screen_on);
+        assert!(settings.allow_backup);
+        let xml = render_manifest(&settings, "Game").unwrap();
+        assert!(xml.contains(r#"android:screenOrientation="unspecified""#));
+        assert!(xml.contains(r#"android:allowBackup="true""#));
+        settings.keep_screen_on = true;
+        settings.allow_backup = false;
+        for (orientation, name) in [
+            (Orientation::Landscape, "userLandscape"),
+            (Orientation::Portrait, "userPortrait"),
+        ] {
+            settings.orientation = orientation;
+            let xml = render_manifest(&settings, "Game").unwrap();
+            assert!(xml.contains(&format!(r#"android:screenOrientation="{name}""#)));
+            assert!(xml.contains(r#"android:allowBackup="false""#));
+            assert!(!xml.contains("WAKE_LOCK"));
+        }
+    }
+
+    #[test]
+    fn android_network_access_is_opt_in() {
+        let settings = AndroidSettings::default();
+        for multiplayer in [false, true] {
+            let manifest = game_manifest(&settings, "Pond Game", multiplayer).unwrap();
+            assert_eq!(
+                manifest.contains("android.permission.INTERNET"),
+                multiplayer
+            );
+            assert_eq!(
+                manifest.matches("<uses-permission").count(),
+                usize::from(multiplayer)
+            );
+            assert!(manifest.contains("android:targetSdkVersion=\"36\""));
+            assert!(!manifest.contains("__NETWORK__"));
+        }
     }
 
     #[test]
@@ -3865,13 +4278,13 @@ mod tests {
         let sdk = root.join("sdk");
         // A stopped download leaves the version dir behind with nothing in it.
         std::fs::create_dir_all(sdk.join("build-tools").join(BUILD_TOOLS)).unwrap();
-        assert!(!package_present(&sdk, "build-tools;35.0.0"));
+        assert!(!package_present(&sdk, "build-tools;36.0.0"));
         std::fs::write(
             sdk.join("build-tools").join(BUILD_TOOLS).join(exe("aapt2")),
             b"fake",
         )
         .unwrap();
-        assert!(package_present(&sdk, "build-tools;35.0.0"));
+        assert!(package_present(&sdk, "build-tools;36.0.0"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3929,14 +4342,13 @@ mod tests {
             &tools,
             &root.join("AndroidManifest.xml"),
             &compiled,
-            &root.join("assets"),
             &root.join("unaligned.apk"),
         );
         assert_eq!(link[0], "link");
-        assert!(link.contains(&"-A".to_string()));
+        assert!(!link.contains(&"-A".to_string()));
         assert!(link.contains(&"/sdk/android.jar".to_string()));
         let align = zipalign_args(&root.join("in.apk"), &root.join("out.apk"));
-        assert_eq!(align[0..2], ["-f", "4"]);
+        assert_eq!(align[0..4], ["-f", "-P", "16", "4"]);
         let signing = Signing {
             keystore: root.join("debug.keystore"),
             alias: Some("blockloom-debug".to_string()),
@@ -3946,7 +4358,7 @@ mod tests {
         };
         let sign = apksigner_args(&signing, &root.join("in.apk"), &root.join("out.apk"));
         assert_eq!(sign[0], "sign");
-        assert!(sign.contains(&"pass:android".to_string()), "{sign:?}");
+        assert!(sign.contains(&format!("env:{STORE_PASS_ENV}")), "{sign:?}");
         assert!(sign.contains(&"blockloom-debug".to_string()), "{sign:?}");
         // A key with its own password signs under an extra flag.
         let separate = Signing {
@@ -3957,7 +4369,8 @@ mod tests {
         let separate = apksigner_args(&separate, &root.join("in.apk"), &root.join("out.apk"));
         assert!(separate.contains(&"--key-pass".to_string()), "{separate:?}");
         assert!(
-            separate.contains(&"pass:key-secret".to_string()),
+            separate.contains(&format!("env:{KEY_PASS_ENV}"))
+                && !separate.join(" ").contains("key-secret"),
             "{separate:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -4040,14 +4453,13 @@ mod tests {
         assert!(lines[0].contains("-s emulator-5554 install -r"), "{calls}");
         assert!(lines[0].contains("pond.apk"), "{calls}");
         assert!(
-            lines[1]
-                .contains("shell am start -n com.blockloom.game.pond/android.app.NativeActivity"),
+            lines[2].contains(
+                "shell am start -W -n com.blockloom.game.pond/android.app.NativeActivity"
+            ),
             "{calls}"
         );
-        // A fresh buffer after launch, so the first logcat poll reads only
-        // the new run; a failed clear would only make it noisier.
         assert_eq!(lines.len(), 3, "{calls}");
-        assert!(lines[2].contains("logcat -c"), "{calls}");
+        assert!(lines[1].contains("shell date +%s.%N"), "{calls}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4119,6 +4531,22 @@ mod tests {
     }
 
     #[test]
+    fn deployment_prefers_the_native_abi_and_checks_api_level() {
+        let mut device: Device =
+            serde_json::from_str(r#"{"serial":"emulator-1","state":"device","emulator":true}"#)
+                .unwrap();
+        device.read_properties("arm64-v8a,x86_64\r\n36\r\n16384\r\n");
+        assert_eq!(device.build_target(), Ok(ARM64_TRIPLE));
+        assert_eq!(device.build_detail(), "Android arm64, API 36, 16 KB pages");
+        device.read_properties("x86_64,arm64-v8a\n35\n4096");
+        assert_eq!(device.build_target(), Ok(EMULATOR_TRIPLE));
+        device.read_properties("armeabi-v7a\n30\n4096");
+        assert!(device.build_target().is_err());
+        device.read_properties("arm64-v8a\n28\n4096");
+        assert!(device.build_target().is_err());
+    }
+
+    #[test]
     fn fresh_avds_are_sized_like_phones() {
         let root = temp_root("avd-size");
         let config = root
@@ -4128,22 +4556,15 @@ mod tests {
             .join("config.ini");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         std::fs::write(&config, "hw.lcd.width=320\nhw.cpu.arch=x86_64\n").unwrap();
-        // SAFETY: no other test reads ANDROID_SDK_HOME; set and removed
-        // within this test only.
-        unsafe {
-            std::env::set_var("ANDROID_SDK_HOME", &root);
-        }
-        size_avd("blockloom");
-        unsafe {
-            std::env::remove_var("ANDROID_SDK_HOME");
-        }
+        let avds = root.join(".android/avd");
+        size_avd(&avds, "blockloom");
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.contains("hw.lcd.width=1080"), "{text}");
         assert!(text.contains("hw.lcd.height=2400"), "{text}");
         assert!(text.contains("hw.lcd.density=420"), "{text}");
         assert!(text.contains("hw.cpu.arch=x86_64"), "{text}");
         // A missing AVD is not an error: there is nothing to size.
-        size_avd("nobody-here");
+        size_avd(&avds, "nobody-here");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4164,9 +4585,19 @@ mod tests {
             ),
         );
         // Taken names point at Start; bad names at the naming rule.
-        assert!(create_avd_with(&emulator, &manager, true, Some("blockloom")).is_err());
-        assert!(create_avd_with(&emulator, &manager, true, Some("pond game")).is_err());
-        assert!(create_avd_with(&emulator, &manager, false, Some("pond")).is_err());
+        for invalid in ["blockloom", "pond game", ".", "..", "-force", "folder/avd"] {
+            assert!(
+                create_avd_with(&emulator, &manager, EMULATOR_IMAGE, true, Some(invalid)).is_err()
+            );
+        }
+        assert!(create_avd_with(&emulator, &manager, EMULATOR_IMAGE, false, Some("pond")).is_err());
+        let error = create_avd_with(&emulator, &manager, PAGE_IMAGE, false, None).unwrap_err();
+        assert!(error.contains("16 KB"));
+        assert!(!log.exists());
+        // The stub logs the exact request but leaves the AVD list unchanged.
+        assert!(create_avd_with(&emulator, &manager, PAGE_IMAGE, true, None).is_err());
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert!(args.contains(&format!("-n blockloom-16k -k {}", host_image(PAGE_IMAGE))));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4383,7 +4814,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_tail_dump_then_clears_for_the_next_poll() {
+    fn tail_never_clears_the_device_buffer() {
         let root = temp_root("logcat-tail");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -4392,17 +4823,24 @@ mod tests {
             &bin,
             "adb",
             &format!(
-                "#!/bin/sh\nlog=\"{}\"\nfor a in \"$@\"; do printf '%s ' \"$a\" >> \"$log\"; done\nprintf '\\n' >> \"$log\"\necho '01-01 00:00:01.000  123  123 I blockloom: run started'\n",
+                "#!/bin/sh\nlog=\"{}\"\nfor a in \"$@\"; do printf '%s ' \"$a\" >> \"$log\"; done\nprintf '\\n' >> \"$log\"\necho '1790000000.000123  123  123 I blockloom: run started'\n",
                 log.display()
             ),
         );
-        let dumped = logcat_tail_with_adb(&adb, None, "blockloom").unwrap();
+        let dumped = device_log::tail(&adb, None, "blockloom").unwrap();
+        assert!(
+            device_log::tail(&adb, None, "blockloom")
+                .unwrap()
+                .lines
+                .is_empty()
+        );
         assert!(dumped.lines[0].contains("run started"), "{dumped:?}");
         let calls = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = calls.lines().collect();
         assert_eq!(lines.len(), 2, "{calls}");
         assert!(lines[0].contains("logcat -d"), "{calls}");
-        assert!(lines[1].contains("logcat -c"), "{calls}");
+        assert!(lines[1].contains("-T 1790000000.000123"), "{calls}");
+        assert!(!calls.contains("logcat -c"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4601,6 +5039,12 @@ mod tests {
         let store = root.join("release.keystore");
         let aliases = create_keystore(&store, "upload", Some("secret1"), None).unwrap();
         assert_eq!(aliases, vec!["upload".to_string()]);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(store.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
         // The same alias twice is refused rather than overwritten.
         let again = create_keystore(&store, "upload", Some("secret1"), None).unwrap_err();
         assert!(again.contains("already holds"), "{again}");
@@ -4641,7 +5085,7 @@ mod tests {
             &bin,
             "secret-tool",
             &format!(
-                "#!/bin/sh\ndb=\"{}\"\ncmd=\"$1\"; shift\nacc=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"account\" ]; then acc=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$cmd\" in\n--help) exit 0;;\nstore) read secret; touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\"; echo \"$acc $secret\" >> \"$db\";;\nlookup) touch \"$db\"; grep \"^$acc \" \"$db\" 2>/dev/null | tail -1 | cut -d' ' -f2-;;\nclear) touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\";;\n*) exit 1;;\nesac\n",
+                "#!/bin/sh\ndb=\"{}\"\ncmd=\"$1\"; shift\nacc=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"account\" ]; then acc=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$cmd\" in\n--help) exit 0;;\nstore) IFS= read -r secret; touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\"; echo \"$acc $secret\" >> \"$db\";;\nlookup) touch \"$db\"; grep \"^$acc \" \"$db\" 2>/dev/null | tail -1 | cut -d' ' -f2-;;\nclear) touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\";;\n*) exit 1;;\nesac\n",
                 db.display()
             ),
         );
@@ -4669,6 +5113,17 @@ mod tests {
         let signing = resolve_signing(&settings, None, None).unwrap();
         assert_eq!(signing.store_pass, "secret1");
         assert_eq!(signing.key_pass, "key2key2");
+        // A meaningful leading or trailing space must survive both reads.
+        remember_signing(&settings, Some(" spaced "), Some("spaced")).unwrap();
+        let signing = resolve_signing(&settings, None, None).unwrap();
+        assert_eq!(signing.store_pass, " spaced ");
+        assert_eq!(signing.key_pass, "spaced");
+        remember_signing(&settings, Some(" shared "), Some(" shared ")).unwrap();
+        assert!(!keyring_status_for(&settings).key_saved);
+        assert_eq!(
+            resolve_signing(&settings, None, None).unwrap().key_pass,
+            " shared "
+        );
         // Forgetting clears both, and the build refuses again.
         assert!(forget_signing(&settings).unwrap());
         assert!(!forget_signing(&settings).unwrap());
@@ -4713,11 +5168,11 @@ mod tests {
                 "#!/bin/sh\n{logged}out=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\nif [ \"$1\" = \"link\" ]; then\n  printf '\\120\\113\\005\\006\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000' > \"$out\"\nelse\n  touch \"$out\"\nfi\n"
             ),
         );
-        // zipalign `-f 4 in out`: copies its input to its output.
+        // zipalign `-f -P 16 4 in out`: copies its input to its output.
         let zipalign = stub_tool(
             &bin,
             "zipalign",
-            &format!("#!/bin/sh\n{logged}cp \"$3\" \"$4\"\n"),
+            &format!("#!/bin/sh\n{logged}cp \"$5\" \"$6\"\n"),
         );
         // apksigner: copies its last arg to its `--out`.
         let apksigner = stub_tool(
@@ -4738,6 +5193,8 @@ mod tests {
         let assets = root.join("assets");
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::write(assets.join("game.pack"), b"{}").unwrap();
+        std::fs::create_dir_all(assets.join(".blockloom")).unwrap();
+        std::fs::write(assets.join(".blockloom/atlas.png"), b"atlas").unwrap();
         let runtime = root.join("libblockloom_runtime.so");
         std::fs::write(&runtime, b"fake-so").unwrap();
         let contents = ApkContents {
@@ -4766,10 +5223,12 @@ mod tests {
         let align = calls.find(" 4 ").unwrap();
         let sign = calls.find("sign").unwrap();
         assert!(compile < link && link < align && align < sign, "{calls}");
-        assert!(calls.contains("pass:android"), "{calls}");
+        assert!(calls.contains(&format!("env:{STORE_PASS_ENV}")), "{calls}");
+        assert!(!calls.contains("pass:android"));
         // The stubbed link wrote an empty zip; the real injection added the .so.
         let file = std::fs::File::open(&dest).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("assets/.blockloom/atlas.png").is_ok());
         assert!(
             archive
                 .by_name("lib/arm64-v8a/libblockloom_runtime.so")
@@ -4801,6 +5260,8 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
             vec!["27.0.12077973".to_string(), "27.2.12479018".to_string()]
         );
         assert!(available_ndk_revisions_from("nothing here\n").is_empty());
+        let cli = " ndk/27.9.1  27.9.1  NDK\n ndk/27.10.2  27.10.2  NDK\n ndk/27.11.0 27.11.0-rc.1\n ndk/27.x.bad\n";
+        assert_eq!(available_ndk_revisions_from(cli), ["27.9.1", "27.10.2"]);
     }
 
     fn temp_root(name: &str) -> PathBuf {
@@ -4845,17 +5306,17 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
         assert!(!package_present(&sdk, "platform-tools"));
         std::fs::write(sdk.join("platform-tools").join(exe("adb")), b"fake").unwrap();
         assert!(package_present(&sdk, "platform-tools"));
-        assert!(!package_present(&sdk, "platforms;android-35"));
+        assert!(!package_present(&sdk, &format!("platforms;{PLATFORM}")));
         std::fs::create_dir_all(sdk.join("platforms").join(PLATFORM)).unwrap();
         // The bare dir still counts nothing: only android.jar does, since
         // a stopped download leaves the skeleton behind.
-        assert!(!package_present(&sdk, "platforms;android-35"));
+        assert!(!package_present(&sdk, &format!("platforms;{PLATFORM}")));
         std::fs::write(
             sdk.join("platforms").join(PLATFORM).join("android.jar"),
             b"fake",
         )
         .unwrap();
-        assert!(package_present(&sdk, "platforms;android-35"));
+        assert!(package_present(&sdk, &format!("platforms;{PLATFORM}")));
         // A system-image skeleton with no payload counts nothing either.
         let image = sdk
             .join("system-images")
@@ -5017,9 +5478,9 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
     #[test]
     fn touched_sources_beat_an_old_so() {
         let root = temp_root("runtime-fresh");
-        for crate_dir in ["blockloom-runtime", "blockloom-core", "blockloom-protocol"] {
-            std::fs::create_dir_all(root.join(crate_dir).join("src")).unwrap();
-            std::fs::write(root.join(crate_dir).join("src/lib.rs"), b"// lib").unwrap();
+        for crate_dir in runtime_crate_dirs(&root) {
+            std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+            std::fs::write(crate_dir.join("src/lib.rs"), b"// lib").unwrap();
         }
         std::fs::write(root.join("Cargo.toml"), b"[workspace]").unwrap();
         let so = root.join("libblockloom_runtime.so");
@@ -5049,9 +5510,9 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
         .enumerate()
         {
             let root = temp_root(&format!("runtime-patch-input-{index}"));
-            for dir in ["blockloom-runtime", "blockloom-core", "blockloom-protocol"] {
-                std::fs::create_dir_all(root.join(dir).join("src")).unwrap();
-                std::fs::write(root.join(dir).join("src/lib.rs"), b"// lib").unwrap();
+            for dir in runtime_crate_dirs(&root) {
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(dir.join("src/lib.rs"), b"// lib").unwrap();
             }
             let input = root.join(input);
             std::fs::create_dir_all(input.parent().unwrap()).unwrap();
@@ -5070,14 +5531,12 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
     #[test]
     fn touched_patched_sources_beat_an_old_so() {
         let root = temp_root("runtime-patched-fresh");
-        for dir in [
-            "blockloom-runtime",
-            "blockloom-core",
-            "blockloom-protocol",
-            ".patched-deps/wgpu-hal",
-        ] {
-            std::fs::create_dir_all(root.join(dir).join("src")).unwrap();
-            std::fs::write(root.join(dir).join("src/lib.rs"), b"// lib").unwrap();
+        for dir in runtime_crate_dirs(&root)
+            .into_iter()
+            .chain([root.join(".patched-deps/wgpu-hal")])
+        {
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), b"// lib").unwrap();
         }
         let so = root.join("libblockloom_runtime.so");
         std::fs::write(&so, b"fake-so").unwrap();

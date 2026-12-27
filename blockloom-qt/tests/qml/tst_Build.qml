@@ -34,13 +34,23 @@ TestCase {
             else if (command === "start_build_game" && test.deferStart) test.startDone = done;
             else if (command === "start_build_game") done(test.jobStatus);
             else if (command === "build_job_status") done(test.jobStatus);
+            else if (command === "android_keyring_status") done({ available: true, key_saved: false, store_saved: false });
+            else if (command === "android_device_status") done([{ serial: "phone", state: "device" }, { serial: "other", state: "unauthorized" }]);
+            else if (command === "android_status") {
+                const ok = { ok: true, detail: "Ready" };
+                done({ sdk: ok, ndk: ok, jdk: ok, rust_arm64: ok, rust_emulator: ok, bundletool: ok, players: ok,
+                    emulator: { page_image: false }, ready_arm64: true, ready_emulator: true, licenses_accepted: false });
+            }
+            else if (command === "crash_reports") done({ send: false });
             else if (command === "cancel_build_job") { if (!test.deferCancel) test.jobStatus = { id: args.id, state: "cancelled", step: "Cancelled" }; done({}); }
             else if (done) done({});
         }
     }
     Component { id: factory; Editor.BuildDialog { app: backend } }
+    Component { id: settings; Editor.AppSettingsDialog { app: backend } }
     function init() {
         test.Window.window.width = 1000; test.Window.window.height = 900;
+        backend.appState = { project: { name: "Demo" }, default_build_location: "/tmp/build" };
         calls = []; deferTargets = false; deferStart = false; deferCancel = false; targetsDone = null; startDone = null;
         jobStatus = { id: 1, state: "running", step: "Creating shareable archive", detail: "" };
         dialog = createTemporaryObject(factory, test);
@@ -49,6 +59,74 @@ TestCase {
         tryCompare(dialog, "opened", true);
     }
     function cleanup() { dialog.destroy(); dialog = null; }
+    function test_androidSettingsDownloadControls() {
+        dialog.close();
+        const appSettings = createTemporaryObject(settings, test);
+        appSettings.open();
+        tryCompare(appSettings, "opened", true);
+        verify(!appSettings.licensesAccepted);
+        appSettings.installTool("android_install_bundletool", {}, "Ready");
+        compare(appSettings.sdkResult, "Ready");
+        compare(calls.filter(c => c.command === "android_install_bundletool").length, 1);
+        compare(calls.filter(c => c.command === "android_accept_licenses").length, 0);
+        appSettings.close();
+    }
+    function test_playBundleAndDesktopServer() {
+        test.Window.window.height = 610;
+        const android = { triple: "aarch64-linux-android", label: "Android (arm64)", host: false,
+            ready: true, fast_ready: true, hdr: false, note: "Ready", fast_note: "Ready", hdr_note: "SDR" };
+        dialog.targets = rows.concat([android]);
+        dialog.triple = android.triple;
+        verify(findChild(dialog, "playBundle").visible);
+        dialog.playBundle = true;
+        waitForRendering(dialog.contentItem);
+        dialog.submit();
+        verify(dialog.error.includes("upload key"));
+        verify(!dialog.busy);
+        const scroll = findChild(dialog, "buildFormScroll");
+        tryVerify(() => scroll.contentItem.contentY > 0);
+        backend.appState = { project: { name: "Demo", multiplayer: { enabled: true },
+            android: { keystore: "/keys/upload.jks", key_alias: "upload" } }, default_build_location: "/tmp/build" };
+        dialog.playX64 = true; dialog.playAssetPacks = true;
+        waitForPolish(dialog.contentItem);
+        verify(dialog.height <= test.Window.window.height - 32);
+        const build = findChild(dialog, "buildGameButton");
+        verify(build.visible && build.enabled);
+        const point = build.mapToItem(test.Window.window.contentItem, 0, build.height);
+        verify(point.y <= test.Window.window.height);
+        mouseClick(build);
+        verify(dialog.busy);
+        const args = calls.filter(c => c.command === "start_build_game")[0].args;
+        verify(args.playBundle && args.playX64 && args.playAssetPacks);
+        verify(!args.dedicated && !args.hdr);
+        const result = { binary: "/tmp/Demo.aab", archive: "/tmp/Demo.zip", application_id: "org.studio.demo",
+            signed: "release", size: 512, play: { applicationId: "org.studio.demo", versionCode: 7,
+                versionName: "1", targetSdk: 36, abis: ["arm64-v8a", "x86_64"], permissions: [],
+                estimatedDownloadBytes: { max: 512 }, verifiedSplits: 7, uploadCertificateSha256: "ab".repeat(32) } };
+        jobStatus = { id: 1, state: "complete", built: result };
+        findChild(dialog, "gameBuildProgress").poll();
+        const details = findChild(dialog, "releaseDetails");
+        verify(details.text.includes("7 APK splits"));
+        tryVerify(() => details.mapToItem(scroll, 0, details.height).y <= scroll.height);
+        dialog.findDevices();
+        compare(dialog.devices.length, 1);
+        dialog.testDevice("phone");
+        const smoke = calls.find(c => c.command === "android_smoke").args;
+        compare(smoke.device, "phone");
+        compare(smoke.path, result.binary);
+        compare(smoke.app, result.application_id);
+        dialog.storePass = "unsaved";
+        dialog.triple = rows[0].triple;
+        compare(dialog.storePass, "");
+        compare(scroll.contentItem.contentY, 0);
+        verify(!dialog.built && !dialog.playBundle);
+        verify(findChild(dialog, "dedicatedBuild").visible);
+        dialog.dedicated = true;
+        jobStatus = { id: 2, state: "running" };
+        dialog.submit();
+        const server = calls.filter(c => c.command === "start_build_game")[1].args;
+        verify(server.dedicated && !server.hdr && !server.playBundle && !server.storePass);
+    }
     function test_platformList() {
         compare(dialog.targets.length, 2);
         compare(dialog.triple, rows[0].triple);

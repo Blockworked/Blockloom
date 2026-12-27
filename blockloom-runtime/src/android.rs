@@ -31,6 +31,11 @@ use std::path::{Path, PathBuf};
 /// dir, so scripts ride beside it and resolve the same way.
 const OWN_LIB: &str = "libblockloom_runtime.so";
 
+/// The exporter checks this capability before shipping a multiplayer game.
+#[cfg(feature = "multiplayer")]
+#[unsafe(no_mangle)]
+pub static BLOCKLOOM_ANDROID_MULTIPLAYER: u32 = blockloom_net::game::SCHEMA;
+
 /// The NativeActivity entry. `bevy_main` sets `ANDROID_APP` and calls this
 /// module's `main`, which boots the game; winit picks the app handle up from
 /// there. The generated `android_main` is unmangled, which is the symbol the
@@ -72,7 +77,14 @@ pub fn load_pack() -> Result<GamePack, String> {
         .map_err(|e| format!("couldn't read the game out of the APK: {e}"))?;
     let text =
         String::from_utf8(bytes).map_err(|e| format!("the APK's gamepack isn't text: {e}"))?;
-    GamePack::from_json(&text, blockloom_core::pack::PACK_FILE)
+    let pack = GamePack::from_json(&text, blockloom_core::pack::PACK_FILE)?;
+    if pack.project.android.keep_screen_on
+        && let Some(app) = bevy_android::ANDROID_APP.get()
+    {
+        use bevy_android::android_activity::WindowManagerFlags as Flags;
+        app.set_window_flags(Flags::KEEP_SCREEN_ON, Flags::empty());
+    }
+    Ok(pack)
 }
 
 /// Where saves and caches live: the app's internal data dir, which survives
@@ -147,6 +159,7 @@ pub fn data_file(relative: &str) -> PathBuf {
 /// would log a `dlopen` failure on every run for nothing.
 pub fn native_lib_found(file_name: &str) -> bool {
     own_lib_dir().is_some_and(|dir| dir.join(file_name).is_file())
+        || read_asset(blockloom_core::android::LOGIC_MARKER).is_some()
 }
 
 /// Sends Rust panics to logcat with the `blockloom` tag: stderr never
@@ -176,7 +189,12 @@ fn ndk_log(message: &str) {
     unsafe extern "C" {
         fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
     }
-    const ERROR: c_int = 6;
+    let priority: c_int =
+        if message.starts_with("blockloom: panic:") || message.starts_with("blockloom: bt[") {
+            6
+        } else {
+            4
+        };
     let (Ok(tag), Ok(text)) = (
         CString::new("blockloom"),
         CString::new(message.replace('\0', "")),
@@ -185,7 +203,7 @@ fn ndk_log(message: &str) {
     };
     // SAFETY: liblog is on every device, and both pointers outlive the call.
     unsafe {
-        __android_log_write(ERROR, tag.as_ptr(), text.as_ptr());
+        __android_log_write(priority, tag.as_ptr(), text.as_ptr());
     }
 }
 
@@ -218,9 +236,7 @@ fn own_lib_dir() -> Option<PathBuf> {
 #[derive(Resource, Default)]
 struct AutoPaused(bool);
 
-/// At most two logcat snapshots per run: the world-built marker plus actor
-/// positions now and a few seconds later, so `just android-smoke` can tell
-/// the world started and things moved. Then quiet, however long the run is.
+/// Two smoke markers per run. Only a debug APK logs actor positions.
 #[derive(Resource)]
 struct SmokeLog {
     stage: u8,
@@ -234,6 +250,8 @@ impl Default for SmokeLog {
 }
 
 pub fn register(app: &mut App) {
+    #[cfg(feature = "multiplayer")]
+    app.add_systems(PreUpdate, suspend_session);
     app.init_resource::<AutoPaused>()
         .init_resource::<SmokeLog>()
         .add_systems(Startup, crate::touch_controls::no_touch_screen)
@@ -280,6 +298,36 @@ fn sync_device_insets(
     }
 }
 
+/// A suspended app cannot maintain a real-time connection or a guest's input.
+#[cfg(feature = "multiplayer")]
+fn suspend_session(
+    mut lifecycle: MessageReader<bevy::window::AppLifecycle>,
+    mut engine: NonSendMut<crate::engine::Engine>,
+    link: Option<Res<crate::server::Following>>,
+    mut request: Option<ResMut<crate::server::LinkRequest>>,
+) {
+    use bevy::window::AppLifecycle;
+    let suspended = lifecycle
+        .read()
+        .filter(|event| matches!(event, AppLifecycle::WillSuspend | AppLifecycle::Suspended))
+        .count()
+        > 0;
+    if !suspended || !engine.project.multiplayer.enabled {
+        return;
+    }
+    if let Some(server) = link {
+        if server.remote() {
+            if let Some(request) = request.as_mut() {
+                request.0 = Some(crate::server::LinkChange::Leave);
+            }
+        } else {
+            server.editor(blockloom_protocol::EditorMessage::CloseLan);
+        }
+    } else {
+        crate::lan::close(&mut engine);
+    }
+}
+
 /// Freezes the world when the activity loses focus (home button, task
 /// switcher) and thaws it on return. `set_paused` shifts the clock, so
 /// timers resume where they froze instead of jumping.
@@ -287,16 +335,26 @@ fn auto_pause(
     mut engine: NonSendMut<crate::engine::Engine>,
     time: Res<Time<Fixed>>,
     mut focus: MessageReader<WindowFocused>,
+    link: Option<Res<crate::server::Following>>,
     mut state: ResMut<AutoPaused>,
 ) {
+    let pause_server = |paused| {
+        if let Some(server) = &link
+            && !server.remote()
+        {
+            server.editor(blockloom_protocol::EditorMessage::Pause { paused });
+        }
+    };
     for event in focus.read() {
         if event.focused {
             if state.0 && engine.running {
                 crate::world::set_paused(&mut engine, false, time.elapsed_secs_f64());
+                pause_server(false);
                 state.0 = false;
             }
         } else if engine.running && !engine.paused {
             crate::world::set_paused(&mut engine, true, time.elapsed_secs_f64());
+            pause_server(true);
             state.0 = true;
         }
     }
@@ -327,13 +385,20 @@ fn smoke_log(
         return;
     }
     let now = time.elapsed_secs_f64();
+    let snapshot = || {
+        if read_asset(blockloom_core::android::RELEASE_MARKER).is_some() {
+            ndk_log("blockloom: game frame");
+        } else {
+            ndk_log(&format!("blockloom: actors {}", actor_snapshot()));
+        }
+    };
     if state.stage == 0 {
-        eprintln!("blockloom: run started");
-        eprintln!("blockloom: actors {}", actor_snapshot());
+        ndk_log("blockloom: run started");
+        snapshot();
         state.stage = 1;
         state.at = now + 5.0;
     } else if now >= state.at {
-        eprintln!("blockloom: actors {}", actor_snapshot());
+        snapshot();
         state.stage = 2;
     }
 }

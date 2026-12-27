@@ -102,7 +102,8 @@ def stage(source, destination, manifest=None, replace=False, build_output=False,
                 checkpoint()
             if build_output and not (
                 item.name in ("blockloom", "blockloom.exe", "blockloom-runtime",
-                              "blockloom-runtime.exe", "blockloom-shell", "blockloom-shell.exe",
+                              "blockloom-runtime.exe", "blockloom-server", "blockloom-server.exe",
+                              "blockloom-shell", "blockloom-shell.exe",
                               "blockloom-mcp", "blockloom-mcp.exe",
                               "blockloom-plugin-worker", "blockloom-plugin-worker.exe",
                               "players", "plugins", "qml", "qt.conf")

@@ -319,24 +319,16 @@ static OPERATORS: &[ExtOperator] = &[
         op: "PlayerCount",
         arity: 0,
         default_args: Vec::new,
-        // The host plus every guest playing.
-        eval: |_| {
-            Ok(Evaluated::Number(
-                1.0 + sense::read(|s| s.guest_players.len()) as f64,
-            ))
-        },
+        eval: |_| Ok(Evaluated::Number(sense::read(|s| s.player_count()) as f64)),
     },
     ExtOperator {
         kind: "PlayerConnected",
         op: "PlayerConnected",
         arity: 1,
         default_args: || vec![number(2.0)],
-        // Player 1 is the host and always here. Guests start at 2.
         eval: |args| {
             let n = args[0].as_number().unwrap_or(0.0);
-            Ok(Evaluated::Bool(
-                n == 1.0 || sense::read(|s| s.guest_players.iter().any(|p| f64::from(*p) == n)),
-            ))
+            Ok(Evaluated::Bool(sense::read(|s| s.player_connected(n))))
         },
     },
     ExtOperator {

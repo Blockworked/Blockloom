@@ -68,6 +68,9 @@ enum Page {
 enum Job {
     Check,
     Install,
+    PageImage,
+    Bundletool,
+    Players,
     Licenses,
     Accept,
 }
@@ -75,6 +78,9 @@ enum Job {
 impl Job {
     fn progress(self) -> &'static str {
         match self {
+            Self::Bundletool => "Downloading and verifying Google bundletool…",
+            Self::Players => "Installing and verifying Android players…",
+            Self::PageImage => "Installing Android 16 with 16 KB pages…",
             Self::Check => "Checking the Android toolchain…",
             Self::Install => {
                 "Installing Android packages… The first download can take several minutes."
@@ -83,8 +89,15 @@ impl Job {
             Self::Accept => "Accepting licenses and installing packages…",
         }
     }
-    fn run(self) -> Result<String, String> {
+    fn run(self, archive: Option<&std::path::Path>) -> Result<String, String> {
         match self {
+            Self::PageImage => android::install_page_image(),
+            Self::Bundletool => {
+                android::play::install().map(|path| format!("Installed {}.", path.display()))
+            }
+            Self::Players => {
+                android::players::install(archive).map(|_| "Installed Android players.".to_string())
+            }
             Self::Check => Ok(String::new()),
             Self::Licenses => Ok(android::accept_licenses(false)?.text),
             Self::Accept | Self::Install => {
@@ -297,7 +310,10 @@ impl Settings {
     }
 
     pub(super) fn writing(&self) -> bool {
-        matches!(self.job, Some(Job::Install | Job::Accept))
+        matches!(
+            self.job,
+            Some(Job::Install | Job::Accept | Job::Bundletool | Job::Players | Job::PageImage)
+        )
     }
 
     fn current(&self, cx: &App) -> Paths {
@@ -377,7 +393,37 @@ impl Settings {
         .detach();
     }
 
+    fn browse_players(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose the Android players ZIP for this editor version".into()),
+        });
+        cx.spawn(async move |form, cx| {
+            let result = prompt
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = form.update(cx, |this, cx| match result {
+                Ok(Some(mut paths)) if !paths.is_empty() => {
+                    this.start_with(Job::Players, paths.pop(), cx)
+                }
+                Err(error) => {
+                    this.error = error;
+                    cx.notify();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
     fn start(&mut self, job: Job, cx: &mut Context<Self>) {
+        self.start_with(job, None, cx);
+    }
+
+    fn start_with(&mut self, job: Job, archive: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.job.is_some() {
             return;
         }
@@ -395,7 +441,7 @@ impl Settings {
         self.error.clear();
         self.result.clear();
         let task = cx.background_spawn(async move {
-            let result = job.run();
+            let result = job.run(archive.as_deref());
             (result, android::status())
         });
         cx.spawn(async move |form, cx| {

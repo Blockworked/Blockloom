@@ -70,6 +70,16 @@ pub fn step(text: &str) -> Result<(), String> {
 
 /// Drains both pipes while waiting, so long compiler output cannot block Cancel.
 pub fn output(command: &mut Command) -> io::Result<Output> {
+    // Pass signing credentials only to tools which explicitly request them.
+    for key in [
+        crate::android::STORE_PASS_ENV,
+        crate::android::KEY_PASS_ENV,
+        "BLOCKLOOM_PLAY_ACCESS_TOKEN",
+    ] {
+        if !command.get_envs().any(|(name, _)| name == key) {
+            command.env_remove(key);
+        }
+    }
     let control = ACTIVE.with(|active| active.borrow().clone());
     let Some(control) = control else {
         return command.output();
@@ -154,6 +164,25 @@ fn read_pipe(pipe: impl io::Read, control: Option<BuildControl>) -> io::Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_commands_only_get_explicit_signing_variables() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("--list")
+            .env(crate::android::STORE_PASS_ENV, "explicit");
+        output(&mut cmd).unwrap();
+        let variable = |name: &str| {
+            cmd.get_envs()
+                .find(|(key, _)| key == &name)
+                .map(|(_, value)| value)
+        };
+        assert_eq!(
+            variable(crate::android::STORE_PASS_ENV),
+            Some(Some(std::ffi::OsStr::new("explicit")))
+        );
+        assert_eq!(variable(crate::android::KEY_PASS_ENV), Some(None));
+        assert_eq!(variable("BLOCKLOOM_PLAY_ACCESS_TOKEN"), Some(None));
+    }
 
     #[test]
     fn progress_and_cancellation_are_scoped() {

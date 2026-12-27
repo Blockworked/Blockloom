@@ -25,7 +25,7 @@ StitchDialog {
           about: "A room with orbs to collect, stairs up to a ledge and a door that slides open once you have them all." },
         { name: "ui-puzzle", label: "Interface puzzle", modes: ["TwoD", "ThreeD"],
           about: "Nine lights made of interface buttons. Each press flips a light and its neighbours; turn them all on." },
-        { name: "lan-co-op", label: "LAN co-op", modes: ["TwoD"],
+        { name: "lan-co-op", label: "LAN co-op", modes: ["TwoD", "ThreeD"],
           about: "An arena for up to four players on one network. H hosts a game, J joins one nearby; each friend who joins gets the next player, and everyone collects the same gems." },
         { name: "doorways", label: "Doorways", modes: ["TwoD", "ThreeD"],
           about: "Pass a crate through a right-angle doorway. A and D move one paddle, W and S the other." }

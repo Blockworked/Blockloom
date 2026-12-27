@@ -480,3 +480,39 @@ the same three imports, with `export_script!` naming the entry points.
 `templates/minimal.rs` is the whole contract in one file;
 `cargo build --target wasm32-unknown-unknown` makes the module the sandbox
 loads.
+
+## Multiplayer (ABI 55)
+
+On the host, actor scripts and game systems receive `Event::PlayerJoined(n)`
+and `Event::PlayerLeft(n)`. Player numbers start at 1. A dedicated server
+assigns number 1 to its first guest. A player hosting from their game keeps
+number 1. Leaving frees that number for reuse.
+
+Read `player_count()`, `player_connected(n)` and `dedicated_server()` on
+an `Actor` or `System`. The existing `hosting_lan()` verb returns `Some(true)`
+while hosting. Check connections on scene start
+as well as on join. A connected player can keep a seat through a scene
+change. Use `player_key_down(n, "right arrow")` for standard movement and
+`player_key_down(n, "space")` for jump. For other actions, use the player's
+copy, for example `action_down("Fire P2")`.
+
+```rust
+use blockloom::*;
+
+fn event(me: &Actor, event: &Event) {
+    match event {
+        Event::PlayerJoined(player) => me.say(&format!("Player {player} joined")),
+        Event::PlayerLeft(player) => me.say(&format!("Player {player} left")),
+        _ => {}
+    }
+}
+
+export!(event = event);
+```
+
+The numeric event IDs are 23 and 24. The event subject contains the player
+number in decimal. The numeric reads are player count (77), player
+connected (78), dedicated server (79) and player key down (80). Put the
+number in `arg` and the key in `a` for the final read. Rebuild
+native and core WebAssembly scripts for ABI 55. The WIT 0.2.0 call shapes
+stay the same. Include a wildcard arm in event matches for new events.

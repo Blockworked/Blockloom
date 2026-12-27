@@ -26,6 +26,8 @@ use blockloom_ui::touch::{
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+mod lobby;
 
 #[derive(Resource, Default)]
 pub struct TouchControls {
@@ -41,6 +43,10 @@ pub struct TouchControls {
     away: bool,
     /// The keys these controls hold down on the keyboard.
     codes: Vec<KeyCode>,
+    menu_touches: HashMap<u64, bool>,
+    pub(crate) menu_open: bool,
+    /// Also consume the press that closed the menu.
+    pub(crate) menu_keyboard: bool,
 }
 
 impl Deref for TouchControls {
@@ -58,6 +64,12 @@ impl DerefMut for TouchControls {
 }
 
 impl TouchControls {
+    pub fn claims(&self, id: u64) -> bool {
+        self.menu_touches.contains_key(&id) || self.thumbs.claims(id)
+    }
+    pub fn overlays(&self, id: u64) -> bool {
+        self.menu_touches.contains_key(&id) || self.thumbs.overlays(id)
+    }
     /// Whether the controls hold this key.
     pub fn holds(&self, key: KeyCode) -> bool {
         self.codes.contains(&key)
@@ -86,6 +98,10 @@ impl TouchControls {
 pub(crate) fn register(app: &mut App) {
     let asked = std::env::var("BLOCKLOOM_TOUCH_CONTROLS").is_ok_and(|v| v.trim() == "1");
     let automatic = asked || !crate::bridge::attached();
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    if automatic {
+        lobby::register(app);
+    }
     app.insert_resource(TouchControls {
         automatic,
         needs: Needs::new(automatic),
@@ -303,6 +319,10 @@ fn follow(
     on_screen.arrange(&laid, &needs.full, input, showing, room);
 
     for touch in touches.read() {
+        if thumbs.menu_touches.contains_key(&touch.id) {
+            thumbs.forget(touch.id);
+            continue;
+        }
         let at = touch.position / ui;
         match touch.phase {
             TouchPhase::Started => {

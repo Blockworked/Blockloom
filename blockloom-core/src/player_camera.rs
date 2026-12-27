@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub struct PlayerCameraSpec {
     pub enabled: bool,
     /// Which local player's Look actions turn it (0 is the first).
-    #[schema(min = 0, max = 7)]
+    #[schema(min = 0, max = 16)]
     pub player: u8,
     /// Look input turns the view. Off keeps the Camera component's
     /// fixed framing.

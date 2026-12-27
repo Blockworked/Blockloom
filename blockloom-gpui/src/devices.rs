@@ -214,10 +214,12 @@ impl Devices {
         if !self.ready() || self.pending.is_some() || self.locked() || state["project"].is_null() {
             return;
         }
-        let target = if self.selected().unwrap().emulator {
-            android::EMULATOR_TRIPLE
-        } else {
-            android::ARM64_TRIPLE
+        let target = match self.selected().unwrap().build_target() {
+            Ok(target) => target,
+            Err(error) => {
+                self.error = error.into();
+                return;
+            }
         };
         let path = state["default_build_location"]
             .as_str()
@@ -421,12 +423,24 @@ mod tests {
             serial: serial.into(),
             state: state.into(),
             emulator: serial.starts_with("emulator-"),
+            abis: vec![
+                if serial.starts_with("emulator-") {
+                    "x86_64"
+                } else {
+                    "arm64-v8a"
+                }
+                .into(),
+            ],
+            api_level: 35,
+            page_size: 4096,
         }
     }
 
     fn status(booted: bool) -> EmulatorStatus {
         EmulatorStatus {
             available: true,
+            default_image: true,
+            page_image: false,
             detail: String::new(),
             acceleration: None,
             avds: vec![EmulatorState {

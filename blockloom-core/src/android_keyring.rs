@@ -1,19 +1,5 @@
-//! The OS keyring half of Android release signing (no new crates).
-//!
-//! Passwords are never stored in the project file or the app config, but
-//! typing them on every build gets old: with the user's opt-in per build
-//! (the Build dialog's remember checkbox, or `rememberPasswords` headless)
-//! they are kept in the platform's own credential store instead - macOS
-//! Keychain through `security`, Linux Secret Service through `secret-tool`.
-//! Windows has no scriptable retrieval in v1 (`cmdkey` cannot read back),
-//! so the keyring reads as unavailable there and the env stays the
-//! headless path.
-//!
-//! Everything here shells out to tools already on the machine, std only, so
-//! there is nothing new to fetch and no daemon to link. A missing tool, a
-//! locked store or no D-Bus session reads as absent or failed, never a
-//! panic: the build falls back to asking, which always works.
-
+//! Optional release signing credentials in the user's system keyring.
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::path::PathBuf;
 
 /// The credential store label every entry is kept under.
@@ -47,199 +33,168 @@ pub fn account_for(keystore: &str, alias: &str, purpose: Purpose) -> String {
     )
 }
 
-/// How passwords reach the store on this machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tool {
-    /// macOS Keychain: `security add|find|delete-generic-password`.
-    Security,
-    /// Secret Service API: `secret-tool store|lookup|clear`.
-    SecretTool,
+/// Signing secrets go through the OS API or a pipe, never a command argument.
+#[derive(Debug, Clone)]
+pub enum Keyring {
+    #[cfg(target_os = "macos")]
+    Keychain,
+    #[cfg(windows)]
+    CredentialManager,
+    #[cfg(any(not(any(windows, target_os = "macos")), all(test, unix)))]
+    SecretTool(std::path::PathBuf),
 }
 
-/// A found credential store: the tool plus where it lives.
-#[derive(Debug, Clone)]
-pub struct Keyring {
-    tool: PathBuf,
-    kind: Tool,
-}
+#[cfg(windows)]
+#[path = "android_keyring/windows.rs"]
+mod windows;
+
+#[cfg(target_os = "macos")]
+use security_framework::passwords;
 
 impl Keyring {
-    /// The store on this machine, if it has a scriptable one. macOS first
-    /// (its `security` is always there), then `secret-tool` on PATH.
-    /// Windows answers None in v1: nothing there retrieves a password.
-    pub fn probe() -> Option<Keyring> {
-        if cfg!(target_os = "macos") {
-            let tool = PathBuf::from("/usr/bin/security");
-            if tool.is_file() {
-                return Some(Keyring {
-                    tool,
-                    kind: Tool::Security,
-                });
-            }
+    pub fn probe() -> Option<Self> {
+        #[cfg(all(test, unix))]
+        if let Some(path) = std::env::var_os("BLOCKLOOM_ANDROID_SECRET_TOOL")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+        {
+            return Some(Self::SecretTool(path));
         }
-        probe_path()
+        #[cfg(windows)]
+        {
+            Some(Self::CredentialManager)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Some(Self::Keychain)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            secret_tool_path().map(Self::SecretTool)
+        }
     }
 
-    /// Whether `account` holds a password in the store. Missing entries and
-    /// a locked or unreachable store both read as false; only real I/O
-    /// failures (the tool won't run) are errors.
     pub fn has(&self, account: &str) -> Result<bool, String> {
         Ok(self.read(account)?.is_some())
     }
 
-    /// The password under `account`, or None when nothing is stored there.
-    /// A wrong-but-present entry still answers Some; apksigner is what
-    /// rejects it at the end of the build.
     pub fn read(&self, account: &str) -> Result<Option<String>, String> {
-        let output = match self.kind {
-            Tool::Security => std::process::Command::new(&self.tool)
-                .arg("find-generic-password")
-                .arg("-a")
-                .arg(account)
-                .arg("-s")
-                .arg(SERVICE)
-                .arg("-w")
-                .output()
-                .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?,
-            Tool::SecretTool => std::process::Command::new(&self.tool)
-                .arg("lookup")
-                .arg("service")
-                .arg(SERVICE)
-                .arg("account")
-                .arg(account)
-                .output()
-                .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?,
-        };
-        if !output.status.success() {
-            return Ok(None);
+        match self {
+            #[cfg(windows)]
+            Self::CredentialManager => windows::read(account),
+            #[cfg(target_os = "macos")]
+            Self::Keychain => match passwords::get_generic_password(SERVICE, account) {
+                Ok(value) => String::from_utf8(value).map(Some).map_err(|_| {
+                    "Invalid signing entry: forget it and enter the password again".into()
+                }),
+                Err(e) if e.code() == -25300 => Ok(None), // errSecItemNotFound
+                Err(_) => Err(
+                    "Keychain unavailable: unlock your login keychain or enter the password manually"
+                        .into(),
+                ),
+            },
+            #[cfg(any(not(any(windows, target_os = "macos")), all(test, unix)))]
+            Self::SecretTool(tool) => {
+                let output = std::process::Command::new(tool)
+                    .args(["lookup", "service", SERVICE, "account", account])
+                    .output()
+                    .map_err(|e| {
+                        format!("Cannot access Secret Service ({e}): check secret-tool")
+                    })?;
+                if !output.status.success() {
+                    return Ok(None);
+                }
+                let secret = String::from_utf8(output.stdout)
+                    .map_err(|_| "Invalid signing entry: forget it and re-enter the password")?;
+                let secret = secret.trim_end_matches(['\r', '\n']);
+                Ok((!secret.is_empty()).then(|| secret.to_owned()))
+            }
         }
-        let secret = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(if secret.is_empty() {
-            None
-        } else {
-            Some(secret)
-        })
     }
 
-    /// Stores `secret` under `account`, replacing what was there. macOS
-    /// deletes first since `add-generic-password` refuses duplicates without
-    /// `-U` on older releases; `secret-tool store` already replaces.
     pub fn write(&self, account: &str, secret: &str) -> Result<(), String> {
         if secret.is_empty() {
-            return Err("Won't store an empty password in the keyring.".to_string());
+            return Err("Empty signing password: enter the password before saving".into());
         }
-        match self.kind {
-            Tool::Security => {
-                let _ = std::process::Command::new(&self.tool)
-                    .arg("delete-generic-password")
-                    .arg("-a")
-                    .arg(account)
-                    .arg("-s")
-                    .arg(SERVICE)
-                    .output();
-                let output = std::process::Command::new(&self.tool)
-                    .arg("add-generic-password")
-                    .arg("-a")
-                    .arg(account)
-                    .arg("-s")
-                    .arg(SERVICE)
-                    .arg("-w")
-                    .arg(secret)
-                    .output()
-                    .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?;
-                if !output.status.success() {
-                    return Err(format!(
-                        "The keychain wouldn't keep it: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
-                }
-                Ok(())
-            }
-            Tool::SecretTool => {
+        match self {
+            #[cfg(windows)]
+            Self::CredentialManager => windows::write(account, secret),
+            #[cfg(target_os = "macos")]
+            Self::Keychain => passwords::set_generic_password(SERVICE, account, secret.as_bytes())
+                .map_err(|_| {
+                    "Could not save the signing password: unlock the login keychain and try again"
+                        .into()
+                }),
+            #[cfg(any(not(any(windows, target_os = "macos")), all(test, unix)))]
+            Self::SecretTool(tool) => {
                 use std::io::Write;
-                let mut child = std::process::Command::new(&self.tool)
-                    .arg("store")
-                    .arg(format!("--label=Blockloom release key ({account})"))
-                    .arg("service")
-                    .arg(SERVICE)
-                    .arg("account")
-                    .arg(account)
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::piped())
+                use std::process::Stdio;
+                let mut child = std::process::Command::new(tool)
+                    .args([
+                        "store",
+                        &format!("--label=Blockloom release key ({account})"),
+                        "service",
+                        SERVICE,
+                        "account",
+                        account,
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .spawn()
-                    .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?;
-                child
+                    .map_err(|e| {
+                        format!("Cannot access Secret Service ({e}): check secret-tool")
+                    })?;
+                let sent = child
                     .stdin
-                    .as_mut()
-                    .ok_or_else(|| "Couldn't feed secret-tool its password.".to_string())?
-                    .write_all(secret.as_bytes())
-                    .map_err(|e| format!("Couldn't feed secret-tool its password: {e}"))?;
-                let output = child
-                    .wait_with_output()
-                    .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?;
-                if !output.status.success() {
-                    return Err(format!(
-                        "The keyring wouldn't keep it (is a Secret Service daemon running?): {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
+                    .take()
+                    .is_some_and(|mut pipe| pipe.write_all(secret.as_bytes()).is_ok());
+                let ok = child.wait().is_ok_and(|status| status.success());
+                if !ok || !sent {
+                    return Err("Could not save the signing password: unlock Secret Service or enter it on each build".into());
                 }
                 Ok(())
             }
         }
     }
 
-    /// Deletes the entry under `account`. Answers whether one was there: a
-    /// read first, since `secret-tool clear` exits happily with nothing to
-    /// clear while `security delete` errors, and the answer should not
-    /// depend on the tool. Nothing there is quiet, not an error.
     pub fn delete(&self, account: &str) -> Result<bool, String> {
-        if !self.has(account)? {
-            return Ok(false);
+        match self {
+            #[cfg(windows)]
+            Self::CredentialManager => windows::delete(account),
+            #[cfg(target_os = "macos")]
+            Self::Keychain => match passwords::delete_generic_password(SERVICE, account) {
+                Ok(()) => Ok(true),
+                Err(e) if e.code() == -25300 => Ok(false), // errSecItemNotFound
+                Err(_) => Err(
+                    "Could not remove the signing password: unlock the login keychain and try again"
+                        .into(),
+                ),
+            },
+            #[cfg(any(not(any(windows, target_os = "macos")), all(test, unix)))]
+            Self::SecretTool(tool) => {
+                if !self.has(account)? {
+                    return Ok(false);
+                }
+                let output = std::process::Command::new(tool)
+                    .args(["clear", "service", SERVICE, "account", account])
+                    .output()
+                    .map_err(|e| {
+                        format!("Cannot access Secret Service ({e}): check secret-tool")
+                    })?;
+                if !output.status.success() {
+                    return Err(
+                        "Could not remove the signing password: unlock Secret Service and try again"
+                            .into(),
+                    );
+                }
+                Ok(true)
+            }
         }
-        let output = match self.kind {
-            Tool::Security => std::process::Command::new(&self.tool)
-                .arg("delete-generic-password")
-                .arg("-a")
-                .arg(account)
-                .arg("-s")
-                .arg(SERVICE)
-                .output()
-                .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?,
-            Tool::SecretTool => std::process::Command::new(&self.tool)
-                .arg("clear")
-                .arg("service")
-                .arg(SERVICE)
-                .arg("account")
-                .arg(account)
-                .output()
-                .map_err(|e| format!("Couldn't run {}: {e}", self.tool.display()))?,
-        };
-        if !output.status.success() {
-            return Err(format!(
-                "The keyring wouldn't forget it: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(true)
     }
 }
 
-/// `secret-tool` by PATH lookup, the Linux half of `probe`. Split out so
-/// tests can hand a fake tool straight to the protocol below.
-fn probe_path() -> Option<Keyring> {
-    if cfg!(target_os = "windows") {
-        return None;
-    }
-    if let Some(path) = secret_tool_path() {
-        return Some(Keyring {
-            tool: path,
-            kind: Tool::SecretTool,
-        });
-    }
-    None
-}
-
+#[cfg(not(any(windows, target_os = "macos")))]
 /// Where `secret-tool` lives: `BLOCKLOOM_ANDROID_SECRET_TOOL` wins when it
 /// names a runnable file (a custom install, or a test stub), else the PATH
 /// lookup. Empty clears back to the lookup.
@@ -264,14 +219,8 @@ fn secret_tool_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    fn keyring_with(tool: &Path, kind: Tool) -> Keyring {
-        Keyring {
-            tool: tool.to_path_buf(),
-            kind,
-        }
-    }
+    #[cfg(unix)]
+    use std::path::{Path, PathBuf};
 
     /// A fake `secret-tool`: `store` appends `account secret` lines to a
     /// file, `lookup` prints the last secret for the account, `clear` drops
@@ -285,7 +234,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\ndb=\"{}\"\nset -- \"$@\"\ncmd=\"$1\"; shift\nacc=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"account\" ]; then acc=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$cmd\" in\nstore) read secret; touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\"; echo \"$acc $secret\" >> \"$db\";;\nlookup) touch \"$db\"; grep \"^$acc \" \"$db\" 2>/dev/null | tail -1 | cut -d' ' -f2-;;\nclear) touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\";;\n*) exit 1;;\nesac\n",
+                "#!/bin/sh\ndb=\"{}\"\nset -- \"$@\"\ncmd=\"$1\"; shift\nacc=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"account\" ]; then acc=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$cmd\" in\nstore) IFS= read -r secret; touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\"; echo \"$acc $secret\" >> \"$db\";;\nlookup) touch \"$db\"; grep \"^$acc \" \"$db\" 2>/dev/null | tail -1 | cut -d' ' -f2-;;\nclear) touch \"$db\"; grep -v \"^$acc \" \"$db\" 2>/dev/null > \"$db.tmp\" || true; mv \"$db.tmp\" \"$db\";;\n*) exit 1;;\nesac\n",
                 db.display()
             ),
         )
@@ -313,7 +262,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("blockloom-keyring-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let tool = stub_secret_tool(&root);
-        let ring = keyring_with(&tool, Tool::SecretTool);
+        let ring = Keyring::SecretTool(tool);
         assert_eq!(ring.read("pond-store").unwrap(), None);
         assert!(!ring.has("pond-store").unwrap());
         ring.write("pond-store", "secret1").unwrap();
@@ -331,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn the_live_probe_never_errors_on_read() {
         // No assertion on the answer: headless CI has no Secret Service
         // daemon, a desktop does. What matters is a probed store answers

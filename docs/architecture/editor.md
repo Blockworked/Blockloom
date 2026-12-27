@@ -313,6 +313,15 @@ become a read-only adapter onto this canvas once both merge.
 
 ### Multiplayer blocks
 
+**Project > Multiplayer** opens `multiplayer.rs`. While stopped, the panel
+reads motors from the frontend's active actors and checks player action
+copies. `add_guest_player` and `add_guest_actions` apply undoable edits
+through `multiplayer::players`. During Play the panel manages the session.
+It tracks `LanSessionStatus`, previews the invite endpoint on paste and sends
+join or leave through the running game's bridge. Closing the panel keeps the
+session alive. A stopped run drops its private invite. The Android player
+offers the same controls through its [touch menu](../multiplayer-lan.md).
+
 The browser lists **Multiplayer** under Events, after Input. This is
 the native Players section with LAN verbs omitted. The join and leave
 hats take a player number or a blank field for any guest. The same section
@@ -349,6 +358,15 @@ checkmark follows the saved value while keyboard focus moves. The kit in
 Studio keeps its native select elements and styles the popup in browsers
 that support customizable selects. The `palette::audit` tests check visible
 fields, dropdown values, reporter arity, default values and 2D restrictions.
+
+### Android exports
+
+App settings checks the SDK, NDK, JDK, both Rust targets, bundletool and the
+release player archive. Project settings owns the application ID, version and
+release key selection. `build_game.rs` handles key creation, the AAB options
+and installing splits on a selected device. It also opens the phone listing,
+captures foreground screenshots and checks store assets. The same shell operations are
+listed in [Android and Google Play](../android-play.md).
 
 ## Optional Qt frontend (`blockloom-qt/qml/`)
 

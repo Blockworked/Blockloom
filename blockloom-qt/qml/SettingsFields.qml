@@ -279,6 +279,8 @@ Item {
                     SpinBox { from: 0; to: 65535; editable: true; value: root.multiplayerOf().port; onValueModified: root.writeMultiplayer({ port: value }) } }
                 InspectorRow { label: "Announce on LAN"; labelWidth: 140; Layout.fillWidth: true
                     SwitchField { value: root.multiplayerOf().announce; onToggled: on => root.writeMultiplayer({ announce: on }) } }
+                InspectorRow { label: "Built-in game menu"; labelWidth: 140; Layout.fillWidth: true
+                    SwitchField { value: !root.multiplayerOf().hide_touch_menu; onToggled: on => root.writeMultiplayer({ hide_touch_menu: !on }) } }
                 Note { text: "Each guest plays the next player: actions and motors set to player 2 follow the first guest. Open game to LAN starts hosting on this port. Announcing lets the same game nearby list it, invite included, so anyone on the network can join. Changes apply when you next press Play." }
             }
             Section {
@@ -333,7 +335,17 @@ Item {
                         placeholderText: "1.0.0"
                         onEditingFinished: androidSection.writeAndroid({ version_name: text.trim() || "1.0.0" })
                     } }
-                Note { text: "minSdk 29, targetSdk 35, no permissions in v1. The launcher icon comes from the game icon above." }
+                InspectorRow { label: "Orientation"; labelWidth: 110; Layout.fillWidth: true
+                    ChoiceField {
+                        options: ["Automatic", "Landscape", "Portrait"].map(v => ({ value: v, label: v }))
+                        value: androidSection.android.orientation || "Automatic"
+                        onChosen: v => root.invoke("set_android_settings", { orientation: v })
+                    } }
+                InspectorRow { label: "Keep screen on"; labelWidth: 148; Layout.fillWidth: true
+                    SwitchField { value: !!androidSection.android.keep_screen_on; onToggled: on => root.invoke("set_android_settings", { keepScreenOn: on }) } }
+                InspectorRow { label: "Allow Android backup"; labelWidth: 148; Layout.fillWidth: true
+                    SwitchField { value: androidSection.android.allow_backup !== false; onToggled: on => root.invoke("set_android_settings", { allowBackup: on }) } }
+                Note { text: "Android 10 or later, targeting API 36. Multiplayer needs internet permission. The launcher uses the game icon above." }
                 InspectorRow { label: "Release key"; labelWidth: 110; Layout.fillWidth: true
                     StitchTextField {
                         id: keystoreField

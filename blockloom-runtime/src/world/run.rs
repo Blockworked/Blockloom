@@ -16,11 +16,12 @@ pub fn pump_editor(
     mut fixed: ResMut<Time<Fixed>>,
     mut exit: MessageWriter<AppExit>,
     following: Option<Res<crate::server::Following>>,
-    (mut workbench, mut level, mut encounters, poses): (
+    (mut workbench, mut level, mut encounters, poses, mut link_request): (
         Option<ResMut<crate::workbench::WorkbenchHost>>,
         Option<ResMut<crate::tiles::Level>>,
         Option<ResMut<crate::encounters::EncounterRuntime>>,
         Query<(&ActorId, &Transform)>,
+        Option<ResMut<crate::server::LinkRequest>>,
     ),
 ) {
     // The project names its own fixed rate. Step-sized here, once a frame, so
@@ -53,6 +54,7 @@ pub fn pump_editor(
             match &message {
                 // The server hosts LAN; this world only draws.
                 EditorMessage::OpenLan { .. }
+                | EditorMessage::LockLan { .. }
                 | EditorMessage::CloseLan
                 | EditorMessage::LanStatus
                 | EditorMessage::KickGuest { .. } => {
@@ -89,10 +91,38 @@ pub fn pump_editor(
             }
         }
         match message {
+            EditorMessage::JoinLan { invite } => {
+                let error = if !engine.running || !engine.project.multiplayer.enabled {
+                    Some("Multiplayer is unavailable: enable it in Project settings and press Play")
+                } else if following
+                    .as_deref()
+                    .is_some_and(crate::server::Following::remote)
+                {
+                    Some("Already in a game: leave it before joining another host")
+                } else if let Some(request) = link_request.as_deref_mut() {
+                    request.0 = Some(crate::server::LinkChange::Join(invite));
+                    None
+                } else {
+                    Some("No game client: join from the player or editor")
+                };
+                if let Some(error) = error {
+                    crate::lan::report(&engine, Some(error.to_string()));
+                }
+            }
+            EditorMessage::LeaveLan => {
+                if following
+                    .as_deref()
+                    .is_some_and(crate::server::Following::remote)
+                    && let Some(request) = link_request.as_deref_mut()
+                {
+                    request.0 = Some(crate::server::LinkChange::Leave);
+                }
+            }
             EditorMessage::OpenLan { bind, max_guests } => {
                 crate::lan::open(&mut engine, &bind, max_guests)
             }
             EditorMessage::CloseLan => crate::lan::close(&mut engine),
+            EditorMessage::LockLan { locked } => crate::lan::lock(&mut engine, locked),
             EditorMessage::LanStatus => crate::lan::report(&engine, None),
             EditorMessage::KickGuest { id } => crate::lan::kick(&mut engine, id),
             EditorMessage::Patch { change } => {
@@ -163,6 +193,7 @@ pub fn pump_editor(
                 open_logic(&mut engine);
                 engine.speech.clear();
                 engine.pending_scene = None;
+                engine.scene_start_pending = false;
                 engine.veil.reset();
                 engine.client_scene_switches.clear();
                 engine.scene_switch_wait = 0.0;
@@ -245,6 +276,7 @@ pub fn pump_editor(
                 blockloom_core::physics::query::reset();
                 engine.speech.clear();
                 engine.pending_scene = None;
+                engine.scene_start_pending = false;
                 engine.veil.reset();
                 engine.client_scene_switches.clear();
                 engine.scene_switch_wait = 0.0;
@@ -270,6 +302,12 @@ pub fn pump_editor(
                 }
             }
             EditorMessage::Stop => {
+                if let Some(request) = link_request.as_deref_mut() {
+                    request.0 = following
+                        .as_deref()
+                        .is_some_and(crate::server::Following::remote)
+                        .then_some(crate::server::LinkChange::Leave);
+                }
                 crate::lan::close(&mut engine);
                 if let Some(design) = design.as_mut() {
                     design.clear();
@@ -503,6 +541,7 @@ pub fn end_run(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
     engine.survivor_keep.clear();
     engine.speech.clear();
     engine.pending_scene = None;
+    engine.scene_start_pending = false;
     engine.veil.reset();
     engine.client_scene_switches.clear();
     engine.scene_switch_wait = 0.0;
@@ -525,6 +564,8 @@ pub fn begin_run(engine: &mut Engine, now: f64, real_now: f64) {
     engine.started_at = now;
     engine.wall_started_at = real_now;
     if !engine.authority {
+        #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+        crate::lan::prepare(engine);
         // The server runs the game; this world's green flag is its cue.
         engine.start_server = true;
         return;

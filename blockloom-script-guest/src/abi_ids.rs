@@ -80,6 +80,10 @@ pub const READ_DICT_HAS_KEY: u32 = 72;
 pub const READ_DICT_VALUE: u32 = 73;
 pub const READ_CAMERA_POSITION: u32 = 74;
 pub const READ_CAMERA_DIRECTION: u32 = 75;
+pub const READ_PLAYER_COUNT: u32 = 77;
+pub const READ_PLAYER_CONNECTED: u32 = 78;
+pub const READ_DEDICATED_SERVER: u32 = 79;
+pub const READ_PLAYER_KEY_DOWN: u32 = 80;
 
 pub const TEXT_CURRENT_QUALITY: u32 = 18;
 pub const TEXT_ACTOR_NAME: u32 = 1;
@@ -302,3 +306,5 @@ pub const EVENT_CUTSCENE_ENDED: u32 = 19;
 pub const EVENT_PLUGIN: u32 = 20;
 pub const EVENT_CONTACT: u32 = 21;
 pub const EVENT_MOTOR: u32 = 22;
+pub const EVENT_PLAYER_JOINED: u32 = 23;
+pub const EVENT_PLAYER_LEFT: u32 = 24;

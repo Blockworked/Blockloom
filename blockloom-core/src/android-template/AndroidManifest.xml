@@ -1,21 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Blockloom's Android shell, filled in per build (see `android::render_manifest`).
-     The activity is the framework's own NativeActivity, so v1 ships no Java:
-     Bevy's winit backend brings the app up through it and reads the game
-     files from the APK's assets. `hasCode` is false for the same reason: the
-     APK carries no classes.dex, and without the flag the installer rejects
-     it as codeless (INSTALL_FAILED_INVALID_APK, "code is missing"). No
-     permissions in v1: a game that needs none declares none. -->
+<!-- NativeActivity loads the Rust player directly, without classes.dex. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="__APPLICATION_ID__"
     android:versionCode="__VERSION_CODE__"
     android:versionName="__VERSION_NAME__">
 
     <uses-sdk
-        android:minSdkVersion="29"
-        android:targetSdkVersion="35" />
+        android:minSdkVersion="__MIN_SDK__"
+        android:targetSdkVersion="__TARGET_SDK__" />
+    __NETWORK__
 
     <application
+        android:appCategory="game"
+        android:allowBackup="__BACKUP__"
+        android:enableOnBackInvokedCallback="false"
         android:label="__APP_LABEL__"
         android:icon="@mipmap/ic_launcher"
         android:extractNativeLibs="true"
@@ -26,6 +24,7 @@
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:screenOrientation="__ORIENTATION__"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|density|layoutDirection">
             <meta-data
                 android:name="android.app.lib_name"

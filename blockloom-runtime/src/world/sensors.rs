@@ -552,7 +552,8 @@ pub fn publish_sensors(
     // feeds its game. The drain above still runs, so nothing stale bursts
     // out the moment focus lands.
     let fenced = workbench.as_ref().is_some_and(|w| w.is_fenced());
-    if !focused || fenced {
+    let menu_open = thumbs.as_ref().is_some_and(|t| t.menu_open);
+    if !focused || fenced || menu_open {
         mouse_delta = [0.0; 2];
     }
 
@@ -578,7 +579,7 @@ pub fn publish_sensors(
     // Wanted and focused reads as held: the component alone would still say
     // Locked after an unfocused request the backend silently dropped, and
     // reading the window back can't see that drop either.
-    let mouse_locked = engine.wants_cursor_locked && focused;
+    let mouse_locked = engine.wants_cursor_locked && focused && !menu_open;
 
     // Capture raw device holds before fencing so controls held across Create
     // transitions stay fenced on exit until neutral is observed.
@@ -905,6 +906,7 @@ pub fn publish_sensors(
         actions,
         touches: touch_points,
         gamepad_connected: pad_count > 0,
+        dedicated: engine.lan.is_dedicated(),
         guest_players: crate::lan::guest_players(&engine),
         guest_keys: Default::default(),
         // Set once a tick by `publish_lan`, where the blocks run.

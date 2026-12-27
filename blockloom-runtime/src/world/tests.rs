@@ -2561,6 +2561,23 @@ fn the_back_button_starts_its_key_strand() {
 }
 
 #[test]
+fn closing_the_multiplayer_menu_does_not_also_fire_back_in_the_game() {
+    use crate::touch_controls::TouchControls;
+    let mut app = back_harness();
+    app.init_resource::<TouchControls>();
+    app.world_mut()
+        .resource_mut::<TouchControls>()
+        .menu_keyboard = true;
+    press_back(&mut app);
+    assert!(routed(&mut app).is_empty());
+    app.world_mut()
+        .resource_mut::<TouchControls>()
+        .menu_keyboard = false;
+    press_back(&mut app);
+    assert_eq!(routed(&mut app), vec!["went-back".to_string()]);
+}
+
+#[test]
 fn a_modal_swallows_the_back_button_like_a_click() {
     let mut app = back_harness();
     let mut menu = element("menu", blockloom_core::ui::UiKind::Panel);

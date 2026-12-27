@@ -3,6 +3,20 @@
 use std::ffi::OsStr;
 use std::process::Command;
 
+/// An MCP session runs a copy of the shell to keep the original unlocked.
+pub fn editor_directory() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if exe.file_stem() == Some(OsStr::new("blockloom-shell"))
+        && let Some(source) =
+            std::env::var_os("BLOCKLOOM_STAGED_SHELL_SOURCE").map(std::path::PathBuf::from)
+        && source.is_absolute()
+        && source.is_file()
+    {
+        return source.parent().map(std::path::Path::to_path_buf);
+    }
+    exe.parent().map(std::path::Path::to_path_buf)
+}
+
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
     let command = Command::new(program);
     #[cfg(windows)]

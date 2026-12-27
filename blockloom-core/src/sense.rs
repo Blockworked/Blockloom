@@ -195,7 +195,10 @@ pub struct Sensors {
     pub touches: Vec<TouchSense>,
     /// True when at least one gamepad is connected.
     pub gamepad_connected: bool,
-    /// The player numbers guests hold (2 and up). The host is player 1.
+    /// Dedicated servers have no implicit local player.
+    #[serde(skip)]
+    pub dedicated: bool,
+    /// The one-based numbers of remote players.
     pub guest_players: Vec<u8>,
     /// Browser controls stay on the host. LAN guests send actions instead.
     #[serde(skip)]
@@ -577,8 +580,17 @@ impl Default for ActorSense {
 }
 
 impl Sensors {
+    pub fn player_count(&self) -> usize {
+        self.guest_players.len() + usize::from(!self.dedicated)
+    }
+
+    pub fn player_connected(&self, player: f64) -> bool {
+        (player == 1.0 && !self.dedicated)
+            || self.guest_players.iter().any(|p| f64::from(*p) == player)
+    }
+
     pub fn player_key_down(&self, player: f64, key: &str) -> bool {
-        if player == 1.0 {
+        if player == 1.0 && !self.dedicated {
             return self.keys.contains(key);
         }
         let Some(seat) = self.guest_players.iter().find(|n| f64::from(**n) == player) else {
@@ -588,13 +600,20 @@ impl Sensors {
             return keys.contains(key);
         }
         // Native LAN carries the standard Move and Jump actions for each seat.
+        let action_name = |name: &str| {
+            if *seat == 1 {
+                name.to_string()
+            } else {
+                format!("{name} P{seat}")
+            }
+        };
         if key == "space" {
             return self
                 .actions
-                .get(&format!("Jump P{seat}"))
+                .get(&action_name("Jump"))
                 .is_some_and(|a| a.held);
         }
-        let Some(action) = self.actions.get(&format!("Move P{seat}")) else {
+        let Some(action) = self.actions.get(&action_name("Move")) else {
             return false;
         };
         match key {
@@ -799,11 +818,12 @@ pub fn publish_seats(players: Vec<u8>, actions: Vec<(String, ActionSense)>) {
 }
 
 /// Sets what the LAN reporters read: games heard and whether this run hosts.
-pub fn publish_lan(games: Vec<String>, hosting: bool) {
+pub fn publish_lan(games: Vec<String>, hosting: bool, dedicated: bool) {
     SENSORS.with(|snapshot| {
         let mut s = snapshot.borrow_mut();
         s.lan_games = games;
         s.lan_hosting = hosting;
+        s.dedicated = dedicated;
     });
 }
 

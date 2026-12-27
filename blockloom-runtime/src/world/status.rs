@@ -571,9 +571,10 @@ pub fn apply_cursor_lock(
     mut engine: NonSendMut<Engine>,
     effects: Res<PendingEffects>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
+    controls: Option<Res<crate::touch_controls::TouchControls>>,
     mut targets: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    let fenced = workbench.is_some_and(|w| w.is_fenced());
+    let fenced = workbench.is_some_and(|w| w.is_fenced()) || controls.is_some_and(|c| c.menu_open);
     let wanted = engine.wants_cursor_locked && !fenced;
     if !engine.running {
         engine.wants_cursor_locked = false;
@@ -591,6 +592,10 @@ pub fn apply_cursor_lock(
         }
     }
     let effective_lock = engine.running && engine.wants_cursor_locked && !fenced;
+    // NativeActivity has no window pointer grab. Touch look reads the game state directly.
+    if cfg!(target_os = "android") {
+        return;
+    }
     let Ok((mut window, mut cursor)) = targets.single_mut() else {
         // Embedded there is no window: the editor's view holds the pointer.
         if effective_lock != wanted {

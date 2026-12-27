@@ -96,6 +96,8 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Mcp(Entity<crate::mcp_ui::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
+    Multiplayer(Entity<crate::multiplayer::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     Build(Entity<crate::build_game::BuildForm>),
     #[cfg(not(target_arch = "wasm32"))]
     Publish(Entity<crate::publish::Form>),
@@ -109,6 +111,12 @@ pub(super) enum Content {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Modal {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn sync_multiplayer(&self, state: &Value, cx: &mut App) {
+        if let Content::Multiplayer(panel) = &self.content {
+            panel.update(cx, |panel, cx| panel.sync(state, cx));
+        }
+    }
     pub(super) fn fit_art(&self, window: &Window, cx: &mut App) {
         if matches!(&self.content, Content::Art(_)) {
             let size = crate::assets::Art::size(window);
@@ -652,7 +660,7 @@ impl Editor {
                 .clamp(300., 524.);
         let height =
             (f64::from(window.viewport_size().height) - 2. * crate::frame::inset(window) - 132.)
-                .clamp(180., 410.);
+                .clamp(180., 572.);
         let body = cx.new(|cx| BuildForm::new(self, width - 44., window, cx));
         let spec = Dialog {
             title: "Build a game".into(),

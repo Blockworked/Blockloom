@@ -110,17 +110,55 @@ impl Settings {
             return body.child(self.note(hint)).child(tools);
         }
         if let Some(status) = &self.status {
-            tools = tools
-                .child(
+            if status.licenses_accepted {
+                tools = tools.child(
                     frame::button(&self.kit, "Install or update SDK", false)
                         .on_click(cx.listener(|this, _, _, cx| this.start(Job::Install, cx))),
-                )
-                .child(
-                    frame::button(&self.kit, "Show licenses", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.start(Job::Licenses, cx))),
                 );
-            let hint = "Installing the SDK downloads Android packages, including the emulator and system image.";
+            }
+            tools = tools.child(
+                frame::button(&self.kit, "Show licenses", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.start(Job::Licenses, cx))),
+            );
+            if !status.bundletool.ok {
+                tools = tools.child(
+                    frame::button(&self.kit, "Install bundletool", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.start(Job::Bundletool, cx))),
+                );
+            }
+            if status.licenses_accepted && status.sdk.ok && !status.emulator.page_image {
+                tools = tools.child(
+                    frame::button(&self.kit, "Install 16 KB image", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.start(Job::PageImage, cx))),
+                );
+            }
+            let hint = if status.licenses_accepted {
+                "Installing the SDK downloads Android packages, including the emulator and system image."
+            } else {
+                "Review the Android SDK license before installing packages or exporting a game."
+            };
             body = body.child(tools).child(self.note(hint));
+            if let Some(players) = &status.players {
+                body = body.child(self.note(players.detail.clone())).child(
+                    row()
+                        .child(
+                            frame::button(
+                                &self.kit,
+                                if players.ok {
+                                    "Reinstall Android players"
+                                } else {
+                                    "Install Android players"
+                                },
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.start(Job::Players, cx))),
+                        )
+                        .child(
+                            frame::button(&self.kit, "From ZIP…", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.browse_players(cx))),
+                        ),
+                );
+            }
             if !self.result.is_empty() {
                 body = body.child(self.note(self.result.clone()));
             }
@@ -155,6 +193,7 @@ impl Settings {
                 .child(self.note(format!("NDK   {}", status.ndk_path.display())));
             for (label, tool) in [
                 ("JDK", &status.jdk),
+                ("Google Play", &status.bundletool),
                 ("SDK", &status.sdk),
                 ("NDK", &status.ndk),
                 ("Rust arm64", &status.rust_arm64),

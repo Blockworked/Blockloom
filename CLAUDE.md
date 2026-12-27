@@ -34,6 +34,9 @@ just corpus [--bless]   # play corpus projects to a fixed tick, held to tests/co
 just perf [--label N] [--check]   # release build, frame times of every template on this GPU (--check: fail over budget)
 cargo bench -p blockloom-core --bench vm   # block VM ns/tick over a few canvases
 just player             # stage the hard-optimized player a built game ships
+just android-check      # Android SDK, NDK, JDK, Rust targets and Play tools
+just android-play <project> [out] [true]  # upload-signed arm64 AAB, optionally with x86_64
+just server             # standalone headless game host
 just web-check          # runtime check-build for wasm32-unknown-unknown (Phase 8)
 just web-player [profile]            # stage the WebGPU player the Web build target ships
 just web-player release              # faster web development build without dist's fat LTO
@@ -241,7 +244,7 @@ and installs only the bridge beside the editor.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  43, the script `ABI_VERSION` 54 and `LOGIC_ABI_VERSION` 44; a version named
+  44, the script `ABI_VERSION` 55 and `LOGIC_ABI_VERSION` 44; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -297,13 +300,15 @@ and installs only the bridge beside the editor.
   `Impairment` (loss, duplication, delay, jitter, seeded) wraps the send path
   for tests, and Quiche's pacing times are honoured there. Server connection
   IDs must be full length (a short header does not carry one). `game.rs` is
-  the LAN spectator session over it (`docs/multiplayer-lan.md`): `LanHost`
+  the LAN session over it (`docs/multiplayer-lan.md`): `LanHost`
   sends each guest acknowledged deltas of a `Snapshot` (actors, plus plugin
   `Region`s keyed `plugin/key` such as voxel sections), staging regions that
   don't fit one 1 MiB frame over several. The runtime's `lan/native.rs` fills
-  it, asking hosted modules `sync.sections` every `SYNC_EVERY` ticks. It
-  cannot build for wasm32 (BoringSSL), so keep it out of the web and Android
-  runtimes. `cargo test -p blockloom-net`; the RTT/loss matrix
+  it, asking hosted modules `sync.sections` every `SYNC_EVERY` ticks. Keep
+  BoringSSL out of wasm32 and offline Android players. Android multiplayer
+  uses a separate player with the native transport and INTERNET permission.
+  See `docs/android-play.md` for release and split tests.
+  `cargo test -p blockloom-net` runs the transport tests. The RTT/loss matrix
   is `cargo test -p blockloom-net --test loopback -- --ignored --nocapture
   matrix`.
 - **`blockstitch-core`** (sibling repo, see above) - the shared block-editor

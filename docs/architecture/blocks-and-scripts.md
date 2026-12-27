@@ -136,6 +136,11 @@ since a web host can't hand a string into the script's memory. Messages,
 keys, actions, touches and interface events reach every script; clicks,
 collisions, particles and animation events only the actor they name.
 
+The host sends player join and leave events to scripts with the one-based
+player number as their subject. Player and input reads use the same sensor
+snapshot as blocks. For a staged MCP shell, the guest kit and bundled
+compiler live beside the original shell.
+
 A panic inside a script is caught by `export!` and
 logged rather than being allowed to cross the C boundary, which would abort
 the whole game window.
@@ -172,8 +177,8 @@ The C# host initializes Mono's UTF-8 reader during startup so the first
 event that reads text stays within its normal budget. Play builds
 the wasm beside the native library when the machine has the target's std;
 `ScriptBackend` (`engine.rs`) loads native first and falls back to wasm
-(`BLOCKLOOM_SCRIPT_BACKEND=wasm` flips it); wasm32 and Android only have the
-one browser/native variant. The frozen `blockloom:script@0.2.0` WIT world is
+(`BLOCKLOOM_SCRIPT_BACKEND=wasm` flips it). The browser uses WebAssembly.
+Android compiles Rust actor scripts to native libraries per ABI. The frozen `blockloom:script@0.2.0` WIT world is
 `blockloom-core/src/script/wit.rs`, and drift tests refuse an ABI verb with no
 mapping (a `wit-parser` test also resolves the text). Guests live in
 `blockloom-script-guest`: the Rust crate (`src/`, `templates/minimal.rs`), a
@@ -201,9 +206,9 @@ WASI context. A script path ending `.wasm` is prebuilt: Play does not run rustc
 on it and `ScriptBackend` loads a component under wasmtime or a core module
 under wasmi. Compiled components are cached per process and under
 `.blockloom/build/components` (first load of CPython or QuickJS is seconds),
-and `wasi:http` is defined as traps. Android has no wasmtime and loads Rust's
-native library only, so an Android build refuses every guest up front
-(`build::check_script_languages`), before its long steps, naming the script.
+and `wasi:http` is defined as traps. Android runs C and prebuilt core modules
+under wasmi. `android::modules` plans the portable and native files, rejects
+component languages and detects script name collisions before compilation.
 
 The web player has no component host either, only the browser's own
 WebAssembly. A core module (a C script's, or a prebuilt core `.wasm`) ships
@@ -299,7 +304,10 @@ Web builds package systems like actor scripts. `copy_system_modules` puts
 metered core modules in `.blockloom/build/`. For components, `ship_web_guest`
 writes the core modules and JavaScript to `.blockloom/build/components/<name>/`.
 The page compiles the modules and passes them to the simulation worker.
-Android builds and hosted Loom publishing refuse projects with enabled systems.
+Android loads Rust systems from `.blockloom/build/wasm32-unknown-unknown/`,
+C systems from `.blockloom/build/guest/` and prebuilt modules from `assets/`
+through the packaged asset reader. Hosted Loom publishing still refuses
+projects with enabled systems.
 
 At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
 active scene's systems fresh after its actors' scripts, so a scene switch

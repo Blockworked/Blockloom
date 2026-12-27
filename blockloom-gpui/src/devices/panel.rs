@@ -10,6 +10,7 @@ pub(super) struct Form {
     original: Option<String>,
     field: Entity<StitchControl>,
     deleting: bool,
+    page_16k: bool,
 }
 
 impl Editor {
@@ -44,6 +45,11 @@ impl Editor {
             field,
             original,
             deleting: false,
+            page_16k: self
+                .devices
+                .emulator
+                .as_ref()
+                .is_some_and(|s| s.page_image && !s.default_image),
         });
         self.devices.error.clear();
         cx.notify();
@@ -62,7 +68,10 @@ impl Editor {
             Some(old) if !name.is_empty() && old != name => {
                 ("android_rename_avd", json!({"name":old,"newName":name}))
             }
-            None if !name.is_empty() => ("android_create_avd", json!({"name":name})),
+            None if !name.is_empty() => (
+                "android_create_avd",
+                json!({"name":name,"page16k":form.page_16k}),
+            ),
             _ => return,
         };
         d.error.clear();
@@ -128,6 +137,23 @@ impl Editor {
             );
         }
         if let Some(form) = &d.form {
+            if form.original.is_none() && status.page_image {
+                let mut images = div().flex().gap_2().flex_wrap();
+                for (label, page) in [("Android 15", false), ("16 (16 KB pages)", true)] {
+                    images = images.child(self.device_button(
+                        label,
+                        available && (page || status.default_image),
+                        page == form.page_16k,
+                        cx,
+                        move |this, _, _| {
+                            if let Some(form) = &mut this.devices.form {
+                                form.page_16k = page;
+                            }
+                        },
+                    ));
+                }
+                column = column.child(images);
+            }
             let label = if form.deleting {
                 "Delete"
             } else if form.original.is_some() {
@@ -430,16 +456,18 @@ impl Editor {
             ));
         } else {
             let target = match d.selected() {
-                Some(device) if d.booting(device) => "Emulator is booting…",
-                Some(device) if device.emulator => "Android x86_64",
-                Some(_) => "Android ARM64",
-                None => "Select a connected device",
+                Some(device) if d.booting(device) => "Emulator is booting…".to_string(),
+                Some(device) if d.ready() => device.build_detail(),
+                _ => "Select a connected device".to_string(),
             };
             body = body
                 .child(div().text_color(muted).child(target))
                 .child(self.device_button(
                     "Build and run",
-                    unlocked && d.pending.is_none() && d.ready(),
+                    unlocked
+                        && d.pending.is_none()
+                        && d.ready()
+                        && d.selected().is_some_and(|d| d.build_target().is_ok()),
                     true,
                     cx,
                     |this, _, _| this.devices.deploy(&this.state, &this.commands),

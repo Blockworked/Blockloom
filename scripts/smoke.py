@@ -17,11 +17,14 @@ import argparse
 import json
 import os
 import pathlib
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import threading
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -155,6 +158,14 @@ def flow_playground(shell, work, mode, env, args):
     shell.run("close-project")
 
 
+def write_script(shell, actor, source):
+    path = shell.run("create-script " + json.dumps({"actorId": actor}))["result"]
+    shell.run("write-text-asset " + json.dumps({"path": path, "text": source}))
+    state = shell.run("check-script " + json.dumps({"actorId": actor, "path": path}))["state"]
+    problems = errors(state)
+    check(not problems, f"{path} failed to compile: {problems[-1:]}")
+
+
 def flow_scripted(shell, work, mode, env, args):
     """A project whose actor is driven by a Rust script: the editor compiles it
     on Play, so this flow needs a rustc. The world runs in its own process for
@@ -162,7 +173,7 @@ def flow_scripted(shell, work, mode, env, args):
     name = f"Smoke script {mode}"
     shell.run(f'create-project name="{name}" location="{work}" mode={mode}')
     shape = "Cuboid" if mode == "ThreeD" else "Rect"
-    actor = actors(shell.run(f"add-actor shape={shape} name=Walker")["state"])[-1]
+    actor = shell.run(f"add-actor shape={shape} name=Walker")["result"]
     step = 0.05 if mode == "ThreeD" else 5.0
     source = (
         "use blockloom::*;\n"
@@ -172,9 +183,7 @@ def flow_scripted(shell, work, mode, env, args):
         "}\n"
         "blockloom::export!(tick = tick);\n"
     )
-    shell.run(f'write-text-asset path=assets/scripts/walker.rs text={json.dumps(source)}')
-    component = json.dumps({"component": "Script", "path": "assets/scripts/walker.rs"})
-    shell.run(f'add-actor-component actorId={actor["id"]} component={component}')
+    write_script(shell, actor, source)
     play(shell, args.seconds, args.timeout)
     shell.run("close-project")
 
@@ -183,6 +192,7 @@ def flow_lan(shell, work, env, args):
     """The LAN co-op template hosted from the shell's runtime, and its built
     player joining it as player 2 over loopback."""
     shell.run(f'create-project name="Smoke LAN" location="{work}" mode=TwoD sample=lan-co-op')
+    shell.run('set-multiplayer settings={"enabled":true,"max_guests":3,"port":0,"announce":false}')
     out = work / "build-lan"
     shell.run(f'build-game path="{out}"')
     folders = [p for p in out.iterdir() if p.is_dir()]
@@ -204,10 +214,13 @@ def flow_lan(shell, work, env, args):
         None,
     )
     check(exe is not None, f"no player in {folder}")
-    log = folder / "smoke-guest.log"
+    private = work / "lan-invite.txt"
+    private.touch(mode=0o600, exist_ok=False)
+    private.write_text(invite)
+    log = work / "smoke-guest.log"
     with open(log, "w") as text:
         guest = subprocess.Popen(
-            [str(exe), "--join", invite, "--trusted-build", invite.rsplit("|", 1)[-1]],
+            [str(exe), "--join-file", str(private)],
             stdout=text, stderr=subprocess.STDOUT, env=env,
         )
         try:
@@ -217,11 +230,16 @@ def flow_lan(shell, work, env, args):
                 joined = bool((shell.run("session-status")["result"] or {}).get("guests"))
                 time.sleep(0.25)
             check(joined, f"the guest never joined within {args.timeout}s")
+            shell.run("lock-lan locked=true")
             time.sleep(args.player_seconds)
+            locked = shell.run("session-status")["result"]
+            check(locked["locked"] and len(locked["guests"]) == 1, "locking lost a guest")
+            shell.run("lock-lan locked=false")
             check(guest.poll() is None, f"the guest left:\n{log.read_text(errors='replace')[-2000:]}")
             state = shell.run("sync-status")["state"]
             check(not errors(state), f"the host logged errors: {errors(state)[:3]}")
         finally:
+            private.unlink(missing_ok=True)
             guest.kill()
             guest.wait()
     text = log.read_text(errors="replace")
@@ -231,11 +249,128 @@ def flow_lan(shell, work, env, args):
     shell.run("close-project")
 
 
+def flow_server(shell, work, env, args):
+    """An extracted server ZIP and a separately exported player, restricted to loopback."""
+    shell.run(f'create-project name="Server test" location="{work}" mode=ThreeD sample=lan-co-op')
+    shell.run('set-multiplayer settings={"enabled":true,"max_guests":2,"port":0,"announce":false}')
+    actor = shell.run("add-actor shape=Cuboid name=SeatObserver")["result"]
+    source = """
+use blockloom::*;
+fn event(me: &Actor, event: &Event) {
+    if me.hosting_lan() == Some(true) && me.dedicated_server() {
+        match event {
+            Event::PlayerJoined(1) if me.player_count() == 1 && me.player_connected(1) =>
+                eprintln!("SeatObserver joined"),
+            Event::PlayerLeft(1) if me.player_count() == 0 && !me.player_connected(1) =>
+                eprintln!("SeatObserver left"),
+            _ => {}
+        }
+    }
+}
+blockloom::export!(event = event);
+"""
+    write_script(shell, actor, source)
+    out = work / "server-builds"
+    host = shell.run(f'build-game path="{out}" dedicated=true fast=false')["result"]
+    client = shell.run(f'build-game path="{out}"')["result"]
+    shell.run("close-project")
+    check(host["dir"] != client["dir"], "server and client share an output directory")
+    binary = pathlib.Path(host["binary"])
+    unpacked = work / "unpacked"
+    with zipfile.ZipFile(host["archive"]) as archive:
+        check(not any(p.endswith(("join.txt", "server.lock")) for p in archive.namelist()),
+              "runtime data leaked into a server archive")
+        archive.extractall(unpacked)
+        if os.name != "nt":
+            info = next(i for i in archive.infolist() if i.filename.split("/")[-1] == binary.name)
+            check(info.external_attr >> 16 & 0o111, "server lost executable permissions")
+    exe, = unpacked.rglob(binary.name)
+    exe.chmod(0o700)
+    check((exe.parent / "README.txt").is_file(), "missing server instructions")
+    world = work / "private world"
+    invite = world / "join.txt"
+    headless = dict(env)
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "BLOCKLOOM_DATA_DIR"):
+        headless.pop(name, None)
+    output = queue.Queue()
+
+    def read_status():
+        for line in server.stdout:
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and "hosting" in value:
+                output.put(value)
+
+    def wait_for(predicate, message):
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            check(server.poll() is None, "server stopped: check server.log")
+            if guest:
+                check(guest.poll() is None, "guest stopped: check client.log")
+            try:
+                state = output.get(timeout=0.4)
+            except queue.Empty:
+                command("status")
+                continue
+            if state["hosting"] and predicate(state):
+                return state
+        raise Failed(message)
+
+    def script_saw(event):
+        return f"SeatObserver {event}" in (work / "server.log").read_text(errors="replace")
+
+    def command(text):
+        server.stdin.write(text + "\n")
+        server.stdin.flush()
+
+    with (work / "server.log").open("w") as log, (work / "client.log").open("w") as player:
+        server = subprocess.Popen(
+            [str(exe), "--game", ".", "--data", str(world), "--bind", "127.0.0.1:0"],
+            cwd=exe.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=log, env=headless, text=True, bufsize=1)
+        guest = None
+        try:
+            threading.Thread(target=read_status, daemon=True).start()
+            wait_for(lambda s: not s["guests"], "server did not become ready")
+            check(invite.is_file() and invite.stat().st_size > 0, "missing private invite")
+            if os.name != "nt":
+                check(not invite.stat().st_mode & 0o077, "invite is readable by other accounts")
+            guest = subprocess.Popen(
+                [client["binary"], "--join-file", str(invite)], stdout=player, stderr=subprocess.STDOUT, env=env)
+            live = wait_for(lambda s: len(s["guests"]) == 1 and s["guests"][0]["lastInput"] > 0,
+                            "guest never sent input")
+            seat = live["guests"][0]
+            check(seat["player"] == 1, "headless host reserved Player 1")
+            wait_for(lambda s: script_saw("joined"), "server script missed the player joining")
+            command("lock")
+            wait_for(lambda s: s["locked"] and s["guests"] and s["guests"][0]["lastInput"] > seat["lastInput"],
+                     "locking stopped gameplay")
+            command("kick " + str(seat["id"]))
+            wait_for(lambda s: not s["guests"] and s["locked"], "kick did not free the seat")
+            wait_for(lambda s: script_saw("left"), "server script missed the player leaving")
+            command("unlock")
+            wait_for(lambda s: not s["locked"], "server did not reopen")
+            command("stop")
+            check(server.wait(timeout=30) == 0, "unclean server shutdown")
+            check(not invite.exists(), "server left an invite after stopping")
+        finally:
+            if guest is not None:
+                guest.kill()
+                guest.wait()
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+            invite.unlink(missing_ok=True)
+
+
 FLOWS = {
     "playground-3d": lambda s, w, e, a: flow_playground(s, w, "ThreeD", e, a),
     "playground-2d": lambda s, w, e, a: flow_playground(s, w, "TwoD", e, a),
     "scripted-3d": lambda s, w, e, a: flow_scripted(s, w, "ThreeD", e, a),
     "lan": flow_lan,
+    "server": flow_server,
 }
 
 

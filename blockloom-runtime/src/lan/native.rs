@@ -5,10 +5,34 @@ use blockloom_net::ServerOptions;
 use blockloom_net::announce::{Announcer, Heard, Listener};
 use blockloom_net::game::{ActorState, LanHost, Region, SeatChange, Snapshot, build_hash};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod interface;
+
+/// Local presentation only. Invites never go into snapshots or diagnostics.
+#[derive(Default, Clone)]
+pub struct Lobby {
+    pub games: Vec<Heard>,
+    pub hosted: Option<blockloom_net::game::Invite>,
+    pub locked: bool,
+    pub seats: Vec<(u64, u8)>,
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for Lobby {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lobby")
+            .field("games", &self.games.len())
+            .field("seats", &self.seats)
+            .finish_non_exhaustive()
+    }
+}
 
 #[derive(Default)]
 pub struct Session {
+    /// Dedicated operators choose visibility and own the listening socket.
+    pub(super) dedicated: Option<bool>,
     settings: blockloom_core::multiplayer::MultiplayerSettings,
     pub(super) host: Option<LanHost>,
     draining: Vec<(LanHost, Instant)>,
@@ -25,11 +49,14 @@ pub struct Session {
     last_guests: Vec<u64>,
     /// Plugin state records (voxel sections) guests hold, keyed `plugin/key`.
     regions: BTreeMap<String, Region>,
+    tile_versions: BTreeMap<String, u64>,
+    received: crate::tiles::replica::Received,
     /// Each plugin's last `sync.sections` generation and revision.
     synced: BTreeMap<String, (u64, u64)>,
     unsynced: BTreeSet<String>,
     /// This tick's effects, for guests that follow the host as clients.
     effects: Vec<blockloom_core::vm::Effect>,
+    interface: interface::Interface,
     /// Seat actions held last tick, for their pressed and released edges.
     seat_held: BTreeMap<String, bool>,
     /// This run's content hash: what a host's invite carries and a guest
@@ -38,6 +65,8 @@ pub struct Session {
     announcer: Option<Announcer>,
     listener: Option<Listener>,
     heard: Vec<Heard>,
+    pub lobby: Arc<Lobby>,
+    pub notice: Option<String>,
 }
 
 /// Keep the reset on the entity so a replacement with the same id starts fresh.
@@ -45,6 +74,9 @@ pub struct Session {
 struct LastReset(u64);
 
 impl Session {
+    pub fn is_dedicated(&self) -> bool {
+        self.dedicated.is_some()
+    }
     pub fn reset_pose(&self, commands: &mut Commands, entity: Entity) {
         if self.host.is_some() {
             commands.entity(entity).remove::<LastReset>();
@@ -99,9 +131,11 @@ pub fn status(e: &Engine) -> LanSessionStatus {
             enabled: e.lan.settings.enabled,
             max_guests: e.lan.settings.max_guests,
             open: true,
+            locked: h.locked(),
             address: Some(h.invite().address.to_string()),
             invite: Some(h.invite().encode()),
             guests: h.guests(),
+            guest_player: None,
             error: None,
         },
         None => LanSessionStatus {
@@ -112,7 +146,7 @@ pub fn status(e: &Engine) -> LanSessionStatus {
     }
 }
 
-/// The player numbers seated guests hold (2 and up).
+/// The one-based player numbers seated guests hold.
 pub fn guest_players(e: &Engine) -> Vec<u8> {
     let mut players: Vec<u8> = e
         .lan
@@ -160,11 +194,44 @@ fn seat_motor(seat: u8, input_tick: u64) -> blockloom_net::game::SeatState {
     state
 }
 
-/// What a host and its guests must agree on: the engine and the document.
+/// The same game can ship with different application IDs and signing keys.
+#[cfg(any(test, not(target_os = "android")))]
 pub fn content_hash(project: &blockloom_core::project::Project) -> [u8; 32] {
-    let mut content =
-        format!("blockloom-{}-lan-spectator-1\n", env!("CARGO_PKG_VERSION")).into_bytes();
-    content.extend(serde_json::to_vec(project).expect("a project serializes"));
+    hash_with_sources(project, project.multiplayer.packed_content.as_deref())
+}
+
+fn hash_with_sources(
+    project: &blockloom_core::project::Project,
+    sources: Option<&str>,
+) -> [u8; 32] {
+    let mut content = format!(
+        "blockloom-{}-lan-{}\n",
+        env!("CARGO_PKG_VERSION"),
+        blockloom_net::game::SCHEMA
+    )
+    .into_bytes();
+    if let Some(digest) = sources {
+        content.extend_from_slice(digest.as_bytes());
+    }
+    // A live editor document has not gone through GamePack::from_json.
+    // Apply the same migrations (including saved reporter slot defaults).
+    let mut editor;
+    let project = if project.multiplayer.packed_content.is_some() {
+        project
+    } else {
+        editor = project.clone();
+        editor.normalize();
+        &editor
+    };
+    let mut document = serde_json::to_value(project).expect("a project serializes");
+    if let Some(fields) = document.as_object_mut() {
+        // The selected scene and its legacy mirrors are local to each editor.
+        for key in ["android", "active_scene", "world", "actors"] {
+            fields.remove(key);
+        }
+    }
+    document.sort_all_objects();
+    content.extend(serde_json::to_vec(&document).expect("a project serializes"));
     build_hash(&content)
 }
 
@@ -173,21 +240,49 @@ pub fn own_build(e: &Engine) -> String {
     e.lan.build.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn begin(e: &mut Engine) {
+pub fn prepare(e: &mut Engine) {
+    e.lan.received = Default::default();
     e.lan.settings = e.project.multiplayer.clone();
-    e.lan.build = content_hash(&e.project);
+    if let Some(announce) = e.lan.dedicated {
+        e.lan.settings.announce &= announce;
+    }
+    e.lan.lobby = Arc::default();
+    e.lan.build = [0; 32];
+    if e.lan.settings.enabled {
+        // Editor Play uses the original files. A player has the export's digest.
+        if e.lan.settings.packed_content.is_none()
+            && let Some(dir) = e
+                .project_dir
+                .as_ref()
+                .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            match blockloom_core::multiplayer::source_digest(dir) {
+                Ok(hash) => e.lan.settings.packed_content = Some(hash),
+                Err(why) => {
+                    e.lan.settings.enabled = false;
+                    Arc::make_mut(&mut e.lan.lobby).error = Some(why);
+                    return;
+                }
+            }
+        }
+        e.lan.build = hash_with_sources(&e.project, e.lan.settings.packed_content.as_deref());
+    }
+}
+
+pub fn begin(e: &mut Engine) {
+    prepare(e);
+    e.lan.interface = Default::default();
+    e.lan.effects.clear();
     e.lan.heard.clear();
     // Listening is quiet when the port can't be shared: no games are found.
-    e.lan.listener = e
-        .lan
-        .settings
-        .enabled
+    e.lan.listener = (e.lan.settings.enabled && e.lan.dedicated.is_none())
         .then(|| Listener::new(e.lan.build).ok())
         .flatten();
     e.lan.regions.clear();
+    e.lan.tile_versions.clear();
     e.lan.synced.clear();
     e.lan.unsynced.clear();
-    super::report(e, None);
+    super::report(e, e.lan.lobby.error.clone());
 }
 
 pub fn open(e: &mut Engine, bind: &str, max_guests: usize) {
@@ -196,8 +291,11 @@ pub fn open(e: &mut Engine, bind: &str, max_guests: usize) {
             return Err("Start the game before opening LAN".into());
         }
         if !e.lan.settings.enabled {
-            return Err("Enable multiplayer in Project settings, then start a new run".into());
+            return Err(e.lan.lobby.error.clone().unwrap_or_else(|| {
+                "Enable multiplayer in Project settings, then start a new run".into()
+            }));
         }
+        blockloom_core::multiplayer::players::check_inputs(&e.project.settings.input)?;
         if max_guests > e.lan.settings.max_guests {
             return Err(format!(
                 "This run allows at most {} guests",
@@ -218,13 +316,26 @@ pub fn open(e: &mut Engine, bind: &str, max_guests: usize) {
         e.lan.requested = Some((bind, build, max_guests));
         Ok(())
     })();
-    super::report(e, result.err());
+    Arc::make_mut(&mut e.lan.lobby).error = result.err();
+    super::report(e, e.lan.lobby.error.clone());
 }
 
 pub fn close(e: &mut Engine) {
     e.lan.requested = None;
+    e.lan.effects.clear();
     e.lan.announcer = None;
+    if e.lan.lobby.hosted.is_some() || e.lan.lobby.error.is_some() {
+        let lobby = Arc::make_mut(&mut e.lan.lobby);
+        lobby.hosted = None;
+        lobby.seats.clear();
+        lobby.error = None;
+    }
     if let Some(mut host) = e.lan.host.take() {
+        if e.running {
+            for (_, seat) in host.seats() {
+                e.fire(blockloom_core::vm::Event::PlayerLeft(seat + 1));
+            }
+        }
         host.close();
         // Keep close retransmission bounded even under repeated toggles.
         if e.lan.draining.len() == 4 {
@@ -242,7 +353,20 @@ pub fn kick(e: &mut Engine, id: u64) {
     super::report(e, None);
 }
 
+pub fn lock(e: &mut Engine, locked: bool) {
+    if let Some(host) = &mut e.lan.host {
+        host.set_locked(locked);
+        if locked {
+            e.lan.announcer = None;
+        }
+        super::report(e, None);
+    } else {
+        super::report(e, Some("No room is open: start hosting first".into()));
+    }
+}
+
 pub fn register(app: &mut App) {
+    app.add_systems(FixedPostUpdate, receive_regions);
     app.add_systems(
         FixedPostUpdate,
         capture
@@ -288,11 +412,20 @@ fn apply_seat_input(
     mut motor_steps: ResMut<crate::motor::SeatSteps>,
 ) {
     motor_steps.0.clear();
-    if !e.running || e.lan.host.is_none() {
-        if !e.lan.seat_held.is_empty() {
+    let dedicated = e.lan.is_dedicated();
+    if !e.running || e.lan.host.is_none() || e.lan.scene != e.project.active_scene().name {
+        if e.running && e.lan.settings.enabled {
+            // Preserve connected seats in the new scene without replaying
+            // the old scene's actions or leaving input held after close.
+            let reset = std::mem::take(&mut e.lan.seat_held)
+                .into_keys()
+                .map(|name| (name, Default::default()))
+                .collect();
+            blockloom_core::sense::publish_seats(guest_players(&e), reset);
+        } else {
             e.lan.seat_held.clear();
         }
-        views.0.retain(|seat, _| *seat == 0);
+        views.0.retain(|seat, _| !dedicated && *seat == 0);
         return;
     }
     #[cfg(test)]
@@ -329,7 +462,7 @@ fn apply_seat_input(
         }
     }
     if let Some(host) = &e.lan.host {
-        views.0.retain(|seat, _| *seat == 0);
+        views.0.retain(|seat, _| !dedicated && *seat == 0);
         for (_, seat) in host.seats() {
             if let Some(view) = host.view(seat) {
                 views.0.insert(
@@ -350,12 +483,21 @@ fn apply_seat_input(
         .input
         .actions
         .iter()
-        .filter(|a| a.player > 0)
+        .filter(|a| dedicated || a.player > 0)
         .map(|a| (a.name.clone(), a.player))
         .collect();
     for (name, player) in defs {
         let Some(samples) = stepped.get(&player) else {
-            e.lan.seat_held.remove(&name);
+            let was_held = e.lan.seat_held.remove(&name);
+            if dedicated || was_held.is_some() {
+                actions.push((
+                    name,
+                    blockloom_core::input::ActionSense {
+                        released: was_held.unwrap_or(false),
+                        ..Default::default()
+                    },
+                ));
+            }
             continue;
         };
         let mut was = e.lan.seat_held.get(&name).copied().unwrap_or(false);
@@ -392,13 +534,16 @@ fn apply_seat_input(
 }
 
 fn keep_effects(mut e: NonSendMut<Engine>, effects: Res<crate::engine::PendingEffects>) {
-    if e.lan.host.is_some() {
-        // A late go-to would move a guest twice. The pose carries the reset.
-        let shared = effects.0.iter().filter(|effect| {
-            !matches!(effect, blockloom_core::vm::Effect::GoTo { .. })
-            && !matches!(effect, blockloom_core::vm::Effect::Verb { verb, .. } if crate::server::LAN_VERBS.contains(&verb.as_str()))
-        });
-        e.lan.effects.extend(shared.cloned());
+    if !e.lan.settings.enabled || !e.running || e.scene_start_pending {
+        return;
+    }
+    let e = &mut *e;
+    e.lan.interface.scene(&e.project.active_scene);
+    for effect in &effects.0 {
+        e.lan.interface.remember(effect);
+        if e.lan.host.is_some() && crate::server::for_guests(effect) {
+            e.lan.effects.push(effect.clone());
+        }
     }
 }
 
@@ -413,6 +558,16 @@ fn poll(mut e: NonSendMut<Engine>) {
         h.poll();
         let changes = h.take_seat_changes();
         for change in changes {
+            if let SeatChange::Joined(seat) = change
+                && let Some(bytes) = e.lan.interface.baseline()
+                && let Some(host) = &mut e.lan.host
+                && let Err(error) = host.catch_up_seat(seat, &bytes)
+            {
+                close(&mut e);
+                Arc::make_mut(&mut e.lan.lobby).error = Some(error.clone());
+                super::report(&e, Some(error));
+                return;
+            }
             e.fire(match change {
                 SeatChange::Joined(seat) => blockloom_core::vm::Event::PlayerJoined(seat + 1),
                 SeatChange::Left(seat) => blockloom_core::vm::Event::PlayerLeft(seat + 1),
@@ -424,7 +579,10 @@ fn poll(mut e: NonSendMut<Engine>) {
             e.lan.last_guests = guests;
             super::report(&e, None);
         }
-        if e.lan.settings.announce && e.lan.announcer.is_none() {
+        if !e.lan.host.as_ref().is_some_and(LanHost::locked)
+            && e.lan.settings.announce
+            && e.lan.announcer.is_none()
+        {
             let invite = e.lan.host.as_ref().expect("checked above").invite().clone();
             let name = format!("{} on {}", e.project.name, invite.address.ip());
             e.lan.announcer = Announcer::new(&name, &invite).ok();
@@ -438,11 +596,30 @@ fn poll(mut e: NonSendMut<Engine>) {
         let games = listener.games();
         e.lan.heard = games;
     }
+    if e.authority && e.lan.settings.enabled {
+        let lan = &mut e.lan;
+        let hosted = lan.host.as_ref().map(LanHost::invite);
+        let locked = lan.host.as_ref().is_some_and(LanHost::locked);
+        let seats = lan.host.as_ref().map(LanHost::seats).unwrap_or_default();
+        if lan.lobby.hosted.as_ref() != hosted
+            || lan.lobby.locked != locked
+            || lan.lobby.seats != seats
+            || lan.lobby.games != lan.heard
+        {
+            lan.lobby = Arc::new(Lobby {
+                hosted: hosted.cloned(),
+                locked,
+                seats,
+                games: lan.heard.clone(),
+                error: lan.lobby.error.clone(),
+            });
+        }
+    }
 }
 
 /// The address `open game to LAN` binds: this machine's LAN address, or
 /// loopback with no network, on the project's port.
-fn host_address(e: &Engine) -> String {
+pub fn host_address(e: &Engine) -> String {
     let ip = blockloom_net::announce::lan_address()
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     std::net::SocketAddr::new(ip, e.lan.settings.port).to_string()
@@ -470,7 +647,7 @@ fn resolve_join(e: &Engine, target: &str) -> Result<String, String> {
 /// `open game to LAN`, `close LAN game`, and `join LAN game` turned into an
 /// invite, where the blocks run. Joining itself is the playing world's.
 fn lan_verbs(mut e: NonSendMut<Engine>, mut effects: ResMut<crate::engine::PendingEffects>) {
-    if !e.authority {
+    if !e.authority || e.lan.dedicated.is_some() {
         return;
     }
     let mut errors = Vec::new();
@@ -483,7 +660,7 @@ fn lan_verbs(mut e: NonSendMut<Engine>, mut effects: ResMut<crate::engine::Pendi
                 let bind = host_address(&e);
                 let max = e.lan.settings.max_guests;
                 open(&mut e, &bind, max);
-                if let Some(error) = status(&e).error {
+                if let Some(error) = e.lan.lobby.error.clone() {
                     errors.push((actor.clone(), error));
                 }
             }
@@ -516,12 +693,34 @@ fn publish_lan(e: NonSend<Engine>) {
     }
     let games = e.lan.heard.iter().map(|h| h.name.clone()).collect();
     let hosting = e.lan.host.is_some() || e.lan.requested.is_some();
-    blockloom_core::sense::publish_lan(games, hosting);
+    blockloom_core::sense::publish_lan(games, hosting, e.lan.is_dedicated());
+}
+
+fn receive_regions(
+    mut e: NonSendMut<Engine>,
+    following: Option<Res<crate::server::Following>>,
+    mut level: ResMut<crate::tiles::Level>,
+) {
+    let Some(following) = following else { return };
+    if !e.running || e.rebuild {
+        return;
+    }
+    let link = following.server.lock().expect("server link");
+    let Some(state) = link.snapshot() else { return };
+    if state.scene != e.project.active_scene().name {
+        return;
+    }
+    let mut received = std::mem::take(&mut e.lan.received);
+    received.apply(&mut level, &e, state);
+    e.lan.received = received;
+    #[cfg(feature = "plugins")]
+    crate::plugins::replica::receive(&mut e, state);
 }
 
 fn capture(
     mut commands: Commands,
     mut e: NonSendMut<Engine>,
+    level: Res<crate::tiles::Level>,
     dimension: Res<Dimension>,
     time: Res<Time<Fixed>>,
     actors: Query<(
@@ -540,24 +739,35 @@ fn capture(
         e.lan.requested = None;
         return;
     }
-    if e.rebuild || e.starting {
+    if e.rebuild || e.starting || e.scene_start_pending {
         return;
     }
     if e.lan.host.is_none() && e.lan.requested.is_none() {
         return;
     }
+    if let Err(error) = e.lan.interface.check() {
+        close(&mut e);
+        Arc::make_mut(&mut e.lan.lobby).error = Some(error.clone());
+        super::report(&e, Some(error));
+        return;
+    }
     let scene = e.project.active_scene().name.clone();
-    if e.lan.scene != scene {
+    let changed_scene = e.lan.scene != scene;
+    if changed_scene {
         e.lan.epoch += 1;
         e.lan.scene = scene.clone();
+        e.lan.seat_held.clear();
         // A new scene starts its plugins' worlds over.
         e.lan.regions.clear();
+        e.lan.tile_versions.clear();
         e.lan.synced.clear();
     }
     e.lan.tick += 1;
     if e.lan.requested.is_some() || e.lan.tick.is_multiple_of(SYNC_EVERY) {
         gather_regions(&mut e);
     }
+    let lan = &mut e.lan;
+    level.share_tiles(&mut lan.tile_versions, &mut lan.regions);
     let mut state = Snapshot {
         epoch: e.lan.epoch,
         tick: e.lan.tick,
@@ -573,7 +783,14 @@ fn capture(
             .map(|host| {
                 host.seats()
                     .into_iter()
-                    .map(|(_, seat)| (seat, seat_motor(seat, host.input_tick(seat))))
+                    .map(|(_, seat)| {
+                        let applied = if changed_scene {
+                            0
+                        } else {
+                            host.input_tick(seat)
+                        };
+                        (seat, seat_motor(seat, applied))
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -621,7 +838,14 @@ fn capture(
         if e.paused || reset_tick == state.tick {
             data[10..].fill(0.);
         }
-        let appearance=serde_json::to_vec(&serde_json::json!({"name":actor.name,"visual":actor.visual(),"parent":e.parents.get(&id.0)})).expect("actor presentation serializes");
+        let appearance = serde_json::to_vec(&serde_json::json!({
+            "name": actor.name, "visual": actor.visual(), "parent": e.parents.get(&id.0),
+            "created": e.spawned.contains_key(&id.0) && !e.clones.contains_key(&id.0),
+            "speech": e.speech.get(&id.0),
+            "controller": blockloom_core::physics::controller::spec_of(&id.0).map(|s|s.enabled),
+            "parts": crate::server::roster::parts(&e, &id.0),
+        }))
+        .expect("actor presentation serializes");
         state.actors.insert(
             id.0.clone(),
             ActorState {
@@ -635,7 +859,12 @@ fn capture(
         );
     }
     if let Some((bind, build, max_peers)) = e.lan.requested.take() {
-        match LanHost::open(
+        let open = if e.lan.is_dedicated() {
+            LanHost::dedicated
+        } else {
+            LanHost::open
+        };
+        match open(
             bind,
             build,
             state,
@@ -650,7 +879,10 @@ fn capture(
                 e.lan.host = Some(host);
                 super::report(&e, None);
             }
-            Err(error) => super::report(&e, Some(error)),
+            Err(error) => {
+                Arc::make_mut(&mut e.lan.lobby).error = Some(error.clone());
+                super::report(&e, Some(error));
+            }
         }
     } else if e.lan.host.is_some() {
         #[cfg(test)]
@@ -668,6 +900,7 @@ fn capture(
         }
         if let Err(error) = result {
             close(&mut e);
+            Arc::make_mut(&mut e.lan.lobby).error = Some(error.clone());
             super::report(&e, Some(error));
         }
     }
@@ -676,15 +909,27 @@ fn capture(
 /// What a guest's own copy of each plugin applies, as `sync.apply` args per
 /// plugin: the records that differ from `old` (all of them without one),
 /// with the plugin's world identity always first.
+#[cfg(any(feature = "plugins", not(target_os = "android")))]
 pub fn sync_apply_calls(
     old: Option<&BTreeMap<String, Region>>,
     regions: &BTreeMap<String, Region>,
 ) -> Vec<(String, serde_json::Value)> {
     let mut calls = BTreeMap::<String, serde_json::Value>::new();
     for (key, region) in regions {
+        if key.starts_with(crate::tiles::replica::PREFIX) {
+            continue;
+        }
         let Some((plugin, rest)) = key.split_once('/') else {
             continue;
         };
+        let identity = format!("{plugin}/identity");
+        let Some(generation) = regions.get(&identity) else {
+            continue;
+        };
+        let same_generation = old.is_some_and(|o| o.get(&identity) == Some(generation));
+        if rest != "identity" && same_generation && old.and_then(|o| o.get(key)) == Some(region) {
+            continue;
+        }
         let Ok(data) = serde_json::from_slice::<serde_json::Value>(&region.data) else {
             continue;
         };
@@ -693,20 +938,136 @@ pub fn sync_apply_calls(
             .or_insert_with(|| serde_json::json!({"identity":null,"sections":[]}));
         if rest == "identity" {
             call["identity"] = data;
-        } else if old.is_none_or(|o| o.get(key) != Some(region)) {
+        } else {
             call["sections"]
                 .as_array_mut()
                 .unwrap()
                 .push(serde_json::json!({"key":rest,"data":data}));
         }
     }
-    calls.into_iter().collect()
+    calls
+        .into_iter()
+        .filter(|(plugin, call)| {
+            let key = format!("{plugin}/identity");
+            old.is_none_or(|o| o.get(&key) != regions.get(&key))
+                || call["sections"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use blockloom_net::game::Invite;
+
+    #[test]
+    fn private_commands_are_filtered_before_encoding_and_on_receipt() {
+        use crate::server::for_guests;
+        use blockloom_core::vm::Effect;
+        for effect in [
+            Effect::SaveVariable {
+                actor: "me".into(),
+                name: "key".into(),
+                clear: false,
+            },
+            Effect::SwitchSaveSlot {
+                actor: "me".into(),
+                slot: "my saves".into(),
+            },
+            Effect::DeleteSaveSlot {
+                actor: "me".into(),
+                slot: "slot".into(),
+            },
+            Effect::PluginCall {
+                actor: "me".into(),
+                plugin: "local".into(),
+                block: "write".into(),
+                args: vec![],
+            },
+            Effect::Error {
+                actor: "me".into(),
+                message: "private path".into(),
+            },
+        ] {
+            assert!(!for_guests(&effect));
+        }
+        for verb in crate::server::LAN_VERBS {
+            assert!(!for_guests(&Effect::Verb {
+                actor: "me".into(),
+                verb: verb.to_string(),
+                args: vec![]
+            }));
+        }
+        assert!(for_guests(&Effect::Say {
+            actor: "me".into(),
+            text: "hello".into()
+        }));
+    }
+
+    #[test]
+    fn co_op_editor_and_export_can_join_each_other() {
+        use blockloom_core::{pack::GamePack, physics::sample, scene::Mode};
+        use blockloom_protocol::{EditorMessage, decode, encode};
+        for mode in [Mode::TwoD, Mode::ThreeD] {
+            let mut project = sample::build("lan-co-op", "Players", mode).unwrap();
+            let first = project.active_scene.clone();
+            project.add_scene("Lobby", Some(mode));
+            project.default_scene = first;
+            let root = std::env::temp_dir().join(format!("loom-join-{}", project.id));
+            std::fs::create_dir_all(&root).unwrap();
+            let mut pack = GamePack::new(project.clone());
+            pack.bind_multiplayer(&root).unwrap();
+            let mut player =
+                GamePack::from_json(&serde_json::to_string(&pack).unwrap(), "game.pack")
+                    .unwrap()
+                    .project;
+            player.active_scene = player.boot_scene_id();
+            let message = encode(&EditorMessage::Load {
+                project: Box::new(project),
+                dir: Some(root.display().to_string()),
+            });
+            let EditorMessage::Load { project, dir } =
+                decode::<EditorMessage>(&message).unwrap().unwrap()
+            else {
+                unreachable!()
+            };
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(rx, mode);
+            engine.project = *project;
+            engine.project_dir = dir.map(Into::into);
+            prepare(&mut engine);
+            std::fs::remove_dir_all(root).unwrap();
+            assert_eq!(
+                engine.lan.settings.packed_content,
+                player.multiplayer.packed_content
+            );
+            assert_eq!(engine.lan.build, content_hash(&player), "{mode:?}");
+            player.scenes[0].actors[0].name.push('!');
+            assert_ne!(engine.lan.build, content_hash(&player));
+        }
+    }
+
+    #[test]
+    fn a_following_player_uses_the_servers_build_without_local_signing_details() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut e = Engine::new(rx, blockloom_core::scene::Mode::TwoD);
+        e.project.multiplayer.enabled = true;
+        let packaged = content_hash(&e.project);
+        e.authority = false;
+        e.project.android.key_alias = "test".to_string();
+        e.project.android.keystore = "/local/upload.jks".to_string();
+        e.project.android.version_code = 42;
+        prepare(&mut e);
+        assert_ne!(e.lan.build, [0; 32]);
+        assert_eq!(packaged, e.lan.build);
+        e.project.multiplayer.packed_content = Some("aa".repeat(32));
+        assert_ne!(content_hash(&e.project), packaged);
+        e.project.multiplayer.packed_content = None;
+        e.project.name.push('!');
+        assert_ne!(content_hash(&e.project), packaged);
+    }
 
     #[test]
     fn a_join_target_is_a_number_a_name_or_an_invite() {

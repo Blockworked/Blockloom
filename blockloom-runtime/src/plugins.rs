@@ -41,6 +41,13 @@ use blockloom_plugin_host::world::{Effect, Outcome, WorldPlugins};
 #[cfg(feature = "plugins")]
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+#[cfg(all(
+    feature = "plugins",
+    feature = "multiplayer",
+    not(target_arch = "wasm32")
+))]
+pub(crate) mod replica;
+
 /// Plugin-scoped tile descriptors shared with render extraction.
 #[derive(Resource, Default)]
 pub struct LodBridge(pub std::sync::Mutex<LodState>);
@@ -153,6 +160,12 @@ pub enum PilotOp {
 /// The loadout the editor sent, and the modules a run has open.
 #[derive(Default)]
 pub struct PluginHost {
+    #[cfg(all(
+        feature = "plugins",
+        feature = "multiplayer",
+        not(target_arch = "wasm32")
+    ))]
+    replica: Option<replica::Replica>,
     pub loadout: Loadout,
     pub meshes: Vec<MeshOp>,
     pub joints: Vec<JointOp>,
@@ -610,6 +623,12 @@ pub fn begin(engine: &mut Engine) {
 
 /// Rebuild plugin-owned geometry and actor records when the scene changes.
 pub fn scene_changed(engine: &mut Engine) {
+    #[cfg(all(
+        feature = "plugins",
+        feature = "multiplayer",
+        not(target_arch = "wasm32")
+    ))]
+    replica::end(engine);
     #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.clone() {
         let recovering = engine
@@ -958,6 +977,12 @@ fn choice_messages(world: &mut WorldPlugins, plugins: &[&str]) -> Vec<RuntimeMes
 
 /// The run ends: tell the modules, then unload them.
 pub fn end(engine: &mut Engine) {
+    #[cfg(all(
+        feature = "plugins",
+        feature = "multiplayer",
+        not(target_arch = "wasm32")
+    ))]
+    replica::end(engine);
     #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.take() {
         // Reporters stop answering before the modules are told to stop.

@@ -198,21 +198,31 @@ for the editor build, then staging the runtime.
 The optional DLSS build is `just player-dlss`; it requires the separately
 downloaded NVIDIA SDK and additional Vulkan/clang tooling.
 
-For Android, install **JDK 25** and put `java` on PATH. In App Settings,
-configure the SDK/NDK paths, install the SDK packages and accept their
-licenses. Blockloom pins platform Android 35, build-tools 35.0.0 and NDK
-major 27; SDK/NDK paths come from those settings, not `ANDROID_HOME` or
-`ANDROID_NDK_HOME`. Install the Rust targets and check the toolchain:
+For Android, use the Hub's Android tools or install **JDK 25** and put its
+`bin` folder on PATH. In **App settings > Android**, check the SDK and NDK
+folders, install the SDK packages and review their licenses. Blockloom uses
+platform Android 36, build-tools 36.0.0 and NDK 27. Install bundletool for
+Google Play. From a checkout, install the Rust targets and check the tools.
 
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android
 just android-check
 ```
 
-The Devices tab builds, installs and launches on the selected phone or
-x86_64 emulator. Android runtime cross-builds prepare patched dependencies
-automatically. Debug signing is automatic; release signing is configured
-per project. The exported APK requires Android 10 (API 29) or newer.
+Use an APK for device testing. To ship to Google Play, set a permanent app
+ID and version in Project settings, select **Android (arm64)** in **Build
+game**, and create or select an upload key. Choose **Google Play App Bundle**
+to produce a signed AAB with crash symbols, checked APK splits and a release
+report. Use **Open listing** to prepare screenshots and store artwork.
+Both formats require Android 10 (API 29) or newer.
+See [Android and Google Play](docs/android-play.md) for setup, device tests,
+command-line builds and the Play Console checklist.
+
+Start a 2D or 3D **LAN co-op** project for a multiplayer example. Desktop and Android
+players can host games, join by invitation, discover announced games and
+play together with a matching build. Choose the current desktop target
+and **Build a dedicated server** for a separate host ZIP. Use `just server`
+to build the standalone executable from source. See [Native multiplayer](docs/multiplayer-lan.md).
 
 For the WebGPU player:
 

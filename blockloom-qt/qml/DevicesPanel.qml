@@ -15,6 +15,7 @@ RowLayout {
     property string pendingAvd: ""
     property double startDeadline: 0
     property string newAvd: ""
+    property bool page16k: false
     property string editAvd: ""
     property string renamedAvd: ""
     property bool deletingAvd: false
@@ -29,7 +30,7 @@ RowLayout {
     property string logDevice: ""
     property int logGeneration: 0
     readonly property var selectedDevice: devices.find(d => d.serial === device) || null
-    readonly property bool booting: !!selectedDevice && selectedDevice.emulator && !!emulator
+    readonly property bool booting: !!selectedDevice && !!selectedDevice.emulator && !!emulator
         && emulator.avds.some(a => a.serial === device && !a.booted)
     readonly property bool ready: !!selectedDevice && selectedDevice.state === "device" && !booting
     readonly property bool locked: busy || emuBusy
@@ -87,7 +88,7 @@ RowLayout {
         const name = newAvd.trim();
         if (locked || refreshing || !name) return;
         emuBusy = true; emulatorError = "";
-        app.invoke("android_create_avd", { name: name }, () => {
+        app.invoke("android_create_avd", { name: name, page16k: root.page16k }, () => {
             emuBusy = false; newAvd = ""; avdDialog.close(); refresh();
         }, e => { emuBusy = false; emulatorError = String(e); });
     }
@@ -99,11 +100,29 @@ RowLayout {
             emuBusy = false; manageDialog.close(); refresh();
         }, e => { emuBusy = false; emulatorError = String(e); });
     }
+    function hardware(row) {
+        const details = [];
+        if (row.api_level) details.push("API " + row.api_level);
+        if (row.abis && row.abis.length) details.push(row.abis[0]);
+        if (row.page_size) details.push(row.page_size / 1024 + " KB");
+        return details.length ? details.join("  ") : (row.emulator ? "Emulator connected" : "Phone connected");
+    }
+    function deviceTarget(row) {
+        const abis = row.abis || [];
+        const abi = abis.length ? abis.find(a => a === "arm64-v8a" || a === "x86_64")
+            : row.emulator ? "x86_64" : "arm64-v8a";
+        if (!abi || (row.api_level && row.api_level < 29)) return "";
+        return abi === "x86_64" ? "x86_64-linux-android" : "aarch64-linux-android";
+    }
     function buildAndRun() {
         if (locked || !ready || !app.appState.project) return;
         // Capture selection once: callbacks must not install onto a later selection.
         const serial = device;
-        const target = selectedDevice.emulator ? "x86_64-linux-android" : "aarch64-linux-android";
+        const target = deviceTarget(selectedDevice);
+        if (!target) {
+            buildError = "Incompatible device: use Android 10 or newer on arm64 or x86_64.";
+            return;
+        }
         buildError = ""; buildState = "";
         polling = false; logGeneration++; logLines = []; logcat = ""; logDevice = serial;
         const path = app.appState.default_build_location || app.appState.default_project_location;
@@ -169,7 +188,7 @@ RowLayout {
                                     Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 11
                                     color: modelData.state === "device" ? Theme.textDim : Theme.warning
                                     text: modelData.emulator && root.emulator && root.emulator.avds.some(a => a.serial === modelData.serial && !a.booted) ? "Emulator booting..."
-                                        : modelData.state === "device" ? (modelData.emulator ? "Emulator connected" : "Phone connected")
+                                        : modelData.state === "device" ? root.hardware(modelData)
                                         : modelData.state === "unauthorized" ? "Authorize USB debugging on phone" : modelData.state
                                 }
                             }
@@ -183,7 +202,9 @@ RowLayout {
                     Text { text: "Deploy project"; color: Theme.text; font.pixelSize: 13; font.weight: Font.DemiBold }
                     Text {
                         Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-                        text: root.booting ? "Emulator is booting..." : root.selectedDevice ? (root.selectedDevice.emulator ? "Android x86_64" : "Android ARM64") : "Select a connected device"
+                        text: root.booting ? "Emulator is booting..." : !root.selectedDevice ? "Select a connected device"
+                            : !root.deviceTarget(root.selectedDevice) ? "Use Android 10 or newer on arm64 or x86_64."
+                            : root.deviceTarget(root.selectedDevice) === "x86_64-linux-android" ? "Android x86_64" : "Android arm64"
                     }
                     StitchButton {
                         objectName: "deployButton"
@@ -308,11 +329,18 @@ RowLayout {
         objectName: "avdDialog"
         title: "Create virtual device"; implicitWidth: Math.min(380, root.width)
         showClose: !root.emuBusy
+        onOpened: root.page16k = !!root.emulator && !!root.emulator.page_image && !root.emulator.default_image
         standardButtons: Dialog.NoButton
         closePolicy: root.emuBusy ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
         contentItem: ColumnLayout {
             spacing: 12
             StitchTextField { Layout.fillWidth: true; text: root.newAvd; placeholderText: "Device name"; enabled: !root.emuBusy; onTextChanged: root.newAvd = text; onAccepted: root.createAvd() }
+            StitchCheckBox {
+                visible: !!root.emulator && !!root.emulator.page_image
+                enabled: !root.emuBusy && !!root.emulator && !!root.emulator.default_image
+                text: "Android 16 with 16 KB pages"
+                checked: root.page16k; onToggled: root.page16k = checked
+            }
             Text { visible: !!root.emulatorError; Layout.fillWidth: true; text: root.emulatorError; color: Theme.danger; wrapMode: Text.WrapAnywhere; font.pixelSize: 12 }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

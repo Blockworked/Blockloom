@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 /// Bumped whenever anything in this file changes shape. The host refuses a
 /// library that reports a different one rather than calling into it.
-pub const ABI_VERSION: u32 = 54;
+pub const ABI_VERSION: u32 = 55;
 
 /// A borrowed string, as the boundary passes one. Not NUL-terminated: the
 /// length is the length.
@@ -323,6 +323,14 @@ pub const READ_CAMERA_POSITION: u32 = 74;
 /// `a` = `x`, `y` or `z`. What the middle of the screen points at, as a
 /// direction.
 pub const READ_CAMERA_DIRECTION: u32 = 75;
+/// Number of active players, including a local host.
+pub const READ_PLAYER_COUNT: u32 = 77;
+/// Whether one-based player `arg` is present.
+pub const READ_PLAYER_CONNECTED: u32 = 78;
+/// Whether the authoritative simulation has no local player.
+pub const READ_DEDICATED_SERVER: u32 = 79;
+/// Whether one-based player `arg` holds key `a`.
+pub const READ_PLAYER_KEY_DOWN: u32 = 80;
 /// `a` = field name (`actor`, `body`, `collider`, `error`), `b` = which
 /// obstacle, from 1. Words from this actor's last controller move.
 pub const TEXT_CONTROLLER: u32 = 23;
@@ -804,6 +812,10 @@ pub const EVENT_PLUGIN: u32 = 20;
 pub const EVENT_CONTACT: u32 = 21;
 /// This actor's character motor did something. Subject: `jump`, `land`, `leave ground`, `head hit` or `stance change`.
 pub const EVENT_MOTOR: u32 = 22;
+/// A player joined. The subject is the one-based player number.
+pub const EVENT_PLAYER_JOINED: u32 = 23;
+/// A player left. The subject is the one-based player number.
+pub const EVENT_PLAYER_LEFT: u32 = 24;
 
 // ─── The same three calls in a browser ─────────────────────────────────────
 // A web build loads each script as its own wasm module, and one module can't

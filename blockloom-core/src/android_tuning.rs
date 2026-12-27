@@ -96,11 +96,15 @@ pub fn ini_number(config: &str, key: &str) -> Option<u32> {
         .and_then(|(_, value)| value.trim().parse().ok())
 }
 
-/// Where AVDs live: `ANDROID_AVD_HOME`, else `$ANDROID_SDK_HOME/.android/avd`
-/// or `~/.android/avd`.
+/// Follow the emulator's environment overrides, including isolated test homes.
 pub fn avd_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("ANDROID_AVD_HOME").filter(|dir| !dir.is_empty()) {
         return PathBuf::from(dir);
+    }
+    for key in ["ANDROID_EMULATOR_HOME", "ANDROID_USER_HOME"] {
+        if let Some(home) = std::env::var_os(key).filter(|home| !home.is_empty()) {
+            return PathBuf::from(home).join("avd");
+        }
     }
     std::env::var_os("ANDROID_SDK_HOME")
         .map(PathBuf::from)

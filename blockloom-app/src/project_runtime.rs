@@ -232,8 +232,7 @@ fn kit_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("BLOCKLOOM_ENGINE_KIT").map(PathBuf::from) {
         return dir.join(engine_kit::KIT_FILE).is_file().then_some(dir);
     }
-    let exe = std::env::current_exe().ok()?;
-    exe.parent()?
+    blockloom_core::process::editor_directory()?
         .ancestors()
         .take(2)
         .map(|dir| dir.join("engine"))
@@ -762,23 +761,34 @@ fn target_stamp(project: &Path, triple: &str) -> PathBuf {
 
 /// Builds the project runtime as a web or Android player (portable feature
 /// set, one `cdylib`), reusing the last one while its packages are the same.
-/// Needs the engine's source tree: an install's kit only links desktop.
+/// Android can also cross-compile the sources in an installed kit.
 /// `env` is the NDK's for Android.
 pub fn build_for(
     project: &Path,
     crates: &[EngineCrate],
     triple: &str,
     env: &[(String, String)],
+    multiplayer: bool,
 ) -> Result<PathBuf, String> {
     let out = target_player(project, triple);
     let engine = engine()?;
-    if engine.kit.is_some() {
+    if engine.kit.is_some() && !blockloom_core::android::is_android(triple) {
         return Err(format!(
             "Engine plugins build for {triple} only from the Blockloom source tree (set BLOCKLOOM_ENGINE_SOURCE)"
         ));
     }
-    let stamp = serde_json::to_vec_pretty(&stamp_of(crates, &engine.identity))
-        .map_err(|e| e.to_string())?;
+    let features = if multiplayer && blockloom_core::android::is_android(triple) {
+        "portable,blockloom-engine/multiplayer"
+    } else {
+        "portable"
+    };
+    let stamp = serde_json::to_vec_pretty(&(
+        stamp_of(crates, &engine.identity),
+        features,
+        env,
+        blockloom_core::android::BUILD_ID_FLAG,
+    ))
+    .map_err(|e| e.to_string())?;
     if out.is_file()
         && std::fs::read(target_stamp(project, triple)).ok().as_deref() == Some(&stamp[..])
     {
@@ -790,12 +800,33 @@ pub fn build_for(
     lock.lock().map_err(|e| e.to_string())?;
     let dir = generate(&engine.build, &engine.src, crates)?;
     // Web artifacts keep their own target, as `just web-player` does.
-    let target = if web {
+    let target = if let Some(kit) = &engine.kit {
+        let vendor = kit.join("vendor");
+        let config = std::fs::read_to_string(kit.join(".cargo/config.toml"))
+            .map_err(|e| {
+                format!("Missing Android build dependencies ({e}): reinstall the engine kit")
+            })?
+            .replace("\"vendor\"", &format!("{:?}", vendor.to_string_lossy()));
+        let dot = dir.join(".cargo");
+        std::fs::create_dir_all(&dot).map_err(|e| e.to_string())?;
+        blockloom_core::files::write_atomic(&dot.join("config.toml"), config.as_bytes())
+            .map_err(|e| e.to_string())?;
+        engine.build.join("android-target")
+    } else if web {
         engine.target.join("web-build")
     } else {
         engine.target.clone()
     };
-    let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let mut cargo = if let Some(rustc) =
+        blockloom_core::script::bundled_rustc().filter(|_| engine.kit.is_some())
+    {
+        let mut cmd =
+            Command::new(rustc.with_file_name(if cfg!(windows) { "cargo.exe" } else { "cargo" }));
+        cmd.env("RUSTC", rustc);
+        cmd
+    } else {
+        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    };
     cargo
         .current_dir(&dir)
         .args(["rustc", "--lib", "--crate-type", "cdylib", "--release"])
@@ -806,10 +837,22 @@ pub fn build_for(
             triple,
             "--no-default-features",
             "--features",
-            "portable",
+            features,
         ])
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_INCREMENTAL", "0");
+    if engine.kit.is_some() {
+        cargo.arg("--offline");
+    }
+    if !web {
+        cargo.args([
+            "--",
+            "-Cstrip=none",
+            blockloom_core::android::BUILD_ID_FLAG,
+            "-C",
+            blockloom_core::android::PAGE_LINK_ARG,
+        ]);
+    }
     for (key, value) in env {
         cargo.env(key, value);
     }

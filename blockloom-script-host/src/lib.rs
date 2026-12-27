@@ -140,8 +140,6 @@ impl ScriptEvent {
             Event::Started
             | Event::Cloned { .. }
             | Event::Test(_)
-            | Event::PlayerJoined(_)
-            | Event::PlayerLeft(_)
             // Moisture is for blocks for now; scripts read nothing of it.
             | Event::Sprouted { .. } => return None,
             Event::Plugin {
@@ -160,6 +158,8 @@ impl ScriptEvent {
                     ScriptEvent::new(abi::EVENT_PLUGIN, event).detail(detail),
                 )
             }
+            Event::PlayerJoined(player) => (None, ScriptEvent::new(abi::EVENT_PLAYER_JOINED, player.to_string())),
+            Event::PlayerLeft(player) => (None, ScriptEvent::new(abi::EVENT_PLAYER_LEFT, player.to_string())),
             Event::QualityDropped => (None, ScriptEvent::new(abi::EVENT_QUALITY_DROPPED, "")),
             Event::SceneStarted => (None, ScriptEvent::new(abi::EVENT_SCENE_STARTED, "")),
             Event::SceneEnded => (None, ScriptEvent::new(abi::EVENT_SCENE_ENDED, "")),
@@ -563,6 +563,16 @@ pub fn number_for(actor: &str, what: u32, a: &str, b: &str, arg: f64) -> Option<
                     .map(|touch| touch.position[axis] as f64)
                     .unwrap_or(0.0)
             }))
+        }
+        abi::READ_PLAYER_COUNT => Some(sense::read(|s| s.player_count() as f64)),
+        abi::READ_PLAYER_CONNECTED => bool_as(sense::read(|s| s.player_connected(arg))),
+        abi::READ_DEDICATED_SERVER => bool_as(sense::read(|s| s.dedicated)),
+        abi::READ_PLAYER_KEY_DOWN => {
+            let key = sense::normalize_key(a);
+            if arg == 1.0 {
+                blockloom_core::touch_controls::note_key(&key);
+            }
+            bool_as(sense::read(|s| s.player_key_down(arg, &key)))
         }
         abi::READ_GAMEPAD_CONNECTED => bool_as(sense::read(|sensors| sensors.gamepad_connected)),
         abi::READ_GAMEPAD_AXIS => {
@@ -2481,6 +2491,38 @@ mod tests {
             },
         );
         sense::publish(sensors);
+    }
+
+    #[test]
+    fn host_scripts_see_players_with_the_same_numbers_as_blocks() {
+        use blockloom_core::vm::Event;
+        for (event, kind) in [
+            (Event::PlayerJoined(3), abi::EVENT_PLAYER_JOINED),
+            (Event::PlayerLeft(3), abi::EVENT_PLAYER_LEFT),
+        ] {
+            let (target, heard) = ScriptEvent::of(&event, str::to_owned).unwrap();
+            assert!(target.is_none());
+            assert_eq!((heard.kind, heard.subject.as_str()), (kind, "3"));
+        }
+        let read = |id, n| number_for("any", id, "Space", "", n).unwrap();
+        sense::publish(Sensors {
+            guest_players: vec![3],
+            lan_hosting: true,
+            dedicated: true,
+            ..Default::default()
+        });
+        assert_eq!(read(abi::READ_PLAYER_COUNT, 0.0), 1.0);
+        assert_eq!(read(abi::READ_PLAYER_CONNECTED, 1.0), 0.0);
+        assert_eq!(read(abi::READ_PLAYER_CONNECTED, 3.0), 1.0);
+        assert_eq!(read(abi::READ_DEDICATED_SERVER, 0.0), 1.0);
+        assert_eq!(read(abi::READ_PLAYER_KEY_DOWN, 3.0), 0.0);
+        let mut local = Sensors::default();
+        local.keys.insert("space".to_string());
+        sense::publish(local);
+        assert_eq!(read(abi::READ_PLAYER_KEY_DOWN, 1.0), 1.0);
+        assert_eq!(read(abi::READ_PLAYER_COUNT, 0.0), 1.0);
+        assert_eq!(read(abi::READ_PLAYER_CONNECTED, 1.0), 1.0);
+        assert_eq!(read(abi::READ_DEDICATED_SERVER, 0.0), 0.0);
     }
 
     #[test]

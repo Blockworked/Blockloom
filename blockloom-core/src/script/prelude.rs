@@ -1016,6 +1016,26 @@ impl Actor {
         )
     }
 
+    /// Player numbers start at one. There may be gaps after a disconnect.
+    pub fn player_count(&self) -> u8 {
+        self.number(READ_PLAYER_COUNT, Str::EMPTY, Str::EMPTY, 0.0).unwrap_or_default() as u8
+    }
+
+    /// Whether this number belongs to the local player or a connected guest.
+    pub fn player_connected(&self, player: u8) -> bool {
+        self.number(READ_PLAYER_CONNECTED, Str::EMPTY, Str::EMPTY, player.into()).unwrap_or_default() != 0.0
+    }
+
+    /// A dedicated server lets a guest take Player 1.
+    pub fn dedicated_server(&self) -> bool {
+        self.number(READ_DEDICATED_SERVER, Str::EMPTY, Str::EMPTY, 0.0).unwrap_or_default() != 0.0
+    }
+
+    /// Read the player's standard movement and jump keys.
+    pub fn player_key_down(&self, player: u8, key: &str) -> bool {
+        self.number(READ_PLAYER_KEY_DOWN, Str::borrow(key), Str::EMPTY, player.into()).unwrap_or_default() != 0.0
+    }
+
     /// Whether at least one gamepad is connected.
     pub fn gamepad_connected(&self) -> bool {
         self.number(READ_GAMEPAD_CONNECTED, Str::EMPTY, Str::EMPTY, 0.0)
@@ -4806,6 +4826,10 @@ mod panic_detail {
 /// events a canvas's hat blocks start on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// A guest joined this host. Player numbers start at one.
+    PlayerJoined(u8),
+    /// A guest left this host. Their number may be reused.
+    PlayerLeft(u8),
     /// A broadcast.
     Message(String),
     /// A key went down, as `key_down` spells it.
@@ -4968,6 +4992,8 @@ impl Event {
         };
         let subject = word("");
         Some(match kind {
+            EVENT_PLAYER_JOINED => Event::PlayerJoined(subject.parse().ok()?),
+            EVENT_PLAYER_LEFT => Event::PlayerLeft(subject.parse().ok()?),
             EVENT_MESSAGE => Event::Message(subject),
             EVENT_KEY => Event::Key(subject),
             EVENT_ACTION => Event::Action(subject),
@@ -5154,6 +5180,11 @@ impl System {
         /// Seconds since the run started.
         fn timer(&self) -> f64;
         fn key_down(&self, key: &str) -> bool;
+        fn player_count(&self) -> u8;
+        fn player_connected(&self, player: u8) -> bool;
+        fn hosting_lan(&self) -> Option<bool>;
+        fn dedicated_server(&self) -> bool;
+        fn player_key_down(&self, player: u8, key: &str) -> bool;
         fn action_down(&self, action: &str) -> bool;
         fn action_pressed(&self, action: &str) -> bool;
         fn action_released(&self, action: &str) -> bool;

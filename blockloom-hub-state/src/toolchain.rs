@@ -567,10 +567,11 @@ pub fn install_android_tools(
         let platform = pin(versions, "PLATFORM")?;
         let build_tools = pin(versions, "BUILD_TOOLS")?;
         let default_image = format!("system-images;{platform};google_apis;x86_64");
-        let image = versions["EMULATOR_IMAGE"]
-            .as_str()
-            .unwrap_or(&default_image)
-            .to_string();
+        let image = blockloom_core::android::host_image(
+            versions["EMULATOR_IMAGE"]
+                .as_str()
+                .unwrap_or(&default_image),
+        );
         let parts: Vec<&str> = image.split(';').collect();
         let part_ok = |p: &&str| {
             !p.is_empty()

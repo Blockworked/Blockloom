@@ -11,8 +11,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 8;
-/// Seats guests can take; seat 0 is the host's own player.
+pub const SCHEMA: u32 = 12;
+/// Integrated games reserve seat 0. Dedicated hosts assign it to a guest.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
 pub const MAX_INPUTS: usize = 64;
@@ -230,8 +230,9 @@ fn write_sample(out: &mut Vec<u8>, sample: &InputSample) -> Result<(), String> {
 
 /// A guest's newest tick and the ticks before it, newest first, with runs
 /// of the same sample sent once: frame 5, unframed for a datagram.
-fn input_body(tick: u64, history: &[(u64, InputSample)]) -> Result<Vec<u8>, String> {
+fn input_body(epoch: u64, tick: u64, history: &[(u64, InputSample)]) -> Result<Vec<u8>, String> {
     let mut out = vec![5];
+    out.extend(epoch.to_le_bytes());
     out.extend(tick.to_le_bytes());
     let mut runs: Vec<(u8, &InputSample)> = Vec::new();
     for (_, sample) in history.iter().rev().take(INPUT_HISTORY) {
@@ -295,10 +296,17 @@ fn read_sample(r: &mut Reader) -> Result<InputSample, String> {
 }
 
 /// The ticks an input frame covers, newest first.
-fn read_input(r: &mut Reader) -> Result<Vec<(u64, InputSample)>, String> {
+fn read_input(r: &mut Reader, epoch: u64) -> Result<Vec<(u64, InputSample)>, String> {
+    let scene = r.u64()?;
+    if scene < epoch {
+        return Ok(Vec::new());
+    }
+    if scene != epoch {
+        return Err("Invalid input scene".into());
+    }
     let tick = r.u64()?;
     let runs = r.byte()? as usize;
-    if runs == 0 || runs > INPUT_HISTORY {
+    if runs == 0 || runs > INPUT_HISTORY || tick > u64::MAX - INPUT_WINDOW {
         return Err("Invalid input history".into());
     }
     let mut out = Vec::new();
@@ -316,12 +324,19 @@ fn read_input(r: &mut Reader) -> Result<Vec<(u64, InputSample)>, String> {
     Ok(out)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     pub address: SocketAddr,
     pub fingerprint: Fingerprint,
     pub token: [u8; 32],
     pub build: [u8; 32],
+}
+
+fn unicast(address: SocketAddr) -> bool {
+    let ip = address.ip().to_canonical();
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !matches!(ip,std::net::IpAddr::V4(v) if v.is_broadcast())
 }
 
 impl Invite {
@@ -335,12 +350,19 @@ impl Invite {
         )
     }
     pub fn decode(s: &str) -> Result<Self, String> {
+        if s.len() > 512 {
+            return Err("Invite too long: use the complete invite from the host".into());
+        }
         let p: Vec<_> = s.split('|').collect();
         if p.len() != 5 || p[0] != "blockloom-lan/1" {
-            return Err("Invalid LAN invite".into());
+            return Err("Invalid LAN invite: copy the current invite from the host".into());
         }
         Ok(Self {
-            address: p[1].parse().map_err(|_| "Invalid LAN address")?,
+            address: p[1]
+                .parse::<SocketAddr>()
+                .ok()
+                .filter(|addr| unicast(*addr) && addr.port() != 0)
+                .ok_or("Invalid LAN address: use a specific host address and port")?,
             fingerprint: p[2]
                 .parse()
                 .map_err(|_| "Invalid certificate fingerprint")?,
@@ -377,25 +399,30 @@ struct Framer {
     pending: Vec<u8>,
 }
 impl Framer {
-    fn feed(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-        if self.pending.len() + data.len() > MAX_FRAME + 4 {
-            return Err("Receive buffer exceeded".into());
-        }
-        self.pending.extend_from_slice(data);
+    fn feed(&mut self, mut data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        // A receive can finish a full frame and include bytes from the next.
         let mut frames = vec![];
-        let mut at = 0;
-        while self.pending.len() - at >= 4 {
-            let len = u32::from_le_bytes(self.pending[at..at + 4].try_into().unwrap()) as usize;
+        while !data.is_empty() {
+            if self.pending.len() < 4 {
+                let count = (4 - self.pending.len()).min(data.len());
+                self.pending.extend_from_slice(&data[..count]);
+                data = &data[count..];
+                if self.pending.len() < 4 {
+                    break;
+                }
+            }
+            let len = u32::from_le_bytes(self.pending[..4].try_into().unwrap()) as usize;
             if len == 0 || len > MAX_FRAME {
                 return Err("Invalid frame length".into());
             }
-            if self.pending.len() - at < len + 4 {
-                break;
+            let count = (len + 4 - self.pending.len()).min(data.len());
+            self.pending.extend_from_slice(&data[..count]);
+            data = &data[count..];
+            if self.pending.len() == len + 4 {
+                frames.push(self.pending[4..].to_vec());
+                self.pending.clear();
             }
-            frames.push(self.pending[at + 4..at + 4 + len].to_vec());
-            at += 4 + len;
         }
-        self.pending.drain(..at);
         Ok(frames)
     }
 }
@@ -557,7 +584,7 @@ fn state_frame(
     }
     out.push(next.seats.len() as u8);
     for (seat, state) in &next.seats {
-        if !(1..=MAX_SEAT).contains(seat) || state.motor.len() > MAX_SEAT_MOTOR {
+        if *seat > MAX_SEAT || state.motor.len() > MAX_SEAT_MOTOR {
             return Err("Invalid seat state".into());
         }
         out.push(*seat);
@@ -705,7 +732,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
         let input_tick = r.u64()?;
         let actor = r.text()?;
         let len = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap()) as usize;
-        if !(1..=MAX_SEAT).contains(&seat) || len > MAX_SEAT_MOTOR {
+        if seat > MAX_SEAT || len > MAX_SEAT_MOTOR {
             return Err("Invalid seat state".into());
         }
         let motor = r.bytes(len)?.to_vec();
@@ -764,6 +791,7 @@ struct Guest {
 
 /// Attaches to a running authority; publishing state never mutates the world.
 pub struct LanHost {
+    first_seat: u8,
     server: Server,
     invite: Invite,
     guests: BTreeMap<PeerId, Guest>,
@@ -771,6 +799,7 @@ pub struct LanHost {
     /// Bytes of regions a frame may carry beside the actors.
     region_budget: usize,
     closing: bool,
+    locked: bool,
     changes: Vec<SeatChange>,
 }
 
@@ -806,13 +835,24 @@ fn check(state: &Snapshot) -> Result<usize, String> {
     Ok(budget)
 }
 impl LanHost {
+    pub fn dedicated(
+        bind: SocketAddr,
+        build: [u8; 32],
+        initial: Snapshot,
+        opts: ServerOptions,
+    ) -> Result<Self, String> {
+        let mut host = Self::open(bind, build, initial, opts)?;
+        host.first_seat = 0;
+        Ok(host)
+    }
+
     pub fn open(
         bind: SocketAddr,
         build: [u8; 32],
         initial: Snapshot,
         opts: ServerOptions,
     ) -> Result<Self, String> {
-        if bind.ip().is_unspecified() || bind.ip().is_multicast() {
+        if !unicast(bind) {
             return Err("Select a specific LAN interface address".into());
         }
         if !(1..=16).contains(&opts.max_peers) {
@@ -832,17 +872,26 @@ impl LanHost {
             build,
         };
         Ok(Self {
+            first_seat: 1,
             server,
             invite,
             guests: BTreeMap::new(),
             latest: Arc::new(initial),
             region_budget,
             closing: false,
+            locked: false,
             changes: Vec::new(),
         })
     }
     pub fn invite(&self) -> &Invite {
         &self.invite
+    }
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+    /// Admission is checked at the hello, even on a connection established before locking.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
     }
     pub fn guests(&self) -> Vec<u64> {
         self.guests
@@ -928,14 +977,22 @@ impl LanHost {
     /// Sends every seated guest one tick's effects, opaque to this layer, in
     /// order on the reliable stream. A guest that can't keep up is dropped.
     pub fn publish_effects(&mut self, tick: u64, effects: &[u8]) -> Result<(), String> {
+        self.send_effects(None, tick, effects)
+    }
+    /// Replay public display state to the newly admitted seat only.
+    pub fn catch_up_seat(&mut self, seat: u8, effects: &[u8]) -> Result<(), String> {
+        self.send_effects(Some(seat), self.latest.tick, effects)
+    }
+    fn send_effects(&mut self, seat: Option<u8>, tick: u64, effects: &[u8]) -> Result<(), String> {
         let mut body = vec![7];
+        body.extend(self.latest.epoch.to_le_bytes());
         body.extend(tick.to_le_bytes());
         body.extend(effects);
         let bytes = framed(body)?;
         let seated: Vec<PeerId> = self
             .guests
             .iter()
-            .filter(|(_, g)| g.seat.is_some())
+            .filter(|(_, g)| g.seat.is_some() && (seat.is_none() || g.seat == seat))
             .map(|(id, _)| *id)
             .collect();
         for id in seated {
@@ -967,6 +1024,13 @@ impl LanHost {
             return Err("Scene changes require a new epoch".into());
         }
         let budget = check(&state)?;
+        if state.epoch != self.latest.epoch {
+            for guest in self.guests.values_mut() {
+                guest.pending.clear();
+                guest.applied = 0;
+                guest.input = InputSample::default();
+            }
+        }
         // Motion never waits for an acknowledgement or consumes stream space.
         if self.guests.values().any(|g| g.admitted) {
             let packets = pose_datagrams(&state, &self.latest);
@@ -1077,7 +1141,7 @@ impl LanHost {
         if !g.admitted || r.byte()? != 5 {
             return Err("Unexpected guest datagram".into());
         }
-        take_input(g, read_input(&mut r)?);
+        take_input(g, read_input(&mut r, self.latest.epoch)?);
         Ok(())
     }
     fn receive(&mut self, id: PeerId, data: &[u8]) -> Result<(), String> {
@@ -1096,13 +1160,18 @@ impl LanHost {
                     hmac::verify(&key, &self.invite.token, tag.as_ref())
                         .map_err(|_| "Admission refused")?;
                     r.done()?;
-                    let seat = (1..=MAX_SEAT)
+                    if self.locked {
+                        return Err("Joins paused".into());
+                    }
+                    let seat = (self.first_seat..=MAX_SEAT)
                         .find(|s| !taken.contains(s))
                         .ok_or("No free player seat")?;
                     g.admitted = true;
                     g.seat = Some(seat);
+                    let mut assigned = vec![6, seat];
+                    assigned.extend(self.latest.epoch.to_le_bytes());
                     self.server
-                        .send_stream(id, STREAM, &framed(vec![6, seat])?, false)
+                        .send_stream(id, STREAM, &framed(assigned)?, false)
                         .map_err(|e| e.to_string())?;
                     self.changes.push(SeatChange::Joined(seat));
                 }
@@ -1118,7 +1187,7 @@ impl LanHost {
                 4 if g.admitted => {
                     r.done()?;
                 }
-                5 if g.admitted => take_input(g, read_input(&mut r)?),
+                5 if g.admitted => take_input(g, read_input(&mut r, self.latest.epoch)?),
                 _ => return Err("Unexpected guest message".into()),
             }
             if g.flight.is_none() {
@@ -1133,6 +1202,7 @@ impl LanHost {
 /// old ticks are normal on datagrams and change nothing.
 fn take_input(g: &mut Guest, ticks: Vec<(u64, InputSample)>) {
     if g.applied == 0
+        && g.pending.is_empty()
         && let Some((newest, _)) = ticks.first()
     {
         // Start at the newest tick: older history is from before the seat.
@@ -1145,6 +1215,42 @@ fn take_input(g: &mut Guest, ticks: Vec<(u64, InputSample)>) {
     }
 }
 
+#[derive(Default)]
+struct Effects {
+    queued: std::collections::VecDeque<(u64, u64, Vec<u8>)>,
+    bytes: usize,
+}
+
+impl Effects {
+    fn push(&mut self, frame: &[u8]) -> Result<(), String> {
+        let mut r = Reader(frame);
+        let epoch = r.u64()?;
+        let tick = r.u64()?;
+        if self.queued.len() >= 4096 || self.bytes + r.0.len() > 4 * MAX_FRAME {
+            return Err("Too many unread effects: reconnect to the game".into());
+        }
+        self.bytes += r.0.len();
+        self.queued.push_back((epoch, tick, r.0.to_vec()));
+        Ok(())
+    }
+
+    fn take(&mut self, epoch: u64) -> Vec<(u64, Vec<u8>)> {
+        let mut ready = Vec::new();
+        while self
+            .queued
+            .front()
+            .is_some_and(|(scene, _, _)| *scene <= epoch)
+        {
+            let (scene, tick, bytes) = self.queued.pop_front().unwrap();
+            self.bytes -= bytes.len();
+            if scene == epoch {
+                ready.push((tick, bytes));
+            }
+        }
+        ready
+    }
+}
+
 /// A read-only replica. It applies each update atomically before acknowledging.
 pub struct LanClient {
     client: Client,
@@ -1154,9 +1260,10 @@ pub struct LanClient {
     seq: u64,
     heartbeat: Instant,
     seat: Option<u8>,
+    input_epoch: u64,
     /// The ticks of input sent last, oldest first.
     history: std::collections::VecDeque<(u64, InputSample)>,
-    effects: Vec<(u64, Vec<u8>)>,
+    effects: Effects,
     poses: Vec<PoseBatch>,
 }
 impl LanClient {
@@ -1178,15 +1285,25 @@ impl LanClient {
             seq: 0,
             heartbeat: Instant::now(),
             seat: None,
+            input_epoch: 0,
             history: std::collections::VecDeque::new(),
-            effects: Vec::new(),
+            effects: Effects::default(),
             poses: Vec::new(),
         })
     }
-    /// Every tick's effects that arrived since the last call, oldest first.
+    /// Only effects for the active scene. Its baseline can arrive later.
     pub fn take_effects(&mut self) -> Vec<(u64, Vec<u8>)> {
-        std::mem::take(&mut self.effects)
+        if self.seq == 0 {
+            return Vec::new();
+        }
+        self.effects.take(self.state.epoch)
     }
+    /// Tell the host this seat is free even if the app is about to suspend.
+    pub fn leave(&mut self) {
+        self.client.close("Left the game");
+        self.client.poll();
+    }
+
     /// The player seat the host gave this guest, once admitted.
     pub fn seat(&self) -> Option<u8> {
         self.seat
@@ -1198,8 +1315,8 @@ impl LanClient {
         if self.seat.is_none() || !self.client.is_established() {
             return Ok(());
         }
-        if tick == 0 {
-            return Err("Input ticks start at 1".into());
+        if tick == 0 || tick > u64::MAX - INPUT_WINDOW {
+            return Err("Invalid input tick: start counting at 1".into());
         }
         write_sample(&mut Vec::new(), &sample)?;
         if self
@@ -1213,7 +1330,7 @@ impl LanClient {
         while self.history.len() > INPUT_HISTORY {
             self.history.pop_front();
         }
-        let body = input_body(tick, self.history.make_contiguous())?;
+        let body = input_body(self.input_epoch, tick, self.history.make_contiguous())?;
         match self.client.send_datagram(&body) {
             Ok(_) => Ok(()),
             Err(crate::NetError::DatagramTooLarge { .. }) => self
@@ -1254,28 +1371,26 @@ impl LanClient {
                 } => {
                     for body in self.frames.feed(&data)? {
                         if body.first() == Some(&6) {
-                            if body.len() != 2
-                                || self.seat.is_some()
-                                || !(1..=MAX_SEAT).contains(&body[1])
-                            {
+                            if body.len() != 10 || self.seat.is_some() || body[1] > MAX_SEAT {
                                 return Err("Invalid seat".into());
                             }
                             self.seat = Some(body[1]);
+                            self.input_epoch = u64::from_le_bytes(body[2..].try_into().unwrap());
                             continue;
                         }
                         if body.first() == Some(&7) {
-                            if body.len() < 9 || self.seat.is_none() {
+                            if self.seat.is_none() {
                                 return Err("Invalid effects frame".into());
                             }
-                            let tick = u64::from_le_bytes(body[1..9].try_into().unwrap());
-                            if self.effects.len() >= 4096 {
-                                return Err("Too many unread effects".into());
-                            }
-                            self.effects.push((tick, body[9..].to_vec()));
+                            self.effects.push(&body[1..])?;
                             continue;
                         }
                         let (seq, state) = apply_state(&body, self.seq, &self.state)?;
                         self.seq = seq;
+                        if state.epoch != self.input_epoch {
+                            self.history.clear();
+                            self.input_epoch = state.epoch;
+                        }
                         self.state = state;
                         changed = true;
                         let mut b = vec![3];
@@ -1417,7 +1532,7 @@ mod tests {
         let (_, next) = apply_state(&delta[4..], 1, &got).unwrap();
         assert_eq!(next.seats[&1].input_tick, 42);
         let mut bad = a.clone();
-        bad.seats.insert(0, SeatState::default());
+        bad.seats.insert(MAX_SEAT + 1, SeatState::default());
         assert!(state_frame(1, None, &bad).is_err());
         let mut big = a.clone();
         big.seats.get_mut(&1).unwrap().motor = vec![0; MAX_SEAT_MOTOR + 1];
@@ -1436,16 +1551,57 @@ mod tests {
             view: ViewInput::default(),
         };
         let history: Vec<_> = (1..=10).map(|t| (t, held(t >= 8))).collect();
-        let body = input_body(10, &history).unwrap();
+        let body = input_body(41, 10, &history).unwrap();
         // Two runs: three held ticks, then five released.
-        assert_eq!(body[9], 2);
-        let got = read_input(&mut Reader(&body[1..])).unwrap();
+        assert_eq!(body[17], 2);
+        assert!(read_input(&mut Reader(&body[1..]), 42).unwrap().is_empty());
+        assert!(read_input(&mut Reader(&body[1..]), 40).is_err());
+        let got = read_input(&mut Reader(&body[1..]), 41).unwrap();
         let want: Vec<_> = (3..=10).rev().map(|t| (t, held(t >= 8))).collect();
         assert_eq!(got, want);
         // History reaching before tick 1 is refused.
-        let body = input_body(2, &history[..8]).unwrap();
-        assert!(read_input(&mut Reader(&body[1..])).is_err());
+        for tick in [2, u64::MAX] {
+            let body = input_body(41, tick, &history[..8]).unwrap();
+            assert!(read_input(&mut Reader(&body[1..]), 41).is_err());
+        }
     }
+    #[test]
+    fn scene_effects_wait_for_the_baseline_and_drop_old_scenes() {
+        let mut queue = Effects::default();
+        let push = |q: &mut Effects, epoch: u64, tick: u64| {
+            let mut data = epoch.to_le_bytes().to_vec();
+            data.extend(tick.to_le_bytes());
+            data.push(10);
+            q.push(&data).unwrap();
+        };
+        push(&mut queue, 1, 10);
+        push(&mut queue, 2, 11);
+        push(&mut queue, 2, 12);
+        assert_eq!(queue.take(1), [(10, vec![10])]);
+        assert!(queue.take(1).is_empty());
+        assert_eq!(queue.take(2), [(11, vec![10]), (12, vec![10])]);
+        push(&mut queue, 2, 13);
+        push(&mut queue, 3, 14);
+        assert_eq!(queue.take(3), [(14, vec![10])]);
+        assert_eq!(queue.bytes, 0);
+        assert!(queue.push(&[0; 15]).is_err());
+        for _ in 0..4 {
+            queue.push(&vec![0; MAX_FRAME]).unwrap();
+        }
+        assert!(queue.push(&[0; 100]).is_err());
+    }
+
+    #[test]
+    fn a_full_snapshot_can_share_a_receive_with_the_next_frame() {
+        let mut stream = Framer::default();
+        let first = framed(vec![3; MAX_FRAME]).unwrap();
+        assert!(stream.feed(&first[..2]).unwrap().is_empty());
+        assert!(stream.feed(&first[2..first.len() - 1]).unwrap().is_empty());
+        let mut last = vec![3];
+        last.extend(framed(vec![2]).unwrap());
+        assert_eq!(stream.feed(&last).unwrap(), [vec![3; MAX_FRAME], vec![2]]);
+    }
+
     #[test]
     fn malformed_and_oversized_state_is_refused() {
         assert!(

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 43;
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// Initial window and preview size until the editor measures the Game pane.
 pub const GAME_SIZE: (u32, u32) = (960, 720);
@@ -221,13 +221,20 @@ pub enum EditorMessage {
     Plugins {
         loadout: blockloom_plugin_api::loadout::Loadout,
     },
-    /// Attach a read-only LAN endpoint to the current run.
+    /// Accept guests in the current run.
     OpenLan {
         bind: String,
         max_guests: usize,
     },
     CloseLan,
+    LockLan {
+        locked: bool,
+    },
     LanStatus,
+    JoinLan {
+        invite: String,
+    },
+    LeaveLan,
     KickGuest {
         id: u64,
     },
@@ -395,9 +402,14 @@ pub struct LanSessionStatus {
     pub enabled: bool,
     pub max_guests: usize,
     pub open: bool,
+    #[serde(default)]
+    pub locked: bool,
     pub address: Option<String>,
     pub invite: Option<String>,
     pub guests: Vec<u64>,
+    /// None for a local game, zero while joining, otherwise the player number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_player: Option<u8>,
     pub error: Option<String>,
 }
 
@@ -907,12 +919,10 @@ pub const RUNTIME_BINARY: &str = if cfg!(windows) {
     "blockloom-runtime"
 };
 
-/// The runtime binary that belongs to this build: the one sitting next to the
-/// running executable.
+/// The runtime installed beside the editor or original shell.
 pub fn runtime_path() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(RUNTIME_BINARY)))
+    blockloom_core::process::editor_directory()
+        .map(|dir| dir.join(RUNTIME_BINARY))
         .unwrap_or_else(|| std::path::PathBuf::from(RUNTIME_BINARY))
 }
 

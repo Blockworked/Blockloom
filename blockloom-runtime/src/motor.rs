@@ -308,7 +308,7 @@ pub fn drive_motors(
         );
         let steps = seats
             .as_ref()
-            .filter(|_| spec.owner == MotorOwner::Player && spec.player > 0)
+            .filter(|_| spec.owner == MotorOwner::Player)
             .and_then(|seats| seats.0.get(&spec.player));
         let driven = match steps {
             None => access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample)),

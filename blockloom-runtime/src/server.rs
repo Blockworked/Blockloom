@@ -15,6 +15,9 @@ use blockloom_protocol::EditorMessage;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+pub(crate) mod roster;
+pub use roster::Roster;
+
 /// What a client says about its own seat for the next tick: its input as a
 /// sensor snapshot (actors are the server's and are ignored) and the edges
 /// it saw, such as a key going down.
@@ -77,6 +80,9 @@ pub struct ActorPose {
 /// What one fixed tick did, in order.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServerTick {
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    #[serde(skip)]
+    pub lobby: Option<std::sync::Arc<crate::lan::Lobby>>,
     #[cfg(test)]
     #[serde(skip)]
     pub authority_times: Option<(Instant, Instant)>,
@@ -127,12 +133,6 @@ pub struct SeatAck {
     pub motor: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct Roster {
-    pub scene: String,
-    pub actors: Vec<(String, String)>,
-}
-
 /// A transform as ten numbers (translation, rotation, scale) for a worker's
 /// messages.
 mod transform_wire {
@@ -157,6 +157,10 @@ mod transform_wire {
 /// Where a client's ticks come from: its own integrated server, or a host's
 /// over LAN.
 pub trait ServerLink: Send {
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    fn snapshot(&self) -> Option<&blockloom_net::game::Snapshot> {
+        None
+    }
     /// Every tick that finished since the last call, oldest first.
     fn ticks(&mut self) -> Vec<ServerTick>;
     fn send(&mut self, input: ClientInput);
@@ -197,6 +201,10 @@ pub trait ServerLink: Send {
     fn seat(&self) -> u8 {
         0
     }
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    fn joining(&self) -> bool {
+        false
+    }
     /// A host on another machine: losing it sends this world back to its
     /// own game rather than closing it.
     fn remote(&self) -> bool {
@@ -225,6 +233,22 @@ pub fn for_clients(effect: &Effect) -> bool {
 /// Verbs about hosting and joining, which never reach LAN guests.
 #[cfg(feature = "multiplayer")]
 pub const LAN_VERBS: &[&str] = &["host_lan", "close_lan", "join_lan"];
+
+/// Apply the same boundary before encoding and on the receiving client.
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+pub fn for_guests(effect: &Effect) -> bool {
+    for_clients(effect)
+        && !matches!(
+            effect,
+            Effect::GoTo { .. }
+                | Effect::PaintTile { .. }
+                | Effect::Error { .. }
+                | Effect::BindAction { .. }
+                | Effect::ClearActionBindings { .. }
+                | Effect::SetLanguage { .. }
+        )
+        && !matches!(effect, Effect::Verb { verb, .. } if LAN_VERBS.contains(&verb.as_str()))
+}
 
 /// A running integrated server. Dropping it stops the thread.
 pub struct IntegratedServer {
@@ -450,7 +474,7 @@ impl JsonServer {
     }
 }
 
-fn tick_rate(rate: f32) -> f64 {
+pub(crate) fn tick_rate(rate: f32) -> f64 {
     if rate.is_finite() {
         f64::from(rate).clamp(1.0, 1000.0)
     } else {
@@ -483,15 +507,8 @@ fn run(
 fn register(app: &mut App) {
     app.add_systems(
         FixedUpdate,
-        (
-            receive.before(SimStep::Sample),
-            // Pause and interface effects are simulation state too: the server
-            // must freeze when a block pauses, not only the client showing it.
-            crate::overlay::apply_ui_effects
-                .in_set(crate::simulation::EffectReaders)
-                .after(SimStep::PluginFixed)
-                .before(SimStep::SavedData),
-        )
+        receive
+            .before(SimStep::Sample)
             .in_set(crate::world::SimulationSet),
     )
     .add_systems(
@@ -616,10 +633,13 @@ fn send_tick(
     link.tick += 1;
     let captions = hearing.for_owner(&mut outgoing.0);
     link.effects.append(&mut outgoing.0);
-    let scene = (engine.project.active_scene != link.last_scene).then(|| {
-        link.last_scene = engine.project.active_scene.clone();
-        engine.project.active_scene.clone()
-    });
+    // Deliver the scene with its initial poses and UI effects. The swap
+    // tick still has the outgoing entities until Update rebuilds them.
+    let scene = (!engine.scene_start_pending && engine.project.active_scene != link.last_scene)
+        .then(|| {
+            link.last_scene = engine.project.active_scene.clone();
+            engine.project.active_scene.clone()
+        });
     let transition = (engine.scene_serial != link.last_switch_serial).then(|| {
         link.last_switch_serial = engine.scene_serial;
         engine.scene_transition.clone()
@@ -633,7 +653,7 @@ fn send_tick(
             }
         };
     // Everyone at a start or a stop, so nothing outlives the run it is from.
-    let partial = ran.replace(engine.running) == Some(engine.running);
+    let partial = ran.replace(engine.running) == Some(engine.running) && scene.is_none();
     let poses: Vec<ActorPose> = if partial {
         changed.iter().map(pose_of).collect()
     } else {
@@ -648,6 +668,12 @@ fn send_tick(
         }
     });
     let tick = ServerTick {
+        #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+        lobby: engine
+            .project
+            .multiplayer
+            .enabled
+            .then(|| engine.lan.lobby.clone()),
         #[cfg(test)]
         authority_times: Some((link.received, Instant::now())),
         #[cfg(test)]
@@ -737,6 +763,14 @@ impl Following {
         self.server.lock().expect("server link").seat()
     }
 
+    /// A remote player number, zero while the host is assigning a seat.
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    pub fn remote_player(&self) -> Option<u8> {
+        let link = self.server.lock().expect("server link");
+        link.remote()
+            .then(|| if link.joining() { 0 } else { link.seat() + 1 })
+    }
+
     pub fn new(server: Box<dyn ServerLink>) -> Self {
         Self {
             server: std::sync::Mutex::new(server),
@@ -778,6 +812,8 @@ pub enum LinkChange {
     Join(String),
     /// The host went away: play this world's own game again.
     Return(String),
+    /// The guest chose to leave, or the application was suspended.
+    Leave,
 }
 
 #[derive(Resource, Default)]
@@ -970,18 +1006,25 @@ fn switch_link(world: &mut World) {
     };
     match change {
         LinkChange::Join(invite) => join(world, invite),
-        LinkChange::Return(why) => {
-            crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
-                actor: String::new(),
-                message: why,
-            });
+        LinkChange::Return(_) | LinkChange::Leave => {
+            if let LinkChange::Return(why) = change {
+                crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
+                    actor: String::new(),
+                    message: why.clone(),
+                });
+                #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+                {
+                    world.non_send_mut::<Engine>().lan.notice = Some(why);
+                }
+            }
             if integrated() && !world.non_send::<Engine>().plugins_here {
                 serve_again(world);
             } else {
                 world.remove_resource::<Following>();
                 world.non_send_mut::<Engine>().authority = true;
             }
-            world.non_send_mut::<Engine>().restart = true;
+            let mut engine = world.non_send_mut::<Engine>();
+            engine.restart = engine.running || engine.starting;
         }
     }
 }
@@ -1048,13 +1091,12 @@ fn serve_again(world: &mut World) {
     world.insert_resource(Following::new(Box::new(server)));
 }
 
-#[cfg(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
 fn join(world: &mut World, invite: String) {
     let mut engine = world.non_send_mut::<Engine>();
+    if !engine.project.multiplayer.enabled {
+        return;
+    }
     let trusted = crate::lan::own_build(&engine);
     let target = crate::lan::remote::JoinTarget { invite, trusted };
     match crate::lan::remote::RemoteServer::connect(&target) {
@@ -1066,22 +1108,25 @@ fn join(world: &mut World, invite: String) {
             world.remove_resource::<crate::record::Recorder>();
             world.insert_resource(Following::new(Box::new(remote)));
         }
-        Err(error) => crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
-            actor: String::new(),
-            message: format!("Couldn't join the LAN game: {error}"),
-        }),
+        Err(error) => {
+            let message = format!("Couldn't join the LAN game: {error}");
+            engine.lan.notice = Some(message.clone());
+            crate::lan::report(&engine, Some(message.clone()));
+            crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
+                actor: String::new(),
+                message,
+            });
+        }
     }
 }
 
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 fn join(_: &mut World, _: String) {
     crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
         actor: String::new(),
-        message: "This build can't join LAN games: play a desktop build".into(),
+        message:
+            "This build can't join LAN games: enable multiplayer and rebuild for desktop or Android"
+                .into(),
     });
 }
 
@@ -1111,12 +1156,17 @@ fn take_ticks(
         return;
     }
     let seat = following.seat();
-    following.prediction.set_seat(seat);
+    let remote = following.remote();
+    following.prediction.set_seat(seat, remote);
     let now = time.elapsed_secs_f64();
     for tick in ticks {
         #[cfg(test)]
         if let Some(trace) = &mut following.trace {
             trace.push((Instant::now(), tick.clone()));
+        }
+        #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+        if let Some(lobby) = tick.lobby {
+            engine.lan.lobby = lobby;
         }
         if let Some(transition) = tick.transition.as_deref() {
             engine.veil.start(transition);
@@ -1148,7 +1198,7 @@ fn take_ticks(
             engine.report_output(&effect);
             effects.0.push(effect);
         }
-        if seat == 0
+        if !remote
             && !tick.captions.is_empty()
             && let Some(hearing) = hearing.as_deref_mut()
         {
@@ -1170,56 +1220,9 @@ fn take_ticks(
         if let Some(roster) = tick.roster
             && !engine.rebuild
         {
-            catch_up(&engine, &roster, &mut effects.0);
+            roster.catch_up(&mut engine, &mut effects.0);
         }
     }
-}
-
-/// What a late guest missed: clones made before it joined, and authored
-/// actors already deleted. Brand-new `create actor` actors aren't rebuilt.
-fn catch_up(engine: &Engine, roster: &Roster, effects: &mut Vec<Effect>) {
-    if roster.scene != engine.project.active_scene().name {
-        return;
-    }
-    let pending: std::collections::HashSet<&str> = effects
-        .iter()
-        .filter_map(|e| match e {
-            Effect::CreateClone { clone, .. } => Some(clone.as_str()),
-            Effect::DeleteActor { actor } => Some(actor.as_str()),
-            _ => None,
-        })
-        .collect();
-    let mut made = Vec::new();
-    for (id, template) in &roster.actors {
-        if id != template
-            && !engine.entities.contains_key(id)
-            && !pending.contains(id.as_str())
-            && engine.actor(template).is_some()
-        {
-            made.push(Effect::CreateClone {
-                actor: template.clone(),
-                clone: id.clone(),
-                of: template.clone(),
-            });
-        }
-    }
-    let present: std::collections::HashSet<&str> =
-        roster.actors.iter().map(|(id, _)| id.as_str()).collect();
-    let mut gone: Vec<&String> = engine
-        .entities
-        .keys()
-        .filter(|id| {
-            !present.contains(id.as_str())
-                && !pending.contains(id.as_str())
-                && !engine.clones.contains_key(*id)
-        })
-        .collect();
-    gone.sort();
-    made.extend(
-        gone.into_iter()
-            .map(|id| Effect::DeleteActor { actor: id.clone() }),
-    );
-    effects.extend(made);
 }
 
 type PoseParts<'a> = (
@@ -1356,7 +1359,22 @@ fn send_input(
     facing: Res<crate::player_camera::BodyFacing>,
     mut request: ResMut<LinkRequest>,
     mut workbench: Option<ResMut<crate::workbench::WorkbenchHost>>,
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))] mut last_player: Local<
+        Option<u8>,
+    >,
 ) {
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    if crate::bridge::attached() {
+        let player = following.remote_player();
+        if player != *last_player {
+            *last_player = player;
+            if player.is_some() {
+                let mut status = crate::lan::status(&engine);
+                status.guest_player = player;
+                crate::bridge::send(&blockloom_protocol::RuntimeMessage::LanSession(status));
+            }
+        }
+    }
     {
         let link = following.server.lock().expect("server link");
         if !link.is_running() {

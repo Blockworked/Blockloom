@@ -35,6 +35,7 @@ jobs:
       - run: rustup toolchain install
       - run: bash scripts/prepare-patched-deps.sh
       - run: cargo fmt --all --check
+      - run: python3 scripts/test-android-tools.py
 
   # Every Qt Quick test, against the pinned blockstitch QML. No editor build:
   # Qt 6.12 comes from conda-forge, the tests mock the backend.
@@ -192,7 +193,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: e2e
-      - run: cargo build -p blockloom-app --bin blockloom-shell -p blockloom-runtime --bin blockloom-runtime
+      - run: cargo build -p blockloom-app --bin blockloom-shell -p blockloom-runtime --bin blockloom-runtime --bin blockloom-server
       - name: Smoke flows
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
@@ -233,7 +234,7 @@ jobs:
         run: cargo test -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
 
   # The Android player (Phase 6.5): the runtime has to keep checking for both
-  # Android triples, built the way the APK builds it (plugins, no other default).
+  # Android triples, with and without the native multiplayer transport.
   # No SDK install: a standalone NDK feeds the C build scripts, and the Rust
   # std comes from rustup. Installs and emulator runs stay manual
   # (`just android-smoke`).

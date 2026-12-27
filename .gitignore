@@ -19,6 +19,15 @@ __pycache__/
 # Packaging output
 dist/
 web-dist/
+android-dist/
+android-players/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.bks
+*.jceks
+.blockloom-key-*/
 
 # RustRover
 .idea/

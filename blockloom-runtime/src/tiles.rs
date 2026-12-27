@@ -33,6 +33,9 @@ use blockloom_protocol::{RuntimeMessage, SceneTool};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+pub(crate) mod replica;
+
 /// The level's live state for one build of the world.
 #[derive(Resource, Default)]
 pub struct Level {
@@ -164,17 +167,17 @@ impl Level {
         self.visual_dirty.insert(id.to_string());
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "workbench"))]
     pub(crate) fn is_visual_dirty(&self, id: &str) -> bool {
         self.visual_dirty.contains(id)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "workbench"))]
     pub(crate) fn is_collider_dirty(&self, id: &str) -> bool {
         self.dirty.contains(id)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "workbench"))]
     pub(crate) fn query_revision(&self, id: &str) -> u64 {
         self.revisions.get(id).copied().unwrap_or(0)
     }

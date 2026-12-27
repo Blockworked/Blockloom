@@ -104,6 +104,15 @@ pub fn step_vm(
             }
         }
     }
+    // Update rebuilds the actors after the fixed loop. A catch-up tick can
+    // still see the outgoing entities, which would lose the start effects.
+    if engine.scene_start_pending {
+        if engine.rebuild {
+            return;
+        }
+        engine.scene_start_pending = false;
+        engine.fire(Event::SceneStarted);
+    }
     deliver_contacts(&mut engine);
     let scenes: Vec<_> = engine
         .project
@@ -413,7 +422,7 @@ pub(crate) fn perform_scene_switch(
     if let Some(logic) = &mut engine.logic {
         logic.set_paused(false);
     }
-    engine.fire(Event::SceneStarted);
+    engine.scene_start_pending = true;
     // The swap lands under cover; the reveal waits out the rebuild's warmup.
     engine.veil.begin_reveal();
     Ok(())

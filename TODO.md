@@ -45,7 +45,7 @@ Obvious gaps already identified in the project notes:
       - [x] Generate a `Cargo.toml` at the project root, next to `project.blockloom` and `assets/`. It is the Rust analog of the `.sln`/`.csproj` Unity generates for an IDE: the entry point an editor (VS Code, Zed, RustRover) opens, while the scripts stay in place under `assets/scripts/`. An "Open in editor" action just points at that folder.
       - [x] The root `Cargo.toml` declares one target per script in `assets/scripts/*.rs`, plus a path dependency on the assembled `abi.rs` + `prelude.rs` kept as a `blockloom` crate under `.blockloom/`, so `use blockloom::*` and `export!` resolve against real source. Play keeps the fast direct-`rustc` compile, so Cargo is analysis-only; regenerate the root `Cargo.toml` whenever scripts or the ABI change to keep it in sync.
       - [x] Later: feed `cargo check` output back into the editor so errors also show inline in Blockloom's own script editor, reusing the same project.
-- [ ] Multi-language script guests (see `docs/script-plan.md` Phase 5): Rust and C guests are in and tested against the sandbox, and a desktop-only wasmtime component host (WIT 0.2.0) runs Python components. Python, JavaScript, Go, C# and Kotlin components run. A script's language is its extension, Play builds every language through its own toolchain into `.blockloom/build/guest/`, a missing toolchain is one log line with how to get it, and `create-script language=python` starts from that language's template. CI builds and runs every language's template through Play's path (`guests` job, pinned toolchains). The script editor checks, formats and pins errors for every language, and a new script picks its language. Release packages ship the guest kit (build scripts, bindings, templates). Desktop builds build and ship guest scripts. Web builds run every language: C scripts and prebuilt core modules as the browser's own WebAssembly, components turned into core modules plus JS when the game is built (jco's bindgen, checked in Node for Python, TypeScript, JavaScript, Go, C# and Kotlin), and a build warns how much a Python, JavaScript or TypeScript interpreter adds to the page. Android builds refuse every guest, since its player loads Rust only. Game systems can be written in any of these languages too (`create-system language=go`, a language choice on the Game systems page), run through the same component or core wasm host, and ship in desktop and web builds the same way as scripts, with every core module in a web build metered. Open: a real browser run of a component script. Blockloom Hub downloads each guest language's toolchain on request (Script languages), pinned to CI's versions, and builds find it ahead of PATH. Open: the Hub has no Windows toolchains, since the guest build scripts need bash.
+- [ ] Multi-language script guests (see `docs/script-plan.md` Phase 5): Rust and C guests are in and tested against the sandbox, and a desktop-only wasmtime component host (WIT 0.2.0) runs Python components. Python, JavaScript, Go, C# and Kotlin components run. A script's language is its extension, Play builds every language through its own toolchain into `.blockloom/build/guest/`, a missing toolchain is one log line with how to get it, and `create-script language=python` starts from that language's template. CI builds and runs every language's template through Play's path (`guests` job, pinned toolchains). The script editor checks, formats and pins errors for every language, and a new script picks its language. Release packages ship the guest kit (build scripts, bindings, templates). Desktop builds build and ship guest scripts. Web builds run every language: C scripts and prebuilt core modules as the browser's own WebAssembly, components turned into core modules plus JS when the game is built (jco's bindgen, checked in Node for Python, TypeScript, JavaScript, Go, C# and Kotlin), and a build warns how much a Python, JavaScript or TypeScript interpreter adds to the page. Android builds ship native Rust actors, Rust game systems, C guests and prebuilt core WebAssembly modules. Component scripts still need a desktop or web build. Game systems can be written in any of these languages too (`create-system language=go`, a language choice on the Game systems page), run through the same component or core wasm host, and ship in desktop and web builds the same way as scripts, with every core module in a web build metered. Open: a real browser run of a component script. Blockloom Hub downloads each guest language's toolchain on request (Script languages), pinned to CI's versions, and builds find it ahead of PATH. Open: the Hub has no Windows toolchains, since the guest build scripts need bash.
 - [x] Add a shell command system with full control over the app, so an AI agent can create and edit projects in any way a user can, at the user's request.
 - [x] Add a Model Context Protocol (MCP) server so AI agents can use blockloom directly instead of shelling out through `blockloom-shell`. The shell's command registry is the natural surface to expose: each dispatch command becomes an MCP tool, so an agent can inspect, create, and edit a project to match a user's request. The `mcp/` package is a pnpm/Node host running the existing `blockloom-shell` binary via stdio, with tool schemas derived from `blockloom-shell --specs`, a `block-vocabulary` command for the block palette, and `blockloom://state` and `blockloom://blocks` resources. Each session owns one backend, so an MCP session and the editor window don't fight over one in-memory project.
 
@@ -1580,103 +1580,28 @@ Phased by dependency and value per cost. Each phase unblocks the next.
 
 ### Phase 6.5 - Android games from a desktop PC (player only, do between Phase 6 and Phase 7)
 
-- [ ] Goal: a project builds from Windows/Linux/macOS into an installable
-      Android APK and runs standalone on a phone or tablet. No Android editor:
-      Qt stays desktop-only (same rule as Phase 9), and Android is a Build
-      dialog row, never a Play path.
-- [ ] Scope: arm64-v8a devices first (`aarch64-linux-android`), the x86_64
-      emulator second (`x86_64-linux-android`) for the dev loop. No 32-bit
-      armeabi-v7a in v1. Flat only; Android XR is Phase 10's separate target.
-      APK in v1; AAB and store upload stay manual later items.
-- [ ] App Settings menu on the main menu (not Project settings):
-  - The Dashboard gains a Settings entry (gear button beside the version):
-        an App Settings dialog with an Android section - status rows for
-        cmdline-tools, platform, build-tools, NDK, platform-tools/adb, JDK
-        and Rust targets, plus install/update buttons, an SDK path row and
-        an NDK path row (each with a browse button) and license state.
-        The paths are settings, not env lookups: Blockloom never reads
-        `ANDROID_HOME`, `ANDROID_SDK_ROOT` or `ANDROID_NDK_HOME`.
-  - Storage is a new app config file beside `projects.json` under the data
-        dir (`library.rs` neighborhood, honors `BLOCKLOOM_DATA_DIR`): SDK/NDK
-        paths, the license-accepted stamp, keystore choices (never passwords).
-        Per-project rows (applicationId, version, icons) stay in Project
-        settings.
-  - Backend commands (`commands.rs`/`dispatch.rs`, on the shell/MCP surface
-        too): `android-status`, `android-install-sdk`,
-        `android-accept-licenses`, `android-device-status`. `just
-        android-check` and `just android-sdk-install` are the headless
-        equivalents.
-- [ ] SDK install flow (the Settings button runs this; headless runs the
-      same code):
-  - Needs JDK 25 first (the latest LTS): probe `java -version`, else point at a
-        download. Installing a JDK silently is not v1.
-  - Download Google's cmdline-tools into the SDK path setting (default
-        `~/Blockloom/android-sdk`, or under `BLOCKLOOM_DATA_DIR`), then
-        `sdkmanager` installs one pinned platform (android-35), matching
-        build-tools, platform-tools for adb and a pinned NDK (r27, bumped
-        deliberately) into the NDK path setting (default `<sdk>/ndk/<pin>`).
-        Pointing either row at an existing install reuses it: the status
-        probe validates what is there and only missing pieces download.
-  - Show the licenses, then accept on the user's click. Piping yes into
-        `sdkmanager --licenses` with no prompt is not allowed: record the
-        stamp in the app config. Offline or proxy failure reports what is
-        missing and keeps any existing SDK usable.
-- [ ] Rust toolchain for Android: `rustup target add aarch64-linux-android`
-      (plus `x86_64-linux-android` for the emulator), and NDK linker wiring
-      (`CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER` at the NDK clang wrapper
-      per host OS) written to env or a generated cargo snippet that merges
-      with - never overwrites - the `.cargo/config.toml` that
-      `blockstitch-local` uses. `script::target_installed` already covers the
-      std half; add an NDK-link probe beside it so `targets()` can say why
-      Android is unavailable. Texture compression needs the NDK C++ toolchain
-      for the target (same reason wasm leaves it out); until that links,
-      ship PNG/JPEG like web.
-- [ ] Build targets and dialog (`build.rs`):
-  - `TARGETS` gains `aarch64-linux-android` ("Android (arm64)") and
-        `x86_64-linux-android` ("Android Emulator (x64)"). Unlike desktop
-        triples these need no staged player under `players/<triple>/`: the
-        desktop cross-builds the runtime through the NDK, so `status()`
-        checks SDK plus NDK plus JDK plus Rust target instead, with the
-        reason attached like every other row. There is no `stage-player`
-        for Android; the NDK build replaces it.
-  - `hdr_default` is SDR on both with the weak-GPU note (same shape as the
-        ARM64 Linux and web rows). The per-platform quality rows already
-        planned list Android first: volumetrics off (layers-only fallback
-        like WASM), cloud Low, short shadows, small particle/decal pools.
-  - `build_android` beside `build_web`: the same game-folder staging (pack,
-        assets minus script sources, atlas, baked sky, probes, terrain), then
-        an APK assembly from a checked-in template
-        (`blockloom-core/src/android-template/`: manifest, activity
-        bootstrap, Gradle wrapper pinned to a version that runs on JDK 25) with applicationId,
-        versionCode/versionName, adaptive icons and the game files under
-        `assets/`, signed and zipaligned with the build-tools on the SDK
-        just installed. Scripts and native block logic cross-compile
-        (`script::compile_for`, `codegen::compile_for`) into `lib/` .so
-        files (see below), never the host's.
-- [ ] Runtime compat (`blockloom-runtime`, one `cfg(target_os =
-      "android")` pass like the wasm one, no behavior changes):
-  - `Launch::Android` like `Launch::Web`: pack and game files from the APK
-        (asset-reader path, never `std::fs` beside a binary), synthetic
-        `Load`/`Start`, no stdin bridge, no process exit, saves to the app
-        data dir, probe bakes ship pre-baked and are never written at
-        runtime, SDR only, no Solari, BC6H bakes decode where the GPU cannot
-        sample BC (already the web rule).
-  - Lifecycle through Bevy/winit suspend/resume: pause strands like `pause
-        game` (world freezes, UI strands keep the wall clock), handle
-        resize/orientation, route the back button through the UI first (a
-        modal swallows it, like clicks) and only then reach world blocks as
-        an event. The soft keyboard drives text inputs; safe-area insets feed
-        the Phase 2 UI layout.
-  - Touch and gamepad are Bevy's own mobile input (multitouch comes from
-        Phase 2 already); no second input stack.
-- [ ] Scripts and native logic on Android: each script compiles to
-      `libscript_<crate>.so` for the Android triple against the same ABI and
-      `export!` entry points (linker from the installed NDK, not the host's),
-      packaged under the APK's `lib/arm64-v8a/` (or `x86_64/`) since Android
-      only loads app lib dirs, and opened by name at world build. A script
-      that cannot build for the target fails the build with rustc's error,
-      the same as cross-desktop and wasm. Codegen logic ships as one more
-      .so on the same path with the VM as fallback.
+- [x] Desktop export to APK and upload-signed AAB, arm64-v8a and x86_64.
+      See [Android and Google Play](docs/android-play.md) for setup, app
+      signing, device tests and Play Console steps.
+- [x] Google Play release checks, split generation and install, native symbols,
+      adaptive launcher icons, install-time media packs and an optional helper
+      for updates to the internal test track.
+- [ ] Verify shipped editor installations on all three desktop OSes and
+      exercise the signed app on physical 16 KB devices and in Play testing.
+- [x] App settings and Hub tools. SDK and NDK paths, license review and
+      explicit acceptance, JDK 25, Rust targets, cmdline-tools, platform 36,
+      build-tools 36.0.0, platform-tools and NDK r27. The editor can install
+      bundletool and the matching player archive on demand.
+- [x] Device and emulator selection by ABI with API level and page size.
+      Android 16 with 16 KB pages is an optional test image on x86_64.
+- [x] Android player and build targets. Blockloom starts from packaged
+      assets, keeps app-private saves, handles suspend, safe areas, touch,
+      gamepads and soft keyboard, and uses SDR. Native Rust scripts and
+      compiled block logic ship in the ABI-specific library directories.
+      Rust game systems, C guests, prebuilt core modules and portable plugins
+      load from the signed game assets.
+- [x] Prepare and check local Play phone listing files, capture gameplay
+      on a selected device, export upload certificate and fingerprint.
 - [x] Signing and the dev loop:
   - A debug keystore is auto-created with `keytool` on the first Android
         build (data dir, clearly debug-only); release signing takes a
@@ -1686,20 +1611,14 @@ Phased by dependency and value per cost. Each phase unblocks the next.
         Done: `ensure_debug_keystore` on first build; `AndroidSettings`
         carries the keystore path plus alias; `resolve_signing` reads each
         password from the typed args, the env, then the OS keyring
-        (`android_keyring`: macOS Keychain through `security`, Linux Secret
-        Service through `secret-tool`, no new crates; Windows reads as
-        unavailable in v1). The Build dialog's remember checkbox (or
+        (macOS Keychain, Windows Credential Manager or Linux Secret
+        Service through `secret-tool`). The Build dialog's remember checkbox (or
         `rememberPasswords` headless) keeps passwords that just signed in
         the keyring for the next build, with status rows, a Forget button
         and `android-forget-passwords`; `create-key` offers the same.
-  - The Build dialog gains Install on connected device (behind `adb
-        devices` from the installed platform-tools): `adb install -r` plus
-        `am start`, with logcat streaming the run log back into RunLog. An
-        emulator counts as a device on the x86_64 row.
-        Done: `android_install` plus launch with the buffer cleared, then a
-        2 s `android_logcat_tail` poll that dumps, clears and appends every
-        line to the RunLog (markers as `say`, panics as `error`); emulators
-        list as devices on either row.
+  - Find test devices and install an APK or the matching Play splits.
+    Check two frame markers from the game process. Devices also streams
+    new logcat lines to the RunLog without clearing the device log.
 - [x] Devices tab speed: embedded emulators boot with the host GPU
       (`-gpu host`), more cores/RAM, a log and a failure report; the screen
       is a pushed stream (emulator gRPC, else one `screencap` loop) with
@@ -1708,29 +1627,19 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       (`screencap -p` is PNG-compress-bound on the device), arm64 AVDs for
       Apple silicon and arm64 Linux hosts, an Android Studio style
       `-grpc-use-token` handshake.
-- [ ] Branding and manifest (`distribution.rs` neighborhood):
+- [x] Branding and manifest (`distribution.rs` neighborhood):
   - Adaptive icons generated from the project icon (foreground plus
         background plus monochrome, through the existing `Icons` pipeline),
         app label from the project name, `applicationId` defaulting to
         `com.blockloom.game.<sanitized id>` and overridable in Project
         settings, versionCode/versionName rows, minSdk 29 with the targetSdk
-        pinned beside the NDK pin. No permissions in v1 (no INTERNET, no
-        VIBRATE): a game that needs none declares none.
-- [ ] Tooling and tests:
-  - `just android-check` (SDK/NDK/JDK/Rust-target probe, no device needed),
-        `just android-build <project> [out]` (through the shell like
-        `web-build`), `just android-install` (adb install plus launch). CI
-        runs `cargo check -p blockloom-runtime --target
-        aarch64-linux-android` once the NDK linker exists there, check-only
-        without linking until then.
-  - A smoke test beside `web-smoke`: install on an emulator or a connected
-        device, launch, watch logcat for the world-built marker and actor
-        movement, fail on Rust panics. Unit tests for manifest/template
-        substitution, applicationId sanitize, `targets()` Android notes, and
-        the app-config round trip.
-- [ ] Not in v1, by decision: no editor on the device; no AAB or store
-      upload automation (signed APK file only); no 32-bit targets; no ray
-      tracing, HDR output or EXR capture on Android.
+        pinned beside the NDK pin. Only multiplayer opts into INTERNET.
+- [x] Check and install the Android toolchain, build players and games,
+      verify signed exports and smoke-test the game on a selected device.
+      See `just android-players`, `just android-release-test` and
+      `just android-smoke`.
+- Outside this phase are the on-device editor, 32-bit targets, ray tracing,
+  HDR output and EXR capture on Android.
 
 ### Phase 6.6 - UWP / Microsoft Store for Windows (player only, do between Phase 6 and Phase 7)
 
@@ -1853,7 +1762,7 @@ Phased by dependency and value per cost. Each phase unblocks the next.
 - [ ] Multiplayer: headless server, replication, lobbies, rollback (`docs/multiplayer-and-embedded-server-plan.md`):
     - [x] Phase 0, transport spike: `blockloom-net` (Quiche, pinned self-signed identity, Retry, streams, datagrams, seeded loss/delay harness) and the findings in `docs/multiplayer-phase0.md` (extraction inventory, reporter domains, clock facts, decisions needed).
     - [x] `tokio-quiche` spike (dev-only test): works, not adopted; raw `poll()` driver stays (`docs/multiplayer-phase0.md` 1.1). Retry-skip-with-token is not possible at the QUIC layer; adaptive Retry proposed.
-    - [ ] Phase 0 leftovers: Windows/macOS/Android Quiche builds, VM and sensing baselines against the built player (needs a GPU).
+    - [ ] Phase 0 leftovers: Windows/macOS Quiche builds, VM and sensing baselines against the built player (needs a GPU).
     - [ ] Phase 1: private authoritative simulation:
         - [x] Clocks: `wall` is real time (`Engine::wall_time`), run clocks use `elapsed_secs_f64`.
         - [x] Contacts relayed on the fixed tick (the physics work's `contacts.rs`: `track_contacts` per step, `world::deliver_contacts` at the next tick).
@@ -1861,9 +1770,11 @@ Phased by dependency and value per cost. Each phase unblocks the next.
         - [x] `VolumeEye`: volumes weighed at a named actor or point instead of the camera.
         - [x] Split `rebuild_world`/`apply_lifetimes` (simulation spawn vs visuals through `PendingLook`/`realize_looks`), `rebuild_world` registered by the simulation, actor senses sampled on the tick, virtual-delta cap (`catchup.rs`). A headless world rebuilds itself with no image or material stores.
         - [ ] Own fixed-step accumulator (still Bevy's), `pump_editor` and the environment blend still in presentation's `Update`, `engine.project` reads not yet on `SceneDocument`.
-    - [ ] Phases 2 to 6 as in the plan (players and authoring, LAN and late join, prediction and dedicated server, plugin/save scope, browser and internet).
+    - [x] Native desktop and Android LAN players, game and editor controls, invites, discovery, late join, input prediction, source compatibility checks and a dedicated host (`docs/multiplayer-lan.md`).
+    - [x] Public HUD changes on late join, scene-bound effects, live tilemap edits and local plugin presentation on playing guests.
+    - [ ] Remaining replication and plugin/save scope, browser clients, rendezvous and relays.
     - [x] Guest movement prediction (study 092, `docs/multiplayer-lan.md`). The guest predicts its own player motor with per-seat input acknowledgements, rewind and replay. LAN schema 6 adds per-tick motion datagrams for other actors, three ticks of interpolation delay and up to six ticks of extrapolation. The loopback oracle checks the co-op walk under loss, delay and jitter.
-- [ ] Deploy: Web/WASM (see Phase 8 player and Phase 9 editor), Android signing (see Phase 6.5), Windows Store signing (see Phase 6.6), iOS signing, console path, auto-updater/DLC/addressables.
+- [ ] Deploy: Web/WASM (see Phase 8 player and Phase 9 editor), Windows Store signing (see Phase 6.6), iOS signing, console path, auto-updater/DLC/addressables.
 - [ ] Ecosystem: analytics/crash, achievements/IAP hooks, asset store, collab/VCS, docs/LTS.
 - [ ] Plugin platform (`docs/plugin-system-and-voxel-plan.md`; decisions in `docs/plugin-adr-0001.md`):
     - [x] Phase 0/1: api and host crates, manifests, resolver, lock file, immutable cache, transactional install/rollback/sync/gc, folder registries, C ABI v1 with measured call cost, sealed proof package.

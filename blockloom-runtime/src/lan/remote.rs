@@ -14,6 +14,7 @@ use blockloom_net::ClientOptions;
 use blockloom_net::game::{ActionInput, InputSample, Invite, LanClient, ViewInput};
 use blockloom_protocol::EditorMessage;
 use std::collections::BTreeMap;
+#[cfg(not(target_os = "android"))]
 use std::sync::OnceLock;
 
 /// The host this process joins instead of running its own server.
@@ -22,13 +23,95 @@ pub struct JoinTarget {
     pub trusted: String,
 }
 
+/// A playable join always checks the local game. Only a viewer can use a hash alone.
+#[cfg(not(target_os = "android"))]
+pub fn launch(args: &[String]) -> Result<Option<crate::player::Launch>, String> {
+    use crate::player::Launch;
+    use std::io::Read;
+    let flag = |name: &str| -> Result<Option<&String>, String> {
+        args.iter()
+            .position(|a| a == name)
+            .map(|i| {
+                args.get(i + 1)
+                    .filter(|s| !s.starts_with("--"))
+                    .ok_or_else(|| format!("Missing value: supply an argument for {name}"))
+            })
+            .transpose()
+    };
+    let invite = match (flag("--join")?, flag("--join-file")?) {
+        (None, Some(path)) => {
+            let mut text = String::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(513).read_to_string(&mut text))
+                .map_err(|e| format!("Cannot read the invite ({e}): check --join-file"))?;
+            if text.len() > 512 {
+                return Err("Invalid invite: use the current server invite file".into());
+            }
+            text.trim().to_string()
+        }
+        (Some(invite), None) => invite.trim().to_string(),
+        _ => return Err("Choose one invite: pass --join-file or --join".into()),
+    };
+    let trusted = flag("--trusted-build")?;
+    let game = flag("--game")?
+        .map(std::path::PathBuf::from)
+        .or_else(blockloom_core::pack::beside_exe);
+    if args.iter().any(|a| a == "--spectate") || game.is_none() {
+        super::guest::run(
+            &invite,
+            trusted.ok_or(
+                "Missing spectator hash: pass --trusted-build or supply a game with --game",
+            )?,
+            game.as_deref(),
+        )?;
+        return Ok(None);
+    }
+    let path = game.unwrap();
+    let mut launch =
+        Launch::from_args(["--play".into(), path.to_string_lossy().into_owned()].into_iter());
+    let Launch::Player { pack, .. } = &mut launch else {
+        return Err("No local game: check --game".into());
+    };
+    pack.project.active_scene = pack.project.boot_scene_id();
+    let target = target_for(&pack.project, invite, trusted.map(String::as_str))?;
+    set_join(target);
+    Ok(Some(launch))
+}
+
+#[cfg(not(target_os = "android"))]
+fn target_for(
+    project: &blockloom_core::project::Project,
+    invite: String,
+    trusted: Option<&str>,
+) -> Result<JoinTarget, String> {
+    if !project.multiplayer.enabled {
+        return Err("Multiplayer is disabled: install a game with multiplayer enabled".into());
+    }
+    let local = super::content_hash(project);
+    if Invite::decode(&invite)?.build != local
+        || trusted
+            .map(decode_hash)
+            .transpose()?
+            .is_some_and(|expected| expected != local)
+    {
+        return Err("Game versions differ: install the same game as the host".into());
+    }
+    Ok(JoinTarget {
+        invite,
+        trusted: local.iter().map(|byte| format!("{byte:02x}")).collect(),
+    })
+}
+
+#[cfg(not(target_os = "android"))]
 static JOIN: OnceLock<JoinTarget> = OnceLock::new();
 
 /// Makes this process's world a client of the host `invite` names.
+#[cfg(not(target_os = "android"))]
 pub fn set_join(target: JoinTarget) {
     let _ = JOIN.set(target);
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn join_target() -> Option<&'static JoinTarget> {
     JOIN.get()
 }
@@ -38,6 +121,7 @@ pub struct RemoteServer {
     motion: motion::Motion,
     failed: Option<String>,
     seen: u64,
+    epoch: Option<u64>,
     /// The newest tick whose effects arrived.
     effects_tick: u64,
     /// This world's fixed ticks of input sent, numbered from 1.
@@ -59,6 +143,7 @@ impl RemoteServer {
             motion: Default::default(),
             failed: None,
             seen: 0,
+            epoch: None,
             effects_tick: 0,
             input_tick: 0,
         })
@@ -103,7 +188,7 @@ pub fn own_actions(sensors: &blockloom_core::sense::Sensors) -> BTreeMap<String,
     sensors
         .actions
         .iter()
-        .filter(|(name, _)| !is_player_copy(name))
+        .filter(|(name, _)| !blockloom_core::multiplayer::players::is_player_copy(name))
         .take(blockloom_net::game::MAX_INPUTS)
         .filter(|(name, _)| !name.is_empty() && name.len() <= blockloom_net::game::MAX_INPUT_NAME)
         .map(|(name, a)| {
@@ -129,12 +214,6 @@ pub fn own_actions(sensors: &blockloom_core::sense::Sensors) -> BTreeMap<String,
         .collect()
 }
 
-/// `Jump P2` and the like: another local player's copy.
-fn is_player_copy(name: &str) -> bool {
-    name.rsplit_once(" P")
-        .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-}
-
 fn pose_of(state: &blockloom_net::game::ActorState) -> ActorPose {
     ActorPose {
         id: state.id.clone(),
@@ -143,7 +222,17 @@ fn pose_of(state: &blockloom_net::game::ActorState) -> ActorPose {
     }
 }
 
+impl Drop for RemoteServer {
+    fn drop(&mut self) {
+        self.client.leave();
+    }
+}
+
 impl ServerLink for RemoteServer {
+    fn snapshot(&self) -> Option<&blockloom_net::game::Snapshot> {
+        self.client.state()
+    }
+
     fn ticks(&mut self) -> Vec<ServerTick> {
         if self.failed.is_some() {
             return Vec::new();
@@ -153,9 +242,23 @@ impl ServerLink for RemoteServer {
             return Vec::new();
         }
         let mut ticks = Vec::new();
+        // Swap the interface before applying any of the new room's effects.
+        // A coalesced snapshot can lag those effects and omit its roster.
+        if let Some(state) = self.client.state()
+            && self.epoch != Some(state.epoch)
+        {
+            self.epoch = Some(state.epoch);
+            self.effects_tick = 0;
+            ticks.push(ServerTick {
+                scene: Some(state.scene.clone()),
+                tick: state.tick,
+                ..Default::default()
+            });
+        }
         for (tick, bytes) in self.client.take_effects() {
-            match serde_json::from_slice(&bytes) {
-                Ok(effects) => {
+            match serde_json::from_slice::<Vec<blockloom_core::vm::Effect>>(&bytes) {
+                Ok(mut effects) => {
+                    effects.retain(crate::server::for_guests);
                     self.effects_tick = self.effects_tick.max(tick);
                     ticks.push(ServerTick {
                         tick,
@@ -182,14 +285,19 @@ impl ServerLink for RemoteServer {
             let mut poses: Vec<ActorPose> = state.actors.values().map(pose_of).collect();
             poses.sort_by(|a, b| a.id.cmp(&b.id));
             // A snapshot older than effects already taken would undo them.
-            let roster = (state.tick >= self.effects_tick).then(|| Roster {
-                scene: state.scene.clone(),
-                actors: state
-                    .actors
-                    .values()
-                    .map(|a| (a.id.clone(), a.template.clone()))
-                    .collect(),
-            });
+            let roster = if state.tick < self.effects_tick {
+                None
+            } else {
+                match Roster::read(state) {
+                    Ok(roster) => Some(roster),
+                    Err(error) => {
+                        self.failed = Some(format!(
+                            "Invalid actor roster ({error}): check that both players use the same build."
+                        ));
+                        return Vec::new();
+                    }
+                }
+            };
             let seat = self.client.seat().map(|seat| {
                 let mut ack = SeatAck {
                     epoch: state.epoch,
@@ -281,6 +389,9 @@ impl ServerLink for RemoteServer {
     fn seat(&self) -> u8 {
         self.client.seat().unwrap_or(0)
     }
+    fn joining(&self) -> bool {
+        self.client.seat().is_none()
+    }
 
     fn remote(&self) -> bool {
         true
@@ -294,6 +405,27 @@ impl ServerLink for RemoteServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn local_play_cannot_trust_an_invite_over_the_installed_pack() {
+        let mut project =
+            blockloom_core::project::Project::starter("local", blockloom_core::scene::Mode::TwoD);
+        project.multiplayer.enabled = true;
+        let hash = crate::lan::content_hash(&project)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let invite = format!(
+            "blockloom-lan/1|127.0.0.1:7777|{}|{}|{hash}",
+            "01".repeat(32),
+            "02".repeat(32)
+        );
+        assert!(target_for(&project, invite.clone(), None).is_ok());
+        assert!(target_for(&project, invite.clone(), Some(&"00".repeat(32))).is_err());
+        project.name.push('!');
+        assert!(target_for(&project, invite, Some(&hash)).is_err());
+    }
 
     #[test]
     fn a_guest_sends_only_its_own_actions_and_clamps_them() {
@@ -604,13 +736,13 @@ mod tests {
         drop(editor);
     }
 
-    /// Clones the host made before the guest joined show up on the guest.
     #[test]
-    fn a_late_guest_gets_the_clones_it_missed() {
+    fn a_late_guest_recovers_created_actors_clones_parenting_and_speech() {
         use crate::engine::{ActorId, Engine};
         use blockloom_core::blocks::{Instruction, InstructionKind, Strand};
         use blockloom_core::project::{Actor, Project};
         use blockloom_core::scene::{Mode, Visual};
+        use blockloom_core::value::Value;
         use std::time::{Duration, Instant};
 
         let mut actor = Actor::new(
@@ -620,6 +752,9 @@ mod tests {
                 size: [10.0, 10.0],
             },
         );
+        let actor_id = actor.id.clone();
+        let root = Actor::blank("Platform", Mode::TwoD);
+        let root_id = root.id.clone();
         actor.graph.strands = vec![Strand::with_instructions(
             0,
             0,
@@ -628,15 +763,43 @@ mod tests {
                 Instruction::new(InstructionKind::CreateClone {
                     of: "myself".into(),
                 }),
+                Instruction::new(InstructionKind::CreateActor {
+                    name: Value::text("Bonus"),
+                    x: Value::number(83.0),
+                    y: Value::number(27.0),
+                    z: Value::number(0.0),
+                }),
+                Instruction::new(InstructionKind::SetParent {
+                    parent: Value::text("Platform"),
+                }),
+                Instruction::new(InstructionKind::AttachComponent {
+                    component: "Emitter".into(),
+                }),
+                Instruction::new(InstructionKind::Say {
+                    text: Value::text("Ready"),
+                }),
             ],
         )]
         .into_iter()
         .map(std::sync::Arc::new)
         .collect();
         let mut project = Project::starter("late", Mode::TwoD);
-        project.actors = vec![actor];
+        project.actors = vec![actor, root];
         project.multiplayer.enabled = true;
-        let (mut host, remote) = host_with_lan(&project);
+        let (mut host, _, target) = open_host(&project);
+        for _ in 0..8 {
+            host.update();
+        }
+        let bonus = host
+            .world()
+            .non_send::<Engine>()
+            .spawned
+            .values()
+            .find(|actor| actor.name == "Bonus")
+            .unwrap()
+            .id
+            .clone();
+        let remote = RemoteServer::connect(&target).unwrap();
 
         let (_e, incoming) = std::sync::mpsc::channel();
         let mut engine = Engine::new(incoming, Mode::TwoD);
@@ -648,18 +811,36 @@ mod tests {
             q.iter(app.world()).count()
         };
         let end = Instant::now() + Duration::from_secs(20);
-        while count(&mut guest) < 2 {
+        while count(&mut guest) < 4
+            || !guest
+                .world()
+                .non_send::<Engine>()
+                .attached
+                .holds(&actor_id, "Emitter")
+        {
             guest.update();
             host.update();
             std::thread::sleep(Duration::from_millis(2));
-            assert!(Instant::now() < end, "the clone never reached the guest");
+            assert!(Instant::now() < end, "the late guest never caught up");
         }
-        assert_eq!(count(&mut host), 2);
+        assert_eq!(count(&mut host), 4);
         for _ in 0..30 {
             guest.update();
             host.update();
         }
-        assert_eq!(count(&mut guest), 2, "made once");
+        assert_eq!(count(&mut guest), 4, "made once");
+        let e = guest.world().non_send::<Engine>();
+        assert_eq!(e.speech[&actor_id], "Ready");
+        assert_eq!(e.parents[&actor_id], root_id);
+        assert_eq!(e.spawned[&bonus].name, "Bonus");
+        assert_eq!(
+            guest
+                .world()
+                .get::<Transform>(e.entities[&bonus])
+                .unwrap()
+                .translation,
+            Vec3::new(83.0, 27.0, 0.0)
+        );
     }
 
     /// The LAN co-op template: a guest's Move drives Player 2 on the host,
@@ -667,13 +848,241 @@ mod tests {
     /// it would on its own machine: motors live in thread-local state.
     #[test]
     fn the_co_op_template_gives_a_guest_player_two() {
-        use crate::engine::{ActorId, Engine};
-        use crate::server::Following;
+        play_co_op(blockloom_core::scene::Mode::TwoD);
+    }
+
+    #[test]
+    fn a_guest_plays_the_three_dimensional_co_op_sample() {
+        play_co_op(blockloom_core::scene::Mode::ThreeD);
+    }
+
+    #[test]
+    fn a_late_guest_receives_the_hud_and_painted_tiles_in_each_scene() {
+        use crate::engine::Engine;
+        use crate::simulation::SimStep;
+        use blockloom_core::blocks::{Instruction, InstructionKind, Strand};
+        use blockloom_core::project::{Actor, Project};
         use blockloom_core::scene::Mode;
+        use blockloom_core::ui::UiAnchor;
+        use blockloom_core::value::Value;
         use std::time::{Duration, Instant};
 
-        let project =
-            blockloom_core::physics::sample::build("lan-co-op", "Co-op", Mode::TwoD).unwrap();
+        let mut project = Project::starter("hud", Mode::TwoD);
+        let first = project.active_scene.clone();
+        let second = project.add_scene("Arena", Some(Mode::TwoD));
+        for (scene, text, tile) in [(&first, "Welcome", 1), (&second, "Ready", 2)] {
+            let mut hud = Actor::blank("HUD", Mode::TwoD);
+            let mut map = blockloom_core::material::Tilemap {
+                sheet_columns: 4,
+                ..Default::default()
+            };
+            map.resize(1, 1);
+            let wall = Actor::new(
+                "Wall",
+                blockloom_core::scene::Visual::Tilemap { tilemap: map },
+            );
+            hud.graph.push_strand(Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenSceneStarts),
+                    Instruction::new(InstructionKind::PaintTile {
+                        map: Value::text("Wall"),
+                        tile: Value::number(f64::from(tile)),
+                        x: Value::number(0.0),
+                        y: Value::number(0.0),
+                        z: Value::number(0.0),
+                    }),
+                    Instruction::new(InstructionKind::ShowLabel {
+                        element: Value::text("status"),
+                        text: Value::text(text),
+                        anchor: UiAnchor::Center,
+                        x: Value::number(0.0),
+                        y: Value::number(0.0),
+                        width: Value::number(200.0),
+                        height: Value::number(40.0),
+                        parent: Value::text(""),
+                    }),
+                ],
+            ));
+            project.scene_mut(scene).unwrap().actors = vec![hud, wall];
+        }
+        project.set_active_scene(&first).unwrap();
+        project.multiplayer.enabled = true;
+        let (mut host, _, target) = open_host_with(
+            &project,
+            blockloom_net::Impairment {
+                delay: Duration::from_millis(15),
+                jitter: Duration::from_millis(4),
+                loss: 0.01,
+                ..Default::default()
+            },
+        );
+        for _ in 0..12 {
+            host.update();
+        }
+        let (_editor, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::TwoD);
+        engine.project = project;
+        engine.vm.load(&engine.project);
+        let mut guest = crate::simulation::headless(engine, Mode::TwoD, true);
+        guest.add_systems(
+            FixedUpdate,
+            crate::overlay::apply_ui_effects
+                .in_set(crate::simulation::EffectReaders)
+                .after(SimStep::PluginFixed)
+                .before(SimStep::SavedData),
+        );
+        crate::server::follow(&mut guest, RemoteServer::connect(&target).unwrap());
+        for (scene, expected, tile) in [(&first, "Welcome", 1), (&second, "Ready", 2)] {
+            let end = Instant::now() + Duration::from_secs(12);
+            loop {
+                host.update();
+                guest.update();
+                let hud = guest.world().resource::<crate::ui::UiManager>().senses();
+                let painted = guest
+                    .world()
+                    .resource::<crate::tiles::Level>()
+                    .maps
+                    .values()
+                    .any(|map| map.tile_at(0, 0) == Some(tile));
+                if hud
+                    .get("status")
+                    .is_some_and(|s| s.text == expected && s.shown)
+                    && painted
+                {
+                    assert_eq!(
+                        &guest.world().non_send::<Engine>().project.active_scene,
+                        scene
+                    );
+                    let source = host.world().resource::<crate::ui::UiManager>().senses();
+                    assert_eq!(source["status"].text, expected);
+                    break;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "expected HUD {expected}, has label {}, painted {painted}",
+                    hud.contains_key("status")
+                );
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            if scene == &first {
+                let mut e = host.world_mut().non_send_mut::<Engine>();
+                crate::world::request_scene_switch(&mut e, "", "Arena", "none", &mut Vec::new());
+            }
+        }
+    }
+
+    #[test]
+    fn guests_keep_their_seats_across_scenes_without_a_second_join() {
+        use crate::engine::Engine;
+        use blockloom_core::{physics::sample, scene::Mode};
+        use blockloom_net::game::{Invite, LanClient};
+        use std::time::{Duration, Instant};
+        let mut project = sample::build("lan-co-op", "Rooms", Mode::TwoD).unwrap();
+        project.multiplayer.announce = false;
+        let first = project.active_scene.clone();
+        let arena = project.duplicate_scene(&first).unwrap();
+        project.active_scene_mut().name = "Arena".into();
+        project.set_active_scene(&first).unwrap();
+        let (mut host, _editor, target) = open_host(&project);
+        let mut guest = LanClient::connect(
+            Invite::decode(&target.invite).unwrap(),
+            decode_hash(&target.trusted).unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(15);
+        let mut requested = false;
+        loop {
+            host.update();
+            guest.poll().unwrap();
+            assert!(Instant::now() < end, "guest did not reach the new scene");
+            let Some(state) = guest.state() else { continue };
+            if !requested {
+                let mut e = host.world_mut().non_send_mut::<Engine>();
+                crate::world::request_scene_switch(&mut e, "", "Arena", "none", &mut Vec::new());
+                requested = true;
+                continue;
+            }
+            if state.scene == "Arena" {
+                assert_eq!(guest.seat(), Some(1));
+                let e = host.world().non_send::<Engine>();
+                assert_eq!(e.project.active_scene, arena);
+                for (name, expected) in [("Player", true), ("Player 2", true), ("Player 3", false)]
+                {
+                    let actor = e.project.actors.iter().find(|a| a.name == name).unwrap();
+                    assert_eq!(state.actors[&actor.id].visible, expected, "{name}");
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn generated_player_activates_and_releases_its_controller_with_the_seat() {
+        use crate::engine::Engine;
+        use blockloom_core::{multiplayer::players, physics::controller, scene::Mode};
+        use blockloom_net::game::{Invite, LanClient};
+        use std::time::{Duration, Instant};
+        assert_eq!(players::MAX_ACTIONS, blockloom_net::game::MAX_INPUTS);
+        assert_eq!(
+            players::MAX_ACTION_NAME,
+            blockloom_net::game::MAX_INPUT_NAME
+        );
+        let mut project =
+            blockloom_core::physics::sample::build("top-down", "Two", Mode::TwoD).unwrap();
+        project.multiplayer.enabled = true;
+        let id = players::add_player(&mut project, 2).unwrap();
+        let (mut host, editor, target) = open_host(&project);
+        let active = |host: &App| {
+            let e = host.world().non_send::<Engine>();
+            let body = controller::spec_of(&id).unwrap().enabled;
+            let shown =
+                *host.world().get::<Visibility>(e.entities[&id]).unwrap() != Visibility::Hidden;
+            (body, shown)
+        };
+        let end = Instant::now() + Duration::from_secs(15);
+        while active(&host) != (false, false) {
+            host.update();
+            assert!(Instant::now() < end, "unused player stayed active");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut guest = LanClient::connect(
+            Invite::decode(&target.invite).unwrap(),
+            decode_hash(&target.trusted).unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        while active(&host) != (true, true) {
+            host.update();
+            guest.poll().unwrap();
+            assert!(
+                Instant::now() < end,
+                "waiting for guest {:?}",
+                active(&host)
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let guest_id = crate::lan::status(host.world().non_send::<Engine>()).guests[0];
+        editor
+            .send(EditorMessage::KickGuest { id: guest_id })
+            .unwrap();
+        while active(&host) != (false, false) {
+            host.update();
+            let _ = guest.poll();
+            assert!(Instant::now() < end, "guest did not release its seat");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn play_co_op(mode: blockloom_core::scene::Mode) {
+        use crate::engine::{ActorId, Engine};
+        use crate::server::Following;
+        use std::time::{Duration, Instant};
+
+        let project = blockloom_core::physics::sample::build("lan-co-op", "Co-op", mode).unwrap();
         let two = project
             .actors
             .iter()
@@ -684,9 +1093,9 @@ mod tests {
         let (_host, target) = host_thread(&project);
         let remote = RemoteServer::connect(&target).unwrap();
         let (_e, incoming) = std::sync::mpsc::channel();
-        let mut engine = Engine::new(incoming, Mode::TwoD);
+        let mut engine = Engine::new(incoming, mode);
         engine.project = project;
-        let mut guest = crate::simulation::headless(engine, Mode::TwoD, true);
+        let mut guest = crate::simulation::headless(engine, mode, true);
         crate::server::follow(&mut guest, remote);
         let pose = |app: &mut App| {
             let mut q = app
@@ -716,7 +1125,7 @@ mod tests {
             }
             assert!(Instant::now() < end, "player 2 never showed");
         };
-        let moved = |x: f32| x > start + 30.0;
+        let moved = |x: f32| x > start + 0.5 * mode.units_per_metre();
         loop {
             let mut sensors = blockloom_core::sense::Sensors::default();
             sensors.actions.insert(

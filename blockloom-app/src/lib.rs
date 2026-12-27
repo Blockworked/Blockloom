@@ -21,6 +21,7 @@ pub mod shell;
 mod state;
 mod stream;
 
+pub use blockloom_collab::lan::lan_address;
 pub use runtime::EmbeddedRuntime;
 
 use crate::state::{AppState, SharedState, state_dto};

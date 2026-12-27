@@ -28,9 +28,20 @@ enum Request {
     Targets,
     Keyring,
     Forget,
+    CreateKey,
+    SaveKey,
+    SaveRelease,
     Start,
     Poll,
     Cancel,
+}
+
+enum Delivery {
+    Find,
+    Install(String),
+    Prepare,
+    Check,
+    Capture(String),
 }
 
 #[derive(Default)]
@@ -48,7 +59,13 @@ struct Output {
     binary: PathBuf,
     archive: PathBuf,
     #[serde(default)]
+    application_id: String,
+    #[serde(default)]
     size: u64,
+    #[serde(default)]
+    play: Option<android::play::Summary>,
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 impl Job {
@@ -105,6 +122,33 @@ struct Signing {
     status: Option<android::KeyringStatus>,
 }
 
+struct Release {
+    id: Input,
+    code: Input,
+    name: Input,
+    editing: bool,
+    saving: Option<android::AndroidSettings>,
+}
+
+fn release_settings(
+    current: &android::AndroidSettings,
+    id: &str,
+    code: &str,
+    name: &str,
+) -> Result<android::AndroidSettings, String> {
+    let release = android::AndroidSettings {
+        application_id: id.trim().into(),
+        version_code: code.trim().parse().unwrap_or(0),
+        version_name: name.trim().into(),
+        ..current.clone()
+    };
+    android::play::check_release(&release)?;
+    if release.version_name.is_empty() {
+        return Err("Missing version name: enter a version such as 1.0.0".into());
+    }
+    Ok(release)
+}
+
 impl Signing {
     fn take_passwords(&self, args: &mut Value, cx: &mut App) {
         for (input, name) in [(&self.store, "storePass"), (&self.key, "keyPass")] {
@@ -132,10 +176,25 @@ pub(super) struct BuildForm {
     folder: Input,
     fast: Input,
     hdr: Input,
+    dedicated: Input,
+    multiplayer: bool,
+    play: Input,
+    play_x64: Input,
+    play_asset_packs: Input,
+    new_key: Input,
+    new_alias: Input,
+    new_password: Input,
+    new_confirm: Input,
+    new_remember: Input,
+    android: android::AndroidSettings,
+    release: Release,
     signing: Option<Signing>,
     job: Option<Job>,
     poll: Option<Task<()>>,
     output: Option<Output>,
+    devices: Vec<android::Device>,
+    testing: bool,
+    device_note: String,
     error: String,
 }
 
@@ -196,6 +255,65 @@ impl BuildForm {
             24.,
         );
         let hdr = input(check("HDR rendering and output"), "HDR", width, 24.);
+        let dedicated = input(
+            check("Build a dedicated server"),
+            "Dedicated server",
+            width,
+            24.,
+        );
+        let play = input(
+            check("Google Play App Bundle (.aab)"),
+            "Google Play App Bundle",
+            width,
+            24.,
+        );
+        let play_asset_packs = input(
+            check("Install art and audio in Play asset packs"),
+            "Play asset packs",
+            width,
+            24.,
+        );
+        let play_x64 = input(
+            check("Include x86_64 for emulator testing"),
+            "Include x86_64",
+            width,
+            24.,
+        );
+        let android: android::AndroidSettings =
+            serde_json::from_value(state["project"]["android"].clone()).unwrap_or_default();
+        let half = (width - 8.) / 2.;
+        let release = Release {
+            id: input(
+                field(&android.application_id, false),
+                "Application ID",
+                width,
+                34.,
+            ),
+            code: input(
+                field(&android.version_code_or_default().to_string(), false),
+                "Version code",
+                half,
+                34.,
+            ),
+            name: input(
+                field(&android.version_name_or_default(), false),
+                "Version name",
+                half,
+                34.,
+            ),
+            editing: android::play::check_release(&android).is_err(),
+            saving: None,
+        };
+        let new_key = input(field("", false), "New keystore file", width - 104., 34.);
+        let new_alias = input(field("upload", false), "Upload key alias", width, 34.);
+        let new_password = input(field("", true), "New password", width, 34.);
+        let new_remember = input(
+            check("Remember passwords in the system keyring"),
+            "Remember passwords",
+            width,
+            24.,
+        );
+        let new_confirm = input(field("", true), "Confirm password", width, 34.);
         let signing = state["project"]["android"]["keystore"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -218,6 +336,10 @@ impl BuildForm {
                 ),
                 status: None,
             });
+        cx.subscribe(&dedicated, |_, _, _: &ControlEvent, cx| cx.notify())
+            .detach();
+        cx.subscribe(&play, |_, _, _: &ControlEvent, cx| cx.notify())
+            .detach();
         cx.subscribe(&platform, |this, _, event: &ControlEvent, cx| {
             if let ControlEvent::Selected(i) = event
                 && !this.busy()
@@ -242,10 +364,25 @@ impl BuildForm {
             folder,
             fast,
             hdr,
+            dedicated,
+            multiplayer: state["project"]["multiplayer"]["enabled"] == true,
+            play,
+            play_x64,
+            play_asset_packs,
+            new_key,
+            new_alias,
+            new_password,
+            new_confirm,
+            new_remember,
+            android,
+            release,
             signing,
             job: None,
             poll: None,
             output: None,
+            devices: Vec::new(),
+            testing: false,
+            device_note: String::new(),
             error: String::new(),
         };
         form.send(Request::Targets, json!({}));
@@ -254,6 +391,14 @@ impl BuildForm {
 
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+            || self.testing
+            || matches!(
+                self.pending,
+                Some((
+                    _,
+                    Request::CreateKey | Request::SaveKey | Request::SaveRelease
+                ))
+            )
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -288,6 +433,8 @@ impl BuildForm {
         });
         let desktop = !android::is_android(&t.triple) && !script::is_web(&t.triple);
         for (input, enabled, checked) in [
+            (&self.play, t.triple == android::ARM64_TRIPLE, false),
+            (&self.dedicated, t.host && self.multiplayer, false),
             (&self.fast, t.fast_ready, t.fast_ready),
             (&self.hdr, desktop, t.hdr),
         ] {
@@ -312,6 +459,8 @@ impl BuildForm {
             Request::Targets => "list_build_targets",
             Request::Keyring => "android_keyring_status",
             Request::Forget => "android_forget_passwords",
+            Request::CreateKey => "android_create_keystore",
+            Request::SaveKey | Request::SaveRelease => "set_android_settings",
             Request::Start => "start_build_game",
             Request::Poll => "build_job_status",
             Request::Cancel => "cancel_build_job",
@@ -329,12 +478,27 @@ impl BuildForm {
         let target = self.targets.get(self.index)?;
         let checked =
             |field: &Input| matches!(&field.read(cx).control, Control::Check(c) if c.checked);
-        options(
+        let mut args = options(
             target,
             &self.folder.read(cx).text()?,
             checked(&self.fast),
             checked(&self.hdr),
-        )
+        )?;
+        if target.host && self.multiplayer && checked(&self.dedicated) {
+            args["dedicated"] = true.into();
+            args["hdr"] = false.into();
+        }
+        if target.triple == android::ARM64_TRIPLE && checked(&self.play) {
+            if self.release.editing {
+                return None;
+            }
+            self.signing.as_ref()?;
+            android::play::check_settings(&self.android, &target.triple).ok()?;
+            args["playBundle"] = true.into();
+            args["playX64"] = checked(&self.play_x64).into();
+            args["playAssetPacks"] = checked(&self.play_asset_packs).into();
+        }
+        Some(args)
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -401,6 +565,47 @@ impl BuildForm {
                         .and_then(|v| serde_json::from_value(v).ok());
                 }
             }
+            Request::SaveRelease => {
+                if let Some(release) = self.release.saving.take() {
+                    match reply.result {
+                        Ok(_) => {
+                            self.android = release;
+                            self.release.editing = false;
+                        }
+                        Err(error) => self.error = error,
+                    }
+                }
+            }
+            Request::CreateKey => match reply.result {
+                Ok(_) => self.send(
+                    Request::SaveKey,
+                    json!({"keystore": self.new_key.read(cx).text(), "keyAlias": self.new_alias.read(cx).text()}),
+                ),
+                Err(error) => self.error = error,
+            },
+            Request::SaveKey => match reply.result {
+                Ok(_) => {
+                    let path = self.new_key.read(cx).text().unwrap_or_default();
+                    let alias = self.new_alias.read(cx).text().unwrap_or_default();
+                    self.android.keystore = path.clone();
+                    self.android.key_alias = alias.clone();
+                    for (field, label) in [
+                        (&self.new_password, "Keystore password"),
+                        (&self.new_confirm, "Key password"),
+                    ] {
+                        field.update(cx, |c, cx| c.set_accessible_name(Some(label.into()), cx));
+                    }
+                    self.signing = Some(Signing {
+                        description: format!("{path} ({alias})"),
+                        store: self.new_password.clone(),
+                        key: self.new_confirm.clone(),
+                        remember: self.new_remember.clone(),
+                        status: None,
+                    });
+                    self.send(Request::Keyring, json!({}));
+                }
+                Err(error) => self.error = error,
+            },
             Request::Forget => match reply.result {
                 Ok(_) => self.send(Request::Keyring, json!({})),
                 Err(error) => self.error = error,
@@ -439,6 +644,170 @@ impl BuildForm {
                 }
             }
         }
+        cx.notify();
+    }
+
+    fn choose_key(&mut self, cx: &mut Context<Self>) {
+        let picker =
+            cx.prompt_for_new_path(&blockloom_core::project::data_dir(), Some("upload.jks"));
+        cx.spawn(async move |form, cx| {
+            let result = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = form.update(cx, |this, cx| {
+                if this.pending.is_some() || this.busy() {
+                    return;
+                }
+                match result {
+                    Ok(Some(path)) => this.new_key.update(cx, |input, cx| {
+                        input.set_text(&path.to_string_lossy(), cx);
+                    }),
+                    Err(error) => this.error = error,
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_release(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.busy() {
+            return;
+        }
+        let text = |field: &Input| field.read(cx).text().unwrap_or_default();
+        match release_settings(
+            &self.android,
+            &text(&self.release.id),
+            &text(&self.release.code),
+            &text(&self.release.name),
+        ) {
+            Ok(release) => {
+                self.error.clear();
+                self.send(
+                    Request::SaveRelease,
+                    json!({
+                        "applicationId": release.application_id,
+                        "versionCode": release.version_code,
+                        "versionName": release.version_name,
+                    }),
+                );
+                if self.pending.is_some() {
+                    self.release.saving = Some(release);
+                }
+            }
+            Err(error) => self.error = error,
+        }
+        cx.notify();
+    }
+
+    fn create_key(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.busy() {
+            return;
+        }
+        let path = self.new_key.read(cx).text().unwrap_or_default();
+        let alias = self.new_alias.read(cx).text().unwrap_or_default();
+        let password = self.new_password.read(cx).text().unwrap_or_default();
+        self.error =
+            if !std::path::Path::new(&path).is_absolute() || std::path::Path::new(&path).exists() {
+                "Choose a new keystore file outside the project.".into()
+            } else if alias.trim().is_empty()
+                || alias.trim() != alias
+                || alias.starts_with('-')
+                || ["androiddebugkey", "blockloom-debug"]
+                    .iter()
+                    .any(|name| alias.eq_ignore_ascii_case(name))
+            {
+                "Enter an upload key alias such as upload.".into()
+            } else if password.chars().count() < 6
+                || self.new_confirm.read(cx).text().as_deref() != Some(password.as_str())
+            {
+                "Enter the same password twice, with at least six characters.".into()
+            } else {
+                self.send(
+                    Request::CreateKey,
+                    json!({"path":path,"alias":alias,"storePass":password,"keyPass":password}),
+                );
+                // These become the signing fields. The first build clears both.
+                String::new()
+            };
+        cx.notify();
+    }
+
+    fn delivery(&mut self, action: Delivery, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(output) = &self.output else {
+            return;
+        };
+        let bundle = output.binary.clone();
+        let play = bundle.extension().is_some_and(|e| e == "aab");
+        let app = output.application_id.clone();
+        self.testing = true;
+        self.error.clear();
+        self.device_note = match &action {
+            Delivery::Find => "Looking for devices…".into(),
+            Delivery::Install(name) => format!("Installing and checking game startup on {name}…"),
+            Delivery::Prepare => "Preparing the listing…".into(),
+            Delivery::Check => "Checking listing files…".into(),
+            Delivery::Capture(name) => format!("Capturing the game on {name}…"),
+        };
+        let task = cx.background_spawn(async move {
+            use android::listing::Listing;
+            let mut devices = None;
+            let mut folder = None;
+            let note = match action {
+                Delivery::Install(name) => {
+                    android::smoke(&bundle, &app, Some(&name))?;
+                    format!("Started on {name}. Received two game frames.")
+                }
+                Delivery::Find => {
+                    let found = android::device_status()?;
+                    let ready = found.iter().any(|d| d.state == "device");
+                    devices = Some(found);
+                    if ready && play {
+                        "Choose a device. Test splits use the local debug key.".to_string()
+                    } else if ready {
+                        "Choose a device with the same ABI as the APK.".to_string()
+                    } else {
+                        "Start an emulator or connect a device and authorize USB debugging.".into()
+                    }
+                }
+                Delivery::Prepare => {
+                    folder = Some(Listing::for_bundle(&bundle)?.prepare()?);
+                    "Complete the text files and add images/featureGraphic.png (1024 by 500). Capture two to eight phone screenshots.".into()
+                }
+                Delivery::Check => android::listing::check(&Listing::for_bundle(&bundle)?.folder)?,
+                Delivery::Capture(name) => {
+                    let path = Listing::for_bundle(&bundle)?.capture(&name)?;
+                    format!("Saved {}. Review the image for notifications and private information.",path.display())
+                }
+            };
+            Ok::<_, String>((devices, note, folder))
+        });
+        cx.spawn(async move |form, cx| {
+            let result = task.await;
+            let _ = form.update(cx, |this, cx| {
+                this.testing = false;
+                this.device_note.clear();
+                match result {
+                    Ok((devices, note, folder)) => {
+                        if let Some(folder) = folder {
+                            cx.open_with_system(&folder);
+                        }
+                        if let Some(devices) = devices {
+                            this.devices = devices;
+                        }
+                        this.device_note = note;
+                    }
+                    Err(e) => this.error = e,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -487,28 +856,13 @@ impl Render for BuildForm {
                 .child(text)
         };
         let title = |s: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(s);
-        let mut body = div()
-            .id("build-fields")
-            .flex_1()
-            .min_h_0()
-            .list_scroll_y(window, cx)
-            .flex()
-            .flex_col()
-            .gap_2();
+        let mut body = div().w_full().flex_none().flex().flex_col().gap_2();
         let mut footer = div()
             .flex_none()
             .flex()
             .justify_end()
             .items_center()
             .gap_2();
-        if !self.error.is_empty() {
-            let color = if self.error == "Build cancelled." {
-                "textDim"
-            } else {
-                "danger"
-            };
-            body = body.child(div().text_color(kit.c(color)).child(self.error.clone()));
-        }
         if let Some(job) = &self.job {
             body = body
                 .child(title(if job.cancelling {
@@ -533,22 +887,103 @@ impl Render for BuildForm {
                     }),
             );
         } else {
-            footer = footer.child(
-                frame::button(kit, "Close", false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
-            );
+            if !self.busy() {
+                footer = footer.child(
+                    frame::button(kit, "Close", false)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                );
+            }
             if let Some(output) = &self.output {
+                let server =
+                    matches!(&self.dedicated.read(cx).control,Control::Check(c) if c.checked);
+                let play = output.binary.extension().is_some_and(|ext| ext == "aab");
                 body = body
                     .child(title("Build complete"))
-                    .child(note("Game".into()))
+                    .child(note(if play {
+                        "Upload this signed bundle to Google Play".into()
+                    } else if server {
+                        "Dedicated server. Open README.txt for the launch command.".into()
+                    } else {
+                        "Game".into()
+                    }))
                     .child(output.binary.display().to_string())
-                    .child(note("Shareable ZIP".into()))
+                    .child(note(if play {
+                        "Release files and symbols".into()
+                    } else {
+                        "Shareable ZIP".into()
+                    }))
                     .child(output.archive.display().to_string());
-                if output.size > 0 {
+                if let Some(summary) = &output.play {
+                    let download = &summary.estimated_download_bytes;
+                    let smallest = format!("{:.1}", download.min as f64 / 1e6);
+                    let largest = format!("{:.1}", download.max as f64 / 1e6);
+                    let estimate = if smallest == largest {
+                        largest
+                    } else {
+                        format!("{smallest} to {largest}")
+                    };
+                    let app = summary.application_id.clone();
+                    let fingerprint = summary.upload_certificate_sha256.clone();
+                    let network = if summary.permissions.is_empty() {
+                        "Offline"
+                    } else {
+                        "Network access"
+                    };
+                    body = body
+                        .child(note(format!(
+                            "{}   Version {} ({})",
+                            app, summary.version_name, summary.version_code
+                        )))
+                        .child(note(format!(
+                            "API {}   {}   {} splits verified   {}",
+                            summary.target_sdk,
+                            summary.abis.join(", "),
+                            summary.verified_splits,
+                            network
+                        )))
+                        .child(note(format!(
+                            "Estimated download {estimate} MB. Bundle {:.1} MB.",
+                            output.size as f64 / 1e6
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(frame::button(kit, "Copy application ID", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            app.clone(),
+                                        ));
+                                        this.device_note = "Copied the application ID.".into();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    frame::button(kit, "Copy upload key SHA-256", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                fingerprint.clone(),
+                                            ));
+                                            this.device_note =
+                                                "Copied the upload certificate fingerprint.".into();
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        );
+                } else if output.size > 0 {
                     body = body.child(note(format!("{:.1} MB", output.size as f64 / 1048576.)));
                 }
+                for warning in &output.warnings {
+                    body = body.child(note(warning.clone()));
+                }
+                let report = output.dir.join("play-release.json");
                 let dir = output.dir.clone();
-                let archive = output.archive.clone();
+                let archive = if play {
+                    output.binary.clone()
+                } else {
+                    output.archive.clone()
+                };
                 body = body.child(
                     div()
                         .flex()
@@ -558,21 +993,116 @@ impl Render for BuildForm {
                                 .on_click(move |_, _, cx| cx.open_with_system(&dir)),
                         )
                         .child(
-                            frame::button(kit, "Show ZIP", false)
-                                .on_click(move |_, _, cx| cx.reveal_path(&archive)),
-                        ),
+                            frame::button(
+                                kit,
+                                if play { "Show bundle" } else { "Show ZIP" },
+                                false,
+                            )
+                            .on_click(move |_, _, cx| cx.reveal_path(&archive)),
+                        )
+                        .when(play, |row| {
+                            row.child(
+                                frame::button(kit, "Open report", false)
+                                    .on_click(move |_, _, cx| cx.open_with_system(&report)),
+                            )
+                        }),
                 );
-                footer = footer.child(frame::button(kit, "Build again", true).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.output = None;
-                        if this.signing.is_some()
-                            && android::is_android(&this.targets[this.index].triple)
-                        {
-                            this.send(Request::Keyring, json!({}));
+                if play || output.binary.extension().is_some_and(|e| e == "apk") {
+                    if !self.device_note.is_empty() {
+                        body = body.child(note(self.device_note.clone()));
+                    }
+                    if !self.testing {
+                        body = body.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .when(play, |buttons| {
+                                    buttons
+                                        .child(frame::button(kit, "Open listing", false).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.delivery(Delivery::Prepare, cx)
+                                            }),
+                                        ))
+                                        .child(frame::button(kit, "Check listing", false).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.delivery(Delivery::Check, cx)
+                                            }),
+                                        ))
+                                })
+                                .child(frame::button(kit, "Find test devices", false).on_click(
+                                    cx.listener(|this, _, _, cx| this.delivery(Delivery::Find, cx)),
+                                )),
+                        );
+                        for device in self.devices.iter().filter(|d| d.state == "device") {
+                            let serial = device.serial.clone();
+                            let capture = serial.clone();
+                            body = body.child(note(format!(
+                                "{}   {}   API {}   {} KB pages",
+                                serial,
+                                device.abis.join(", "),
+                                device.api_level,
+                                device.page_size / 1024
+                            )));
+                            if let Err(reason) = device.build_target() {
+                                body = body.child(note(reason.into()));
+                                continue;
+                            }
+                            let buttons = div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    frame::action_button(
+                                        kit,
+                                        format!("test-{serial}"),
+                                        "Install and run",
+                                        false,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.delivery(Delivery::Install(serial.clone()), cx)
+                                        },
+                                    )),
+                                )
+                                .when(play, |row| {
+                                    row.child(
+                                        frame::action_button(
+                                            kit,
+                                            format!("shot-{capture}"),
+                                            "Screenshot",
+                                            false,
+                                            true,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.delivery(
+                                                    Delivery::Capture(capture.clone()),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                });
+                            body = body.child(buttons);
                         }
-                        cx.notify();
-                    }),
-                ));
+                    }
+                }
+                if !self.testing {
+                    footer = footer.child(frame::button(kit, "Build again", true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.output = None;
+                            this.device_note.clear();
+                            this.devices.clear();
+                            this.error.clear();
+                            if this.signing.is_some()
+                                && android::is_android(&this.targets[this.index].triple)
+                            {
+                                this.send(Request::Keyring, json!({}));
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
             } else {
                 if !self.targets.is_empty() || self.pending.is_some() {
                     body = body.child(title("Platform")).child(self.platform.clone());
@@ -593,7 +1123,70 @@ impl Render for BuildForm {
                                 ),
                         );
                     if android::is_android(&t.triple) {
-                        if let Some(signing) = &self.signing {
+                        let arm = t.triple == android::ARM64_TRIPLE;
+                        let play = arm
+                            && matches!(&self.play.read(cx).control, Control::Check(c) if c.checked);
+                        if arm {
+                            body = body.child(self.play.clone());
+                        }
+                        if play {
+                            body = body
+                                .child(self.play_x64.clone())
+                                .child(self.play_asset_packs.clone());
+                            if self.release.saving.is_some() {
+                                body = body.child(note("Saving app details…".into()));
+                            } else if self.release.editing {
+                                let column = |label, field: &Input| {
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(title(label))
+                                        .child(field.clone())
+                                };
+                                body = body
+                                    .child(title("Application ID"))
+                                    .child(self.release.id.clone())
+                                    .child(note("Use an ID under your own domain. For updates, keep the ID and increase the version code.".into()))
+                                    .child(div().flex().gap_2()
+                                        .child(column("Version code", &self.release.code))
+                                        .child(column("Version name", &self.release.name)))
+                                    .child(frame::button(kit, "Save app details", false)
+                                        .on_click(cx.listener(|this, _, _, cx| this.save_release(cx))));
+                            } else {
+                                body = body
+                                    .child(note(format!(
+                                        "{}   Version {}   Code {}",
+                                        self.android.application_id.trim(),
+                                        self.android.version_name_or_default(),
+                                        self.android.version_code
+                                    )))
+                                    .child(frame::button(kit, "Edit app details", false).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.release.editing = true;
+                                            this.error.clear();
+                                            cx.notify();
+                                        }),
+                                    ));
+                            }
+                        }
+                        if self.multiplayer {
+                            body = body.child(note(
+                                "Multiplayer is on. This build requests internet access.".into(),
+                            ));
+                        }
+                        if play && self.release.editing {
+                            body = body.child(note(
+                                "Save these details in the project to continue to signing.".into(),
+                            ));
+                        } else if let Some(signing) = &self.signing {
+                            if play
+                                && let Err(error) =
+                                    android::play::check_settings(&self.android, &t.triple)
+                            {
+                                body = body.child(note(error));
+                            }
                             let status = signing.status.as_ref();
                             let saved = status.is_some_and(|s| s.store_saved || s.key_saved);
                             body = body
@@ -612,6 +1205,24 @@ impl Render for BuildForm {
                                             cx.notify();
                                         }))
                                 ));
+                        } else if play {
+                            if self.pending.is_none() {
+                                body = body
+                                    .child(title("Create a Google Play upload key"))
+                                    .child(note("To use an existing key, select it in Project settings. Keep a backup of the new key and password outside the project.".into()))
+                                    .child(title("New keystore file"))
+                                    .child(div().flex().gap_2()
+                                        .child(self.new_key.clone())
+                                        .child(frame::button(kit, "Choose file", false)
+                                            .on_click(cx.listener(|this, _, _, cx| this.choose_key(cx)))))
+                                    .child(title("Key alias")).child(self.new_alias.clone())
+                                    .child(title("Password")).child(self.new_password.clone())
+                                    .child(title("Confirm password")).child(self.new_confirm.clone())
+                                    .child(frame::button(kit, "Create and use key", false)
+                                        .on_click(cx.listener(|this, _, _, cx| this.create_key(cx))));
+                            } else {
+                                body = body.child(note("Setting up your upload key…".into()));
+                            }
                         } else {
                             body =
                                 body.child(note("Uses the debug signing key for this APK.".into()));
@@ -620,7 +1231,12 @@ impl Render for BuildForm {
                     body = body
                         .child(self.fast.clone())
                         .child(note(t.fast_note.clone()));
-                    if !script::is_web(&t.triple) && !android::is_android(&t.triple) {
+                    if t.host && self.multiplayer {
+                        body = body.child(self.dedicated.clone());
+                    }
+                    if matches!(&self.dedicated.read(cx).control, Control::Check(c) if c.checked) {
+                        body=body.child(note("Export a separate server ZIP for this platform. It includes the sealed game and start instructions. Build a player separately for each device.".into()));
+                    } else if !script::is_web(&t.triple) && !android::is_android(&t.triple) {
                         body = body.child(self.hdr.clone()).child(note(t.hdr_note.clone()));
                     }
                     if !t.look2d_note.is_empty() {
@@ -643,16 +1259,61 @@ impl Render for BuildForm {
             .flex_col()
             .gap_3()
             .text_size(px(13.))
-            .child(body)
+            .child(
+                div()
+                    .id("build-fields")
+                    .flex_1()
+                    .min_h_0()
+                    .list_scroll_y(window, cx)
+                    .child(body),
+            )
+            .when(!self.error.is_empty(), |form| {
+                let color = if self.error == "Build cancelled." {
+                    "textDim"
+                } else {
+                    "danger"
+                };
+                form.child(
+                    div()
+                        .id("build-error")
+                        .flex_none()
+                        .max_h(px(96.))
+                        .list_scroll_y(window, cx)
+                        .child(div().text_color(kit.c(color)).child(self.error.clone())),
+                )
+            })
             .child(footer)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Job, Request, options};
+    use super::{Job, Request, options, release_settings};
     use blockloom_core::{android, build::TargetStatus, script};
     use serde_json::json;
+
+    #[test]
+    fn play_app_details_retain_signing_and_reject_a_bad_version() {
+        let android = android::AndroidSettings {
+            keystore: "private.jks".into(),
+            key_alias: "upload".into(),
+            keep_screen_on: true,
+            ..Default::default()
+        };
+        let edit = |id, code, name| release_settings(&android, id, code, name);
+        let result = edit(" org.studio.pond ", " 8 ", " 2.0 ").unwrap();
+        assert_eq!(result.application_id, "org.studio.pond");
+        assert_eq!(result.version_code, 8);
+        assert_eq!(result.version_name, "2.0");
+        assert_eq!(result.keystore, android.keystore);
+        assert!(result.keep_screen_on);
+        android::play::check_settings(&result, android::ARM64_TRIPLE).unwrap();
+        for invalid in ["", "4294967296", "-5", "0", "2100000001", "2.0"] {
+            assert!(edit("org.studio.pond", invalid, "1").is_err());
+        }
+        assert!(edit("com.example.pond", "8", "2").is_err());
+        assert!(edit("org.studio.pond", "8", "").is_err());
+    }
 
     #[test]
     fn build_options_respect_platform_and_compiler_availability() {

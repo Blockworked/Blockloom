@@ -551,6 +551,26 @@ pub const READS: &[WitOp] = &[
         name: "READ_CAMERA_DIRECTION",
         wit: "sensors.camera-direction",
     },
+    WitOp {
+        abi: abi::READ_PLAYER_COUNT,
+        name: "READ_PLAYER_COUNT",
+        wit: "sensors.player-count",
+    },
+    WitOp {
+        abi: abi::READ_PLAYER_CONNECTED,
+        name: "READ_PLAYER_CONNECTED",
+        wit: "sensors.player-connected",
+    },
+    WitOp {
+        abi: abi::READ_DEDICATED_SERVER,
+        name: "READ_DEDICATED_SERVER",
+        wit: "sensors.dedicated-server",
+    },
+    WitOp {
+        abi: abi::READ_PLAYER_KEY_DOWN,
+        name: "READ_PLAYER_KEY_DOWN",
+        wit: "sensors.player-key-down",
+    },
 ];
 
 /// Every `abi::TEXT_*` verb and its WIT path.
@@ -1647,6 +1667,16 @@ pub const EVENTS: &[WitOp] = &[
         abi: abi::EVENT_MOTOR,
         name: "EVENT_MOTOR",
         wit: "event.motor",
+    },
+    WitOp {
+        abi: abi::EVENT_PLAYER_JOINED,
+        name: "EVENT_PLAYER_JOINED",
+        wit: "event.player-joined",
+    },
+    WitOp {
+        abi: abi::EVENT_PLAYER_LEFT,
+        name: "EVENT_PLAYER_LEFT",
+        wit: "event.player-left",
     },
 ];
 

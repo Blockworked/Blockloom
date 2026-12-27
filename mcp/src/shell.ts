@@ -170,8 +170,11 @@ export class ShellSession {
   private exited = false;
   private exitReason = "";
 
-  constructor(shell: string, args: string[] = []) {
+  constructor(shell: string, args: string[] = [], source?: string) {
+    const env = { ...process.env };
+    if (source) env.BLOCKLOOM_STAGED_SHELL_SOURCE = resolve(source);
     this.child = spawn(shell, args, {
+      env,
       stdio: ["pipe", "pipe", "inherit"],
       windowsHide: true,
     });

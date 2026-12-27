@@ -78,7 +78,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `.blockloom` document or a `.zip` of the project folder.
 - **Builds**: a pack that carries plugins is `PACK_VERSION` 2 (without them it
   is still written as 1), each plugin's `plugin.json` and shipped files go to
-  `game/plugins/<id>/`, and Android builds refuse plugins that have code. A web
+  `game/plugins/<id>/`, and stock Android builds accept portable code. A web
   build ships portable ones (the page's mounted files hold `plugins/<id>/`,
   `Launch::Web` sends the same `Plugins` loadout for target
   `wasm32-unknown-unknown`, and `blockloom_plugin_host::files::set_reader` points

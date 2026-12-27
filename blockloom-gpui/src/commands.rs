@@ -92,6 +92,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("run_project", "Play", "Run", "play"),
     action("stop_project", "Stop", "Run", "square"),
     action("editor.pause", "Pause", "Run", "pause"),
+    action("editor.multiplayer", "Multiplayer", "Run", "signal"),
     action("step_project", "Advance one tick", "Run", "step-forward"),
     action("run_tests", "Run playmode tests", "Run", "flask-conical"),
     action("close_runtime", "Close game", "Run", "monitor-x"),
@@ -112,7 +113,6 @@ pub(super) const ACTIONS: &[Action] = &[
         INSPECT,
         "plug-zap",
     ),
-    action("session_status", "Session status", INSPECT, "signal"),
     action(
         "list_locales",
         "List project languages",
@@ -141,6 +141,12 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
             "Select an actor"
         }
         "stop_project" | "editor.pause" | "step_project" if !running => "Start playback first",
+        "editor.multiplayer"
+            if state["project"]["multiplayer"]["enabled"] != true
+                && state["lan_session"]["enabled"] != true =>
+        {
+            "Enable LAN multiplayer in Project settings"
+        }
         "step_project" if state["paused"] != true => "Pause first",
         "close_runtime" if !game && state["runtime_open"] != true => "Game closed",
         "editor.shareEdit"
@@ -187,6 +193,7 @@ impl Editor {
             }
             "editor.publish" => self.open_publish(window, cx),
             "editor.build" => self.open_build(window, cx),
+            "editor.multiplayer" => self.open_multiplayer(window, cx),
             "editor.appSettings" => self.open_app_settings(window, cx),
             "editor.projectSettings" => self.open_project_settings(window, cx),
             "editor.export" => self.export_project(cx),

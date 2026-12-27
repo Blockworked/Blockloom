@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BuildParams {
     pub path: String,
+    #[serde(default)]
+    pub dedicated: bool,
     pub target: Option<String>,
     pub fast: Option<bool>,
     #[serde(default)]
@@ -22,6 +24,12 @@ pub(crate) struct BuildParams {
     pub key_pass: Option<String>,
     #[serde(default)]
     pub remember_passwords: bool,
+    #[serde(default)]
+    pub play_bundle: bool,
+    #[serde(default)]
+    pub play_x64: bool,
+    #[serde(default)]
+    pub play_asset_packs: bool,
     #[serde(default)]
     pub seal_workbench: bool,
     pub device: Option<String>,

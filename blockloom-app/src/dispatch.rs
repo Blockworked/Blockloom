@@ -176,6 +176,12 @@ impl Backend {
             "set_project_name" => {
                 to_json(commands::set_project_name(state, app, arg(&args, "name")?)?)
             }
+            "add_guest_player" => to_json(commands::setup_guests(
+                state,
+                app,
+                Some(arg(&args, "player")?),
+            )?),
+            "add_guest_actions" => to_json(commands::setup_guests(state, app, None)?),
             "set_multiplayer" => to_json(commands::set_multiplayer(
                 state,
                 app,
@@ -224,9 +230,50 @@ impl Backend {
             "discard_crash_reports" => to_json(commands::discard_crash_reports()?),
             "android_status" => to_json(commands::android_status()?),
             "android_device_status" => to_json(commands::android_device_status()?),
+            "android_install_bundletool" => to_json(blockloom_core::android::play::install()?),
+            "android_install_page_image" => to_json(blockloom_core::android::install_page_image()?),
+            "android_install_players" => {
+                let path: Option<std::path::PathBuf> = arg(&args, "path").ok().flatten();
+                to_json(blockloom_core::android::players::install(path.as_deref())?)
+            }
             "android_install_sdk" => to_json(commands::android_install_sdk()?),
             "android_accept_licenses" => to_json(commands::android_accept_licenses(
                 arg(&args, "accept").unwrap_or_default(),
+            )?),
+            "android_registration" => {
+                let request = serde_json::from_value(args).map_err(
+                    |_| "Invalid proof settings: check the android-registration arguments",
+                )?;
+                to_json(blockloom_core::android::registration::build(request)?)
+            }
+            "android_listing" | "android_capture" => {
+                let listing = blockloom_core::android::listing::Listing::for_bundle(&arg::<
+                    std::path::PathBuf,
+                >(
+                    &args, "bundle",
+                )?)?;
+                if cmd == "android_capture" {
+                    to_json(listing.capture(&arg::<String>(&args, "device")?)?)
+                } else {
+                    to_json(listing.prepare()?)
+                }
+            }
+            "android_check_listing" => to_json(blockloom_core::android::listing::check(&arg::<
+                std::path::PathBuf,
+            >(
+                &args, "folder",
+            )?)?),
+            "android_smoke" => to_json(blockloom_core::android::smoke(
+                &arg::<std::path::PathBuf>(&args, "path")?,
+                &arg::<String>(&args, "app")?,
+                arg::<Option<String>>(&args, "device")
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+            )?),
+            "android_test_bundle" => to_json(blockloom_core::android::play::test_on_device(
+                &arg::<std::path::PathBuf>(&args, "bundle")?,
+                &arg::<String>(&args, "device")?,
             )?),
             "android_install" => to_json(commands::android_install(
                 arg(&args, "apk")?,
@@ -246,6 +293,7 @@ impl Backend {
             "android_emulator_status" => to_json(commands::android_emulator_status()?),
             "android_create_avd" => to_json(commands::android_create_avd(
                 arg(&args, "name").ok().flatten(),
+                arg::<Option<bool>>(&args, "page16k")?.unwrap_or(false),
             )?),
             "android_rename_avd" => to_json(commands::android_rename_avd(
                 arg(&args, "name")?,
@@ -290,13 +338,12 @@ impl Backend {
             "set_android_settings" => to_json(commands::set_android_settings(
                 state,
                 app,
-                arg(&args, "applicationId").ok().flatten(),
-                arg(&args, "versionCode").ok().flatten(),
-                arg(&args, "versionName").ok().flatten(),
-                arg(&args, "keystore").ok().flatten(),
-                arg(&args, "keyAlias").ok().flatten(),
+                serde_json::from_value(args).map_err(|e| {
+                    format!("Invalid Android settings ({e}): check the field names and values")
+                })?,
             )?),
             "android_create_keystore" => to_json(commands::android_create_keystore(
+                state,
                 arg(&args, "path")?,
                 arg(&args, "alias")?,
                 arg(&args, "storePass").ok().flatten(),
@@ -1305,11 +1352,43 @@ impl Backend {
                     blockloom_protocol::EditorMessage::OpenLan { bind, max_guests },
                 )?)
             }
+            "lock_lan" => to_json(commands::lan_command(
+                state,
+                blockloom_protocol::EditorMessage::LockLan {
+                    locked: arg(&args, "locked")?,
+                },
+            )?),
             "close_lan" => to_json(commands::lan_command(
                 state,
                 blockloom_protocol::EditorMessage::CloseLan,
             )?),
             "session_status" => to_json(commands::session_status(state)?),
+            "join_lan" => {
+                let invite: String = arg(&args, "invite")?;
+                let invite = invite.trim();
+                if invite.len() > 512 || !invite.starts_with("blockloom-lan/1|") {
+                    return Err(
+                        "Invalid LAN invite: copy the current private invite from the host".into(),
+                    );
+                }
+                let status = commands::session_status(state)?;
+                if status.open || status.guest_player.is_some() {
+                    return Err(
+                        "Already in a multiplayer game: stop hosting or leave the game first"
+                            .into(),
+                    );
+                }
+                to_json(commands::lan_command(
+                    state,
+                    blockloom_protocol::EditorMessage::JoinLan {
+                        invite: invite.into(),
+                    },
+                )?)
+            }
+            "leave_lan" => to_json(commands::lan_command(
+                state,
+                blockloom_protocol::EditorMessage::LeaveLan,
+            )?),
             "share_edit" => to_json(commands::coedit::share_edit(
                 state,
                 app,

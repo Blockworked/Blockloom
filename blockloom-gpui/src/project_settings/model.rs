@@ -392,6 +392,12 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                 ),
                 Setting::new("port", "Port", Integer(0, 65535), &lan["port"]),
                 Setting::new("announce", "Announce on LAN", Toggle, &lan["announce"]),
+                Setting::new(
+                    "hide_touch_menu",
+                    "Hide built-in multiplayer menu",
+                    Toggle,
+                    &json!(lan["hide_touch_menu"].as_bool().unwrap_or(false)),
+                ),
             ],
         ),
         Page::new(
@@ -560,7 +566,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         Page::new(
             "android",
             "Android",
-            "Leave the application ID blank to generate it from the project name. Choose a release key for store builds. With no key selected, builds use debug signing.",
+            "For Google Play, set a permanent application ID and increase the version code for every upload. Choose an upload key here or create one in Build. Leave the key blank for debug APKs.",
             vec![
                 Setting::new(
                     "applicationId",
@@ -579,6 +585,24 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                     "Version name",
                     Text,
                     &android["version_name"],
+                ),
+                Setting::new(
+                    "orientation",
+                    "Orientation",
+                    options(&["Automatic", "Landscape", "Portrait"]),
+                    &json!(android["orientation"].as_str().unwrap_or("Automatic")),
+                ),
+                Setting::new(
+                    "keepScreenOn",
+                    "Keep screen on",
+                    Toggle,
+                    &json!(android["keep_screen_on"] == true),
+                ),
+                Setting::new(
+                    "allowBackup",
+                    "Allow Android backup",
+                    Toggle,
+                    &json!(android["allow_backup"] != false),
                 ),
                 Setting::new("keystore", "Release key", Text, &android["keystore"]),
                 Setting::new("keyAlias", "Key alias", Text, &android["key_alias"]),

@@ -98,7 +98,7 @@ async function main(): Promise<void> {
   const staged = stageShell(shell);
   const specs = await loadSpecs(staged);
   const sessionArgs = attach ? ["--no-state", "--attach"] : ["--no-state"];
-  const session = new ShellSession(staged, sessionArgs);
+  const session = new ShellSession(staged, sessionArgs, shell);
   // stderr only: stdout is the protocol and must stay quiet.
   console.error(
     "blockloom-mcp: driving " +

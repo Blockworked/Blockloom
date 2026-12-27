@@ -44,6 +44,10 @@ jobs:
         with:
           name: web-player
           path: build-outputs/web-player
+      - uses: actions/download-artifact@v7
+        with:
+          name: android-player-index
+          path: target/release/players
       - name: Collect compiled outputs
         run: |
           tar -xf build-outputs/web-player/build-output.tar
@@ -54,9 +58,33 @@ jobs:
         run: |
           python scripts/test-replace.py
           python scripts/test-package-release.py
+          python scripts/test-android-tools.py
           python scripts/test-loom-engine.py
       - name: Check the standalone GPUI Hub without a display
         run: python scripts/test-gpui-hub.py
+      - uses: actions/setup-java@v5
+        if: runner.os == 'Linux' && vars.BLOCKLOOM_ANDROID_LICENSES_ACCEPTED == 'true'
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v7
+        if: runner.os == 'Linux' && vars.BLOCKLOOM_ANDROID_LICENSES_ACCEPTED == 'true'
+        with:
+          name: packages-android
+          path: android-players
+      - name: Verify signed Android exports with the release shell and player archive
+        if: runner.os == 'Linux' && vars.BLOCKLOOM_ANDROID_LICENSES_ACCEPTED == 'true'
+        run: |
+          export BLOCKLOOM_DATA_DIR="$RUNNER_TEMP/blockloom-android"
+          export BLOCKLOOM_HUB_ANDROID_SDK="$ANDROID_HOME"
+          export BLOCKLOOM_HUB_ANDROID_NDK="$ANDROID_HOME/ndk/27.3.13750724"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
+          cp target/release/players/android-players.json android-players/
+          target/release/blockloom-shell --no-state --eval 'android-accept-licenses accept=true'
+          just prepare-patched-deps
+          cargo build --locked --release -p blockloom-example-tally --target wasm32-unknown-unknown
+          python scripts/test-android-export.py --shell target/release/blockloom-shell \
+            --c-script --tally target/wasm32-unknown-unknown/release/blockloom_example_tally.wasm
       # Signed only for a tagged release with the certificates set as
       # repository secrets; otherwise macOS builds are signed ad hoc and
       # Windows ones not at all.

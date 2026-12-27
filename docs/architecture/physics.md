@@ -244,6 +244,12 @@ and `remove-character-controller`.
 
 ## Character motor and input actions (Phase 5)
 
+A top-down 2D motor uses its ordinary acceleration and braking in the plane
+even without floor contact. Side-view and 3D jumping motors keep their air
+control rules. Host simulation and guest prediction call the same motor.
+The 2D and 3D LAN co-op samples in `physics/genres/coop.rs` park disconnected
+actors outside the play area because visibility alone leaves collisions active.
+
 A `CharacterMotor` component (`ActorComponent::CharacterMotor`, `physics/motor.rs`,
 `CharacterMotorSpec`) is the reusable gameplay layer over a `CharacterController`: walk,
 sprint and crouch speeds, ground and air acceleration, air control, turn speed, gravity

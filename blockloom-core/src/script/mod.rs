@@ -272,9 +272,8 @@ pub fn bundled_rustc() -> Option<PathBuf> {
     {
         return Some(path);
     }
-    let exe = std::env::current_exe().ok()?;
     let name = if cfg!(windows) { "rustc.exe" } else { "rustc" };
-    exe.parent()?
+    crate::process::editor_directory()?
         .ancestors()
         .take(2)
         .map(|dir| dir.join("tools").join("rust").join("bin").join(name))
@@ -455,6 +454,10 @@ pub fn compile_for_with_linker(
     wanted.push_str(&symbols::project_symbols_for_dir(project_dir).1);
     wanted.push('\n');
     wanted.push_str("metered 1\n");
+    if target.is_some_and(crate::android::is_android) {
+        wanted.push_str(crate::android::PAGE_LINK_ARG);
+        wanted.push_str(crate::android::BUILD_ID_FLAG);
+    }
     // A moved SDK row moves the linker: without it in the stamp a stale
     // library would survive the move.
     if let Some(linker) = linker {
@@ -501,6 +504,12 @@ pub fn compile_for_with_linker(
         command
             .arg("-C")
             .arg(format!("linker={}", linker.display()));
+    }
+    if target.is_some_and(crate::android::is_android) {
+        command
+            .arg("-C")
+            .arg(crate::android::PAGE_LINK_ARG)
+            .arg(crate::android::BUILD_ID_FLAG);
     }
     if target.is_some_and(is_web) {
         command.arg("-C").arg("strip=symbols");

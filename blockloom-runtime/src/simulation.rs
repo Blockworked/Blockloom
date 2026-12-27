@@ -449,6 +449,15 @@ pub(crate) fn headless_server(
         1.0 / rate,
     )));
     add_simulation(&mut app, mode, engine);
+    // Dedicated and integrated hosts both own pause and interface state.
+    app.add_systems(
+        FixedUpdate,
+        crate::overlay::apply_ui_effects
+            .in_set(world::SimulationSet)
+            .in_set(EffectReaders)
+            .after(SimStep::PluginFixed)
+            .before(SimStep::SavedData),
+    );
     app.add_systems(Update, world::pump_editor.before(world::RebuildSet));
     crate::performance::run_in_order(&mut app);
     app
@@ -1013,28 +1022,46 @@ mod tests {
         // The guest view hosts its own copy of the plugin, as a local build would.
         let client =
             LanClient::connect(invite.clone(), invite.build, ClientOptions::default()).unwrap();
-        let copy = blockloom_plugin_host::world::WorldPlugins::with_modules(vec![Preloaded {
-            id: ID.to_string(),
-            module: CodeModule::Native(voxel()),
-            hooks: vec![],
-            blocks: vec![],
-        }])
-        .unwrap();
+        let copy = || {
+            blockloom_plugin_host::world::WorldPlugins::with_modules(vec![Preloaded {
+                id: ID.to_string(),
+                module: CodeModule::Native(voxel()),
+                hooks: vec![],
+                blocks: vec![],
+            }])
+            .unwrap()
+        };
         let project = app.world().non_send::<Engine>().project.clone();
         let mut view = crate::lan::guest::test_app(
             client,
-            Some(crate::lan::guest::GuestPlugins::hosting(copy, &project)),
+            Some(crate::lan::guest::GuestPlugins::hosting(copy(), &project)),
+        );
+        // A player with a controller must see the same edits as the viewer.
+        use crate::lan::remote::{JoinTarget, RemoteServer};
+        let (_editor, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::ThreeD);
+        engine.project = project;
+        let mut player = headless(engine, Mode::ThreeD, true);
+        let invite = invite.encode();
+        let trusted = invite.rsplit('|').next().unwrap().to_owned();
+        let link = RemoteServer::connect(&JoinTarget { invite, trusted }).unwrap();
+        crate::server::follow(&mut player, link);
+        crate::plugins::replica::install_test_world(
+            &mut player.world_mut().non_send_mut::<Engine>(),
+            copy(),
+            1,
         );
         let guest_get = |view: &mut App, at: &serde_json::Value| {
             view.world_mut()
                 .non_send_mut::<crate::lan::guest::GuestPlugins>()
                 .query(ID, "get", at)
         };
-        let follow = |app: &mut App, view: &mut App, cell: [i32; 3]| {
+        let mut follow = |app: &mut App, view: &mut App, cell: [i32; 3]| {
             let end = std::time::Instant::now() + Duration::from_secs(8);
             loop {
                 app.update();
                 view.update();
+                player.update();
                 let at = json!({"x":cell[0],"y":cell[1],"z":cell[2]});
                 let host = crate::plugins::query_for_test(
                     app.world().non_send::<Engine>(),
@@ -1043,7 +1070,16 @@ mod tests {
                     &at,
                 );
                 let mine = guest_get(view, &at);
-                if host["material"] == mine["material"] && host["shape"] == mine["shape"] {
+                let playing = crate::plugins::replica::query(
+                    &mut player.world_mut().non_send_mut::<Engine>(),
+                    ID,
+                    &at,
+                );
+                if host["material"] == mine["material"]
+                    && host["shape"] == mine["shape"]
+                    && playing["material"] == host["material"]
+                    && playing["shape"] == host["shape"]
+                {
                     return;
                 }
                 assert!(

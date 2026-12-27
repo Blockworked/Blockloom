@@ -68,14 +68,14 @@ pub enum ScriptBackend {
 
 /// A script path naming a `.wasm` file is already built by its language's own
 /// toolchain (a component or a core module), so Play doesn't compile it.
-#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_prebuilt(relative: &str) -> bool {
     relative.to_ascii_lowercase().ends_with(".wasm")
 }
 
 /// Whether a script is written in a guest language Play builds through that
 /// language's own toolchain into one wasm module (Python, Go, C, ...).
-#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_guest(relative: &str) -> bool {
     blockloom_core::script::lang::Language::of(relative)
         .is_some_and(|language| !language.is_rust() && !language.is_prebuilt())
@@ -83,7 +83,7 @@ pub fn is_guest(relative: &str) -> bool {
 
 /// Opens a prebuilt `.wasm` script: a component under wasmtime when this
 /// build has it, a core module under wasmi.
-#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn load_prebuilt(
     project_dir: &std::path::Path,
     relative: &str,
@@ -91,10 +91,10 @@ pub(crate) fn load_prebuilt(
     let path = if is_guest(relative) {
         blockloom_core::script::lang::guest_wasm_path(project_dir, relative)
     } else {
-        project_dir.join(relative)
+        blockloom_core::script::source_path(project_dir, relative)
     };
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(feature = "components")]
+    let bytes = blockloom_core::vfs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(all(feature = "components", not(target_os = "android")))]
     if crate::script_component::is_component(&bytes) {
         return crate::script_component::ComponentScript::load_with(
             &bytes,
@@ -103,7 +103,7 @@ pub(crate) fn load_prebuilt(
         )
         .map(|script| ScriptBackend::Component(Box::new(script)));
     }
-    #[cfg(not(feature = "components"))]
+    #[cfg(any(not(feature = "components"), target_os = "android"))]
     if bytes.get(6..8) == Some(&[0x01, 0x00]) {
         return Err(format!(
             "{relative} is a WebAssembly component, and this build has no component host"
@@ -120,8 +120,7 @@ impl ScriptBackend {
         std::env::var("BLOCKLOOM_SCRIPT_BACKEND").is_ok_and(|value| value == "wasm")
     }
 
-    /// Whether Play can run `relative` without rebuilding: either artifact
-    /// counts. On Android only the native library beside the runtime does.
+    /// Android exports check each native library and sandbox module at build time.
     pub fn is_built(project_dir: &std::path::Path, relative: &str) -> bool {
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         if is_guest(relative) {
@@ -153,7 +152,7 @@ impl ScriptBackend {
     /// broken native build doesn't surface as a confusing wasm complaint.
     pub fn load(project_dir: &std::path::Path, relative: &str) -> Result<ScriptBackend, String> {
         crate::script::install_host();
-        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+        #[cfg(not(target_arch = "wasm32"))]
         if is_prebuilt(relative) || is_guest(relative) {
             return load_prebuilt(project_dir, relative);
         }
@@ -658,6 +657,8 @@ pub struct Engine {
     /// the outgoing scene on the wall clock first (see `transition`); the
     /// swap waits for cover.
     pub pending_scene: Option<(String, String, u8)>,
+    /// Fire the incoming scene's events only once its actors exist.
+    pub scene_start_pending: bool,
     /// Bumped when a switch request is accepted, so a server can tell its
     /// client to start the same transition.
     pub scene_serial: u64,
@@ -798,6 +799,7 @@ impl Engine {
             pause_after_tick: false,
             play_origin: None,
             pending_scene: None,
+            scene_start_pending: false,
             scene_serial: 0,
             scene_transition: String::new(),
             client_scene_switches: Vec::new(),

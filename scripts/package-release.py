@@ -310,6 +310,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blockloom-package-") as temporary:
         directory = Path(temporary) / "editor"
         hub_install.stage(Path("target/release"), directory, build_output=True)
+        for helper in ("play-internal.py", "android-export.py"):
+            shutil.copy2(Path("scripts") / helper, directory)
         rust = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
         channel = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
         bundle_rust(rust, directory / "tools/rust", channel)

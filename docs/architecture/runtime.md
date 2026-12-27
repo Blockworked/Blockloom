@@ -360,7 +360,7 @@ Only the authority raises motor and collision events. LAN guests receive
 the result of a `go to` through poses alone so a late effect cannot repeat it.
 
 For other actors, the guest link keeps the last 12 samples per actor from
-snapshots and per-tick pose datagrams (LAN schema 8). The playback clock in
+snapshots and per-tick pose datagrams (LAN schema 12). The playback clock in
 `lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks
 the link for a transform each fixed tick, even between snapshots. Position
 uses cubic Hermite interpolation with the host's linear velocities, rotation
@@ -368,6 +368,14 @@ uses slerp and scale blends linearly. Late samples allow up to six ticks of
 linear and angular extrapolation. The link leaves the reliable poses intact
 for the predicted player's rewind. Only snapshots set visibility and the
 roster. Changing scene epoch or losing the link drops the histories.
+
+Effects carry the host epoch too. A guest waits for the corresponding
+baseline, switches the interface and then consumes that scene's effects.
+On admission the host sends the new seat a bounded replay of the current
+scene's public interface writes. Tile changes travel in 512-cell pages.
+Guest worlds apply the pages to local maps, invalidating changed collision
+and visual data. The plugin replica runs local modules with read-only project
+assets and no save store. Only their presentation output reaches the guest.
 
 For a moving floor the host derives missing velocities from the last
 published pose. The guest records the supporting actor's playback interval
@@ -404,6 +412,29 @@ effects. The corpus is blessed through the server. Against the direct world
 it matches on five of six entries; playground-3d's stacked crates land about
 2 cm apart, most likely because the drawing world's interpolated transforms,
 put back by `restore_poses`, read to Rapier as moved bodies there.
+
+The NativeActivity manifest keeps the legacy Android Back key dispatch for
+API 36. The [Android 16 migration guide](https://developer.android.com/about/versions/16/behavior-changes-16)
+describes this opt-out. Back closes the multiplayer menu before a focused
+field or a game's `back` event can receive it.
+
+### Native multiplayer
+
+The [LAN guide](../multiplayer-lan.md) covers player sessions and the
+headless `blockloom-server`. `lan::native` owns admission, discovery,
+snapshots and the host's input mapping. `lan::remote` applies only the
+remote-safe subset of effects. `server::roster` reconciles scene membership
+and supported presentation state at late join. Clients run their own camera
+and predict their seat's motor against acknowledged inputs. Input frames
+carry the scene epoch, so a switch discards held and in-flight actions.
+The editor speaks protocol 44 for the new join, leave and lock commands.
+
+`touch_controls::lobby` handles the built-in menu. Only the local host can
+pause joins, remove guests and close the session. Locking stops announcements
+and the admission check runs when the host processes a joining peer's hello.
+The editor and player share the same commands. Android suspends the connection
+when the activity loses its foreground session. A dedicated process reserves
+no local seat and keeps the world separate from its private invite file.
 
 ### Multiplayer input in the browser preview
 

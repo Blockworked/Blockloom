@@ -46,7 +46,7 @@ validates the pack version header before deserializing the full document, and
 a player built without the `workbench` Cargo feature refuses any pack that
 requires Workbench support. Desktop builds can ship Workbench enabled or sealed
 (`seal_workbench`); web and Android exports require Workbench to be sealed.
-Desktop and web builds include enabled systems. Android builds refuse them.
+Desktop, web and Android builds include enabled game systems.
 
 Project Settings holds one image asset for build branding. Packaging converts
 it into a multi-size Windows ICO, a macOS ICNS and a Linux PNG; an empty setting
@@ -83,8 +83,10 @@ questions at once, which is what the Build dialog lists, with the reason
 attached to every platform it can't offer. A guest-language script is one wasm
 module whatever the platform, so a build copies it into
 `.blockloom/build/guest/` rather than cross-building anything; a `.wasm` script
-ships inside `assets/`, where the runtime loads it from. Android runs native
-libraries only, so a guest script stops an Android build with that said plainly.
+ships inside `assets/`, where the runtime loads it from. Android loads Rust actor
+libraries beside the player and core modules from APK assets. The Android
+exporter checks each sandbox module against the host ABI before signing.
+Both ABIs share the same C, prebuilt and Rust system modules.
 
 A build folder is named for the project and the platform - `Pond Game (Linux
 x64)` - because one output folder holds a build per platform, and three folders
@@ -405,10 +407,50 @@ Tests: `cargo test -p blockloom-core touch_controls`, `cargo test -p blockloom-u
 test -p blockloom-app --test loom_export`, and `test/touch-controls.test.js` in
 Loom.
 
+## Android exports
+
+See [Android and Google Play](../android-play.md) for the release procedure.
+`build::build_android_with_config` makes an APK or stages a versioned Play
+release. Both use the same native game pack and aapt2 resources. Only a game
+with multiplayer enabled selects the QUIC player and requests INTERNET.
+`android::players` selects a stock player by target and capability and checks
+its digest against the editor's release index. Engine plugins get a custom
+player through `project_runtime::build_for`.
+
+`android::play` checks the ELF machine, load alignment and runtime entry point,
+keeps crash symbols, signs the bundle with jarsigner and generates test splits
+with bundletool. It checks their signatures, alignment and contents before
+publishing the release folder. The local test splits use the debug key. The
+upload key stays outside the project, and the exported pack drops the signing
+path and alias on every platform. The report records the upload certificate's
+SHA-256 and the release carries a public PEM. `android::listing` prepares
+non-destructive local store files and validates the phone artwork and text.
+Capture requires the selected game to hold focus before and after screencap.
+For manual registration, `android::registration` builds a separate APK
+containing the Console snippet. It verifies the requested signing identity
+before moving the proof to the selected location. Game builds reject that
+registration file in their assets.
+
+## Dedicated host exports
+
+The host desktop target can use `BuildOptions::dedicated` to package the
+server next to its own `game/` and launch instructions. The editor chooses
+the sibling `blockloom-server` binary. This export uses the same content
+digest and script build as a desktop game. It seals Workbench, rejects
+engine adapters and skips window decorations and DLSS. Both dedicated and
+Android builds use `ExportStaging` to replace the output folder and ZIP
+only after successful assembly. See [native multiplayer](../multiplayer-lan.md).
+
 ## Android devices and the emulator
 
-The Devices tab (`DevicesPanel.qml`, `DevicePanel.qml`) lists what adb sees,
-boots emulators and shows a device's screen. `blockloom-core/src/android.rs`
+`android::smoke` checks the package before installing the APK or AAB splits.
+It uses the device clock from just before launch and follows the new game
+PID through two frame markers. `device_log` tracks a separate logcat cursor
+per device so polling in the editor leaves the device's log buffers intact.
+
+The GPUI Devices tab (`blockloom-gpui/src/devices`) lists the devices and
+emulators visible to adb. The editor probes OS version, CPU ABIs and page
+size before choosing a player. The legacy Qt panels also support mirroring. `blockloom-core/src/android.rs`
 holds the adb/AVD plumbing and `android_tuning.rs` what makes a boot fast.
 
 An embedded emulator boot is `-no-window`, and `-gpu auto` falls back to
@@ -421,8 +463,9 @@ boot that dies (no hypervisor, a bad GPU mode) shows up as
 `EmulatorState.failure` on the next status read instead of a five minute
 wait. `EmulatorStatus.acceleration` is `emulator -accel-check`'s answer
 (`/dev/kvm` hints on Linux), asked once when good and every 30 s when not.
-The x86_64 image can't be accelerated on an arm64 host; that is reported, not
-worked around.
+The default AVD selects arm64-v8a or x86_64 for the host. An x86_64 host can
+also install the Android 16 Google APIs image with 16 KB pages for delivery
+testing. The ordinary emulator image stays available.
 
 The screen is a push stream, not polled commands. `blockloom-app/src/screen/`
 is one `Session` per watched device, owned by `AppBridge` (`watchScreen`,

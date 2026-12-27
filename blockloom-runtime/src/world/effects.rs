@@ -576,7 +576,9 @@ pub fn drive_camera(
     let rig_id = rig_id.map_or("", |id| id.0.as_str());
     // A LAN guest's camera follows its own seat's actor, framed by the rig.
     let seat = following.as_ref().map_or(0, |f| f.seat());
-    let seated = (seat > 0)
+    let seated = following
+        .as_ref()
+        .is_some_and(|f| f.remote())
         .then(|| crate::player_camera::seat_actor(&engine, seat))
         .flatten()
         .and_then(|actor| {

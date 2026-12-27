@@ -229,9 +229,8 @@ pub fn targets(
     statuses
 }
 
-/// The Build dialog row for an Android target. Readiness is the toolchain
-/// probes, since there is no player payload to stage; native block logic
-/// ships as one more `.so` with the VM as fallback.
+/// The editor uses a stock Android player or builds one locally.
+/// Native block logic ships as another `.so` with the VM as fallback.
 fn android_status(
     target: &Target,
     host: bool,
@@ -251,7 +250,7 @@ fn android_status(
     } else {
         (
             true,
-            "Blocks will be compiled to a native library in the APK.".to_string(),
+            "Blocks will be compiled to a native Android library.".to_string(),
         )
     };
     TargetStatus {
@@ -275,8 +274,8 @@ fn status(
     fallback_player: &Path,
 ) -> TargetStatus {
     let host = is_host(target);
-    // Android has no staged player: the desktop NDK cross-builds the
-    // runtime, so readiness is SDK plus NDK plus JDK plus Rust target.
+    // Both the downloadable and source players need the SDK, NDK, JDK
+    // and Rust target to package game code.
     if target.is_android() {
         let (ready, note) = android::readiness_for(target.triple);
         return android_status(target, host, ready, note, fast_source);
@@ -395,7 +394,7 @@ fn staged_player(target: &Target, fallback: &Path) -> Option<PathBuf> {
     };
     let players = match std::env::var_os("BLOCKLOOM_PLAYERS") {
         Some(dir) => PathBuf::from(dir),
-        None => std::env::current_exe().ok()?.parent()?.join("players"),
+        None => crate::process::editor_directory()?.join("players"),
     };
     let path = players.join(target.triple).join(name);
     let complete = !target.is_web() || path.with_file_name(crate::web_build::PLAYER_GLUE).is_file();
@@ -403,8 +402,10 @@ fn staged_player(target: &Target, fallback: &Path) -> Option<PathBuf> {
 }
 
 /// What a build carries beyond the project itself.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct BuildOptions {
+    /// Package the headless host and its game data as a separate distribution.
+    pub dedicated: bool,
     /// Ship the blocks as one native library as well as the document.
     pub fast: bool,
     /// Hosted Web export with these additional asset paths kept at startup.
@@ -424,6 +425,10 @@ pub struct BuildOptions {
     /// build, so the next one can skip typing them. Opt-in per build, and
     /// only written when the APK signed: a failed build remembers nothing.
     pub remember_passwords: bool,
+    /// Release AAB instead of an APK. An optional second ABI shares its assets.
+    pub play_bundle: bool,
+    pub play_asset_packs: bool,
+    pub play_x64_runtime: Option<PathBuf>,
     /// The plugins the game ships with, resolved by the editor from the
     /// project's lock: what to record in the pack and which files to copy.
     pub plugins: Vec<PluginPayload>,
@@ -434,16 +439,31 @@ pub struct BuildOptions {
     pub seal_workbench: bool,
 }
 
+impl std::fmt::Debug for BuildOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuildOptions")
+            .field("dedicated", &self.dedicated)
+            .field("fast", &self.fast)
+            .field("play_bundle", &self.play_bundle)
+            .field("sdr_only", &self.sdr_only)
+            .field("seal_workbench", &self.seal_workbench)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Builds the `GamePack` for an export target, applying the shared sealed
 /// export policy and refusing Workbench on unsupported non-desktop targets.
 fn pack_for_export(
     project: &Project,
+    project_dir: &Path,
     target: &Target,
     plugins: Vec<pack::PackedPlugin>,
     sdr_only: bool,
     seal_workbench: bool,
 ) -> Result<GamePack, String> {
-    let exported = pack::prepare_for_export(project, seal_workbench);
+    let mut exported = pack::prepare_for_export(project, seal_workbench);
+    exported.android.keystore.clear();
+    exported.android.key_alias.clear();
     if exported.workbench.is_enabled() && (target.is_web() || target.is_android()) {
         return Err(format!(
             "In-game Workbench is not supported on {} yet: set Workbench mode to Off in Project Settings, or pass sealWorkbench: true when building",
@@ -451,6 +471,9 @@ fn pack_for_export(
         ));
     }
     let mut game_pack = GamePack::new(exported).with_plugins(plugins);
+    if !target.is_web() {
+        game_pack.bind_multiplayer(project_dir)?;
+    }
     game_pack.hdr = !sdr_only && !target.is_web() && !target.is_android();
     Ok(game_pack)
 }
@@ -607,6 +630,8 @@ pub struct Build {
     /// `debug` or `release` on Android, empty everywhere else.
     #[serde(default)]
     pub signed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play: Option<android::play::Summary>,
     /// Bytes of what ships: the ZIP, or for the web the one `.html`.
     pub size: u64,
     /// True when nothing changed and the previous output was reused.
@@ -645,6 +670,29 @@ pub fn build(
     parent: &Path,
     options: BuildOptions,
 ) -> Result<Build, String> {
+    if options.dedicated {
+        check_dedicated(project, target)?;
+        if options.plugins.iter().any(|p| p.entry.tier == "adapter") {
+            return Err(
+                "Dedicated servers need portable plugins: remove native engine adapters first"
+                    .into(),
+            );
+        }
+    }
+    if options.play_bundle {
+        android::play::check_settings(&project.android, target.triple)?;
+    }
+    if let Ok(assets) = project_dir.join(project::ASSETS_DIR).canonicalize()
+        && parent
+            .ancestors()
+            .find_map(|dir| dir.canonicalize().ok())
+            .is_some_and(|dir| dir.starts_with(assets))
+    {
+        return Err(
+            "Build destination is inside the game assets: choose an output folder outside assets"
+                .into(),
+        );
+    }
     check_script_languages(project, target)?;
     check_score_target(project, target)?;
     for scene in &project.scenes {
@@ -667,14 +715,34 @@ pub fn build(
     let fast = options.fast;
     crate::build_control::step("Checking shaders")?;
     let shaders = check_shaders(project, project_dir)?;
-    let dir = parent.join(build_name(project, target));
+    let output = if options.dedicated {
+        format!(
+            "{} ({} server)",
+            project::folder_name(&project.name),
+            target.label
+        )
+    } else {
+        build_name(project, target)
+    };
+    let staging = options
+        .dedicated
+        .then(|| ExportStaging::new(parent, &output))
+        .transpose()?;
+    let root = staging
+        .as_ref()
+        .map_or(parent, |stage| stage.root.as_path());
+    let dir = root.join(&output);
     clear_build_dir(&dir)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(dir.join(BUILD_MARKER), target.triple)
         .map_err(|error| format!("{}: {error}", dir.display()))?;
 
     let name = project::folder_name(&project.name);
-    let layout = layout(&dir, &name, target)?;
+    let layout = if options.dedicated {
+        server_layout(&dir, target)?
+    } else {
+        layout(&dir, &name, target)?
+    };
     std::fs::copy(player, &layout.player).map_err(|e| {
         format!(
             "couldn't copy the player {} -> {}: {e}",
@@ -687,16 +755,17 @@ pub fn build(
     make_executable(&layout.player)?;
     // The DLSS redistributable, when the staged player carries it: the DLLs
     // live beside the player payload, and ship beside the built one.
-    let dlss = copy_dlss_redistributable(player, &layout.player)?;
+    let dlss = !options.dedicated && copy_dlss_redistributable(player, &layout.player)?;
 
     let game = layout.game.clone();
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
     let game_pack = pack_for_export(
         project,
+        project_dir,
         target,
         options.plugins.iter().map(|p| p.entry.clone()).collect(),
-        options.sdr_only,
-        options.seal_workbench,
+        options.sdr_only || options.dedicated,
+        options.seal_workbench || options.dedicated,
     )?;
     game_pack.write(&pack::pack_path(&game))?;
 
@@ -720,16 +789,27 @@ pub fn build(
         false
     };
 
-    let icons = distribution::Icons::load(project_dir, &project.icon)?;
-    decorate(project, target, &layout, &icons)?;
-    let archive = parent.join(format!("{}.zip", build_name(project, target)));
+    if !options.dedicated {
+        let icons = distribution::Icons::load(project_dir, &project.icon)?;
+        decorate(project, target, &layout, &icons)?;
+    }
+    let archive = root.join(format!("{output}.zip"));
     crate::build_control::step("Creating shareable archive")?;
     distribution::archive(&dir, &archive, &layout.executables)?;
     let size = file_size(&archive);
+    let (dir, binary, archive) = if let Some(staging) = staging {
+        crate::build_control::step("Saving dedicated server build")?;
+        staging.publish(parent, &output)?;
+        let dir = parent.join(&output);
+        let binary = dir.join(server_binary(target));
+        (dir, binary, parent.join(format!("{output}.zip")))
+    } else {
+        (dir, layout.binary, archive)
+    };
 
     Ok(Build {
         dir,
-        binary: layout.binary,
+        binary,
         archive,
         size,
         target: target.triple,
@@ -742,6 +822,7 @@ pub fn build(
         dlss,
         application_id: String::new(),
         signed: String::new(),
+        play: None,
         cached: false,
         warnings: Vec::new(),
     })
@@ -845,6 +926,7 @@ fn build_web(
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
     let game_pack = pack_for_export(
         project,
+        project_dir,
         target,
         plugins.iter().map(|p| p.entry.clone()).collect(),
         true,
@@ -931,6 +1013,7 @@ fn build_web(
         dlss: false,
         application_id: String::new(),
         signed: String::new(),
+        play: None,
         cached: false,
         warnings,
     })
@@ -974,19 +1057,31 @@ fn build_android_with_config(
     options: BuildOptions,
     config: &android::AppConfig,
 ) -> Result<Build, String> {
-    let dir = parent.join(build_name(project, target));
+    let play = options.play_bundle;
+    let name = if play {
+        format!(
+            "{} (Google Play {})",
+            project::folder_name(&project.name),
+            project.android.version_code
+        )
+    } else {
+        build_name(project, target)
+    };
+    let dir = parent.join(&name);
     // Fast path first: when nothing changed the previous APK is still good,
     // so skip staging, baking and signing entirely. No passwords needed in
     // that case since nothing signs.
-    if let Some(cached) = android_cached_build(
-        project,
-        project_dir,
-        target,
-        runtime_so,
-        &options,
-        config,
-        &dir,
-    ) {
+    if !play
+        && let Some(cached) = android_cached_build(
+            project,
+            project_dir,
+            target,
+            runtime_so,
+            &options,
+            config,
+            &dir,
+        )
+    {
         return Ok(cached);
     }
     let (ready, note) = android::readiness_for_config(config, target.triple);
@@ -1000,6 +1095,18 @@ fn build_android_with_config(
         options.store_pass.as_deref(),
         options.key_pass.as_deref(),
     )?;
+    if signing.release
+        && signing.keystore.canonicalize().is_ok_and(|key| {
+            [project_dir.join(project::ASSETS_DIR), dir.clone()]
+                .iter()
+                .any(|root| root.canonicalize().is_ok_and(|path| key.starts_with(path)))
+        })
+    {
+        return Err("The upload key is inside the game's assets or output: move it to a private folder before building".into());
+    }
+    let staging = ExportStaging::new(parent, &name)?;
+    let build_root = &staging.root;
+    let dir = build_root.join(&name);
     if !runtime_so.is_file() {
         return Err(format!(
             "The runtime library {} is missing, so there is nothing to run.",
@@ -1021,8 +1128,10 @@ fn build_android_with_config(
     // Bevy's Android asset reader rather than the disk.
     let game = dir.join("assets");
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
+    write_engine_license(&game)?;
     let game_pack = pack_for_export(
         project,
+        project_dir,
         target,
         options.plugins.iter().map(|p| p.entry.clone()).collect(),
         true,
@@ -1042,9 +1151,34 @@ fn build_android_with_config(
     copy_plugins(&options.plugins, &game)?;
     copy_plugin_data(&options.plugins, project_dir, &game)?;
     copy_extras(&options.extras, &game)?;
-    let native_libs = android_native_libs(project, project_dir, target, runtime_so, options.fast)?;
+    let scripts = android::modules::Modules::plan(project)?.stage(project_dir, &game)?;
+    let mut native_libs =
+        android_native_libs(project, project_dir, target, runtime_so, options.fast)?;
+    if play && let Some(x64) = &options.play_x64_runtime {
+        let emulator = self::target(android::EMULATOR_TRIPLE)
+            .ok_or("Android x64 target missing: reinstall Blockloom")?;
+        native_libs.extend(android_native_libs(
+            project,
+            project_dir,
+            emulator,
+            x64,
+            options.fast,
+        )?);
+    }
+    android::play::add_cpp(&mut native_libs, config, project.multiplayer.enabled)?;
+    if signing.release {
+        let marker = game.join(android::RELEASE_MARKER);
+        std::fs::create_dir_all(marker.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(marker, b"1").map_err(|e| e.to_string())?;
+    }
+    if options.fast {
+        let marker = game.join(android::LOGIC_MARKER);
+        std::fs::create_dir_all(marker.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(marker, b"1").map_err(|e| e.to_string())?;
+    }
 
-    let manifest = android::render_manifest(&project.android, &project.name)?;
+    let manifest =
+        android::game_manifest(&project.android, &project.name, project.multiplayer.enabled)?;
     let icons = android::launcher_icons(project_dir, &project.icon)?;
     let contents = android::ApkContents {
         manifest,
@@ -1052,45 +1186,76 @@ fn build_android_with_config(
         assets_dir: game,
         native_libs,
     };
-    let apk_name = format!("{}.apk", project::folder_name(&project.name));
-    let binary = dir.join(&apk_name);
-    let mut report =
-        android::assemble_apk(&contents, &dir.join("apk-work"), &tools, &signing, &binary)?;
-    report.application_id = project.android.application_id_for(&project.name)?;
-    report.version_name = project.android.version_name_or_default();
-    report.version_code = project.android.version_code_or_default();
-    if options.remember_passwords && signing.release {
-        // The APK just signed with these, so they are worth keeping. A
-        // keyring that won't keep them only affects the next build's
-        // typing, never this one's success.
-        let _ = android::remember_signing(
+    let ext = if play { "aab" } else { "apk" };
+    let binary = dir.join(format!("{}.{ext}", project::folder_name(&project.name)));
+    let work = dir.join("apk-work");
+    let mut warnings = Vec::new();
+    let mut summary = None;
+    let size = if play {
+        let delivery = android::play::Delivery {
+            app: project.android.application_id.trim(),
+            asset_packs: options.play_asset_packs,
+        };
+        let report = android::play::assemble(
+            &contents, &work, &tools, config, &signing, &binary, delivery,
+        )?;
+        let icon = distribution::Icons::load(project_dir, &project.icon)?;
+        std::fs::write(dir.join("play-icon.png"), icon.png).map_err(|e| e.to_string())?;
+        summary = Some(report.write(&binary, &project.android, project.multiplayer.enabled)?);
+        warnings = report.warnings;
+        report.bytes
+    } else {
+        let mut contents = contents;
+        android::strip_apk_libraries(&mut contents, &work, config)?;
+        let size = android::assemble_apk(&contents, &work, &tools, &signing, &binary)?.size;
+        android::verify_apk(&tools, &binary)?;
+        size
+    };
+    std::fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
+    std::fs::remove_dir_all(dir.join("assets")).map_err(|e| e.to_string())?;
+    let archive = build_root.join(format!("{name}.zip"));
+    crate::build_control::step("Creating shareable archive")?;
+    android::archive(&dir, &archive)?;
+    crate::build_control::step("Saving Android build")?;
+    staging.publish(parent, &name)?;
+    let dir = parent.join(&name);
+    let binary = dir.join(binary.file_name().unwrap());
+    let archive = parent.join(format!("{name}.zip"));
+    if options.remember_passwords
+        && signing.release
+        && let Err(error) = android::remember_signing(
             &project.android,
-            options.store_pass.as_deref(),
-            options.key_pass.as_deref(),
-        );
+            Some(&signing.store_pass),
+            Some(&signing.key_pass),
+        )
+    {
+        warnings.push(format!(
+            "Game signed but passwords could not be saved: {error}"
+        ));
     }
 
-    let archive = parent.join(format!("{}.zip", build_name(project, target)));
-    crate::build_control::step("Creating shareable archive")?;
-    distribution::archive(&dir, &archive, &[])?;
     let built = Build {
         dir: dir.clone(),
         binary: binary.clone(),
         archive: archive.clone(),
-        size: report.size,
+        size,
         target: target.triple,
         assets,
-        scripts: script_lib_count(project),
+        scripts,
         compiled: options.fast,
         atlas,
         shaders,
         sky,
         dlss: false,
-        application_id: report.application_id.clone(),
-        signed: report.signed.clone(),
+        application_id: project.android.application_id_for(&project.name)?,
+        signed: signing.label().into(),
+        play: summary,
         cached: false,
-        warnings: Vec::new(),
+        warnings,
     };
+    if play {
+        return Ok(built);
+    }
     write_android_cache(
         &dir,
         project,
@@ -1102,6 +1267,89 @@ fn build_android_with_config(
         &built,
     );
     Ok(built)
+}
+
+/// Build and verify beside the destination. A failed export leaves the last release intact.
+struct ExportStaging {
+    root: PathBuf,
+}
+
+impl ExportStaging {
+    fn check(parent: &Path, name: &str) -> Result<(), String> {
+        let output = parent.join(name);
+        if output.is_symlink() || (output.exists() && !output.join(BUILD_MARKER).is_file()) {
+            return Err(format!(
+                "{} is not a Blockloom build: choose a different destination",
+                output.display()
+            ));
+        }
+        let archive = parent.join(format!("{name}.zip"));
+        if archive.is_symlink() || (archive.exists() && (!archive.is_file() || !output.is_dir())) {
+            return Err(format!(
+                "{} is already in use: choose a different destination",
+                archive.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn new(parent: &Path, name: &str) -> Result<Self, String> {
+        Self::check(parent, name)?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let root = parent.join(format!(".export-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+        Ok(Self { root })
+    }
+
+    fn publish(self, parent: &Path, name: &str) -> Result<(), String> {
+        Self::check(parent, name)?;
+        let dir = parent.join(name);
+        let archive = parent.join(format!("{name}.zip"));
+        // Keep the backups outside scratch so even a failed rollback cannot erase them.
+        let previous = self.root.with_extension("previous");
+        let old_zip = self.root.with_extension("previous-zip");
+        let rename = |from: &Path, to: &Path| {
+            std::fs::rename(from, to).map_err(|e| {
+                format!(
+                    "Couldn't move {} to {} ({e}): check the destination and retry",
+                    from.display(),
+                    to.display()
+                )
+            })
+        };
+        if dir.exists() {
+            rename(&dir, &previous)?;
+        }
+        let install = || {
+            if archive.exists() {
+                rename(&archive, &old_zip)?;
+            }
+            rename(&self.root.join(name), &dir)?;
+            if let Err(e) = rename(&self.root.join(format!("{name}.zip")), &archive) {
+                rename(&dir, &self.root.join(name))?;
+                return Err(e);
+            }
+            Ok(())
+        };
+        if let Err(e) = install() {
+            if previous.exists() {
+                rename(&previous, &dir)?;
+            }
+            if old_zip.exists() {
+                rename(&old_zip, &archive)?;
+            }
+            return Err(e);
+        }
+        let _ = std::fs::remove_dir_all(previous);
+        let _ = std::fs::remove_file(old_zip);
+        Ok(())
+    }
+}
+
+impl Drop for ExportStaging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 /// The fingerprint sidecar in an Android output dir. Rebuilding deletes the
@@ -1174,6 +1422,7 @@ fn android_cached_build(
         dlss: false,
         application_id: cache.application_id,
         signed: cache.signed,
+        play: None,
         cached: true,
         warnings: Vec::new(),
     })
@@ -1252,13 +1501,13 @@ fn android_build_fingerprint(
             .hash(&mut hasher);
     }
     hash_file_meta(&mut hasher, runtime_so);
-    for relative in script_paths(project) {
+    let scripts = android::modules::Modules::plan(project)?;
+    for relative in scripts.native {
         let library = script::library_path_for(project_dir, relative, Some(target.triple));
         hash_file_meta(&mut hasher, &library);
     }
-    for relative in crate::systems::script_paths(project) {
-        let module = script::library_path_for(project_dir, relative, Some(script::WEB_TARGET));
-        hash_file_meta(&mut hasher, &module);
+    for module in scripts.wasm.keys() {
+        hash_file_meta(&mut hasher, &project_dir.join(module));
     }
     if options.fast {
         hash_file_meta(
@@ -1272,6 +1521,13 @@ fn android_build_fingerprint(
     script::toolchain_version()
         .unwrap_or_default()
         .hash(&mut hasher);
+    "android-apk-v2".hash(&mut hasher);
+    android::PLATFORM.hash(&mut hasher);
+    android::BUILD_TOOLS.hash(&mut hasher);
+    options.seal_workbench.hash(&mut hasher);
+    if !project.android.keystore.is_empty() {
+        hash_file_meta(&mut hasher, Path::new(&project.android.keystore));
+    }
     android::ndk_revision(config).hash(&mut hasher);
     config.sdk_path.hash(&mut hasher);
     config.ndk_path.hash(&mut hasher);
@@ -1323,6 +1579,15 @@ fn hash_project_files(
         let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.is_symlink() {
+                if path.starts_with(project_dir.join(project::ASSETS_DIR)) {
+                    return Err(format!(
+                        "Linked asset {}: copy the file into the project",
+                        path.display()
+                    ));
+                }
+                continue;
+            }
             if path.starts_with(&build_cache)
                 || path.starts_with(&cooked)
                 || path.starts_with(output_dir)
@@ -1379,19 +1644,9 @@ fn android_native_libs(
     let abi = android::abi(target.triple)
         .ok_or_else(|| format!("{} isn't an Android target", target.triple))?
         .to_string();
-    crate::systems::check_target(project, target.label, false)?;
     let triple = Some(target.triple);
     let mut libs = vec![(abi.clone(), runtime_so.to_path_buf())];
-    for relative in script_paths(project) {
-        // Android runs native libraries and nothing else yet, so a guest
-        // language can't ship there - say so rather than report it unbuilt.
-        if let Some(language) = script::lang::Language::of(relative).filter(|l| !l.is_rust()) {
-            return Err(format!(
-                "{relative} is a {} script, which {} can't run yet: only Rust scripts build for Android",
-                language.name(),
-                target.label
-            ));
-        }
+    for relative in android::modules::Modules::plan(project)?.native {
         let library = script::library_path_for(project_dir, relative, triple);
         if !library.is_file() {
             return Err(format!(
@@ -1412,27 +1667,6 @@ fn android_native_libs(
         libs.push((abi, logic));
     }
     Ok(libs)
-}
-
-/// The distinct script sources the project's actors name, like
-/// `copy_scripts` collects them. Every script on every actor, in no
-/// particular order: call order is per actor, builds are per file.
-fn script_paths(project: &Project) -> Vec<&str> {
-    let mut paths: Vec<&str> = project
-        .scenes
-        .iter()
-        .flat_map(|scene| scene.actors.iter())
-        .flat_map(|actor| actor.components.scripts())
-        .filter(|path| !path.to_ascii_lowercase().ends_with(".wasm"))
-        .collect();
-    paths.sort_unstable();
-    paths.dedup();
-    paths
-}
-
-/// How many script libraries an Android build carries, for the report.
-fn script_lib_count(project: &Project) -> usize {
-    script_paths(project).len()
 }
 
 /// A byte count the way the Build dialog says it.
@@ -1512,6 +1746,57 @@ struct Layout {
     game: PathBuf,
     resources: PathBuf,
     executables: Vec<PathBuf>,
+}
+
+pub fn check_dedicated(project: &Project, target: &Target) -> Result<(), String> {
+    if !is_host(target) {
+        return Err(
+            "Unsupported server platform: build on the desktop OS that will run this server".into(),
+        );
+    }
+    if !project.multiplayer.enabled {
+        return Err(
+            "Multiplayer is disabled: turn on LAN multiplayer before building a server".into(),
+        );
+    }
+    project.multiplayer.validate()?;
+    crate::multiplayer::players::check_inputs(&project.settings.input)
+}
+
+pub fn server_binary(target: &Target) -> String {
+    binary_name("blockloom-server", target)
+}
+
+fn write_engine_license(dir: &Path) -> Result<(), String> {
+    std::fs::write(
+        dir.join("Blockloom-LICENSE.txt"),
+        include_bytes!("../../LICENSE"),
+    )
+    .map_err(|e| format!("Could not include the engine license ({e}): check the output folder"))
+}
+
+fn server_layout(dir: &Path, target: &Target) -> Result<Layout, String> {
+    let player = dir.join(server_binary(target));
+    let run = if target.windows {
+        r".\blockloom-server.exe"
+    } else {
+        "./blockloom-server"
+    };
+    write_engine_license(dir)?;
+    std::fs::write(dir.join("README.txt"), format!(
+        "Start a private server from this folder on {}.\n\n{run} --game . --data ../world --bind 127.0.0.1:7777\n\n\
+        For other devices, replace 127.0.0.1 with the server's reachable network address.\n\
+        Use a separate save folder outside this build for each world. Share its join.txt\n\
+        privately with players using matching game builds. Never distribute a live invite.\n\n\
+        Type status, lock, unlock, kick <guest id> or stop. Run {run} --help for options.\n",target.label))
+        .map_err(|e|format!("Could not write server instructions ({e}): check the output folder"))?;
+    Ok(Layout {
+        binary: player.clone(),
+        player: player.clone(),
+        game: pack::game_dir(dir),
+        resources: dir.to_owned(),
+        executables: vec![player],
+    })
 }
 
 fn layout(dir: &Path, name: &str, target: &Target) -> Result<Layout, String> {
@@ -1939,48 +2224,12 @@ pub fn check_score_target(project: &Project, target: &Target) -> Result<(), Stri
     Ok(())
 }
 
-/// Refuses a script or game system the target's player can't open. The
-/// Android player opens only Rust, so a build for it would ship one whose
-/// guest code never loads. Desktops and browsers run every language.
+/// Refuse unsupported scripts before starting a slow cross-build.
 pub fn check_script_languages(project: &Project, target: &Target) -> Result<(), String> {
-    if !target.is_android() {
-        return Ok(());
+    if target.is_android() {
+        android::modules::Modules::plan(project)?;
     }
-    let mut paths: Vec<&str> = project
-        .scenes
-        .iter()
-        .flat_map(|scene| scene.actors.iter())
-        .flat_map(|actor| actor.components.scripts())
-        .chain(crate::systems::script_paths(project))
-        .filter(|path| !runs_on(target, path))
-        .collect();
-    paths.sort_unstable();
-    paths.dedup();
-    let Some(first) = paths.first() else {
-        return Ok(());
-    };
-    let language = script::lang::Language::of(first).map_or("another language", |l| l.name());
-    let others = match paths.len() {
-        1 => String::new(),
-        n => format!(" (and {} more)", n - 1),
-    };
-    Err(format!(
-        "{first}{others} is {language}, and the {} player runs only Rust scripts so far. Build for a desktop or the web to keep it, or rewrite it in Rust",
-        target.label
-    ))
-}
-
-/// Whether `target`'s player can run the script at `relative`. A desktop
-/// runs every language. So does a browser: a core wasm module (Rust, C, a
-/// prebuilt core `.wasm`) runs as its own WebAssembly, and a component is
-/// turned into core modules plus JS when it ships (`script::web_component`).
-/// Android loads Rust's native library only.
-fn runs_on(target: &Target, relative: &str) -> bool {
-    use script::lang::Language;
-    match Language::of(relative) {
-        None | Some(Language::Rust) => true,
-        Some(_) => !target.is_android(),
-    }
+    Ok(())
 }
 
 /// Whether wasm `bytes` are a component rather than a core module: the
@@ -2110,7 +2359,6 @@ fn copy_scripts(
     game: &Path,
     target: &Target,
 ) -> Result<usize, String> {
-    crate::systems::check_target(project, target.label, !target.is_android())?;
     let systems = copy_system_modules(project, project_dir, game, target)?;
     let mut paths: Vec<&str> = project
         .scenes
@@ -2254,6 +2502,12 @@ fn copy_system_modules(
 /// Copies a folder recursively, keeping the files `wanted` says yes to.
 /// Returns how many files were copied.
 fn copy_tree(from: &Path, to: &Path, wanted: &dyn Fn(&Path) -> bool) -> Result<usize, String> {
+    if from.is_symlink() {
+        return Err(format!(
+            "Linked asset folder {}: copy the files into the project",
+            from.display()
+        ));
+    }
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     let mut copied = 0;
@@ -2264,13 +2518,21 @@ fn copy_tree(from: &Path, to: &Path, wanted: &dyn Fn(&Path) -> bool) -> Result<u
         if !wanted(&path) {
             continue;
         }
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(format!(
+                "Unsupported asset {}: copy a regular file into the project",
+                path.display()
+            ));
+        }
         let Some(file) = path.file_name() else {
             continue;
         };
         let target = to.join(file);
-        if path.is_dir() {
+        if kind.is_dir() {
             copied += copy_tree(&path, &target, wanted)?;
         } else {
+            android::check_asset_path(&path)?;
             std::fs::copy(&path, &target)
                 .map_err(|e| format!("{} -> {}: {e}", path.display(), target.display()))?;
             copied += 1;
@@ -2298,6 +2560,98 @@ fn make_executable(_path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::scene::Mode;
+
+    #[test]
+    fn android_play_replaces_only_an_existing_export_and_rolls_back_on_error() {
+        let dir = temp("play-staging");
+        let last = dir.join("Game");
+        let archive = dir.join("Game.zip");
+        std::fs::create_dir(&last).unwrap();
+        assert!(ExportStaging::new(&dir, "Game").is_err());
+        std::fs::write(last.join(BUILD_MARKER), b"target").unwrap();
+        std::fs::write(last.join("Game.aab"), b"release").unwrap();
+        std::fs::write(&archive, b"backup").unwrap();
+        let stage = ExportStaging::new(&dir, "Game").unwrap();
+        let scratch = stage.root.clone();
+        std::fs::create_dir(scratch.join("Game")).unwrap();
+        // Force the last rename to fail by omitting the staged archive.
+        assert!(stage.publish(&dir, "Game").is_err());
+        assert_eq!(std::fs::read(last.join("Game.aab")).unwrap(), b"release");
+        assert_eq!(std::fs::read(&archive).unwrap(), b"backup");
+        assert!(!scratch.exists());
+        let stage = ExportStaging::new(&dir, "Game").unwrap();
+        std::fs::create_dir(stage.root.join("Game")).unwrap();
+        std::fs::write(stage.root.join("Game/Game.aab"), b"new").unwrap();
+        std::fs::write(stage.root.join("Game.zip"), b"latest").unwrap();
+        stage.publish(&dir, "Game").unwrap();
+        assert_eq!(std::fs::read(last.join("Game.aab")).unwrap(), b"new");
+        assert_eq!(std::fs::read(archive).unwrap(), b"latest");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_assets_cannot_link_to_a_signing_key_or_the_output() {
+        let dir = temp("linked-key");
+        let key = dir.join("private.jks");
+        std::fs::write(&key, b"private").unwrap();
+        std::fs::create_dir(dir.join("assets")).unwrap();
+        std::os::unix::fs::symlink(&key, dir.join("assets/play.bin")).unwrap();
+        assert!(copy_assets(&dir, &dir.join("export")).is_err());
+        assert!(!dir.join("export/assets/play.bin").exists());
+        let project = Project::starter("Game", Mode::TwoD);
+        let error = build(
+            &project,
+            &dir,
+            a_target(),
+            &key,
+            &dir.join("assets/some/folder"),
+            BuildOptions::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("outside assets"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn spare_upload_keys_cannot_ship_as_game_media() {
+        let dir = temp("extra-key");
+        let from = dir.join("assets");
+        std::fs::create_dir(&from).unwrap();
+        for suffix in ["JKS", "keystore", "p12", "pfx", "jceks", "bks"] {
+            let file = from.join(format!("test.{suffix}"));
+            std::fs::write(&file, b"fixture").unwrap();
+            let error = copy_assets(&dir, &dir.join("export")).unwrap_err();
+            assert!(error.contains("signing key"));
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn android_signing_details_stay_out_of_debug_and_game_packs() {
+        let mut project = Project::starter("Game", Mode::TwoD);
+        project.android.keystore = "/private/key.jks".into();
+        project.android.key_alias = "my-local-alias".into();
+        let packed = pack_for_export(
+            &project,
+            Path::new("."),
+            target(android::ARM64_TRIPLE).unwrap(),
+            Vec::new(),
+            true,
+            false,
+        )
+        .unwrap();
+        let data = serde_json::to_string(&packed).unwrap();
+        assert!(!data.contains(&project.android.keystore));
+        assert!(!data.contains(&project.android.key_alias));
+        let options = BuildOptions {
+            store_pass: Some("private-one".into()),
+            key_pass: Some("private-two".into()),
+            ..Default::default()
+        };
+        assert!(!format!("{options:?}").contains("private-"));
+    }
 
     #[test]
     fn host_exports_use_the_newer_runtime_but_cross_exports_keep_their_payload() {
@@ -2446,13 +2800,61 @@ mod tests {
         } else {
             "player-binary"
         });
+        // macOS signing and Windows resources need a native executable.
+        #[cfg(any(windows, target_os = "macos"))]
         std::fs::copy(std::env::current_exe().unwrap(), &player).unwrap();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            std::fs::write(&player, b"player fixture").unwrap();
+            make_executable(&player).unwrap();
+        }
 
         (
             Project::starter("Pond Game", Mode::TwoD),
             project_dir,
             player,
         )
+    }
+
+    #[test]
+    fn a_dedicated_export_has_its_own_archive_without_a_desktop_player_or_live_invite() {
+        let Some(target) = host() else { return };
+        let root = temp("dedicated-export");
+        let dir = root.join("project");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        let mut game = Project::starter("Forest", Mode::TwoD);
+        let server = root.join("fixture");
+        std::fs::write(&server, b"headless fixture").unwrap();
+        let options = BuildOptions {
+            dedicated: true,
+            ..Default::default()
+        };
+        assert!(build(&game, &dir, target, &server, &root, options.clone()).is_err());
+        game.multiplayer.enabled = true;
+        assert!(check_dedicated(&game, super::target(android::ARM64_TRIPLE).unwrap()).is_err());
+        let regular = root.join(build_name(&game, target));
+        std::fs::create_dir_all(&regular).unwrap();
+        let result = build(&game, &dir, target, &server, &root, options.clone()).unwrap();
+        assert_ne!(result.dir, regular);
+        assert_eq!(std::fs::read(&result.binary).unwrap(), b"headless fixture");
+        assert!(result.dir.join("README.txt").is_file());
+        let pack = GamePack::read(&pack::pack_path(&pack::game_dir(&result.dir))).unwrap();
+        assert!(pack.multiplayer_content.is_some());
+        assert!(!pack.hdr && !pack.requires_workbench());
+        let zip = zip::ZipArchive::new(std::fs::File::open(&result.archive).unwrap()).unwrap();
+        assert!(
+            zip.file_names()
+                .any(|n| n.ends_with(&server_binary(target)))
+        );
+        assert!(
+            !zip.file_names()
+                .any(|n| n.ends_with("join.txt") || n.contains(".blockloom-player"))
+        );
+        drop(zip);
+        std::fs::remove_file(&server).unwrap();
+        assert!(build(&game, &dir, target, &server, &root, options).is_err());
+        assert!(result.binary.exists() && result.archive.exists() && regular.is_dir());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The platform under test: this machine, so the paths a build reads from
@@ -2530,7 +2932,7 @@ mod tests {
             file.finalize().unwrap();
         }
         assert_eq!(copy_assets(&dir, &game).unwrap(), 2);
-        let pack = pack_for_export(&project, a_target(), Vec::new(), false, false).unwrap();
+        let pack = pack_for_export(&project, &dir, a_target(), Vec::new(), false, false).unwrap();
         let path = pack::pack_path(&game);
         pack.write(&path).unwrap();
         let shipped = GamePack::read(&path)
@@ -3249,6 +3651,36 @@ mod tests {
     }
 
     #[test]
+    fn android_play_staging_preserves_last_release_on_failure() {
+        let root = temp("android-stage");
+        let name = "My game (Google Play 1)";
+        let dir = root.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        assert!(ExportStaging::new(&root, name).is_err());
+        std::fs::write(dir.join(BUILD_MARKER), "old").unwrap();
+        let archive = root.join(format!("{name}.zip"));
+        std::fs::write(&archive, "old").unwrap();
+        for complete in [false, true] {
+            let stage = ExportStaging::new(&root, name).unwrap();
+            let staged = stage.root.join(name);
+            std::fs::create_dir(&staged).unwrap();
+            std::fs::write(staged.join(BUILD_MARKER), "new").unwrap();
+            if complete {
+                std::fs::write(stage.root.join(format!("{name}.zip")), "new").unwrap();
+            }
+            assert_eq!(stage.publish(&root, name).is_ok(), complete);
+            let expected = if complete { "new" } else { "old" };
+            assert_eq!(
+                std::fs::read_to_string(dir.join(BUILD_MARKER)).unwrap(),
+                expected
+            );
+            assert_eq!(std::fs::read_to_string(&archive).unwrap(), expected);
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn android_rows_report_the_toolchain_not_a_staged_player() {
         let root = temp("android-targets");
         let fallback = root.join("blockloom-runtime");
@@ -3348,7 +3780,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_and_web_builds_ship_each_system_module_and_android_refuses() {
+    fn desktop_web_and_android_ship_each_system_module() {
         let root = temp("system-modules");
         let (mut project, project_dir, _) = a_project(&root);
         let desktop = host().unwrap();
@@ -3398,13 +3830,19 @@ mod tests {
         assert_eq!(flat.file_name().unwrap(), "waves.wasm");
         assert_eq!(std::fs::read(flat).unwrap(), b"fake-wasm");
 
-        // Android can't run systems yet, and says so.
-        let android = target(android::ARM64_TRIPLE).unwrap();
-        let runtime = root.join("libblockloom_runtime.so");
-        std::fs::write(&runtime, b"fake-so").unwrap();
-        let error =
-            android_native_libs(&project, &project_dir, android, &runtime, false).unwrap_err();
-        assert!(error.contains("game systems"), "{error}");
+        let modules = android::modules::Modules::plan(&project).unwrap();
+        let android_game = root.join("android");
+        let error = modules.stage(&project_dir, &android_game).unwrap_err();
+        assert!(error.contains("core WebAssembly"), "{error}");
+        let bytes = core_module("waves");
+        std::fs::write(&module, &bytes).unwrap();
+        assert_eq!(modules.stage(&project_dir, &android_game).unwrap(), 1);
+        let path = crate::script::library_path_for(
+            &android_game,
+            "assets/scripts/waves.rs",
+            Some(crate::script::WEB_TARGET),
+        );
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3458,6 +3896,30 @@ mod tests {
         let build = crate::script::build_dir(&web_game);
         assert_metered(&build.join("waves.wasm"), b"c-guest");
         assert_metered(&build.join("ready.wasm"), b"core");
+        let android_game = root.join("android-game");
+        copy_assets(&project_dir, &android_game).unwrap();
+        let modules = android::modules::Modules::plan(&project).unwrap();
+        assert!(modules.native.is_empty());
+        assert_eq!(modules.stage(&project_dir, &android_game).unwrap(), 2);
+        assert_eq!(
+            std::fs::read(crate::script::lang::guest_wasm_path(
+                &android_game,
+                "assets/scripts/waves.c"
+            ))
+            .unwrap(),
+            core_module("c-guest"),
+        );
+        assert!(!android_game.join("assets/scripts/waves.c").exists());
+        let ready = android_game.join("assets/scripts/ready.wasm");
+        assert_eq!(std::fs::read(&ready).unwrap(), core_module("core"));
+        std::fs::write(ready, b"\0asm\x0d\0\x01\0").unwrap();
+        assert!(
+            modules
+                .stage(&project_dir, &android_game)
+                .unwrap_err()
+                .contains("ready.wasm")
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3504,7 +3966,7 @@ mod tests {
         let web = super::target("wasm32-unknown-unknown").unwrap();
         assert!(check_script_languages(&project, web).is_ok());
 
-        // Android can't run a guest yet, and says which script and why.
+        // Python needs the component host.
         let android = super::target(android::ARM64_TRIPLE).unwrap();
         assert!(check_script_languages(&project, android).is_err());
         let runtime = root.join("libblockloom_runtime.so");
@@ -3586,6 +4048,29 @@ mod tests {
         let build = script::build_dir(&game);
         assert_metered(&build.join("walker.wasm"), b"c-guest");
         assert_metered(&build.join("ready.wasm"), b"core");
+        let android_game = root.join("android-game");
+        copy_assets(&project_dir, &android_game).unwrap();
+        let modules = android::modules::Modules::plan(&project).unwrap();
+        assert!(modules.native.is_empty());
+        assert_eq!(modules.stage(&project_dir, &android_game).unwrap(), 2);
+        assert_eq!(
+            std::fs::read(crate::script::lang::guest_wasm_path(
+                &android_game,
+                "assets/scripts/waves.c"
+            ))
+            .unwrap(),
+            core_module("c-guest"),
+        );
+        assert!(!android_game.join("assets/scripts/waves.c").exists());
+        let ready = android_game.join("assets/scripts/ready.wasm");
+        assert_eq!(std::fs::read(&ready).unwrap(), core_module("core"));
+        std::fs::write(ready, b"\0asm\x0d\0\x01\0").unwrap();
+        assert!(
+            modules
+                .stage(&project_dir, &android_game)
+                .unwrap_err()
+                .contains("ready.wasm")
+        );
 
         // A component ships turned into JS and core modules, and a prebuilt
         // one carries no runtime warning.
@@ -3663,12 +4148,16 @@ mod tests {
         std::fs::write(&aapt2, aapt2_body).unwrap();
         std::fs::set_permissions(&aapt2, std::fs::Permissions::from_mode(0o755)).unwrap();
         let zipalign = bin.join("zipalign");
-        std::fs::write(&zipalign, "#!/bin/sh\ncp \"$3\" \"$4\"\n").unwrap();
+        std::fs::write(
+            &zipalign,
+            "#!/bin/sh\n[ \"$1\" != -c ] || exit 0\ncp \"$5\" \"$6\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&zipalign, std::fs::Permissions::from_mode(0o755)).unwrap();
         let apksigner = bin.join("apksigner");
         std::fs::write(
             &apksigner,
-            "#!/bin/sh\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--out\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\ncp \"$last\" \"$out\"\n",
+            "#!/bin/sh\n[ \"$1\" != verify ] || exit 0\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--out\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\ncp \"$last\" \"$out\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&apksigner, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3678,6 +4167,9 @@ mod tests {
             .join(android::host_tag())
             .join("bin");
         std::fs::create_dir_all(&ndk_bin).unwrap();
+        let strip = ndk_bin.join("llvm-strip");
+        std::fs::write(&strip, "#!/bin/sh\ncp \"$4\" \"$3\"\n").unwrap();
+        std::fs::set_permissions(&strip, std::fs::Permissions::from_mode(0o755)).unwrap();
         for name in [
             format!("{}{}-clang", android::ARM64_TRIPLE, android::MIN_SDK),
             "llvm-ar".to_string(),
@@ -3732,25 +4224,27 @@ mod tests {
         )
         .unwrap();
 
-        // A build hook's file rides in the APK's assets like on desktop.
-        assert!(built.dir.join("assets/plugins/a/cooked/x.bin").is_file());
+        assert!(!built.dir.join("assets").exists());
+        assert!(!built.dir.join("apk-work").exists());
         assert!(built.binary.is_file());
         assert_eq!(built.binary.extension().unwrap().to_string_lossy(), "apk");
         assert!(built.size > 0);
         assert!(built.archive.is_file());
         assert!(!built.compiled);
         assert!(!built.cached);
-        // The staging is real even though the stub link packed nothing:
-        // the game folder sits under the build dir as the APK's assets.
-        let staged = built.dir.join("assets");
-        assert!(pack::pack_path(&staged).is_file());
-        assert!(staged.join("assets/sprites/ball.png").is_file());
-        let pack = GamePack::read(&pack::pack_path(&staged)).unwrap();
-        assert_eq!(pack.title(), "Pond Game");
-        assert!(!pack.hdr);
-        // The stub link wrote an empty zip; the real injection added the .so.
+        let zip = zip::ZipArchive::new(std::fs::File::open(&built.archive).unwrap()).unwrap();
+        assert_eq!(zip.file_names().filter(|n| n.ends_with(".apk")).count(), 1);
+        assert!(!zip.file_names().any(|path| path.contains("apk-work/")));
         let file = std::fs::File::open(&built.binary).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("assets/plugins/a/cooked/x.bin").is_ok());
+        assert!(archive.by_name("assets/assets/sprites/ball.png").is_ok());
+        let mut pack = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("assets/game.pack").unwrap(), &mut pack)
+            .unwrap();
+        let pack = GamePack::from_json(&pack, "test APK").unwrap();
+        assert_eq!(pack.title(), "Pond Game");
+        assert!(!pack.hdr);
         assert!(
             archive
                 .by_name("lib/arm64-v8a/libblockloom_runtime.so")

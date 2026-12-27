@@ -25,6 +25,7 @@ mod game;
 mod graph_canvas;
 mod library;
 mod mcp_ui;
+mod multiplayer;
 #[cfg(target_os = "linux")]
 mod native;
 mod node_canvas;
@@ -174,6 +175,9 @@ impl Editor {
                                 }
                             }
                             this.dirty.apply(&mut this.state, message);
+                        }
+                        if refresh && let Some(dialog) = &this.modal {
+                            dialog.sync_multiplayer(&this.state, cx);
                         }
                         if this.pending_invite {
                             if let Some(invite) = this.state["coedit"]["invite"].as_str() {

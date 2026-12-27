@@ -320,9 +320,7 @@ pub fn guest_kit() -> Option<PathBuf> {
     {
         return Some(dir);
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
+    if let Some(parent) = crate::process::editor_directory() {
         let beside = parent
             .ancestors()
             .take(2)

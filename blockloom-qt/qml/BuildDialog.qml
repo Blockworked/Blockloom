@@ -4,9 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import com.blockworked.Blockstitch 1.0
 
-// Building the project into a game somebody else can run: which platform, and
-// where to put it. Every platform that isn't available says why. Running on
-// a phone or emulator lives in the Devices tab, not here.
+// Keep Build and Cancel visible while scrolling release settings.
 StitchDialog {
     id: root
     required property var app
@@ -14,15 +12,26 @@ StitchDialog {
     property string triple: ""
     property string error: ""
     property var built: null
-    readonly property bool busy: buildProgress.busy
+    readonly property bool busy: buildProgress.busy || checking
+    property bool checking: false
+    property string notice: ""
+    property string listing: ""
+    property var devices: []
     property bool loadingTargets: false
     property int targetGeneration: 0
     property bool fast: false
     property bool hdr: true
     // The browser build: one .html file, SDR and the VM only.
     readonly property bool web: !!chosen && chosen.triple.indexOf("wasm32") === 0
-    // An APK cross-built through the NDK: SDR-only like web, plus installable.
     readonly property bool android: !!chosen && chosen.triple.indexOf("linux-android") >= 0
+    readonly property bool arm64: triple === "aarch64-linux-android"
+    readonly property bool serverAvailable: !!chosen && chosen.host && !!app.appState.project
+        && !!app.appState.project.multiplayer && !!app.appState.project.multiplayer.enabled
+    property bool playBundle: false
+    property bool playX64: false
+    property bool playAssetPacks: false
+    property bool dedicated: false
+    readonly property var summary: built && built.play ? built.play : null
     readonly property var chosen: targets.find(t => t.triple === triple) || null
     // Release signing: the project's key rows, and this build's passwords.
     // Passwords live in these fields only, never in the project or config -
@@ -39,17 +48,36 @@ StitchDialog {
         return Math.max(1, Math.round(bytes / 1024)) + " KB";
     }
 
-    onChosenChanged: { fast = !!chosen && chosen.fast_ready; hdr = !chosen || chosen.hdr !== false; root.refreshKeyring(); }
+    function clearResult() {
+        built = null; error = ""; notice = ""; listing = ""; devices = [];
+    }
+    function reveal(section) {
+        Qt.callLater(() => {
+            if (!root.opened || !section.visible) return;
+            form.ensurePolished();
+            formScroll.contentItem.contentY = Math.max(0,
+                Math.min(section.y, form.implicitHeight - formScroll.availableHeight));
+        });
+    }
+    onChosenChanged: {
+        clearResult();
+        formScroll.contentItem.contentY = 0;
+        fast = !!chosen && chosen.fast_ready;
+        hdr = !chosen || chosen.hdr !== false;
+        playBundle = false; playX64 = false; playAssetPacks = false; dedicated = false;
+        storePass = ""; keyPass = ""; remember = false;
+        refreshKeyring();
+    }
+    onClosed: { storePass = ""; keyPass = ""; remember = false; }
     title: "Build a game"
     showClose: !root.busy
     closePolicy: root.busy ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     standardButtons: Dialog.NoButton
-    // Fixed width so long notes and target labels wrap instead of stretching
-    // the dialog: the content column is 480 wide plus this dialog's padding.
-    width: 524
+    preferredWidth: 562
+    height: Math.min(implicitHeight, parent ? Math.max(240, parent.height - 32) : 750)
 
     onOpened: {
-        error = ""; built = null;
+        clearResult();
         storePass = ""; keyPass = ""; remember = false;
         keyring = ({available: false, store_saved: false, key_saved: false});
         locationField.text = app.appState.default_build_location || app.appState.default_project_location;
@@ -72,10 +100,48 @@ StitchDialog {
     function forgetKeyring() {
         app.invoke("android_forget_passwords", {}, forgot => { root.refreshKeyring(); }, e => error = String(e));
     }
+    function check(command, args, done) {
+        if (busy || !built) return;
+        checking = true; error = ""; notice = "";
+        app.invoke(command, args, result => {
+            checking = false; done(result);
+        }, e => { checking = false; error = String(e); });
+    }
+    function findDevices() {
+        devices = [];
+        check("android_device_status", {}, all => {
+            devices = all.filter(d => d.state === "device");
+            if (!devices.length) notice = "No test devices: connect and authorize a phone or start an emulator.";
+        });
+    }
+    function testDevice(serial) {
+        check("android_smoke", { path: built.binary, app: built.application_id, device: serial },
+            () => notice = "Verified two game frames on " + serial + ".");
+    }
+    function openListing() {
+        check("android_listing", { bundle: built.binary }, path => {
+            listing = path;
+            Qt.openUrlExternally(app.toFileUrl(path));
+        });
+    }
     function submit() {
         if (busy || !chosen || !chosen.ready) return;
-        error = ""; built = null;
+        clearResult();
         const args = { path: locationField.text.trim(), target: triple, fast: fast, hdr: root.android || root.web ? false : hdr };
+        if (root.arm64 && root.playBundle) {
+            if (!releaseKeystore.trim() || !releaseAlias.trim()) {
+                error = "Missing upload key: choose a release key and alias in Project settings or create one here.";
+                reveal(signing);
+                return;
+            }
+            args.playBundle = true;
+            args.playX64 = root.playX64;
+            args.playAssetPacks = root.playAssetPacks;
+        }
+        if (serverAvailable && dedicated) {
+            args.dedicated = true;
+            args.hdr = false;
+        }
         // Passwords ride this call only: a release row without them stops
         // the build with where to type them, and headless reads the env.
         // Remembered ones are already in the keyring, so empty fields do.
@@ -87,15 +153,15 @@ StitchDialog {
         buildProgress.start(args);
     }
 
-    ColumnLayout {
-        width: parent.width; spacing: 8
+    contentItem: ColumnLayout {
+        spacing: 8
         // Build failures are trimmed to the error tail already; this caps
         // the view so a long one never blows the dialog up, and opens at
         // the bottom where the actual error sits.
         ScrollView {
             id: errorScroll
             visible: root.error.length > 0
-            Layout.fillWidth: true; Layout.preferredHeight: 180; clip: true
+            Layout.fillWidth: true; Layout.preferredHeight: Math.min(125, errorText.implicitHeight + 8); clip: true
             TextEdit {
                 id: errorText
                 width: errorScroll.availableWidth
@@ -105,74 +171,150 @@ StitchDialog {
                 onTextChanged: errorScroll.contentItem.contentY = Math.max(0, errorScroll.contentItem.contentHeight - errorScroll.height)
             }
         }
-        Text { text: "Platform"; color: Theme.textDim; font.pixelSize: 12 }
-        ChoiceField {
-            objectName: "buildPlatform"
-            enabled: !root.loadingTargets && !root.busy
-            placeholder: root.loadingTargets ? "Loading platforms..." : "No platforms available"
-            options: root.targets.map(t => ({ value: t.triple, label: t.label + (t.host ? " (this machine)" : "") + (t.ready ? "" : " - unavailable") }))
-            value: root.triple; onChosen: v => root.triple = v
-        }
-        Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.note : "" }
-        StitchCheckBox { text: "Compile blocks for maximum speed"; enabled: !root.busy && !!root.chosen && root.chosen.fast_ready; checked: root.fast; onToggled: root.fast = checked }
-        Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.fast_note : "" }
-        StitchCheckBox { text: "HDR rendering and output"; enabled: !root.busy && !root.web && !root.android; checked: root.hdr && !root.web && !root.android; onToggled: root.hdr = checked }
-        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-            text: (root.chosen ? root.chosen.hdr_note + " " : "") + "Off makes an SDR-only build: 8-bit frames and no HDR window, for weak GPUs and old displays." }
-        Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.look2d_note : "" }
-        Text { text: "Where to put it"; color: Theme.textDim; font.pixelSize: 12 }
-        RowLayout {
-            Layout.fillWidth: true
-            StitchTextField { id: locationField; enabled: !root.busy; Layout.fillWidth: true; onAccepted: root.submit() }
-            IconButton { enabled: !root.busy; iconName: "folder-open"; tip: "Browse for a folder"; flat: false; implicitWidth: 34; implicitHeight: 34; onClicked: browse.open() }
-        }
-        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-            text: root.web
-                ? "The game becomes one .html file with the player, the blocks and every asset inside it, in a folder named for the project. It opens straight from disk or from any static host. The whole file loads before the game starts, and packing costs about a third over the gzip'd parts; a host that serves it gzip'd wins most of that back."
-                : root.android
-                ? "The game becomes one signed APK: the NDK cross-builds the runtime, scripts and native blocks into lib/<abi>/, and the game folder rides under assets/. The Devices tab installs it on a phone, a tablet or an emulator."
-                : "The game gets a folder of its own, named for the project and the platform, with the player and the project's assets inside it. Anyone on that platform can run it without Blockloom." }
-        ColumnLayout {
-            visible: !!root.built; Layout.fillWidth: true; spacing: 4
-            TextEdit { Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: Text.WrapAnywhere; color: Theme.text; font.pixelSize: 12; text: !root.built ? "" : root.web ? "Web page: " + root.built.binary + " (" + root.sizeText(root.built.size) + ")" : root.android ? "APK: " + root.built.binary + " (" + root.sizeText(root.built.size) + ", " + (root.built.signed || "debug") + "-signed)" : "Runnable folder: " + root.built.dir }
-            TextEdit { Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: Text.WrapAnywhere; color: Theme.text; font.pixelSize: 12; text: root.built ? "Shareable ZIP: " + root.built.archive : "" }
-        }
-        ColumnLayout {
-            visible: root.android; enabled: !root.busy; Layout.fillWidth: true; spacing: 6
-            Text { text: "Signing"; color: Theme.text; font.pixelSize: 13; font.weight: Font.DemiBold }
-            Text { visible: root.releaseKeystore === ""; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-                text: "Debug-signed: fine for devices, refused by the Play store. Pick a release key file plus alias in Project settings for store uploads - or make one below." }
-            ColumnLayout { visible: root.releaseKeystore !== ""; Layout.fillWidth: true; spacing: 6
-                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: "Release key: " + root.releaseKeystore + " (" + (root.releaseAlias || "no alias set") + "). Passwords are asked on every build and never stored unless remembered below; headless builds read BLOCKLOOM_ANDROID_STORE_PASS / BLOCKLOOM_ANDROID_KEY_PASS instead." }
-                Text { visible: root.keyring.store_saved || root.keyring.key_saved; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-                    text: "The system keyring holds the passwords - leave the fields empty to reuse them, or type new ones." }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    Text { text: "Keystore password"; color: Theme.textDim; font.pixelSize: 12; Layout.preferredWidth: 130 }
-                    StitchTextField { Layout.fillWidth: true; echoMode: TextInput.Password; text: root.storePass; placeholderText: "Asked every build"; onTextChanged: root.storePass = text }
+        ScrollView {
+            id: formScroll
+            objectName: "buildFormScroll"
+            Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 60
+            Layout.preferredHeight: form.implicitHeight
+            contentWidth: availableWidth; clip: true
+            ScrollBar.vertical.active: true
+            ColumnLayout {
+                id: form
+                width: formScroll.availableWidth - 12; spacing: 8
+                Text { text: "Platform"; color: Theme.textDim; font.pixelSize: 12 }
+                ChoiceField {
+                    objectName: "buildPlatform"
+                    enabled: !root.loadingTargets && !root.busy
+                    placeholder: root.loadingTargets ? "Loading platforms..." : "No platforms available"
+                    options: root.targets.map(t => ({ value: t.triple, label: t.label + (t.host ? " (this machine)" : "") + (t.ready ? "" : " - unavailable") }))
+                    value: root.triple; onChosen: v => root.triple = v
                 }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    Text { text: "Key password"; color: Theme.textDim; font.pixelSize: 12; Layout.preferredWidth: 130 }
-                    StitchTextField { Layout.fillWidth: true; echoMode: TextInput.Password; text: root.keyPass; placeholderText: "Empty means the keystore password"; onTextChanged: root.keyPass = text }
+                Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.note : "" }
+                StitchCheckBox { text: "Compile blocks for maximum speed"; enabled: !root.busy && !!root.chosen && root.chosen.fast_ready; checked: root.fast; onToggled: root.fast = checked }
+                Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.fast_note : "" }
+                StitchCheckBox {
+                    objectName: "dedicatedBuild"; visible: root.serverAvailable
+                    text: "Build a dedicated server"; enabled: !root.busy
+                    checked: root.dedicated; onToggled: { root.dedicated = checked; root.clearResult(); }
                 }
-                RowLayout {
-                    visible: root.keyring.available; Layout.fillWidth: true; spacing: 8
-                    StitchCheckBox { text: "Remember passwords in the system keyring"; checked: root.remember; onToggled: root.remember = checked }
-                    Item { Layout.fillWidth: true }
-                    StitchButton { visible: root.keyring.store_saved || root.keyring.key_saved; text: "Forget saved"; onClicked: root.forgetKeyring() }
+                StitchCheckBox { visible: !root.web && !root.android && !root.dedicated; text: "HDR rendering and output"; enabled: !root.busy; checked: root.hdr; onToggled: root.hdr = checked }
+                Text { visible: !root.android && !root.dedicated; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                    text: (root.chosen ? root.chosen.hdr_note + " " : "") + "Off makes an SDR-only build: 8-bit frames and no HDR window, for weak GPUs and old displays." }
+                Text { visible: !!text && !root.dedicated; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.look2d_note || "" : "" }
+                StitchCheckBox {
+                    objectName: "playBundle"; visible: root.arm64; enabled: !root.busy
+                    text: "Google Play App Bundle (.aab)"; checked: root.playBundle
+                    onToggled: { root.playBundle = checked; root.clearResult(); }
                 }
-                Text { visible: !root.keyring.available; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-                    text: "No scriptable system keyring on this machine, so every build asks." }
+                ColumnLayout {
+                    visible: root.arm64 && root.playBundle; enabled: !root.busy
+                    Layout.fillWidth: true; Layout.leftMargin: 20; spacing: 4
+                    StitchCheckBox {
+                        text: "Include x86_64 for emulator testing"
+                        checked: root.playX64; onToggled: { root.playX64 = checked; root.clearResult(); }
+                    }
+                    StitchCheckBox {
+                        text: "Install art and audio in Play asset packs"
+                        checked: root.playAssetPacks; onToggled: { root.playAssetPacks = checked; root.clearResult(); }
+                    }
+                }
+                Text { text: "Where to put it"; color: Theme.textDim; font.pixelSize: 12 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    StitchTextField { id: locationField; enabled: !root.busy; Layout.fillWidth: true; onAccepted: root.submit() }
+                    IconButton { enabled: !root.busy; iconName: "folder-open"; tip: "Browse for a folder"; flat: false; implicitWidth: 34; implicitHeight: 34; onClicked: browse.open() }
+                }
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                    text: root.web
+                        ? "The game becomes one .html file with the player, the blocks and every asset inside it, in a folder named for the project. It opens straight from disk or from any static host. The whole file loads before the game starts, and packing costs about a third over the gzip'd parts; a host that serves it gzip'd wins most of that back."
+                        : root.playBundle
+                        ? "Set a permanent application ID and an increasing version code in Project settings. Install bundletool in App settings. The signed AAB stays on your computer until you upload it."
+                        : root.android
+                        ? "Install the APK directly on a compatible phone, tablet or emulator."
+                        : root.dedicated
+                        ? "The ZIP includes the server, game and startup instructions. Keep the world folder and private invite outside the build."
+                        : "The game gets a folder of its own, named for the project and the platform, with the player and the project's assets inside it. Anyone on that platform can run it without Blockloom." }
+                ColumnLayout {
+                    id: resultSection
+                    visible: !!root.built; Layout.fillWidth: true; spacing: 4
+                    TextEdit {
+                        Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: Text.WrapAnywhere; color: Theme.text; font.pixelSize: 12
+                        text: !root.built ? "" : root.android || root.web
+                            ? root.built.binary + " (" + root.sizeText(root.built.size) + (root.android ? ", " + root.built.signed + "-signed" : "") + ")"
+                            : root.built.dir
+                    }
+                    TextEdit { visible: !root.summary; Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: Text.WrapAnywhere; color: Theme.text; font.pixelSize: 12; text: root.built ? "ZIP: " + root.built.archive : "" }
+                    TextEdit {
+                        objectName: "releaseDetails"; visible: !!root.summary
+                        Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: Text.WrapAnywhere; color: Theme.text; font.pixelSize: 12
+                        text: !root.summary ? "" : root.summary.applicationId + "   " + root.summary.versionName + " (" + root.summary.versionCode + ")\n"
+                            + "Target API " + root.summary.targetSdk + "   " + root.summary.abis.join(", ") + "\n"
+                            + root.summary.verifiedSplits + " APK splits verified   Up to " + root.sizeText(root.summary.estimatedDownloadBytes.max) + " per device\n"
+                            + (root.summary.permissions.join(", ") || "No permissions") + "\nUpload SHA-256   " + root.summary.uploadCertificateSha256
+                    }
+                    RowLayout {
+                        enabled: !root.busy
+                        StitchButton { text: "Open build"; onClicked: Qt.openUrlExternally(root.app.toFileUrl(root.built.dir)) }
+                        StitchButton { visible: !!root.summary; text: "Open listing"; onClicked: root.openListing() }
+                        StitchButton { visible: !!root.listing; text: "Check listing"; onClicked: root.check("android_check_listing", { folder: root.listing }, result => root.notice = result) }
+                    }
+                    StitchButton { visible: root.android; enabled: !root.busy; text: "Find test devices"; onClicked: root.findDevices() }
+                    Repeater {
+                        model: root.devices
+                        delegate: RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true; enabled: !root.busy
+                            Text { Layout.fillWidth: true; text: modelData.serial; color: Theme.text; elide: Text.ElideMiddle; font.pixelSize: 12 }
+                            StitchButton { text: "Install and run"; onClicked: root.testDevice(modelData.serial) }
+                            StitchButton { visible: !!root.summary; text: "Screenshot"; onClicked: root.check("android_capture", { bundle: root.built.binary, device: modelData.serial }, path => root.notice = "Saved " + path) }
+                        }
+                    }
+                    Text { visible: root.checking || !!root.notice; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: root.checking ? "Checking…" : root.notice; color: Theme.textDim; font.pixelSize: 12 }
+                }
+                ColumnLayout {
+                    id: signing
+                    visible: root.android; enabled: !root.busy; Layout.fillWidth: true; spacing: 6
+                    Text { text: "Signing"; color: Theme.text; font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text { visible: root.releaseKeystore === ""; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                        text: root.playBundle ? "Select an upload key in Project settings or make one below." : "A debug key lets you try this APK locally." }
+                    ColumnLayout { visible: root.releaseKeystore !== ""; Layout.fillWidth: true; spacing: 6
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: "Release key: " + root.releaseKeystore + " (" + (root.releaseAlias || "no alias set") + "). Passwords are asked on every build and never stored unless remembered below; headless builds read BLOCKLOOM_ANDROID_STORE_PASS / BLOCKLOOM_ANDROID_KEY_PASS instead." }
+                        Text { visible: root.keyring.store_saved || root.keyring.key_saved; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                            text: "The system keyring holds the passwords - leave the fields empty to reuse them, or type new ones." }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Text { text: "Keystore password"; color: Theme.textDim; font.pixelSize: 12; Layout.preferredWidth: 130 }
+                            StitchTextField { Layout.fillWidth: true; echoMode: TextInput.Password; text: root.storePass; placeholderText: "Asked every build"; onTextChanged: root.storePass = text }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Text { text: "Key password"; color: Theme.textDim; font.pixelSize: 12; Layout.preferredWidth: 130 }
+                            StitchTextField { Layout.fillWidth: true; echoMode: TextInput.Password; text: root.keyPass; placeholderText: "Empty means the keystore password"; onTextChanged: root.keyPass = text }
+                        }
+                        RowLayout {
+                            visible: root.keyring.available; Layout.fillWidth: true; spacing: 8
+                            StitchCheckBox { text: "Remember passwords in the system keyring"; checked: root.remember; onToggled: root.remember = checked }
+                            Item { Layout.fillWidth: true }
+                            StitchButton { visible: root.keyring.store_saved || root.keyring.key_saved; text: "Forget saved"; onClicked: root.forgetKeyring() }
+                        }
+                        Text { visible: !root.keyring.available; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                            text: "No scriptable system keyring on this machine, so every build asks." }
+                    }
+                    StitchButton { text: "Create a new release key..."; onClicked: { newKey.error = ""; newKey.open(); } }
+                }
             }
-            StitchButton { text: "Create a new release key..."; onClicked: { newKey.error = ""; newKey.open(); } }
         }
         BuildProgress {
             id: buildProgress
             objectName: "gameBuildProgress"
             app: root.app
             Layout.fillWidth: true
-            onFinished: result => { root.built = result.built; root.storePass = ""; root.keyPass = ""; root.remember = false; if (root.android) root.refreshKeyring(); }
+            onFinished: result => {
+                root.built = result.built;
+                root.storePass = ""; root.keyPass = ""; root.remember = false;
+                if (root.android) root.refreshKeyring();
+                root.reveal(resultSection);
+            }
             onFailed: message => root.error = message
             onCancelled: root.error = "Build cancelled."
         }
@@ -195,6 +337,7 @@ StitchDialog {
         standardButtons: Dialog.NoButton
         width: 480
         onOpened: { error = ""; busy = false; remember = false; }
+        onClosed: { keyStorePass = ""; keyKeyPass = ""; }
         function create() {
             if (busy || keyPath.trim() === "" || keyAlias.trim() === "") return;
             busy = true; error = "";
@@ -203,7 +346,10 @@ StitchDialog {
                     busy = false;
                     // The new key signs this project from now on.
                     app.invoke("set_android_settings", { keystore: keyPath.trim(), keyAlias: keyAlias.trim() },
-                        () => { newKey.close(); root.refreshKeyring(); }, e => error = String(e));
+                        () => {
+                            root.storePass = keyStorePass; root.keyPass = keyKeyPass;
+                            newKey.close(); root.refreshKeyring();
+                        }, e => error = String(e));
                 }, e => { busy = false; error = String(e); });
         }
         ColumnLayout {

@@ -93,6 +93,15 @@ test("every real command in the shell registry maps to a schema", async (t) => {
   assert.ok("name" in createShape, "create-project takes a name");
   assert.ok("mode" in createShape, "create-project takes a mode");
 
+  for (const name of ["build-game", "start-build-game"]) {
+    const spec = specs.find((s) => s.name === name)!;
+    const android = { path: "out", playBundle: true, playX64: true, playAssetPacks: true };
+    assert.deepEqual(parseWith(spec, android).data, android);
+    const server = { path: "out", dedicated: true };
+    assert.deepEqual(parseWith(spec, server).data, server);
+    assert.equal(parseWith(spec, { ...android, playX64: "yes" }).success, false);
+  }
+
   const strand = specs.find((s) => s.name === "add-strand")!;
   const strandShape = buildToolSchema(strand);
   assert.ok(

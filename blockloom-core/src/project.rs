@@ -3644,6 +3644,9 @@ mod tests {
             application_id: "com.example.pond".to_string(),
             version_code: 7,
             version_name: "2.1".to_string(),
+            orientation: crate::android::Orientation::Landscape,
+            keep_screen_on: true,
+            allow_backup: false,
             keystore: "/keys/release.keystore".to_string(),
             key_alias: "upload".to_string(),
         };

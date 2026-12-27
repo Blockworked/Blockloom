@@ -1,48 +1,171 @@
 # Native LAN multiplayer
 
-A native QUIC endpoint attaches to the running game. A guest with a matching
-build can play a seat. A diagnostic viewer can follow snapshots alone.
+Desktop and Android games can play together over QUIC. The host simulates
+the game. Each guest runs a matching local build, controls a player, and
+receives updates from the host. You can host from a game, the editor, or a
+dedicated server. A diagnostic viewer can follow snapshots alone.
 
-## Use
+## Try the co-op game
 
-Build the workspace with `just build`. Desktop runtime builds enable the
-`multiplayer` feature by default; web and Android do not link the native transport.
+1. Create a 2D or 3D **LAN co-op** project. Keep one copy of the project and
+   export it for both devices. Two separately created projects have different
+   IDs, even if they came from the same template.
+2. Use **Play** on desktop or install an [Android build](android-play.md).
+   Put both devices on a network where they can reach each other over UDP.
+3. On desktop press H to host. On a touch device, open **Multiplayer** and
+   choose **Host for anyone on this LAN**. The example announces the game
+   to everyone on the network. Only try this on a trusted network.
+4. Press J on another desktop or select the matching game on a touch device.
+   Use the direction keys or touch stick to walk. Players share the gems.
+5. Open **Playing** to leave, or **Hosting** to remove a guest or stop
+   hosting. Leaving returns the guest to a fresh local run. The host keeps
+   playing when a guest leaves. On Android, backgrounding the game closes
+   its network session and releases the guest's seat.
 
-In **Project settings → Multiplayer**, enable **LAN spectators** and choose
-a guest limit (1 to 16, default 8). Older projects stay disabled. These settings
-are saved with the project and included in exports and built packs. Changes apply
-on the next run, including changes made while hosting.
+## Configure a game
 
-Press Play, then **LAN spectators** in the editor toolbar. Enter the numeric IP
-of the intended LAN interface and a port, for example `192.168.1.5:7777`, and
-choose Open to LAN. A port of zero chooses an available port. Wildcard and
-multicast addresses are refused. The session dialog shows the private invite,
-connected guest ids, errors and disconnect/close controls. Opening and closing
-LAN neither presses the green flag nor recreates actors. Loading edited content
-while LAN is open is refused; close LAN before applying it to the runtime.
+Turn on **LAN multiplayer** in **Project settings > Multiplayer**. Set the
+guest limit (1 to 16, default 8) and a UDP port (default 7777, or 0 for a
+free port). Changes apply to the next run. Older projects default to off.
+An ordinary single-player Android build uses the offline player, has no
+multiplayer menu and requests no INTERNET permission. The web player does
+not support native LAN games.
 
-The same controls are available through the attached shell and MCP registry:
+Stop the run, then open **Project > Multiplayer** to check each player in
+the active scene. If one actor has an enabled Player 1 motor and controller,
+choose **Add player** for the next guest. The new actor gets its own motor,
+controller, color, input actions and blocks to show and enable it when that
+guest connects. Move it to a safe spawn point. Player 1 keeps its original
+scripts and camera. Repeat in each playable scene.
+
+For an existing cast, **Add missing actions** fills in each player's action
+copies and preserves your existing bindings. Assign each guest motor to
+the corresponding player and add join and leave blocks as needed. Both
+commands are undoable. Multiplayer supports up to 64 base actions, each
+with a name of 1 to 64 bytes. Reserve names ending in a space, P and a
+number for player copies.
+
+**Announce on LAN** defaults to off. Leave it off for private sessions.
+Anyone who receives an invite can try to join for the life of the session.
+The invite contains a certificate fingerprint, a 256-bit admission secret,
+a content hash and the host address. Share it through a private channel.
+A recipient can share it again. Removing a guest frees that seat. To revoke
+an invite, stop hosting and start a new session.
+
+On Android or desktop the built-in menu can copy a private invite or read one with
+**Paste invite**. Check the host address before tapping **Join**. Use
+**Next game** or **Next guest** to cycle through multiple entries. Choose
+**Hide built-in multiplayer menu** for a game with its own lobby. In a
+desktop export, F8 opens or closes the menu even when the camera owns the
+pointer. Click a button or use Up, Down and Enter. Escape closes the menu. On Android, use Back to close it.
+
+For nearby players choose **Show private QR code** on the host. On the
+joining phone, use its camera or a trusted QR reader to copy the text.
+Open the game and choose **Paste invite**. This keeps the Android host
+in the foreground so its session stays open. Hide the code after scanning.
+Anyone with a picture of the code has the invite. Keep it out of recordings
+and store screenshots. The game needs no camera permission.
+
+Choose **Pause joins** to keep a session running with the current players
+only. Discovery stops and existing announcements expire within a few seconds.
+**Allow joins** restores the original invite and configured discovery mode.
+For a private group leave announcements off from the start.
+
+In the desktop editor press Play, then **Project > Multiplayer**. Enter the
+numeric address of the intended network interface and port, for example
+`192.168.1.5:7777`. Choose **Host game**. The panel can copy the private
+invite, show guest IDs, disconnect a guest or stop hosting. To connect to
+another game choose **Paste invite**, check its address and choose **Join
+game**. Joining replaces the current run. Use **Leave game** to return.
+Closing the panel keeps the session running. Stop hosting before applying
+edited content to the runtime.
+
+The attached shell exposes the same controls. Treat `session-status` output
+as private while hosting.
 
 ```text
 set-multiplayer settings={"enabled":true,"max_guests":4}
+# While stopped, prepare a scene with one Player 1 motor.
+add-guest-player player=2
+add-guest-actions
 # Start a new run after changing the capability.
 open-lan bind="192.168.1.5:7777" max_guests=4
 session-status
+lock-lan locked=true
 kick-guest id=1
+lock-lan locked=false
 close-lan
+# On a guest running the same game
+join-lan invite="<private invite>"
+leave-lan
 ```
 
-Opening is asynchronous: the next settled simulation tick captures the baseline
-and binds the socket. Read `session-status` for the result. Invites contain a
-certificate fingerprint, a 256-bit admission secret and a content compatibility
-hash; share them privately. Nothing is broadcast, and no firewall or router
-configuration is changed.
+Opening takes effect at the next settled simulation tick. Read
+`session-status` for the result. Wildcard and multicast addresses are refused.
+Blockloom does not change firewall or router settings.
+
+## Dedicated server
+
+In **Project > Build a standalone game**, select this computer's desktop
+target. Check **Build a dedicated server**. This creates a separate ZIP
+with the headless executable, the sealed game and a README. Build on the
+OS and architecture of the machine that will run the server. Build each
+player separately from the same project with Workbench turned off.
+
+For an open project in `blockloom-shell` run
+`build-game path="/builds" dedicated=true`. When working from source,
+build the server beside your shell with `just server` for a release shell
+or `cargo build -p blockloom-runtime --bin blockloom-server` for debug.
+
+Unpack the server ZIP. From that directory on Linux or macOS try this.
+On Windows run `.\blockloom-server.exe` with the same arguments.
+
+```bash
+./blockloom-server --game . --data ../pond-test --bind 127.0.0.1:7777
+```
+
+Use a private writable save folder per server, outside the game build.
+You can also point the installed `blockloom-server` at an ordinary sealed
+desktop export with `--game`. It runs the same simulation without a display.
+Review the [engine license](../LICENSE) and plugin licenses before
+distributing a build or running a public service.
+
+In another terminal in the same folder, join with a matching player build.
+The invite file keeps the secret out of process listings and shell history.
+
+```bash
+"/games/Pond Game (Linux x64)/Pond Game" --join-file ../pond-test/join.txt
+```
+
+For other machines, bind to the intended interface and privately transfer
+the contents of `join.txt`. A phone can paste the invite. If the server is
+behind an existing UDP port mapping, use `--advertise <IP:port>` for the
+address in the private invite. The destination must already be reachable.
+There is no automatic NAT traversal, matchmaking service or relay. For LAN
+discovery, enable announcing in the project and add `--announce` on startup.
+The server owns its socket even when the game's blocks request a new host.
+
+Use `--max-guests` to reduce the project's limit. All connected players count
+toward it on a dedicated host. The first gets Player 1. Use `lock` and
+`unlock` to control new joins. Use `status` on
+standard input to see the server tick, guest IDs, player numbers, last
+input ticks and transport statistics in JSON. Use `kick <id>` with the
+connection ID, and `stop` for a clean shutdown. The server locks the save
+folder and creates the invite exclusively (owner-only on Unix). It removes
+the invite on clean exit. Use `--invite-file` to choose a different private
+path. After a crash, check that the server has exited before removing a
+stale invite. Never put saves or an invite inside a build you distribute.
+
+Use sealed games and portable plugins on this server. An engine adapter
+needs a player with that module linked and is rejected by the stock host.
+
+## Diagnostic viewer
 
 On another desktop, launch the primitive spectator view (see Playing as a
 guest below for the game itself):
 
 ```bash
-target/release/blockloom-runtime --join "$LAN_INVITE" --trusted-build "$CONTENT_HASH" --spectate
+target/release/blockloom-runtime --join-file ./join.txt --trusted-build "$CONTENT_HASH" --spectate
 ```
 
 Supply the content hash through a trusted channel. It is the invite's final
@@ -54,7 +177,7 @@ view, without the host's camera, UI, lighting, material graphs, animation or
 other presentation effects.
 
 To see plugin worlds (voxels), give the guest a local build of the same game:
-run the build's own player with `--join`, or pass `--game <build folder>`.
+pass `--game <build folder>` with `--spectate`, a trusted hash and an invite.
 The view then opens that build's shipped plugins (an engine-tier plugin such as
 voxel is linked into the build's player), starts them as a preview with the
 pack's records, hands them the host's synced regions through `sync.apply` and
@@ -63,7 +186,7 @@ code only ever comes from the local build; the host sends data, which the
 plugin checks (voxel refuses a world whose settings differ from its own).
 
 ```bash
-"Pond Game (Linux x64)/Pond Game" --join "$LAN_INVITE" --trusted-build "$CONTENT_HASH"
+"Pond Game (Linux x64)/Pond Game" --join-file ./join.txt --trusted-build "$CONTENT_HASH" --spectate
 ```
 
 The text inspector accepts all look types and reports replicated actor poses:
@@ -78,7 +201,7 @@ second. Reopening makes a new identity and admission token.
 
 ## Replication contract
 
-The LAN schema version (8) is independent of the editor protocol. A guest first passes
+The LAN schema version (12) is independent of the editor protocol. A guest first passes
 pinned TLS, then schema/content-hash and constant-time admission-token checks.
 Guests can send seat input, acknowledgements and heartbeats. They cannot
 submit administrative commands.
@@ -87,11 +210,27 @@ At a settled fixed-step boundary the host captures scene epoch, logical step,
 game time in nanoseconds, pause state, dimension and live actors. Actors carry
 stable ids, clone template ids, settled translation/rotation/scale, linear and
 angular velocity, last reset tick, visibility, authored name/look and live
-parent id. Appearance metadata is inert JSON inside a bounded binary frame.
+parent id. Presentation metadata also records the runtime creation flag,
+speech, controller availability and a bit set for supported components. It
+travels as inert JSON inside a bounded binary frame.
 The host never sends script graphs, private variables, save data, plugin
 state or executable libraries through these actor records.
-Runtime visual-effect changes, component mutations, terrain/tile changes and
-animation are not covered by this first registry.
+The component list covers Render, Look, Material, Light, Animation, Sprite,
+Emitter, Trail, Camera, Parent, Body and Joint. Custom component values,
+visual-effect history, terrain edits and animation playback times
+are outside the actor snapshot.
+
+Once a game edits a tilemap the host shares its final cells in pages of
+512, including any autotiled edges. A second edit sends only the pages
+that changed. Guests use the resolved map ID and actual cells, even on a
+rotated or moving map. This also refreshes the local map collider.
+
+When a player joins, the host replays the scene's public interface changes
+to that player. This covers showing, hiding, deleting and editing elements,
+screen visibility, theme and pause. Repeated writes to one property keep
+only the latest value. Limit this to 4096 entries or 512 KiB per scene.
+Local key presses, form input and focus are outside this replay. Treat
+everything your scripts explicitly show on a shared HUD as public.
 
 A reliable stream sends one baseline/update at a time. The next delta compares
 to the state the guest acknowledged applying, with explicit creation/update and
@@ -111,9 +250,11 @@ each frame carries as many as fit, the guest acknowledges that partial state,
 and the next frame continues from it. The voxel plugin sends only edited
 sections, so a guest's copy generates the rest from the same settings
 (`sync_apply_calls` turns held regions into its `sync.apply` calls). The
-spectator view does this with a local build (above); `blockloom-lan` reports
-region counts. The guest runs no hooks, so a streamed world shows what its
-start and the synced sections mesh, and textures load from the local build.
+spectator view and a playing guest both do this with a local build.
+`blockloom-lan` reports region counts. The guest runs no simulation hooks.
+Its local modules receive read-only project assets, no player save store,
+and a preview start. Only graphics and diagnostic output are applied from
+them. A streamed world shows what its start and synced sections mesh.
 
 Limits: 16 guests, 1024 actors, 16384 regions of at most 384 KiB, 1 MiB per complete frame, 256-byte identifiers,
 32 KiB per actor's appearance, finite pose/velocity fields. The transport also
@@ -122,15 +263,22 @@ heartbeats cannot prolong an unacknowledged state transfer. Exceeding replicatio
 limits closes LAN and reports the error, leaving the authoritative game running.
 These are implementation bounds, not measured capacity claims.
 
-The content hash covers the serialized authored project and a spectator-schema
-engine identifier. It is not yet a complete asset/script/plugin build manifest.
-That stronger compatibility gate is required before executable guest gameplay.
-Dedicated-server shipping and full gameplay replication remain planned.
+The content hash covers the engine version, LAN schema and a canonical
+project document without Android packaging settings or the editor's active
+scene selection. The comparison includes every scene and the boot scene ID.
+Multiplayer exports
+carry a digest of source assets (including scripts), terrain and locked plugin
+identities, computed before platform-specific baking. Scene data comes from
+the loaded project. This catches accidental mismatches across platforms. It
+does not prove that a peer is running an unmodified executable. The server
+retains gameplay authority. Use `--trusted-build` to add a separately supplied
+expected hash. A playable join always checks the local game.
 
-## Seats and input (schema 5)
+## Seats and input
 
-An admitted guest gets the lowest free player seat (1 to 16; seat 0 is the
-host's own player) in a seat frame before its first state. It then sends its
+An integrated host reserves seat 0 for its own player. Guests get the lowest
+free seat starting at 1. A dedicated host has no local player and allocates
+from seat 0. Every guest receives its seat before its first state. It sends its
 own actions by base name (`Jump`, `Move`) and its view (camera yaw, and the
 body yaw a first-person camera turns, each optional) once a fixed tick,
 numbered by its own tick counter from 1 (`server::sample_tick`,
@@ -138,8 +286,10 @@ numbered by its own tick counter from 1 (`server::sample_tick`,
 with runs of the same sample sent once, and goes as a datagram (on the
 stream when it doesn't fit one), so a lost packet costs nothing: at most 64
 actions, names up to 64 bytes, finite values within 10000, and no history
-before tick 1; anything else drops the guest. Copies and old ticks are
-ignored.
+before tick 1. Invalid samples drop the guest. The host ignores duplicate
+ticks and input from an earlier scene. The seat assignment and every input
+frame include the scene epoch. A new epoch clears queued input, held
+actions, view angles and the guest's retransmission history.
 
 The host keeps each seat's ticks that came ahead and applies one guest tick
 per host tick (`LanHost::step_input`): none when the next hasn't come (the
@@ -157,33 +307,37 @@ camera set to that player follows the guest. A motor set to that player
 moves relative to the guest's camera and turns with the guest's first-person
 view (`server::SeatViews`), not the host's. An action the guest hasn't sent
 reads as released. `when player joins`/`when player leaves` fire on the host
-with the player number (2 and up), and `player count`/`player connected?`
-read the seats. Scripts don't see these events yet.
+with the player number (seat plus one), and `player count`/`player connected?`
+read the seats. [Scripts](script-api.md#multiplayer-abi-55) get the same
+player events and can read player numbers, movement, jump and host status.
 
 ## Playing as a guest
 
 A guest with a local build of the same game runs that game as a client of the
 host (`lan/remote.rs`, a `ServerLink` like the integrated server): its own
 world builds the document, sends its seat's input, applies each tick's effects
-the host publishes (frame 7: the tick, then the effects as JSON, saves and
-plugin calls left out) and takes the host's poses. Its camera follows the
+the host publishes (frame 7 carries the scene epoch, tick and JSON effects)
+and takes the host's poses. Saves and plugin calls stay on the host.
+Effects wait for a matching scene baseline, so an opening message reaches
+the new interface even if the connection is slow. Its camera follows the
 rig's settings on its own seat's actor: the first actor, by id, whose
 player-driven motor or player camera names that seat. Without a build beside
 the runtime (or `--game`), or with `--spectate`, `--join` opens the diagnostic
 viewer above instead.
 
 ```bash
-"Pond Game (Linux x64)/Pond Game" --join "$LAN_INVITE" --trusted-build "$CONTENT_HASH"
+"Pond Game (Linux x64)/Pond Game" --join-file ./join.txt
 ```
 
 A guest that joins late catches up from the snapshot's roster
 (`server::catch_up`): clones the host made earlier are cloned from their
 template, and authored actors the host already deleted go. A roster older than
-effects already taken, or from another scene, is skipped. Not yet: actors made
-by `create actor` before the guest joined aren't rebuilt. A guest predicts
-its own player and smooths the host's motion for everyone else (below).
+effects already taken or from another scene is skipped. The guest recreates
+actors made by `create actor`, repairs parent links as entities appear, and
+updates speech, controller availability and supported attachments. It
+predicts its own player and smooths other actors' motion.
 
-## Hosting and joining from a game (schema 5)
+## Hosting and joining from a game
 
 Blocks in the Players section (verbs, `blockloom-core/src/verbs.rs`) run a
 LAN game without the editor. `open game to LAN` binds this machine's LAN
@@ -206,18 +360,21 @@ listens there (`announce::Listener`, address reuse so several games on one
 machine share it) and lists games of its own build heard in the last four
 seconds. The invite carries the admission secret, so announcing means anyone
 on the network may join. The **LAN co-op** template (`physics::genres::lan_co_op`) puts it together:
-a top-down arena whose Player 2 to 4 copies have motors for players 2 to 4
-and pad-only action copies, appear on `when player joins` and hide on `when
-player leaves`; a Lobby actor says what to press, H runs `open game to LAN`
-and J `join LAN game 1`, and it announces by default. A guest can't leave by itself yet: its blocks don't
-run, so closing the game is the way out.
+a top-down arena in 2D or a courtyard in 3D, each with four players.
+The guest actors appear when their player joins and hide when they leave.
+On a dedicated host Player 1 also waits for a connection. H opens the game
+and J joins the first game found. This sample announces by default.
 
 ## Verification
 
-`just smoke lan` hosts the LAN co-op template in the shell's runtime, builds
-it, and starts the built player with `--join` over loopback: it passes when
-the host lists the guest, the guest is still running a few seconds later and
-neither logged an error or panicked. Runtime tests cover a guest driving its
+`just smoke lan` tests the editor runtime and an exported 2D guest over
+loopback. `just smoke server` extracts a dedicated 3D server archive, starts
+it without a display, joins with a separate player export and checks that
+input keeps advancing while joins are paused. It checks guest removal,
+unlocking and private invite cleanup. Both flows need a display for the
+player. A private Xvfb session works on Linux.
+
+Runtime tests cover a guest driving its
 own motor through the host (`the_co_op_template_gives_a_guest_player_two`),
 joining mid-run and coming back when the host closes, late join, and per-seat
 views.
@@ -229,8 +386,6 @@ truncated, non-finite and mismatched-base frames. Runtime integration runs both
 dimensions privately, attaches a guest, and closes LAN while checking that the
 run clock, script cadence and host movement continue. GPU rendering and a second
 physical LAN machine require manual qualification.
-
-Checked on this Linux host: `just build` for the whole workspace, 522 runtime unit tests (null audio; 69 GPU/manual tests ignored), 23 shell tests, and 18 transport/session tests (one network-matrix benchmark ignored).
 
 ### Key press to movement (study 092, step 0)
 

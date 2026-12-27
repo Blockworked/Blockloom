@@ -101,7 +101,7 @@ impl Announcer {
 }
 
 /// One game heard on the network.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Heard {
     pub name: String,
     pub invite: Invite,
@@ -144,11 +144,14 @@ impl Listener {
         let mut buf = [0u8; MAX_PACKET];
         // Bounded, so a flood can't hold the frame.
         for _ in 0..64 {
-            let Ok((n, _)) = self.socket.recv_from(&mut buf) else {
+            let Ok((n, source)) = self.socket.recv_from(&mut buf) else {
                 break;
             };
             if let Some((name, invite)) = parse(&buf[..n])
                 && invite.build == self.build
+                && invite.address.ip() == source.ip()
+                && invite.address.port() != 0
+                && (self.heard.len() < 64 || self.heard.contains_key(&invite.address))
             {
                 self.heard
                     .insert(invite.address, (Heard { name, invite }, Instant::now()));

@@ -818,6 +818,39 @@ pub(crate) fn set_project_name(
     Ok(())
 }
 
+pub(crate) fn setup_guests(
+    state: &SharedState,
+    app: &AppHandle,
+    player: Option<u8>,
+) -> Result<serde_json::Value, String> {
+    use blockloom_core::multiplayer::players;
+    use serde_json::json;
+    let mut s = lock(state)?;
+    if s.running {
+        return Err("Game is running: stop playback before changing players".into());
+    }
+    let mut next = s
+        .project()
+        .cloned()
+        .ok_or("No project: open a game first")?;
+    let result = if let Some(player) = player {
+        let actor = players::add_player(&mut next, player)?;
+        json!({"actor":actor,"player":player})
+    } else {
+        let added = players::add_actions(&mut next)?;
+        if added == 0 {
+            return Ok(json!({"added":0}));
+        }
+        json!({"added":added})
+    };
+    push_undo(&mut s);
+    *s.project_mut().unwrap() = next;
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(result)
+}
+
 pub(crate) fn set_multiplayer(
     state: &SharedState,
     app: &AppHandle,
@@ -3791,6 +3824,18 @@ pub(crate) fn prepare_build_game(
         None => build::host()
             .ok_or("Blockloom has no name for this platform, so it can't build for it")?,
     };
+    if params.play_asset_packs && !params.play_bundle {
+        return Err("Asset packs require a bundle: enable Google Play App Bundle or turn off playAssetPacks".into());
+    }
+    if params.play_x64 && !params.play_bundle {
+        return Err("Extra ABI requested without a bundle: enable Google Play App Bundle or turn off playX64".into());
+    }
+    if params.play_bundle {
+        android::play::check_settings(&project.android, target.triple)?;
+        if params.device.is_some() {
+            return Err("An App Bundle cannot be installed directly: build an APK or install the generated splits with bundletool".into());
+        }
+    }
     if params.stream_scenes && !target.is_web() {
         return Err("Scene streaming needs a web build: choose the Web target".into());
     }
@@ -3800,7 +3845,20 @@ pub(crate) fn prepare_build_game(
     if params.device.is_some() && !target.is_android() {
         return Err("Deploying to a device requires an Android target".to_string());
     }
-    let engine_player = if build::is_host(target) {
+    let engine_player = if params.dedicated {
+        build::check_dedicated(&project, target)?;
+        if let Some(open) = &s.open
+            && !crate::project_runtime::engine_crates(&open.plugins)?.is_empty()
+        {
+            return Err("Engine plugins require a custom host: use portable plugins for the dedicated server".into());
+        }
+        let server =
+            blockloom_protocol::runtime_path().with_file_name(build::server_binary(target));
+        if !server.is_file() {
+            return Err("Missing blockloom-server: reinstall Blockloom or build the server beside blockloom-shell".into());
+        }
+        Some(server)
+    } else if build::is_host(target) {
         project_runtime_for(&s)?
     } else if let Some(open) = s.open.as_ref()
         && !crate::project_runtime::engine_crates(&open.plugins)?.is_empty()
@@ -3860,56 +3918,102 @@ pub(crate) fn run_build_game(
         ..
     } = params;
     blockloom_core::build_control::step("Checking build requirements")?;
+    if params.play_bundle {
+        android::play::check_tools()?;
+    }
     // Reject unsupported Android scripts before compiling the runtime.
     build::check_script_languages(&project, target)?;
     build::check_score_target(&project, target)?;
-    let player = if let Some(player) = engine_player.as_ref().filter(|p| !p.as_os_str().is_empty())
-    {
-        // The project's runtime is the stock player with its plugins linked in.
-        player.clone()
-    } else if engine_player.is_some() {
-        // Cross-built here, as the stock Android runtime is.
-        if target.is_android() {
-            android::resolve_signing(&project.android, store_pass.as_deref(), key_pass.as_deref())?;
+    let secondary = if params.play_x64 {
+        let x64 = build::target(android::EMULATOR_TRIPLE)
+            .ok_or("Missing Android x64 target: reinstall Blockloom")?;
+        script::target_installed(x64.triple)?;
+        if plugins::payloads(&dir, &project, x64)? != plugins::payloads(&dir, &project, target)? {
+            return Err("Plugins need different assets on x86_64: build an arm64-only bundle or use portable plugins".into());
         }
-        blockloom_core::build_control::step("Compiling the project runtime")?;
-        let crates = {
-            let s = lock(state)?;
-            let open = s
-                .open
-                .as_ref()
-                .ok_or("No project is open: open or create one on the Dashboard")?;
-            crate::project_runtime::engine_crates(&open.plugins)?
-        };
-        let env = if target.is_android() {
-            android::ndk_cargo_env(&android::load(), target.triple).ok_or_else(|| {
+        Some(x64)
+    } else {
+        None
+    };
+    let resolve_player = |target: &'static build::Target| -> Result<PathBuf, String> {
+        let player = if let Some(player) =
+            engine_player.as_ref().filter(|p| !p.as_os_str().is_empty())
+        {
+            // The project's runtime is the stock player with its plugins linked in.
+            player.clone()
+        } else if engine_player.is_some() {
+            // Cross-built here, as the stock Android runtime is.
+            if target.is_android() {
+                android::resolve_signing(
+                    &project.android,
+                    store_pass.as_deref(),
+                    key_pass.as_deref(),
+                )?;
+            }
+            blockloom_core::build_control::step("Compiling the project runtime")?;
+            let crates = {
+                let s = lock(state)?;
+                let open = s
+                    .open
+                    .as_ref()
+                    .ok_or("No project is open: open or create one on the Dashboard")?;
+                crate::project_runtime::engine_crates(&open.plugins)?
+            };
+            let env = if target.is_android() {
+                android::ndk_cargo_env(&android::load(), target.triple).ok_or_else(|| {
+                    format!(
+                        "No NDK linker for {}. Run android-install-sdk first.",
+                        target.triple
+                    )
+                })?
+            } else {
+                Vec::new()
+            };
+            crate::project_runtime::build_for(
+                &dir,
+                &crates,
+                target.triple,
+                &env,
+                project.multiplayer.enabled,
+            )?
+        } else if target.is_android() {
+            // Fail fast on a release row with no password, before the long NDK
+            // cross-build below: the build would refuse it anyway.
+            android::resolve_signing(&project.android, store_pass.as_deref(), key_pass.as_deref())?;
+            // A release editor uses its indexed download or builds with
+            // its engine kit. A checkout compiles the matching runtime.
+            if android::runtime_so_override(target.triple).is_none()
+                && crate::project_runtime::engine_source().is_none()
+            {
+                if let Some(player) =
+                    android::players::resolve(target.triple, project.multiplayer.enabled)?
+                {
+                    return Ok(player);
+                }
+                let env = android::ndk_cargo_env(&android::load(), target.triple)
+                    .ok_or("Missing Android linker: install the NDK in App settings")?;
+                crate::project_runtime::build_for(
+                    &dir,
+                    &[],
+                    target.triple,
+                    &env,
+                    project.multiplayer.enabled,
+                )?
+            } else {
+                android::runtime_so_for(target.triple, project.multiplayer.enabled)?
+            }
+        } else {
+            build::player_for(target, &blockloom_protocol::runtime_path()).ok_or_else(|| {
                 format!(
-                    "No NDK linker for {}. Run android-install-sdk first.",
-                    target.triple
+                    "There is no player for {}. Stage one in players/{}/ beside Blockloom.",
+                    target.label, target.triple
                 )
             })?
-        } else {
-            Vec::new()
         };
-        crate::project_runtime::build_for(&dir, &crates, target.triple, &env)?
-    } else if target.is_android() {
-        // Fail fast on a release row with no password, before the long NDK
-        // cross-build below: the build would refuse it anyway.
-        android::resolve_signing(&project.android, store_pass.as_deref(), key_pass.as_deref())?;
-        // No staged player: the desktop NDK cross-builds the runtime into
-        // the APK's `lib/<abi>/`, so `build` takes its path as the player.
-        // A prebuilt one wins when the env names it (see
-        // `android::runtime_so_override`); otherwise this compiles one,
-        // which is the long step of an Android build.
-        android::runtime_so_for(target.triple)?
-    } else {
-        build::player_for(target, &blockloom_protocol::runtime_path()).ok_or_else(|| {
-            format!(
-                "There is no player for {}. Stage one in players/{}/ beside Blockloom.",
-                target.label, target.triple
-            )
-        })?
+        Ok(player)
     };
+    let player = resolve_player(target)?;
+    let play_x64_runtime = secondary.map(resolve_player).transpose()?;
     let fast_source = codegen::compile(&project)
         .map(|_| ())
         .map_err(|error| error.to_string());
@@ -3937,90 +4041,111 @@ pub(crate) fn run_build_game(
     // would load an actor whose behaviour silently isn't there. Cross builds
     // compile their own copy, since a script is native code like the player.
     blockloom_core::build_control::step("Compiling actor scripts")?;
-    let script_target = build::script_target(target);
-    let linker = script_target
-        .filter(|triple| android::is_android(triple))
-        .and_then(android::ndk_linker_for);
-    let mut failed = false;
-    // Packaging collects scripts from every scene, including inactive ones.
-    for actor in project.scenes.iter().flat_map(|scene| &scene.actors) {
-        for path in actor.components.scripts() {
-            // Prebuilt guests ship as the assets they are.
-            if path.to_ascii_lowercase().ends_with(".wasm") {
-                continue;
-            }
-            blockloom_core::build_control::check()?;
-            // A guest language builds through its own toolchain into the one
-            // module every desktop runs; only Rust is compiled per target.
-            let built = match lang::Language::of(path) {
-                Some(language) if !language.is_rust() => lang::build_guest(&dir, path).map(|_| ()),
-                _ => script::compile_for_with_linker(&dir, path, script_target, linker.as_deref())
-                    .map(|_| ()),
-            };
-            if let Err(error) = built {
+    for (index, target) in std::iter::once(target).chain(secondary).enumerate() {
+        let script_target = build::script_target(target);
+        let linker = script_target
+            .filter(|triple| android::is_android(triple))
+            .and_then(android::ndk_linker_for);
+        let mut failed = false;
+        // Packaging collects scripts from every scene, including inactive ones.
+        for actor in project.scenes.iter().flat_map(|scene| &scene.actors) {
+            for path in actor.components.scripts() {
+                // Prebuilt guests ship as the assets they are.
+                if path.to_ascii_lowercase().ends_with(".wasm") {
+                    continue;
+                }
                 blockloom_core::build_control::check()?;
-                failed = true;
-                let mut s = lock(state)?;
-                s.push_log(LogLine::script_error(
-                    actor.name.clone(),
-                    path,
-                    format!("{path} didn't compile:\n{error}"),
-                ));
-                emit(app, &mut s);
+                // A guest language builds through its own toolchain into the one
+                // module every desktop runs; only Rust is compiled per target.
+                let built = match lang::Language::of(path) {
+                    Some(language) if !language.is_rust() && index != 0 => continue,
+                    Some(language) if !language.is_rust() => {
+                        lang::build_guest(&dir, path).map(|_| ())
+                    }
+                    _ => script::compile_for_with_linker(
+                        &dir,
+                        path,
+                        script_target,
+                        linker.as_deref(),
+                    )
+                    .map(|_| ()),
+                };
+                if let Err(error) = built {
+                    blockloom_core::build_control::check()?;
+                    failed = true;
+                    let mut s = lock(state)?;
+                    s.push_log(LogLine::script_error(
+                        actor.name.clone(),
+                        path,
+                        format!("{path} didn't compile:\n{error}"),
+                    ));
+                    emit(app, &mut s);
+                }
             }
         }
-    }
-    if failed {
-        return Err("A script didn't compile, so the game wasn't built - see the log".to_string());
-    }
-    // Web exports need fresh system modules even when Play has never run.
-    if !target.is_android() {
-        blockloom_core::systems::validate(&project).map_err(|problems| problems.join("\n"))?;
-        let systems = blockloom_core::systems::script_paths(&project);
-        if !systems.is_empty() {
-            blockloom_core::build_control::step("Compiling game systems")?;
+        if failed {
+            return Err(
+                "A script didn't compile, so the game wasn't built - see the log".to_string(),
+            );
         }
-        let (guests, systems): (Vec<&str>, Vec<&str>) = systems
-            .into_iter()
-            .partition(|path| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
-        for path in guests {
-            blockloom_core::build_control::check()?;
-            if lang::Language::of(path).is_some_and(lang::Language::is_prebuilt) {
-                continue;
+        // Both Android ABIs share one set of sandbox modules.
+        if index == 0 {
+            blockloom_core::systems::validate(&project).map_err(|problems| problems.join("\n"))?;
+            let systems = blockloom_core::systems::script_paths(&project);
+            if !systems.is_empty() {
+                blockloom_core::build_control::step("Compiling game systems")?;
             }
-            lang::build_guest(Path::new(&dir), path).map_err(|error| {
-                format!("System script {path} didn't build, so the game wasn't built:\n{error}")
-            })?;
-        }
-        if !systems.is_empty() {
-            script::target_installed(script::WEB_TARGET).map_err(|error| {
+            let (guests, systems): (Vec<&str>, Vec<&str>) = systems
+                .into_iter()
+                .partition(|path| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
+            for path in guests {
+                blockloom_core::build_control::check()?;
+                if lang::Language::of(path).is_some_and(lang::Language::is_prebuilt) {
+                    continue;
+                }
+                lang::build_guest(Path::new(&dir), path).map_err(|error| {
+                    format!("System script {path} didn't build, so the game wasn't built:\n{error}")
+                })?;
+            }
+            if !systems.is_empty() {
+                script::target_installed(script::WEB_TARGET).map_err(|error| {
                 format!(
                     "Rust game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
                     script::WEB_TARGET
                 )
             })?;
-        }
-        for path in systems {
-            blockloom_core::build_control::check()?;
-            script::compile_for(&dir, path, Some(script::WEB_TARGET)).map_err(|error| {
-                format!("System script {path} didn't compile, so the game wasn't built:\n{error}")
-            })?;
-        }
-    }
-
-    if fast {
-        blockloom_core::build_control::step("Compiling blocks to native code")?;
-        match build::script_target(target) {
-            Some(triple) if target.is_android() => {
-                codegen::compile_for_with_linker(
-                    &project,
-                    &dir,
-                    Some(triple),
-                    android::ndk_linker_for(triple).as_deref(),
-                )?;
             }
-            other => {
-                codegen::compile_for(&project, &dir, other)?;
+            for path in systems {
+                blockloom_core::build_control::check()?;
+                script::compile_for(&dir, path, Some(script::WEB_TARGET)).map_err(|error| {
+                    format!(
+                        "System script {path} didn't compile, so the game wasn't built:\n{error}"
+                    )
+                })?;
+            }
+            if target.is_android() {
+                android::modules::Modules::plan(&project)?.check_wasm(&dir, |bytes, source| {
+                    blockloom_script_host::sandbox::WasmScript::load_bytes(bytes, source)
+                        .map(|_| ())
+                        .map_err(|e| format!("Android script {source} failed validation ({e}): rebuild it with this editor's guest kit"))
+                })?;
+            }
+        }
+
+        if fast {
+            blockloom_core::build_control::step("Compiling blocks to native code")?;
+            match build::script_target(target) {
+                Some(triple) if target.is_android() => {
+                    codegen::compile_for_with_linker(
+                        &project,
+                        &dir,
+                        Some(triple),
+                        android::ndk_linker_for(triple).as_deref(),
+                    )?;
+                }
+                other => {
+                    codegen::compile_for(&project, &dir, other)?;
+                }
             }
         }
     }
@@ -4029,10 +4154,14 @@ pub(crate) fn run_build_game(
     blockloom_core::build_control::step("Refreshing imports")?;
     plugins::refresh_imports(state, app);
     let options = build::BuildOptions {
+        dedicated: params.dedicated,
         fast,
         stream_scenes: params.stream_scenes.then_some(params.shared_assets),
         sdr_only: target.is_web() || !hdr.unwrap_or(target.hdr_default().0),
         seal_workbench: params.seal_workbench,
+        play_bundle: params.play_bundle,
+        play_asset_packs: params.play_asset_packs,
+        play_x64_runtime,
         store_pass,
         key_pass,
         remember_passwords,
@@ -4220,18 +4349,12 @@ pub(crate) fn android_install(
     android::install_apk(std::path::Path::new(&apk), &app, device.as_deref())
 }
 
-/// Dumps the device log and keeps the runtime's `blockloom:` markers plus
-/// any Rust panic: what `just android-smoke` checks, and what a developer
-/// reads when a game misbehaves on device. One shot, not a stream.
+/// One-shot diagnostic log after a failed device launch.
 pub(crate) fn android_logcat(device: Option<String>) -> Result<android::Logcat, String> {
     android::logcat(device.as_deref(), "blockloom:")
 }
 
-/// Polls the device log the way the Build dialog streams it: dumps, clears
-/// the buffer for the next poll, and appends every kept line to the RunLog
-/// (markers as `say`, panics as `error`, both from `Android`), then answers
-/// the same dump. The install step clears the buffer on launch, so the
-/// first poll after it reads only the fresh run.
+/// Add new device lines to the RunLog without clearing the device buffer.
 pub(crate) fn android_logcat_tail(
     state: &SharedState,
     app: &AppHandle,
@@ -4285,8 +4408,8 @@ pub(crate) fn android_emulator_status() -> Result<android::EmulatorStatus, Strin
 
 /// Makes an AVD on the pinned image, answering its name. Empty names the
 /// managed default. Needs no open project and no device.
-pub(crate) fn android_create_avd(name: Option<String>) -> Result<String, String> {
-    android::create_avd(name.as_deref())
+pub(crate) fn android_create_avd(name: Option<String>, page_16k: bool) -> Result<String, String> {
+    android::create_avd_for(name.as_deref(), page_16k)
 }
 
 /// Renames a stopped AVD.
@@ -4367,21 +4490,35 @@ pub(crate) fn android_set_ndk_path(path: String) -> Result<String, String> {
     Ok(android::set_ndk_path(&path)?.to_string_lossy().into_owned())
 }
 
-/// Writes the per-project Android rows (applicationId override, version
-/// code and name, release keystore plus alias). Each is optional so a caller
-/// can change one row without resending the rest; an invalid id refuses the
-/// edit, empty clears back to the default id from the project name. A
-/// keystore row must name a file that exists; passwords are never stored
-/// here, each build asks for them.
-pub(crate) fn set_android_settings(
-    state: &SharedState,
-    app: &AppHandle,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AndroidChanges {
     application_id: Option<String>,
     version_code: Option<u32>,
     version_name: Option<String>,
+    orientation: Option<android::Orientation>,
+    keep_screen_on: Option<bool>,
+    allow_backup: Option<bool>,
     keystore: Option<String>,
     key_alias: Option<String>,
+}
+
+/// Apply the submitted settings as one undoable edit.
+pub(crate) fn set_android_settings(
+    state: &SharedState,
+    app: &AppHandle,
+    changes: AndroidChanges,
 ) -> Result<(), String> {
+    let AndroidChanges {
+        application_id,
+        version_code,
+        version_name,
+        orientation,
+        keep_screen_on,
+        allow_backup,
+        keystore,
+        key_alias,
+    } = changes;
     let mut s = lock(state)?;
     if s.open.is_none() {
         return Err("Open a project first.".to_string());
@@ -4415,6 +4552,15 @@ pub(crate) fn set_android_settings(
             name.trim().to_string()
         };
     }
+    if let Some(value) = orientation {
+        next.orientation = value;
+    }
+    if let Some(value) = allow_backup {
+        next.allow_backup = value;
+    }
+    if let Some(value) = keep_screen_on {
+        next.keep_screen_on = value;
+    }
     if let Some(path) = keystore {
         next.keystore = path.trim().to_string();
     }
@@ -4435,9 +4581,9 @@ pub(crate) fn set_android_settings(
 
 /// Makes a release key: a new RSA keypair under `alias` in the keystore at
 /// `path`, creating the file when it names nothing yet. Answers the aliases
-/// the file holds afterwards. Passwords come from the args or the env (see
-/// `android::STORE_PASS_ENV`); nothing is stored. Needs no open project.
+/// the file holds afterwards. Only remember the passwords on request.
 pub(crate) fn android_create_keystore(
+    state: &SharedState,
     path: String,
     alias: String,
     store_pass: Option<String>,
@@ -4447,17 +4593,25 @@ pub(crate) fn android_create_keystore(
     if path.trim().is_empty() {
         return Err("Name the key file first.".to_string());
     }
+    let destination = std::path::Path::new(path.trim());
+    if let Some(project) = lock(state)?
+        .project_dir()
+        .and_then(|dir| dir.canonicalize().ok())
+        && destination
+            .ancestors()
+            .find_map(|dir| dir.canonicalize().ok())
+            .is_some_and(|dir| dir.starts_with(project))
+    {
+        return Err("A signing key could be shared with the game: choose a private folder outside this project".into());
+    }
     let aliases = android::create_keystore(
-        std::path::Path::new(path.trim()),
+        destination,
         &alias,
         store_pass.as_deref(),
         key_pass.as_deref(),
     )?;
-    if remember_passwords {
-        // The key just proved these passwords work, so they are worth
-        // keeping. A keyring that won't keep them only affects the next
-        // build's typing, never the key just made.
-        let _ = android::remember_signing(
+    if remember_passwords
+        && let Err(error) = android::remember_signing(
             &android::AndroidSettings {
                 keystore: path.trim().to_string(),
                 key_alias: alias.trim().to_string(),
@@ -4465,7 +4619,9 @@ pub(crate) fn android_create_keystore(
             },
             store_pass.as_deref(),
             key_pass.as_deref(),
-        );
+        )
+    {
+        eprintln!("Key created but passwords could not be saved: {error}");
     }
     Ok(aliases)
 }

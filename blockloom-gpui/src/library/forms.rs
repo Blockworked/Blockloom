@@ -78,7 +78,7 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
         ),
         "lan-co-op" => (
             "LAN co-op",
-            "Collect gems with up to four players on one network. Press H to host or J to join.",
+            "Find four gems together in 2D or 3D. Press H to host or J to join a nearby game.",
         ),
         "doorways" => (
             "Doorways",
@@ -450,6 +450,7 @@ mod tests {
             let allowed = matches!(
                 key,
                 "physics-playground"
+                    | "lan-co-op"
                     | "ui-puzzle"
                     | "third-person"
                     | "first-person"

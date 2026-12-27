@@ -11,7 +11,7 @@
 typedef unsigned int u32;
 typedef int i32;
 
-#define BL_ABI_VERSION 54u
+#define BL_ABI_VERSION 55u
 #define BL_OK 0u
 #define BL_TOO_LONG 2u
 
@@ -91,6 +91,10 @@ typedef int i32;
 #define BL_READ_DICT_VALUE 73u
 #define BL_READ_CAMERA_POSITION 74u
 #define BL_READ_CAMERA_DIRECTION 75u
+#define BL_READ_PLAYER_COUNT 77u
+#define BL_READ_PLAYER_CONNECTED 78u
+#define BL_READ_DEDICATED_SERVER 79u
+#define BL_READ_PLAYER_KEY_DOWN 80u
 #define BL_TEXT_CURRENT_QUALITY 18u
 #define BL_TEXT_ACTOR_NAME 1u
 #define BL_TEXT_FIELD 2u
@@ -308,6 +312,8 @@ typedef int i32;
 #define BL_EVENT_PLUGIN 20u
 #define BL_EVENT_CONTACT 21u
 #define BL_EVENT_MOTOR 22u
+#define BL_EVENT_PLAYER_JOINED 23u
+#define BL_EVENT_PLAYER_LEFT 24u
 
 /* The call record the imports take; 56 bytes, field for field the host's
  * WasmCall. */

@@ -1,5 +1,6 @@
 [package]
 name = "blockloom-runtime"
+default-run = "blockloom-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +14,11 @@ crate-type = ["cdylib", "rlib"]
 [[bin]]
 name = "blockloom-runtime"
 path = "src/main.rs"
+
+[[bin]]
+name = "blockloom-server"
+path = "src/server_main.rs"
+required-features = ["dedicated"]
 
 [dependencies]
 hound = "3.5"
@@ -66,6 +72,8 @@ futures-channel = "0.3"
 # wasm scripts sandboxed under wasmi (see script_wasm.rs): the same three
 # imports the web path uses, so any language targeting them runs untrusted.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+blockloom-net = { path = "../blockloom-net", optional = true }
+qrcodegen = { version = "1.8", optional = true }
 libloading.workspace = true
 wasmi.workspace = true
 # PCSS soft shadows. Not in a browser: its blocker search samples depth
@@ -75,6 +83,7 @@ bevy = { workspace = true, features = ["experimental_pbr_pcss"] }
 
 # Component-model guests (see `components` below and script_component.rs).
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"], optional = true }
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
 
@@ -85,6 +94,7 @@ wasmtime-wasi = { workspace = true, optional = true }
 # rides along (GameActivity would want Java instead).
 [target.'cfg(target_os = "android")'.dependencies]
 bevy_android = "0.20.1"
+jni = { version = "0.22.4", optional = true }
 bevy = { workspace = true, features = ["android-native-activity"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -129,17 +139,15 @@ bevy = { workspace = true, features = ["raw_vulkan_init"] }
 ash = "0.38"
 windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
-blockloom-net = { path = "../blockloom-net", optional = true }
-
 [features]
-default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench"]
+default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "dedicated"]
 # Opt-in in-game Workbench runtime (Create shelf, input fence, cosmetic brushes,
 # and Encounter Zone rehearsal). Leaving this feature out produces a sealed
 # player binary that refuses Workbench-enabled packs.
 workbench = []
-# Native desktop LAN spectator hosting and replication.
-multiplayer = ["dep:blockloom-net"]
+# Desktop and Android LAN hosting, guest play and replication.
+multiplayer = ["dep:blockloom-net", "dep:jni", "dep:arboard", "dep:qrcodegen"]
+dedicated = ["multiplayer", "plugins"]
 # Solari's ray-traced lighting and reference path tracer. Experimental
 # upstream, so a build can leave it out; the raster rig is the fallback.
 # Always off on web: Solari has no WebGPU backend.

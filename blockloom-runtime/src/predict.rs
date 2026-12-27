@@ -140,6 +140,7 @@ pub struct Prediction {
     /// What the last corrections moved the player by, shown fading.
     offset: Vec3,
     seat: u8,
+    remote: bool,
     epoch: u64,
     reset_tick: u64,
     /// Settled guest position before this fixed step and its replay.
@@ -183,7 +184,7 @@ impl Prediction {
     }
 
     pub(crate) fn local_baseline(&self) -> bool {
-        self.seat == 0 && self.ack.is_some()
+        !self.remote && self.ack.is_some()
     }
 
     /// The integrated server coalesces input frames. Always start from its
@@ -204,10 +205,11 @@ impl Prediction {
         }
     }
 
-    pub fn set_seat(&mut self, seat: u8) {
-        if self.seat != seat {
+    pub fn set_seat(&mut self, seat: u8, remote: bool) {
+        if self.seat != seat || self.remote != remote {
             *self = Self {
                 seat,
+                remote,
                 ..Default::default()
             };
         }
@@ -272,7 +274,7 @@ pub fn rewind(
     let Some(ack) = p.ack.as_ref() else {
         return;
     };
-    let snap = p.actor.take().is_none() || p.seat == 0;
+    let snap = p.actor.take().is_none() || !p.remote;
     let actor = &ack.actor;
     if own_motor(p.seat).as_ref() != Some(actor) {
         return;
@@ -294,7 +296,7 @@ pub fn rewind(
         *transform = server.transform;
         physics.0 = server.transform;
         p.offset = Vec3::ZERO;
-        p.snapped = p.seat != 0;
+        p.snapped = p.remote;
     } else {
         p.rewound_from = Some(transform.translation);
         transform.translation = server.transform.translation;
@@ -302,7 +304,7 @@ pub fn rewind(
     }
     p.steps.retain(|s| s.tick > ack.input_tick);
     p.actor = Some(ack.actor.clone());
-    if p.seat != 0 {
+    if p.remote {
         p.ack = None;
     }
 }
@@ -713,6 +715,7 @@ mod tests {
             let mut p = Prediction {
                 actor: Some(ack.actor.clone()),
                 seat: 1,
+                remote: true,
                 epoch: ack.epoch,
                 reset_tick: ack.reset_tick,
                 onset: Some(Onset {
@@ -735,7 +738,7 @@ mod tests {
                 _ => {}
             }
             p.acknowledge(next);
-            p.set_seat(if change == "seat" { 2 } else { 1 });
+            p.set_seat(if change == "seat" { 2 } else { 1 }, true);
             let keep = change == "none";
             assert_eq!(p.steps.len(), usize::from(keep));
             assert_eq!(p.offset != Vec3::ZERO, keep);

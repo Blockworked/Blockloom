@@ -2,24 +2,18 @@
 use crate::engine::Engine;
 use blockloom_protocol::{LanSessionStatus, RuntimeMessage};
 
-#[cfg(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
 mod native;
-#[cfg(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
 pub use native::*;
 
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(all(
+    feature = "dedicated",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+pub mod dedicated;
+
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 #[derive(Default)]
 pub struct Session;
 
@@ -41,19 +35,17 @@ pub struct RemoteAction {
 #[cfg(feature = "multiplayer")]
 pub fn base_action(name: &str, player: u8) -> &str {
     let suffix = format!(" P{}", u16::from(player) + 1);
-    if name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+    if let Some((base, end)) = name.split_at_checked(name.len().saturating_sub(suffix.len()))
+        && !base.is_empty()
+        && end.eq_ignore_ascii_case(&suffix)
     {
-        &name[..name.len() - suffix.len()]
+        base
     } else {
         name
     }
 }
 
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn guest_players(_: &Engine) -> Vec<u8> {
     Vec::new()
 }
@@ -63,68 +55,38 @@ pub fn report(engine: &Engine, error: Option<String>) {
     status.error = error;
     crate::bridge::send(&RuntimeMessage::LanSession(status));
 }
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn status(_: &Engine) -> LanSessionStatus {
     LanSessionStatus::default()
 }
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn open(e: &mut Engine, _: &str, _: usize) {
     report(e, Some("This runtime has no native LAN support".into()));
 }
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn close(_: &mut Engine) {}
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
+pub fn lock(_: &mut Engine, _: bool) {}
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn kick(_: &mut Engine, _: u64) {}
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn register(_: &mut bevy::prelude::App) {}
 
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 impl Session {
+    pub fn is_dedicated(&self) -> bool {
+        false
+    }
     pub fn reset_pose(&self, _: &mut bevy::prelude::Commands, _: bevy::prelude::Entity) {}
 }
 
-#[cfg(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+#[cfg(not(target_os = "android"))]
 pub mod guest;
-#[cfg(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
 pub mod remote;
 
-#[cfg(not(all(
-    feature = "multiplayer",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+#[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn begin(e: &mut Engine) {
     report(e, None);
 }

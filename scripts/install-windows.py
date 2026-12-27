@@ -155,6 +155,11 @@ def install():
     root = install_root()
     install_file(editor, root / "blockloom.exe")
     install_file(runtime, root / "blockloom-runtime.exe")
+    for name in ("blockloom-server.exe", "blockloom-shell.exe"):
+        if (release / name).is_file():
+            install_file(release / name, root / name)
+    for name in ("play-internal.py", "android-export.py"):
+        install_file(Path(__file__).with_name(name), root / name)
     # Hosts native plugins out of process (BLOCKLOOM_PLUGIN_ISOLATION); optional.
     worker = release / "blockloom-plugin-worker.exe"
     if worker.is_file():

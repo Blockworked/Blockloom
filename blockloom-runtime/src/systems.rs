@@ -120,14 +120,9 @@ pub(crate) fn open_module(
         return crate::script_wasm::WasmScript::load_file(project_dir, relative)
             .map(|script| Box::new(script) as Box<dyn SystemModule>);
     }
-    #[cfg(target_os = "android")]
-    return Err(format!(
-        "{relative} isn't Rust, and Android runs only Rust systems"
-    ));
-    #[cfg(not(target_os = "android"))]
     match crate::engine::load_prebuilt(project_dir, relative)? {
         crate::engine::ScriptBackend::Wasm(script) => Ok(script),
-        #[cfg(feature = "components")]
+        #[cfg(all(feature = "components", not(target_os = "android")))]
         crate::engine::ScriptBackend::Component(script) => Ok(script),
         crate::engine::ScriptBackend::Native(_) => Err(format!(
             "{relative} opened as a native library, which a system never is"

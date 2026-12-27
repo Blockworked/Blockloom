@@ -43,6 +43,8 @@ aho-corasick = "1"
 # wasmtime-environ as the desktop component host.
 js-component-bindgen = { version = "=2.19.1", default-features = false, features = ["transpile-bindgen"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+roxmltree = "0.21"
+tempfile.workspace = true
 # Metering web script modules with a work budget, at build time only.
 wasm-encoder = { version = "0.260", default-features = false, features = ["std", "wasmparser"] }
 wasmparser = "0.260"
@@ -55,8 +57,11 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # uuid's v4 RNG needs a wasm source too, or it refuses to compile.
 uuid = { workspace = true, features = ["js"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
 wat = { workspace = true }

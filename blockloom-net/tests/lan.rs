@@ -254,6 +254,43 @@ fn a_region_too_big_for_any_frame_is_refused() {
 }
 
 #[test]
+fn pausing_joins_blocks_new_admissions_and_preserves_the_existing_session() {
+    let build = build_hash(b"lock room");
+    let mut host = LanHost::open(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        sample(),
+        Default::default(),
+    )
+    .unwrap();
+    let code = host_invite(&host);
+    let join =
+        || LanClient::connect(Invite::decode(&code).unwrap(), build, Default::default()).unwrap();
+    let mut first = join();
+    until(&mut host, &mut first, |c| c.state().is_some());
+    let mut blocked = join();
+    host.set_locked(true);
+    let end = Instant::now() + Duration::from_secs(8);
+    loop {
+        host.poll();
+        first.poll().unwrap();
+        if let Err(reason) = blocked.poll() {
+            assert!(reason.contains("Joins paused"), "{reason}");
+            break;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.take_seat_changes(), [SeatChange::Joined(1)]);
+    host.set_locked(false);
+    let mut retry = join();
+    until(&mut host, &mut retry, |c| c.state().is_some());
+    assert_eq!(first.seat(), Some(1));
+    assert_eq!(retry.seat(), Some(2));
+    assert_eq!(host.guests().len(), 2);
+}
+
+#[test]
 fn two_guests_take_their_own_seats_and_send_their_own_input() {
     let build = build_hash(b"trusted fixture");
     let mut host = LanHost::open(
@@ -333,12 +370,13 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         std::thread::sleep(Duration::from_millis(1));
     }
 
-    // Every seated guest gets each tick's effects, in order.
+    // A baseline goes only to the intended seat. Live effects reach both.
+    host.catch_up_seat(sa, b"[0]").unwrap();
     host.publish_effects(7, b"[1]").unwrap();
     host.publish_effects(8, b"[2]").unwrap();
     let end = Instant::now() + Duration::from_secs(8);
     let (mut ga, mut gb) = (Vec::new(), Vec::new());
-    while ga.len() < 2 || gb.len() < 2 {
+    while ga.len() < 3 || gb.len() < 2 {
         host.poll();
         a.poll().unwrap();
         b.poll().unwrap();
@@ -348,6 +386,7 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let want = vec![(7, b"[1]".to_vec()), (8, b"[2]".to_vec())];
+    assert_eq!(ga.remove(0), (sample().tick, b"[0]".to_vec()));
     assert_eq!((ga, gb), (want.clone(), want));
 
     // A leaving guest frees its seat, and the next one takes the lowest free.
@@ -367,6 +406,67 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         c.seat().is_some() && c.state().is_some()
     });
     assert_eq!(c.seat(), Some(gone));
+}
+
+#[test]
+fn a_scene_change_drops_held_queued_and_in_flight_input() {
+    let build = build_hash(b"Two rooms");
+    let mut host = LanHost::open(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        sample(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut client = LanClient::connect(host.invite().clone(), build, Default::default()).unwrap();
+    until(&mut host, &mut client, |c| c.state().is_some());
+    let seat = client.seat().unwrap();
+    let jump = InputSample {
+        actions: BTreeMap::from([(
+            "Jump".into(),
+            ActionInput {
+                held: true,
+                ..Default::default()
+            },
+        )]),
+        view: ViewInput {
+            yaw: Some(1.5),
+            ..Default::default()
+        },
+    };
+    let receive = |host: &mut LanHost, client: &mut LanClient| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            client.poll().unwrap();
+            host.poll();
+            let taken = host.step_input(seat);
+            if !taken.is_empty() {
+                return taken;
+            }
+            assert!(Instant::now() < deadline, "No input for the new scene");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    client.send_input(1, jump.clone()).unwrap();
+    assert_eq!(receive(&mut host, &mut client), [jump.clone()]);
+    client.send_input(2, jump.clone()).unwrap();
+    client.poll().unwrap();
+    host.poll();
+    let mut next = sample();
+    next.scene = "Second".into();
+    next.epoch += 1;
+    next.tick = 1;
+    host.publish(next).unwrap();
+    // The client hasn't heard about the switch yet.
+    client.send_input(3, jump).unwrap();
+    until(&mut host, &mut client, |c| c.state().unwrap().epoch == 2);
+    assert_eq!(host.input_tick(seat), 0);
+    assert!(host.input(seat).unwrap().is_empty());
+    assert_eq!(host.view(seat), Some(ViewInput::default()));
+    assert!(host.step_input(seat).is_empty());
+    client.send_input(4, InputSample::default()).unwrap();
+    assert_eq!(receive(&mut host, &mut client), [InputSample::default()]);
+    assert_eq!(host.input_tick(seat), 4);
 }
 
 #[test]
@@ -538,5 +638,60 @@ fn poses_advance_while_the_baseline_ack_is_held() {
         });
         assert_eq!(guest.state().unwrap().tick, 60);
         assert_eq!(guest.poses()[0].actors[0].pose, state.actors["player"].pose);
+    }
+}
+
+#[test]
+fn dedicated_hosts_assign_the_first_seat_and_release_it_on_leave() {
+    let build = build_hash(b"dedicated");
+    let mut host = LanHost::dedicated(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        sample(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut client = LanClient::connect(host.invite().clone(), build, Default::default()).unwrap();
+    until(&mut host, &mut client, |c| c.state().is_some());
+    assert_eq!(client.seat(), Some(0));
+    assert_eq!(host.take_seat_changes(), [SeatChange::Joined(0)]);
+    let mut state = sample();
+    state.tick += 1;
+    state.seats.insert(0, Default::default());
+    host.publish(state.clone()).unwrap();
+    until(&mut host, &mut client, |c| c.state() == Some(&state));
+    client.leave();
+    let until_closed = Instant::now() + Duration::from_secs(3);
+    while !host.guests().is_empty() {
+        host.poll();
+        let _ = client.poll();
+        assert!(
+            Instant::now() < until_closed,
+            "Disconnected guest kept its seat"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.take_seat_changes(), [SeatChange::Left(0)]);
+    let mut replacement =
+        LanClient::connect(host.invite().clone(), build, Default::default()).unwrap();
+    until(&mut host, &mut replacement, |c| c.seat().is_some());
+    assert_eq!(replacement.seat(), Some(0));
+}
+#[test]
+fn invites_require_a_specific_unicast_endpoint() {
+    for addr in [
+        "0.0.0.0:1",
+        "[::]:1",
+        "127.0.0.1:0",
+        "255.255.255.255:1",
+        "224.1.1.1:77",
+        "[ff02::1]:1",
+        "[::ffff:224.1.1.1]:2",
+    ] {
+        let field = "ab".repeat(32);
+        assert!(
+            Invite::decode(&format!("blockloom-lan/1|{addr}|{field}|{field}|{field}")).is_err(),
+            "{addr}"
+        );
     }
 }

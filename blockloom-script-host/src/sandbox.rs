@@ -303,7 +303,8 @@ impl WasmScript {
             relative,
             Some(blockloom_core::script::WEB_TARGET),
         );
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes =
+            blockloom_core::vfs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::load_bytes(&bytes, relative)
     }
 

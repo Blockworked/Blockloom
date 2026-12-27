@@ -1,5 +1,7 @@
 //! Project opt-in for native LAN multiplayer.
+pub mod players;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MultiplayerSettings {
@@ -10,6 +12,12 @@ pub struct MultiplayerSettings {
     /// Tell the local network about an open game, invite and all, so the
     /// same game elsewhere can list and join it without typing an invite.
     pub announce: bool,
+    /// A game with its own lobby can hide the built-in multiplayer menu.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_touch_menu: bool,
+    /// Restored from a game pack, never written to an editable project.
+    #[serde(skip)]
+    pub packed_content: Option<String>,
 }
 
 impl Default for MultiplayerSettings {
@@ -19,6 +27,8 @@ impl Default for MultiplayerSettings {
             max_guests: 8,
             port: 7777,
             announce: false,
+            hide_touch_menu: false,
+            packed_content: None,
         }
     }
 }
@@ -44,6 +54,7 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
             max_guests: usize,
             port: u16,
             announce: bool,
+            hide_touch_menu: bool,
         }
         impl Default for Fields {
             fn default() -> Self {
@@ -53,6 +64,7 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
                     max_guests: d.max_guests,
                     port: d.port,
                     announce: d.announce,
+                    hide_touch_menu: d.hide_touch_menu,
                 }
             }
         }
@@ -62,8 +74,90 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
             max_guests: fields.max_guests,
             port: fields.port,
             announce: fields.announce,
+            hide_touch_menu: fields.hide_touch_menu,
+            packed_content: None,
         };
         settings.validate().map_err(serde::de::Error::custom)?;
         Ok(settings)
     }
+}
+
+/// Hash original content before platform-specific compilation and baking.
+pub fn source_digest(root: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    #[derive(Deserialize)]
+    struct Lock {
+        #[serde(default)]
+        packages: Vec<Package>,
+    }
+    #[derive(Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+    struct Package {
+        id: String,
+        version: String,
+        hash: String,
+    }
+
+    let mut digest = Sha256::new();
+    digest.update(b"blockloom-multiplayer-content-v1\0");
+    let lock = root.join("plugins.lock");
+    if lock.try_exists().map_err(|e| e.to_string())? {
+        let data = std::fs::read(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+        let mut plugins: Lock = serde_json::from_slice(&data)
+            .map_err(|e| format!("Invalid plugins.lock ({e}): resolve the project's plugins"))?;
+        plugins.packages.sort();
+        for plugin in plugins.packages {
+            digest.update(serde_json::to_vec(&plugin).map_err(|e| e.to_string())?);
+        }
+    }
+    // Sort by the portable spelling. Never follow links into other directories.
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![
+        crate::project::ASSETS_DIR.to_string(),
+        "terrain".to_string(),
+    ];
+    while let Some(name) = pending.pop() {
+        let path = root.join(&name);
+        let info = match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !name.contains('/') => continue,
+            result => result.map_err(|e| format!("{name}: {e}"))?,
+        };
+        if info.is_dir() {
+            for entry in std::fs::read_dir(path).map_err(|e| format!("{name}: {e}"))? {
+                let child = entry
+                    .map_err(|e| e.to_string())?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| format!("Invalid asset name in {name}: use UTF-8 filenames"))?;
+                pending.push(format!("{name}/{child}"));
+            }
+        } else if !info.is_file() {
+            return Err(format!(
+                "Unsupported asset {name}: use a regular file inside the project"
+            ));
+        } else if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(crate::project::SCENE_EXTENSION))
+        {
+            files.insert(name, path);
+        }
+    }
+    let mut buffer = vec![0u8; 64 * 1024];
+    for (name, path) in files {
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name.as_bytes());
+        let mut file = std::fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
+        let mut bytes = Sha256::new();
+        loop {
+            crate::build_control::check()?;
+            let n = file.read(&mut buffer).map_err(|e| format!("{name}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            bytes.update(&buffer[..n]);
+        }
+        digest.update(bytes.finalize());
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }

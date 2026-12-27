@@ -20,12 +20,13 @@ StitchDialog {
     property string sdkResult: ""
     title: "App settings"
     standardButtons: Dialog.NoButton
-    width: 600
+    preferredWidth: 600
+    height: parent ? Math.min(800, parent.height - 32) : 740
 
     property bool sendCrashes: false
     onOpened: refresh()
     function refresh() {
-        androidError = ""; sdkResult = "";
+        androidError = "";
         app.invoke("crash_reports", {}, result => root.sendCrashes = result.send, null);
         app.invoke("android_status", {}, result => {
             android = result;
@@ -35,6 +36,13 @@ StitchDialog {
         }, e => androidError = String(e));
     }
     function row(ok, detail) { return (ok ? "OK  " : "Missing  ") + detail; }
+    function installTool(command, args, success) {
+        if (sdkBusy) return;
+        sdkBusy = true; sdkResult = ""; androidError = "";
+        app.invoke(command, args, () => {
+            sdkBusy = false; sdkResult = success; refresh();
+        }, e => { sdkBusy = false; androidError = String(e); });
+    }
     function installSdk() {
         if (root.sdkBusy) return;
         root.sdkBusy = true; root.sdkResult = ""; root.androidError = "";
@@ -49,6 +57,7 @@ StitchDialog {
         id: outerScroll
         anchors.fill: parent; clip: true
         contentWidth: availableWidth
+        ScrollBar.vertical.active: true
         ColumnLayout {
             width: parent.width - 12; spacing: 8
             // Install failures arrive trimmed to the error tail already;
@@ -92,7 +101,7 @@ StitchDialog {
                 text: "Off by default: after a crash, Blockloom asks first. A report holds the error, where in Blockloom it happened, your Blockloom version and system, and recent problems from the run log, never your projects or what your games say. Games you build never send reports." }
             Text { text: "Android"; color: Theme.text; font.pixelSize: 14; font.weight: Font.Bold }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
-                text: "A project builds into an installable APK from Windows, Linux or macOS. No editor runs on the device: Android is a Build dialog row, never a Play path." }
+                text: "Build an APK for local testing or an Android App Bundle for Google Play. Use the Devices tab for phones and emulators." }
             Text { text: "SDK path"; color: Theme.textDim; font.pixelSize: 12 }
             RowLayout {
                 Layout.fillWidth: true
@@ -114,6 +123,7 @@ StitchDialog {
                     { label: "JDK", ok: root.android.jdk.ok, detail: root.android.jdk.detail },
                     { label: "SDK", ok: root.android.sdk.ok, detail: root.android.sdk.detail },
                     { label: "NDK", ok: root.android.ndk.ok, detail: root.android.ndk.detail },
+                    { label: "bundletool", ok: root.android.bundletool.ok, detail: root.android.bundletool.detail },
                     { label: "Rust arm64", ok: root.android.rust_arm64.ok, detail: root.android.rust_arm64.detail },
                     { label: "Rust emulator", ok: root.android.rust_emulator.ok, detail: root.android.rust_emulator.detail }
                 ] : []
@@ -124,12 +134,38 @@ StitchDialog {
                     text: modelData.label + ": " + root.row(modelData.ok, modelData.detail)
                 }
             }
+            Text {
+                visible: !!root.android && !!root.android.players
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                text: visible ? root.android.players.detail : ""
+            }
+            RowLayout {
+                enabled: !root.sdkBusy
+                StitchButton {
+                    text: "Install bundletool"
+                    onClicked: root.installTool("android_install_bundletool", {}, "Installed bundletool.")
+                }
+                StitchButton {
+                    visible: !!root.android && !!root.android.emulator && !root.android.emulator.page_image
+                    text: "Install 16 KB image"
+                    enabled: root.licensesAccepted && !!root.android && root.android.sdk.ok
+                    onClicked: root.installTool("android_install_page_image", {}, "Installed the Android 16 image with 16 KB pages.")
+                }
+            }
+            RowLayout {
+                visible: !!root.android && !!root.android.players; enabled: !root.sdkBusy
+                StitchButton {
+                    text: "Install Android players"
+                    onClicked: root.installTool("android_install_players", {}, "Installed Android players.")
+                }
+                StitchButton { text: "From ZIP…"; onClicked: playerBrowse.open() }
+            }
             Text { visible: !!root.android; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
                 text: root.android ? ("arm64 ready: " + (root.android.ready_arm64 ? "yes" : root.android.note_arm64) + "\nEmulator ready: " + (root.android.ready_emulator ? "yes" : root.android.note_emulator)) : "" }
             RowLayout {
                 StitchButton {
                     text: root.sdkBusy ? "Installing..." : "Install / update SDK"
-                    enabled: !root.sdkBusy
+                    enabled: root.licensesAccepted && !root.sdkBusy
                     onClicked: root.installSdk()
                 }
                 StitchButton {
@@ -137,7 +173,7 @@ StitchDialog {
                     onClicked: root.app.invoke("android_accept_licenses", { accept: false }, result => { root.licenseText = result.text; root.licensesAccepted = !!result.accepted; }, e => root.androidError = String(e))
                 }
                 StitchButton {
-                    text: "Accept licenses"; enabled: !root.licensesAccepted && !root.sdkBusy
+                    text: "Accept and install"; enabled: !!root.licenseText && !root.licensesAccepted && !root.sdkBusy
                     // Accepting is for installing: packages refused before
                     // this left an empty emulator dir behind, so install
                     // straight on rather than leaving them unfetched.
@@ -170,6 +206,12 @@ StitchDialog {
                 StitchButton { text: "Done"; primary: true; onClicked: root.close() }
             }
         }
+    }
+    FileDialog {
+        id: playerBrowse
+        title: "Choose the Android player archive for this editor"
+        nameFilters: ["Android player archive (*.zip)"]
+        onAccepted: root.installTool("android_install_players", { path: root.app.fromFileUrl(selectedFile) }, "Installed Android players.")
     }
     FolderDialog {
         id: sdkBrowse

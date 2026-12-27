@@ -143,7 +143,7 @@ pub struct CharacterMotorSpec {
     pub owner: MotorOwner,
     /// Which local player's actions drive it (0 is the first), when owned
     /// by the player.
-    #[schema(min = 0, max = 7, show_if = "owner = Player")]
+    #[schema(min = 0, max = 16, show_if = "owner = Player")]
     pub player: u8,
     #[schema(label = "Move space", only_3d)]
     pub space: MoveSpace,
@@ -643,7 +643,8 @@ impl MotorState {
         self.desired_speed = target_speed;
 
         let (mut vertical, horizontal) = self.split(self.velocity, up, top_down);
-        let rate = if self.grounded {
+        // A top-down actor moves on a plane with no floor contact to brake it.
+        let rate = if top_down || self.grounded {
             if clamped > 1e-3 {
                 spec.ground_acceleration
             } else {
@@ -2099,10 +2100,11 @@ mod tests {
     }
 
     #[test]
-    fn top_down_moves_across_the_plane_with_no_gravity() {
+    fn top_down_accelerates_and_brakes_without_a_floor_contact() {
         let mut s = CharacterMotorSpec::for_mode(Mode::TwoD);
         s.top_down = true;
         s.ground_acceleration = 100000.0;
+        s.ground_braking = 500.0;
         let mut e = env();
         e.mode = Mode::TwoD;
         e.gravity = [0.0; 3];
@@ -2115,7 +2117,14 @@ mod tests {
             },
             &e,
         );
-        assert!(m.velocity[1] > 0.0, "{:?}", m.velocity);
+        assert_eq!(m.velocity[1], s.walk_speed);
+        m.plan(&s, &MovementIntent::default(), &e);
+        assert_eq!(m.velocity[1], s.walk_speed - s.ground_braking * e.dt);
+        for _ in 0..30 {
+            m.plan(&s, &MovementIntent::default(), &e);
+        }
+        assert_eq!(m.velocity, [0.0; 3]);
+        assert!(!m.grounded);
     }
 
     #[test]

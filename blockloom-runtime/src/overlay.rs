@@ -104,14 +104,15 @@ pub fn update_speech_bubbles(
     >,
     children: Query<&Children>,
     meshes: Query<(&Aabb, &GlobalTransform), With<Mesh3d>>,
-    mut bubbles: Query<(Entity, &SpeechBubble, &mut Node)>,
+    mut bubbles: Query<(Entity, &SpeechBubble, &mut Node, &ComputedNode)>,
+    insets: Option<Res<crate::ui::DeviceInsets>>,
     mut labels: Query<(&SpeechBubbleText, &mut Text)>,
     ui_scale: Res<UiScale>,
 ) {
     let camera = cameras.iter().next();
     let mut existing = HashSet::new();
 
-    for (entity, bubble, mut node) in &mut bubbles {
+    for (entity, bubble, mut node, measured) in &mut bubbles {
         let Some(text) = engine.speech.get(&bubble.actor) else {
             commands.entity(entity).despawn();
             continue;
@@ -171,9 +172,29 @@ pub fn update_speech_bubbles(
         // logical, so it is scaled up into camera pixels before rounding -
         // otherwise a HiDPI bubble sits half as far off as it should.
         let ui = ui_scale.0.max(0.01);
+        let mut at = (viewport + Vec2::from_array(offset) * ui).round() / ui;
+        if let Some(size) = camera.logical_viewport_size() {
+            let edges = insets
+                .as_ref()
+                .map_or([0.; 4], |insets| insets.0.map(|v| v / ui));
+            let available = size / ui;
+            let width = (available.x - edges[0] - edges[2] - 12.).max(1.);
+            node.max_width = px(engine
+                .project
+                .world
+                .speech_bubble
+                .max_width
+                .max(40.)
+                .min(width));
+            let extent = measured.size() * measured.inverse_scale_factor();
+            // Leave off-screen actors off-screen. Fit visible speakers' text around cutouts.
+            if viewport.cmpge(Vec2::ZERO).all() && viewport.cmple(size).all() {
+                at = bubble_position(at, extent, available, edges);
+            }
+        }
         node.display = Display::Flex;
-        node.left = Val::Px((viewport.x + offset[0] * ui).round() / ui);
-        node.top = Val::Px((viewport.y + offset[1] * ui).round() / ui);
+        node.left = Val::Px(at.x);
+        node.top = Val::Px(at.y);
     }
 
     for (actor, text) in &engine.speech {
@@ -188,6 +209,33 @@ pub fn update_speech_bubbles(
             );
         }
     }
+}
+
+fn bubble_position(
+    at: Vec2,
+    extent: Vec2,
+    size: Vec2,
+    [left, top, right, bottom]: [f32; 4],
+) -> Vec2 {
+    let half = extent.x * 0.5;
+    let low = Vec2::new(left + half + 6., top + extent.y + 6.);
+    let high = Vec2::new(size.x - right - half - 6., size.y - bottom - 10.);
+    at.clamp(low, high.max(low))
+}
+
+#[test]
+fn portrait_speech_keeps_the_full_label_inside_cutouts() {
+    let room = Vec2::new(360., 740.);
+    let extent = Vec2::new(206., 60.);
+    let insets = [12., 24., 4., 16.];
+    assert_eq!(
+        bubble_position(Vec2::new(326., 39.), extent, room, insets),
+        Vec2::new(247., 90.)
+    );
+    assert_eq!(
+        bubble_position(Vec2::new(8., 738.), extent, room, insets),
+        Vec2::new(121., 714.)
+    );
 }
 
 fn spawn_speech_bubble(

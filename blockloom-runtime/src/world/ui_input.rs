@@ -17,8 +17,10 @@ pub fn back_button(
     manager: Res<crate::ui::UiManager>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     mut presses: MessageReader<KeyboardInput>,
+    controls: Option<Res<crate::touch_controls::TouchControls>>,
 ) {
-    let fenced = workbench.is_some_and(|w| w.is_fenced());
+    let fenced =
+        workbench.is_some_and(|w| w.is_fenced()) || controls.is_some_and(|c| c.menu_keyboard);
     for press in presses.read() {
         if fenced {
             continue;
@@ -54,11 +56,14 @@ pub fn type_into_focused_input(
     mut ime_cursor: Local<MessageCursor<Ime>>,
     held: Option<Res<ButtonInput<KeyCode>>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    controls: Option<Res<crate::touch_controls::TouchControls>>,
 ) {
     let mut imes: Vec<Ime> = ime_messages
         .map(|m| ime_cursor.read(&m).cloned().collect())
         .unwrap_or_default();
-    if workbench.as_deref().is_some_and(|w| w.is_fenced()) {
+    if workbench.as_deref().is_some_and(|w| w.is_fenced())
+        || controls.is_some_and(|c| c.menu_keyboard)
+    {
         typed.clear();
         return;
     }

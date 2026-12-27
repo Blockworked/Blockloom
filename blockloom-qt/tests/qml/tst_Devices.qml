@@ -69,6 +69,27 @@ TestCase {
     function matching(command) { return calls.filter(c => c.command === command); }
     // The streams actually opened: a stop is a watch of no serial.
     function started() { return watches.filter(w => w.serial); }
+    function test_prefersReportedAbiAndRejectsUnsupportedDevices() {
+        const arm = { serial: "emulator-5554", state: "device", emulator: true,
+            abis: ["arm64-v8a"], api_level: 36, page_size: 16384 };
+        panel.acceptDevices([arm]);
+        compare(panel.hardware(arm), "API 36  arm64-v8a  16 KB");
+        panel.buildAndRun();
+        compare(matching("start_build_game")[0].args.target, "aarch64-linux-android");
+        panel.acceptDevices([{ serial: "other", state: "device", abis: ["x86"], api_level: 30 }]);
+        panel.buildAndRun();
+        compare(matching("start_build_game").length, 1);
+        verify(panel.buildError.includes("Incompatible"));
+    }
+    function test_pageImageOnlyCreatesTheRightEmulator() {
+        panel.emulator = { available: true, avds: [], page_image: true, default_image: false };
+        const dialog = findChild(panel, "avdDialog");
+        dialog.open();
+        tryCompare(dialog, "opened", true);
+        panel.newAvd = "test-pages";
+        panel.createAvd();
+        verify(matching("android_create_avd")[0].args.page16k);
+    }
     function test_selectionAndReadiness() {
         compare(panel.device, "");
         verify(!findChild(panel, "deployButton").enabled);
