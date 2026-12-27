@@ -61,8 +61,9 @@ desktop export, F8 opens or closes the menu even when the camera owns the
 pointer. Click a button or use Up, Down and Enter. Escape closes the menu. On Android, use Back to close it.
 
 On Android, copy the invite **before anyone joins** to send it through another
-app. Return to the game within 60 seconds of copying. The host pauses joins
-and LAN announcements until you return. This works once per copy and only for
+app. The copy button counts down the 60 seconds you have to return.
+While the game is in the background the host pauses joins
+and LAN announcements. This works once per copy and only for
 an empty room with joins enabled. If the phone stops the game, the network
 changes or you run out of time, host again and send the new invite.
 
@@ -398,8 +399,9 @@ viewer above instead.
 
 A guest that joins late catches up from the snapshot's roster
 (`server::catch_up`): clones the host made earlier are cloned from their
-template, and authored actors the host already deleted go. A roster older than
-effects already taken or from another scene is skipped. The guest recreates
+template, and authored actors the host already deleted go. A roster from a
+different scene is skipped. If newer effects arrived first, the guest keeps
+the affected actors' changes while catching up on everyone else. The guest recreates
 actors made by `create actor`, repairs parent links as entities appear, and
 updates speech, controller availability and supported attachments. It
 predicts its own player and smooths other actors' motion.

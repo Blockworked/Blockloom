@@ -10,7 +10,9 @@ mod oracle;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use oracle::desktop::{now as probe_time, observe_editor};
 
-use crate::server::{ActorPose, ClientInput, Roster, SeatAck, SeatView, ServerLink, ServerTick};
+use crate::server::{
+    ActorPose, ClientInput, SeatAck, SeatView, ServerLink, ServerTick, roster::RecentEffects,
+};
 use bevy::prelude::*;
 use blockloom_net::ClientOptions;
 use blockloom_net::game::{ActionInput, InputSample, Invite, LanClient, ViewInput};
@@ -114,8 +116,7 @@ pub struct RemoteServer {
     failed: Option<String>,
     seen: u64,
     epoch: Option<u64>,
-    /// The newest tick whose effects arrived.
-    effects_tick: u64,
+    recent: RecentEffects,
     /// This world's fixed ticks of input sent, numbered from 1.
     input_tick: u64,
     /// The epoch and host tick of the newest headset poses taken.
@@ -147,7 +148,7 @@ impl RemoteServer {
             failed: None,
             seen: 0,
             epoch: None,
-            effects_tick: 0,
+            recent: Default::default(),
             input_tick: 0,
             headsets: (0, 0),
             silence: 0,
@@ -302,7 +303,7 @@ impl ServerLink for RemoteServer {
             && self.epoch != Some(state.epoch)
         {
             self.epoch = Some(state.epoch);
-            self.effects_tick = 0;
+            self.recent = Default::default();
             self.silence = 0;
             self.headsets = (state.epoch, 0);
             self.held.clear();
@@ -319,7 +320,7 @@ impl ServerLink for RemoteServer {
             match serde_json::from_slice::<Vec<blockloom_core::vm::Effect>>(&bytes) {
                 Ok(mut effects) => {
                     effects.retain(crate::server::for_guests);
-                    self.effects_tick = self.effects_tick.max(tick);
+                    self.recent.remember(tick, &effects);
                     ticks.push(ServerTick {
                         tick,
                         effects,
@@ -345,18 +346,13 @@ impl ServerLink for RemoteServer {
             self.seen = self.client.sequence();
             let mut poses: Vec<ActorPose> = state.actors.values().map(pose_of).collect();
             poses.sort_by(|a, b| a.id.cmp(&b.id));
-            // A snapshot older than effects already taken would undo them.
-            let roster = if state.tick < self.effects_tick {
-                None
-            } else {
-                match Roster::read(state) {
-                    Ok(roster) => Some(roster),
-                    Err(error) => {
-                        self.failed = Some(format!(
-                            "Invalid actor roster ({error}): check that both players use the same build."
-                        ));
-                        return Vec::new();
-                    }
+            let roster = match self.recent.read(state) {
+                Ok(roster) => roster,
+                Err(error) => {
+                    self.failed = Some(format!(
+                        "Invalid actor roster ({error}): check that both players use the same build."
+                    ));
+                    return Vec::new();
                 }
             };
             let held = (state.held != self.held).then(|| {
@@ -837,7 +833,20 @@ mod tests {
             },
         );
         let actor_id = actor.id.clone();
-        let root = Actor::blank("Platform", Mode::TwoD);
+        let mut root = Actor::blank("Platform", Mode::TwoD);
+        root.graph.strands = vec![std::sync::Arc::new(Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say {
+                        text: Value::text("Playing"),
+                    })]
+                    .into(),
+                }),
+            ],
+        ))];
         let root_id = root.id.clone();
         actor.graph.strands = vec![Strand::with_instructions(
             0,
@@ -903,7 +912,9 @@ mod tests {
                 .holds(&actor_id, "Emitter")
         {
             guest.update();
-            host.update();
+            for _ in 0..5 {
+                host.update();
+            }
             std::thread::sleep(Duration::from_millis(2));
             assert!(Instant::now() < end, "the late guest never caught up");
         }
@@ -915,6 +926,7 @@ mod tests {
         assert_eq!(count(&mut guest), 4, "made once");
         let e = guest.world().non_send::<Engine>();
         assert_eq!(e.speech[&actor_id], "Ready");
+        assert_eq!(e.speech[&root_id], "Playing");
         assert_eq!(e.parents[&actor_id], root_id);
         assert_eq!(e.spawned[&bonus].name, "Bonus");
         assert_eq!(
@@ -1167,6 +1179,13 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let project = blockloom_core::physics::sample::build("lan-co-op", "Co-op", mode).unwrap();
+        let lobby = project
+            .actors
+            .iter()
+            .find(|a| a.name == "Lobby")
+            .unwrap()
+            .id
+            .clone();
         let two = project
             .actors
             .iter()
@@ -1236,6 +1255,10 @@ mod tests {
                 host_x(&guest)
             );
         }
+        assert_eq!(
+            guest.world().non_send::<Engine>().speech[&lobby],
+            "Players: 2"
+        );
     }
 
     /// A guest's input goes tick by tick, and the host's snapshots say
@@ -1250,15 +1273,19 @@ mod tests {
         let (mut host, mut remote) = host_with_lan(&project);
         let end = Instant::now() + Duration::from_secs(30);
         let sensors = blockloom_core::sense::Sensors::default();
+        let mut lobby_updates = 0;
         while remote.acknowledged() < 30 {
             remote.sample_tick(&sensors, &SeatView::default());
-            remote.ticks();
+            lobby_updates += remote.ticks().iter().flat_map(|t| &t.effects).filter(|e| {
+                matches!(e, blockloom_core::vm::Effect::Say { text, .. } if text == "Players: 2")
+            }).count();
             host.update();
             std::thread::sleep(Duration::from_millis(2));
             assert!(Instant::now() < end, "no tick came back");
         }
         let behind = remote.input_tick() - remote.acknowledged();
         assert!(behind < 20, "{behind} ticks behind");
+        assert!(lobby_updates <= 1, "repeated the same lobby message");
     }
 
     /// Step 0 of study 092: frames from a key press to the first drawn

@@ -2,7 +2,7 @@
 use super::{Effect, Engine};
 use blockloom_core::physics::controller::{self, ControllerProperty};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The bit order belongs to the LAN schema. Scripts and custom data stay local.
 const PARTS: &[&str] = &[
@@ -51,11 +51,81 @@ struct Actor {
 pub struct Roster {
     pub scene: String,
     actors: Vec<Actor>,
+    #[serde(default)]
+    newer: HashMap<String, Changes>,
 }
 
-impl Roster {
-    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
-    pub(crate) fn read(state: &blockloom_net::game::Snapshot) -> Result<Self, serde_json::Error> {
+fn structural_change(effect: &Effect) -> Option<&str> {
+    match effect {
+        Effect::CreateClone { clone: id, .. }
+        | Effect::CreateActor { id, .. }
+        | Effect::DeleteActor { actor: id }
+        | Effect::SetParent { actor: id, .. }
+        | Effect::AttachComponent { actor: id, .. }
+        | Effect::DetachComponent { actor: id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Changes {
+    structure: u64,
+    speech: u64,
+}
+
+/// Reliable effects can overtake a snapshot waiting for acknowledgement.
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+#[derive(Default)]
+pub(crate) struct RecentEffects {
+    actors: HashMap<String, Changes>,
+    wait_until: u64,
+}
+
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+impl RecentEffects {
+    pub(crate) fn remember(&mut self, tick: u64, effects: &[Effect]) {
+        for effect in effects {
+            let (id, speech) = match effect {
+                Effect::Say { actor, .. } => (actor.as_str(), true),
+                _ => match structural_change(effect) {
+                    Some(id) => (id, false),
+                    None => continue,
+                },
+            };
+            // Bound history even if the host keeps creating and deleting actors.
+            if id.len() > 256
+                || (self.actors.len() >= 2 * blockloom_net::game::MAX_ACTORS
+                    && !self.actors.contains_key(id))
+            {
+                self.wait_until = self.wait_until.max(tick);
+                continue;
+            }
+            let changes = self.actors.entry(id.to_owned()).or_default();
+            let last = if speech {
+                &mut changes.speech
+            } else {
+                &mut changes.structure
+            };
+            *last = (*last).max(tick);
+        }
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        state: &blockloom_net::game::Snapshot,
+    ) -> Result<Option<Roster>, serde_json::Error> {
+        self.actors.retain(|_, c| {
+            if c.speech <= state.tick {
+                c.speech = 0;
+            }
+            if c.structure <= state.tick {
+                c.structure = 0;
+            }
+            c.speech != 0 || c.structure != 0
+        });
+        if state.tick < self.wait_until {
+            return Ok(None);
+        }
         let mut actors = Vec::with_capacity(state.actors.len());
         for a in state.actors.values() {
             let live = serde_json::from_slice(&a.appearance)?;
@@ -66,31 +136,27 @@ impl Roster {
                 live,
             });
         }
-        Ok(Self {
+        Ok(Some(Roster {
             scene: state.scene.clone(),
             actors,
-        })
+            newer: self.actors.clone(),
+        }))
     }
+}
 
+impl Roster {
     pub(super) fn catch_up(&self, engine: &mut Engine, effects: &mut Vec<Effect>) {
         if self.scene != engine.project.active_scene().name {
             return;
         }
         let present: HashSet<_> = self.actors.iter().map(|a| a.id.as_str()).collect();
-        let mut pending = HashSet::new();
-        for effect in effects.iter() {
-            match effect {
-                Effect::CreateClone { clone: id, .. }
-                | Effect::CreateActor { id, .. }
-                | Effect::DeleteActor { actor: id }
-                | Effect::SetParent { actor: id, .. }
-                | Effect::AttachComponent { actor: id, .. }
-                | Effect::DetachComponent { actor: id, .. } => {
-                    pending.insert(id.as_str());
-                }
-                _ => {}
-            }
-        }
+        let mut pending: HashSet<_> = effects.iter().filter_map(structural_change).collect();
+        pending.extend(
+            self.newer
+                .iter()
+                .filter(|(_, c)| c.structure != 0)
+                .map(|(id, _)| id.as_str()),
+        );
         let mut repairs = Vec::new();
         for actor in &self.actors {
             let id = &actor.id;
@@ -116,7 +182,9 @@ impl Roster {
                 // Parent and component changes wait until both entities exist.
                 continue;
             }
-            if engine.speech.get(id) != live.speech.as_ref() {
+            if self.newer.get(id).is_none_or(|c| c.speech == 0)
+                && engine.speech.get(id) != live.speech.as_ref()
+            {
                 engine.note_say(id, live.speech.as_deref().unwrap_or_default());
             }
             // Prediction must also ignore the disabled capsule of an empty seat.
@@ -171,5 +239,83 @@ impl Roster {
                 .map(|id| Effect::DeleteActor { actor: id.clone() }),
         );
         effects.extend(repairs);
+    }
+}
+
+#[cfg(all(test, feature = "multiplayer", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use bevy::prelude::Entity;
+    use blockloom_net::game::{ActorState, Snapshot};
+
+    #[test]
+    fn a_late_snapshot_respects_newer_speech_and_does_not_delete_new_actors() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(receiver, blockloom_core::scene::Mode::TwoD);
+        let mut state = Snapshot {
+            scene: engine.project.active_scene().name.clone(),
+            tick: 12,
+            ..Default::default()
+        };
+        for id in ["Lobby", "Guide"] {
+            engine.entities.insert(id.into(), Entity::PLACEHOLDER);
+            state.actors.insert(
+                id.into(),
+                ActorState {
+                    id: id.into(),
+                    template: id.into(),
+                    pose: [0.; 16],
+                    visible: true,
+                    reset_tick: 0,
+                    appearance: serde_json::to_vec(&Presentation {
+                        name: id.into(),
+                        created: false,
+                        parent: None,
+                        speech: Some("Ready".into()),
+                        controller: None,
+                        parts: 0,
+                    })
+                    .unwrap(),
+                },
+            );
+        }
+        let mut recent = RecentEffects::default();
+        engine.note_say("Lobby", "Playing");
+        engine.entities.insert("Coin".into(), Entity::PLACEHOLDER);
+        recent.remember(
+            14,
+            &[
+                Effect::Say {
+                    actor: "Lobby".into(),
+                    text: "Playing".into(),
+                },
+                Effect::CreateClone {
+                    actor: "Guide".into(),
+                    of: "Guide".into(),
+                    clone: "Coin".into(),
+                },
+            ],
+        );
+        let mut repairs = Vec::new();
+        for tick in [12, 13] {
+            state.tick = tick;
+            recent
+                .read(&state)
+                .unwrap()
+                .unwrap()
+                .catch_up(&mut engine, &mut repairs);
+            assert_eq!(engine.speech["Lobby"], "Playing");
+            assert_eq!(engine.speech["Guide"], "Ready");
+            assert!(repairs.is_empty());
+        }
+        state.tick = 15;
+        recent
+            .read(&state)
+            .unwrap()
+            .unwrap()
+            .catch_up(&mut engine, &mut repairs);
+        assert_eq!(engine.speech["Lobby"], "Ready");
+        assert!(matches!(repairs.as_slice(), [Effect::DeleteActor { actor }] if actor == "Coin"));
+        assert!(recent.actors.is_empty());
     }
 }

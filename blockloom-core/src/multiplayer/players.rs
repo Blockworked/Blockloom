@@ -200,7 +200,7 @@ pub(crate) fn guest_actor(host: &Actor, seat: u8) -> Result<Actor, String> {
     look.set_color(colors[(usize::from(seat) - 1) % colors.len()].into());
     let mut actor = Actor::new(format!("Player {}", seat + 1), look);
     let mut placement = host.components.placement();
-    let side = if seat % 2 == 0 { -1. } else { 1. };
+    let side = if seat.is_multiple_of(2) { -1. } else { 1. };
     placement.position[0] += side * 3.5 * controller.radius * f32::from(seat.div_ceil(2));
     actor.components.set_placement(placement);
     controller.id = ComponentId::generate();

@@ -435,6 +435,7 @@ fn a_scene_change_drops_held_queued_and_in_flight_input() {
             yaw: Some(1.5),
             ..Default::default()
         },
+        headset: vec![42; 120],
     };
     let receive = |host: &mut LanHost, client: &mut LanClient| {
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -450,7 +451,8 @@ fn a_scene_change_drops_held_queued_and_in_flight_input() {
         }
     };
     client.send_input(1, jump.clone()).unwrap();
-    assert_eq!(receive(&mut host, &mut client), [jump.clone()]);
+    assert_eq!(receive(&mut host, &mut client), std::slice::from_ref(&jump));
+    assert_eq!(host.headset(seat), &jump.headset);
     client.send_input(2, jump.clone()).unwrap();
     client.poll().unwrap();
     host.poll();
@@ -465,6 +467,7 @@ fn a_scene_change_drops_held_queued_and_in_flight_input() {
     assert_eq!(host.input_tick(seat), 0);
     assert!(host.input(seat).unwrap().is_empty());
     assert_eq!(host.view(seat), Some(ViewInput::default()));
+    assert!(host.headset(seat).is_empty());
     assert!(host.step_input(seat).is_empty());
     client.send_input(4, InputSample::default()).unwrap();
     assert_eq!(receive(&mut host, &mut client), [InputSample::default()]);

@@ -429,6 +429,10 @@ pub fn foreground(e: &mut Engine, active: bool, copied: Option<([u8; 32], Instan
             close(e);
         }
     }
+    if !active {
+        // The server sleeps after this poll. Release the relay tunnel now.
+        e.lan.draining.clear();
+    }
 }
 
 pub fn register(app: &mut App) {
@@ -626,6 +630,7 @@ fn poll(mut e: NonSendMut<Engine>) {
         .is_some_and(|until| Instant::now() >= until)
     {
         close(&mut e);
+        e.lan.draining.clear();
     }
     for (h, _) in &mut e.lan.draining {
         h.poll();
@@ -1094,6 +1099,7 @@ mod tests {
         assert!(status(&e).open && !status(&e).locked);
         foreground(&mut e, false, None);
         assert!(!status(&e).open);
+        assert!(e.lan.draining.is_empty());
 
         host_for_copy(&mut e);
         foreground(&mut e, false, Some(copy));
@@ -1131,6 +1137,7 @@ mod tests {
         }
         foreground(&mut e, false, Some(copy));
         assert!(!status(&e).open);
+        assert!(e.lan.draining.is_empty());
     }
 
     #[test]

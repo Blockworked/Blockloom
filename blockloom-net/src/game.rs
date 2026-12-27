@@ -1716,9 +1716,10 @@ mod tests {
             ..Default::default()
         };
         let history: Vec<_> = (1..=8).map(|n| (u64::from(n), tick(n))).collect();
-        let body = input_body(8, &history).unwrap();
+        let body = input_body(3, 8, &history).unwrap();
         assert!(body.len() < 200, "{}", body.len());
-        let got = read_input(&mut Reader(&body[1..])).unwrap();
+        assert!(read_input(&mut Reader(&body[1..]), 4).unwrap().is_empty());
+        let got = read_input(&mut Reader(&body[1..]), 3).unwrap();
         assert_eq!(got.len(), 8);
         assert_eq!(got[0], (8, tick(8)));
         assert!(got[1..].iter().all(|(_, s)| s.headset.is_empty()));
@@ -1729,7 +1730,7 @@ mod tests {
                 ..tick(0)
             },
         )];
-        assert!(input_body(1, &big).is_err());
+        assert!(input_body(3, 1, &big).is_err());
     }
 
     #[test]

@@ -40,6 +40,8 @@ struct Menu {
     open: bool,
     page: usize,
     message: Option<String>,
+    copy_result: Option<&'static str>,
+    share_seconds: Option<u64>,
     pasted: Option<Invite>,
     pass: Option<HostPass>,
     code: Option<Invite>,
@@ -109,6 +111,23 @@ fn notice(why: &str) -> &'static str {
 }
 
 impl Menu {
+    #[cfg(any(target_os = "android", test))]
+    fn update_share(
+        &mut self,
+        lobby: &crate::lan::Lobby,
+        copied: Option<([u8; 32], std::time::Instant)>,
+        now: std::time::Instant,
+    ) {
+        self.share_seconds = copied.and_then(|(fingerprint, until)| {
+            let host = lobby.hosted.as_ref()?;
+            if host.fingerprint.0 != fingerprint || lobby.locked || !lobby.seats.is_empty() {
+                return None;
+            }
+            let left = until.checked_duration_since(now)?;
+            (!left.is_zero()).then(|| left.as_secs() + u64::from(left.subsec_nanos() > 0))
+        });
+    }
+
     fn hit(&self, point: Vec2) -> Option<Action> {
         self.rows
             .iter()
@@ -270,9 +289,10 @@ impl Menu {
                 };
                 row(format!("{address}   {guests}"), None);
                 row(
-                    self.message
-                        .clone()
-                        .unwrap_or_else(|| "Copy private invite".into()),
+                    match self.share_seconds {
+                        Some(s) => format!("Copied. Return within {s} s."),
+                        None => self.copy_result.unwrap_or("Copy private invite").into(),
+                    },
                     Some(Action::Copy(host.clone())),
                 );
                 row(
@@ -361,6 +381,7 @@ impl Menu {
         request: &mut LinkRequest,
     ) {
         self.message = None;
+        self.copy_result = None;
         self.pasted = None;
         self.pass = None;
         self.code = None;
@@ -426,7 +447,7 @@ impl Menu {
                 self.open = false;
             }
             Action::Copy(invite) => {
-                self.message = Some(match clipboard::invite(Some(&invite.encode())) {
+                self.copy_result = match clipboard::invite(Some(&invite.encode())) {
                     #[cfg(target_os = "android")]
                     Ok(_) if e.lan.lobby.seats.is_empty() && !e.lan.lobby.locked => {
                         use std::time::{Duration, Instant};
@@ -434,11 +455,11 @@ impl Menu {
                             invite.fingerprint.0,
                             Instant::now() + Duration::from_secs(60),
                         ));
-                        "Copied. Return within 60 s.".into()
+                        None
                     }
-                    Ok(_) => "Invite copied. Share privately.".into(),
-                    Err(_) => "Copy failed. Tap to retry.".into(),
-                });
+                    Ok(_) => Some("Invite copied. Share privately."),
+                    Err(_) => Some("Copy failed. Tap to retry."),
+                };
             }
             Action::ShowCode(invite) => self.code = Some(invite),
             Action::HideCode => {}
@@ -565,6 +586,15 @@ fn panel(
     thumbs.menu_open = menu.open;
     thumbs.menu_keyboard |= menu.open;
     let seat = link.as_ref().and_then(|f| f.remote_player());
+    #[cfg(target_os = "android")]
+    menu.update_share(
+        &engine.lan.lobby,
+        engine.lan.copied,
+        std::time::Instant::now(),
+    );
+    if engine.lan.lobby.hosted.is_none() {
+        menu.copy_result = None;
+    }
     if !window.focused || seat.is_some() || menu.code != engine.lan.lobby.hosted {
         menu.code = None;
     }
@@ -696,6 +726,46 @@ mod tests {
             size: Vec2::new(732., 330.),
             insets: [32., 8., 24., 16.],
         }
+    }
+
+    #[test]
+    fn share_countdown_applies_only_to_the_copied_empty_room() {
+        use std::time::{Duration, Instant};
+        let mut menu = Menu {
+            open: true,
+            ..default()
+        };
+        let host = invite(7777);
+        let now = Instant::now();
+        let until = now + Duration::from_millis(59400);
+        let copied = Some((host.fingerprint.0, until));
+        let mut lobby = Lobby {
+            hosted: Some(host),
+            ..default()
+        };
+        menu.update_share(&lobby, copied, now);
+        assert_eq!(menu.share_seconds, Some(60));
+        menu.update_share(&lobby, copied, now + Duration::from_secs(50));
+        assert!(
+            menu.layout(room(), &lobby, false, None)
+                .iter()
+                .any(|row| row.label == "Copied. Return within 10 s.")
+        );
+        menu.update_share(&lobby, copied, until);
+        assert!(menu.share_seconds.is_none());
+        menu.update_share(&lobby, Some(([0; 32], until)), now);
+        assert!(menu.share_seconds.is_none());
+        menu.update_share(&lobby, None, now);
+        assert!(menu.share_seconds.is_none());
+        lobby.seats.push((7, 1));
+        menu.update_share(&lobby, copied, now);
+        assert!(menu.share_seconds.is_none());
+        menu.update_share(&Lobby::default(), copied, now);
+        assert!(
+            menu.layout(room(), &Lobby::default(), false, None)
+                .iter()
+                .all(|row| !row.label.contains("Copied"))
+        );
     }
 
     #[test]

@@ -104,7 +104,16 @@ pub fn update_speech_bubbles(
     >,
     children: Query<&Children>,
     meshes: Query<(&Aabb, &GlobalTransform), With<Mesh3d>>,
-    mut bubbles: Query<(Entity, &SpeechBubble, &mut Node, &ComputedNode)>,
+    mut bubbles: Query<
+        (
+            Entity,
+            &SpeechBubble,
+            &mut Node,
+            &ComputedNode,
+            &mut Visibility,
+        ),
+        Without<ActorId>,
+    >,
     insets: Option<Res<crate::ui::DeviceInsets>>,
     mut labels: Query<(&SpeechBubbleText, &mut Text)>,
     ui_scale: Res<UiScale>,
@@ -112,7 +121,7 @@ pub fn update_speech_bubbles(
     let camera = cameras.iter().next();
     let mut existing = HashSet::new();
 
-    for (entity, bubble, mut node, measured) in &mut bubbles {
+    for (entity, bubble, mut node, measured, mut shown) in &mut bubbles {
         let Some(text) = engine.speech.get(&bubble.actor) else {
             commands.entity(entity).despawn();
             continue;
@@ -173,6 +182,7 @@ pub fn update_speech_bubbles(
         // otherwise a HiDPI bubble sits half as far off as it should.
         let ui = ui_scale.0.max(0.01);
         let mut at = (viewport + Vec2::from_array(offset) * ui).round() / ui;
+        node.display = Display::Flex;
         if let Some(size) = camera.logical_viewport_size() {
             let edges = insets
                 .as_ref()
@@ -187,12 +197,15 @@ pub fn update_speech_bubbles(
                 .max(40.)
                 .min(width));
             let extent = measured.size() * measured.inverse_scale_factor();
-            // Leave off-screen actors off-screen. Fit visible speakers' text around cutouts.
-            if viewport.cmpge(Vec2::ZERO).all() && viewport.cmple(size).all() {
-                at = bubble_position(at, extent, available, edges);
-            }
+            // Keep measuring while hidden so a returning bubble fits on its first frame.
+            let Some(position) = bubble_position(viewport / ui, at, extent, available, edges)
+            else {
+                shown.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            at = position;
         }
-        node.display = Display::Flex;
+        shown.set_if_neq(Visibility::Inherited);
         node.left = Val::Px(at.x);
         node.top = Val::Px(at.y);
     }
@@ -212,15 +225,19 @@ pub fn update_speech_bubbles(
 }
 
 fn bubble_position(
+    speaker: Vec2,
     at: Vec2,
     extent: Vec2,
     size: Vec2,
     [left, top, right, bottom]: [f32; 4],
-) -> Vec2 {
+) -> Option<Vec2> {
+    if !Rect::from_corners(Vec2::ZERO, size).contains(speaker) || extent.min_element() <= 0. {
+        return None;
+    }
     let half = extent.x * 0.5;
     let low = Vec2::new(left + half + 6., top + extent.y + 6.);
     let high = Vec2::new(size.x - right - half - 6., size.y - bottom - 10.);
-    at.clamp(low, high.max(low))
+    Some(at.clamp(low, high.max(low)))
 }
 
 #[test]
@@ -229,12 +246,35 @@ fn portrait_speech_keeps_the_full_label_inside_cutouts() {
     let extent = Vec2::new(206., 60.);
     let insets = [12., 24., 4., 16.];
     assert_eq!(
-        bubble_position(Vec2::new(326., 39.), extent, room, insets),
-        Vec2::new(247., 90.)
+        bubble_position(
+            Vec2::new(326., 48.),
+            Vec2::new(326., 39.),
+            extent,
+            room,
+            insets
+        ),
+        Some(Vec2::new(247., 90.))
     );
     assert_eq!(
-        bubble_position(Vec2::new(8., 738.), extent, room, insets),
-        Vec2::new(121., 714.)
+        bubble_position(
+            Vec2::new(8., 738.),
+            Vec2::new(8., 738.),
+            extent,
+            room,
+            insets
+        ),
+        Some(Vec2::new(121., 714.))
+    );
+    for x in [-1., 361.] {
+        let offscreen = Vec2::new(x, 200.);
+        assert_eq!(
+            bubble_position(offscreen, offscreen, extent, room, insets),
+            None
+        );
+    }
+    assert_eq!(
+        bubble_position(room / 2., room / 2., Vec2::ZERO, room, insets),
+        None
     );
 }
 
@@ -261,6 +301,7 @@ fn spawn_speech_bubble(
         .spawn((
             Name::new(format!("speech bubble: {actor}")),
             SpeechBubble { actor: actor_id },
+            Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
                 max_width: Val::Px(style.max_width.max(40.0)),

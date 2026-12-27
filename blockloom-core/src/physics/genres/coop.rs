@@ -182,7 +182,23 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
     } else {
         actor_at("Lobby", rect("#2B2D42", 1., 1.), [0., 250., 1.])
     };
-    let say = |text: Value| K::Say { text };
+    // Only send the label again when a player or a nearby game changes.
+    lobby.graph.variables.push(VariableDef {
+        name: "last message".into(),
+        value: Evaluated::Text(String::new()),
+    });
+    let say = |text: Value| K::If {
+        condition: op(Op::Neq, vec![var("last message"), text.clone()]),
+        body: body(vec![
+            K::SetVariable {
+                name: "last message".into(),
+                value: text,
+            },
+            K::Say {
+                text: var("last message"),
+            },
+        ]),
+    };
     lobby.graph.strands = vec![
         strand(
             0,
@@ -221,7 +237,7 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
                         then_body: body(vec![say(op(
                             Op::Join,
                             vec![
-                                Value::text("LAN players: "),
+                                Value::text("Players: "),
                                 Value::op(Op::from_name("PlayerCount"), Vec::new()),
                             ],
                         ))]),
