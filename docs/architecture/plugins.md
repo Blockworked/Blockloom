@@ -934,7 +934,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   A `SurfaceRay` walks in cell units around an integer origin. Residency is
   checked before reading a page, including the cell above a fluid. Terrain
   and local assembly grids compete by distance. The nearest unknown page
-  occludes more distant subjects. See [VOXEL picks](../voxel-picks.md).
+  occludes more distant subjects. Collision-qualified rays check the
+  traversed cells against the same changed-cell masks as controller
+  sweeps. Only one installation read is needed per crossed terrain tile.
+  See [VOXEL picks](../voxel-picks.md).
   The `surface_edit`, `edit_batch`, `member_edit` and `edit_history` operations
   share admission and history across terrain and local cubic grids. A plan checks all cell payloads,
   scheduled work and mesh budgets before installation. A terrain commit wakes

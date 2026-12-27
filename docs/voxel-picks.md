@@ -42,9 +42,13 @@ disabled, a ray can pass through water to the surface beneath it.
 the host's authored binding, if present.
 
 `version` identifies the data generation, revision, contents and assembly
-incarnation. The optional `collision` input requires confirmation from
-native physics for this tile or assembly. A moving surface also needs
-the same member incarnation, shape revision and fixed collider pose.
+incarnation. The optional `collision` input checks the cells the ray
+crossed up to the hit. Removing a wall cannot expose the next block
+until physics has removed the wall too. An edit beside the ray can keep
+its old support. A moving surface or an assembly with a hole along the
+ray also needs the same incarnation, shape revision and fixed pose.
+An unconfirmed crossing returns `not_ready` with the blocking cell or
+assembly, including when no visible solid remains.
 It stays unready for players without this readback. Physical installation does not establish
 GPU visibility. The `request` object lets the caller repeat the query.
 The gameplay surface query requires a cubic world. Smooth worlds keep

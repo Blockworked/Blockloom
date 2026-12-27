@@ -219,13 +219,13 @@ impl World {
         }
         let ray = aim.world_ray(self)?;
         let levels = aim.fluids.then(|| Levels::new(&self.registry));
-        let mut path = aim.display.then(Path::default);
+        let mut path = (aim.display || aim.collision).then(Path::default);
         let world_hit = ray.trace(&self.grid, levels.as_ref(), |cell, distance| {
             if !self.grid.resident_at(cell) {
                 return false;
             }
             if let Some(path) = &mut path {
-                path.visit(cell, distance);
+                path.visit(cell, distance, aim.display);
             }
             true
         });
@@ -261,10 +261,14 @@ impl World {
             && (nearest.is_some() || world_hit.is_ok())
         {
             let owner = nearest.as_ref().and_then(|hit| hit.owner);
-            display = path.check(self, owner, limit, &mut read);
-            if display["status"] != "ready" || display["fixed"] != true {
-                return Ok(json!({"status":"not_ready","hit":false,"distance":-1.,
-                    "collision_ready":display["fixed"]==true,"display":display}));
+            if aim.display {
+                display = path.check(self, owner, limit, &mut read);
+                if display["status"] != "ready" || display["fixed"] != true {
+                    return Ok(json!({"status":"not_ready","hit":false,"distance":-1.,
+                        "collision_ready":display["fixed"]==true,"display":display}));
+                }
+            } else if let Some(pending) = path.pending(self, owner, limit, &mut read) {
+                return Ok(pending);
             }
         }
         let Some(target) = nearest else {
@@ -286,14 +290,7 @@ impl World {
         let section = cell.map(|c| c.div_euclid(SECTION));
         let body = target.owner.and_then(|id| self.assemblies.get(&id));
         let (fixed, collision) = if let Some(body) = body {
-            let epoch = self.coverage.epoch;
-            let request = json!({"group":crate::assembly::name(body.id),"epoch":epoch,"incarnation":body.incarnation,
-                "revision":body.shape_revision,"count":1});
-            let receipt = (epoch != 0)
-                .then(|| read(&request))
-                .flatten()
-                .unwrap_or_default();
-            (body.installed(&request, &receipt, self.voxel), receipt)
+            self.fixed_member(body, &mut read)
         } else {
             let ready =
                 self.coverage.epoch != 0 && self.coverage.ready(tile, (cell, cell), &mut read);

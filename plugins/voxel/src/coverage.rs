@@ -157,30 +157,39 @@ impl Coverage {
         sweep: Bounds,
         check: &mut impl FnMut(&Value) -> Option<Value>,
     ) -> bool {
+        self.pending(at, std::iter::once(sweep), check).is_none()
+    }
+
+    /// Check several sweeps in one tile with at most one host read.
+    pub fn pending(
+        &mut self,
+        at: Cell,
+        mut sweeps: impl Iterator<Item = Bounds>,
+        check: &mut impl FnMut(&Value) -> Option<Value>,
+    ) -> Option<Bounds> {
         let Some(tile) = self.tiles.get_mut(&at) else {
-            return false;
+            return sweeps.next();
         };
         if !tile.queued {
             if tile.installed == tile.submitted {
-                return true;
+                return None;
             }
             let request = json!({"epoch":self.epoch,"group":chunk_name(at,None,None),
                 "revision":tile.submitted,"count":tile.solids});
             if let Some(answer) = check(&request)
                 && Self::accept(tile, &request, &answer)
             {
-                return true;
+                return None;
             }
         }
-        // An edit outside the swept capsule cannot invalidate its old support.
-        tile.installed != 0
-            && (tile
-                .sites
-                .as_ref()
-                .is_some_and(|s| !s.intersects(at, sweep))
-                || tile.changed.is_some_and(|(lo, hi)| {
-                    (0..3).any(|a| hi[a] < sweep.0[a] || lo[a] > sweep.1[a])
-                }))
+        // Installed support remains valid outside the edited cells.
+        sweeps.find(|&sweep| {
+            tile.installed == 0
+                || (tile.sites.as_ref().is_none_or(|s| s.intersects(at, sweep))
+                    && tile.changed.is_none_or(|(lo, hi)| {
+                        (0..3).all(|a| hi[a] >= sweep.0[a] && lo[a] <= sweep.1[a])
+                    }))
+        })
     }
 
     /// A partial support receipt cannot qualify the surface of a whole tile.
