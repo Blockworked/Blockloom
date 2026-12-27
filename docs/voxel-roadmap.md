@@ -64,6 +64,31 @@ work on those frames was 4.25 ms, including 0.36 ms inside the mesher.
 Neither of the next two frames reached 20 ms in Play. The exported
 game had more variable frame times even on the control.
 
+#### Updating only the affected visibility tiles
+
+Repeating all 24 runs with adapter `1d8307237586` and player
+`3dee3e89f74e` kept the same radii and timing window. Each seam
+cut refreshed two 16-cell visibility tiles. The other three cuts
+refreshed one each. In Play the seam frames averaged 1.99 ms of
+nearby work, including 0.49 ms for visibility and 0.37 ms for meshing.
+Across all 72 edits and undos per target, frames over 20 ms dropped
+from 19 to zero in Play and from 18 to six in the export.
+
+| Mode | Frame, control | Frame, edits | Fixed, control | Fixed, edits |
+| --- | ---: | ---: | ---: | ---: |
+| First, Play | 17.82 / 21.34 | 17.79 / 18.88 | 1.27 / 2.10 | 1.11 / 1.65 |
+| First, export | 18.45 / 23.83 | 18.70 / 22.61 | 1.07 / 1.34 | 1.06 / 1.33 |
+| Third, Play | 18.05 / 19.45 | 17.90 / 18.66 | 1.36 / 1.92 | 1.15 / 1.58 |
+| Third, export | 19.13 / 25.11 | 19.32 / 24.76 | 1.31 / 2.05 | 1.28 / 1.54 |
+
+The export still has variable tails. Third person edit p99 rose from
+23.41 to 24.76 ms while the control rose from 24.52 to 25.11 ms.
+One first person Play run tapped jump too briefly to reach the ceiling
+after the timed approach. The table includes that approach.
+Four independent runs holding jump for 335 ms passed the complete
+route in both cameras and players. All eight falls started with a
+0.002725 drop and landed near y = 2.08.
+
 ### Skyvault floor
 
 Two private copies of the same Skyvault scene compared the 675 terrain

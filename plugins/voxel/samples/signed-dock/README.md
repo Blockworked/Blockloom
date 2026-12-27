@@ -203,7 +203,8 @@ export BLOCKLOOM_PROFILE_PASSES=0
 1. Wait four seconds on the upper deck. Tap K, L, J and I in order.
    They cut the floor at x = -24, -7, 6 and 0. Tap U four times.
 2. Hold W and tap K, L, J and I again before reaching the wall.
-   Release W at the wall. Jump once to hit the low ceiling and land.
+   Release W at the wall. Hold Space for a third of a second to hit the
+   low ceiling, then release and land. A short tap cuts the jump early.
 3. Press R to return. Wait for the player to settle. H cuts one block
    underfoot. The capsule should catch the rim of the hole. Wait one
    second, press U and return with R.

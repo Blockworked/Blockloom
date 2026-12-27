@@ -2220,7 +2220,12 @@ impl World {
                 }
             }
             if visual.is_none() && start == 0 && self.surface == Surface::Cubes && !packed {
-                effects.push(self.cull_cells(chunk, &rules));
+                let began = self.trace.start();
+                // A sliced page publishes its visibility once, before its first mesh.
+                let mask = if whole { grid::ALL_TILES } else { tiles as u8 };
+                effects.push(self.cull_cells(chunk, mask, &rules));
+                self.trace.culling += trace::elapsed(began);
+                self.trace.cull_tiles += mask.count_ones();
             }
             let mut next = start;
             let mut meshed = false;
@@ -2511,7 +2516,7 @@ impl World {
     }
 
     /// Which faces air joins in each culling tile of a section.
-    fn cull_cells(&mut self, chunk: [i32; 3], rules: &light::LightRules) -> Value {
+    fn cull_cells(&mut self, chunk: [i32; 3], tiles: u8, rules: &light::LightRules) -> Value {
         let packed = self.grid.section(chunk);
         let plain = self.settings.streamed && self.grid.plain_cubes();
         let blocks = |c: [i32; 3]| {
@@ -2526,7 +2531,9 @@ impl World {
         };
         let cells: Vec<_> = self
             .cull_tiles(chunk)
-            .map(|t| {
+            .enumerate()
+            .filter(|(i, _)| tiles & (1 << i) != 0)
+            .map(|(_, t)| {
                 let mask = if plain && packed.is_none() {
                     blockloom_plugin_api::cull::OPEN
                 } else {

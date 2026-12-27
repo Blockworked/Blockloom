@@ -673,6 +673,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   selection does not publish meshes or change gameplay residency.
   Streamed cubes use `lod_far.rs` on presentation frames. Each edited section
   keeps its actual blocks, textures, shapes and openings through eviction.
+  On CPU cube meshes, a local edit recomputes visibility only for the
+  affected 16-cell tiles, including neighbors across a seam. Whole sections
+  publish all eight masks once, even when meshing spans multiple frames.
+  The trace reports this work in `near_cull_tiles` and `near_cull_ms`.
   Unedited terrain draws progressively at one, two or four cells per sample.
   Section borders stay exact. The near stream owns all terrain collision and
   replaces each distant mesh when its near tiles finish. The visual budget is
