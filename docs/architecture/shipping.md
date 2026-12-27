@@ -421,8 +421,11 @@ with multiplayer enabled selects the QUIC player and requests INTERNET.
 its digest against the editor's release index. Engine plugins get a custom
 player through `project_runtime::build_for`.
 
-`android::play` checks the ELF machine, load alignment and runtime entry point,
-keeps crash symbols, signs the bundle with jarsigner and generates test splits
+`android::native` checks the ELF machine, load alignment and runtime entry point
+for each ABI. It checks every direct dependency against the libraries in that
+ABI and the NDK's public system library list at the minimum API level. It adds
+the matching C++ runtime when required. APK reuse checks the hashes of both
+outputs. `android::play` keeps crash symbols, signs the bundle with jarsigner and generates test splits
 with bundletool. It checks their signatures, alignment and contents before
 publishing the release folder. The local test splits use the debug key. The
 upload key stays outside the project, and the exported pack drops the signing
@@ -450,9 +453,12 @@ only after successful assembly. See [native multiplayer](../multiplayer-lan.md).
 An Android build with VR headset on is for a standalone headset instead of a phone
 (see Running a game on a headset in `vr.md`). On a headset, Android auto-pause
 uses OpenXR input focus. A visible game behind the system menu stays paused.
-Hand tracking is optional. The manifest includes the Horizon OS and Oculus
-names for the same permission so older headsets can use it too.
-Graphics modes need no extra Android permissions. Only a headset build with
+For a headset APK, hand tracking is optional. The Quest manifest includes the
+Horizon OS and Oculus names for the same permission. A headset AAB targets
+Android XR. It requires OpenXR and controllers, launches in unmanaged full
+space and omits the Meta permissions. The export checks the player's OpenXR
+capability and loader for each ABI. It rejects Meta room access on Android XR.
+Graphics modes need no extra Android permissions. Only a headset APK with
 `set-android-settings headset=true roomSurfaces=true` declares
 `com.oculus.permission.USE_SCENE` and `com.oculus.permission.USE_ANCHOR_API`.
 The [room plugin](../../plugins/meta-room/README.md) has a separate runtime
@@ -465,7 +471,10 @@ both export paths check the engine sources and the vendored OpenXR bridge.
 Regaining focus only resumes a game that lost focus while playing.
 
 APK builds strip a copy of each library before alignment. Play bundles carry
-matching native debug symbols in bundle metadata.
+matching native debug symbols in bundle metadata. The release folder keeps
+the same tables in `native-debug-symbols.zip`. For local crash diagnosis,
+`android::crashes` verifies both file hashes, matches library names and
+build IDs to the report, and resolves only game frames through the NDK.
 
 `android::smoke` checks the package before installing the APK or AAB splits.
 It uses the device clock from just before launch and follows the new game

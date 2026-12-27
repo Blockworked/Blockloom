@@ -59,6 +59,15 @@ def check(bundle, application_id=None, version_code=None, upload_sha256=None):
         needed = {"base/manifest/AndroidManifest.xml", "base/assets/game.pack",
                   "META-INF/MANIFEST.MF"}
         needed.update(f"base/lib/{abi}/libblockloom_runtime.so" for abi in abis)
+        xr = report.get("androidXr", False)
+        if type(xr) is not bool or xr != any(name.endswith("/libopenxr_loader.so") for name in names):
+            raise ValueError("Unexpected XR configuration: select the original bundle and its matching report")
+        if xr:
+            needed.update(f"base/lib/{abi}/libopenxr_loader.so" for abi in abis)
+            manifest = archive.read("base/manifest/AndroidManifest.xml")
+            if not all(value in manifest for value in (b"android.software.xr.api.openxr", b"libopenxr.google.so",
+                                                        b"XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED")):
+                raise ValueError("Missing Android XR configuration: export a headset bundle again")
         needed.update("BUNDLE-METADATA/com.android.tools.build.debugsymbols/" + lib + ".sym"
                       for lib in report["nativeDebugSymbols"])
         signed = any(name.startswith("META-INF/") and name.endswith((".RSA", ".DSA", ".EC"))
@@ -98,6 +107,8 @@ def verify_signature(bundle):
 def compare(current, previous):
     if current["applicationId"] != previous["applicationId"]:
         raise ValueError("Application ID changed: select the previous release of this game")
+    if current.get("androidXr", False) != previous.get("androidXr", False):
+        raise ValueError("Device type changed: select the previous release on the same Play track")
     if current["versionCode"] <= previous["versionCode"]:
         raise ValueError("Version code did not increase: rebuild the update with a higher code")
     if current["uploadCertificateSha256"] != previous["uploadCertificateSha256"]:
@@ -223,7 +234,8 @@ def submit(call, bundle, report, commit, notes=None, locale="en-US"):
     committed = False
     try:
         tracks = call("GET", edit + "/tracks").get("tracks", [])
-        internal = [t for t in tracks if t["track"] in {"internal", "qa"}]
+        allowed = {"android_xr:qa"} if report.get("androidXr") else {"internal", "qa"}
+        internal = [t for t in tracks if t["track"] in allowed]
         if len(internal) != 1:
             raise ValueError("Cannot identify one internal track: check internal testing in Play Console")
         if any(r["status"] != "completed" for r in internal[0].get("releases", [])):
@@ -273,6 +285,8 @@ def main(argv=None):
     report = check(args.bundle, args.app, args.version_code, args.upload_sha256)
     print(f"{report['applicationId']}  version {report['versionCode']}  SHA-256 {report['bundleSha256']}")
     print(f"Upload certificate SHA-256 {report['uploadCertificateSha256']}")
+    if report.get("androidXr"):
+        print("Android XR only. Updates use the dedicated Android XR internal test track.")
     comparison = compare(report, check(args.previous)) if args.previous else []
     for warning in [*report.get("warnings", []), *comparison]:
         print(warning, file=sys.stderr)

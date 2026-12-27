@@ -44,6 +44,9 @@ impl Listing {
             format!("Missing release report ({e}): choose the original game export")
         })?;
         let doc: serde_json::Value = serde_json::from_slice(&report).map_err(|e| e.to_string())?;
+        if doc["androidXr"] == true {
+            return Err("This is a headset build: prepare its XR listing in Play Console".into());
+        }
         let app = doc["applicationId"].as_str().unwrap_or_default();
         validate_application_id(app)?;
         let output = bundle

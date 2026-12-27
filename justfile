@@ -320,6 +320,11 @@ android-check-listing $folder: prepare-patched-deps
     cargo build --locked --release -p blockloom-app --bin blockloom-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py check-listing
 
+# Read a native stack trace with the matching Play export's symbols.
+android-symbolize $bundle $crash_log: prepare-patched-deps
+    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py symbolize
+
 # Remove the OS keyring entries for this project's signing key.
 android-forget-passwords $project: prepare-patched-deps
     cargo build --locked --release -p blockloom-app --bin blockloom-shell

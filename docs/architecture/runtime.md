@@ -436,8 +436,13 @@ after the private relay has accepted the host.
 `touch_controls::lobby` handles the built-in menu. Only the local host can
 pause joins, remove guests and close the session. Locking stops announcements
 and the admission check runs when the host processes a joining peer's hello.
-The editor and player share the same commands. Android suspends the connection
-when the activity loses its foreground session. A dedicated process reserves
+The editor and player share the same commands. Android closes active games
+when the activity suspends. After copying an invite, the simulation can lock
+the same empty room for one switch to another app. The lock expires 60 seconds
+after the copy. Only returning in time reopens the room. The integrated server
+finishes one last tick and waits for resume, invite expiry or shutdown. It
+does not queue frames or catch up on elapsed time in the background.
+A dedicated process reserves
 no local seat and keeps the world separate from its private invite file.
 
 `blockloom-net::relay` optionally routes the same game packets. A separate

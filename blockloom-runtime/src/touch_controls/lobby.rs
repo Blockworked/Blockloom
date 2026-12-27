@@ -365,6 +365,13 @@ impl Menu {
         self.pass = None;
         self.code = None;
         self.selected = None;
+        #[cfg(target_os = "android")]
+        if !matches!(
+            action,
+            Action::Toggle | Action::More | Action::ShowCode(_) | Action::HideCode
+        ) {
+            e.lan.copied = None;
+        }
         let command = |e: &mut Engine, message| {
             if let Some(server) = link {
                 if !server.remote() {
@@ -420,6 +427,15 @@ impl Menu {
             }
             Action::Copy(invite) => {
                 self.message = Some(match clipboard::invite(Some(&invite.encode())) {
+                    #[cfg(target_os = "android")]
+                    Ok(_) if e.lan.lobby.seats.is_empty() && !e.lan.lobby.locked => {
+                        use std::time::{Duration, Instant};
+                        e.lan.copied = Some((
+                            invite.fingerprint.0,
+                            Instant::now() + Duration::from_secs(60),
+                        ));
+                        "Copied. Return within 60 s.".into()
+                    }
                     Ok(_) => "Invite copied. Share privately.".into(),
                     Err(_) => "Copy failed. Tap to retry.".into(),
                 });

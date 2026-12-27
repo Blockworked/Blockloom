@@ -36,6 +36,10 @@ const OWN_LIB: &str = "libblockloom_runtime.so";
 #[unsafe(no_mangle)]
 pub static BLOCKLOOM_ANDROID_MULTIPLAYER: u32 = blockloom_net::game::SCHEMA;
 
+#[cfg(openxr)]
+#[unsafe(no_mangle)]
+pub static BLOCKLOOM_ANDROID_OPENXR: u32 = 1;
+
 /// The NativeActivity entry. `bevy_main` sets `ANDROID_APP` and calls this
 /// module's `main`, which boots the game; winit picks the app handle up from
 /// there. The generated `android_main` is unmangled, which is the symbol the
@@ -236,6 +240,9 @@ fn own_lib_dir() -> Option<PathBuf> {
 #[derive(Resource, Default)]
 struct AutoPaused(bool);
 
+#[derive(Resource, Default)]
+pub(crate) struct Background(pub bool);
+
 /// Two smoke markers per run. Only a debug APK logs actor positions.
 #[derive(Resource)]
 struct SmokeLog {
@@ -250,8 +257,8 @@ impl Default for SmokeLog {
 }
 
 pub fn register(app: &mut App) {
-    #[cfg(feature = "multiplayer")]
-    app.add_systems(PreUpdate, suspend_session);
+    app.init_resource::<Background>()
+        .add_systems(PreUpdate, suspend_session);
     app.init_resource::<AutoPaused>()
         .init_resource::<SmokeLog>()
         .add_systems(Startup, crate::touch_controls::no_touch_screen)
@@ -365,32 +372,44 @@ fn sync_device_insets(
 }
 
 /// A suspended app cannot maintain a real-time connection or a guest's input.
-#[cfg(feature = "multiplayer")]
 fn suspend_session(
     mut lifecycle: MessageReader<bevy::window::AppLifecycle>,
-    mut engine: NonSendMut<crate::engine::Engine>,
+    mut background: ResMut<Background>,
+    #[cfg(feature = "multiplayer")] mut engine: NonSendMut<crate::engine::Engine>,
     link: Option<Res<crate::server::Following>>,
     mut request: Option<ResMut<crate::server::LinkRequest>>,
 ) {
     use bevy::window::AppLifecycle;
-    let suspended = lifecycle
-        .read()
-        .filter(|event| matches!(event, AppLifecycle::WillSuspend | AppLifecycle::Suspended))
-        .count()
-        > 0;
-    if !suspended || !engine.project.multiplayer.enabled {
-        return;
-    }
-    if let Some(server) = link {
-        if server.remote() {
-            if let Some(request) = request.as_mut() {
-                request.0 = Some(crate::server::LinkChange::Leave);
+    for event in lifecycle.read() {
+        let suspended = match event {
+            AppLifecycle::WillSuspend | AppLifecycle::Suspended => true,
+            AppLifecycle::Running => false,
+            _ => continue,
+        };
+        if background.0 == suspended {
+            continue;
+        }
+        background.0 = suspended;
+        let active = !suspended;
+        #[cfg(feature = "multiplayer")]
+        let copied = engine.lan.copied.take();
+        #[cfg(not(feature = "multiplayer"))]
+        let copied = None;
+        if let Some(server) = &link {
+            if server.remote() {
+                if !active && let Some(request) = request.as_mut() {
+                    request.0 = Some(crate::server::LinkChange::Leave);
+                }
+            } else {
+                server.editor(blockloom_protocol::EditorMessage::AndroidForeground {
+                    active,
+                    copied,
+                });
             }
         } else {
-            server.editor(blockloom_protocol::EditorMessage::CloseLan);
+            #[cfg(feature = "multiplayer")]
+            crate::lan::foreground(&mut engine, active, copied);
         }
-    } else {
-        crate::lan::close(&mut engine);
     }
 }
 

@@ -609,6 +609,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "android-symbolize",
+        cmd: "android_symbolize",
+        aliases: &["android_symbolize"],
+        summary: "Resolve native crash frames from a text log using the matching Play export.",
+        args: &[
+            ArgSpec {
+                name: "bundle",
+                ty: "file path",
+                required: true,
+            },
+            ArgSpec {
+                name: "log",
+                ty: "file path",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "android-listing",
         cmd: "android_listing",
         aliases: &["android_listing"],

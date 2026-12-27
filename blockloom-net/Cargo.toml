@@ -14,6 +14,10 @@ ring = "0.17"
 # SO_REUSEADDR so every game on a machine can hear LAN announcements.
 socket2 = { version = "0.6", features = ["all"] }
 
+[target.'cfg(all(any(unix, windows), not(target_os = "android")))'.dependencies]
+# Let both the standalone relay and the dedicated server clean up on SIGTERM.
+ctrlc = { version = "3.5", features = ["termination"] }
+
 [dev-dependencies]
 # Evaluated, not adopted: see tests/tokio_quiche.rs and docs/multiplayer-phase0.md.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }

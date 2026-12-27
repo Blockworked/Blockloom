@@ -25,6 +25,7 @@ StitchDialog {
     readonly property bool web: !!chosen && chosen.triple.indexOf("wasm32") === 0
     readonly property bool android: !!chosen && chosen.triple.indexOf("linux-android") >= 0
     readonly property bool arm64: triple === "aarch64-linux-android"
+    readonly property bool headset: !!(app.appState.project && app.appState.project.android && app.appState.project.android.headset)
     readonly property bool serverAvailable: !!chosen && chosen.host && !!app.appState.project
         && !!app.appState.project.multiplayer && !!app.appState.project.multiplayer.enabled
     property bool playBundle: false
@@ -227,6 +228,8 @@ StitchDialog {
                 Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
                     text: root.web
                         ? "The game becomes one .html file with the player, the blocks and every asset inside it, in a folder named for the project. It opens straight from disk or from any static host. The whole file loads before the game starts, and packing costs about a third over the gzip'd parts; a host that serves it gzip'd wins most of that back."
+                        : root.android && root.headset
+                        ? (root.playBundle ? "Android XR only. Use the dedicated track in Play Console. Turn off VR headset to build for phones and tablets." : "Standalone Quest APK. Choose a Play bundle for Android XR.")
                         : root.playBundle
                         ? "Set a permanent application ID and an increasing version code in Project settings. Install bundletool in App settings. The signed AAB stays on your computer until you upload it."
                         : root.android
@@ -255,10 +258,15 @@ StitchDialog {
                     RowLayout {
                         enabled: !root.busy
                         StitchButton { text: "Open build"; onClicked: Qt.openUrlExternally(root.app.toFileUrl(root.built.dir)) }
-                        StitchButton { visible: !!root.summary; text: "Open listing"; onClicked: root.openListing() }
+                        StitchButton { visible: !!root.summary && !root.summary.androidXr; text: "Open listing"; onClicked: root.openListing() }
                         StitchButton { visible: !!root.listing; text: "Check listing"; onClicked: root.check("android_check_listing", { folder: root.listing }, result => root.notice = result) }
                     }
-                    StitchButton { visible: root.android; enabled: !root.busy; text: "Find test devices"; onClicked: root.findDevices() }
+                    RowLayout {
+                        visible: root.android
+                        enabled: !root.busy
+                        StitchButton { text: "Find test devices"; onClicked: root.findDevices() }
+                        StitchButton { visible: !!root.summary; text: "Read crash log…"; onClicked: crashLog.open() }
+                    }
                     Repeater {
                         model: root.devices
                         delegate: RowLayout {
@@ -266,10 +274,10 @@ StitchDialog {
                             Layout.fillWidth: true; enabled: !root.busy
                             Text { Layout.fillWidth: true; text: modelData.serial; color: Theme.text; elide: Text.ElideMiddle; font.pixelSize: 12 }
                             StitchButton { text: "Install and run"; onClicked: root.testDevice(modelData.serial) }
-                            StitchButton { visible: !!root.summary; text: "Screenshot"; onClicked: root.check("android_capture", { bundle: root.built.binary, device: modelData.serial }, path => root.notice = "Saved " + path) }
+                            StitchButton { visible: !!root.summary && !root.summary.androidXr; text: "Screenshot"; onClicked: root.check("android_capture", { bundle: root.built.binary, device: modelData.serial }, path => root.notice = "Saved " + path) }
                         }
                     }
-                    Text { visible: root.checking || !!root.notice; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: root.checking ? "Checking…" : root.notice; color: Theme.textDim; font.pixelSize: 12 }
+                    TextEdit { visible: root.checking || !!root.notice; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: root.checking ? "Checking…" : root.notice; color: Theme.textDim; font.pixelSize: 12 }
                 }
                 ColumnLayout {
                     id: signing
@@ -375,6 +383,15 @@ StitchDialog {
                 StitchButton { text: "Cancel"; onClicked: newKey.close() }
                 StitchButton { text: newKey.busy ? "Creating..." : "Create key"; primary: true; enabled: !newKey.busy && newKey.keyPath.trim() !== "" && newKey.keyAlias.trim() !== ""; onClicked: newKey.create() }
             }
+        }
+    }
+    FileDialog {
+        id: crashLog
+        title: "Choose Android crash log"
+        onAccepted: {
+            if (root.summary) root.check("android_symbolize", {
+                bundle: root.built.binary, log: root.app.fromFileUrl(selectedFile)
+            }, result => root.notice = result);
         }
     }
     FileDialog {

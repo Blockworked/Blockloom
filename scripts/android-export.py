@@ -69,6 +69,9 @@ def commands(action, env):
         return [(command, args)]
     if action == "check-listing":
         return [("android-check-listing", {"folder": str(Path(env["folder"]).resolve())})]
+    if action == "symbolize":
+        return [("android-symbolize", {
+            "bundle": str(Path(env["bundle"]).resolve()), "log": str(Path(env["log"]).resolve())})]
     project = ("open-project", {"path": str(Path(env["project"]).resolve())})
     if action == "forget":
         return [project, ("android-forget-passwords", {})]
@@ -167,6 +170,9 @@ def options(argv):
         cmd.add_argument("bundle", nargs="?", default=os.environ.get("bundle"))
         if action != "listing":
             cmd.add_argument("device", nargs="?", default=os.environ.get("device"))
+    lookup = modes.add_parser("symbolize", help="Look up native game frames in a text crash log")
+    lookup.add_argument("bundle", nargs="?", default=os.environ.get("bundle"))
+    lookup.add_argument("log", nargs="?", default=os.environ.get("crash_log"))
     listing = modes.add_parser("check-listing", help="Check local listing text and artwork")
     listing.add_argument("folder", nargs="?", default=os.environ.get("folder"))
     checks = modes.add_parser("smoke", help="Launch a game and wait for two frames")
@@ -174,7 +180,7 @@ def options(argv):
     checks.add_argument("app", nargs="?", default=os.environ.get("app"))
     checks.add_argument("device", nargs="?", default=os.environ.get("device", ""))
     args = vars(parser.parse_args(argv))
-    for key in ("project", "apk", "bundle", "app", "device", "folder"):
+    for key in ("project", "apk", "bundle", "app", "device", "folder", "log"):
         if key in args and not args[key] and not (key == "device" and args["mode"] not in ("test", "capture")):
             parser.error(f"Missing {key}: check {args['mode']} --help")
     return args
@@ -193,6 +199,9 @@ def main():
         if args["mode"] == "smoke":
             return smoke(shell, Path(args["apk"]), args["app"], args["device"])
         lines = commands(args["mode"], args)
+        if args["mode"] == "symbolize":
+            print(run(shell, lines[0][0], **lines[0][1]))
+            return 0
     except (RuntimeError, OSError, ValueError) as error:
         sys.exit(str(error))
     data = "".join(f"{name} {json.dumps(args)}\n" for name, args in lines)

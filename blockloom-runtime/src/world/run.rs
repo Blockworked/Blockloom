@@ -127,6 +127,12 @@ pub fn pump_editor(
             }
             EditorMessage::CloseLan => crate::lan::close(&mut engine),
             EditorMessage::LockLan { locked } => crate::lan::lock(&mut engine, locked),
+            #[cfg(all(target_os = "android", feature = "multiplayer"))]
+            EditorMessage::AndroidForeground { active, copied } => {
+                crate::lan::foreground(&mut engine, active, copied)
+            }
+            #[cfg(all(target_os = "android", not(feature = "multiplayer")))]
+            EditorMessage::AndroidForeground { .. } => {}
             EditorMessage::LanStatus => crate::lan::report(&engine, None),
             EditorMessage::KickGuest { id } => crate::lan::kick(&mut engine, id),
             EditorMessage::Patch { change } => {

@@ -20,7 +20,7 @@ fn jar_path() -> PathBuf {
         })
 }
 
-pub(super) fn digest(path: &Path) -> Result<String, String> {
+pub(crate) fn digest(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut hash = Sha256::new();
     std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
@@ -101,13 +101,28 @@ pub fn check_release(settings: &AndroidSettings) -> Result<(), String> {
     Ok(())
 }
 
-pub fn check_settings(settings: &AndroidSettings, triple: &str) -> Result<(), String> {
-    if settings.headset {
+pub(super) fn check_headset(settings: &AndroidSettings) -> Result<(), String> {
+    if settings.headset && settings.room_surfaces {
         return Err(
-            "Standalone VR uses a headset APK: turn off VR headset for Google Play or choose APK"
+            "Android XR cannot request Meta room surfaces: turn off room surface requests or build a Quest APK"
                 .into(),
         );
     }
+    Ok(())
+}
+
+pub fn check_project(project: &crate::project::Project, triple: &str) -> Result<(), String> {
+    if project.android.headset && !project.world.mode.is_3d() {
+        return Err(
+            "Android XR needs a 3D game: turn off VR headset to build for phones and tablets"
+                .into(),
+        );
+    }
+    check_settings(&project.android, triple)
+}
+
+pub fn check_settings(settings: &AndroidSettings, triple: &str) -> Result<(), String> {
+    check_headset(settings)?;
     if triple != ARM64_TRIPLE {
         return Err("Play bundles require arm64: select Android (arm64)".into());
     }
@@ -147,112 +162,6 @@ fn bundletool(jar: &Path, args: &[String]) -> Result<String, String> {
     let mut cmd = vec!["-jar".to_string(), jar.display().to_string()];
     cmd.extend_from_slice(args);
     run_tool(Path::new(&exe("java")), &cmd)
-}
-
-/// BoringSSL and some engine plugins need the NDK's shared C++ runtime.
-pub(crate) fn add_cpp(
-    libraries: &mut Vec<(String, PathBuf)>,
-    config: &AppConfig,
-    multiplayer: bool,
-) -> Result<(), String> {
-    let prebuilt = ndk_dir(config)
-        .join("toolchains/llvm/prebuilt")
-        .join(host_tag());
-    let reader = prebuilt.join("bin").join(exe("llvm-readelf"));
-    let mut needed = std::collections::BTreeSet::new();
-    if !reader.is_file() {
-        return Ok(());
-    }
-    for (abi, path) in libraries.iter() {
-        if needed.contains(abi) {
-            continue;
-        }
-        let text = run_tool(
-            &reader,
-            &[
-                "-dW".into(),
-                "--dyn-syms".into(),
-                path.display().to_string(),
-            ],
-        )?;
-        if multiplayer
-            && path
-                .file_name()
-                .is_some_and(|name| name == "libblockloom_runtime.so")
-            && !text
-                .lines()
-                .any(|line| line.split_whitespace().last() == Some("BLOCKLOOM_ANDROID_MULTIPLAYER"))
-        {
-            return Err(format!(
-                "The {abi} player lacks multiplayer: install the matching players or rebuild with the multiplayer feature"
-            ));
-        }
-        if text
-            .lines()
-            .any(|l| l.contains("(NEEDED)") && l.contains("[libc++_shared.so]"))
-        {
-            needed.insert(abi.clone());
-        }
-    }
-    for abi in needed {
-        let triple = match abi.as_str() {
-            "arm64-v8a" => ARM64_TRIPLE,
-            "x86_64" => EMULATOR_TRIPLE,
-            _ => {
-                return Err(format!(
-                    "Unknown ABI {abi}: supply an Android arm64 or x64 library"
-                ));
-            }
-        };
-        let cpp = prebuilt
-            .join("sysroot/usr/lib")
-            .join(triple)
-            .join("libc++_shared.so");
-        if !cpp.is_file() {
-            return Err(format!(
-                "Missing {}: reinstall the Android NDK",
-                cpp.display()
-            ));
-        }
-        libraries.push((abi, cpp));
-    }
-    Ok(())
-}
-
-fn inspect_headers(text: &str, abi: &str) -> Result<(), String> {
-    let machine = match abi {
-        "arm64-v8a" => "AArch64",
-        "x86_64" => "X86-64",
-        _ => return Err(format!("Unsupported ABI {abi}: rebuild for arm64")),
-    };
-    let mut loads = 0;
-    let mut arch = false;
-    let mut shared = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with("Machine:") {
-            arch = line.contains(machine);
-        }
-        if line.starts_with("Type:") {
-            shared = line.contains("DYN");
-        }
-        if line.split_whitespace().next() == Some("LOAD") {
-            let align = line.split_whitespace().last().unwrap_or_default();
-            let n = u64::from_str_radix(align.trim_start_matches("0x"), 16).unwrap_or(0);
-            if n < 16384 || !n.is_power_of_two() {
-                return Err(
-                    "ELF segment lacks 16 KB alignment: rebuild with -Wl,-z,max-page-size=16384"
-                        .into(),
-                );
-            }
-            loads += 1;
-        }
-    }
-    if !arch || !shared || loads == 0 {
-        return Err(format!(
-            "Wrong native library: supply a shared object for {abi}"
-        ));
-    }
-    Ok(())
 }
 
 fn make_module(proto: &Path, base: &Path) -> Result<(), String> {
@@ -360,6 +269,8 @@ pub struct Delivery<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub application_id: String,
+    #[serde(default)]
+    pub android_xr: bool,
     pub version_code: u32,
     pub version_name: String,
     pub target_sdk: u32,
@@ -383,16 +294,23 @@ impl ReleaseReport {
         settings: &AndroidSettings,
         multiplayer: bool,
     ) -> Result<Summary, String> {
-        let permissions = if multiplayer {
+        let mut permissions = if multiplayer {
             vec!["android.permission.INTERNET"]
         } else {
             Vec::new()
         };
+        if settings.headset {
+            permissions.extend([
+                "org.khronos.openxr.permission.OPENXR",
+                "org.khronos.openxr.permission.OPENXR_SYSTEM",
+            ]);
+        }
         let data = serde_json::json!({
             "applicationId": settings.application_id.trim(),
+            "androidXr": settings.headset,
             "versionCode": settings.version_code,
             "versionName": settings.version_name_or_default(),
-            "orientation": settings.orientation,
+            "orientation": if settings.headset { Orientation::Landscape } else { settings.orientation },
             "keepScreenOn": settings.keep_screen_on,
             "allowBackup": settings.allow_backup,
             "minSdk": MIN_SDK,
@@ -472,6 +390,44 @@ pub(super) fn bundle_id(bundle: &Path) -> Result<String, String> {
     Ok(app)
 }
 
+fn check_xr_device(bundle: &Path, adb: &Path, serial: &str) -> Result<(), String> {
+    let file = fs::File::open(bundle).map_err(|e| e.to_string())?;
+    let archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    if archive
+        .file_names()
+        .any(|name| name.starts_with("base/lib/") && name.ends_with("/libopenxr_loader.so"))
+    {
+        let list = run_tool(
+            adb,
+            &[
+                "-s".into(),
+                serial.into(),
+                "shell".into(),
+                "pm".into(),
+                "list".into(),
+                "features".into(),
+            ],
+        )?;
+        for feature in [
+            "android.software.xr.api.openxr",
+            "android.hardware.xr.input.controller",
+        ] {
+            if !list.lines().any(|line| {
+                line.trim()
+                    .split('=')
+                    .next()
+                    .and_then(|s| s.strip_prefix("feature:"))
+                    == Some(feature)
+            }) {
+                return Err(format!(
+                    "Missing {feature}: choose an Android XR headset with controllers or turn off VR headset for a mobile bundle"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Uses the same split selection as Play for one explicitly selected device.
 pub fn test_on_device(bundle: &Path, serial: &str) -> Result<ApkInstall, String> {
     test_bundle(bundle, serial, None)
@@ -495,6 +451,7 @@ pub(super) fn test_bundle(
     let jar = jar_path();
     let tools = apk_tools()?;
     let app = bundle_id(bundle)?;
+    check_xr_device(bundle, &adb, serial)?;
     if let Some(expected) = expected
         && expected != app
     {
@@ -602,36 +559,17 @@ fn prepare_libraries(
     let mut identifiers = std::collections::BTreeMap::new();
     let mut warnings = Vec::new();
     let mut archive = None;
-    let mut seen = std::collections::BTreeSet::new();
     for (abi, path) in &contents.native_libs {
         let name = path
             .file_name()
             .and_then(|p| p.to_str())
             .ok_or("Invalid library name: rebuild the native libraries")?;
-        if seen.insert(abi) {
-            if name != "libblockloom_runtime.so" {
-                return Err("Android needs libblockloom_runtime.so: select the Blockloom native player for this target".into());
-            }
-            let exports = run_tool(
-                &bin.join(exe("llvm-nm")),
-                &[
-                    "--dynamic".into(),
-                    "--defined-only".into(),
-                    path.display().to_string(),
-                ],
-            )?;
-            if !exports
-                .lines()
-                .any(|l| l.split_whitespace().last() == Some("ANativeActivity_onCreate"))
-            {
-                return Err("NativeActivity entry point missing: rebuild the Android player with the Android NDK".into());
-            }
-        }
         let text = run_tool(
             &bin.join(exe("llvm-readelf")),
             &["-nhlWdS".into(), path.display().to_string()],
         )?;
-        inspect_headers(&text, abi).map_err(|e| format!("{}: {e}", path.display()))?;
+        super::native::inspect_headers(&text, abi)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let entry = format!("{abi}/{name}");
         if let Some(id) = text
             .lines()
@@ -645,7 +583,9 @@ fn prepare_libraries(
             .lines()
             .any(|line| line.contains(".symtab") && line.contains("SYMTAB"))
         {
-            if name != "libc++_shared.so" {
+            if name == OPENXR_LOADER {
+                warnings.push(format!("{abi} uses the prebuilt OpenXR loader without a symbol table. Loader frames may show addresses in crash reports."));
+            } else if name != "libc++_shared.so" {
                 warnings.push(format!("{name} has no native symbols. Build without stripping to see function names in Play crash reports."));
             }
             files.push((abi.clone(), path.clone()));
@@ -824,10 +764,12 @@ mod tests {
         s.key_alias = "upload".into();
         check_settings(&s, ARM64_TRIPLE).unwrap();
         s.headset = true;
+        check_settings(&s, ARM64_TRIPLE).unwrap();
+        s.room_surfaces = true;
         assert!(
             check_settings(&s, ARM64_TRIPLE)
                 .unwrap_err()
-                .contains("VR headset")
+                .contains("room surfaces")
         );
         s.headset = false;
         assert!(check_settings(&s, EMULATOR_TRIPLE).is_err());
@@ -843,19 +785,6 @@ mod tests {
         assert_eq!(sizes("MIN,MAX\r\n1024,8000\r\n").unwrap(), (1024, 8000));
         for bad in ["MIN,MAX", "0,0", "abc,12", "123,22", "-1,123"] {
             assert!(sizes(bad).is_err());
-        }
-    }
-
-    #[test]
-    fn check_every_load_segment_and_machine() {
-        let text = "Machine: AArch64\nType: DYN\n LOAD 0x0 R E 0x4000\n LOAD 0x1 RW 0x10000";
-        inspect_headers(text, "arm64-v8a").unwrap();
-        for bad in [
-            text.replace("0x10000", "0x1000"),
-            text.replace("AArch64", "X86-64"),
-            text.replace("LOAD", "NOTE"),
-        ] {
-            assert!(inspect_headers(&bad, "arm64-v8a").is_err());
         }
     }
 }

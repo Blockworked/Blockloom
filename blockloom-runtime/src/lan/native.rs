@@ -37,6 +37,10 @@ impl std::fmt::Debug for Lobby {
 
 #[derive(Default)]
 pub struct Session {
+    #[cfg(target_os = "android")]
+    pub copied: Option<([u8; 32], Instant)>,
+    #[cfg(any(target_os = "android", test))]
+    held_until: Option<Instant>,
     /// Dedicated operators choose visibility and own the listening socket.
     pub(super) dedicated: Option<bool>,
     settings: blockloom_core::multiplayer::MultiplayerSettings,
@@ -345,6 +349,14 @@ fn open_room(e: &mut Engine, endpoint: Result<HostEndpoint, String>, max_guests:
 }
 
 pub fn close(e: &mut Engine) {
+    #[cfg(any(target_os = "android", test))]
+    {
+        e.lan.held_until = None;
+    }
+    #[cfg(target_os = "android")]
+    {
+        e.lan.copied = None;
+    }
     e.lan.requested = None;
     e.lan.effects.clear();
     e.lan.announcer = None;
@@ -387,6 +399,35 @@ pub fn lock(e: &mut Engine, locked: bool) {
         super::report(e, None);
     } else {
         super::report(e, Some("No room is open: start hosting first".into()));
+    }
+}
+
+/// Recheck the actual host here. A guest may have joined since the copy.
+#[cfg(any(target_os = "android", test))]
+pub fn foreground(e: &mut Engine, active: bool, copied: Option<([u8; 32], Instant)>) {
+    let now = Instant::now();
+    if active {
+        if let Some(until) = e.lan.held_until.take() {
+            if now < until {
+                lock(e, false);
+            } else {
+                close(e);
+            }
+        }
+    } else if e.lan.held_until.is_none() {
+        if let Some((fingerprint, until)) = copied
+            && now < until
+            && let Some(host) = &e.lan.host
+            && host.ready()
+            && !host.locked()
+            && host.invite().fingerprint.0 == fingerprint
+            && host.guests().is_empty()
+        {
+            e.lan.held_until = Some(until);
+            lock(e, true);
+        } else {
+            close(e);
+        }
     }
 }
 
@@ -579,6 +620,13 @@ fn keep_effects(mut e: NonSendMut<Engine>, effects: Res<crate::engine::PendingEf
 }
 
 fn poll(mut e: NonSendMut<Engine>) {
+    #[cfg(any(target_os = "android", test))]
+    if e.lan
+        .held_until
+        .is_some_and(|until| Instant::now() >= until)
+    {
+        close(&mut e);
+    }
     for (h, _) in &mut e.lan.draining {
         h.poll();
     }
@@ -1020,6 +1068,70 @@ pub fn sync_apply_calls(
 mod tests {
     use super::*;
     use blockloom_net::game::Invite;
+
+    fn host_for_copy(e: &mut Engine) -> ([u8; 32], Instant) {
+        let host = LanHost::open(
+            "127.0.0.1:0".parse().unwrap(),
+            [1; 32],
+            Snapshot::default(),
+            ServerOptions::default(),
+        )
+        .unwrap();
+        let fingerprint = host.invite().fingerprint.0;
+        e.lan.host = Some(host);
+        (fingerprint, Instant::now() + Duration::from_secs(60))
+    }
+
+    #[test]
+    fn android_share_holds_only_the_copied_empty_room_once() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut e = Engine::new(rx, blockloom_core::scene::Mode::TwoD);
+        let copy = host_for_copy(&mut e);
+        foreground(&mut e, false, Some(copy));
+        foreground(&mut e, false, None);
+        assert!(status(&e).locked);
+        foreground(&mut e, true, None);
+        assert!(status(&e).open && !status(&e).locked);
+        foreground(&mut e, false, None);
+        assert!(!status(&e).open);
+
+        host_for_copy(&mut e);
+        foreground(&mut e, false, Some(copy));
+        assert!(!status(&e).open);
+        let copy = host_for_copy(&mut e);
+        lock(&mut e, true);
+        foreground(&mut e, false, Some(copy));
+        foreground(&mut e, true, None);
+        assert!(!status(&e).open);
+        let copy = host_for_copy(&mut e);
+        foreground(&mut e, false, Some(copy));
+        e.lan.held_until = Some(Instant::now());
+        foreground(&mut e, true, None);
+        assert!(!status(&e).open);
+    }
+
+    #[test]
+    fn android_suspend_closes_a_room_if_a_guest_just_joined() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut e = Engine::new(rx, blockloom_core::scene::Mode::TwoD);
+        let copy = host_for_copy(&mut e);
+        let host = e.lan.host.as_mut().unwrap();
+        let mut guest = blockloom_net::game::LanClient::connect(
+            host.invite().clone(),
+            [1; 32],
+            Default::default(),
+        )
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(8);
+        while host.guests().is_empty() {
+            host.poll();
+            guest.poll().unwrap();
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        foreground(&mut e, false, Some(copy));
+        assert!(!status(&e).open);
+    }
 
     #[test]
     fn private_commands_are_filtered_before_encoding_and_on_receipt() {

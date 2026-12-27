@@ -20,8 +20,8 @@ For separate networks use a reachable server or a [private relay](#private-relay
    Use the direction keys or touch stick to walk. Players share the gems.
 5. Open **Playing** to leave, or **Hosting** to remove a guest or stop
    hosting. Leaving returns the guest to a fresh local run. The host keeps
-   playing when a guest leaves. On Android, backgrounding the game closes
-   its network session and releases the guest's seat.
+   playing when a guest leaves. Switching away from an active game on Android
+   closes its network session and releases the guest's seat.
 
 ## Configure a game
 
@@ -59,6 +59,12 @@ On Android or desktop the built-in menu can copy a private invite or read one wi
 **Hide built-in multiplayer menu** for a game with its own lobby. In a
 desktop export, F8 opens or closes the menu even when the camera owns the
 pointer. Click a button or use Up, Down and Enter. Escape closes the menu. On Android, use Back to close it.
+
+On Android, copy the invite **before anyone joins** to send it through another
+app. Return to the game within 60 seconds of copying. The host pauses joins
+and LAN announcements until you return. This works once per copy and only for
+an empty room with joins enabled. If the phone stops the game, the network
+changes or you run out of time, host again and send the new invite.
 
 For nearby players choose **Show private QR code** on the host. On the
 joining phone, use its camera or a trusted QR reader to copy the text.
@@ -153,7 +159,8 @@ standard input to see the server tick, guest IDs, player numbers, last
 input ticks and transport statistics in JSON. Use `kick <id>` with the
 connection ID, and `stop` for a clean shutdown. The server locks the save
 folder and creates the invite exclusively (owner-only on Unix). It removes
-the invite on clean exit. Use `--invite-file` to choose a different private
+the invite on clean exit. A service manager can send SIGTERM on Unix.
+Use `--invite-file` to choose a different private
 path. After a crash, check that the server has exited before removing a
 stale invite. Never put saves or an invite inside a build you distribute.
 
@@ -182,7 +189,8 @@ For a deployed relay, bind a specific network interface. When the public
 address differs, add `--advertise <public-IP:port>`. Confirm both devices
 can reach that endpoint over UDP. Limit who can reach the service, monitor
 resource use and budget for traffic in both directions. Use `status` and
-`stop` on standard input. The default is one room, with a limit of 32.
+`stop` on standard input. Ctrl+C or SIGTERM on Unix also stops the relay
+and removes its unchanged pass files. The default is one room, with a limit of 32.
 
 1. Send one `host-N.txt` privately to each **host**. A pass authorizes
    one active room at a time for the life of this relay process. Keep

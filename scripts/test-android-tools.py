@@ -89,6 +89,8 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(command("page-image-install"), ("android-install-page-image", {}))
             bundle = {"bundle": str(Path("My Game.aab").resolve())}
             self.assertEqual(command("listing", "My Game.aab"), ("android-listing", bundle))
+            self.assertEqual(command("symbolize", "My Game.aab", "crash log.txt"),
+                             ("android-symbolize", {**bundle, "log": str(Path("crash log.txt").resolve())}))
             self.assertEqual(command("capture", "My Game.aab", "test"),
                              ("android-capture", {**bundle, "device": "test"}))
             self.assertEqual(command("check-listing", "My Listing"),
@@ -319,6 +321,22 @@ class InternalTests(unittest.TestCase):
                                        "releaseNotes": [{"language": "en-US", "text": "New levels"}]})
             self.assertTrue(self.calls[-2][1].endswith(":validate"))
             self.assertTrue(self.calls[-1][1].endswith(":commit"))
+
+    def test_xr_requires_its_own_loader_manifest_and_dedicated_track(self):
+        xr = {**self.report, "androidXr": True}
+        self.bundle.with_name("play-release.json").write_text(json.dumps(xr))
+        with self.assertRaisesRegex(ValueError, "XR configuration"):
+            play.check(self.bundle)
+        with self.assertRaisesRegex(ValueError, "same Play track"):
+            play.compare(xr, self.report)
+        with self.assertRaisesRegex(ValueError, "internal track"):
+            play.submit(self.call, self.bundle, xr, True)
+        self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
+        self.calls.clear()
+        self.tracks.append({"track": "android_xr:qa"})
+        play.submit(self.call, self.bundle, xr, True)
+        track, = [data["track"] for method, _, data in self.calls if method == "PUT"]
+        self.assertEqual(track, "android_xr:qa")
 
     def test_refuses_ambiguous_missing_draft_or_stale_tracks(self):
         for tracks in [self.tracks[:1], self.tracks + [{"track": "qa"}],

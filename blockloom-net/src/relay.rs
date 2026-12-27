@@ -23,6 +23,8 @@ const HEADER: usize = 13;
 const PART: usize = 1100;
 const WAIT: Duration = Duration::from_secs(8);
 const IDLE: Duration = Duration::from_secs(15);
+// A phone can suspend an empty room briefly to share its invite.
+const HOST_IDLE: Duration = Duration::from_secs(75);
 pub const MAX_ROOMS: usize = 32;
 
 pub(crate) fn random() -> Result<[u8; 32], String> {
@@ -114,7 +116,7 @@ impl Relay {
             &identity,
             ServerOptions {
                 max_peers: rooms * 17 + 8,
-                idle_timeout: IDLE,
+                idle_timeout: HOST_IDLE,
                 ..Default::default()
             },
             ALPN,

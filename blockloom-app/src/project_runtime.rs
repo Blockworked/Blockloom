@@ -772,12 +772,13 @@ pub fn build_for(
 ) -> Result<PathBuf, String> {
     let out = target_player(project, triple);
     let engine = engine()?;
-    if engine.kit.is_some() && !blockloom_core::android::is_android(triple) {
+    let android = blockloom_core::android::is_android(triple);
+    if engine.kit.is_some() && !android {
         return Err(format!(
             "Engine plugins build for {triple} only from the Blockloom source tree (set BLOCKLOOM_ENGINE_SOURCE)"
         ));
     }
-    let features = if multiplayer && blockloom_core::android::is_android(triple) {
+    let features = if multiplayer && android {
         "portable,blockloom-engine/multiplayer"
     } else {
         "portable"

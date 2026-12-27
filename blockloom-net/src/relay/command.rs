@@ -5,6 +5,10 @@ use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "blockloom-relay --bind <IP:port> --passes <new private folder>
@@ -108,6 +112,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         return Err("Missing relay address: bind a specific interface or use --advertise".into());
     }
     let mut relay = Relay::bind(bind, rooms)?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    #[cfg(all(any(unix, windows), not(target_os = "android")))]
+    {
+        let stop = shutdown.clone();
+        ctrlc::try_set_handler(move || stop.store(true, Ordering::Relaxed)).map_err(|e| {
+            format!("Cannot handle shutdown ({e}): launch the relay as a separate process")
+        })?;
+    }
     let address = advertise.unwrap_or_else(|| relay.local_addr());
     let _passes = Passes::write(&relay, &folder, address)?;
     eprintln!(
@@ -126,7 +138,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
             }
         })
         .map_err(|e| format!("Cannot start relay console ({e}): check process limits"))?;
-    loop {
+    while !shutdown.load(Ordering::Relaxed) {
         relay.poll();
         for command in rx.try_iter().take(4) {
             match command.trim() {
@@ -134,7 +146,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                     let (hosts, guests) = relay.occupancy();
                     println!("{{\"hosts\":{hosts},\"guests\":{guests},\"rooms\":{rooms}}}");
                 }
-                "stop" => return Ok(()),
+                "stop" => shutdown.store(true, Ordering::Relaxed),
                 _ => eprintln!("Unknown command: use status or stop"),
             }
         }
@@ -144,6 +156,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
             .unwrap_or(Duration::from_millis(10));
         std::thread::sleep(delay.min(Duration::from_millis(2)));
     }
+    for id in relay.peers.keys() {
+        relay.server.kick(*id, "Relay stopped");
+    }
+    relay.server.poll();
+    Ok(())
 }
 
 #[cfg(test)]

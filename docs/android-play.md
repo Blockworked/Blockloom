@@ -55,9 +55,8 @@ before a release.
 - Decide whether saves belong in [Android backups](https://developer.android.com/identity/data/autobackup).
   **Allow Android backup** is on by default. Turning it off opts out of
   cloud backup. Device makers can still support direct device transfers.
-- For a phone or tablet, leave **VR headset** off. A standalone headset
-  uses the separate [VR APK](architecture/vr.md) and its own store requirements.
-  Room access is opt-in. Include the actual data your game uses in your review.
+- For a phone or tablet, leave **VR headset** off. For immersive games
+  see [Android XR](#android-xr).
 - Use a sealed project. Android supports compiled or interpreted blocks,
   native Rust actor scripts, C scripts and prebuilt core WebAssembly
   scripts. Game systems run in the sandbox and support Rust, C and prebuilt
@@ -73,6 +72,8 @@ before a release.
   announces to the entire LAN. See [multiplayer setup](multiplayer-lan.md)
   for hosting, touch controls and dedicated servers. For phones on different
   networks, try a [private relay](multiplayer-lan.md#private-relay).
+  To share through a messaging app, copy the invite while the room is empty
+  and return within 60 seconds. With players connected, stay in the game.
   Keep host passes out of the app and Play listing. The relay operator sees
   network addresses and traffic volumes. Include your actual server setup,
   any retained data and your game's own behavior in the privacy review.
@@ -174,6 +175,54 @@ Start Loom16 in Devices. The device details include the ABI,
 API level and page size. Check for 16 KB and build with x86_64 selected.
 An emulator test still leaves GPU, thermal and touch testing on real phones.
 
+## Read a native crash
+
+Keep the whole release folder. For a crash on your test device, save the
+[Android native stack trace](https://developer.android.com/ndk/guides/ndk-stack)
+as text. For example, run `adb -s SERIAL logcat -b crash -d > crash.txt`
+and keep the relevant crash. Device logs can include other apps and private
+information. Keep them local.
+
+After building an AAB, click **Read crash log** and choose the file. For
+an older release run the helper beside the editor.
+
+```bash
+python3 android-export.py symbolize "/builds/Pond (Google Play 7)/Pond.aab" crash.txt
+```
+
+Blockloom verifies the bundle and symbol archive checksums. It uses the
+[NDK symbolizer](https://llvm.org/docs/CommandGuide/llvm-symbolizer.html)
+to show game function names for frames with a matching library and BuildId.
+Keep the BuildId and the relative PC on each frame line. Use a text log
+under 16 MB with up to 256 matching frames. System frames are omitted.
+The exported [symbol tables](https://developer.android.com/build/include-native-symbols)
+support function names. A source line requires the original full debug build.
+
+## Android XR
+
+For a 3D game, turn on **VR headset** in **Project settings > Android**.
+The format selects the destination.
+
+| Build | Target |
+| --- | --- |
+| APK | [Standalone Quest](architecture/vr.md). This is where the Meta room plugin can request physical surfaces. |
+| Play bundle | Android XR with OpenXR and tracked controllers. Use the dedicated Android XR track. |
+
+Turn off room surface requests for Android XR. The bundle requires OpenXR
+and 6DoF controllers. It launches in immersive full space with a large
+boundary recommendation. It does not request hand joint or room scan
+access. Check the [manifest requirements](https://developer.android.com/develop/xr/openxr/get-started)
+and [Android XR distribution guide](https://developer.android.com/develop/xr/package-and-distribute).
+The exporter checks the Khronos loader and its native alignment, distinguishes
+the release folder with `Google Play XR` and sets `androidXr` in the report.
+
+Test the signed bundle on real Android XR hardware with controllers.
+The [XR emulator does not run OpenXR apps](https://developer.android.com/develop/xr/openxr).
+Confirm tracking, in-game actions, pause, resume, networking and frame
+timing. Use Play Console for XR listing assets and device eligibility.
+For a separate mobile version, turn **VR headset** off and choose
+a different unused version code.
+
 ## Prepare a phone listing
 
 After an AAB build, select **Open listing**. The editor prepares a folder
@@ -227,6 +276,7 @@ just android-smoke "/builds/Pond (Google Play 7)/Pond.aab" org.studio.pond emula
 just android-listing "/builds/Pond (Google Play 7)/Pond.aab"
 just android-capture "/builds/Pond (Google Play 7)/Pond.aab" emulator-5554
 just android-check-listing "/builds/org.studio.pond (Play listing)"
+just android-symbolize "/builds/Pond (Google Play 7)/Pond.aab" crash.txt
 just android-forget-passwords "/projects/Pond"
 ```
 
@@ -284,9 +334,12 @@ script and checks its broadcast. Use a disposable test device.
 rustup target add wasm32-unknown-unknown
 cargo build --locked --release -p blockloom-example-tally --target wasm32-unknown-unknown
 python3 scripts/test-android-export.py --shell target/release/blockloom-shell \
-  --c-script --tally target/wasm32-unknown-unknown/release/blockloom_example_tally.wasm \
+  --xr --c-script --tally target/wasm32-unknown-unknown/release/blockloom_example_tally.wasm \
   --device emulator-5554 --peer emulator-5556
 ```
+
+The optional `--xr` check exports the 3D VR co-op sample, verifies the
+loader in both ABI splits and checks the signature without installing it.
 
 Package workflows build and index the Android players. To run the Linux
 signed export test in package CI, the repository owner can set the variable
@@ -360,6 +413,10 @@ its original report beside it. This checks the app ID, upload key, version
 code and target SDK. It flags new permissions and reduced device coverage.
 If you reset your upload key through Play Console, check the new fingerprint
 with `--upload-sha256` instead.
+
+For Android XR, the helper looks for Google's [dedicated internal track](https://developers.google.com/android-publisher/tracks)
+(`android_xr:qa`). If that track is missing it stops before uploading the bundle.
+Compare releases from the same device track.
 
 For remote operations, finish other Play Console and
 API edits first. [Play edits](https://developers.google.com/android-publisher/edits)

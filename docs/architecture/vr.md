@@ -40,12 +40,14 @@ give it `allow="xr-spatial-tracking"`.
 an ARM64 Android build with **VR headset** on in Project settings, Android
 (`AndroidSettings.headset`, `set-android-settings headset=true`). It opens in VR.
 The build adds what such a headset asks for: its manifest rows
-(`HEADSET_NEEDS` in `blockloom-core/src/android.rs`; the store wants API level 34
+(`QUEST_NEEDS` in `blockloom-core/src/android.rs`; the store wants API level 34
 for these) and Khronos's OpenXR loader, downloaded once from Maven Central and
 checked against its SHA-256. The game waits while the headset shows its own menu
 or is off the player's head, since its window never has focus, and draws nothing
 on that window. Android players with multiplayer enabled can also join games. Standalone headset
-builds use the APK target. Turn off VR headset for a phone or tablet Play bundle.
+APKs use the Quest manifest. [Android XR bundles](../android-play.md#android-xr)
+use Google's OpenXR feature and require controllers. Turn off VR headset
+for a phone or tablet Play bundle.
 
 Standalone Android draws each eye separately and prepares mesh instances on
 the CPU. It runs simulation and rendering in sequence. These precautions follow

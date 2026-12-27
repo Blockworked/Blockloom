@@ -42,6 +42,7 @@ enum Delivery {
     Prepare,
     Check,
     Capture(String),
+    Crash(PathBuf),
 }
 
 #[derive(Default)]
@@ -753,6 +754,7 @@ impl BuildForm {
             Delivery::Prepare => "Preparing the listing…".into(),
             Delivery::Check => "Checking listing files…".into(),
             Delivery::Capture(name) => format!("Capturing the game on {name}…"),
+            Delivery::Crash(_) => "Looking up native crash frames…".into(),
         };
         let task = cx.background_spawn(async move {
             use android::listing::Listing;
@@ -780,6 +782,7 @@ impl BuildForm {
                     "Complete the text files and add images/featureGraphic.png (1024 by 500). Capture two to eight phone screenshots.".into()
                 }
                 Delivery::Check => android::listing::check(&Listing::for_bundle(&bundle)?.folder)?,
+                Delivery::Crash(path) => android::crashes::symbolize(&bundle, &path)?,
                 Delivery::Capture(name) => {
                     let path = Listing::for_bundle(&bundle)?.capture(&name)?;
                     format!("Saved {}. Review the image for notifications and private information.",path.display())
@@ -811,12 +814,19 @@ impl BuildForm {
         cx.notify();
     }
 
-    fn browse(&mut self, cx: &mut Context<Self>) {
+    fn browse(&mut self, crash_log: bool, cx: &mut Context<Self>) {
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
+            files: crash_log,
+            directories: !crash_log,
             multiple: false,
-            prompt: Some("Choose output folder".into()),
+            prompt: Some(
+                if crash_log {
+                    "Choose Android crash log"
+                } else {
+                    "Choose output folder"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |form, cx| {
             let result = picker
@@ -830,6 +840,10 @@ impl BuildForm {
                 match result {
                     Ok(Some(mut paths)) => {
                         if let Some(path) = paths.pop() {
+                            if crash_log {
+                                this.delivery(Delivery::Crash(path), cx);
+                                return;
+                            }
                             this.folder.update(cx, |field, cx| {
                                 field.set_text(&path.to_string_lossy(), cx)
                             });
@@ -897,9 +911,15 @@ impl Render for BuildForm {
                 let server =
                     matches!(&self.dedicated.read(cx).control,Control::Check(c) if c.checked);
                 let play = output.binary.extension().is_some_and(|ext| ext == "aab");
+                let xr = output
+                    .play
+                    .as_ref()
+                    .is_some_and(|summary| summary.android_xr);
                 body = body
                     .child(title("Build complete"))
-                    .child(note(if play {
+                    .child(note(if xr {
+                        "Use the dedicated Android XR track in Play Console. Test with a headset and controllers.".into()
+                    } else if play {
                         "Upload this signed bundle to Google Play".into()
                     } else if server {
                         "Dedicated server. Open README.txt for the launch command.".into()
@@ -924,10 +944,14 @@ impl Render for BuildForm {
                     };
                     let app = summary.application_id.clone();
                     let fingerprint = summary.upload_certificate_sha256.clone();
-                    let network = if summary.permissions.is_empty() {
-                        "Offline"
-                    } else {
+                    let network = if summary
+                        .permissions
+                        .iter()
+                        .any(|p| p == "android.permission.INTERNET")
+                    {
                         "Network access"
+                    } else {
+                        "Offline"
                     };
                     body = body
                         .child(note(format!(
@@ -1016,7 +1040,7 @@ impl Render for BuildForm {
                             div()
                                 .flex()
                                 .gap_2()
-                                .when(play, |buttons| {
+                                .when(play && !xr, |buttons| {
                                     buttons
                                         .child(frame::button(kit, "Open listing", false).on_click(
                                             cx.listener(|this, _, _, cx| {
@@ -1033,6 +1057,14 @@ impl Render for BuildForm {
                                     cx.listener(|this, _, _, cx| this.delivery(Delivery::Find, cx)),
                                 )),
                         );
+                        if play {
+                            body =
+                                body.child(div().flex().child(
+                                    frame::button(kit, "Read crash log…", false).on_click(
+                                        cx.listener(|this, _, _, cx| this.browse(true, cx)),
+                                    ),
+                                ));
+                        }
                         for device in self.devices.iter().filter(|d| d.state == "device") {
                             let serial = device.serial.clone();
                             let capture = serial.clone();
@@ -1064,7 +1096,7 @@ impl Render for BuildForm {
                                         },
                                     )),
                                 )
-                                .when(play, |row| {
+                                .when(play && !xr, |row| {
                                     row.child(
                                         frame::action_button(
                                             kit,
@@ -1117,10 +1149,9 @@ impl Render for BuildForm {
                                 .items_center()
                                 .gap_2()
                                 .child(self.folder.clone())
-                                .child(
-                                    frame::button(kit, "Browse", false)
-                                        .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
-                                ),
+                                .child(frame::button(kit, "Browse", false).on_click(
+                                    cx.listener(|this, _, _, cx| this.browse(false, cx)),
+                                )),
                         );
                     if android::is_android(&t.triple) {
                         let arm = t.triple == android::ARM64_TRIPLE;
@@ -1128,6 +1159,13 @@ impl Render for BuildForm {
                             && matches!(&self.play.read(cx).control, Control::Check(c) if c.checked);
                         if arm {
                             body = body.child(self.play.clone());
+                        }
+                        if self.android.headset {
+                            body = body.child(note(if play {
+                                "Android XR only. Requires a headset and controllers. Turn off VR headset in Project settings for phones and tablets.".into()
+                            } else {
+                                "Standalone Quest APK. Choose a Play bundle for Android XR.".into()
+                            }));
                         }
                         if play {
                             body = body

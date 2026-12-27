@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod crashes;
 mod device_log;
 pub use device_log::{Startup, smoke};
 mod icons;
@@ -16,6 +18,7 @@ mod keyring;
 mod license;
 pub mod listing;
 pub mod modules;
+pub(crate) mod native;
 pub mod play;
 pub mod players;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2437,18 +2440,21 @@ pub const LAUNCHER_DENSITIES: &[(&str, u32)] = &[
     ("mipmap-xxxhdpi", 192),
 ];
 
-/// The newest API level a headset's store takes a VR game for.
+/// The Horizon APK and the Android XR Play bundle have different requirements.
 const HEADSET_TARGET_SDK: u32 = 34;
 
 /// What a headset's system asks of a VR game. The OpenXR rows are the ones
 /// Khronos's loader brings along; hands and the real room are used when the
 /// headset has them and never needed.
-const HEADSET_NEEDS: &str = r#"
+const QUEST_NEEDS: &str = r#"
     <uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1" />
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
     <uses-permission android:name="horizonos.permission.HAND_TRACKING" />
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+"#;
+
+const OPENXR_NEEDS: &str = r#"
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
     <queries>
@@ -2471,9 +2477,22 @@ const HEADSET_DEVICES: &str = r#"        <meta-data
 const HEADSET_ACTIVITY: &str = r#"
             android:resizeableActivity="false""#;
 
-/// Opens in VR rather than as a window on a wall.
-const HEADSET_CATEGORIES: &str = r#"                <category android:name="com.oculus.intent.category.VR" />
-                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+const QUEST_CATEGORY: &str = r#"                <category android:name="com.oculus.intent.category.VR" />
+"#;
+const OPENXR_CATEGORY: &str = r#"                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+"#;
+
+/// The immersive player uses tracked controllers. No access to room scans or hand joints.
+const ANDROID_XR_NEEDS: &str = r#"
+    <uses-feature android:name="android.software.xr.api.openxr" android:required="true" />
+    <uses-feature android:name="android.hardware.xr.input.controller" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+"#;
+const ANDROID_XR_APP: &str = r#"        <uses-native-library android:name="libopenxr.google.so" android:required="false" />
+        <property android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
+            android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
+        <property android:name="android.window.PROPERTY_XR_BOUNDARY_TYPE_RECOMMENDED"
+            android:value="XR_BOUNDARY_TYPE_LARGE" />
 "#;
 
 fn xml_escape(text: &str) -> String {
@@ -2503,20 +2522,49 @@ pub fn game_manifest(
     project_name: &str,
     multiplayer: bool,
 ) -> Result<String, String> {
+    export_manifest(settings, project_name, multiplayer, false)
+}
+
+pub(crate) fn export_manifest(
+    settings: &AndroidSettings,
+    project_name: &str,
+    multiplayer: bool,
+    play: bool,
+) -> Result<String, String> {
     let id = settings.application_id_for(project_name)?;
     let permission = if multiplayer {
         r#"<uses-permission android:name="android.permission.INTERNET" />"#
     } else {
         ""
     };
-    let vr = |rows: &'static str| if settings.headset { rows } else { "" };
-    let (target, theme) = if settings.headset {
-        (HEADSET_TARGET_SDK, "Theme.Black.NoTitleBar.Fullscreen")
+    let quest = settings.headset && !play;
+    let target = if quest {
+        HEADSET_TARGET_SDK
     } else {
-        (TARGET_SDK, "Theme.NoTitleBar.Fullscreen")
+        TARGET_SDK
     };
-    let mut headset_needs = vr(HEADSET_NEEDS).to_owned();
-    if settings.headset && settings.room_surfaces {
+    let theme = if settings.headset {
+        "Theme.Black.NoTitleBar.Fullscreen"
+    } else {
+        "Theme.NoTitleBar.Fullscreen"
+    };
+    let (mut headset_needs, devices, categories) = if quest {
+        (
+            format!("{QUEST_NEEDS}{OPENXR_NEEDS}"),
+            HEADSET_DEVICES,
+            format!("{QUEST_CATEGORY}{OPENXR_CATEGORY}"),
+        )
+    } else if settings.headset {
+        play::check_headset(settings)?;
+        (
+            format!("{ANDROID_XR_NEEDS}{OPENXR_NEEDS}"),
+            ANDROID_XR_APP,
+            OPENXR_CATEGORY.to_owned(),
+        )
+    } else {
+        (String::new(), "", String::new())
+    };
+    if quest && settings.room_surfaces {
         headset_needs.push_str(
             r#"    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
     <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
@@ -2545,9 +2593,16 @@ pub fn game_manifest(
         )
         .replace("__THEME__", theme)
         .replace("__HEADSET_NEEDS__", &headset_needs)
-        .replace("__HEADSET_DEVICES__", vr(HEADSET_DEVICES))
-        .replace("__HEADSET_ACTIVITY__", vr(HEADSET_ACTIVITY))
-        .replace("__HEADSET_CATEGORIES__", vr(HEADSET_CATEGORIES))
+        .replace("__HEADSET_DEVICES__", devices)
+        .replace(
+            "__HEADSET_ACTIVITY__",
+            if settings.headset {
+                HEADSET_ACTIVITY
+            } else {
+                ""
+            },
+        )
+        .replace("__HEADSET_CATEGORIES__", &categories)
         .replace("__APPLICATION_ID__", &id)
         .replace(
             "__VERSION_CODE__",
@@ -3523,8 +3578,18 @@ const OPENXR_LOADER_URL: &str = "https://repo1.maven.org/maven2/org/khronos/open
 #[cfg(not(target_arch = "wasm32"))]
 const OPENXR_LOADER_SHA256: &str =
     "a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643";
-#[cfg(not(target_arch = "wasm32"))]
 const OPENXR_LOADER: &str = "libopenxr_loader.so";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn expected_loader(abi: &str) -> Result<&'static str, String> {
+    match abi {
+        "arm64-v8a" => Ok("49a3cb45735a23e596711ba3127e407cd34a0ce2ed09dbd4f1d1839006b96d0f"),
+        "x86_64" => Ok("62d96544382094b31bb37660a1756aab6907a686d045970c64456b6a128dc7ae"),
+        _ => Err(format!(
+            "No OpenXR loader for {abi}: select Android ARM64 or x86_64"
+        )),
+    }
+}
 
 /// The loader for `triple`, downloaded once and kept beside the SDK's own
 /// downloads.
@@ -3535,16 +3600,16 @@ pub fn openxr_loader(triple: &str) -> Result<PathBuf, String> {
         .join("openxr")
         .join(&OPENXR_LOADER_SHA256[..12]);
     let library = home.join(abi).join(OPENXR_LOADER);
-    if library.is_file() {
+    if library.is_file() && play::digest(&library)? == expected_loader(abi)? {
         return Ok(library);
     }
     crate::build_control::step("Downloading the OpenXR loader")?;
     std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
-    let package = home.join("loader.aar.part");
-    download(OPENXR_LOADER_URL, &package)?;
-    let bytes = std::fs::read(&package).map_err(|e| format!("{}: {e}", package.display()))?;
+    let package = home.join(format!("loader-{}.aar.part", uuid::Uuid::new_v4()));
+    let bytes = download(OPENXR_LOADER_URL, &package)
+        .and_then(|_| std::fs::read(&package).map_err(|e| format!("{}: {e}", package.display())));
     let _ = std::fs::remove_file(&package);
-    unpack_openxr_loader(&bytes, abi, &library)?;
+    unpack_openxr_loader(&bytes?, abi, &library)?;
     Ok(library)
 }
 
@@ -3572,10 +3637,10 @@ fn unpack_openxr_loader(package: &[u8], abi: &str, to: &Path) -> Result<(), Stri
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    // Under its own name only once whole, so a stopped build leaves no half.
-    let part = to.with_extension("part");
-    std::fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
-    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+    if format!("{:x}", Sha256::digest(&bytes)) != expected_loader(abi)? {
+        return Err("Invalid OpenXR library: check the pinned loader and ABI".into());
+    }
+    crate::files::write_atomic(to, bytes)
 }
 
 /// Hand the build a prebuilt runtime library instead of compiling one.
@@ -4408,6 +4473,47 @@ mod tests {
                 assert!(!manifest.contains("android.permission.CAMERA"));
             }
         }
+    }
+
+    #[test]
+    fn xr_bundles_require_the_google_runtime_and_never_inherit_quest_permissions() {
+        let mut settings = AndroidSettings {
+            headset: true,
+            orientation: Orientation::Portrait,
+            ..Default::default()
+        };
+        for multiplayer in [false, true] {
+            let xml = export_manifest(&settings, "Pond", multiplayer, true).unwrap();
+            for required in [
+                "android.software.xr.api.openxr",
+                "android.hardware.xr.input.controller",
+                "libopenxr.google.so",
+                "XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED",
+                "XR_BOUNDARY_TYPE_LARGE",
+                "org.khronos.openxr.intent.category.IMMERSIVE_HMD",
+                "org.khronos.openxr.permission.OPENXR_SYSTEM",
+                "android:screenOrientation=\"landscape\"",
+                "android:targetSdkVersion=\"36\"",
+            ] {
+                assert!(xml.contains(required), "{required}");
+            }
+            for unwanted in [
+                "__",
+                "oculus",
+                "horizonos",
+                "HAND_TRACKING",
+                "USE_SCENE",
+                "userPortrait",
+            ] {
+                assert!(!xml.contains(unwanted), "{unwanted}");
+            }
+            assert_eq!(xml.contains("android.permission.INTERNET"), multiplayer);
+            let phone =
+                export_manifest(&AndroidSettings::default(), "Pond", multiplayer, true).unwrap();
+            assert!(!phone.contains("openxr"));
+        }
+        settings.room_surfaces = true;
+        assert!(export_manifest(&settings, "Pond", false, true).is_err());
     }
 
     #[test]

@@ -680,7 +680,7 @@ pub fn build(
         }
     }
     if options.play_bundle {
-        android::play::check_settings(&project.android, target.triple)?;
+        android::play::check_project(project, target.triple)?;
     }
     if let Ok(assets) = project_dir.join(project::ASSETS_DIR).canonicalize()
         && parent
@@ -1060,8 +1060,9 @@ fn build_android_with_config(
     let play = options.play_bundle;
     let name = if play {
         format!(
-            "{} (Google Play {})",
+            "{} (Google Play{} {})",
             project::folder_name(&project.name),
+            if project.android.headset { " XR" } else { "" },
             project.android.version_code
         )
     } else {
@@ -1166,10 +1167,22 @@ fn build_android_with_config(
         )?);
     }
     if project.android.headset {
-        let abi = native_libs[0].0.clone();
-        native_libs.push((abi, android::openxr_loader(target.triple)?));
+        let mut loader = |triple| -> Result<(), String> {
+            let abi = android::abi(triple).ok_or("Unknown headset ABI: select Android")?;
+            native_libs.push((abi.into(), android::openxr_loader(triple)?));
+            Ok(())
+        };
+        loader(target.triple)?;
+        if play && options.play_x64_runtime.is_some() {
+            loader(android::EMULATOR_TRIPLE)?;
+        }
     }
-    android::play::add_cpp(&mut native_libs, config, project.multiplayer.enabled)?;
+    android::native::prepare(
+        &mut native_libs,
+        config,
+        project.multiplayer.enabled,
+        project.android.headset,
+    )?;
     if signing.release {
         let marker = game.join(android::RELEASE_MARKER);
         std::fs::create_dir_all(marker.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -1181,8 +1194,12 @@ fn build_android_with_config(
         std::fs::write(marker, b"1").map_err(|e| e.to_string())?;
     }
 
-    let manifest =
-        android::game_manifest(&project.android, &project.name, project.multiplayer.enabled)?;
+    let manifest = android::export_manifest(
+        &project.android,
+        &project.name,
+        project.multiplayer.enabled,
+        play,
+    )?;
     let icons = android::launcher_icons(project_dir, &project.icon)?;
     let contents = android::ApkContents {
         manifest,
@@ -1363,6 +1380,8 @@ const ANDROID_FINGERPRINT_FILE: &str = ".blockloom-android-fingerprint.json";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 struct AndroidBuildCache {
     fingerprint: String,
+    apk_sha256: String,
+    archive_sha256: String,
     assets: usize,
     scripts: usize,
     compiled: bool,
@@ -1374,7 +1393,7 @@ struct AndroidBuildCache {
 }
 
 /// The previous APK when nothing changed: its fingerprint still matches and
-/// both outputs are still on disk. Passwords are not needed since nothing
+/// both outputs still match. Passwords are not needed since nothing
 /// signs; a missing file is not an error, just a rebuild.
 fn android_cached_build(
     project: &Project,
@@ -1406,7 +1425,11 @@ fn android_cached_build(
         .parent()
         .map(|parent| parent.join(format!("{}.zip", build_name(project, target))))
         .unwrap_or_else(|| dir.join("build.zip"));
-    if !binary.is_file() || !archive.is_file() {
+    if !binary.is_file()
+        || !archive.is_file()
+        || android::play::digest(&binary).ok()? != cache.apk_sha256
+        || android::play::digest(&archive).ok()? != cache.archive_sha256
+    {
         return None;
     }
     Some(Build {
@@ -1454,8 +1477,16 @@ fn write_android_cache(
     ) else {
         return;
     };
+    let (Ok(apk_sha256), Ok(archive_sha256)) = (
+        android::play::digest(&built.binary),
+        android::play::digest(&built.archive),
+    ) else {
+        return;
+    };
     let cache = AndroidBuildCache {
         fingerprint,
+        apk_sha256,
+        archive_sha256,
         assets: built.assets,
         scripts: built.scripts,
         compiled: built.compiled,
@@ -1523,7 +1554,7 @@ fn android_build_fingerprint(
     script::toolchain_version()
         .unwrap_or_default()
         .hash(&mut hasher);
-    "android-apk-v2".hash(&mut hasher);
+    "android-apk-v3".hash(&mut hasher);
     android::PLATFORM.hash(&mut hasher);
     android::BUILD_TOOLS.hash(&mut hasher);
     options.seal_workbench.hash(&mut hasher);
@@ -4172,6 +4203,12 @@ mod tests {
             .join(android::host_tag())
             .join("bin");
         std::fs::create_dir_all(&ndk_bin).unwrap();
+        let metadata = sdk.join("ndk/27.0.0/meta");
+        std::fs::create_dir_all(&metadata).unwrap();
+        std::fs::write(metadata.join("system_libs.json"), "{}").unwrap();
+        let reader = ndk_bin.join("llvm-readelf");
+        std::fs::write(&reader, "#!/bin/sh\necho 'Machine: AArch64\nType: DYN\nLOAD R E 0x4000\n1 ANativeActivity_onCreate'\n").unwrap();
+        std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o755)).unwrap();
         let strip = ndk_bin.join("llvm-strip");
         std::fs::write(&strip, "#!/bin/sh\ncp \"$4\" \"$3\"\n").unwrap();
         std::fs::set_permissions(&strip, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -4303,6 +4340,24 @@ mod tests {
         assert!(second.cached);
         assert_eq!(second.binary, first.binary);
         assert!(second.dir.join("leftover.txt").is_file());
+
+        for file in [&second.binary, &second.archive] {
+            let original = std::fs::read(file).unwrap();
+            std::fs::write(file, vec![0; original.len()]).unwrap();
+            assert!(
+                android_cached_build(
+                    &project,
+                    &project_dir,
+                    target,
+                    &runtime,
+                    &BuildOptions::default(),
+                    &config,
+                    &second.dir
+                )
+                .is_none()
+            );
+            std::fs::write(file, original).unwrap();
+        }
 
         // A new asset busts the fingerprint, so the next build rebuilds
         // and clears the leftover.

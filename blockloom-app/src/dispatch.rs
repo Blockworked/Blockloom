@@ -259,6 +259,10 @@ impl Backend {
                 )?;
                 to_json(blockloom_core::android::registration::build(request)?)
             }
+            "android_symbolize" => to_json(blockloom_core::android::crashes::symbolize(
+                &arg::<std::path::PathBuf>(&args, "bundle")?,
+                &arg::<std::path::PathBuf>(&args, "log")?,
+            )?),
             "android_listing" | "android_capture" => {
                 let listing = blockloom_core::android::listing::Listing::for_bundle(&arg::<
                     std::path::PathBuf,

@@ -249,6 +249,13 @@ pub enum EditorMessage {
     LockLan {
         locked: bool,
     },
+    /// Android activity to its own simulation thread only.
+    #[cfg(target_os = "android")]
+    #[serde(skip)]
+    AndroidForeground {
+        active: bool,
+        copied: Option<([u8; 32], std::time::Instant)>,
+    },
     LanStatus,
     JoinLan {
         invite: PrivateCode,

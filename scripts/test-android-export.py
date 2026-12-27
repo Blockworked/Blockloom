@@ -115,6 +115,32 @@ def check_bundle(result, package, network, abis, key, tally=None, c_script=False
     return bundle
 
 
+def test_symbols(shell, env, root, bundle, ndk):
+    report = json.loads(bundle.with_name("play-release.json").read_bytes())
+    binary = root / "player.so"
+    log = root / "native crash.txt"
+    lines = ["device details stay private"]
+    nm = "llvm-nm.exe" if os.name == "nt" else "llvm-nm"
+    tool = next((Path(ndk) / "toolchains/llvm/prebuilt").glob("*/bin/" + nm))
+    clean = {key: value for key, value in env.items() if key not in (STORE, KEY)}
+    with zipfile.ZipFile(bundle) as archive:
+        for index, abi in enumerate(report["abis"]):
+            entry = f"{abi}/libblockloom_runtime.so"
+            with archive.open("base/lib/" + entry) as lib, binary.open("wb") as out:
+                shutil.copyfileobj(lib, out)
+            symbols = subprocess.check_output([tool, "-DP", "--defined-only", binary], text=True, env=clean)
+            pc = next(name.split()[2] for name in symbols.splitlines() if name.startswith("ANativeActivity_onCreate "))
+            identity = report["nativeBuildIds"][entry]
+            lines.append(f"DEBUG: #{index:02} pc {pc} /private/base.apk!{entry} (BuildId: {identity})")
+    log.write_text("\n".join(lines))
+    args = [("android-symbolize", {"bundle": str(bundle), "log": str(log)})]
+    text = invoke(shell, args, clean)
+    assert text.count("ANativeActivity_onCreate") == len(report["abis"])
+    assert "private" not in text and all(abi in text for abi in report["abis"])
+    log.write_text(lines[-1].replace(identity, "00" * 20))
+    assert "BuildId" in invoke(shell, args, clean, fail=True)
+
+
 def icon():
     return Path(__file__).resolve().parent.parent / "res/icons/blockloom.png"
 
@@ -291,7 +317,47 @@ void event(i32 ctx, i32 api, i32 kind, double a, double b, double c, double d) {
         invoke(shell, [reopen, ("write-text-asset", {"path": path, "text": code})], env)
 
 
-def check(shell, players, root, serial=None, tally=None, peer=None, c_script=False):
+def check_xr(shell, env, projects, output, key):
+    name = "Immersive"
+    create = {"name": name, "location": str(projects), "mode": "ThreeD", "sample": "vr-co-op"}
+    settings = {"applicationId": "org.blockworked.exporttest.immersive", "headset": True,
+                "keystore": str(key), "keyAlias": "test-upload", "roomSurfaces": True}
+    invoke(shell, [("create-project", create), ("set-android-settings", settings)], env)
+    reopen = ("open-project", {"path": str(projects / name)})
+    target = {"path": str(output), "target": "aarch64-linux-android", "playBundle": True, "playX64": True}
+    error = invoke(shell, [reopen, ("build-game", target)], env, fail=True)
+    assert "room surfaces" in error, error
+    result = invoke(shell, [reopen, ("set-android-settings", {"roomSurfaces": False}),
+                            ("build-game", target)], env)
+    assert result["play"]["androidXr"] and result["play"]["targetSdk"] == 36
+    bundle = Path(result["binary"])
+    with zipfile.ZipFile(bundle) as archive:
+        manifest = archive.read("base/manifest/AndroidManifest.xml")
+        assert b"android.hardware.xr.input.controller" in manifest
+        assert b"oculus" not in manifest and b"USE_SCENE" not in manifest
+        assert b"android.permission.INTERNET" in manifest
+        for abi in ("arm64-v8a", "x86_64"):
+            assert f"base/lib/{abi}/libopenxr_loader.so" in archive.namelist()
+    subprocess.run([sys.executable, str(Path(__file__).with_name("play-internal.py")),
+                    str(bundle), "--app", settings["applicationId"], "--verify-signature"],
+                   env={k: v for k, v in env.items() if k not in (STORE, KEY)}, check=True)
+    error = invoke(shell, [("android-listing", {"bundle": str(bundle)})], env, fail=True)
+    assert "XR listing" in error, error
+    quest = {"path": str(output), "target": "aarch64-linux-android"}
+    apk = invoke(shell, [reopen, ("set-android-settings", {"roomSurfaces": True}),
+                         ("build-game", quest)], env)
+    assert apk["signed"] == "release" and bundle.is_file()
+    with zipfile.ZipFile(apk["binary"]) as archive:
+        assert "lib/arm64-v8a/libopenxr_loader.so" in archive.namelist()
+        manifest = archive.read("AndroidManifest.xml")
+        for feature in ("com.oculus.permission.USE_SCENE", "android.hardware.vr.headtracking"):
+            assert any(feature.encode(codec) in manifest for codec in ("utf-16-le", "utf-8"))
+        assert all("android.software.xr.api.openxr".encode(codec) not in manifest
+                   for codec in ("utf-16-le", "utf-8"))
+    print("Signed Android XR bundle, Quest APK and loader checks passed")
+
+
+def check(shell, players, root, serial=None, tally=None, peer=None, c_script=False, xr=False):
     env = {key: value for key, value in os.environ.items()
            if key not in (STORE, KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN", "BLOCKLOOM_STAGED_SHELL_SOURCE")
            and not key.startswith("BLOCKLOOM_ANDROID_RUNTIME_SO")}
@@ -435,6 +501,8 @@ blockloom::export!(start = start, tick = tick, event = event);
         result = invoke(shell, [reopen, ("build-game", build)], env)
         abis = ["arm64-v8a", "x86_64"] if network else ["arm64-v8a"]
         bundle = check_bundle(result, package, network, abis, key, tally, c_script)
+        if network:
+            test_symbols(shell, env, root, bundle, status["ndk_path"])
         prepare = ("android-listing", {"bundle": str(bundle)})
         folder = Path(invoke(shell, [prepare], env))
         assert folder.parent == output.resolve() and (folder / "images/icon.png").is_file()
@@ -473,6 +541,8 @@ blockloom::export!(start = start, tick = tick, event = event);
                 assert b"android.permission.INTERNET" not in debug.read("AndroidManifest.xml")
             if device:
                 test_startup(shell, env, device, Path(apk["binary"]), package)
+    if xr:
+        check_xr(shell, env, projects, output, key)
     print("Android release smoke test passed")
 
 
@@ -483,6 +553,7 @@ if __name__ == "__main__":
     parser.add_argument("--tally", type=Path,
                         help="Include blockloom_example_tally.wasm and check its event on device")
     parser.add_argument("--c-script", action="store_true", help="Test a C guest with clang and wasm-ld")
+    parser.add_argument("--xr", action="store_true", help="Also check an Android XR bundle with the Khronos loader")
     parser.add_argument("--device", default=os.environ.get("BLOCKLOOM_TEST_DEVICE"),
                         help="Install, launch and remove only the generated samples on this test device")
     parser.add_argument("--peer", default=os.environ.get("BLOCKLOOM_TEST_PEER"),
@@ -490,4 +561,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="blockloom release ") as temp:
         check(args.shell.resolve(), args.players.resolve(), Path(temp), args.device, args.tally,
-              args.peer, args.c_script)
+              args.peer, args.c_script, args.xr)

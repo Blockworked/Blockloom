@@ -577,7 +577,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         Page::new(
             "android",
             "Android",
-            "For Google Play, set a permanent application ID and increase the version code for every upload. Choose an upload key here or create one in Build. Leave the key blank for debug APKs. VR headset opens ARM64 APKs in VR. Allow room surface requests only for games that need physical geometry. Passthrough works without it.",
+            "For Google Play, set a permanent application ID and increase the version code for every upload. Choose an upload key here or create one in Build. Leave the key blank for debug APKs. VR headset builds for Quest (APK) or Android XR (Play). Room surface requests require a Quest APK.",
             vec![
                 Setting::new(
                     "applicationId",

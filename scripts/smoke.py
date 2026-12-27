@@ -265,8 +265,11 @@ def relay_endpoint(exe, work, env, timeout):
                 check(relay.poll() is None and time.monotonic() < deadline, "relay not ready: check relay.log")
                 time.sleep(0.05)
             yield ["--host-pass", str(private)]
-            relay.stdin.write("stop\n")
-            relay.stdin.flush()
+            if os.name == "posix":
+                relay.terminate()
+            else:
+                relay.stdin.write("stop\n")
+                relay.stdin.flush()
             check(relay.wait(timeout=15) == 0, "unclean relay shutdown")
             check(not private.exists(), "relay left a host pass after stopping")
         finally:
@@ -387,7 +390,10 @@ blockloom::export!(event = event);
             wait_for(lambda s: script_saw("left"), "server script missed the player leaving")
             command("unlock")
             wait_for(lambda s: not s["locked"], "server did not reopen")
-            command("stop")
+            if relay and os.name == "posix":
+                server.terminate()
+            else:
+                command("stop")
             check(server.wait(timeout=30) == 0, "unclean server shutdown")
             check(not invite.exists(), "server left an invite after stopping")
         finally:

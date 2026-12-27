@@ -3864,7 +3864,7 @@ pub(crate) fn prepare_build_game(
         return Err("Extra ABI requested without a bundle: enable Google Play App Bundle or turn off playX64".into());
     }
     if params.play_bundle {
-        android::play::check_settings(&project.android, target.triple)?;
+        android::play::check_project(&project, target.triple)?;
         if params.device.is_some() {
             return Err("An App Bundle cannot be installed directly: build an APK or install the generated splits with bundletool".into());
         }

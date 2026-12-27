@@ -267,7 +267,15 @@ pub struct IntegratedServer {
     editor: Sender<EditorMessage>,
     from: Receiver<ServerTick>,
     thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(any(target_os = "android", test))]
+    activity: Option<Sender<Activity>>,
     frame: u64,
+}
+
+#[cfg(any(target_os = "android", test))]
+enum Activity {
+    Foreground,
+    Suspended(Option<Instant>),
 }
 
 impl IntegratedServer {
@@ -276,15 +284,29 @@ impl IntegratedServer {
         let (to, inbox) = channel();
         let (outbox, from) = channel();
         let (editor, incoming) = channel();
+        #[cfg(any(target_os = "android", test))]
+        let (activity, visibility) = channel();
         let thread = std::thread::Builder::new()
             .name("blockloom-server".into())
-            .spawn(move || run(mode, rate, incoming, inbox, outbox))
+            .spawn(move || {
+                run(
+                    mode,
+                    rate,
+                    incoming,
+                    inbox,
+                    outbox,
+                    #[cfg(any(target_os = "android", test))]
+                    visibility,
+                )
+            })
             .expect("spawn the integrated server");
         Self {
             to,
             editor,
             from,
             thread: Some(thread),
+            #[cfg(any(target_os = "android", test))]
+            activity: Some(activity),
             frame: 0,
         }
     }
@@ -303,6 +325,19 @@ impl IntegratedServer {
 
     /// Hands the server what the editor told this world.
     pub fn editor(&self, message: EditorMessage) {
+        #[cfg(target_os = "android")]
+        if let EditorMessage::AndroidForeground { active, copied } = message {
+            let _ = self.editor.send(message);
+            let change = if active {
+                Activity::Foreground
+            } else {
+                Activity::Suspended(copied.map(|(_, until)| until))
+            };
+            if let Some(activity) = &self.activity {
+                let _ = activity.send(change);
+            }
+            return;
+        }
         let _ = self.editor.send(message);
     }
 
@@ -341,6 +376,8 @@ impl ServerLink for IntegratedServer {
 
 impl Drop for IntegratedServer {
     fn drop(&mut self) {
+        #[cfg(any(target_os = "android", test))]
+        self.activity.take();
         // The server stops when its inbox closes.
         let (dead, _) = channel();
         self.to = dead;
@@ -505,11 +542,41 @@ fn run(
     incoming: Receiver<EditorMessage>,
     inbox: Receiver<ToServer>,
     outbox: Sender<ServerTick>,
+    #[cfg(any(target_os = "android", test))] visibility: Receiver<Activity>,
 ) {
     let mut server = SteppedServer::new(mode, rate, incoming, inbox, outbox, |_| {});
     let step = Duration::from_secs_f64(1.0 / tick_rate(rate));
     let mut next = Instant::now();
-    while server.step() {
+    #[cfg(any(target_os = "android", test))]
+    let mut activity = Activity::Foreground;
+    loop {
+        // Process the suspension command in one last tick before sleeping.
+        #[cfg(any(target_os = "android", test))]
+        if let Some(change) = visibility.try_iter().last() {
+            activity = change;
+        }
+        if !server.step() {
+            break;
+        }
+        #[cfg(any(target_os = "android", test))]
+        if let Activity::Suspended(until) = &mut activity {
+            use std::sync::mpsc::RecvTimeoutError;
+            let wake = match until.take() {
+                Some(deadline) => {
+                    visibility.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
+                None => visibility
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match wake {
+                Ok(change) => activity = change,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            next = Instant::now();
+            continue;
+        }
         next += step;
         let now = Instant::now();
         if next > now {
@@ -1130,6 +1197,16 @@ fn serve_again(world: &mut World) {
             },
         ));
     }
+    #[cfg(target_os = "android")]
+    if world
+        .get_resource::<crate::android::Background>()
+        .is_some_and(|b| b.0)
+    {
+        server.editor(EditorMessage::AndroidForeground {
+            active: false,
+            copied: None,
+        });
+    }
     world.insert_resource(Following::new(Box::new(server)));
 }
 
@@ -1583,6 +1660,34 @@ mod tests {
             .find_map(|t| t.poses.first())
             .map_or(f32::NAN, |p| p.transform.translation.x);
         (x, got)
+    }
+
+    #[test]
+    fn a_suspended_phone_stops_queuing_ticks_until_resume_or_expiry() {
+        let server = IntegratedServer::spawn(Mode::TwoD, 60.);
+        let activity = server.activity.as_ref().unwrap();
+        let wait = Duration::from_secs(10);
+        let quiet = Duration::from_millis(100);
+        let wait_for_sleep = || {
+            let end = Instant::now() + wait;
+            while server.from.recv_timeout(quiet).is_ok() {
+                assert!(Instant::now() < end);
+            }
+            assert!(server.is_running());
+        };
+        server.from.recv_timeout(wait).unwrap();
+        activity
+            .send(Activity::Suspended(Some(Instant::now())))
+            .unwrap();
+        // One update to suspend, then one to expire the copied invite.
+        server.from.recv_timeout(wait).unwrap();
+        server.from.recv_timeout(wait).unwrap();
+        wait_for_sleep();
+        activity.send(Activity::Foreground).unwrap();
+        server.from.recv_timeout(wait).unwrap();
+        activity.send(Activity::Suspended(None)).unwrap();
+        wait_for_sleep();
+        drop(server);
     }
 
     #[test]

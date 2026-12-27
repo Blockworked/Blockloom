@@ -3097,6 +3097,7 @@ name = "blockloom-net"
 version = "0.0.1"
 dependencies = [
  "boring",
+ "ctrlc",
  "futures",
  "quiche",
  "rcgen",

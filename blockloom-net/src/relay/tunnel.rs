@@ -105,6 +105,11 @@ impl Tunnel {
             room.fingerprint,
             ClientOptions {
                 alpn: ALPN.to_vec(),
+                idle_timeout: if hello[0] == HOST {
+                    super::HOST_IDLE
+                } else {
+                    super::IDLE
+                },
                 ..Default::default()
             },
         )?;
