@@ -154,6 +154,10 @@ the `blockloomXr` object every web page carries.
   the page has a session (`wear`), so check for them each frame, and give a system
   that needs them `run_if(resource_exists::<PlayerSpace>)`. The desktop players
   have both from start to end.
+- **Entering from the cover.** Before the game runs, the page reads the local
+  player's real room setting from the pack and checks which sessions are available.
+  The click requests a session immediately. Later entries use the running game's
+  setting. Check the choice with `node --test scripts/test-web-xr.mjs`.
 - **It paces the game.** A page's own frames stop while a headset shows it, so
   `requestAnimationFrame` answers from the session's frames until it ends. A
   simulated headset (IWER, the Immersive Web Emulator) paces itself on the

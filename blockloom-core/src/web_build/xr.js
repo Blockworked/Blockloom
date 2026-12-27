@@ -16,7 +16,7 @@ const blockloomXr = (() => {
   // A simulated headset paces itself on the window's frames, and is what asks
   // for them first as a session starts. Those stay the window's.
   const games = new WeakSet(), simulators = new WeakSet();
-  let starting = false;
+  let starting = false, canShowRoom = false;
 
   // The headset's own pace drives the game while it is on: the window's
   // frames stop when a headset takes over the screen.
@@ -172,8 +172,23 @@ const blockloomXr = (() => {
   const seesRoom = () => (session?.environmentBlendMode ?? "opaque") === "alpha-blend";
   const can = async (mode) => !!(await navigator.xr?.isSessionSupported(mode).catch(() => false));
 
+  // The cover can enter VR before the runtime has read its first frame.
+  // Match vr_player::player_of for the local seat.
+  const startsInRoom = (project) => {
+    let first;
+    for (const actor of project?.actors ?? []) {
+      const parts = actor.components ?? [];
+      const player = parts.find(part => part.component === "VrPlayer")?.vr_player;
+      if (!player || player.enabled === false) continue;
+      const motor = parts.find(part => part.component === "CharacterMotor")?.motor;
+      if ((motor ? motor.player ?? 0 : player.player ?? 0) !== 0) continue;
+      if (!first || actor.id < first.id) first = { id: actor.id, room: player.real_room };
+    }
+    return !!first?.room;
+  };
+
   const step = (time, xrFrame) => {
-    if (!session) return;
+    if (!session || session !== xrFrame.session) return;
     session.requestAnimationFrame(step);
     const views = read(xrFrame);
     run(time);
@@ -194,11 +209,17 @@ const blockloomXr = (() => {
     onleave: null,
     get playing() { return !!session; },
     /** Whether this browser has a headset to play on. */
-    supported: () => can("immersive-vr"),
+    async supported(project) {
+      page.wantsRoom = startsInRoom(project);
+      // Finish capability checks before the click that grants user activation.
+      const [vr, ar] = await Promise.all([can("immersive-vr"), can("immersive-ar")]);
+      canShowRoom = ar;
+      return vr || (ar && page.wantsRoom);
+    },
     /** Puts the game on the headset. Browsers want this from a click. */
     async enter() {
       starting = true;
-      const mode = page.wantsRoom && await can("immersive-ar") ? "immersive-ar" : "immersive-vr";
+      const mode = page.wantsRoom && canShowRoom ? "immersive-ar" : "immersive-vr";
       const started = await navigator.xr.requestSession(mode, { optionalFeatures: ["local-floor", "hand-tracking"] })
         .finally(() => { starting = false; });
       try {
@@ -220,6 +241,7 @@ const blockloomXr = (() => {
       started.addEventListener("end", () => {
         session = null;
         frame.fill(0);
+        page.drawn = page.roomShown = false;
         askWindow();
         page.onleave?.();
       });

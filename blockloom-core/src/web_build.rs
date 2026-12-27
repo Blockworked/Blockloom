@@ -493,9 +493,13 @@ try {
     vr.disabled = false;
   });
   // A running game can go into VR and come back whenever its player likes.
-  go.addEventListener("click", enter);
-  const flat = JSON.parse(pack).project.world.mode !== "ThreeD";
-  const canVr = Promise.resolve(!flat && player.has_vr?.() && headset?.supported());
+  go.addEventListener("click", async () => {
+    go.disabled = true;
+    await enter();
+    go.disabled = false;
+  });
+  const { project } = JSON.parse(pack);
+  const canVr = Promise.resolve(project.world.mode === "ThreeD" && player.has_vr?.() && headset?.supported(project));
   if (headset) headset.onleave = () => { go.hidden = false; };
   canVr.then(can => { vr.hidden = !can || started; });
   window.blockloom = player;
