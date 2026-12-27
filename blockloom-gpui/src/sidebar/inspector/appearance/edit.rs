@@ -149,6 +149,11 @@ fn animation_change(
 
 pub(super) fn patch(name: &str, before: &Value, key: &str, value: &Value) -> Result<Value, String> {
     let text = value.as_str().unwrap_or_default().trim();
+    if name == "Animation"
+        && let Some(field) = key.strip_prefix("gait/")
+    {
+        return super::gait::patch(before, field, value);
+    }
     let mut next = before.clone();
     if name == "Animation"
         && matches!(

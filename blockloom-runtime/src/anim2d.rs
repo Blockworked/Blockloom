@@ -24,6 +24,7 @@ use blockloom_protocol::RuntimeMessage;
 
 use crate::bridge;
 use crate::engine::{ActorId, AnimationFade, AnimationPlayer, Engine, PendingEffects};
+use crate::sound::SoundState;
 use crate::sprites::{SILHOUETTE, SpriteDials, SpriteFxMaterial, silhouette_depth};
 use crate::world::{asset_path, parse_color};
 
@@ -491,11 +492,14 @@ fn clip_travel(clip: &AnimationClip, from: f32, to: f32) -> [f32; 2] {
     [clip.motion[0] * share, clip.motion[1] * share]
 }
 
+// One frame of synchronized footsteps must not fill the entire voice pool.
+const GAIT_REQUESTS_PER_TICK: usize = 32;
+
 /// Advances every animation player on the fixed tick: swaps flipbook
 /// frames, fires markers and `when animation ends`, takes state
 /// transitions, crossfades, moves root-motion actors, and solves rigs.
 /// Frozen while paused or stopped, like the VM.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn step_animations(
     mut commands: Commands,
     time: Res<Time>,
@@ -504,6 +508,9 @@ pub fn step_animations(
     // them on, nor the stores, and the clocks and markers run without them.
     assets: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
+    // A headless server owns mixer settings but no audio assets.
+    audio_sources: Option<Res<Assets<bevy::audio::AudioSource>>>,
+    mut sound: Option<ResMut<SoundState>>,
     mut actors: Query<(
         Entity,
         &ActorId,
@@ -543,6 +550,7 @@ pub fn step_animations(
     let dir = engine.project_dir.clone();
     let three_d = engine.project.active_scene().world.mode.is_3d();
     let mut events: Vec<Event> = Vec::new();
+    let mut gait_budget = GAIT_REQUESTS_PER_TICK;
     for entity in playing {
         let Ok((entity, id, player, sprite, rig, dials, ghost, booted, mut transform)) =
             actors.get_mut(entity)
@@ -586,6 +594,8 @@ pub fn step_animations(
             continue;
         };
         let before = player.elapsed;
+        let stride_from = player.phase;
+        let mut gait = None;
         if player.playing && player.speed > 0.0 {
             player.elapsed += dt * player.speed;
         }
@@ -767,6 +777,9 @@ pub fn step_animations(
             // A model clip: the clock, markers and end run here, and the
             // model's own animation follows it in `model::drive_animations`.
             let on_cycle = stepped && !player.free.contains(&player.clip);
+            if on_cycle && three_d && mode == LoopMode::Loop && audio_sources.is_some() {
+                gait = blending.filter(|space| !space.gait_sounds.is_empty());
+            }
             let at = if on_cycle {
                 let phase = player.phase.max(0.0);
                 let local = player
@@ -861,6 +874,41 @@ pub fn step_animations(
                         taken.blend,
                     );
                 }
+            }
+        }
+        // A transition resets phase. Only the surviving stride can ask the
+        // local mixer for footsteps, so the server never echoes them back.
+        if let Some(space) = gait
+            && player.phase > stride_from
+            && let (Some(sound), Some(assets)) = (sound.as_deref_mut(), assets.as_deref())
+        {
+            use blockloom_core::physics::motor;
+            if motor::has(actor) && motor::read_number(actor, "grounded") < 0.5 {
+                continue;
+            }
+            let Some(cues) = space.gait_sounds_between(stride_from, player.phase) else {
+                bevy::log::warn_once!(
+                    "Footsteps skipped on {actor}: reduce animation speed or increase stride"
+                );
+                continue;
+            };
+            for cue in cues {
+                if gait_budget == 0 {
+                    bevy::log::warn_once!(
+                        "Footstep budget exhausted: stagger or reduce simultaneous steps"
+                    );
+                    break;
+                }
+                gait_budget -= 1;
+                sound.play_gait(
+                    &mut commands,
+                    assets,
+                    dir.as_deref(),
+                    actor,
+                    &cue.sound,
+                    transform.translation,
+                    entity,
+                );
             }
         }
     }
@@ -1356,6 +1404,9 @@ fn set_material(
 }
 
 #[cfg(test)]
+mod gait_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::InsertEngine;
@@ -1370,7 +1421,7 @@ mod tests {
         player_app_in(spec, Mode::TwoD)
     }
 
-    fn player_app_in(spec: AnimationSpec, mode: Mode) -> (App, Entity) {
+    pub(super) fn player_app_in(spec: AnimationSpec, mode: Mode) -> (App, Entity) {
         let (_sender, incoming) = std::sync::mpsc::channel();
         let mut engine = Engine::new(incoming, mode);
         engine.project = blockloom_core::project::Project::starter("Animated", mode);
@@ -1423,7 +1474,7 @@ mod tests {
         (app, entity)
     }
 
-    fn player(app: &App, entity: Entity) -> AnimationPlayer {
+    pub(super) fn player(app: &App, entity: Entity) -> AnimationPlayer {
         app.world()
             .get::<AnimationPlayer>(entity)
             .cloned()

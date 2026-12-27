@@ -90,7 +90,11 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
         ),
         "doorways" => (
             "Doorways",
-            "Pass a crate through a right-angle doorway. A and D move one paddle, W and S the other.",
+            "Move the crate with A and D, then W and S. In 3D, press 1, 2 or 3 to switch views.",
+        ),
+        "lily-pad-launch" => (
+            "Lily Pad Launch",
+            "Edit a frog drawing and a rocket model. Click them in Play to switch between 2D and 3D.",
         ),
         "" => ("Empty", ""),
         _ => (key, ""),
@@ -459,6 +463,8 @@ mod tests {
                     | "first-person"
                     | "vr-starter"
                     | "vr-co-op"
+                    | "doorways"
+                    | "lily-pad-launch"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;

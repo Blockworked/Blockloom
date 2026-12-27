@@ -169,7 +169,15 @@ could register alone: `add_simulation` inserts the engine, `Dimension`,
 `PendingEffects`, the nav mesh, both Rapier pipelines (in the fixed schedule,
 with the collision hooks), motors, controllers, constraints and the whole
 fixed-step simulation chain, plus `FixedPostUpdate`'s parenting, pose recording
-and contact tracking. The physics debug renderer stays with presentation. Each fixed-step simulation
+and contact tracking. In both dimensions the authority resolves live doorway
+links and joint frames before Rapier sync. It prepares dynamic contacts across
+openings after sync, then moves bodies across after writeback. Followers
+reset the previous pose on a room jump before interpolation. The drawing
+world resolves 3D room links from interpolated transforms before driving
+the camera. Both [doorway views](rendering.md#doorway-views) and split
+meshes use those links, including when the server runs on a web worker.
+See [doorway physics](physics.md#doorways-between-turned-rooms-study-027).
+The physics debug renderer stays with presentation. Each fixed-step simulation
 system sits in a `SimStep` set and the sets are chained in the order the old
 single chain ran. The systems that used to sit inside that chain but present
 something (interface bindings and effects, exposure, HDR, lights, ray tracing,
@@ -353,7 +361,7 @@ Only the authority raises motor and collision events. LAN guests receive
 the result of a `go to` through poses alone so a late effect cannot repeat it.
 
 For other actors, the guest link keeps the last 12 samples per actor from
-snapshots and per-tick pose datagrams (LAN schema 7). The playback clock in
+snapshots and per-tick pose datagrams (LAN schema 9). The playback clock in
 `lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks
 the link for a transform each fixed tick, even between snapshots. Position
 uses cubic Hermite interpolation with the host's linear velocities, rotation
@@ -432,16 +440,27 @@ test) and the open list; GPU numbers there are inferred until profiled.
 
 ## Sound
 
+Start with [Soundscape settings](../audio-settings.md) for the editor
+and [audio playback](../audio.md) for selection, ownership and platform support.
+The [verification guide](../audio.md#verification) covers the actual audio
+output, including the private Linux sink.
+
 `blockloom-core/src/sound.rs` is the model: a `SoundBus` (`Master`, `Music`,
 `Sfx`), a `SoundMixer` of one linear gain per bus saved in the project's `settings`, and
 the 0-100 block scale both ways (`user_to_gain`/`gain_to_user`). Blocks are
-`play sound` (global), `play sound at` (positional: follows an actor, panned
-by Bevy spatial audio with per-frame distance falloff), `stop sound` (empty
-stops all), `set sound volume`/`pitch` (live voices of one file), and `set
-bus volume` (window-global like gravity). `blockloom-runtime/src/sound.rs`
-owns the voices: one entity per play with an `AudioPlayer`, handles cached by
-path, oldest stolen past 8 of a file or 128 total. Sounds ignore the pause
-freeze (a menu click still clicks), and `stop all` silences them. Reporters
+`play sound` (global), `play sound at` (positional), `stop sound`,
+`set sound volume` and `set sound pitch` (all ordinary copies of a file),
+and `set bus volume`. Bevy pans each positional source. A retune or stop
+at a particular actor matches both its ID and the bound entity.
+`SoundMixer::output_gain` applies Master once, including to voices
+sent straight to Master. The browser VM uses the same gain rule.
+
+`blockloom-runtime/src/sound.rs` owns one entity per admitted voice.
+It caches handles by path, with up to eight voices of one file and 128
+total. At either cap a bounded waiting list protects existing players
+until a new one can start. Sounds keep playing through a pause.
+An empty `stop sound` also ends the [adaptive score](../audio-score.md).
+Weather loops follow the scene until the run stops. Reporters
 are `is playing?` and `bus volume`, read off the published snapshot.
 
 `blockloom-core/src/soundscape.rs` (`World.soundscape`) layers rules over the
@@ -449,8 +468,8 @@ mix: weather loops follow the atmosphere's wind, rain, snow or storm, ducking
 dips a bus while paused or while a named sound plays, and the underwater
 muffle pulls buses down and dulls them while the camera is under water.
 `drive_soundscape` steps the levels on the real clock, blends the listener's
-`SoundZone`s over the project reverb (`blend_zones`) and spawns the weather
-voices; `SoundState::bus_factor` multiplies the gains into `effective`.
+`SoundZone`s over the project reverb (`Acoustics::apply_zone`) and spawns the weather
+voices. `SoundState::bus_gain` folds in ducking and underwater gain once per bus.
 `set-soundscape` writes it, and `set reverb to` / `muffle _ while underwater?`
 override it for one run.
 
@@ -461,13 +480,27 @@ whose parameters are atomics on an `Arc<VoiceFx>` (so a parameter move never
 needs the sink). Looping is done in that decoder; Bevy's `repeat_infinite`
 would replay processed samples. Per frame each voice's cutoff is the
 combination of underwater, zone and occlusion muffle, and its reverb is the
-listener's blend for its bus. A WAV impulse response (project or zone) swaps the comb tail for per-channel partitioned FFT convolution (`RawIr`, `Convolver`). `probe_occlusion` (outside the big `Update`
+listener's blend for its bus. A WAV impulse response loaded on the I/O
+pool swaps the comb tail for per-channel partitioned FFT convolution
+(`RawIr`, `Convolver`). [Recorded room echoes](../audio-echo.md) covers
+the cache, tail budget and the opt-in end of a one-shot.
+
+`probe_occlusion` (outside the big `Update`
 chain, which is at the tuple limit) asks the shared audibility query
-(`blockloom-core/src/audibility.rs`) for each positional voice through
+(`blockloom-core/src/audibility.rs`) for each distinct positional endpoint through
 `QueryAccess`, against static scenery only. A blocked line looks for an
 opening along the wall it hit (at most `RAY_BUDGET` rays); a route that bends
 round an edge sets the voice's gain and muffle and eases its sink toward the
 opening's direction, at the emitter's distance, so it pans from the doorway.
+Identical projected points share one answer inside that probe only.
+The per-voice envelopes, controls and playback cursors remain independent.
+
+[Gameplay hearing](../audio-hearing.md) uses simulation time and a separate
+query budget for listener messages and captions. It never waits for a device
+or reads volume back from a mixer.
+
+[Sound in Loom](../audio-browser.md) describes the browser mixer, wall
+queries, caption controls and phase recovery after Web Audio suspension.
 
 ## Cinematics
 

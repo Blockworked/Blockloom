@@ -1,0 +1,57 @@
+--- a/src/dynamics/joint/generic_joint.rs
++++ b/src/dynamics/joint/generic_joint.rs
+@@ -281,4 +281,7 @@
+     /// Maximum separation speed for penetration repair.
+     pub max_correction: Real,
++    /// Seconds from the start of the step to a swept hit. Zero for ordinary contacts.
++    #[cfg_attr(feature = "serde-serialize", serde(default))]
++    pub impact_time: Real,
+     /// Local anchor offsets and separation speed at impact.
+     pub points: [(Vector, Vector, Real); 4],
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -149,4 +149,11 @@
+             let v2 = bodies.get_vel(self.body2);
+             let v1 = bodies.get_vel(self.body1);
++            let delay = contact.impact_time - substep_id as Real * params.dt;
++            let pending = delay > params.dt;
++            let ahead = if pending { 0.0 } else { delay.max(0.0) };
++            let rotations = (ahead > 0.0).then(|| (
++                Rotation::from_scaled_axis(v1.angular * ahead),
++                Rotation::from_scaled_axis((r * v2.angular) * ahead),
++            ));
+             for (i, &(da, db, rebound)) in contact.points[..normals].iter().enumerate() {
+                 let mut first = frame1;
+@@ -155,4 +162,9 @@
+                 first.translation += rb1.rotation * da;
+                 second.translation += rb2.rotation * db;
++                // Evaluate both lever arms at impact, in the first room's frame.
++                if let Some((a, b)) = rotations {
++                    first.translation = world_com1 + a * (first.translation - world_com1);
++                    second.translation = world_com2 + b * (second.translation - world_com2);
++                }
+                 let helper = JointConstraintHelper::<Real>::new(
+                     &first, &second, &world_com1, &world_com2, crate::dynamics::JointAxesMask::LIN_AXES.bits(),
+@@ -163,4 +175,7 @@
+                     );
+                     JointConstraintHelper::finalize_constraints(core::slice::from_mut(&mut row));
++                    if pending {
++                        row.impulse_bounds = [0.0; 2];
++                    }
+                     row
+                 };
+@@ -172,7 +187,11 @@
+                 *row = make_row(0, WritebackId::Dof(i));
+                 row.impulse_bounds[1] = 0.0;
+-                let gap = (second.translation - first.translation).dot(n);
+-                let speed = n.dot(r * v2.linear - v1.linear)
+-                    + row.ang_jac2.dot(r * v2.angular) - row.ang_jac1.dot(v1.angular);
++                if pending {
++                    continue;
++                }
++                let angular = row.ang_jac2.dot(r * v2.angular) - row.ang_jac1.dot(v1.angular);
++                let speed = n.dot(r * v2.linear - v1.linear) + angular;
++                // Extrapolate the impact tangent back to the start of this substep.
++                let gap = (second.translation - first.translation).dot(n) - angular * ahead;
+                 // Integrate up to impact before applying the rebound speed.
+                 if gap > 0.0 && gap + speed * params.dt > 0.0 {

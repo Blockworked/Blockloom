@@ -81,6 +81,7 @@ impl Inspector {
 }
 
 mod form;
+mod gait;
 mod preview;
 mod transitions;
 
@@ -117,6 +118,8 @@ pub(super) struct Panel {
     kit: std::rc::Rc<super::Kit>,
     scope: Value,
     parts: Value,
+    gait_warnings: Vec<usize>,
+    terrain: bool,
     active: Option<Tab>,
     index: usize,
     picture: Option<Entity<preview::Picture>>,
@@ -187,6 +190,15 @@ impl Panel {
 }
 
 impl Inspector {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reload_art(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.appearance {
+            panel.picture = None;
+            panel.refresh_preview(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_appearance(&mut self, state: &Value, cx: &mut Context<Self>) {
         let Some((scope, components)) = selected(state) else {
             if self.appearance.take().is_some() {
@@ -195,13 +207,17 @@ impl Inspector {
             return;
         };
         let overlay = preview::collider::Overlay::read(components, self.three_d);
+        let terrain = components.iter().any(|part| part["component"] == "Terrain");
         let names = ["Look", "Sprite", "Animation"];
-        if let Some(panel) = self.appearance.as_mut().filter(|p| p.scope == scope)
-            && names.iter().all(|&name| match component(components, name) {
-                Some(raw) if raw["shape"] == "Tilemap" => panel.parts[name]["shape"] == "Tilemap",
-                raw => raw == panel.parts.get(name),
-            })
-        {
+        let gait_warnings = component(components, "Animation")
+            .map(|animation| gait::overlaps(state, animation))
+            .unwrap_or_default();
+        if let Some(panel) = self.appearance.as_mut().filter(|p| {
+            p.scope == scope && p.terrain == terrain && p.gait_warnings == gait_warnings
+        }) && names.iter().all(|&name| match component(components, name) {
+            Some(raw) if raw["shape"] == "Tilemap" => panel.parts[name]["shape"] == "Tilemap",
+            raw => raw == panel.parts.get(name),
+        }) {
             if panel.overlay.sync(overlay) && panel.active == Some(Tab::Clips) {
                 panel.refresh_preview(cx);
             }
@@ -220,6 +236,8 @@ impl Inspector {
         }
         if let Some(panel) = self.appearance.as_mut().filter(|p| p.scope == scope) {
             panel.parts = parts;
+            panel.gait_warnings = gait_warnings;
+            panel.terrain = terrain;
             panel.overlay.sync(overlay);
             panel.refresh(self.three_d, cx);
             return;
@@ -242,6 +260,8 @@ impl Inspector {
             kit: self.kit.clone(),
             scope,
             parts,
+            gait_warnings,
+            terrain,
             active: None,
             index: 0,
             picture: None,
@@ -399,6 +419,24 @@ impl Inspector {
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_art(key.clone(), cx)))
         };
         let source = p.source();
+        if tab == Tab::Look
+            && !p.terrain
+            && matches!(
+                (self.three_d, source["shape"].as_str()),
+                (false, Some("Rect" | "Circle"))
+                    | (true, Some("Cuboid" | "Sphere" | "Capsule" | "Plane"))
+            )
+        {
+            let label = if self.three_d {
+                "Build model for actor"
+            } else {
+                "Draw for actor"
+            };
+            let args = json!({"scope":p.scope, "model":self.three_d, "originalVisual":source});
+            body = body.child(button(label).on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(("_gpui_edit_art", args.clone()));
+            })));
+        }
         if p.parts["Look"]["shape"] == "Model" && tab == Tab::Clips {
             body = body.child(action("Read clips from model", "from_model"));
         }
@@ -459,6 +497,18 @@ impl Inspector {
                     ));
                 } else if !clips && !item.is_null() {
                     body = body.child(hint("Separate transitions with semicolons. Try idle on end or run if speed > 2."));
+                    if self.three_d && gait::can_add(item) {
+                        body = body.child(choose("Add footstep", format!("gait/{}/add", p.index)));
+                    }
+                    if item["blend"]["gait_sounds"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        body = body.child(hint("Phase runs from 0 to just below 1. Check each speed. Clear a file to remove a step."));
+                        if p.gait_warnings.contains(&p.index) {
+                            body = body.child(hint("A marker also plays this file. Remove one sound to avoid doubled steps."));
+                        }
+                    }
                 }
             }
             _ => {}

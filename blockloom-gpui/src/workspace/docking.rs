@@ -3,7 +3,7 @@ use super::dock_tree::{
     DockEdge, DockState, DropZone, PanelId, ResolvedDock, ResolvedNode, SPLIT_DIVIDER, SplitAxis,
 };
 use super::{layout, tab, tool, tool_with_id};
-use crate::{Editor, frame, plugins::PanelKey};
+use crate::{Editor, frame};
 use blockstitch_gpui::{
     FONT_FAMILY,
     controls::Kit,
@@ -82,6 +82,7 @@ pub(super) struct Dock {
     pub(super) state: DockState,
     pub(super) last_resolved: ResolvedDock,
     pub(super) menu: Option<Entity<StitchMenu>>,
+    pub(super) menu_x: f64,
     pub(super) windows: HashMap<PanelId, Placement>,
     resize: Option<DragResize>,
     closing_all: bool,
@@ -183,15 +184,6 @@ impl Render for Detached {
                 )
             })
     }
-}
-
-#[derive(Clone)]
-enum WindowMenuAction {
-    Toggle(PanelId),
-    DetachOrDock(PanelId),
-    Swap,
-    Reset,
-    Command(&'static str),
 }
 
 #[derive(Clone)]
@@ -436,6 +428,16 @@ impl Editor {
             self.show_tab(super::Tab::Code, window, cx);
         }
         self.workspace.dock.state.reveal_panel(panel.clone());
+        if self.workspace.split
+            && self.workspace.editor_shown()
+            && let super::PanelLocation::Docked { edge, .. } =
+                self.workspace.dock.state.location(&panel)
+            && edge != DockEdge::Bottom
+            && f64::from(window.viewport_size().width) - 2. * frame::inset(window)
+                < 470. + edge.limits().1
+        {
+            self.workspace.split = false;
+        }
         self.ensure_panel_entity(&panel, window, cx);
         cx.notify();
     }
@@ -1144,7 +1146,7 @@ impl Editor {
                 kit,
                 panel.icon(),
                 13.,
-                if is_active { "text" } else { "textDim" },
+                if is_active { "accent" } else { "textDim" },
             ))
             .child(div().truncate().max_w(px(160.)).child(title))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1381,134 +1383,7 @@ impl Editor {
             },
         )
         .detach();
-        self.workspace.dock.menu = Some(menu);
-        cx.notify();
-    }
-
-    pub(super) fn window_menu(
-        &mut self,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut actions = Vec::new();
-        let mut items = Vec::new();
-        let mut add = |action: WindowMenuAction, text: String, icon: &str| {
-            let shortcut_text = if let WindowMenuAction::Command(id) = action {
-                self.shortcuts.keys(id).first().cloned().unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let enabled = match &action {
-                WindowMenuAction::Command(id) => {
-                    crate::commands::enabled(id, &self.state, self.game.is_some())
-                }
-                _ => true,
-            };
-            actions.push(action);
-            items.push(MenuItem {
-                text,
-                icon_name: icon.into(),
-                enabled,
-                shortcut_text,
-                ..Default::default()
-            });
-        };
-
-        let mut all_panels: Vec<PanelId> = PanelId::BUILTINS.to_vec();
-        for key in PanelKey::declared(&self.state) {
-            all_panels.push(PanelId::plugin(key));
-        }
-
-        for panel in &all_panels {
-            let Some(title) = panel.title(&self.state) else {
-                continue;
-            };
-            let floating = self.workspace.dock.windows.contains_key(panel);
-            let visible = self.panel_visible_anywhere(panel);
-            if !floating {
-                add(
-                    WindowMenuAction::Toggle(panel.clone()),
-                    format!("{} {title}", if visible { "Hide" } else { "Show" }),
-                    panel.icon(),
-                );
-            }
-            add(
-                WindowMenuAction::DetachOrDock(panel.clone()),
-                format!("{} {title}", if floating { "Dock" } else { "Detach" }),
-                if floating {
-                    "panel-left"
-                } else {
-                    "external-link"
-                },
-            );
-        }
-
-        add(
-            WindowMenuAction::Swap,
-            "Swap sidebars".into(),
-            "arrow-right",
-        );
-        add(
-            WindowMenuAction::Command("editor.plugins"),
-            "Plugins".into(),
-            "puzzle",
-        );
-        add(
-            WindowMenuAction::Command("editor.lighting"),
-            "Lighting".into(),
-            "sun",
-        );
-        add(
-            WindowMenuAction::Command("editor.terrain"),
-            "Terrain".into(),
-            "layers",
-        );
-        add(WindowMenuAction::Reset, "Reset layout".into(), "rotate-ccw");
-
-        let previous = window.focused(cx);
-        let menu = cx.new(|cx| {
-            let mut menu = StitchMenu::new(self.kit.clone(), items, at, window, cx);
-            menu.width = 276.;
-            menu.accessible_name = Some("Window".into());
-            menu
-        });
-        cx.subscribe_in(
-            &menu,
-            window,
-            move |this, source, event: &MenuEvent, window, cx| {
-                if this.workspace.dock.menu.as_ref() != Some(source) {
-                    return;
-                }
-                this.workspace.dock.menu = None;
-                if let MenuEvent::Triggered(i) = event
-                    && let Some(action) = actions.get(*i)
-                {
-                    this.focus.focus(window, cx);
-                    match action {
-                        WindowMenuAction::Toggle(panel) => {
-                            this.toggle_dock_panel(panel.clone(), window, cx);
-                        }
-                        WindowMenuAction::DetachOrDock(panel) => {
-                            if this.workspace.dock.windows.contains_key(panel) {
-                                this.redock_dock_panel(panel, window, cx);
-                            } else {
-                                this.detach_dock_panel(panel.clone(), window, cx);
-                            }
-                        }
-                        WindowMenuAction::Swap => {
-                            this.workspace.dock.state.swap_sidebars();
-                        }
-                        WindowMenuAction::Reset => this.reset_layout(window, cx),
-                        WindowMenuAction::Command(id) => this.run_action(id, window, cx),
-                    }
-                } else if let Some(focus) = &previous {
-                    focus.focus(window, cx);
-                }
-                cx.notify();
-            },
-        )
-        .detach();
+        self.workspace.dock.menu_x = f64::from(at.x);
         self.workspace.dock.menu = Some(menu);
         cx.notify();
     }

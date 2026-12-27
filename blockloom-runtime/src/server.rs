@@ -85,6 +85,9 @@ pub struct ServerTick {
     pub sequence: u64,
     pub tick: u64,
     pub effects: Vec<Effect>,
+    /// Accepted captions for this process only. LAN snapshots do not carry these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<blockloom_core::hearing::Caption>,
     pub poses: Vec<ActorPose>,
     /// `poses` holds only who changed since the last tick, not everyone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -618,6 +621,7 @@ type PoseChanged = Or<(
 fn send_tick(
     mut link: ResMut<Link>,
     mut outgoing: ResMut<Outgoing>,
+    mut hearing: ResMut<crate::hearing::Hearing>,
     engine: NonSendMut<Engine>,
     encounters: Option<Res<crate::encounters::EncounterRuntime>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
@@ -629,6 +633,7 @@ fn send_tick(
     mut ran: Local<Option<bool>>,
 ) {
     link.tick += 1;
+    let captions = hearing.for_owner(&mut outgoing.0);
     link.effects.append(&mut outgoing.0);
     let scene = (engine.project.active_scene != link.last_scene).then(|| {
         link.last_scene = engine.project.active_scene.clone();
@@ -669,6 +674,7 @@ fn send_tick(
         tick: link.tick,
         seat: (link.frame != 0).then(|| local_ack(&link, &engine)),
         effects: std::mem::take(&mut link.effects),
+        captions,
         poses,
         partial,
         roster: None,
@@ -840,6 +846,7 @@ pub fn register_client(app: &mut App) {
             (
                 pose_from_server,
                 crate::doorways::follow_crossings.run_if(crate::is_2d),
+                crate::doorways3::follow_crossings.run_if(crate::is_3d),
             )
                 .chain()
                 .after(crate::dim2::record_poses)
@@ -1125,6 +1132,7 @@ fn join(_: &mut World, _: String) {
 fn take_ticks(
     mut following: ResMut<Following>,
     mut effects: ResMut<PendingEffects>,
+    mut hearing: Option<ResMut<crate::hearing::Hearing>>,
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
@@ -1176,11 +1184,22 @@ fn take_ticks(
                 manager.as_deref_mut(),
                 now,
             );
+            if engine.rebuild
+                && let Some(hearing) = hearing.as_deref_mut()
+            {
+                hearing.switching();
+            }
         }
         // Only the authority runs the VM. Its bridge leaves editor output to the client.
         for effect in tick.effects.into_iter().filter(for_clients) {
             engine.report_output(&effect);
             effects.0.push(effect);
+        }
+        if seat == 0
+            && !tick.captions.is_empty()
+            && let Some(hearing) = hearing.as_deref_mut()
+        {
+            hearing.receive(tick.captions);
         }
         following.last_tick = tick.tick;
         if !tick.poses.is_empty() || tick.roster.is_some() {

@@ -164,6 +164,10 @@ impl ScriptEvent {
             Event::SceneStarted => (None, ScriptEvent::new(abi::EVENT_SCENE_STARTED, "")),
             Event::SceneEnded => (None, ScriptEvent::new(abi::EVENT_SCENE_ENDED, "")),
             Event::Message(message) => (None, ScriptEvent::new(abi::EVENT_MESSAGE, message)),
+            Event::Heard { actor, message } => (
+                Some(actor.clone()),
+                ScriptEvent::new(abi::EVENT_MESSAGE, message),
+            ),
             Event::Key(key) => (None, ScriptEvent::new(abi::EVENT_KEY, key)),
             Event::Action(action) => (None, ScriptEvent::new(abi::EVENT_ACTION, action)),
             Event::Touched => (None, ScriptEvent::new(abi::EVENT_TOUCHED, "")),

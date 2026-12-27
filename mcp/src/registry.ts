@@ -46,6 +46,8 @@ function proseToSchema(ty: string): z.ZodType {
   // A lone kebab-case word is a dropdown with one choice so far ("physics-playground").
   if (/^[a-z]+(-[a-z]+)+$/.test(ty)) return z.enum([ty]);
   if (ty === "number") return z.number();
+  if (ty === "array") return z.array(z.unknown());
+  if (ty === "asset paths or folders to load at startup (JSON array)") return z.array(z.string());
   if (ty === "any value") return z.unknown();
   if (ty === "bool" || ty.startsWith("boolean")) return z.boolean();
   if (ty === "#RRGGBB") return z.string().regex(/^#[0-9a-fA-F]{6}$/);

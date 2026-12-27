@@ -26,6 +26,8 @@ const fixtureSpec = {
     { name: "count", ty: "number", required: false },
     { name: "on", ty: "bool", required: false },
     { name: "tag", ty: "string", required: false },
+    { name: "sharedAssets", ty: "asset paths or folders to load at startup (JSON array)", required: false },
+    { name: "systems", ty: "array", required: false },
   ],
 };
 
@@ -38,6 +40,8 @@ test("every prose category maps to a schema that accepts its own kind of value",
     count: 3,
     on: true,
     tag: "x",
+    sharedAssets: ["assets/sounds/Coin"],
+    systems: [{ name: "Audio" }],
   });
   assert.equal(good.success, true, JSON.stringify(good));
 
@@ -47,6 +51,8 @@ test("every prose category maps to a schema that accepts its own kind of value",
     { tone: "error", pos: [1, 2, 3], color: "red" }, // not a hex color
     { pos: [1, 2, 3] }, // tone is required
     { tone: "say", pos: [1, 2, 3], count: "lots" }, // count is a number
+    { tone: "say", pos: [1, 2, 3], sharedAssets: [42] },
+    { tone: "say", pos: [1, 2, 3], systems: "Audio" },
   ];
   for (const args of bad) {
     const result = parseWith(fixtureSpec, args);

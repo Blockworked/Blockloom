@@ -1,5 +1,6 @@
 //! Dynamic bodies exchange impulses across the opening. Only scenery has copies.
 mod dynamics;
+pub(crate) mod shared;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
 use bevy::ecs::entity::EntityHashMap;
@@ -39,8 +40,8 @@ impl Link {
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DoorProxy {
     pub source: Entity,
-    link: usize,
-    region: Side,
+    pub(crate) link: usize,
+    pub(crate) region: Side,
 }
 
 #[derive(Clone, Copy, PartialEq)]

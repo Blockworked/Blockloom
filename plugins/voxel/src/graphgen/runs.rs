@@ -94,19 +94,22 @@ impl Graph {
                     let mut canvas =
                         Canvas::new([from[0], a, from[1]], [nx, b - a + 1, nz], stride);
                     self.fill(seed, &mut canvas, bounds, &mut 0);
-                    for z in 0..nz {
-                        for x in 0..nx {
-                            let runs = &mut out[((tz + z) * n + tx + x) as usize];
-                            let cell = |y| [from[0] + x * stride, y, from[1] + z * stride];
-                            for y in a..=b {
-                                let id = canvas.get(cell(y));
+                    for (z, rows) in canvas.planes().enumerate() {
+                        let first = (tz as usize + z) * n as usize + tx as usize;
+                        let row = &mut out[first..first + nx as usize];
+                        for (y, cells) in (a..=b).zip(rows) {
+                            for (runs, &id) in row.iter_mut().zip(cells) {
                                 if id != 0 {
                                     runs.add(y, id);
                                 }
                             }
+                        }
+                        for (x, runs) in row.iter_mut().enumerate() {
                             if runs.foliage == 0 && !runs.runs.is_empty() {
-                                let [x, _, z] = cell(a);
-                                runs.foliage = self.foliage(x, z);
+                                runs.foliage = self.foliage(
+                                    from[0] + x as i32 * stride,
+                                    from[1] + z as i32 * stride,
+                                );
                             }
                         }
                     }

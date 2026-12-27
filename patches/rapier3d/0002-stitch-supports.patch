@@ -1,0 +1,528 @@
+--- a/src/dynamics/solver/staged_island_solver/init.rs
++++ b/src/dynamics/solver/staged_island_solver/init.rs
+@@ -347,4 +347,6 @@
+             // created only once the vec stops growing (they hold raw pointers into it). The
+             // overflow color sorts last, so deferring them preserves the global chunk order.
++            #[cfg(feature = "dim3")]
++            let mut previous = None;
+             let mut overflow_grouped_len = 0usize;
+             for (color, refs) in graph.buckets() {
+@@ -369,4 +371,21 @@
+                         .extend_from_slice(&set.interaction_groups.nongrouped_ref_interactions);
+                 } else if refs.len().div_ceil(SIMD_WIDTH) < min_color_chunks {
++                    // Collapse adjacent singleton colors before padding each to a SIMD chunk.
++                    #[cfg(feature = "dim3")]
++                    if self.stitch_static_contacts {
++                        if let [current] = refs {
++                            if let Some(prev) = previous.take() {
++                                if let Some(seam) = super::seam::Seam::join(
++                                    store, bodies, prev, *current, &params, &mut self.seam_layout,
++                                ) {
++                                    self.seams.push(seam);
++                                    continue;
++                                }
++                            }
++                            previous = Some(*current);
++                        } else {
++                            previous = None;
++                        }
++                    }
+                     // A real color too small to parallelize: body-disjoint already.
+                     push_segment(&mut self.chunk_segments, &mut next_chunk, refs);
+@@ -685,4 +704,8 @@
+         }
+ 
++        #[cfg(feature = "dim3")]
++        for seam in self.seams.drain(..) {
++            seam.restore(store);
++        }
+         counters.solver.velocity_resolution_time.pause();
+         // NOTE: impulse and rigid-body writeback now happen as parallel stages of
+--- a/src/dynamics/solver/staged_island_solver/mod.rs
++++ b/src/dynamics/solver/staged_island_solver/mod.rs
+@@ -6,4 +6,6 @@
+ mod helpers;
+ mod init;
++#[cfg(feature = "dim3")]
++mod seam;
+ mod joints;
+ mod solve;
+@@ -243,4 +245,10 @@
+     /// chunk each) so `chunk_segments` can point into stable storage.
+     overflow_chunk_refs: Vec<ContactRef>,
++    #[cfg(feature = "dim3")]
++    seam_layout: Option<seam::Layout>,
++    #[cfg(feature = "dim3")]
++    seams: Vec<seam::Seam>,
++    #[cfg(feature = "dim3")]
++    pub(crate) stitch_static_contacts: bool,
+     /// For each parallel color: the color id and its range of global chunk ids
+     /// (and of the SIMD constraint vectors). Constraints within a range touch
+@@ -320,4 +328,10 @@
+             chunk_segments: Vec::new(),
+             overflow_chunk_refs: Vec::new(),
++            #[cfg(feature = "dim3")]
++            seam_layout: None,
++            #[cfg(feature = "dim3")]
++            seams: Vec::new(),
++            #[cfg(feature = "dim3")]
++            stitch_static_contacts: false,
+             color_ranges: Vec::new(),
+             groups: Vec::new(),
+--- /dev/null
++++ b/src/dynamics/solver/staged_island_solver/seam.rs
+@@ -0,0 +1,289 @@
++//! Join two stationary rectangular supports for the solve, keeping both contact pairs.
++use super::super::{manifold_store::ManifoldStore, solver_contact_graph::ContactRef};
++use crate::dynamics::{IntegrationParameters, RigidBodySet};
++use crate::geometry::{ContactData, ContactManifoldData, SolverContact};
++use crate::math::{Pose, Real, TangentImpulse, Vector};
++use crate::utils::OrthonormalBasis;
++
++pub(super) struct Seam {
++    a: ContactRef,
++    b: ContactRef,
++    slots: [Slot; 2],
++    reversed: bool,
++}
++
++struct Slot {
++    inner_a: usize,
++    outer_b: usize,
++    inner_b: usize,
++    saved: [Vector; 4],
++}
++
++// Only the corner correspondence is reusable. Loads still come from both live pairs.
++pub(super) struct Layout {
++    x: Face,
++    y: Face,
++    tol: Real,
++    ax: [usize; 2],
++    by: [usize; 2],
++    outer: [usize; 2],
++    anchors: [Vector; 2],
++}
++
++#[derive(Clone, Copy, PartialEq)]
++struct Face {
++    body: u32,
++    normal: Vector,
++    fixed: [Vector; 4],
++    local: [Vector; 4],
++    fixed_first: bool,
++    frame: Pose,
++}
++
++impl Face {
++    fn new(m: &ContactManifoldData, bodies: &RigidBodySet, depth: Real) -> Option<Self> {
++        let points: &[_; 4] = m.solver_contacts.as_slice().try_into().ok()?;
++        if m.restitution != 0.0
++            || points
++                .iter()
++                .any(|p| p.tangent_velocity != Vector::ZERO || p.dist.abs() > depth)
++        {
++            return None;
++        }
++        let fixed_first = match m.relative_dominance {
++            0 => bodies[m.rigid_body1?].is_kinematic(),
++            d => d > 0,
++        };
++        let (support, moving, body, normal) = if fixed_first {
++            (m.rigid_body1, m.rigid_body2, m.solver_body_ids[1], m.normal)
++        } else {
++            (
++                m.rigid_body2,
++                m.rigid_body1,
++                m.solver_body_ids[0],
++                -m.normal,
++            )
++        };
++        if body == u32::MAX || !bodies[moving?].is_dynamic() {
++            return None;
++        }
++        let mut frame = Pose::IDENTITY;
++        let (fixed, local) = if fixed_first {
++            (
++                points.each_ref().map(|p| p.anchor1),
++                points.each_ref().map(|p| p.anchor2),
++            )
++        } else {
++            (
++                points.each_ref().map(|p| p.anchor2),
++                points.each_ref().map(|p| p.anchor1),
++            )
++        };
++        if let Some(handle) = support {
++            let rb = &bodies[handle];
++            if rb.is_dynamic() || rb.is_moving() {
++                return None;
++            }
++            if m.relative_dominance == 0 {
++                frame = rb.position().prepend_translation(rb.local_center_of_mass());
++            }
++        }
++        Some(Self {
++            body,
++            normal,
++            fixed,
++            local,
++            fixed_first,
++            frame,
++        })
++    }
++
++    // Both outer points must be the same translation of the common edge.
++    fn strip(&self, inner: [usize; 2], tol: Real) -> Option<([usize; 2], Vector)> {
++        let p = self.fixed[inner[0]];
++        let edge = self.fixed[inner[1]] - p;
++        let mut other = (0..4).filter(|i| !inner.contains(i));
++        let mut outer = [other.next()?, other.next()?];
++        if (self.fixed[outer[1]] - self.fixed[outer[0]]).dot(edge) < 0.0 {
++            outer.swap(0, 1);
++        }
++        let shift = self.fixed[outer[0]] - p;
++        let diff = self.fixed[outer[1]] - self.fixed[inner[1]] - shift;
++        if diff.length_squared() > tol * tol
++            || edge.length_squared() <= tol * tol
++            || shift.length_squared() <= tol * tol
++            || shift.dot(self.normal).abs() > tol
++            || edge.dot(self.normal).abs() > tol
++            || shift.dot(edge).powi(2) > tol * tol * edge.length_squared()
++        {
++            return None;
++        }
++        Some((outer, shift))
++    }
++}
++
++fn index(c: &SolverContact) -> usize {
++    c.contact_indices()[0] as usize
++}
++
++impl Layout {
++    fn new(x: Face, y: Face, tol: Real) -> Option<Self> {
++        let inputs = (x, y);
++        let world = |f: Face| Face {
++            fixed: f.fixed.map(|p| f.frame * p),
++            ..f
++        };
++        let (x, y) = (world(x), world(y));
++        let mut ax = [0; 2];
++        let mut by = [0; 2];
++        let mut count = 0;
++        for i in 0..4 {
++            for j in 0..4 {
++                if x.local[i].distance_squared(y.local[j]) <= tol * tol {
++                    if count == 2 || x.fixed[i].distance_squared(y.fixed[j]) > tol * tol {
++                        return None;
++                    }
++                    ax[count] = i;
++                    by[count] = j;
++                    count += 1;
++                }
++            }
++        }
++        if count != 2 {
++            return None;
++        }
++        let (_, dx) = x.strip(ax, tol)?;
++        let (outer, dy) = y.strip(by, tol)?;
++        if dx.dot(dy) >= 0.0 {
++            return None;
++        }
++
++        let anchors = outer.map(|k| x.frame.inverse_transform_point(y.fixed[k]));
++        Some(Self {
++            x: inputs.0,
++            y: inputs.1,
++            tol,
++            ax,
++            by,
++            outer,
++            anchors,
++        })
++    }
++}
++
++impl Seam {
++    pub(super) fn join(
++        store: &ManifoldStore,
++        bodies: &RigidBodySet,
++        a: ContactRef,
++        b: ContactRef,
++        params: &IntegrationParameters,
++        cache: &mut Option<Layout>,
++    ) -> Option<Self> {
++        let x = &store.get(a).data;
++        let y = &store.get(b).data;
++        if a.edge == b.edge
++            || x.friction != y.friction
++            || !(x.solver_flags & y.solver_flags)
++                .contains(crate::geometry::SolverFlags::STITCH_SUPPORT)
++        {
++            return None;
++        }
++        let tol = params.length_unit * 1.0e-4;
++        let x = Face::new(x, bodies, params.allowed_linear_error())?;
++        let y = Face::new(y, bodies, params.allowed_linear_error())?;
++        if x.body != y.body || (x.normal - y.normal).length_squared() > 1.0e-8 {
++            return None;
++        }
++        let layout = match cache {
++            Some(last) if last.tol == tol && last.x == x && last.y == y => last,
++            _ => cache.insert(Layout::new(x, y, tol)?),
++        };
++        let (ax, by, outer) = (layout.ax, layout.by, layout.outer);
++
++        // Borrow the two seam slots for the donor's outer corners.
++        let reversed = x.fixed_first != y.fixed_first;
++        let donor = store.get(b);
++        let offset = y.frame.translation - x.frame.translation;
++        // SAFETY: serial assembly before the workers start, on distinct graph edges.
++        let m = unsafe { store.get_mut(a) };
++        let slots = core::array::from_fn(|i| {
++            let q = &donor.data.solver_contacts[outer[i]];
++            let mut load = donor.points[index(q)].data;
++            if reversed {
++                core::mem::swap(&mut load.solver_dp1, &mut load.solver_dp2);
++                load.warmstart_tangent_world = -load.warmstart_tangent_world;
++            }
++            let anchor = layout.anchors[i];
++            let p = &mut m.data.solver_contacts[ax[i]];
++            let data = &mut m.points[index(p)].data;
++            let saved = [p.anchor1, p.anchor2, data.solver_dp1, data.solver_dp2];
++            if x.fixed_first {
++                p.anchor1 = anchor;
++                p.anchor2 = y.local[outer[i]];
++                load.solver_dp1 += offset;
++            } else {
++                p.anchor2 = anchor;
++                p.anchor1 = y.local[outer[i]];
++                load.solver_dp2 += offset;
++            }
++            *data = load;
++            Slot {
++                inner_a: ax[i],
++                outer_b: outer[i],
++                inner_b: by[i],
++                saved,
++            }
++        });
++        Some(Self {
++            a,
++            b,
++            reversed,
++            slots,
++        })
++    }
++
++    pub(super) fn restore(self, store: &ManifoldStore) {
++        // SAFETY: the workers have joined, and the solver used two distinct edges.
++        let x = unsafe { store.get_mut(self.a) };
++        let y = unsafe { store.get_mut(self.b) };
++        for slot in self.slots {
++            let p = &mut x.data.solver_contacts[slot.inner_a];
++            let data = &mut x.points[index(p)].data;
++            let mut load = *data;
++            // Friction is reported in each manifold's own tangent basis.
++            if self.reversed || x.data.normal != y.data.normal {
++                remap_friction(&mut load, -x.data.normal, -y.data.normal, self.reversed);
++            }
++            [p.anchor1, p.anchor2, data.solver_dp1, data.solver_dp2] = slot.saved;
++            copy_impulses(data, ContactData::default());
++            let points = &y.data.solver_contacts;
++            let outer = index(&points[slot.outer_b]);
++            let inner = index(&points[slot.inner_b]);
++            copy_impulses(&mut y.points[outer].data, load);
++            copy_impulses(&mut y.points[inner].data, ContactData::default());
++        }
++    }
++}
++
++fn remap_friction(load: &mut ContactData, a: Vector, b: Vector, reversed: bool) {
++    let sign = if reversed { -1.0 } else { 1.0 };
++    load.warmstart_tangent_world *= sign;
++    let t = b.orthonormal_vector();
++    let project = |v: Vector| TangentImpulse::new(v.dot(t), v.dot(b.cross(t)));
++    load.warmstart_tangent_impulse = project(load.warmstart_tangent_world);
++    if load.tangent_impulse != TangentImpulse::zeros() {
++        let u = a.orthonormal_vector();
++        let raw = load.tangent_impulse;
++        load.tangent_impulse = project((u * raw.x + a.cross(u) * raw.y) * sign);
++    }
++}
++
++fn copy_impulses(dst: &mut ContactData, src: ContactData) {
++    dst.impulse = src.impulse;
++    dst.tangent_impulse = src.tangent_impulse;
++    dst.warmstart_impulse = src.warmstart_impulse;
++    dst.warmstart_tangent_impulse = src.warmstart_tangent_impulse;
++    dst.warmstart_tangent_world = src.warmstart_tangent_world;
++    dst.warmstart_twist_impulse = src.warmstart_twist_impulse;
++}
+--- a/src/geometry/collider.rs
++++ b/src/geometry/collider.rs
+@@ -210,5 +210,8 @@
+     /// Use to opt colliders into custom collision filtering logic.
+     pub fn set_active_hooks(&mut self, active_hooks: ActiveHooks) {
+-        self.flags.active_hooks = active_hooks;
++        if self.flags.active_hooks != active_hooks {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.flags.active_hooks = active_hooks;
++        }
+     }
+ 
+@@ -235,5 +238,8 @@
+     /// Sets the collision types enabled for this collider.
+     pub fn set_active_collision_types(&mut self, active_collision_types: ActiveCollisionTypes) {
+-        self.flags.active_collision_types = active_collision_types;
++        if self.flags.active_collision_types != active_collision_types {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.flags.active_collision_types = active_collision_types;
++        }
+     }
+ 
+@@ -249,5 +255,8 @@
+     /// See the documentation of [`ColliderBuilder::contact_skin`] for details.
+     pub fn set_contact_skin(&mut self, skin_thickness: Real) {
+-        self.contact_skin = skin_thickness;
++        if self.contact_skin != skin_thickness {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.contact_skin = skin_thickness;
++        }
+     }
+ 
+@@ -266,5 +275,8 @@
+     /// Works with other collider's friction via the combine rule.
+     pub fn set_friction(&mut self, coefficient: Real) {
+-        self.material.friction = coefficient
++        if self.material.friction != coefficient {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.material.friction = coefficient;
++        }
+     }
+ 
+@@ -280,5 +292,8 @@
+     /// is in contact with.
+     pub fn set_friction_combine_rule(&mut self, rule: CoefficientCombineRule) {
+-        self.material.friction_combine_rule = rule;
++        if self.material.friction_combine_rule != rule {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.material.friction_combine_rule = rule;
++        }
+     }
+ 
+@@ -298,5 +313,8 @@
+     /// Works with other collider's restitution via the combine rule.
+     pub fn set_restitution(&mut self, coefficient: Real) {
+-        self.material.restitution = coefficient
++        if self.material.restitution != coefficient {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.material.restitution = coefficient;
++        }
+     }
+ 
+@@ -312,5 +330,8 @@
+     /// is in contact with.
+     pub fn set_restitution_combine_rule(&mut self, rule: CoefficientCombineRule) {
+-        self.material.restitution_combine_rule = rule;
++        if self.material.restitution_combine_rule != rule {
++            self.changes |= ColliderChanges::CONTACT_PROPERTIES;
++            self.material.restitution_combine_rule = rule;
++        }
+     }
+ 
+--- a/src/geometry/collider_components.rs
++++ b/src/geometry/collider_components.rs
+@@ -36,4 +36,6 @@
+         /// recycled.
+         const DEFORMED = 1 << 9;
++        /// A hook, collision type, material or skin changed since the last update.
++        const CONTACT_PROPERTIES = 1 << 10;
+     }
+ }
+--- a/src/geometry/contact_pair.rs
++++ b/src/geometry/contact_pair.rs
+@@ -23,4 +23,8 @@
+         /// account for force computation between two rigid colliders.
+         const COMPUTE_RIGID_IMPULSES = 0b001;
++        /// Allow a stationary rectangular support to join its flush neighbor.
++        /// The pair filter must opt in each step. Return only for stable hooks:
++        /// an uncut resting face can reuse its anchors within ten micrometres.
++        const STITCH_SUPPORT = 0b010;
+         // TODO: add a COMPUTE_SOFT_IMPULSES flag too?
+     }
+--- a/src/geometry/narrow_phase/pair_update.rs
++++ b/src/geometry/narrow_phase/pair_update.rs
+@@ -110,4 +110,6 @@
+     }
+ 
++    let active_hooks = co1.flags.active_hooks | co2.flags.active_hooks;
++    let mut checked_filter = None;
+     // Contact recycling: if the relative pose barely moved since the
+     // last full update, skip contact determination entirely. Must run before the
+@@ -121,7 +123,11 @@
+                 | ColliderChanges::POSITION
+                 | ColliderChanges::LOCAL_MASS_PROPERTIES;
+-            let hooks_involved = !(co1.flags.active_hooks | co2.flags.active_hooks).is_empty();
+-
+-            if ((co1.changes | co2.changes) & !recycle_safe).is_empty() && !hooks_involved {
++            let hooked = !active_hooks.is_empty();
++            let can_check = active_hooks.contains(ActiveHooks::FILTER_CONTACT_PAIRS)
++                && matches!(pair.solver_manifolds(), [m]
++                    if m.data.solver_flags.contains(SolverFlags::STITCH_SUPPORT)
++                    && m.data.solver_contacts.len() == 4 && m.points.len() == 4);
++
++            if ((co1.changes | co2.changes) & !recycle_safe).is_empty() && (!hooked || can_check) {
+                 let pos12 = co1.pos.inv_mul(&co2.pos);
+                 // Conservative bound on how far any contact point moved in
+@@ -143,5 +149,19 @@
+                         ));
+ 
+-                if drift <= state.max_drift && rot_cos > 0.98 {
++                let stable = drift <= state.max_drift && rot_cos > 0.98;
++                if hooked && stable && drift <= 1.0e-5 {
++                    let context = PairFilterContext {
++                        bodies,
++                        colliders,
++                        rigid_body1: co1.parent(),
++                        rigid_body2: co2.parent(),
++                        collider1: pair.collider1,
++                        collider2: pair.collider2,
++                    };
++                    checked_filter = Some(hooks.filter_contact_pair(&context));
++                }
++                if stable && (!hooked || checked_filter.flatten().is_some_and(|flags| {
++                    flags == pair.solver_manifolds()[0].data.solver_flags
++                })) {
+                     // Recycling can't change the qualified-manifold count: only recompute
+                     // a count-cleared hint (pair slept, or state was deserialized).
+@@ -280,6 +300,4 @@
+         }
+ 
+-        let active_hooks = co1.flags.active_hooks | co2.flags.active_hooks;
+-
+         let mut solver_flags = if active_hooks.contains(ActiveHooks::FILTER_CONTACT_PAIRS) {
+             let context = PairFilterContext {
+@@ -292,5 +310,6 @@
+             };
+ 
+-            if let Some(solver_flags) = hooks.filter_contact_pair(&context) {
++            let filtered = checked_filter.unwrap_or_else(|| hooks.filter_contact_pair(&context));
++            if let Some(solver_flags) = filtered {
+                 solver_flags
+             } else {
+--- a/src/pipeline/physics_pipeline/mod.rs
++++ b/src/pipeline/physics_pipeline/mod.rs
+@@ -102,4 +102,10 @@
+ 
+ impl PhysicsPipeline {
++    /// Join flush stationary 3D supports in adjacent singleton solver colors (default off).
++    #[cfg(feature = "dim3")]
++    pub fn set_stitch_static_contacts(&mut self, enabled: bool) {
++        self.staged_solver.stitch_static_contacts = enabled;
++    }
++
+     /// Creates a new physics pipeline.
+     ///

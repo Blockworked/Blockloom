@@ -643,6 +643,32 @@ pub struct BlendSpace {
     pub y: String,
     #[serde(default)]
     pub points: Vec<BlendPoint>,
+    /// Optional positional footsteps on the shared stride, separate from markers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gait_sounds: Vec<GaitSound>,
+}
+
+/// Enough for a full gait with several feet or multiple sounds at one plant.
+pub const MAX_GAIT_SOUNDS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct GaitSound {
+    /// Stable within this blend, even when two feet play the same file.
+    pub id: String,
+    /// Fraction of one complete stride. Zero is the wrap into the next cycle.
+    pub phase: f32,
+    #[schema(asset = "audio")]
+    pub sound: String,
+}
+
+impl GaitSound {
+    pub fn valid(&self) -> bool {
+        use crate::assets::{self, AssetKind};
+        !self.id.trim().is_empty()
+            && (0.0..1.0).contains(&self.phase)
+            && assets::kind_of(&self.sound) == AssetKind::Audio
+            && assets::normalize(&self.sound).as_deref() == Some(self.sound.as_str())
+    }
 }
 
 /// One clip of a blend space, and where it sits. `stride` is how far one
@@ -728,6 +754,7 @@ impl BlendSpace {
     pub fn normalize(&mut self) {
         self.x = self.x.trim().to_string();
         self.y = self.y.trim().to_string();
+        self.normalize_gait_sounds();
         self.points.retain_mut(|point| {
             point.clip = point.clip.trim().to_string();
             for v in [&mut point.x, &mut point.y] {
@@ -746,6 +773,94 @@ impl BlendSpace {
             }
             !point.clip.is_empty()
         });
+    }
+
+    /// Keep valid steps in playback order. A live edit can refuse the whole
+    /// change when a malformed entry would otherwise disappear on load.
+    pub fn normalize_gait_sounds(&mut self) -> bool {
+        let count = self.gait_sounds.len();
+        if count == 0 {
+            return true;
+        }
+        self.gait_sounds.truncate(MAX_GAIT_SOUNDS);
+        let mut ids = std::collections::HashSet::new();
+        self.gait_sounds.retain_mut(|cue| {
+            cue.id = cue.id.trim().to_string();
+            cue.sound = crate::sound::normalize_sound(&cue.sound);
+            cue.valid() && ids.insert(cue.id.clone())
+        });
+        self.gait_sounds.sort_by(|a, b| a.phase.total_cmp(&b.phase));
+        self.gait_sounds.len() == count
+    }
+
+    /// Suggest an unused plant, weighting clips by cycle duration so the
+    /// phase error costs similar time in a slow walk and a fast run.
+    pub fn suggested_gait_phase(&self) -> f32 {
+        let Some(first) = self.gait_sounds.first() else {
+            return 0.;
+        };
+        let weights = self
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, point)| {
+                let seconds = point.stride / point.x.abs();
+                (seconds.is_finite() && seconds > 0.).then_some((i, seconds))
+            })
+            .collect::<Vec<_>>();
+        if let Some(sync) = self.sync(&weights)
+            && let Some(&plant) = sync.marks.iter().step_by(2).find(|&&phase| {
+                (0.0..1.0).contains(&phase)
+                    && self
+                        .gait_sounds
+                        .iter()
+                        .all(|cue| (cue.phase - phase).abs() > 1e-4)
+            })
+        {
+            return plant;
+        }
+        // Without another measured plant, split the largest remaining gap.
+        let mut start = first.phase;
+        let mut largest = 0.;
+        let mut phase = 0.;
+        for end in self
+            .gait_sounds
+            .iter()
+            .skip(1)
+            .map(|c| c.phase)
+            .chain([first.phase + 1.])
+        {
+            if end - start > largest {
+                largest = end - start;
+                phase = (start + largest * 0.5).fract();
+            }
+            start = end;
+        }
+        phase
+    }
+
+    /// Each crossing in (from, to], in order. Drop discontinuities and
+    /// advances over four strides instead of replaying a backlog.
+    pub fn gait_sounds_between(
+        &self,
+        from: f32,
+        to: f32,
+    ) -> Option<impl Iterator<Item = &GaitSound>> {
+        if !from.is_finite() || !to.is_finite() || from < 0. || !(0.0..=4.0).contains(&(to - from))
+        {
+            return None;
+        }
+        let cycles = from.floor() as u64..=to.floor() as u64;
+        Some(cycles.flat_map(move |cycle| {
+            self.gait_sounds
+                .iter()
+                .take(MAX_GAIT_SOUNDS)
+                .filter(move |cue| {
+                    // Keep a small offset when the cycle counter grows large.
+                    let at = cycle as f64 + f64::from(cue.phase);
+                    f64::from(from) < at && at <= f64::from(to) && cue.valid()
+                })
+        }))
     }
 
     /// Some point carries a stride, so the blend steps by distance.
@@ -1429,6 +1544,7 @@ impl AnimationSpec {
                 transitions,
                 root_motion: false,
                 blend: Some(BlendSpace {
+                    gait_sounds: Vec::new(),
                     x: "speed".to_string(),
                     y: String::new(),
                     points,
@@ -2119,6 +2235,87 @@ mod tests {
     }
 
     #[test]
+    fn gait_sounds_use_exclusive_start_and_inclusive_end_across_wraps() {
+        let mut space: BlendSpace = serde_json::from_str(
+            r#"{
+            "gait_sounds":[
+                {"id":"right","phase":0.5,"sound":"assets/boots.wav"},
+                {"id":"left","phase":0,"sound":"assets/boots.wav"},
+                {"id":"jingle","phase":0.5,"sound":"assets/jingle.ogg"}
+            ]
+        }"#,
+        )
+        .unwrap();
+        space.normalize();
+        let hits = |from, to| {
+            space
+                .gait_sounds_between(from, to)
+                .unwrap()
+                .map(|cue| cue.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert!(hits(0., 0.).is_empty());
+        assert_eq!(hits(0.375, 0.5), ["right", "jingle"]);
+        assert_eq!(hits(0.5, 1.), ["left"]);
+        assert_eq!(hits(1., 2.), ["right", "jingle", "left"]);
+        assert!(space.gait_sounds_between(1., 0.5).is_none());
+        assert!(space.gait_sounds_between(0., f32::NAN).is_none());
+        assert!(space.gait_sounds_between(0., f32::MAX).is_none());
+        let splits = [0., 0.125, 0.375, 0.5, 0.75, 1., 1.125, 1.375, 1.5, 2.];
+        for (i, &a) in splits.iter().enumerate() {
+            for (j, &b) in splits.iter().enumerate().skip(i + 1) {
+                for &c in &splits[j + 1..] {
+                    assert_eq!(hits(a, c), [hits(a, b), hits(b, c)].concat());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gait_sounds_preserve_old_blends_and_keep_only_valid_unique_steps() {
+        let mut space: BlendSpace = serde_json::from_str(r#"{"x":"speed"}"#).unwrap();
+        assert!(
+            serde_json::to_value(&space)
+                .unwrap()
+                .get("gait_sounds")
+                .is_none()
+        );
+        for (id, phase, sound) in [
+            (" foot ", 0.25, " assets/step.wav "),
+            ("foot", 0.75, "assets/repeat.wav"),
+            ("", 0., "assets/missing-id.wav"),
+            ("late", 1., "assets/late.wav"),
+            ("bad", f32::NAN, "assets/bad.wav"),
+            ("outside", 0., "../outside.wav"),
+            ("image", 0., "assets/mist.png"),
+        ] {
+            space.gait_sounds.push(GaitSound {
+                id: id.into(),
+                phase,
+                sound: sound.into(),
+            });
+        }
+        assert!(!space.normalize_gait_sounds());
+        assert_eq!(space.gait_sounds.len(), 1);
+        assert_eq!(space.gait_sounds[0].id, "foot");
+        assert_eq!(space.gait_sounds[0].sound, "assets/step.wav");
+        for i in 0..MAX_GAIT_SOUNDS {
+            space.gait_sounds.push(GaitSound {
+                id: format!("extra-{i}"),
+                ..space.gait_sounds[0].clone()
+            });
+        }
+        assert!(!space.normalize_gait_sounds());
+        assert_eq!(
+            space.gait_sounds_between(0., 4.).unwrap().count(),
+            MAX_GAIT_SOUNDS * 4
+        );
+        let loaded: BlendSpace =
+            serde_json::from_value(serde_json::to_value(&space).unwrap()).unwrap();
+        assert_eq!(loaded, space);
+    }
+
+    #[test]
     fn a_blend_space_mixes_its_neighbours() {
         let point = |clip: &str, x: f32, y: f32| BlendPoint {
             clip: clip.to_string(),
@@ -2127,6 +2324,7 @@ mod tests {
             ..Default::default()
         };
         let line = BlendSpace {
+            gait_sounds: Vec::new(),
             x: "speed".to_string(),
             y: String::new(),
             points: vec![
@@ -2143,6 +2341,7 @@ mod tests {
         assert!((near_walk[0].1 - 0.25).abs() < 1e-5 && near_walk[0].0 == 1);
 
         let square = BlendSpace {
+            gait_sounds: Vec::new(),
             x: "x".to_string(),
             y: "y".to_string(),
             points: vec![

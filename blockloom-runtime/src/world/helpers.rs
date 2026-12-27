@@ -107,6 +107,9 @@ pub(crate) fn effect_actor(effect: &Effect) -> Option<&String> {
         // Sound is the sound module's to play, like UI is the overlay's.
         | Effect::PlaySound { .. }
         | Effect::StopSound { .. }
+        | Effect::StopEmitterSound { .. }
+        | Effect::RetuneEmitterSound { .. }
+        | Effect::SetScoreIntensity { .. }
         | Effect::SetSoundVolume { .. }
         | Effect::SetSoundPitch { .. }
         | Effect::SetMouseLocked { .. }

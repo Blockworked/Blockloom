@@ -910,6 +910,22 @@ pub enum InstructionKind {
     StopSound {
         sound: Value,
     },
+    /// Stops only sounds following this actor. Empty selects all its files.
+    StopEmitterSound {
+        sound: Value,
+        target: Value,
+    },
+    /// Updates positional voices without restarting their playheads.
+    RetuneEmitterSound {
+        sound: Value,
+        volume: Value,
+        pitch: Value,
+        target: Value,
+    },
+    /// Changes the synchronized layer on the next beat.
+    SetScoreIntensity {
+        intensity: Value,
+    },
     /// Retunes the voices already playing a sound file - an engine hum that
     /// follows the speed, a loop that ducks under dialogue. Future plays
     /// still start at the volume their own block names.
@@ -1519,6 +1535,7 @@ impl BlockKind for InstructionKind {
             | K::Fracture { target: v }
             | K::DeleteActor { target: v }
             | K::StopSound { sound: v }
+            | K::SetScoreIntensity { intensity: v }
             | K::SetBusVolume { volume: v, .. }
             | K::SwitchSaveSlot { slot: v }
             | K::DeleteSaveSlot { slot: v }
@@ -1738,7 +1755,17 @@ impl BlockKind for InstructionKind {
                 f(volume, InputValueType::Any);
                 f(pitch, InputValueType::Any);
             }
-            K::PlaySoundAt {
+            K::StopEmitterSound { sound, target } => {
+                f(sound, InputValueType::Any);
+                f(target, InputValueType::Any);
+            }
+            K::RetuneEmitterSound {
+                sound,
+                volume,
+                pitch,
+                target,
+            }
+            | K::PlaySoundAt {
                 sound,
                 volume,
                 pitch,

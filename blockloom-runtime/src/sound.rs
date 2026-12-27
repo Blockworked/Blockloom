@@ -14,6 +14,17 @@
 //! split world gravity has. The effective gain of a voice is always
 //! `master * bus * voice * distance`.
 
+mod admission;
+mod impulse;
+#[cfg(test)]
+mod mono;
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+mod paths;
+#[cfg(test)]
+mod phase;
+#[cfg(test)]
+mod phrase;
+
 use bevy::audio::{
     AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, SpatialAudioSink,
     Volume,
@@ -25,7 +36,7 @@ use blockloom_core::sound::{
 };
 use blockloom_core::soundscape::{
     Acoustics, DuckTrigger, PathEffect, ReverbSpec, SoundZoneSpec, Soundscape, WeatherSource,
-    bus_is_affected, cutoff_for,
+    cutoff_for,
 };
 use std::sync::Arc;
 
@@ -53,7 +64,7 @@ struct Voice {
     volume: f32,
     pitch: f32,
     /// The actor a positional voice follows, if any.
-    at: Option<String>,
+    at: Option<(String, Entity)>,
     position: Option<Vec3>,
     /// The soundscape weather loop driving this voice's volume, if any.
     weather: Option<usize>,
@@ -83,7 +94,7 @@ struct NewVoice {
     volume: f32,
     pitch: f32,
     looped: bool,
-    at: Option<String>,
+    at: Option<(String, Entity)>,
     position: Option<Vec3>,
     weather: Option<usize>,
     /// Where a positional voice starts, if it is one.
@@ -93,6 +104,11 @@ struct NewVoice {
 /// Everything about the run's audio that isn't an entity.
 #[derive(Resource, Default)]
 pub struct SoundState {
+    pub(crate) score: crate::score::ScoreState,
+    tails: crate::sound_fx::TailBudget,
+    waiting: VecDeque<admission::Waiting>,
+    clock: std::time::Duration,
+    checked: HashMap<String, std::sync::Weak<[u8]>>,
     next: u64,
     /// Voice ids oldest-first, for stealing when a file is overplayed.
     order: VecDeque<u64>,
@@ -112,14 +128,14 @@ pub struct SoundState {
     /// The listener's reverb and muffle after every zone, and the buses
     /// they reach.
     acoustics: [Acoustics; SoundBus::ALL.len()],
-    /// Impulse responses loaded so far by path; `None` for one that failed.
-    ir_cache: HashMap<String, Option<Arc<RawIr>>>,
+    ir_cache: impulse::Responses,
     /// The recorded room in force right now, if any.
     ir: [Option<Arc<RawIr>>; SoundBus::ALL.len()],
     /// `set reverb to`, for the rest of the run.
     reverb_override: Option<ReverbSpec>,
     /// Where the listener is, for the occlusion probe.
     listener: Option<Vec3>,
+    warned_missing: bool,
 }
 
 impl SoundState {
@@ -131,15 +147,10 @@ impl SoundState {
         path: &str,
         position: Vec3,
     ) {
-        self.make_room(commands, path);
-        let handle = self
-            .cache
-            .entry(path.to_string())
-            .or_insert_with(|| assets.load(crate::world::asset_path(dir, path)))
-            .clone();
-        self.add_voice(
+        self.request(
             commands,
-            handle,
+            assets,
+            dir,
             NewVoice {
                 owner: "debris".into(),
                 asset: path.into(),
@@ -155,8 +166,37 @@ impl SoundState {
         );
     }
 
+    pub(crate) fn play_gait(
+        &mut self,
+        commands: &mut Commands,
+        assets: &AssetServer,
+        dir: Option<&std::path::Path>,
+        actor: &str,
+        path: &str,
+        position: Vec3,
+        entity: Entity,
+    ) {
+        self.request(
+            commands,
+            assets,
+            dir,
+            NewVoice {
+                owner: actor.into(),
+                asset: path.into(),
+                bus: SoundBus::Sfx,
+                volume: 1.0,
+                pitch: 1.0,
+                looped: false,
+                at: Some((actor.into(), entity)),
+                position: None,
+                weather: None,
+                start: Some(position),
+            },
+        );
+    }
+
     /// Spawns the voice's entity and records it. The sound itself starts
-    /// once its file has loaded (`start_ready`), through its own effects.
+    /// once its file has loaded, through its own effects.
     fn add_voice(&mut self, commands: &mut Commands, handle: Handle<AudioSource>, new: NewVoice) {
         let id = self.next;
         self.next += 1;
@@ -180,7 +220,9 @@ impl SoundState {
                 entity,
                 pending: Some(handle),
                 looped: new.looped,
-                fx: Arc::new(VoiceFx::default()),
+                fx: Arc::new(VoiceFx::new(
+                    self.soundscape.finish_room_echo.then_some(&self.tails),
+                )),
                 path: PathEffect {
                     gain: 1.0,
                     muffle: 0.0,
@@ -205,25 +247,21 @@ impl SoundState {
     ) -> Handle<AudioSource> {
         self.cache
             .entry(path.to_string())
-            .or_insert_with(|| {
-                let resolved = match dir {
-                    Some(dir) => blockloom_core::assets::resolve(dir, path)
-                        .map(|resolved| resolved.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.to_string()),
-                    None => path.to_string(),
-                };
-                assets.load::<AudioSource>(resolved)
-            })
+            .or_insert_with(|| admission::load_sound(assets, dir, path))
             .clone()
     }
 
     /// Forgets every voice and reseeds the mix from the document. A rebuild
     /// starts from silence at the saved levels.
     pub fn reset(&mut self, mixer: SoundMixer, soundscape: Soundscape) {
+        self.score = Default::default();
+        self.tails = Default::default();
+        self.waiting.clear();
         self.next = 0;
         self.order.clear();
         self.voices.clear();
         self.cache.clear();
+        self.checked.clear();
         self.mixer = mixer;
         self.failed.clear();
         self.ir_cache.clear();
@@ -231,6 +269,7 @@ impl SoundState {
         self.reverb_override = None;
         self.acoustics = Default::default();
         self.listener = None;
+        self.warned_missing = false;
         self.duck_levels = vec![0.0; soundscape.ducking.len()];
         self.muffle_level = 0.0;
         self.soundscape = soundscape;
@@ -238,7 +277,7 @@ impl SoundState {
 
     /// The soundscape's say over one bus right now: every duck aimed at it
     /// and the underwater muffle, multiplied.
-    fn bus_factor(&self, bus: SoundBus) -> f32 {
+    pub(crate) fn bus_factor(&self, bus: SoundBus) -> f32 {
         let ducks: f32 = self
             .soundscape
             .ducking
@@ -255,6 +294,7 @@ impl SoundState {
         self.voices
             .values()
             .map(|voice| voice.asset.clone())
+            .chain(self.waiting.iter().map(|w| w.voice.asset.clone()))
             .collect()
     }
 
@@ -266,13 +306,9 @@ impl SoundState {
             .collect()
     }
 
-    /// The gain a voice actually plays at, before distance: its own volume
-    /// through its bus through master.
-    fn effective(&self, voice: &Voice) -> f32 {
-        self.mixer.master_volume
-            * self.mixer.gain(voice.bus)
-            * self.bus_factor(voice.bus)
-            * voice.volume
+    /// Buses, ducking and the underwater mix are shared across voices.
+    fn bus_gain(&self, bus: SoundBus) -> f32 {
+        self.mixer.output_gain(bus) * self.bus_factor(bus)
     }
 
     fn drop_voice(&mut self, commands: &mut Commands, id: u64) {
@@ -284,40 +320,23 @@ impl SoundState {
         self.order.retain(|candidate| *candidate != id);
     }
 
-    /// Makes room for one more voice of `asset`, stealing the oldest of that
-    /// file first and the oldest voice of all as a backstop.
-    fn make_room(&mut self, commands: &mut Commands, asset: &str) {
-        while self
-            .voices
-            .values()
-            .filter(|voice| voice.asset == asset)
-            .count()
-            >= MAX_VOICES_PER_SOUND
-        {
-            let Some(oldest) = self
-                .order
-                .iter()
-                .find(|id| {
-                    self.voices
-                        .get(*id)
-                        .is_some_and(|voice| voice.asset == asset && voice.weather.is_none())
+    fn stop(&mut self, commands: &mut Commands, path: &str, emitter: Option<(&str, Entity)>) {
+        let matches = |asset: &str, at: &Option<(String, Entity)>| {
+            (path.is_empty() || path == asset)
+                && emitter.is_none_or(|(name, id)| {
+                    at.as_ref()
+                        .is_some_and(|(actor, entity)| actor == name && *entity == id)
                 })
-                .copied()
-            else {
-                break;
-            };
-            self.drop_voice(commands, oldest);
-        }
-        while self.voices.len() >= MAX_VOICES {
-            let Some(oldest) = self
-                .order
-                .iter()
-                .find(|id| self.voices.get(*id).is_some_and(|v| v.weather.is_none()))
-                .copied()
-            else {
-                break;
-            };
-            self.drop_voice(commands, oldest);
+        };
+        self.waiting
+            .retain(|w| !matches(&w.voice.asset, &w.voice.at));
+        let ids: Vec<_> = self
+            .voices
+            .iter()
+            .filter_map(|(&id, v)| (v.weather.is_none() && matches(&v.asset, &v.at)).then_some(id))
+            .collect();
+        for id in ids {
+            self.drop_voice(commands, id);
         }
     }
 }
@@ -328,12 +347,26 @@ impl SoundState {
 pub fn apply_sound_effects(
     mut commands: Commands,
     effects: Res<PendingEffects>,
+    hearing: Option<Res<crate::hearing::Hearing>>,
     engine: NonSend<Engine>,
     mut sound: ResMut<SoundState>,
     assets: Res<AssetServer>,
-    transforms: Query<&Transform>,
+    transforms: Query<&Transform, Without<VoiceTag>>,
+    cameras: Query<&Transform, With<WorldCamera>>,
+    loaded: Res<Assets<AudioSource>>,
+    fx_assets: Option<Res<Assets<FxSource>>>,
+    sinks: Query<&AudioSink>,
+    spatial_sinks: Query<&SpatialAudioSink>,
+    time: Option<Res<Time<Real>>>,
 ) {
-    for effect in &effects.0 {
+    if let Some(time) = time {
+        sound.clock = time.elapsed();
+    }
+    let mut checked_older = false;
+    for (index, effect) in effects.0.iter().enumerate() {
+        if hearing.as_ref().is_some_and(|ear| ear.rejected(index)) {
+            continue;
+        }
         match effect {
             Effect::PlaySound {
                 actor,
@@ -344,51 +377,116 @@ pub fn apply_sound_effects(
                 bus,
                 at,
             } => {
-                // Positional means following a real actor; a target with no
-                // entity behind it was deleted this tick, so the voice plays
-                // global rather than dropping what the blocks asked for.
-                let follows = at
-                    .as_deref()
-                    .filter(|target| engine.entities.contains_key(*target))
-                    .map(str::to_string);
-                let start_at = follows.as_deref().map(|target| {
+                let follows = at.as_ref().and_then(|target| {
                     engine
                         .entities
                         .get(target)
-                        .and_then(|entity| transforms.get(*entity).ok())
-                        .map(|transform| transform.translation)
-                        .unwrap_or(Vec3::ZERO)
+                        .map(|&entity| (target.clone(), entity))
                 });
-                sound.make_room(&mut commands, path);
-                let handle = sound.handle_for(&assets, engine.project_dir.as_deref(), path);
-                sound.add_voice(
-                    &mut commands,
-                    handle,
-                    NewVoice {
-                        owner: actor.clone(),
-                        asset: path.clone(),
-                        bus: *bus,
-                        volume: clamp_gain(*volume),
-                        pitch: clamp_pitch(*pitch),
-                        looped: *loop_,
-                        at: follows,
-                        position: None,
-                        weather: None,
-                        start: start_at,
-                    },
-                );
+                // Older projects deliberately play globally after same-tick deletion.
+                if sound.soundscape.strict_emitters && at.is_some() && follows.is_none() {
+                    if !std::mem::replace(&mut sound.warned_missing, true) {
+                        bridge::send(&RuntimeMessage::Error {
+                            actor: actor.clone(),
+                            message: "Sound source is gone: keep the actor alive or use play sound"
+                                .into(),
+                        });
+                    }
+                    continue;
+                }
+                let position = follows
+                    .as_ref()
+                    .and_then(|(_, entity)| transforms.get(*entity).ok())
+                    .map(|t| t.translation);
+                let new = NewVoice {
+                    owner: actor.clone(),
+                    asset: path.clone(),
+                    bus: *bus,
+                    volume: clamp_gain(*volume),
+                    pitch: clamp_pitch(*pitch),
+                    looped: *loop_,
+                    start: follows.as_ref().map(|_| position.unwrap_or_default()),
+                    at: follows,
+                    position: None,
+                    weather: None,
+                };
+                let pressure = sound.full(path) || !sound.waiting.is_empty();
+                // Give earlier eligible requests their turn before accepting a fresh cue.
+                if pressure && !checked_older {
+                    sound.retire_invalid(&mut commands, &engine, &assets, &loaded, |entity| {
+                        sinks.get(entity).is_ok_and(AudioSinkPlayback::empty)
+                            || spatial_sinks
+                                .get(entity)
+                                .is_ok_and(AudioSinkPlayback::empty)
+                    });
+                    sound.promote(
+                        &mut commands,
+                        &assets,
+                        &loaded,
+                        &engine,
+                        &transforms,
+                        cameras.iter().next().map(|t| t.translation),
+                        fx_assets.is_some(),
+                    );
+                    checked_older = true;
+                }
+                if pressure
+                    && fx_assets.is_some()
+                    && let Some(handle) = sound.resident(path).cloned()
+                    && let Some(file) = loaded.get(&handle)
+                    && (new.at.is_none() || (position.is_some() && !cameras.is_empty()))
+                {
+                    let sound = &mut *sound;
+                    if !SoundState::load_failed(
+                        &mut sound.cache,
+                        &mut sound.checked,
+                        &assets,
+                        &handle,
+                        path,
+                        actor,
+                    ) && SoundState::check_source(&mut sound.checked, file, path, actor)
+                    {
+                        sound.admit(&mut commands, handle, new);
+                    }
+                } else {
+                    sound.request(&mut commands, &assets, engine.project_dir.as_deref(), new);
+                    if !pressure {
+                        checked_older = false;
+                    }
+                }
             }
-            Effect::StopSound { sound: wanted, .. } => {
-                let ids: Vec<u64> = sound
-                    .voices
-                    .iter()
-                    .filter(|(_, voice)| {
-                        voice.weather.is_none() && (wanted.is_empty() || voice.asset == *wanted)
-                    })
-                    .map(|(id, _)| *id)
-                    .collect();
-                for id in ids {
-                    sound.drop_voice(&mut commands, id);
+            Effect::StopSound { sound: wanted, .. } => sound.stop(&mut commands, wanted, None),
+            Effect::StopEmitterSound { actor, sound: path } => {
+                if let Some(&entity) = engine.entities.get(actor) {
+                    sound.stop(&mut commands, path, Some((actor, entity)));
+                }
+            }
+            Effect::RetuneEmitterSound {
+                actor,
+                sound: path,
+                volume,
+                pitch,
+            } => {
+                let Some(&entity) = engine.entities.get(actor) else {
+                    continue;
+                };
+                let matches = |asset: &str, at: &Option<(String, Entity)>| {
+                    (path.is_empty() || path == asset)
+                        && at
+                            .as_ref()
+                            .is_some_and(|(id, e)| id == actor && *e == entity)
+                };
+                for voice in sound.voices.values_mut() {
+                    if matches(&voice.asset, &voice.at) {
+                        voice.volume = clamp_gain(*volume);
+                        voice.pitch = clamp_pitch(*pitch);
+                    }
+                }
+                for w in &mut sound.waiting {
+                    if matches(&w.voice.asset, &w.voice.at) {
+                        w.voice.volume = clamp_gain(*volume);
+                        w.voice.pitch = clamp_pitch(*pitch);
+                    }
                 }
             }
             Effect::SetSoundVolume {
@@ -401,6 +499,11 @@ pub fn apply_sound_effects(
                         voice.volume = clamp_gain(*volume);
                     }
                 }
+                for w in &mut sound.waiting {
+                    if w.voice.asset == *wanted {
+                        w.voice.volume = clamp_gain(*volume);
+                    }
+                }
             }
             Effect::SetSoundPitch {
                 sound: wanted,
@@ -410,6 +513,11 @@ pub fn apply_sound_effects(
                 for voice in sound.voices.values_mut() {
                     if voice.asset == *wanted {
                         voice.pitch = clamp_pitch(*pitch);
+                    }
+                }
+                for w in &mut sound.waiting {
+                    if w.voice.asset == *wanted {
+                        w.voice.pitch = clamp_pitch(*pitch);
                     }
                 }
             }
@@ -431,6 +539,7 @@ pub fn apply_sound_effects(
                 }
             }
             Effect::Stopped => {
+                sound.waiting.clear();
                 let ids: Vec<u64> = sound.voices.keys().copied().collect();
                 for id in ids {
                     sound.drop_voice(&mut commands, id);
@@ -450,6 +559,8 @@ pub fn drive_soundscape(
     mut sound: ResMut<SoundState>,
     assets: Res<AssetServer>,
     time: Res<Time<Real>>,
+    loaded: Res<Assets<AudioSource>>,
+    fx_assets: Option<Res<Assets<FxSource>>>,
     dimension: Res<Dimension>,
     atmosphere: Option<Res<crate::atmosphere::Atmosphere>>,
     water: Option<Res<crate::water::WaterSample>>,
@@ -505,7 +616,10 @@ pub fn drive_soundscape(
             .then_with(|| a.1.cmp(b.1))
     });
     for (i, &bus) in SoundBus::ALL.iter().enumerate() {
-        let mut room = if bus_is_affected(&sound.soundscape.reverb_buses, bus) {
+        let mut room = if sound
+            .soundscape
+            .reverb_affects(bus, sound.reverb_override.is_some())
+        {
             base.clone()
         } else {
             Acoustics::default()
@@ -513,17 +627,11 @@ pub fn drive_soundscape(
         for &(weight, _, zone) in &zones {
             room.apply_zone(bus, weight, zone);
         }
-        sound.ir[i] = if room.reverb.is_off() || room.impulse.is_empty() {
-            None
-        } else {
-            sound
-                .ir_cache
-                .entry(room.impulse.clone())
-                .or_insert_with(|| load_impulse(engine.project_dir.as_deref(), &room.impulse))
-                .clone()
-        };
         sound.acoustics[i] = room;
     }
+    sound.ir = sound
+        .ir_cache
+        .select(engine.project_dir.as_deref(), &sound.acoustics);
 
     if sound.soundscape.is_empty() {
         return;
@@ -552,36 +660,75 @@ pub fn drive_soundscape(
         return;
     }
 
-    for i in 0..sound.soundscape.weather.len() {
-        let spec = sound.soundscape.weather[i].clone();
-        let value = atmosphere.as_ref().map_or(0.0, |a| match spec.source {
-            WeatherSource::Wind => a.0.wind_speed,
-            WeatherSource::Rain => a.0.rain,
-            WeatherSource::Snow => a.0.snow,
-            WeatherSource::Storm => a.0.storm,
-        });
-        let gain = spec.gain(value);
-        let existing = sound
-            .voices
-            .iter_mut()
-            .find(|(_, voice)| voice.weather == Some(i));
-        if let Some((_, voice)) = existing {
-            voice.volume = gain;
-            continue;
+    // Compute every incumbent's current gain before deciding which row is silent.
+    let gains: Vec<_> = sound
+        .soundscape
+        .weather
+        .iter()
+        .map(|spec| {
+            let value = atmosphere.as_ref().map_or(0.0, |a| match spec.source {
+                WeatherSource::Wind => a.0.wind_speed,
+                WeatherSource::Rain => a.0.rain,
+                WeatherSource::Snow => a.0.snow,
+                WeatherSource::Storm => a.0.storm,
+            });
+            spec.gain(value)
+        })
+        .collect();
+    for voice in sound.voices.values_mut() {
+        if let Some(i) = voice.weather {
+            voice.volume = gains[i];
         }
+    }
+    for (i, gain) in gains.into_iter().enumerate() {
+        let spec = &sound.soundscape.weather[i];
         if spec.sound.is_empty()
             || sound.failed.contains(&spec.sound)
-            || sound.voices.len() >= MAX_VOICES - 1
-            || sound
-                .voices
-                .values()
-                .filter(|voice| voice.asset == spec.sound)
-                .count()
-                >= MAX_VOICES_PER_SOUND - 1
+            || sound.voices.values().any(|v| v.weather == Some(i))
         {
             continue;
         }
+        let blocked = sound.voices.len() >= MAX_VOICES - 1
+            || sound
+                .voices
+                .values()
+                .filter(|v| v.asset == spec.sound)
+                .count()
+                >= MAX_VOICES_PER_SOUND - 1;
+        let victim = if blocked {
+            if !sound.soundscape.prioritize_audible_weather || gain <= 0.0 || fx_assets.is_none() {
+                continue;
+            }
+            let Some(id) = sound.weather_victim(&spec.sound) else {
+                continue;
+            };
+            Some(id)
+        } else {
+            None
+        };
+        let spec = spec.clone();
         let handle = sound.handle_for(&assets, engine.project_dir.as_deref(), &spec.sound);
+        if let Some(id) = victim {
+            if SoundState::load_failed(
+                &mut sound.cache,
+                &mut sound.checked,
+                &assets,
+                &handle,
+                &spec.sound,
+                "soundscape",
+            ) {
+                sound.failed.insert(spec.sound.clone());
+                continue;
+            }
+            let Some(file) = loaded.get(&handle) else {
+                continue;
+            };
+            if !SoundState::check_source(&mut sound.checked, file, &spec.sound, "soundscape") {
+                sound.failed.insert(spec.sound.clone());
+                continue;
+            }
+            sound.drop_voice(&mut commands, id);
+        }
         sound.add_voice(
             &mut commands,
             handle,
@@ -598,28 +745,6 @@ pub fn drive_soundscape(
                 start: None,
             },
         );
-    }
-}
-
-/// Reads a project-relative WAV as an impulse response, reporting a failure
-/// once (the cache keeps the `None`).
-fn load_impulse(dir: Option<&std::path::Path>, path: &str) -> Option<Arc<RawIr>> {
-    let resolved = match dir {
-        Some(dir) => blockloom_core::assets::resolve(dir, path)?,
-        None => std::path::PathBuf::from(path),
-    };
-    let loaded = blockloom_core::vfs::read(&resolved)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| RawIr::from_wav(&bytes));
-    match loaded {
-        Ok(ir) => Some(Arc::new(ir)),
-        Err(why) => {
-            bridge::send(&RuntimeMessage::Error {
-                actor: String::new(),
-                message: format!("couldn't load reverb impulse \"{path}\": {why}"),
-            });
-            None
-        }
     }
 }
 
@@ -650,12 +775,16 @@ pub fn probe_occlusion(
     let is_3d = dimension.0.is_3d();
     let sound = &mut *sound;
     queries.scope(0, || {
+        let mut paths = ProbePaths::default();
+        let (mut sources, mut solves, mut rays) = (0u32, 0u32, 0u32);
         for voice in sound.voices.values_mut() {
             let source = voice.position.or_else(|| {
                 voice
                     .at
                     .as_ref()
-                    .and_then(|target| engine.entities.get(target))
+                    .and_then(|(target, id)| {
+                        engine.entities.get(target).filter(|entity| *entity == id)
+                    })
                     .and_then(|entity| transforms.get(*entity).ok())
                     .map(|transform| transform.translation)
             });
@@ -667,9 +796,47 @@ pub fn probe_occlusion(
                 voice.bend_goal = None;
                 continue;
             };
-            (voice.path_goal, voice.bend_goal) = heard(&occlusion, source, ear, is_3d);
+            sources += 1;
+            (voice.path_goal, voice.bend_goal) = paths.resolve(source, is_3d, || {
+                let (goal, casts) = heard(&occlusion, source, ear, is_3d);
+                solves += 1;
+                rays += casts;
+                goal
+            });
+        }
+        if sources > 0 {
+            tracing::debug!(target: "blockloom::occlusion", sources, solves, rays);
         }
     });
+}
+
+type Goal = (PathEffect, Option<Vec3>);
+
+/// A single probe has one ear, scene, dimension and occlusion rule.
+/// Only the projected endpoints are shared. Each voice still eases independently.
+#[derive(Default)]
+struct ProbePaths {
+    first: Option<([u32; 3], Goal)>,
+    rest: bevy::platform::collections::HashMap<[u32; 3], Goal>,
+}
+
+impl ProbePaths {
+    fn resolve(&mut self, source: Vec3, is_3d: bool, solve: impl FnOnce() -> Goal) -> Goal {
+        let point = if is_3d { source } else { source.with_z(0.0) };
+        if !point.is_finite() {
+            return solve();
+        }
+        let key = point.to_array().map(f32::to_bits);
+        match self.first {
+            Some((p, goal)) if p == key => goal,
+            Some(_) => *self.rest.entry(key).or_insert_with(solve),
+            None => {
+                let goal = solve();
+                self.first = Some((key, goal));
+                goal
+            }
+        }
+    }
 }
 
 /// The path's effect on top of straight-line falloff, and the direction a
@@ -679,7 +846,7 @@ fn heard(
     source: Vec3,
     ear: Vec3,
     is_3d: bool,
-) -> (PathEffect, Option<Vec3>) {
+) -> (Goal, u32) {
     use blockloom_core::audibility::{Route, hear_in_world};
     let (source, ear) = if is_3d {
         (source, ear)
@@ -692,7 +859,15 @@ fn heard(
         muffle: heard.muffle,
     };
     let bend = (heard.route == Route::Bent).then(|| Vec3::from_array(heard.direction));
-    (effect, bend)
+    ((effect, bend), heard.rays)
+}
+
+fn span(source: Vec3, ear: Vec3, is_3d: bool) -> f32 {
+    if is_3d {
+        source.distance(ear)
+    } else {
+        source.truncate().distance(ear.truncate())
+    }
 }
 
 /// Where a voice is placed for panning: its emitter, turned by `bend` toward
@@ -714,8 +889,7 @@ fn apparent(emitter: Vec3, ear: Vec3, bend_dir: Vec3, bend: f32, is_3d: bool) ->
 }
 
 /// Follows positional targets, applies per-frame gains, and reaps finished
-/// and failed voices. One pass rather than three because every step wants
-/// the same lookups, and voice counts stay small.
+/// and failed voices before replacements enter the mixer.
 pub fn maintain_voices(
     mut commands: Commands,
     engine: NonSend<Engine>,
@@ -736,7 +910,12 @@ pub fn maintain_voices(
 ) {
     // Probes are sampled; the voices glide between their answers so a wall
     // appearing or a corner turning never clicks.
-    let ease = 1.0 - (-time.map_or(0.016, |t| t.delta_secs()) * 10.0).exp();
+    sound.clock = time.as_ref().map_or_else(
+        || sound.clock + std::time::Duration::from_millis(16),
+        |t| t.elapsed(),
+    );
+    let dt = time.map_or(0.016, |t| t.delta_secs());
+    let ease = 1.0 - (-dt * 10.0).exp();
     for voice in sound.voices.values_mut() {
         voice.path.gain += (voice.path_goal.gain - voice.path.gain) * ease;
         voice.path.muffle += (voice.path_goal.muffle - voice.path.muffle) * ease;
@@ -754,42 +933,30 @@ pub fn maintain_voices(
     }
     let is_3d = dimension.0.is_3d();
     let listener = cameras.iter().next().map(|transform| transform.translation);
-    // Owned up front: the pass below mutates the state (failed loads drop
-    // their handle, finished voices reap) while reading it.
-    let snapshot: Vec<(u64, Voice)> = sound
-        .voices
-        .iter()
-        .map(|(id, voice)| (*id, voice.clone()))
-        .collect();
-    let mut reap: Vec<u64> = Vec::new();
-    for (id, voice) in &snapshot {
-        // A positional voice whose actor left the world ends with it.
-        if let Some(target) = &voice.at
-            && !engine.entities.contains_key(target)
-        {
-            reap.push(*id);
-            continue;
-        }
-        // A file that won't load complains once, against whoever asked, and
-        // takes every voice waiting on it with it: without their handle
-        // they would stall forever, loaded neither dead nor alive.
-        if let Some(handle) = sound.cache.get(&voice.asset)
-            && matches!(assets.load_state(handle), bevy::asset::LoadState::Failed(_))
-        {
-            bridge::send(&RuntimeMessage::Error {
-                actor: voice.owner.clone(),
-                message: format!("couldn't load sound \"{}\"", voice.asset),
-            });
-            sound.cache.remove(&voice.asset);
-            sound.failed.insert(voice.asset.clone());
-            reap.extend(
-                snapshot
-                    .iter()
-                    .filter(|(_, other)| other.asset == voice.asset)
-                    .map(|(id, _)| *id),
-            );
-            continue;
-        }
+    sound.retire_invalid(&mut commands, &engine, &assets, &loaded, |entity| {
+        sinks.get(entity).is_ok_and(AudioSinkPlayback::empty)
+            || spatial_sinks
+                .get(entity)
+                .is_ok_and(AudioSinkPlayback::empty)
+    });
+    sound.promote(
+        &mut commands,
+        &assets,
+        &loaded,
+        &engine,
+        &transforms,
+        listener,
+        fx_assets.is_some(),
+    );
+    let sound = &mut *sound;
+    let bus_gains =
+        [SoundBus::Master, SoundBus::Music, SoundBus::Sfx].map(|bus| sound.bus_gain(bus));
+    for (id, voice) in &mut sound.voices {
+        let bus = match voice.bus {
+            SoundBus::Master => 0,
+            SoundBus::Music => 1,
+            SoundBus::Sfx => 2,
+        };
         // Effects: what the listener's zones, the water and the walls in
         // the way ask of this voice's bus.
         {
@@ -798,13 +965,9 @@ pub fn maintain_voices(
                     .soundscape
                     .underwater
                     .factor(voice.bus, sound.muffle_level);
-            let bus = match voice.bus {
-                SoundBus::Master => 0,
-                SoundBus::Music => 1,
-                SoundBus::Sfx => 2,
-            };
             let room = &sound.acoustics[bus];
             let total = 1.0 - (1.0 - sunk) * (1.0 - room.muffle) * (1.0 - voice.path.muffle);
+            voice.fx.set_pitch(voice.pitch);
             voice.fx.set_cutoff(cutoff_for(total));
             voice.fx.set_impulse(sound.ir[bus].as_ref());
             let reverb = room.reverb;
@@ -816,16 +979,15 @@ pub fn maintain_voices(
                 reverb.excursion,
             );
         }
-        let mut gain = sound.effective(voice) * voice.path.gain;
-        if let Some(position) = voice.position
-            && let Some(ear) = listener
-        {
-            gain *= distance_gain(position.distance(ear), is_3d);
+        let mut gain = bus_gains[bus] * voice.volume * voice.path.gain;
+        if let Some(position) = voice.position {
+            let Some(ear) = listener else { continue };
+            gain *= distance_gain(span(position, ear, is_3d), is_3d);
             if let Ok((mut transform, _)) = voice_transforms.get_mut(voice.entity) {
                 transform.translation = apparent(position, ear, voice.bend_dir, voice.bend, is_3d);
             }
         }
-        if let Some(target) = &voice.at {
+        if let Some((target, _)) = &voice.at {
             let (emitter, ear) = match (
                 engine
                     .entities
@@ -836,14 +998,13 @@ pub fn maintain_voices(
                 (Some(emitter), Some(ear)) => (emitter.translation, ear),
                 _ => continue,
             };
-            gain *= distance_gain(emitter.distance(ear), is_3d);
+            gain *= distance_gain(span(emitter, ear, is_3d), is_3d);
             if let Ok((mut transform, tag)) = voice_transforms.get_mut(voice.entity) {
                 debug_assert_eq!(tag.0, *id);
                 transform.translation = apparent(emitter, ear, voice.bend_dir, voice.bend, is_3d);
             }
         }
-        // Once the file is in, the voice gets its own effect chain and
-        // starts. Until then it holds no sink and costs nothing.
+        // Only a loaded voice with a complete spatial binding reaches the mixer.
         if let Some(handle) = &voice.pending
             && let Some(file) = loaded.get(handle)
             && let Some(fx_assets) = fx_assets.as_mut()
@@ -862,26 +1023,15 @@ pub fn maintain_voices(
                     ..PlaybackSettings::ONCE
                 },
             ));
-            if let Some(live) = sound.voices.get_mut(id) {
-                live.pending = None;
-            }
+            voice.pending = None;
         }
         if let Ok(mut sink) = sinks.get_mut(voice.entity) {
             sink.set_volume(Volume::Linear(gain.max(0.0)));
             sink.set_speed(voice.pitch);
-            if sink.empty() {
-                reap.push(*id);
-            }
         } else if let Ok(mut sink) = spatial_sinks.get_mut(voice.entity) {
             sink.set_volume(Volume::Linear(gain.max(0.0)));
             sink.set_speed(voice.pitch);
-            if sink.empty() {
-                reap.push(*id);
-            }
         }
-    }
-    for id in reap {
-        sound.drop_voice(&mut commands, id);
     }
 }
 
@@ -890,6 +1040,10 @@ mod tests {
     use super::*;
     use crate::engine::InsertEngine;
     use blockloom_core::scene::Mode;
+
+    mod pressure;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    mod targets;
 
     fn app() -> App {
         // Asset loads run on the IO pool, which the test harness sets up the
@@ -1036,7 +1190,12 @@ mod tests {
             .resource_mut::<SoundState>()
             .reset(SoundMixer::default(), scape);
         app.world_mut().non_send_mut::<Engine>().running = true;
-        app.add_systems(Update, (drive_soundscape, apply_sound_effects).chain());
+        app.init_asset::<FxSource>();
+        pressure::warm(&mut app, "assets/sounds/kick.wav");
+        app.add_systems(
+            Update,
+            (drive_soundscape, apply_sound_effects, maintain_voices).chain(),
+        );
 
         app.update();
         assert_eq!(
@@ -1094,7 +1253,13 @@ mod tests {
     #[test]
     fn set_reverb_and_underwater_muffle_land_in_the_state() {
         let mut app = app();
-        app.add_systems(Update, apply_sound_effects);
+        app.init_resource::<Time<Real>>();
+        app.world_mut()
+            .resource_mut::<SoundState>()
+            .soundscape
+            .reverb_buses
+            .clear();
+        app.add_systems(Update, (apply_sound_effects, drive_soundscape).chain());
         {
             let mut fx = app.world_mut().resource_mut::<PendingEffects>();
             fx.0.push(Effect::SetReverb {
@@ -1108,6 +1273,9 @@ mod tests {
         app.update();
         let sound = app.world().resource::<SoundState>();
         assert!(sound.reverb_override.is_some_and(|r| r.decay > 3.0));
+        for (bus, room) in SoundBus::ALL.iter().zip(&sound.acoustics) {
+            assert_eq!(!room.reverb.is_off(), *bus == SoundBus::Sfx);
+        }
         assert_eq!(sound.soundscape.underwater.buses, vec![SoundBus::Music]);
     }
 }

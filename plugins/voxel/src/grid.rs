@@ -29,6 +29,11 @@ pub type Cells = crate::section::Packed;
 /// Cubic graph pages kept for cells read before their page loads; an air
 /// page is kept as an empty buffer, so a tall sky costs almost nothing.
 const GRAPH_PAGES: usize = 1024;
+/// Width of a narrow graph query, one full section high.
+const AIR_WIDTH: i32 = 8;
+const AIR_TILES: usize = GRAPH_PAGES * (SECTION / AIR_WIDTH).pow(2) as usize;
+/// Leave room for graph sampling beyond the outermost cells.
+const PLAY_LIMIT: i32 = 1 << 30;
 /// The highest block of each column of a section, along x then z.
 type Tops = std::sync::Arc<Vec<Option<i32>>>;
 /// How far under a graph world's top `height_at` looks for ground.
@@ -227,6 +232,8 @@ pub struct Grid {
     graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
     /// Recent cubic pages, for cells read before their page is resident.
     graph_pages: Mutex<BTreeMap<SectionAddress, std::sync::Arc<Vec<Block>>>>,
+    /// Occupied heights by the first cell of a narrow column tile.
+    graph_occupied: Mutex<BTreeMap<[i32; 3], u32>>,
     /// Tops of what the graph puts above Highlands land, a section across.
     graph_tops: Mutex<BTreeMap<[i32; 2], Tops>>,
     /// Registry block names to ids for infinite sampling.
@@ -312,6 +319,7 @@ impl Grid {
             worldgen: None,
             graph: None,
             graph_pages: Mutex::new(BTreeMap::new()),
+            graph_occupied: Mutex::new(BTreeMap::new()),
             graph_tops: Mutex::new(BTreeMap::new()),
             block_ids: BTreeMap::new(),
             columns: Mutex::new(BTreeMap::new()),
@@ -362,8 +370,10 @@ impl Grid {
     // Keep the snapshot extent stable. Procedural pages are addressed independently.
     pub(crate) fn play_bounds(&self) -> ([i32; 3], [i32; 3]) {
         if self.endless() {
-            const LIMIT: i32 = 1 << 30;
-            ([-LIMIT, 0, -LIMIT], [LIMIT, self.size[1], LIMIT])
+            (
+                [-PLAY_LIMIT, 0, -PLAY_LIMIT],
+                [PLAY_LIMIT, self.size[1], PLAY_LIMIT],
+            )
         } else {
             (self.min, self.max())
         }
@@ -1692,11 +1702,17 @@ impl Grid {
     /// The graph's cubic page for a section: section `[x, y, z]` is page
     /// `[x, y, z]`, below zero as much as above.
     fn graph_page(&self, chunk: SectionAddress) -> Option<std::sync::Arc<Vec<Block>>> {
+        self.cached_graph_page(chunk)
+            .or_else(|| self.generate_graph_page(chunk))
+    }
+
+    fn cached_graph_page(&self, chunk: SectionAddress) -> Option<std::sync::Arc<Vec<Block>>> {
+        self.graph_pages.lock().unwrap().get(&chunk).cloned()
+    }
+
+    fn generate_graph_page(&self, chunk: SectionAddress) -> Option<std::sync::Arc<Vec<Block>>> {
         let graph = self.graph.as_ref()?;
         let (_, seed) = self.generator.as_ref()?;
-        if let Some(page) = self.graph_pages.lock().unwrap().get(&chunk) {
-            return Some(page.clone());
-        }
         // A graph that cannot make pages was refused when it was loaded.
         let blocks = graph
             .page(crate::worldgen::seed32(*seed), chunk)
@@ -1800,6 +1816,7 @@ impl Grid {
     pub fn set_graph(&mut self, graph: std::sync::Arc<crate::graphgen::Graph>) {
         self.graph = Some(graph);
         self.graph_pages.get_mut().unwrap().clear();
+        self.graph_occupied.get_mut().unwrap().clear();
         self.graph_tops.get_mut().unwrap().clear();
     }
 
@@ -2231,6 +2248,7 @@ impl Grid {
         self.worldgen = None;
         self.graph = None;
         self.graph_pages.get_mut().unwrap().clear();
+        self.graph_occupied.get_mut().unwrap().clear();
         self.graph_tops.get_mut().unwrap().clear();
         self.block_ids.clear();
         self.columns.get_mut().unwrap().clear();
@@ -2481,6 +2499,39 @@ impl Grid {
         Some(generated.min(edited).min(i64::from(top) + 1) as i32)
     }
 
+    /// Check a small footprint without generating all 1024 columns of its page.
+    fn graph_tile_is_air(&self, a: [i32; 3], b: [i32; 3]) -> bool {
+        let origin = |[x, y, z]: [i32; 3]| {
+            [
+                x - x.rem_euclid(AIR_WIDTH),
+                y - y.rem_euclid(SECTION),
+                z - z.rem_euclid(AIR_WIDTH),
+            ]
+        };
+        let tile @ [_, y, _] = origin(a);
+        if tile != origin(b) || tile.iter().any(|v| !(-PLAY_LIMIT..PLAY_LIMIT).contains(v)) {
+            return false;
+        }
+        let clear = |mask: u32| (a[1]..=b[1]).all(|h| mask & (1 << (h - y)) == 0);
+        if let Some(&mask) = self.graph_occupied.lock().unwrap().get(&tile) {
+            return clear(mask);
+        }
+        let (Some(graph), Some(seed)) = (&self.graph, self.seed()) else {
+            return false;
+        };
+        let mask = graph.occupied_heights(crate::worldgen::seed32(seed), tile, AIR_WIDTH);
+        let mut tiles = self.graph_occupied.lock().unwrap();
+        if tiles.len() >= AIR_TILES {
+            let cold = *tiles
+                .keys()
+                .find(|key| (0..3).any(|i| key[i].abs_diff(tile[i]) > 2 * SECTION as u32))
+                .unwrap();
+            tiles.remove(&cold);
+        }
+        tiles.insert(tile, mask);
+        clear(mask)
+    }
+
     /// Whether an infinite world generates nothing but air in `lo..=hi`, for
     /// skipping work in the open sky. Edits are not looked at.
     pub fn generates_air(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
@@ -2496,14 +2547,20 @@ impl Grid {
         (low[0]..=high[0]).all(|x| {
             (low[1]..=high[1]).all(|y| {
                 (low[2]..=high[2]).all(|z| {
-                    let base = [x, y, z].map(|c| c * SECTION);
-                    let Some(page) = self.graph_page([x, y, z]).filter(|p| !p.is_empty()) else {
+                    let chunk = [x, y, z];
+                    let base = chunk.map(|c| c * SECTION);
+                    let a = [0, 1, 2].map(|k| lo[k].max(base[k]));
+                    let b = [0, 1, 2].map(|k| hi[k].min(base[k] + (SECTION - 1)));
+                    // A collision box can be clear even when its page contains terrain.
+                    let page = self.cached_graph_page(chunk).or_else(|| {
+                        if self.graph_tile_is_air(a, b) {
+                            return None;
+                        }
+                        self.generate_graph_page(chunk)
+                    });
+                    let Some(page) = page.filter(|p| !p.is_empty()) else {
                         return true;
                     };
-                    let [a, b] = [
-                        [0, 1, 2].map(|k| (lo[k] - base[k]).max(0)),
-                        [0, 1, 2].map(|k| (hi[k] - base[k]).min(SECTION - 1)),
-                    ];
                     (a[2]..=b[2]).all(|z| {
                         (a[1]..=b[1]).all(|y| (a[0]..=b[0]).all(|x| page[local([x, y, z])] == 0))
                     })
@@ -2819,6 +2876,65 @@ mod tests {
         );
         // One 17-cell row per face page: the face and its far edge.
         assert_eq!(columns.len(), 2 * 17, "of {before} columns before");
+    }
+
+    #[test]
+    fn air_queries_skip_clear_parts_of_mixed_pages_but_find_structures_and_ground() {
+        const LAND: &str = r#"{
+          "version": 2, "transition": 0, "climate": {"temperature": 0, "moisture": 0},
+          "biomes": [{"name": "flat", "terrain": {"type": "less", "inputs": [{"type": "y"}, -8]},
+            "materials": {"type": "solidity", "solid": "stone"}}],
+          "structures": [{"name": "marker", "points": [[-1, 0]], "y": [-2, -2],
+            "pieces": [{"type": "box", "from": [0, 0, 0], "to": [0, 0, 0], "material": "stone"}]}]
+        }"#;
+        let graph = crate::graphgen::parse(LAND, 5, &|_| Ok(1)).unwrap();
+        let mut grid = Grid::with_bounds([-64; 3], [128; 3]);
+        grid.stream("graph", 5);
+        grid.set_graph(std::sync::Arc::new(graph));
+        // Four pages below zero all contain ground below the query.
+        assert!(grid.generates_air([-4, -8, -4], [3, -3, 3]));
+        assert!(grid.cached_graph_pages().is_empty());
+        assert_eq!(grid.graph_occupied.lock().unwrap().len(), 4);
+        // The marker shares a height with this empty cell but lies outside the box.
+        assert!(grid.generates_air([-2, -2, 0], [-2, -2, 0]));
+        for (a, b, air) in [
+            ([-4, -8, -4], [-1, -2, 0], false),
+            ([-1, -2, 0], [0, 0, 0], false),
+            ([-4, -8, -4], [3, -3, 3], true),
+            ([-4, -9, -4], [3, -3, 3], false),
+            ([0, -8, 0], [3, 3, 3], true),
+        ] {
+            assert_eq!(grid.generates_air(a, b), air, "{a:?} to {b:?}");
+            let generated = (a[2]..=b[2])
+                .all(|z| (a[1]..=b[1]).all(|y| (a[0]..=b[0]).all(|x| grid.get([x, y, z]) == 0)));
+            assert_eq!(air, generated);
+        }
+        // Callers account for edits separately.
+        assert!(grid.set([-1, -2, 0], 0));
+        assert!(grid.set([0, -1, 0], 1));
+        assert!(!grid.generates_air([-1, -2, 0], [-1, -2, 0]));
+        assert!(grid.generates_air([0, -1, 0], [0, -1, 0]));
+    }
+
+    #[test]
+    fn air_tiles_follow_the_graph_and_stream() {
+        let graph = |density| {
+            let text = format!(
+                r#"{{"biomes":[{{"name":"all","terrain":{density},"materials":{{"type":"solidity","solid":"stone"}}}}]}}"#
+            );
+            std::sync::Arc::new(crate::graphgen::parse(&text, 7, &|_| Ok(1)).unwrap())
+        };
+        let mut grid = Grid::new([64; 3]);
+        grid.stream("graph", 7);
+        grid.set_graph(graph(0));
+        assert!(grid.generates_air([0; 3], [7, 31, 7]));
+        assert!(grid.generates_air([0, 31, 0], [7, 39, 7]));
+        assert_eq!(grid.graph_occupied.lock().unwrap().len(), 2);
+        grid.set_graph(graph(1));
+        assert!(!grid.generates_air([0, 31, 0], [7, 31, 7]));
+        grid.stream("graph", 8);
+        assert!(grid.graph_occupied.lock().unwrap().is_empty());
+        assert!(!grid.generates_air([0; 3], [7; 3]));
     }
 
     #[test]

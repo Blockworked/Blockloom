@@ -130,6 +130,12 @@ fn add_verbs(config: &mut Config, registry: &Registry) {
 pub fn config(registry: &Registry, doc: &Document, three_d: bool) -> Config {
     let mut config = CATALOG.palette.clone();
     #[cfg(target_arch = "wasm32")]
+    for section in &mut config.sections {
+        section
+            .items
+            .retain(|name| !matches!(name.as_str(), "SetScoreIntensity" | "MuffleUnderwater"));
+    }
+    #[cfg(target_arch = "wasm32")]
     if let Some(index) = config.sections.iter().position(|s| s.title == "Players") {
         let mut players = config.sections.remove(index);
         players.title = "Multiplayer".into();

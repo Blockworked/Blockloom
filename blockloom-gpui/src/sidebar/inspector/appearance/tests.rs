@@ -215,3 +215,84 @@ fn queued_component_edits_use_current_project_history_and_reject_stale_scope() {
     assert_eq!(current("Look")["shape"], "Circle");
     backend.shutdown();
 }
+
+#[test]
+fn gait_steps_use_project_audio_and_remain_editable_after_reordering() {
+    let project = blockloom_core::physics::sample::build(
+        "third-person",
+        "Runner",
+        blockloom_core::scene::Mode::ThreeD,
+    )
+    .unwrap();
+    let spec = project
+        .actors
+        .iter()
+        .find_map(|a| a.components.animation())
+        .unwrap();
+    let mut source = json!(spec);
+    let state = &source["states"][0];
+    assert!(super::gait::can_add(state));
+    assert!(!super::gait::can_add(&source["states"][1]));
+    let add = |source: &Value, file: &str| patch("Animation", source, "gait/0/add", &json!(file));
+    for bad in ["../bad.wav", "assets/picture.png", "/tmp/boot.wav", ""] {
+        assert!(add(&source, bad).is_err());
+    }
+    let file = "assets/sounds/boot, 1.wav";
+    source = add(&source, file).unwrap();
+    source = add(&source, file).unwrap();
+    let cues = &source["states"][0]["blend"]["gait_sounds"];
+    assert_eq!(cues[0]["phase"], 0.);
+    // The bundled walk and run put the second foot down at different phases.
+    assert!((0.507..0.508).contains(&cues[1]["phase"].as_f64().unwrap()));
+    assert_ne!(cues[0]["id"], cues[1]["id"]);
+    let first = cues[0]["id"].as_str().unwrap().to_owned();
+    let phase = format!("gait/0/phase/{first}");
+    let sound = format!("gait/0/sound/{first}");
+    let form = form::build(Tab::States, &source, 0, true);
+    assert_eq!(form.value[&sound], file);
+    assert_eq!(form.value[&phase], 0.);
+    assert!(patch("Animation", &source, &phase, &json!(1.)).is_err());
+    source = patch("Animation", &source, &phase, &json!(0.75)).unwrap();
+    source = patch("Animation", &source, &sound, &json!("assets/right.ogg")).unwrap();
+    let cues = &source["states"][0]["blend"]["gait_sounds"];
+    assert_eq!(cues[1]["phase"], 0.75);
+    assert_eq!(cues[1]["sound"], "assets/right.ogg");
+    assert_eq!(cues[0]["sound"], file);
+    source = patch("Animation", &source, &sound, &json!("")).unwrap();
+    assert_eq!(
+        source["states"][0]["blend"]["gait_sounds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(patch("Animation", &source, &phase, &json!(0.)).is_err());
+}
+
+#[test]
+fn gait_warns_only_about_a_marker_playing_the_same_step_file() {
+    let mut state = json!({
+        "selected_actor": "runner",
+        "project": {"actors": [{"id":"runner","strands":[{"instructions":[
+            {"type":"WhenAnimationMarker","marker":"step"},
+            {"type":"If","body":[{"type":"PlaySoundAt","sound":{"kind":"Text","value":"assets/boot.wav"}}]}
+        ]}]}]}
+    });
+    let spec = json!({
+        "clips":[{"name":"walk","markers":[{"frame":4,"name":"step"}]}],
+        "states":[{"name":"move","blend":{"points":[{"clip":"walk"}],"gait_sounds":[
+            {"id":"left","phase":0,"sound":"assets/boot.wav"}
+        ]}}]
+    });
+    assert_eq!(super::gait::overlaps(&state, &spec), [0]);
+    for trigger in ["", "Step", "  STEP "] {
+        state["project"]["actors"][0]["strands"][0]["instructions"][0]["marker"] = json!(trigger);
+        assert_eq!(super::gait::overlaps(&state, &spec), [0]);
+    }
+    state["project"]["actors"][0]["strands"][0]["instructions"][0]["marker"] = json!("jump");
+    assert!(super::gait::overlaps(&state, &spec).is_empty());
+    let body = &mut state["project"]["actors"][0]["strands"][0]["instructions"];
+    body[0]["marker"] = json!("step");
+    body[1]["body"][0]["sound"]["value"] = json!("assets/clink.wav");
+    assert!(super::gait::overlaps(&state, &spec).is_empty());
+}

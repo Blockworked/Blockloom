@@ -1,0 +1,170 @@
+--- a/src/audio_output.rs
++++ b/src/audio_output.rs
+@@ -139,12 +139,26 @@
+                 (right_ear * scale).into(),
+             );
+ 
++            // The mixer can prefetch during append. Apply initial controls first.
++            let mut sink = SpatialAudioSink::new(sink);
++
++            if settings.muted {
++                sink.mute();
++            }
++
++            sink.set_speed(settings.speed);
++            sink.set_volume(settings.volume * global_volume.volume);
++
++            if settings.paused {
++                sink.pause();
++            }
++
+             let decoder = audio_source.decoder();
+ 
+             match settings.mode {
+                 PlaybackMode::Loop => match (settings.start_position, settings.duration) {
+                     // custom start position and duration
+-                    (Some(start_position), Some(duration)) => sink.append(
++                    (Some(start_position), Some(duration)) => sink.sink.append(
+                         decoder
+                             .skip_duration(start_position)
+                             .take_duration(duration)
+@@ -153,47 +167,34 @@
+ 
+                     // custom start position
+                     (Some(start_position), None) => {
+-                        sink.append(decoder.skip_duration(start_position).repeat_infinite());
++                        sink.sink.append(decoder.skip_duration(start_position).repeat_infinite());
+                     }
+ 
+                     // custom duration
+                     (None, Some(duration)) => {
+-                        sink.append(decoder.take_duration(duration).repeat_infinite());
++                        sink.sink.append(decoder.take_duration(duration).repeat_infinite());
+                     }
+ 
+                     // full clip
+-                    (None, None) => sink.append(decoder.repeat_infinite()),
++                    (None, None) => sink.sink.append(decoder.repeat_infinite()),
+                 },
+                 PlaybackMode::Once | PlaybackMode::Despawn | PlaybackMode::Remove => {
+                     match (settings.start_position, settings.duration) {
+-                        (Some(start_position), Some(duration)) => sink.append(
++                        (Some(start_position), Some(duration)) => sink.sink.append(
+                             decoder
+                                 .skip_duration(start_position)
+                                 .take_duration(duration),
+                         ),
+ 
+                         (Some(start_position), None) => {
+-                            sink.append(decoder.skip_duration(start_position));
++                            sink.sink.append(decoder.skip_duration(start_position));
+                         }
+ 
+-                        (None, Some(duration)) => sink.append(decoder.take_duration(duration)),
+-
+-                        (None, None) => sink.append(decoder),
++                        (None, Some(duration)) => sink.sink.append(decoder.take_duration(duration)),
++
++                        (None, None) => sink.sink.append(decoder),
+                     }
+                 }
+-            }
+-
+-            let mut sink = SpatialAudioSink::new(sink);
+-
+-            if settings.muted {
+-                sink.mute();
+-            }
+-
+-            sink.set_speed(settings.speed);
+-            sink.set_volume(settings.volume * global_volume.volume);
+-
+-            if settings.paused {
+-                sink.pause();
+             }
+ 
+             match settings.mode {
+@@ -209,12 +210,26 @@
+             };
+         } else {
+             let sink = Player::connect_new(mixer);
++            // The mixer can prefetch during append. Apply initial controls first.
++            let mut sink = AudioSink::new(sink);
++
++            if settings.muted {
++                sink.mute();
++            }
++
++            sink.set_speed(settings.speed);
++            sink.set_volume(settings.volume * global_volume.volume);
++
++            if settings.paused {
++                sink.pause();
++            }
++
+             let decoder = audio_source.decoder();
+ 
+             match settings.mode {
+                 PlaybackMode::Loop => match (settings.start_position, settings.duration) {
+                     // custom start position and duration
+-                    (Some(start_position), Some(duration)) => sink.append(
++                    (Some(start_position), Some(duration)) => sink.sink.append(
+                         decoder
+                             .skip_duration(start_position)
+                             .take_duration(duration)
+@@ -223,47 +238,34 @@
+ 
+                     // custom start position
+                     (Some(start_position), None) => {
+-                        sink.append(decoder.skip_duration(start_position).repeat_infinite());
++                        sink.sink.append(decoder.skip_duration(start_position).repeat_infinite());
+                     }
+ 
+                     // custom duration
+                     (None, Some(duration)) => {
+-                        sink.append(decoder.take_duration(duration).repeat_infinite());
++                        sink.sink.append(decoder.take_duration(duration).repeat_infinite());
+                     }
+ 
+                     // full clip
+-                    (None, None) => sink.append(decoder.repeat_infinite()),
++                    (None, None) => sink.sink.append(decoder.repeat_infinite()),
+                 },
+                 PlaybackMode::Once | PlaybackMode::Despawn | PlaybackMode::Remove => {
+                     match (settings.start_position, settings.duration) {
+-                        (Some(start_position), Some(duration)) => sink.append(
++                        (Some(start_position), Some(duration)) => sink.sink.append(
+                             decoder
+                                 .skip_duration(start_position)
+                                 .take_duration(duration),
+                         ),
+ 
+                         (Some(start_position), None) => {
+-                            sink.append(decoder.skip_duration(start_position));
++                            sink.sink.append(decoder.skip_duration(start_position));
+                         }
+ 
+-                        (None, Some(duration)) => sink.append(decoder.take_duration(duration)),
+-
+-                        (None, None) => sink.append(decoder),
++                        (None, Some(duration)) => sink.sink.append(decoder.take_duration(duration)),
++
++                        (None, None) => sink.sink.append(decoder),
+                     }
+                 }
+-            }
+-
+-            let mut sink = AudioSink::new(sink);
+-
+-            if settings.muted {
+-                sink.mute();
+-            }
+-
+-            sink.set_speed(settings.speed);
+-            sink.set_volume(settings.volume * global_volume.volume);
+-
+-            if settings.paused {
+-                sink.pause();
+             }
+ 
+             match settings.mode {

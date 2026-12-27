@@ -4,7 +4,7 @@ use crate::world::WorldCamera;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::visibility::VisibleEntities;
-use bevy::camera::{CameraOutputMode, CameraUpdateSystems, RenderTarget};
+use bevy::camera::{CameraMainTextureUsages, CameraOutputMode, CameraUpdateSystems, RenderTarget};
 use bevy::core_pipeline::blit::{BlitPipeline, init_blit_pipeline};
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::platform::hash::FixedHasher;
@@ -13,7 +13,7 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d};
 use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, FilterMode, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, TextureSampleType,
+    SamplerDescriptor, ShaderStages, TextureSampleType, TextureUsages,
 };
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::render::sync_world::RenderEntity;
@@ -23,6 +23,9 @@ use bevy::ui::IsDefaultUiCamera;
 pub use blockloom_core::quality::DrawCost;
 use blockloom_core::quality::{Budget, Controller, GeometryController, Settings, Upscaler};
 use std::collections::HashMap;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod mobile;
 
 #[derive(Resource)]
 pub struct Scaling {
@@ -149,6 +152,10 @@ pub fn register(app: &mut App) {
         )
         .add_systems(Last, measure_draws);
     scale_drawing(app);
+    #[cfg(target_arch = "wasm32")]
+    if mobile::high_dpi_touch() {
+        app.add_systems(PreUpdate, mobile::adapt.after(feedback));
+    }
 }
 
 /// Composite the interface at native resolution after the scaled scene, in
@@ -276,6 +283,8 @@ fn configure_ui_camera(
     } else if native {
         let mut overlay = commands.spawn((
             NativeUiCamera,
+            // Bevy shares main textures by target, format, usage and MSAA, ignoring size.
+            CameraMainTextureUsages::default().with(TextureUsages::COPY_DST),
             Camera {
                 order: world_camera.order.saturating_add(1),
                 clear_color: ClearColorConfig::Custom(Color::NONE),
@@ -1179,6 +1188,81 @@ mod tests {
     }
 
     #[test]
+    fn scaling_follows_deferred_camera_extraction_and_skips_subviews() {
+        use bevy::ecs::schedule::{ScheduleBuildSettings, ScheduleLabel};
+        use bevy::render::{MainWorld, view::RetainedViewEntity};
+
+        let mut render = World::new();
+        let mut main = MainWorld::default();
+        main.init_resource::<Scaling>();
+        let ids = [render.spawn_empty().id(), render.spawn_empty().id()];
+        for id in ids {
+            main.spawn((WorldCamera, RenderEntity::from(id)));
+        }
+        render.insert_resource(main);
+        let native = UVec2::new(960, 1701);
+        let extract = move |mut commands: Commands| {
+            for id in ids {
+                commands.entity(id).insert((
+                    ExtractedCamera {
+                        target: None,
+                        physical_target_size: Some(native),
+                        physical_viewport_size: Some(native),
+                        viewport: (id == ids[1]).then(default),
+                        schedule: bevy::app::Main.intern(),
+                        order: 0,
+                        output_mode: default(),
+                        msaa_writeback: default(),
+                        clear_color: default(),
+                        sorted_camera_index_for_target: 0,
+                        exposure: 1.0,
+                        hdr: false,
+                    },
+                    ExtractedView {
+                        retained_view_entity: RetainedViewEntity::new(id.into(), None, 0),
+                        clip_from_view: Mat4::IDENTITY,
+                        world_from_view: default(),
+                        clip_from_world: None,
+                        target_format: bevy::render::render_resource::TextureFormat::Rgba16Float,
+                        viewport: UVec4::new(0, 0, native.x, native.y),
+                        color_grading: default(),
+                        invert_culling: false,
+                    },
+                ));
+            }
+        };
+        let mut schedule = Schedule::new(ExtractSchedule);
+        schedule.set_build_settings(ScheduleBuildSettings {
+            auto_insert_apply_deferred: false,
+            ..default()
+        });
+        schedule.set_apply_final_deferred(false);
+        schedule.add_systems((extract, extract_scale).chain());
+        let mut resize = Schedule::default();
+        resize.add_systems(scale_views);
+        for (scale, expected) in [
+            (0.75, UVec2::new(720, 1276)),
+            (0.5, UVec2::new(480, 851)),
+            (1.0, native),
+        ] {
+            render
+                .resource_mut::<MainWorld>()
+                .resource_mut::<Scaling>()
+                .controller
+                .scale = scale;
+            schedule.run(&mut render);
+            schedule.apply_deferred(&mut render);
+            resize.run(&mut render);
+            for (id, size) in ids.into_iter().zip([expected, native]) {
+                let camera = render.get::<ExtractedCamera>(id).unwrap();
+                assert_eq!(camera.physical_target_size, Some(size));
+                assert_eq!(camera.physical_viewport_size, Some(size));
+                assert_eq!(render.get::<ExtractedView>(id).unwrap().viewport.zw(), size);
+            }
+        }
+    }
+
+    #[test]
     fn native_ui_tracks_output_and_returns_to_the_world_for_hdr_or_native_scale() {
         for three_d in [false, true] {
             let mut app = App::new();
@@ -1213,6 +1297,8 @@ mod tests {
                 .unwrap();
             assert!(app.world().get::<IsDefaultUiCamera>(overlay).is_some());
             assert!(app.world().get::<IsDefaultUiCamera>(world).is_none());
+            let usages = |id| app.world().get::<CameraMainTextureUsages>(id).unwrap().0;
+            assert_ne!(usages(world), usages(overlay));
             assert_eq!(
                 app.world().get::<RenderLayers>(overlay).unwrap(),
                 &RenderLayers::none()

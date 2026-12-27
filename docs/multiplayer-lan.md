@@ -160,7 +160,7 @@ reads as released. `when player joins`/`when player leaves` fire on the host
 with the player number (2 and up), and `player count`/`player connected?`
 read the seats. Scripts don't see these events yet.
 
-Players in VR (schema 8) also send their headset: the newest input frame carries
+Players in VR (schema 9) also send their headset: the newest input frame carries
 its head, hands, grips and sticks (at most 160 bytes, not repeated for older
 ticks). The host sends everyone's back as a datagram each tick (frame 9) with
 where each player's room stands, and what every hand holds in the reliable

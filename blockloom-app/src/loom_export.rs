@@ -159,6 +159,59 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         if let Err(reason) = web_navigation(&scene.world.navigation) {
             errors.push(format!("{name}: {reason}"));
         }
+        if scene.world.soundscape.score.is_some() {
+            errors.push(format!(
+                "{name}: adaptive scores need desktop Play: clear the score before exporting to Loom"
+            ));
+            expected["soundscape"]["score"] = doc["world"]["soundscape"]["score"].clone();
+        }
+        let scene_sound = &scene.world.soundscape;
+        let mut checked_room = scene_sound.reverb;
+        checked_room.normalize();
+        let buses = &scene_sound.reverb_buses;
+        if scene_sound.reverb != checked_room {
+            errors.push(format!(
+                "{name}: invalid room settings: choose a reverb preset"
+            ));
+        } else if buses.len() > blockloom_core::sound::SoundBus::ALL.len()
+            || buses
+                .iter()
+                .enumerate()
+                .any(|(i, bus)| buses[..i].contains(bus))
+        {
+            errors.push(format!(
+                "{name}: duplicate reverb routes: pick each bus once"
+            ));
+        } else {
+            for key in ["reverb", "reverb_buses"] {
+                expected["soundscape"][key] = doc["world"]["soundscape"][key].clone();
+            }
+        }
+        if scene_sound.strict_emitters {
+            expected["soundscape"]["strict_emitters"] = json!(true);
+        }
+        if three {
+            if !scene.world.soundscape.hearing.is_empty() {
+                match sounds::hearing(&scene.world.soundscape.hearing, &mut sound_names) {
+                    Ok(rules) => {
+                        doc["world"]["soundscape"]["hearing"] = rules.clone();
+                        expected["soundscape"]["hearing"] = rules;
+                    }
+                    Err(reason) => errors.push(format!("{name}: {reason}")),
+                }
+            }
+            let occlusion = scene.world.soundscape.occlusion;
+            let mut checked = occlusion;
+            checked.normalize();
+            if occlusion == checked {
+                expected["soundscape"]["occlusion"] =
+                    doc["world"]["soundscape"]["occlusion"].clone();
+            } else {
+                errors.push(format!(
+                    "{name}: invalid sound occlusion: use 1 to 16 walls and gains from 0 to 1"
+                ));
+            }
+        }
         if let Err(reason) = web_speech_bubble(&scene.world.speech_bubble) {
             errors.push(format!("{name}: {reason}"));
         }
@@ -878,6 +931,19 @@ fn convert_actor(
             | "CharacterMotor"
             | "Joint"
             | "Constraint" => {}
+            "Animation"
+                if part["animation"]["states"]
+                    .as_array()
+                    .is_some_and(|states| {
+                        states.iter().any(|state| {
+                            state["blend"]["gait_sounds"]
+                                .as_array()
+                                .is_some_and(|cues| !cues.is_empty())
+                        })
+                    }) =>
+            {
+                return Err("Loom cannot play stride-based footsteps yet: clear the step files in Appearance > States or use a playable Web build".into());
+            }
             "Render" | "Animation" | "Conveyor" | "Parent" => {}
             "Script" => scripts::embed(part, root, images)?,
             "Body" => {
@@ -991,7 +1057,7 @@ fn convert_actor(
         if visual["animation"] != "" && !clips.iter().any(|c| c["name"] == visual["animation"]) {
             return Err("Select an animation present in the model".into());
         }
-        if let Some(spec) = parts.iter().find_map(|part| part.get("animation")) {
+        if let Some(spec) = parts.iter_mut().find_map(|part| part.get_mut("animation")) {
             // Loom plays a model's clips; motion with no clip would be lost.
             let ik = &spec["ik"];
             if ["tail", "left_wing", "right_wing"]
@@ -1004,6 +1070,11 @@ fn convert_actor(
                     "Loom can't play a tail, walk, flight or lean with no clip yet: remove them from the animation's IK"
                         .into(),
                 );
+            }
+            // The web IK schema has no tail controls. A real tail was rejected above.
+            if let Some(ik) = spec.get_mut("ik").and_then(Value::as_object_mut) {
+                ik.remove("tail_sway");
+                ik.remove("tail_wag");
             }
             if let Some(rag) = spec.get("ragdoll") {
                 let names = mesh["skeleton"]["names"]
@@ -1656,7 +1727,7 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted SetPrecipitation StrikeLightning SetLightningRate PuffSmoke SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const BLOCKS: &str = "WhenStarted SetPrecipitation StrikeLightning SetLightningRate PuffSmoke SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound StopEmitterSound RetuneEmitterSound SetReverb SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
 const REPORTERS: &str = "TimeOfDay CurrentWeather IsNight SunElevation Atmosphere ActorLocalPosition MyLocalPosition MyParent IsClone NewActor TouchCount TouchX TouchY LightLevel QueryNumber QueryText RayHit RayDistance AngularVelocity JointNumber ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 /// The `set [look] to` dials the web player follows: the 2D camera's.
@@ -1680,7 +1751,19 @@ fn uses_block(v: &Value, kind: &str) -> bool {
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {
         Value::Object(map) => {
-            if let Some(kind) = v["kind"]["type"].as_str()
+            if v["kind"]["type"] == "SetReverb" {
+                let preset = v["kind"]["preset"].as_str().unwrap_or_default();
+                if blockloom_core::soundscape::ReverbSpec::preset(preset).is_none() {
+                    errors.push(format!(
+                        "{at}: unknown reverb preset {preset}: choose an existing room"
+                    ));
+                }
+            }
+            if v["kind"]["type"] == "SetScoreIntensity" {
+                errors.push(format!(
+                    "{at}: SetScoreIntensity needs desktop Play: remove this block before exporting to Loom"
+                ));
+            } else if let Some(kind) = v["kind"]["type"].as_str()
                 && !BLOCKS.split_whitespace().any(|k| k == kind)
                 && !(kind == "Verb"
                     && matches!(

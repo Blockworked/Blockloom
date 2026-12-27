@@ -781,16 +781,23 @@ pub fn value_slot_mut(kind: &mut InstructionKind, field: FieldId) -> Option<&mut
         (K::PlaySound { sound, .. }, F::SoundAsset)
         | (K::PlaySoundAt { sound, .. }, F::SoundAsset)
         | (K::StopSound { sound }, F::SoundAsset)
+        | (K::StopEmitterSound { sound, .. }, F::SoundAsset)
+        | (K::RetuneEmitterSound { sound, .. }, F::SoundAsset)
         | (K::SetSoundVolume { sound, .. }, F::SoundAsset)
         | (K::SetSoundPitch { sound, .. }, F::SoundAsset) => Some(sound),
         (K::PlaySound { volume, .. }, F::SoundVolume)
         | (K::PlaySoundAt { volume, .. }, F::SoundVolume)
         | (K::SetSoundVolume { volume, .. }, F::SoundVolume)
+        | (K::SetScoreIntensity { intensity: volume }, F::SoundVolume)
         | (K::SetBusVolume { volume, .. }, F::SoundVolume) => Some(volume),
         (K::PlaySound { pitch, .. }, F::SoundPitch)
         | (K::PlaySoundAt { pitch, .. }, F::SoundPitch)
         | (K::SetSoundPitch { pitch, .. }, F::SoundPitch) => Some(pitch),
-        (K::PlaySoundAt { target, .. }, F::SoundTarget) => Some(target),
+        (K::RetuneEmitterSound { volume, .. }, F::SoundVolume) => Some(volume),
+        (K::RetuneEmitterSound { pitch, .. }, F::SoundPitch) => Some(pitch),
+        (K::StopEmitterSound { target, .. }, F::SoundTarget)
+        | (K::RetuneEmitterSound { target, .. }, F::SoundTarget)
+        | (K::PlaySoundAt { target, .. }, F::SoundTarget) => Some(target),
         (K::SetComponentField { value, .. }, F::ComponentFieldValue) => Some(value),
         (K::SetParent { parent }, F::ParentTarget) => Some(parent),
         (K::CreateActor { name, .. }, F::NewActorName) => Some(name),

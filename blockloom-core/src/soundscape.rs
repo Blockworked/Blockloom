@@ -487,8 +487,20 @@ impl Acoustics {
 }
 
 /// The saved soundscape rules.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, Schema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Soundscape {
+    /// A pair of synchronized WAV stems for the desktop player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<crate::score::Score>,
+    /// Reject a positional cue when its actor no longer exists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_emitters: bool,
+    /// Let stable, recorded room responses finish after natural source EOF.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finish_room_echo: bool,
+    /// Allow a ready weather layer to take a silent weather slot at the cap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prioritize_audible_weather: bool,
     #[serde(default)]
     pub weather: Vec<WeatherLoop>,
     #[serde(default)]
@@ -506,11 +518,44 @@ pub struct Soundscape {
     pub reverb_buses: Vec<SoundBus>,
     #[serde(default)]
     pub occlusion: Occlusion,
+    /// Optional gameplay rules for positional one-shots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hearing: Vec<crate::hearing::HearingCue>,
+}
+
+impl Default for Soundscape {
+    fn default() -> Self {
+        Self {
+            score: None,
+            strict_emitters: false,
+            finish_room_echo: false,
+            prioritize_audible_weather: false,
+            weather: Vec::new(),
+            ducking: Vec::new(),
+            underwater: UnderwaterMuffle::default(),
+            reverb: ReverbSpec::default(),
+            reverb_impulse: String::new(),
+            reverb_buses: default_buses(),
+            occlusion: Occlusion::default(),
+            hearing: Vec::new(),
+        }
+    }
 }
 
 impl Soundscape {
+    /// Older projects saved an empty route. A scripted room still reaches effects.
+    pub fn reverb_affects(&self, bus: SoundBus, override_active: bool) -> bool {
+        bus_is_affected(&self.reverb_buses, bus)
+            || (override_active && self.reverb_buses.is_empty() && bus == SoundBus::Sfx)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.weather.is_empty()
+            && self.hearing.is_empty()
+            && self.score.is_none()
+            && !self.strict_emitters
+            && !self.finish_room_echo
+            && !self.prioritize_audible_weather
             && self.ducking.is_empty()
             && self.underwater.buses.is_empty()
             && self.reverb.is_off()
@@ -520,6 +565,9 @@ impl Soundscape {
 
     /// Cleans asset paths and keeps unfinished weather rows editable.
     pub fn normalize(&mut self) {
+        if let Some(score) = &mut self.score {
+            score.normalize();
+        }
         for w in &mut self.weather {
             w.sound = crate::sound::normalize_sound(&w.sound);
             if !w.from.is_finite() {
@@ -555,6 +603,9 @@ impl Soundscape {
         self.reverb.normalize();
         self.reverb_impulse = self.reverb_impulse.trim().to_string();
         self.occlusion.normalize();
+        for cue in &mut self.hearing {
+            cue.normalize();
+        }
     }
 }
 
@@ -574,6 +625,25 @@ fn ease(level: f32, target: f32, dt: f32, seconds: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_and_script_rooms_respect_existing_routes() {
+        let mut scape = Soundscape::default();
+        assert_eq!(scape, serde_json::from_str("{}").unwrap());
+        assert!(scape.reverb_affects(SoundBus::Sfx, false));
+        assert!(!scape.reverb_affects(SoundBus::Music, true));
+        scape.reverb_buses.clear();
+        assert!(!scape.reverb_affects(SoundBus::Sfx, false));
+        assert!(scape.reverb_affects(SoundBus::Sfx, true));
+        assert!(!scape.reverb_affects(SoundBus::Music, true));
+        scape.reverb_buses.push(SoundBus::Music);
+        assert!(!scape.reverb_affects(SoundBus::Sfx, true));
+        assert!(scape.reverb_affects(SoundBus::Music, true));
+        scape.reverb_buses = vec![SoundBus::Master];
+        for &bus in SoundBus::ALL {
+            assert!(scape.reverb_affects(bus, false));
+        }
+    }
 
     fn wind() -> WeatherLoop {
         WeatherLoop {

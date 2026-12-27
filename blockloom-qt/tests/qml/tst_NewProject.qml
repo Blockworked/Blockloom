@@ -60,4 +60,30 @@ TestCase {
         compare(calls[0].args.sample, "top-down");
         compare(calls[0].args.mode, "TwoD");
     }
+    function test_doorways_data() {
+        return [
+            { tag: "hall in 2D", from: "ThreeD", to: "TwoD" },
+            { tag: "hall in 3D", from: "TwoD", to: "ThreeD" }
+        ];
+    }
+    function test_doorways(data) {
+        dialog.mode = data.from;
+        const choice = button("doorways");
+        verify(choice !== null && choice.visible);
+        mouseClick(choice);
+        compare(dialog.sample, "doorways");
+        dialog.mode = data.to;
+        verify(button("doorways").primary);
+        dialog.preferredWidth = 384;
+        const row = findChild(dialog, "samples");
+        tryCompare(row, "width", dialog.availableWidth);
+        const create = findChild(dialog, "createProject");
+        const right = create.mapToItem(dialog.contentItem, create.width, 0).x;
+        verify(right <= dialog.availableWidth);
+        mouseClick(create);
+        compare(calls.length, 1);
+        compare(calls[0].command, "create_project");
+        compare(calls[0].args.sample, "doorways");
+        compare(calls[0].args.mode, data.to);
+    }
 }

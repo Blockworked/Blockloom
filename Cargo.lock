@@ -1112,8 +1112,6 @@ dependencies = [
 [[package]]
 name = "bevy_audio"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68c5094f06cce47a4134513d6368c0d6b8c2482b61a0255e51fc955fa434ddfc"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2862,8 +2860,10 @@ dependencies = [
  "blockstitch-core",
  "blockstitch-gpui",
  "blockstitch-view",
+ "crc32fast",
  "embed-resource",
  "getrandom 0.3.4",
+ "glam 0.32.1",
  "glow 0.18.0",
  "gpui",
  "gpui_platform",
@@ -2876,6 +2876,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tiny-skia 0.12.0",
  "tokio",
  "ureq",
  "url",
@@ -2952,6 +2953,7 @@ dependencies = [
  "getrandom 0.4.3",
  "glam 0.32.1",
  "half",
+ "hound",
  "ico",
  "image",
  "js-component-bindgen",
@@ -3107,6 +3109,7 @@ dependencies = [
  "blockloom-core",
  "rapier2d",
  "rapier3d",
+ "serde_json",
 ]
 
 [[package]]
@@ -3215,6 +3218,7 @@ dependencies = [
  "blockloom-ui",
  "blockloom-voxel",
  "bytemuck",
+ "cpal",
  "futures-channel",
  "getrandom 0.4.3",
  "half",
@@ -3228,6 +3232,7 @@ dependencies = [
  "openxr",
  "parley",
  "polyanya",
+ "rodio",
  "serde",
  "serde_json",
  "tracing",
@@ -10433,8 +10438,6 @@ dependencies = [
 [[package]]
 name = "rapier3d"
 version = "0.36.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "033e2edc815d61ab97bd74ed5d1cbea5ebe575218774a7cfedbd3551f0033317"
 dependencies = [
  "approx",
  "arrayvec",
@@ -10815,8 +10818,6 @@ checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 [[package]]
 name = "rodio"
 version = "0.22.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0a536bb79db59098ef71a4dd4246c02eb87b316deceb1b68e0cde7167ec01eb"
 dependencies = [
  "claxon",
  "cpal",
@@ -13772,8 +13773,6 @@ dependencies = [
 [[package]]
 name = "wgpu"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "527ccdf43dd5b2e8676eed9984ce00e2bbb0a1b85b70c1969dcb6cd2eb55ab9e"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",

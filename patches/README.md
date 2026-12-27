@@ -38,6 +38,28 @@ bash scripts/test-patched-deps.sh
 `--check` fails when a generated crate is missing or its input stamp is stale.
 The integration test uses isolated local archives and does not access the network.
 
+## Native audio
+
+- Rodio 0.22.2 (`first-span.patch`) waits for the first queued source before
+  connecting a player to the mixer. An empty queue reports mono at 48 kHz.
+  Applying the initial speed and releasing the spatial position lock before
+  append lets the resampler read the real format and pull its first frames.
+- Bevy audio 0.20.1 (`playback-settings.patch`) applies volume, mute, speed
+  and pause to both kinds of sink before that first read.
+- Rodio (`live-pitch.patch`) checks the source rate at frame boundaries
+  within long or unbounded spans. A live speed change starts a new span.
+  Unchanged rates keep the current interpolator. `dither-import.patch`
+  gates the optional bit depth import with the feature that uses it.
+- Rodio (`spatial-pan.patch`) gives the nearer ear the stronger directional
+  gain. Its inverse-square distance term and equal-distance gain stay the
+  same. The unpatched directional term favoured the opposite ear, reversing
+  left and right for a 2D source 250 pixels from the camera. Ears rounded
+  to a single point now keep a centred image. An invalid distance is silent.
+
+After an upgrade run the [stereo and pitch checks](../docs/audio-mono.md)
+with both ordinary and positional playback. Also run the runtime's
+`sound_fx` tests to check loop and recorded room boundaries.
+
 ## Doorway physics
 
 - rapier2d 0.36.1 adds a quarter-turn map for scalar impulse joints and contact
@@ -46,6 +68,14 @@ The integration test uses isolated local archives and does not access the networ
 - The second patch adds opt-in joining of flush stationary 2D supports. Both
   contacts keep their own impulse data. After an upgrade run the runtime's
   `doorways` tests and the release `doorway` probe, including its timing gate.
+- rapier3d 0.36.1 maps scalar impulse joints between room faces. Mapped
+  contacts use up to four normal rows and a pair of friction rows per point.
+  The second patch lets a pair filter opt in to joining stationary rectangular
+  supports and reusing uncut contacts. The third patch delays swept contacts
+  until their impact substep and rotates the lever arms to the predicted hit.
+  Check floor loads, hook invalidation, grazing hits and the timing gate
+  with the runtime's `doorways3` tests and the release
+  `doorway_3d` probe after an upgrade.
 
 ## Preserved Workarounds
 
@@ -56,6 +86,14 @@ The integration test uses isolated local archives and does not access the networ
 
 ## Preserved Optimizations
 
+- The wgpu 30.0.1 browser backend (`device-capabilities.patch`) reads
+  features and limits from each WebGPU device once at creation. Subsequent
+  queries use the device's own copy, including after a device replacement.
+  Rebuilding these tables crossed the Wasm boundary for every field.
+- In bevy_pbr 0.20.1 (`mesh-bindings.patch`), mesh draws use the skin buffer
+  mode that the mesh pipeline already computed for this device.
+  Mesh phases create their tables lazily and skip the two skin bindings
+  per metadata slab when the skin table is empty.
 - bevy_pbr 0.20.1 (`prepass-depth.patch`): the main pass doesn't write depth
   again for materials the depth prepass already drew. Without it, a cut-out
   material (or any shader with `discard`) shades hidden pixels in full, because

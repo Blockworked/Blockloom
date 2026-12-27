@@ -67,6 +67,47 @@ test("an array-returning command stays a valid tool result", async (t) => {
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+test("the sound tools bake four WAVs, verify their recipe and add the playback block", async (t) => {
+  let shell: string;
+  try {
+    shell = resolveShell();
+  } catch {
+    t.skip("missing blockloom-shell: run just build to exercise this test");
+    return;
+  }
+  const dataDir = mkdtempSync(join(tmpdir(), "blockloom-mcp-audio-"));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./index.js", import.meta.url))],
+    env: { ...process.env, BLOCKLOOM_DATA_DIR: dataDir, BLOCKLOOM_MCP_SHELL: shell } as Record<string, string>,
+  });
+  const client = new Client({ name: "blockloom-mcp-test", version: "0.0.0" });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.equal(result.isError, false, JSON.stringify(result.content));
+    return result;
+  };
+  try {
+    await client.connect(transport);
+    await call("create-project", { name: "SoundLab", mode: "TwoD", location: dataDir });
+    const baked = await call("bake-sound-effects", { name: "Coin", preset: "pickup", seed: 121 });
+    const path = "assets/sounds/Coin/Coin.sfx.json";
+    assert.deepEqual(baked.structuredContent, {
+      name: "Coin",
+      path,
+      recipe: { preset: "pickup", seed: 121, duration_ms: 250, pitch: 100 },
+      sounds: [1, 2, 3, 4].map((i) => `assets/sounds/Coin/Coin-${i}.wav`),
+    });
+    const checked = await call("check-sound-effects", { path });
+    assert.deepEqual(checked.structuredContent, baked.structuredContent);
+    await call("add-sound-block", { path });
+  } finally {
+    await client.close();
+    await transport.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("installing a plugin adds its commands as tools, removing it takes them away", async (t) => {
   let shell: string;
   try {

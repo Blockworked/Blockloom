@@ -89,6 +89,17 @@ pub(crate) fn read_image(root: &Path, relative: &str) -> Decoded {
     decode(&source(root, relative)?)
 }
 
+pub(crate) fn read_model(root: &Path, relative: &str) -> Decoded {
+    let bytes = source(root, relative)?;
+    let pixels = super::model_builder::thumbnail(&bytes).ok_or(UNSUPPORTED)?;
+    Ok(Preview {
+        pixels,
+        width: 128,
+        height: 128,
+        fingerprint: fingerprint(&bytes),
+    })
+}
+
 pub(crate) fn decode_source(bytes: &[u8]) -> Result<DynamicImage, &'static str> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -205,7 +216,12 @@ impl Thumbnails {
             return None;
         }
         selected.into_iter().chain(visible).find(|&i| {
-            entries.get(i).is_some_and(|e| e.kind == AssetKind::Image) && self.get(i).is_none()
+            entries.get(i).is_some_and(|e| {
+                e.kind == AssetKind::Image
+                    || (e.kind == AssetKind::Model
+                        && e.path.to_ascii_lowercase().ends_with(".glb")
+                        && e.size <= MAX_PREVIEW_BYTES)
+            }) && self.get(i).is_none()
         })
     }
 
@@ -247,9 +263,14 @@ impl Thumbnails {
         let listing = self.listing;
         let root = self.root.clone();
         let path = entries[index].path.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { read_image(&root, &path) });
+        let model = entries[index].kind == AssetKind::Model;
+        let job = cx.background_executor().spawn(async move {
+            if model {
+                read_model(&root, &path)
+            } else {
+                read_image(&root, &path)
+            }
+        });
         // The next paint chooses another *currently* visible row, never a backlog.
         cx.spawn(async move |view, cx| {
             let image = job.await;

@@ -986,6 +986,7 @@ const ROOM_MARGIN: f32 = 0.3;
 pub fn confine_camera(
     engine: NonSend<Engine>,
     editor: Option<Res<SceneEditor>>,
+    doors: Option<Res<crate::doorways3::camera::RoomViews>>,
     mut level: ResMut<Level>,
     time: Res<Time<Real>>,
     rigs: Query<&Transform, (With<CameraRig>, Without<WorldCamera>)>,
@@ -1018,7 +1019,12 @@ pub fn confine_camera(
         .map(|(room, _)| room)
         .collect();
     let here = camera.translation;
-    let Some(room) = smallest_room(&rooms, target.translation.to_array()).cloned() else {
+    let doors = doors.as_deref().filter(|_| !level.flat);
+    let room = match doors.and_then(|d| d.eye_room) {
+        Some(exit) => rooms.iter().find(|room| room.bounds == exit),
+        None => smallest_room(&rooms, target.translation.to_array()),
+    };
+    let Some(room) = room else {
         level.handoff = None;
         level.last_camera = Some(here);
         return;
@@ -1026,16 +1032,20 @@ pub fn confine_camera(
     if level.flat && (half.x <= 0.0 || half.y <= 0.0) {
         return;
     }
-    let confined = Vec3::from(room.bounds.confine(here.to_array(), half.to_array()));
+    let bounds = doors.map_or(room.bounds, |d| {
+        d.eye_bounds(room.bounds, here, ROOM_MARGIN)
+    });
+    let confined = Vec3::from(bounds.confine(here.to_array(), half.to_array()));
+    let blend = level.rooms.get(&room.id).map_or(0.0, |spec| spec.blend);
     if level.handoff.as_ref().is_none_or(|h| h.room != room.id) {
         let from = level.last_camera.unwrap_or(confined);
+        let crossed = doors.is_some_and(|d| d.geometry.transition(from, confined).is_some());
         level.handoff = Some(Handoff {
             room: room.id.clone(),
             from,
-            elapsed: 0.0,
+            elapsed: if crossed { blend } else { 0.0 },
         });
     }
-    let blend = level.rooms.get(&room.id).map_or(0.0, |spec| spec.blend);
     let handoff = level.handoff.as_mut().expect("just set");
     handoff.elapsed += time.delta_secs();
     let t = if blend <= 0.0 {
@@ -1798,6 +1808,11 @@ fn finish_tiles(editor: &mut SceneEditor, live: &mut Option<LiveTiles>) {
     });
 }
 
+fn level_overlays(engine: &Engine, editor: &SceneEditor) -> Option<blockloom_protocol::TileDebug> {
+    let flags = editor.view.tiles;
+    (editing(engine, editor) && (flags.collision || flags.regions || flags.rooms)).then_some(flags)
+}
+
 /// The level overlays: collision rects, region tiles and room bounds.
 pub fn draw_overlays(
     engine: NonSend<Engine>,
@@ -1806,13 +1821,12 @@ pub fn draw_overlays(
     placed: Query<(&ActorId, &Transform)>,
     mut gizmos: Gizmos,
 ) {
-    let Some(editor) = editor else {
+    let Some(flags) = editor
+        .as_deref()
+        .and_then(|view| level_overlays(&engine, view))
+    else {
         return;
     };
-    let flags = editor.view.tiles;
-    if !editor.view.enabled || !(flags.collision || flags.regions || flags.rooms) {
-        return;
-    }
     let placed: HashMap<String, Transform> = placed
         .iter()
         .filter(|(id, _)| level.maps.contains_key(&id.0) || level.rooms.contains_key(&id.0))
@@ -2013,6 +2027,23 @@ mod tests {
         app.insert_engine(engine);
         app.insert_resource(level);
         app
+    }
+
+    #[test]
+    fn default_room_outlines_stay_in_the_scene_view_during_startup_and_play() {
+        for mode in [Mode::TwoD, Mode::ThreeD] {
+            let mut app = level_app(Project::starter("Rooms", mode), &[]);
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            let mut editor = SceneEditor::default();
+            assert!(level_overlays(&engine, &editor).is_none());
+            engine.running = false;
+            engine.starting = true;
+            assert!(level_overlays(&engine, &editor).is_none());
+            engine.starting = false;
+            assert!(level_overlays(&engine, &editor).unwrap().rooms);
+            editor.view.enabled = false;
+            assert!(level_overlays(&engine, &editor).is_none());
+        }
     }
 
     #[test]

@@ -352,6 +352,11 @@ impl Scene {
         for actor in &mut self.actors {
             actor.convert_units(previous, mode);
         }
+        for cue in &mut self.world.soundscape.hearing {
+            cue.radius = mode
+                .length_from(previous, cue.radius)
+                .min(crate::sound::max_audible_distance(mode.is_3d()));
+        }
         self.world.mode = mode;
     }
 
@@ -384,12 +389,105 @@ impl Scene {
         id
     }
 
+    /// Resolve sound references against the scene before an actor edit.
+    fn reconcile_actor_sounds(&mut self, id: &str, rename: Option<&str>) {
+        let mut names = HashMap::<String, Vec<String>>::new();
+        let mut ids = std::collections::HashSet::new();
+        for actor in &self.actors {
+            ids.insert(actor.id.clone());
+            names
+                .entry(actor.name.to_ascii_lowercase())
+                .or_default()
+                .push(actor.id.clone());
+        }
+        // An empty player disables gating. The deleted ID can itself be a reusable name.
+        let missing = std::cell::OnceCell::new();
+        let absent = || {
+            missing
+                .get_or_init(|| format!("missing-{}", new_id()))
+                .clone()
+        };
+        let myself = |s: &str| s.eq_ignore_ascii_case("me") || s.eq_ignore_ascii_case("myself");
+        let safe = |s: &str, emitter: bool| {
+            if emitter {
+                !myself(s)
+            } else {
+                s.len() <= 128 && !s.contains(',') && !s.chars().any(char::is_control)
+            }
+        };
+        let retarget = |value: &str, emitter: bool| -> Option<String> {
+            let key = value.trim();
+            if key.is_empty() || (emitter && myself(key)) {
+                return None;
+            }
+            if ids.contains(key) {
+                return (rename.is_none() && key == id).then(absent);
+            }
+            let matches = names.get(&key.to_ascii_lowercase())?;
+            // Hearing breaks ties by ID. An ambiguous block target has no such guarantee.
+            if emitter && matches.len() != 1 {
+                return None;
+            }
+            let owner = matches.iter().min()?;
+            let target = if owner == id {
+                let Some(name) = rename else {
+                    return Some(absent());
+                };
+                let taken = ids.contains(name)
+                    || names
+                        .get(&name.to_ascii_lowercase())
+                        .is_some_and(|others| others.iter().any(|other| other != id));
+                if !taken && safe(name, emitter) {
+                    return Some(name.to_string());
+                }
+                id
+            } else if rename.is_some_and(|name| name.eq_ignore_ascii_case(key)) {
+                // A case-only collision must not steal the other actor's existing cue.
+                owner.as_str()
+            } else {
+                return None;
+            };
+            Some(if safe(target, emitter) {
+                target.to_string()
+            } else {
+                absent()
+            })
+        };
+        for cue in &mut self.world.soundscape.hearing {
+            if let Some(target) = retarget(&cue.player, false) {
+                cue.player = target;
+            }
+            cue.listeners.retain_mut(|listener| {
+                if let Some(target) = retarget(listener, false) {
+                    if rename.is_none() {
+                        return false;
+                    }
+                    *listener = target;
+                }
+                true
+            });
+        }
+        for actor in &mut self.actors {
+            actor.graph.walk_instructions_mut(&mut |ins| {
+                if let InstructionKind::PlaySoundAt { target, .. }
+                | InstructionKind::StopEmitterSound { target, .. }
+                | InstructionKind::RetuneEmitterSound { target, .. } = &mut ins.kind
+                    && let crate::value::Value::Text { value } = target
+                    && let Some(target) = retarget(value, true)
+                {
+                    *value = target;
+                }
+            });
+        }
+    }
+
     /// Removes an actor and every reference other actors make to it by name.
     /// Returns whether it was there.
     pub fn remove_actor(&mut self, id: &str) -> bool {
         let Some(index) = self.actors.iter().position(|actor| actor.id == id) else {
             return false;
         };
+        self.reconcile_actor_sounds(id, None);
         let removed = self.actors.remove(index);
         // Its children are left where they are rather than going with it -
         // a parent is an attachment, not an owner.
@@ -525,6 +623,7 @@ impl Scene {
         if self.actors.iter().any(|a| a.id != id && a.name == trimmed) {
             return Err(format!("An actor named \"{trimmed}\" already exists"));
         }
+        self.reconcile_actor_sounds(id, Some(&trimmed));
         for actor in &mut self.actors {
             if let Some(ActorComponent::Brain { brain }) = actor.components.get_mut("Brain")
                 && brain.target.eq_ignore_ascii_case(&old)

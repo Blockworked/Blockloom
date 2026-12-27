@@ -107,7 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "create-project",
         cmd: "create_project",
         aliases: &["create_project"],
-        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons).",
+        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a 2D sample. Lily Pad Launch is a two-scene game.",
         args: &[
             ArgSpec {
                 name: "name",
@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch",
                 required: false,
             },
             ArgSpec {
@@ -1371,7 +1371,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-soundscape",
         cmd: "set_soundscape",
         aliases: &["set_soundscape"],
-        summary: "Set the soundscape: weather loops (sound, source Wind/Rain/Snow/Storm, from, to, max_gain, bus), ducking rules (trigger Paused or {Sound: path}, target, amount, attack, release) and the underwater muffle (buses, amount, fade).",
+        summary: "Replace the scene soundscape including weather, ducking, underwater, reverb, occlusion, hearing cues, strict_emitters, finish_room_echo, prioritize_audible_weather and the optional two-stem desktop score.",
         args: &[ArgSpec {
             name: "soundscape",
             ty: "object",
@@ -2829,6 +2829,68 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 name: "role",
                 ty: "auto|texture|hdr|volume|heightmap|ies|cookie",
                 required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "bake-sound-effects",
+        cmd: "bake_sound_effects",
+        aliases: &["bake_sound_effects"],
+        summary: "Bake four WAV variants and a .sfx.json manifest in a new assets/sounds folder. Seed 0-4294967295, durationMs 80-1000, pitch 50-200 percent.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "preset",
+                ty: "pickup|landing",
+                required: true,
+            },
+            ArgSpec {
+                name: "seed",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "durationMs",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "pitch",
+                ty: "number",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "check-sound-effects",
+        cmd: "check_sound_effects",
+        aliases: &["check_sound_effects"],
+        summary: "Verify a .sfx.json manifest and its four WAVs against the original recipe.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "add-sound-block",
+        cmd: "add_sound_block",
+        aliases: &["add_sound_block"],
+        summary: "Add a custom block to the selected actor that plays one baked sound variant by event number. Pass the .sfx.json path.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "actorId",
+                ty: "id",
+                required: false,
             },
         ],
     },
@@ -5702,6 +5764,19 @@ mod tests {
         assert_eq!(
             plugin_call_args(command, args)["args"]["actor"],
             Value::String("a".into())
+        );
+    }
+
+    #[test]
+    fn create_project_offers_every_template_in_the_gallery() {
+        let create = COMMANDS
+            .iter()
+            .find(|c| c.name == "create-project")
+            .unwrap();
+        let sample = create.args.iter().find(|arg| arg.name == "sample").unwrap();
+        assert_eq!(
+            sample.ty,
+            blockloom_core::physics::sample::SAMPLES.join("|")
         );
     }
 

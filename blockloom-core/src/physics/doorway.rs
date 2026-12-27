@@ -10,7 +10,7 @@
 //! plane a point is on, the clip rule, a ray split into legs through the opening,
 //! and the contact identity that keeps a proxy and its source one pair.
 //!
-//! 2D only for now. The probe ran with one gravity, B's "down" being A's mapped through
+//! For 3D see `doorway3`. The 2D probe ran with one gravity, B's "down" being A's mapped through
 //! the doorway; in a level every room falls the world's way, so a doorway between edges
 //! that face differently turns "down" for a body as it changes owner.
 //! `blockloom-physics-probes/tests/doorway.rs` is the headless test this follows.

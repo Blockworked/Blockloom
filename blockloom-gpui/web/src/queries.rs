@@ -39,6 +39,27 @@ impl query::QueryService for Queries<'_> {
         filter: &query::QueryFilter,
         limit: usize,
     ) -> QueryOutcome {
+        self.ask(request, filter, limit, false)
+    }
+
+    fn acoustic(
+        &self,
+        request: &QueryRequest,
+        filter: &query::QueryFilter,
+        limit: usize,
+    ) -> QueryOutcome {
+        self.ask(request, filter, limit, true)
+    }
+}
+
+impl Queries<'_> {
+    fn ask(
+        &self,
+        request: &QueryRequest,
+        filter: &query::QueryFilter,
+        limit: usize,
+        scenery_only: bool,
+    ) -> QueryOutcome {
         if self.remaining.get() == 0 {
             return QueryOutcome::failed(
                 "Physics query limit reached: ask fewer questions per frame",
@@ -63,6 +84,9 @@ impl query::QueryService for Queries<'_> {
         let allow = |_, c: &Collider| {
             let groups = c.collision_groups();
             c.is_enabled()
+                && (!scenery_only
+                    || c.parent()
+                        .is_none_or(|body| self.world.bodies[body].is_fixed()))
                 && actor(c)
                     .and_then(|a| native::shape(a, c.user_data))
                     .is_none_or(|spec| spec.queryable)
@@ -89,7 +113,8 @@ impl query::QueryService for Queries<'_> {
         let mut add = |c: &Collider, subshape, point, normal, distance, length, started_inside| {
             let actor = owner(c).to_owned();
             hits.push(QueryHit {
-                body: c.parent().map(|_| actor.clone()),
+                // The web simulation wraps even static scenery in a fixed body.
+                body: c.parent().filter(|_| !scenery_only).map(|_| actor.clone()),
                 actor,
                 collider: id(c),
                 subshape,

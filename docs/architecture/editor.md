@@ -35,8 +35,9 @@ and resets the canvas, inspector, game view and other project panels on
 reload, even when the folder path stays the same. See
 [Version control](../../blockloom-gpui/README.md#version-control).
 
-The native editor shows Publish to Loom in the header and File palette by
-default. Set `BLOCKLOOM_PUBLISH=0` to hide it. It targets Loom canary until
+The native editor offers Publish to Loom in the Project menu and command
+palette, with a header shortcut when space allows. Set
+`BLOCKLOOM_PUBLISH=0` to hide it. It targets Loom canary until
 production Loom is deployed. The sheet's Use Loom / Use Loom canary button
 switches server and remembers it in `<data dir>/loom-server.json`;
 `BLOCKLOOM_LOOM_SERVER=production|canary` fixes it. The server's name is
@@ -128,8 +129,9 @@ Profiler and Git) and every declared plugin panel (`PanelKey`) uniformly so
 any panel can tab, split, resize, hide or detach independently. `normalize()`
 enforces single-mount ownership across all dock edges, detached windows and
 hidden homes, and `resolve()` folds cramped docks or splits per frame without
-mutating saved sizes or ratios while keeping original split paths intact across
-filtering and keeping the Right dock from starving the Left dock.
+mutating saved sizes, split ratios or paths. When both sidebars cannot fit,
+`prefer_left` keeps the last requested side visible. Opening a panel or
+the block palette exits Split if both panes would leave too little room.
 
 `src/workspace/docking.rs` renders leaf tab bars with leaf-scoped IDs, edge
 and five-zone split drop targets, axis-aware region and split splitters, and
@@ -169,12 +171,25 @@ playback state, then merges only changed fields into the latest component.
 Conflicting edits fail without overwriting newer values. Each commit uses
 the backend's existing component commands and undo history.
 
-`src/commands.rs` routes both palette choices and keyboard actions.
+In Appearance, States offers [footsteps](../audio-gait.md) for strided 3D
+blends. `src/sidebar/inspector/appearance/gait.rs` edits by cue ID so a phase
+edit can reorder the rows. A matching marker strand that plays the same file
+gets a warning. Both requests remain available to the author.
+
+`src/commands.rs` routes command search, shortcuts and toolbar actions.
+The Project, Create, Tools and Window menus in `src/workspace/menus.rs`
+share command labels, availability checks and shortcuts. Short windows
+page through menus. The empty Code canvas in `src/first_script.rs` uses
+Blockstitch's palette activation to insert a start event in desktop and
+web Studio. Dragging a block hides the prompt.
 `src/shortcuts.rs` resolves the editor actions against the shared keymap
 and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
 in `src/project_settings.rs` keep drafts in the dialog until Apply.
-The Lighting picker lists project lighting files off the UI thread. Apply
+[Soundscape](../audio-settings.md) groups the open scene's playback, room,
+score, weather, ducking, underwater and hearing rules into one undoable
+`set_soundscape` command. Timing checks decode both stems on a background worker.
+Audio and lighting pickers list project files off the UI thread. For lighting, Apply
 checks the scene and file and dispatches `set_scene_lighting_asset` with
 the scene ID. Selecting Scene lighting unlinks the file. The Assets tray
 offers the same command via its checked assignment worker.
@@ -183,9 +198,34 @@ The Assets panel verifies the project, scene and material target on its
 worker before placing prefabs or assigning shared assets. Plugin status
 runs on demand. Audio uses a Rodio player on a dedicated thread that
 releases its output when the selection changes or the panel closes.
+It queues the clip before connecting to the mixer so the first frames
+use the file's channel count and sample rate. It appends 150 ms of
+silence to the preview queue so device buffers can drain. The WAV stays
+unchanged. The preview plays the source channels. Check
+[positional and mono cues](../audio-mono.md) in Play.
 The Director and linked environment controls live under
 `src/project_settings/`. The material editor in `src/scene_tools/` keeps
 preview generation and shader checks separate from applying scene edits.
+
+The [sound effects baker](../audio-sfx.md) lives in `src/assets/sfx.rs`.
+Preview and bake call the same integer PCM encoder in `blockloom-app/src/sfx.rs`.
+The project worker stages four WAVs and a versioned manifest together.
+`commands/sfx.rs` verifies that set before adding an undoable custom block
+to the selected actor. Its ordinary PlaySound slots let the asset index,
+rename commands and Loom exporter see every variant.
+
+`src/assets/art.rs` opens the drawing and model editors from Create,
+Assets and the inspector. On save, `art_file.rs` checks the original file
+for changes, replaces it atomically and requests a reimport. A PNG stores
+its shapes in a private `blAr` chunk. A GLB stores its parts in
+`extras.blockloomModel`. Web Studio imports those same files and keeps the
+editable data beside the rendered pixels and mesh in its Library. Both
+editors load the Lily Pad Launch example from `physics::sample::lily_pad`.
+
+**Save and use** captures the project, scene, actor and original look when
+the tool opens. After the file is saved, `use_asset.rs` checks that target
+on the command worker before assigning it. Undo restores the actor's old
+look and leaves the saved file in Assets.
 
 Assets, Run log, Problems, Profiler and Git each open as independent dockable
 panels, defaulting to the bottom dock and movable to any dock edge, split or
@@ -360,6 +400,11 @@ item, renamed like any other file (the filename is the scene name), and opened
 with a double-click (or the Open scene menu item). Project settings names the
 default scene, which is what a fresh open - and a built game - boots into;
 the actor list's scene box only shows which scene is open.
+
+`NewProjectDialog.qml` lists the templates for each dimension. Choosing
+[Doorways](physics.md#3d-room-faces) and switching between 2D and 3D keeps
+the selection. The editor sends `sample=doorways` and the chosen mode to
+`create_project`.
 
 A project is a folder, not a file: `<name>/project.blockloom` beside an
 `assets/`. The folder sits wherever the New Project dialog was pointed

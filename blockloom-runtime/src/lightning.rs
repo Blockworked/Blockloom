@@ -241,9 +241,9 @@ fn step_strikes(
                 &mut audio,
                 &assets,
             );
-            let mix = sound.as_ref().map_or(1.0, |sound| {
-                sound.mixer.master_volume * sound.mixer.gain(SoundBus::Sfx)
-            });
+            let mix = sound
+                .as_ref()
+                .map_or(1.0, |sound| sound.mixer.output_gain(SoundBus::Sfx));
             // Far thunder is quieter, but never silent.
             let fade = 1.0 / (1.0 + distance / 1500.0);
             let volume = mix * lightning.thunder_volume / 100.0 * fade;

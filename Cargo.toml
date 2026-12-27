@@ -132,8 +132,12 @@ accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", r
 blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
+wgpu = { path = ".patched-deps/wgpu" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
 bevy_core_pipeline = { path = ".patched-deps/bevy-core-pipeline" }
 bevy_pbr = { path = ".patched-deps/bevy-pbr" }
 bevy_render = { path = ".patched-deps/bevy-render" }
+bevy_audio = { path = ".patched-deps/bevy-audio" }
 rapier2d = { path = ".patched-deps/rapier2d" }
+rodio = { path = ".patched-deps/rodio" }
+rapier3d = { path = ".patched-deps/rapier3d" }

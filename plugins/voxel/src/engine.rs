@@ -19,6 +19,8 @@ impl BlockloomModule for VoxelModule {
     }
 
     fn link(&self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::horizon::web::register();
         blockloom_engine::link_plugin(ID, crate::blockloom_plugin_entry_v1);
     }
 }

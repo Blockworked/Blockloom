@@ -52,6 +52,7 @@ mod dim3;
 mod director;
 mod display;
 mod doorways;
+mod doorways3;
 mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -64,6 +65,7 @@ mod fx;
 mod gpu;
 mod grab;
 mod hdr;
+mod hearing;
 mod ik3d;
 mod indirect;
 mod input_caret;
@@ -119,6 +121,13 @@ mod ragdoll;
 mod ray_tracing;
 mod record;
 mod scene_gizmos;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod score;
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+mod score {
+    #[derive(Default)]
+    pub(crate) struct ScoreState;
+}
 mod screenfx;
 mod script;
 #[cfg(all(
@@ -440,6 +449,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // presentation systems below reach as a `NonSend` too.
     let rate = engine.project.world.fixed_rate;
     simulation::add_simulation(app, mode, engine);
+    hearing::register_presentation(app);
     server::register_client(app);
     // This world's frames latch player 1's presses.
     app.insert_resource(motor::FrameLatch);
@@ -653,6 +663,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
             .after(sound::drive_soundscape)
             .before(sound::maintain_voices),
     );
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    score::register(app);
     // Voices play through their own effect chain; without an audio device
     // plugin there is nothing to play them, but the asset still exists.
     if app.is_plugin_added::<bevy::audio::AudioPlugin>() {
@@ -676,6 +688,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         batching::register(app);
         culling::register(app);
         probes::register(app);
+        doorways3::camera::register(app);
         light_probes::register(app);
         dynamic_bounce::register(app);
         pbr_patch::register(app);
@@ -688,10 +701,17 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         terrain::register(app);
         app.add_systems(
             PostUpdate,
+            doorways3::draw
+                .after(culling::select_lod)
+                .before(batching::batch_meshes),
+        );
+        app.add_systems(
+            PostUpdate,
             (
                 (culling::select_lod, batching::batch_meshes)
                     .chain()
                     .after(bevy::transform::TransformSystems::Propagate)
+                    .after(VisibilitySystems::UpdateFrusta)
                     .after(VisibilitySystems::VisibilityPropagate)
                     .before(VisibilitySystems::CalculateBounds)
                     .before(VisibilitySystems::CheckVisibility),

@@ -1,8 +1,15 @@
 //! A virtualized project folder. Listing and thumbnail I/O stay off the UI thread.
+mod art;
+mod art_file;
+mod drawing;
+mod model_builder;
+pub(crate) use art::Art;
+use art::ArtEvent;
 mod audio;
 mod image_info;
 mod imports;
 pub(crate) mod references;
+mod sfx;
 pub(crate) mod thumbnails;
 pub(crate) mod use_asset;
 use crate::{Editor, backend::Command, frame, workspace::tool};
@@ -24,6 +31,8 @@ use thumbnails::Thumbnails;
 enum Op {
     List,
     Write,
+    ReadRecipe,
+    Bake,
     CheckDelete,
     Reveal,
     Image(ImageAction),
@@ -35,6 +44,7 @@ enum Op {
 }
 
 enum Action {
+    Art(bool, Option<String>),
     Request(Command),
     Scene(String),
     Assign(String),
@@ -140,6 +150,9 @@ impl Editor {
                     return;
                 }
                 match action {
+                    Action::Art(model, path) => {
+                        this.open_art(*model, path.clone(), None, window, cx)
+                    }
                     Action::Close => {
                         this.hide_panel(&crate::workspace::PanelId::Assets, window, cx)
                     }
@@ -187,6 +200,8 @@ pub(super) struct Assets {
     selected: String,
     selected_image: Option<usize>,
     playback: Option<audio::Playback>,
+    baker: Option<sfx::Baker>,
+    notice: Option<String>,
     imports: Option<imports::Imports>,
     thumbnails: Thumbnails,
     report: Option<PipelineReport>,
@@ -274,6 +289,8 @@ impl Assets {
             selected: String::new(),
             selected_image: None,
             playback: None,
+            baker: None,
+            notice: None,
             imports: None,
             thumbnails: Thumbnails::new(root),
             report: None,
@@ -310,11 +327,18 @@ impl Assets {
     pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
         self.search.focus_handle(cx).is_focused(window)
             || self.name.focus_handle(cx).is_focused(window)
+            || self
+                .baker
+                .as_ref()
+                .is_some_and(|baker| baker.editing(window, cx))
     }
 
     pub(crate) fn set_kit(&mut self, kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).text().unwrap_or_default();
         let name_text = self.name.read(cx).text().unwrap_or_default();
+        if let Some(baker) = &mut self.baker {
+            baker.set_kit(kit.clone(), window, cx);
+        }
         self.kit = kit.clone();
         self.search = cx.new(|cx| {
             let mut control = field(kit.clone(), "Search all assets", 180., window, cx);
@@ -385,6 +409,7 @@ impl Assets {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         args["_assets"] = token.into();
         self.pending = Some((token, op));
+        self.notice = None;
         self.error = None;
         let request = Action::Request((cmd, args));
         if matches!(op, Op::Image(_)) {
@@ -429,6 +454,9 @@ impl Assets {
         self.pending = None;
         match result {
             Err(e) => {
+                if op == Op::ReadRecipe {
+                    self.baker = None;
+                }
                 if op == Op::List {
                     self.clear_listing(cx);
                     if !self.folder.is_empty() && self.query.trim().is_empty() {
@@ -483,7 +511,13 @@ impl Assets {
                     }
                     Err(error) => self.error = Some(error),
                 },
-                Op::Assign => self.refresh(cx),
+                Op::Assign => {
+                    self.refresh(cx);
+                    if self.selected.ends_with(".sfx.json") {
+                        self.notice = Some("Sound block added to My blocks.".into());
+                    }
+                }
+                Op::ReadRecipe | Op::Bake => self.sound_reply(op, value, cx),
                 Op::ReadExposure | Op::Exposure => {
                     self.draft = None;
                     if let Ok(report) = serde_json::from_value::<PipelineReport>(value) {
@@ -529,6 +563,7 @@ impl Assets {
             Draft::Delete(_) => return,
         };
         self.draft = Some(draft);
+        self.notice = None;
         self.error = None;
         self.name.update(cx, |field, cx| {
             field.set_text(text, cx);
@@ -683,6 +718,8 @@ impl Assets {
         } else {
             path.clone()
         };
+        let editable = kind == AssetKind::Image
+            || (kind == AssetKind::Model && matches!(self.thumbnails.get(index), Some(Ok(_))));
         let icon = match self.thumbnails.get(index) {
             Some(Ok(preview)) => img(preview.pixels.clone())
                 .object_fit(ObjectFit::Contain)
@@ -742,6 +779,7 @@ impl Assets {
                     return;
                 }
                 if this.selected != path {
+                    this.notice = None;
                     this.select_image(Some(index));
                     this.selected = path.clone();
                     this.error = None;
@@ -758,6 +796,8 @@ impl Assets {
                         this.go(path.clone(), cx);
                     } else if scene {
                         cx.emit(Action::Scene(path.clone()));
+                    } else if editable {
+                        cx.emit(Action::Art(kind == AssetKind::Model, Some(path.clone())));
                     } else if kind == AssetKind::Audio {
                         this.toggle_audio(cx);
                     }
@@ -801,8 +841,45 @@ impl Assets {
                     .into_any_element()
             });
         }
-        if let Some((title, icon)) = use_asset::button(kind) {
-            row = row.child(tool(kit, title, icon, false, true).on_click(cx.listener(
+        let recipe = kind == AssetKind::Text && entry.path.ends_with(".sfx.json");
+        if recipe {
+            let text = self.leaf_width == 0. || self.leaf_width >= 480.;
+            row = row.child(
+                tool(kit, "Edit a copy", "copy", false, text).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_baker(true, window, cx);
+                    },
+                )),
+            );
+        }
+        let model = kind == AssetKind::Model;
+        let width = if self.leaf_width > 0. {
+            self.leaf_width
+        } else {
+            900.
+        };
+        let text = width
+            >= match kind {
+                AssetKind::Image => 1000.,
+                _ if recipe => 480.,
+                _ => 620.,
+            };
+        if editable {
+            let (title, icon) = if model {
+                ("Edit model", "box")
+            } else {
+                ("Edit drawing", "brush")
+            };
+            row = row.child(tool(kit, title, icon, false, text).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(Action::Art(model, Some(this.selected.clone())));
+                },
+            )));
+        }
+        if let Some((title, icon)) = use_asset::button(kind, &entry.path) {
+            row = row.child(tool(kit, title, icon, false, text).on_click(cx.listener(
                 |this, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(Action::Assign(this.selected.clone()));
@@ -898,7 +975,7 @@ impl Assets {
 
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
-        let wide = self.view_width(window) > 900.;
+        let wide = self.view_width(window) > 1290.;
         let mut bar = div()
             .h(px(38.))
             .flex_none()
@@ -1012,6 +1089,15 @@ impl Assets {
                 .child(label),
         );
         if self.query.trim().is_empty() {
+            for (model, title, icon) in
+                [(false, "New drawing", "brush"), (true, "New model", "box")]
+            {
+                bar = bar.child(
+                    tool(kit, title, icon, false, self.view_width(window) > 730.).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(Action::Art(model, None))),
+                    ),
+                );
+            }
             for (mode, title, icon) in [
                 (Draft::Folder, "New folder", "folder-plus"),
                 (Draft::File, "New file", "file-plus"),
@@ -1023,8 +1109,19 @@ impl Assets {
                 ));
             }
             bar = bar.child(
-                tool(kit, "Import", "upload", false, wide)
-                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+                tool(kit, "Sound effects", "volume-2", false, wide).on_click(
+                    cx.listener(|this, _, window, cx| this.open_baker(false, window, cx)),
+                ),
+            );
+            bar = bar.child(
+                tool(
+                    kit,
+                    "Import",
+                    "upload",
+                    false,
+                    self.view_width(window) > 760.,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
             );
         } else {
             bar = bar.child(
@@ -1100,7 +1197,7 @@ impl Render for Assets {
                         this.close_imports(cx);
                     } else if this.playback.take().is_some() {
                         cx.notify();
-                    } else if this.draft.take().is_some() {
+                    } else if this.baker.take().is_some() || this.draft.take().is_some() {
                         this.error = None;
                         cx.notify();
                     } else if !this.query.is_empty() {
@@ -1114,8 +1211,19 @@ impl Render for Assets {
             .when_some(self.imports.as_ref(), |panel, imports| {
                 panel.child(self.import_view(imports, window, cx))
             })
-            .when(self.imports.is_none(), |panel| {
-                panel.child(self.toolbar(window, cx))
+            .when_some(self.baker.as_ref(), |panel, baker| {
+                panel.child(self.baker_view(baker, window, cx))
+            })
+            .when(self.imports.is_none() && self.baker.is_none(), |panel| {
+                panel.child(
+                    div()
+                        .id("assets-tools")
+                        .flex()
+                        .flex_none()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .child(self.toolbar(window, cx).min_w_full()),
+                )
             })
             .when_some(self.error.as_ref(), |s, msg| {
                 s.child(
@@ -1126,16 +1234,22 @@ impl Render for Assets {
                         .child(msg.clone()),
                 )
             })
-            .when(self.imports.is_none(), |panel| {
-                panel.child(
+            .when_some(self.notice.as_ref(), |s, msg| {
+                s.child(
                     div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .child(body)
-                        .when_some(self.selected_image, |row, index| {
-                            row.child(self.image_info(index, window, cx))
-                        }),
+                        .px_2()
+                        .py_1()
+                        .text_color(kit.c("textDim"))
+                        .child(msg.clone()),
+                )
+            })
+            .when(self.imports.is_none() && self.baker.is_none(), |panel| {
+                panel.child(
+                    div().flex().flex_1().min_h_0().child(body).when_some(
+                        self.selected_image
+                            .filter(|_| self.view_width(window) >= 640.),
+                        |row, index| row.child(self.image_info(index, window, cx)),
+                    ),
                 )
             })
     }

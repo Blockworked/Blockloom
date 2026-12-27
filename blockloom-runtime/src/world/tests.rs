@@ -20,6 +20,32 @@ fn a_pose_mode_decides_how_a_step_is_drawn() {
 }
 
 #[test]
+fn play_fires_the_first_scenes_start_blocks_once() {
+    for (mode, prompt) in [
+        (Mode::TwoD, "Space to launch!"),
+        (Mode::ThreeD, "R to return!"),
+    ] {
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, mode);
+        engine.project = blockloom_core::physics::sample::lily_pad::build("Launch", mode).unwrap();
+        engine.vm.load(&engine.project);
+        begin_run(&mut engine, 0., 0.);
+        let mut effects = Vec::new();
+        for t in [0., 0.02] {
+            engine.vm.tick(t, &mut effects);
+        }
+        let messages: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Say { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, [prompt]);
+    }
+}
+
+#[test]
 fn an_idle_vm_keeps_the_play_session_running() {
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::TwoD);
@@ -228,6 +254,42 @@ fn a_scene_switch_loads_the_new_scenes_interface() {
     load_interface(&mut engine, &mut manager);
     assert!(!engine.interface_stale);
     assert!(manager.get("torch").is_some());
+}
+
+#[test]
+fn stop_returns_to_the_edited_scene_after_play_crosses_dimensions() {
+    use bevy::ecs::system::RunSystemOnce;
+    let (sender, incoming) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(incoming, Mode::ThreeD);
+    engine.project =
+        blockloom_core::physics::sample::lily_pad::build("Launch", Mode::TwoD).unwrap();
+    let edited = engine.project.scenes[1].id.clone();
+    engine.project.set_active_scene(&edited).unwrap();
+    assert_ne!(engine.project.default_scene, edited);
+    let mut app = App::new();
+    app.init_resource::<Time>();
+    app.init_resource::<Time<Real>>();
+    app.init_resource::<Time<Fixed>>();
+    app.init_resource::<crate::ui::UiManager>();
+    app.insert_engine(engine);
+    app.add_systems(Update, pump_editor);
+    sender.send(EditorMessage::Start).unwrap();
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            |mut engine: NonSendMut<Engine>, poses: Query<&Transform, With<ActorId>>| {
+                perform_scene_switch(&mut engine, &poses, "Pond", "none", None, 0.).unwrap();
+                assert_eq!(engine.project.world.mode, Mode::TwoD);
+            },
+        )
+        .unwrap();
+    sender.send(EditorMessage::Stop).unwrap();
+    app.update();
+    let engine = app.world().non_send::<Engine>();
+    assert_eq!(engine.project.active_scene, edited);
+    assert_eq!(engine.project.world.mode, Mode::ThreeD);
+    assert!(engine.rebuild);
+    assert!(!engine.running);
 }
 
 #[test]

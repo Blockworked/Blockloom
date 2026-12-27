@@ -649,6 +649,8 @@ pub struct Engine {
     /// A single fixed tick to run while paused, then re-pause. What the
     /// editor's step button asks for.
     pub pause_after_tick: bool,
+    /// The scene open in the editor before Play started switching scenes.
+    pub play_origin: Option<String>,
     /// A `switch scene to` waiting to unload the current scene and load the
     /// next: `(scene name as the block spelled it, transition, ticks left)`.
     /// Set when the effect lands, drained after the outgoing scene's `when
@@ -794,6 +796,7 @@ impl Engine {
             prev_action_held: HashMap::new(),
             preview_inputs: Vec::new(),
             pause_after_tick: false,
+            play_origin: None,
             pending_scene: None,
             scene_serial: 0,
             scene_transition: String::new(),
