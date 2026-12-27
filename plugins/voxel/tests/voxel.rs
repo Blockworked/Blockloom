@@ -23,6 +23,8 @@ use std::sync::{
 
 const ID: &str = "com.blockworked.voxel";
 mod common;
+#[path = "voxel/drive_groups.rs"]
+mod drive_groups;
 #[path = "voxel/inspection.rs"]
 mod inspection;
 use common::build_wasm;
@@ -147,7 +149,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 71);
+    assert_eq!(blocks().len(), 74);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -165,6 +167,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "member_edit",
         "assembly_id",
         "assembly_joint_id",
+        "assembly_joint_state",
         "edit_batch",
         "capture_stamp",
         "preview_stamp",

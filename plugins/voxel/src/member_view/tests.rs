@@ -128,6 +128,7 @@ fn an_occupied_link_protects_the_connected_machine_but_not_an_unrelated_fragment
         lease: 1,
         incarnation: 1,
         joint: 2,
+        links: vec![],
         anchor: [0.; 3],
         exit: [0.; 3],
         last_seq: 0,

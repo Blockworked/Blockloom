@@ -102,7 +102,7 @@ impl World {
         self.joints
             .values()
             .map(|joint| {
-                if self.pilot.as_ref().is_some_and(|p| p.joint == joint.id) {
+                if self.pilot.as_ref().is_some_and(|p| p.drives(joint.id)) {
                     let mut coast = joint.clone();
                     coast.motor.mode = assembly::JointMotorMode::Off;
                     coast.motor.target = 0.0;

@@ -441,10 +441,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   three dimensions. A mesh may supply up to 4096 hulls. The native runtime
   builds each convex piece separately and keeps the previous member if
   collider construction fails. This needs a player with hull support.
-  `mesh_joint` installs or updates a fixed or hinge joint between two member
-  sockets (`a`/`b` carry `body`, `socket`, `incarnation`, `shape_revision`;
-  optional angle limits and a bounded `motor`), and `remove_mesh_joint` drops
-  it. `plugin_joints` applies joint effects at the fixed boundary, updates a
+  `mesh_joint` installs or updates a fixed joint, hinge or slider between
+  member sockets. Both ends carry `body`, `socket`, `incarnation` and
+  `shape_revision`. Optional limits and motor targets use degrees for
+  hinges and world units for sliders. Velocity uses those units per second.
+  `remove_mesh_joint` drops the joint.
+  `plugin_joints` applies joint effects at the fixed boundary, updates a
   joint in place for motor changes, preserves it across shape-only edits and
   after `PhysicsSet::Writeback` publishes `{position, speed, force, torque}`
   and endpoint revisions to `world.mesh_joint`. A missing member waits up to
@@ -611,8 +613,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   counters. Older saves can reserve only the IDs implied by live objects.
   After the first pilot mounts, v10 also records `next_lease`. It keeps
   v9's counters and the underlying payload version. Restore and load
-  keep the larger lease counter. The saved copy switches the pilot's
-  motor off while preserving its tuning, other drives and body motion.
+  keep the larger lease counter. The saved copy switches every motor on
+  the pilot's seat off and preserves tuning, other drives and body motion.
   An active pilot and lease are never serialized.
   A generator that uses selection stamps writes v11 with those counters
   and the original stamp texts under `stamps`. `checkpoint.rs` rebuilds
@@ -635,26 +637,41 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Rotate the local centre offset into world space before applying
   angular velocity. `assembly_socket` marks a colliding bearing cell
   with a point or a face centre. Adding or removing a socket advances
-  the member revision. `assembly_join` creates a native hinge or fixed joint, and
+  the member revision. A shape or socket edit republishes the endpoints
+  of attached joints so edits can share the first physics step with a join.
+  Unchanged joint frames and settings retain their solver impulses.
+  `assembly_join` creates a native hinge, slider or fixed joint.
   `assembly_joint_motor`/`assembly_joint_remove` drive or detach it. A bearing
   cell cannot be edited while its socket exists, and jointed assemblies cannot
   be docked. `assembly_seat` binds a named pilot seat to a solid bearing cell
-  and a hinge joint, carrying a body-frame anchor, exit offset, joint id and
+  and a hinge or slider, carrying a body-frame anchor, exit offset, joint id and
   clamped speed. Growth shifts a seat with its bearing. Splitting carries
   the seat to the piece containing that cell. Detaching a joint, including
-  during a split, unbinds seats at both ends (`joint` zero). Rejoining
+  during a split, unbinds every seat using that joint (`joint` zero). Rejoining
   never binds them automatically. Checkpoints validate names, cells,
   numbers and joint bindings.
   A guarded join takes `expected` with the member versions under `a`
   and `b`. Motor changes and removal take the joint's reported `version`,
   which includes its ID. Optional `expected_pose` checks both pose stamps.
   `assembly_joint_id` reports zero when no joint has that name.
+  `assembly_joint_state` returns solved motion and load for a named joint.
+  On a slider, choose end `a` or `b` to read its strongest upward contact.
+  `ready` requires both current sockets and matching revisions and solver
+  ticks. `support` is empty on a miss or stale collider. Its value combines
+  the support body, incarnation, shape revision and collider generation.
+  Keep the record to retain the local contact point across turns.
   `assembly_mount` seats one host-owned actor and issues a fresh lease tied to
   the member incarnation. Local blocks leave the sequence to the host.
   An explicit input sequence requires the current lease and must increase.
   `assembly_pilot_input` checks the actor, clamps velocity to the
   seat speed and position to joint limits, and drives the bound motor while the
-  standing controller is suspended. Twelve ticks without input switch the motor
+  standing controller is suspended. A seat may also list up to seven more
+  limited sliders in `links` by name. Each slider must connect one new
+  member to the tree rooted at the seat. Mounting requires positive force
+  on each enabled drive. Send `targets` in primary then link order as a
+  JSON list. A bad target rejects the whole list and consumes no sequence.
+  A single `off` stops all linked motors.
+  Twelve ticks without input switch the drives
   off without changing body velocity, and a stalled driven motor reports
   `blocked` from the solver joint state even with input every tick.
   `assembly_dismount` refuses a blocked

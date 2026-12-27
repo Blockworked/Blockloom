@@ -51,6 +51,10 @@ pub struct PluginMemberTag {
     pub collider_generation: u64,
 }
 
+/// Reverse lookup for contact witnesses without scanning all resident meshes.
+#[derive(Component)]
+pub(crate) struct ColliderOwner(pub (String, String));
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemberAuthority {
     Fixed,
@@ -705,6 +709,11 @@ pub fn sync(
                     }
                 }
                 if let Some(member) = &mesh.member {
+                    if mesh.collider {
+                        commands.entity(entity).insert(ColliderOwner(key.clone()));
+                    } else {
+                        commands.entity(entity).remove::<ColliderOwner>();
+                    }
                     commands.entity(entity).insert(PluginMemberTag {
                         incarnation: member.incarnation,
                         shape_revision: member.shape_revision,
@@ -722,6 +731,9 @@ pub fn sync(
                         },
                     );
                 } else {
+                    commands
+                        .entity(entity)
+                        .remove::<(ColliderOwner, PluginMemberTag)>();
                     state.members.remove(&key);
                 }
                 #[cfg(feature = "plugins")]

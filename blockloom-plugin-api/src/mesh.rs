@@ -85,6 +85,8 @@ pub enum MeshJointKind {
     #[default]
     Fixed,
     Hinge,
+    /// Translate along the socket axis. Travel and speed are in world units and units/s.
+    Slider,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -201,9 +203,11 @@ impl MeshJoint {
         }
         if self.enabled
             && self.motor.mode != MeshJointMotorMode::Off
-            && self.kind != MeshJointKind::Hinge
+            && self.kind == MeshJointKind::Fixed
         {
-            return Err(format!("plugin joint {name}: only a hinge has a motor"));
+            return Err(format!(
+                "Fixed plugin joint {name}: turn the motor off or choose a hinge or slider"
+            ));
         }
         let finite = self.motor.target.is_finite()
             && self.motor.max_force.is_finite()
@@ -220,10 +224,14 @@ impl MeshJoint {
                 "plugin joint {name}: motor values must be finite and non-negative"
             ));
         }
+        if self.limit.enabled && self.limit.min > self.limit.max {
+            return Err(format!(
+                "Reversed limits on plugin joint {name}: put the smaller value first"
+            ));
+        }
         if self.limit.enabled
-            && (self.limit.min > self.limit.max
-                || self.limit.min < -180.0
-                || self.limit.max > 180.0)
+            && self.kind != MeshJointKind::Slider
+            && (self.limit.min < -180.0 || self.limit.max > 180.0)
         {
             return Err(format!(
                 "plugin joint {name}: a turn limit is ordered within -180 to 180 degrees"
@@ -796,6 +804,33 @@ impl MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slider_travel_is_linear_and_fixed_joints_cannot_drive() {
+        let mut command: MeshJoint = serde_json::from_value(serde_json::json!({
+            "name":"lift", "kind":"slider",
+            "a":{"body":"deck","socket":"pin","incarnation":1,"shape_revision":2},
+            "b":{"body":"base","socket":"track","incarnation":1,"shape_revision":3},
+            "limit":{"enabled":true,"min":-250,"max":210},
+            "motor":{"mode":"position","target":-200,"max_force":360}
+        }))
+        .unwrap();
+        assert_eq!(command.kind, MeshJointKind::Slider);
+        command.check().unwrap();
+        command.limit.min = 211.;
+        assert!(command.check().is_err());
+        command.limit.min = f32::NEG_INFINITY;
+        assert!(command.check().is_err());
+        command.limit.min = -1.;
+        command.kind = MeshJointKind::Hinge;
+        assert!(command.check().is_err());
+        command.limit.max = 1.;
+        command.check().unwrap();
+        command.kind = MeshJointKind::Fixed;
+        assert!(command.check().is_err());
+        command.motor.mode = MeshJointMotorMode::Off;
+        command.check().unwrap();
+    }
 
     #[test]
     fn compound_hulls_have_volume_and_limits() {

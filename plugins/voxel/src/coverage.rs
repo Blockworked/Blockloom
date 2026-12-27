@@ -242,6 +242,15 @@ impl Coverage {
             .then_some((tile.installed, tile.fixed_tick))
     }
 
+    /// A solver contact names a collider already installed in the physics world.
+    pub fn accepts_contact(&self, at: Cell, incarnation: u64, revision: u64) -> bool {
+        incarnation == self.epoch.max(1)
+            && (self.epoch == 0
+                || self.tiles.get(&at).is_some_and(|tile| {
+                    !tile.queued && tile.solids > 0 && tile.submitted == revision
+                }))
+    }
+
     pub fn status(&self, at: Cell) -> Value {
         let Some(tile) = self.tiles.get(&at) else {
             return Value::Null;
@@ -271,6 +280,30 @@ pub(super) fn display(request: &Value, answer: &Value, fixed: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_requires_a_live_solid_publication() {
+        let mut c = Coverage {
+            epoch: 3,
+            ..Coverage::default()
+        };
+        let page = [-1, 0, 0];
+        let at = address(page, 1);
+        let rev = c.submit(page, 1, 2);
+        assert!(!c.accepts_contact(at, 3, rev));
+        c.member(page, 1, true);
+        assert!(c.accepts_contact(at, 3, rev));
+        assert!(!c.accepts_contact(at, 2, rev));
+        c.invalidate(&[(page, 2)], None, None, 3);
+        assert!(!c.accepts_contact(at, 3, rev));
+        let next = c.submit(page, 1, 3);
+        c.member(page, 1, true);
+        assert_ne!(rev, next);
+        assert!(!c.accepts_contact(at, 3, rev));
+        assert!(c.accepts_contact(at, 3, next));
+        c.evict(page);
+        assert!(!c.accepts_contact(at, 3, next));
+    }
 
     #[test]
     fn signed_seam_and_stale_replies_do_not_release_unpublished_cells() {

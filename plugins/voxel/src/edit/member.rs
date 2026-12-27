@@ -206,16 +206,15 @@ impl Plan {
         let before = body.shape_revision;
         body.advance_revision()
             .map_err(|e| Failure::invalid(e.to_string()))?;
-        let mesh = body
-            .mesh_from(world, &target)
+        let mut effects = body
+            .revised_effects(world, &target)
             .map_err(|e| Failure::invalid(e.to_string()))?;
         frame.revision = body.shape_revision;
         let version = body.version(world);
         world.assemblies.insert(body.id, body);
-        let effects = vec![
-            mesh,
+        effects.push(
             json!({"effect":"event","name":"voxel_edit","args":[self.id,mode,frame.revision,changes.len(),frame.id]}),
-        ];
+        );
         Ok(
             json!({"status":"accepted","edit":self.id,"direction":mode,"changed":changes.len(),
             "space":"assembly","assembly":frame.id,"version":version,"before_revision":before,

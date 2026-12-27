@@ -10,6 +10,7 @@ pub fn report_status(
     target_bytes: Option<Res<crate::performance::GameViewTargetBytes>>,
     pace: Option<Res<crate::performance::LoopPace>>,
     sim: Option<Res<crate::performance::SimSplit>>,
+    physics: Res<crate::physics_debug::Stats>,
     update: Option<Res<crate::performance::UpdateSplit>>,
     (batches, culling, clouds, volumes, terrain): (
         Option<Res<crate::batching::Batches>>,
@@ -143,7 +144,7 @@ pub fn report_status(
             });
         }
     }
-    for (name, value) in crate::physics_debug::metrics() {
+    for (name, value) in crate::physics_debug::metrics(&physics) {
         render_metrics.push(RenderMetric {
             name: name.into(),
             value,

@@ -3272,7 +3272,7 @@
     },
         {
       "name": "join_voxel_assembly",
-      "summary": "Join two assembly sockets with a native hinge or fixed joint.",
+      "summary": "Join two sockets. Use degrees for a hinge or world units for a slider. Fixed joints lock both members.",
       "args": [
         {
           "name": "a",
@@ -3303,7 +3303,8 @@
         },
         {
           "name": "kind",
-          "type": "text",
+          "type": "choice",
+          "options": ["hinge", "slider", "fixed"],
           "default": "hinge"
         },
         {
@@ -3403,7 +3404,7 @@
     },
     {
       "name": "set_voxel_assembly_seat",
-      "summary": "Bind a named pilot seat to a solid assembly cell and hinge joint.",
+      "summary": "Bind a named pilot seat to a solid bearing and a hinge or slider.",
       "args": [
         {"name": "id", "type": "int", "min": 1, "default": 1},
         {"name": "name", "type": "text", "default": "seat"},
@@ -3435,6 +3436,43 @@
         "do": "module",
         "op": "assembly_seat_remove"
       }
+    },
+    {
+      "name": "voxel_joint_state",
+      "summary": "Read a solved joint and the strongest upward support of one slider end.",
+      "args": [
+        {"name": "name", "type": "text", "default": "lift", "max_len": 128},
+        {"name": "end", "type": "choice", "options": ["a", "b"], "default": "a"}
+      ],
+      "action": {"do": "module", "op": "assembly_joint_state"}
+    },
+    {
+      "name": "add_voxel_group_seat",
+      "summary": "Bind a seat to a connected tree of two to eight limited linear drives.",
+      "args": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "joint", "type": "int", "min": 1, "default": 1},
+        {"name": "links", "type": "text", "default": "[\"lift\"]", "max_len": 2048},
+        {"name": "ex", "type": "number", "default": 0},
+        {"name": "ey", "type": "number", "default": 0},
+        {"name": "ez", "type": "number", "default": 0}
+      ],
+      "action": {"do": "module", "op": "assembly_seat"}
+    },
+    {
+      "name": "drive_voxel_pilot_group",
+      "summary": "Set all slider positions together for the seated actor.",
+      "args": [
+        {"name": "targets", "type": "text", "default": "[0,0]", "max_len": 2048},
+        {"name": "actor", "type": "actor"},
+        {"name": "lease", "type": "int", "min": 0, "default": 0},
+        {"name": "seq", "type": "int", "min": 0, "default": 0}
+      ],
+      "action": {"do": "module", "op": "assembly_pilot_input"}
     },
     {
       "name": "mount_voxel_pilot",
@@ -5386,7 +5424,8 @@
         },
         {
           "name": "kind",
-          "type": "text",
+          "type": "choice",
+          "options": ["hinge", "slider", "fixed"],
           "default": "hinge"
         },
         {
@@ -5501,6 +5540,69 @@
       ]
     },
     {
+      "type_id": "voxel_joint_state",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "joint {name} end {end}",
+      "command": "voxel_joint_state",
+      "slots": [
+        {"name": "name", "type": "text", "default": "lift", "max_len": 128},
+        {"name": "end", "type": "choice", "options": ["a", "b"], "default": "a"}
+      ],
+      "returns": {"type": "struct", "fields": [
+        {"name": "ready", "type": "bool"},
+        {"name": "tick", "type": "int"},
+        {"name": "position", "type": "number"},
+        {"name": "speed", "type": "number"},
+        {"name": "force", "type": "number"},
+        {"name": "torque", "type": "number"},
+        {"name": "support", "type": "text"},
+        {"name": "body", "type": "text"},
+        {"name": "impulse", "type": "number"},
+        {"name": "x", "type": "number"},
+        {"name": "y", "type": "number"},
+        {"name": "z", "type": "number"},
+        {"name": "local_x", "type": "number"},
+        {"name": "local_y", "type": "number"},
+        {"name": "local_z", "type": "number"},
+        {"name": "nx", "type": "number"},
+        {"name": "ny", "type": "number"},
+        {"name": "nz", "type": "number"}
+      ]},
+      "help": "Check ready first. Position is linear for sliders and angular for hinges. An empty support means no current load. Its key changes with the supporting collider. The local coordinates are relative to that body."
+    },
+    {
+      "type_id": "add_voxel_group_seat",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "seat {name} on {id} at {x} {y} {z} slider {joint} with {links} exit {ex} {ey} {ez}",
+      "command": "add_voxel_group_seat",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "joint", "type": "int", "min": 1, "default": 1},
+        {"name": "links", "type": "text", "default": "[\"lift\"]", "max_len": 2048},
+        {"name": "ex", "type": "number", "default": 0},
+        {"name": "ey", "type": "number", "default": 0},
+        {"name": "ez", "type": "number", "default": 0}
+      ],
+      "help": "Give the first slider ID and a JSON list of additional joint names in order from the seat out. Set positive force limits on every slider before mounting."
+    },
+    {
+      "type_id": "drive_voxel_pilot_group",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "drive sliders to {targets}",
+      "command": "drive_voxel_pilot_group",
+      "slots": [
+        {"name": "targets", "type": "text", "default": "[0,0]", "max_len": 2048}
+      ],
+      "help": "Give a JSON list of positions in world units. Start with the primary slider. Repeat while held. A missing drive or invalid position rejects every target."
+    },
+    {
       "type_id": "mount_voxel_pilot",
       "kind": "statement",
       "category": "Voxels",
@@ -5522,7 +5624,7 @@
         {"name": "mode", "type": "choice", "options": ["off", "velocity", "position"], "default": "velocity"},
         {"name": "target", "type": "number", "default": 0}
       ],
-      "help": "Velocity targets are clamped to the seat speed; input stops driving after twelve idle fixed ticks."
+      "help": "Velocity uses the seat speed limit. Off stops the entire group. Drivers stop after twelve idle fixed ticks."
     },
     {
       "type_id": "dismount_voxel_pilot",

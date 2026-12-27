@@ -18,6 +18,8 @@ use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod feedback;
+
 /// The most bodies one save holds, detached pieces included.
 pub const BODY_LIMIT: usize = 128;
 pub const MAX_ASSEMBLIES: usize = 16;
@@ -79,15 +81,17 @@ pub enum JointKind {
     #[default]
     Hinge,
     Fixed,
+    Slider,
 }
 
 impl JointKind {
     pub fn parse(text: &str) -> Result<Self, Error> {
         match text.trim().to_ascii_lowercase().as_str() {
             "hinge" => Ok(Self::Hinge),
+            "slider" => Ok(Self::Slider),
             "fixed" => Ok(Self::Fixed),
             other => Err(Error::bad_argument(format!(
-                "A joint kind is hinge or fixed, not \"{other}\": choose one"
+                "Unknown joint kind {other}: choose hinge, slider or fixed"
             ))),
         }
     }
@@ -95,6 +99,7 @@ impl JointKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Hinge => "hinge",
+            Self::Slider => "slider",
             Self::Fixed => "fixed",
         }
     }
@@ -223,7 +228,7 @@ pub struct Assembly {
     /// Stable attachment sockets and their bearing cells.
     #[serde(default)]
     pub sockets: Vec<Socket>,
-    /// Pilot seats bound to bearing cells and hinge joints.
+    /// Pilot seats bound to bearing cells and drives.
     #[serde(default)]
     pub seats: Vec<Seat>,
     /// A pose the world has not heard yet.
@@ -366,6 +371,19 @@ impl Assembly {
     pub(crate) fn advance_revision(&mut self) -> Result<(), Error> {
         self.shape_revision = next_id(self.shape_revision)? + 1;
         Ok(())
+    }
+
+    /// A new socket or edit can supersede a joint still waiting for this mesh.
+    pub(crate) fn revised_effects(&self, world: &World, grid: &Grid) -> Result<Vec<Value>, Error> {
+        let mut effects = vec![self.mesh_from(world, grid)?];
+        for joint in world.joints.values() {
+            if joint.a == self.id {
+                effects.push(link_effect(joint, self, get(world, joint.b)?)?);
+            } else if joint.b == self.id {
+                effects.push(link_effect(joint, get(world, joint.a)?, self)?);
+            }
+        }
+        Ok(effects)
     }
 
     pub(crate) fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
@@ -915,11 +933,11 @@ pub fn socket(
         axis,
     });
     assembly.advance_revision()?;
-    let mesh = assembly.mesh_from(world, &grid)?;
+    let effects = assembly.revised_effects(world, &grid)?;
     let version = assembly.version(world);
     world.assemblies.insert(id, assembly);
     Ok(
-        json!({"id":id,"socket":name,"anchor":anchor,"axis":axis,"version":version,"effects":[mesh]}),
+        json!({"id":id,"socket":name,"anchor":anchor,"axis":axis,"version":version,"effects":effects}),
     )
 }
 
@@ -940,10 +958,10 @@ pub fn remove_socket(world: &mut World, id: u64, name: &str) -> Result<Value, Er
     let mut assembly = get(world, id)?.clone();
     assembly.sockets.retain(|socket| socket.name != name);
     assembly.advance_revision()?;
-    let mesh = assembly.mesh(world)?;
+    let effects = assembly.revised_effects(world, &assembly.restore(world)?)?;
     let version = assembly.version(world);
     world.assemblies.insert(id, assembly);
-    Ok(json!({"id":id,"removed":name,"version":version,"effects":[mesh]}))
+    Ok(json!({"id":id,"removed":name,"version":version,"effects":effects}))
 }
 
 fn joint_version(world: &World, joint: &AssemblyJoint) -> Value {
@@ -997,21 +1015,22 @@ pub(super) fn validate_drive(world: &World, id: u64, args: &Value) -> Result<(),
 }
 
 pub(crate) fn joint_effect(world: &World, joint: &AssemblyJoint) -> Result<Value, Error> {
-    let a = get(world, joint.a)?;
-    let b = get(world, joint.b)?;
-    let a_socket = a.socket(&joint.socket_a).ok_or_else(|| {
+    link_effect(joint, get(world, joint.a)?, get(world, joint.b)?)
+}
+
+fn link_effect(joint: &AssemblyJoint, a: &Assembly, b: &Assembly) -> Result<Value, Error> {
+    a.socket(&joint.socket_a).ok_or_else(|| {
         Error::new(format!(
             "Assembly {} lost socket {}: define it again before joining",
             joint.a, joint.socket_a
         ))
     })?;
-    let b_socket = b.socket(&joint.socket_b).ok_or_else(|| {
+    b.socket(&joint.socket_b).ok_or_else(|| {
         Error::new(format!(
             "Assembly {} lost socket {}: define it again before joining",
             joint.b, joint.socket_b
         ))
     })?;
-    let _ = (a_socket, b_socket);
     Ok(json!({
         "effect":"mesh_joint",
         "name":joint.name,
@@ -1055,7 +1074,15 @@ pub fn join(
         )));
     }
     if let Some((lo, hi)) = limit
-        && (!lo.is_finite() || !hi.is_finite() || lo > hi || lo < -180.0 || hi > 180.0)
+        && (!lo.is_finite() || !hi.is_finite() || lo > hi)
+    {
+        return Err(Error::bad_argument(
+            "Invalid joint travel: set finite lower and upper bounds in order",
+        ));
+    }
+    if kind != JointKind::Slider
+        && let Some((lo, hi)) = limit
+        && (lo < -180. || hi > 180.)
     {
         return Err(Error::bad_argument(
             "A hinge limit is ordered within -180 to 180 degrees: fix min and max",
@@ -1112,11 +1139,7 @@ pub fn configure_joint(
     damping: Option<f32>,
     enabled: Option<bool>,
 ) -> Result<Value, Error> {
-    if world
-        .pilot
-        .as_ref()
-        .is_some_and(|active| active.joint == id)
-    {
+    if world.pilot.as_ref().is_some_and(|active| active.drives(id)) {
         return Err(Error::bad_argument(format!(
             "Pilot is driving joint {id}: dismount before changing its motor directly"
         )));
@@ -1127,9 +1150,9 @@ pub fn configure_joint(
         .cloned()
         .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
     if let Some(mode) = mode {
-        if mode != JointMotorMode::Off && joint.kind != JointKind::Hinge {
+        if mode != JointMotorMode::Off && joint.kind == JointKind::Fixed {
             return Err(Error::bad_argument(
-                "Only a hinge has a motor: use a hinge joint or leave the motor off",
+                "Fixed joint has no motor: use a hinge or slider or leave the motor off",
             ));
         }
         joint.motor.mode = mode;
@@ -1174,16 +1197,15 @@ pub fn configure_joint(
     )
 }
 
-// A seat belongs to its bearing cell even when the other end of its hinge disappears.
+// A seat belongs to its bearing cell even when the other end of its drive disappears.
 fn detach(world: &mut World, id: u64) -> Option<AssemblyJoint> {
     let joint = world.joints.remove(&id)?;
     world.joint_status.remove(&id);
-    for end in [joint.a, joint.b] {
-        if let Some(member) = world.assemblies.get_mut(&end) {
-            for seat in &mut member.seats {
-                if seat.joint == id {
-                    seat.joint = 0;
-                }
+    for member in world.assemblies.values_mut() {
+        for seat in &mut member.seats {
+            if seat.joint == id || seat.links.contains(&id) {
+                seat.joint = 0;
+                seat.links.clear();
             }
         }
     }
@@ -1192,11 +1214,7 @@ fn detach(world: &mut World, id: u64) -> Option<AssemblyJoint> {
 
 /// Disconnects and removes a joint.
 pub fn remove_joint(world: &mut World, id: u64) -> Result<Value, Error> {
-    if world
-        .pilot
-        .as_ref()
-        .is_some_and(|active| active.joint == id)
-    {
+    if world.pilot.as_ref().is_some_and(|active| active.drives(id)) {
         return Err(Error::bad_argument(format!(
             "Pilot is driving joint {id}: dismount before removing it"
         )));
@@ -1276,8 +1294,12 @@ pub fn poses(world: &mut World, host: &blockloom_plugin_sdk::Host) {
         };
         if let Ok(state) = host.call_json("world.mesh_joint", &json!({"name":name}))
             && !state.is_null()
+            && (world.joints[&id].kind != JointKind::Slider
+                || feedback::agrees(world, &world.joints[&id], &state))
         {
             world.joint_status.insert(id, state);
+        } else {
+            world.joint_status.remove(&id);
         }
     }
     crate::pilot::observe(world);
@@ -1389,7 +1411,7 @@ pub fn set(
     // Shape-only edits increment the revision and keep the incarnation, so
     // the solver body and its joints survive.
     assembly.advance_revision()?;
-    effects.push(assembly.mesh_from(world, &grid)?);
+    effects.extend(assembly.revised_effects(world, &grid)?);
     let version = assembly.version(world);
     world.assemblies.insert(id, assembly);
     Ok(json!({"changed":1,"effects":effects,"cell":cell,"shift":shift,"version":version}))
@@ -1697,6 +1719,7 @@ pub fn split(
             anchor: seat.anchor,
             exit: seat.exit,
             joint: 0,
+            links: Vec::new(),
             speed: seat.speed,
         })
         .collect();
@@ -1710,6 +1733,7 @@ pub fn split(
             anchor: seat.anchor,
             exit: seat.exit,
             joint: 0,
+            links: Vec::new(),
             speed: seat.speed,
         })
         .collect();
@@ -1827,7 +1851,7 @@ pub fn split(
         active.assembly == id
             || removed_joints
                 .iter()
-                .any(|(joint, _)| *joint == active.joint)
+                .any(|(joint, _)| active.drives(*joint))
     });
     let mut effects = if ejected {
         crate::pilot::revoke(world)
@@ -2037,11 +2061,11 @@ pub fn decode_joints(
             && joint.limit_max.is_finite()
             && (!joint.limit_enabled
                 || (joint.limit_min <= joint.limit_max
-                    && joint.limit_min >= -180.0
-                    && joint.limit_max <= 180.0))
+                    && (joint.kind == JointKind::Slider
+                        || (joint.limit_min >= -180.0 && joint.limit_max <= 180.0))))
             && a.is_some_and(|a| a.socket(&joint.socket_a).is_some())
             && b.is_some_and(|b| b.socket(&joint.socket_b).is_some())
-            && (joint.motor.mode == JointMotorMode::Off || joint.kind == JointKind::Hinge);
+            && (joint.motor.mode == JointMotorMode::Off || joint.kind != JointKind::Fixed);
         if !valid {
             return Err(Error::new("invalid checkpoint assembly joint"));
         }
@@ -2049,13 +2073,7 @@ pub fn decode_joints(
     }
     for assembly in assemblies.values() {
         for seat in &assembly.seats {
-            if seat.joint == 0 {
-                continue;
-            }
-            let valid = table.get(&seat.joint).is_some_and(|joint| {
-                joint.kind == JointKind::Hinge && (joint.a == assembly.id || joint.b == assembly.id)
-            });
-            if !valid {
+            if !seat.connected(assembly.id, &table) {
                 return Err(Error::new("invalid checkpoint assembly joint"));
             }
         }

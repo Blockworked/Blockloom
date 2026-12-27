@@ -3,7 +3,7 @@
 //! VOXEL and other plugins submit `mesh_joint` effects; this module turns
 //! them into Rapier impulse joints at the fixed simulation boundary, keeps
 //! shape-only edits on the same joint, and publishes the solver's measured
-//! angle, speed and load back to the plugin after writeback.
+//! position, speed, load and linear drive contacts after writeback.
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
@@ -178,6 +178,7 @@ fn make_spec(joint: &MeshJoint) -> ConstraintSpec {
     let kind = match joint.kind {
         MeshJointKind::Fixed => ConstraintKind::Fixed,
         MeshJointKind::Hinge => ConstraintKind::Hinge,
+        MeshJointKind::Slider => ConstraintKind::Slider,
     };
     let mut spec = ConstraintSpec::of(kind, Mode::ThreeD);
     spec.enabled = joint.enabled;
@@ -291,6 +292,11 @@ fn update_existing(
 ) {
     let spec = make_spec(joint);
     let plan = make_plan(plugin, joint, &spec, a, b);
+    if item.spec == spec && item.plan.frames == plan.frames {
+        item.a = a_end;
+        item.b = b_end;
+        return;
+    }
     let data = crate::constraints::d3::build(&plan, &spec);
     if spec.enable_collision != item.spec.enable_collision {
         refilter_contacts(commands, a_end.entity);
@@ -466,6 +472,79 @@ fn endpoint_json(end: &Endpoint, member: Option<&PluginMember>) -> serde_json::V
     })
 }
 
+// Return one load-bearing point per end. A speculative pair can't plant a foot.
+#[cfg(feature = "plugins")]
+fn support_at<'a>(
+    entity: Entity,
+    plugin: &str,
+    pairs: impl Iterator<Item = rp::ContactPairView<'a>>,
+    owners: &Query<&crate::plugin_meshes::ColliderOwner>,
+    poses: &Query<(&Transform, Option<&rp::Velocity>)>,
+    meshes: &PluginMeshes,
+) -> Option<serde_json::Value> {
+    let mut strongest = 0.0;
+    let mut best = None;
+    for pair in pairs {
+        let first = pair.collider1() == Some(entity);
+        let Some(other) = (if first {
+            pair.collider2()
+        } else {
+            pair.collider1()
+        }) else {
+            continue;
+        };
+        let Ok(owner) = owners.get(other) else {
+            continue;
+        };
+        let key = &owner.0;
+        if key.0 != plugin {
+            continue;
+        }
+        let Some(member) = meshes.members.get(key).filter(|m| m.entity == other) else {
+            continue;
+        };
+        let Ok((pose, _)) = poses.get(other) else {
+            continue;
+        };
+        // On compound terrain Rapier records impulses on clusters of triangle contacts.
+        for manifold in pair.raw.solver_manifolds() {
+            let normal = if first {
+                -manifold.data.normal
+            } else {
+                manifold.data.normal
+            };
+            if normal.y <= 0. || !normal.is_finite() {
+                continue;
+            }
+            for hit in &manifold.points {
+                let impulse = hit.data.impulse;
+                let up = normal.y * impulse;
+                if !up.is_finite() || up <= strongest || !hit.dist.is_finite() || hit.dist > 0.005 {
+                    continue;
+                }
+                let (part, point) = if first {
+                    (manifold.subshape_pos2(), hit.local_p2)
+                } else {
+                    (manifold.subshape_pos1(), hit.local_p1)
+                };
+                let local = part.map_or(point, |p| p * point);
+                let world = pose.transform_point(local);
+                if world.is_finite() {
+                    strongest = up;
+                    best = Some((&key.1, member, world, local, normal, impulse));
+                }
+            }
+        }
+    }
+    let (name, member, point, local, normal, impulse) = best?;
+    Some(serde_json::json!({
+        "body":name, "incarnation":member.incarnation,
+        "shape_revision":member.shape_revision, "collider_generation":member.collider_generation,
+        "point":point.to_array(), "local":local.to_array(),
+        "normal":normal.to_array(), "impulse":impulse,
+    }))
+}
+
 /// Measures every plugin joint after Rapier writeback and publishes the
 /// solver's state for plugin reporters and readback.
 #[cfg(feature = "plugins")]
@@ -480,6 +559,8 @@ pub fn publish_fixed_joints(
         Option<&rp::ImpulseJointDisabled>,
     )>,
     poses: Query<(&Transform, Option<&rp::Velocity>)>,
+    owners: Query<&crate::plugin_meshes::ColliderOwner>,
+    context: rp::ReadRapierContext,
 ) {
     let mut measured: HashMap<(String, String), (Vec3, Vec3, bool)> = HashMap::new();
     for (link, impulses, disabled) in &impulses {
@@ -490,6 +571,7 @@ pub fn publish_fixed_joints(
     }
     let dt = time.timestep().as_secs_f32().max(1e-6);
     let tick = meshes.tick;
+    let physics = context.single().ok();
     let mut published = BTreeMap::new();
     for item in joints.items.values_mut() {
         let (Ok((a_pose, _)), Ok((b_pose, _))) =
@@ -517,6 +599,25 @@ pub fn publish_fixed_joints(
             .members
             .get(&(item.plugin.clone(), item.b.body.clone()))
             .filter(|m| m.incarnation == item.b.incarnation);
+        let endpoint = |end: &Endpoint, member: Option<&PluginMember>| {
+            let mut result = endpoint_json(end, member);
+            if item.spec.kind == ConstraintKind::Slider
+                && enabled
+                && member.is_some_and(|m| m.entity == end.entity)
+                && let Some(physics) = &physics
+                && let Some(support) = support_at(
+                    end.entity,
+                    &item.plugin,
+                    physics.contact_pairs_with(end.entity),
+                    &owners,
+                    &poses,
+                    &meshes,
+                )
+            {
+                result["support"] = support;
+            }
+            result
+        };
         published.insert(
             (item.plugin.clone(), item.name.clone()),
             serde_json::json!({
@@ -526,8 +627,8 @@ pub fn publish_fixed_joints(
                 "speed": speed,
                 "force": linear.length() / dt,
                 "torque": angular.length() / dt,
-                "a": endpoint_json(&item.a, a_member),
-                "b": endpoint_json(&item.b, b_member),
+                "a": endpoint(&item.a, a_member),
+                "b": endpoint(&item.b, b_member),
             }),
         );
     }
@@ -1236,6 +1337,8 @@ mod tests {
 
 #[cfg(all(test, feature = "plugins"))]
 mod voxel_integration_tests {
+    mod stepper;
+
     use super::*;
     use crate::plugin_meshes::{PluginBody, PluginMeshes};
     use crate::plugins::{self, MeshOp};

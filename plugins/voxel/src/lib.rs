@@ -3722,17 +3722,58 @@ impl Plugin for Voxel {
                     ));
                 }
                 "hook.poses" | "hook.tick" => return Ok(json!({"effects":[]})),
-                "sync.apply" | "world.preview" | "world.save" | "world.stop" | "hook.stream"
-                | "stream" | "render" | "distant" | "ranges" | "stream_stat" | "get"
-                | "contents" | "ticks" | "blocks" | "height" | "count" | "surface_pick"
-                | "cast" | "water_cast" | "water_at" | "submerged" | "tool_cell" | "tool_place"
-                | "collision_ready" | "tile_status" | "walk_step" | "paint_preview"
-                | "lod_sample" | "lod_select" | "lod_mesh" | "assemblies" | "assembly_id"
-                | "assembly_cast" | "assembly_joints" | "assembly_joint_id" | "fragments"
-                | "fragment_cast" | "pilot_status" | "pilot_blocked" | "edit_batch"
-                | "member_edit" | "surface_edit" | "edit_history" | "last_edit" | "regions"
-                | "surface_info" | "edit_info" | "capture_stamp" | "preview_stamp"
-                | "stamp_info" | "place_stamp" => {}
+                "sync.apply"
+                | "world.preview"
+                | "world.save"
+                | "world.stop"
+                | "hook.stream"
+                | "stream"
+                | "render"
+                | "distant"
+                | "ranges"
+                | "stream_stat"
+                | "get"
+                | "contents"
+                | "ticks"
+                | "blocks"
+                | "height"
+                | "count"
+                | "surface_pick"
+                | "cast"
+                | "water_cast"
+                | "water_at"
+                | "submerged"
+                | "tool_cell"
+                | "tool_place"
+                | "collision_ready"
+                | "tile_status"
+                | "walk_step"
+                | "paint_preview"
+                | "lod_sample"
+                | "lod_select"
+                | "lod_mesh"
+                | "assemblies"
+                | "assembly_id"
+                | "assembly_cast"
+                | "assembly_joints"
+                | "assembly_joint_id"
+                | "assembly_joint_state"
+                | "fragments"
+                | "fragment_cast"
+                | "pilot_status"
+                | "pilot_blocked"
+                | "edit_batch"
+                | "member_edit"
+                | "surface_edit"
+                | "edit_history"
+                | "last_edit"
+                | "regions"
+                | "surface_info"
+                | "edit_info"
+                | "capture_stamp"
+                | "preview_stamp"
+                | "stamp_info"
+                | "place_stamp" => {}
                 _ => {
                     return Err(Error::bad_argument(
                         "This copy follows a host: run changes on the host",
@@ -3981,6 +4022,14 @@ impl Plugin for Voxel {
                 assembly::remove_joint(self.world()?, id)
             }
             "assembly_joints" => Ok(assembly::joints(self.world()?)),
+            "assembly_joint_state" => {
+                let name = args["name"].as_str().unwrap_or("");
+                let end = args["end"].as_str().unwrap_or("a");
+                if !matches!(end, "a" | "b") {
+                    return Err(Error::bad_argument("Unknown joint endpoint: choose a or b"));
+                }
+                Ok(assembly::feedback::read(self.world()?, name, end))
+            }
             "assembly_joint_id" => {
                 let name = args["name"].as_str().unwrap_or("");
                 let id = self
@@ -4009,7 +4058,17 @@ impl Plugin for Voxel {
                 ];
                 let joint = member_number(&args, "joint", "joint")?;
                 let speed = number_or("speed", 90.0)?;
-                pilot::define_seat(self.world()?, id, name, cell, offset, exit, joint, speed)
+                pilot::define_seat(
+                    self.world()?,
+                    id,
+                    name,
+                    cell,
+                    offset,
+                    exit,
+                    joint,
+                    speed,
+                    args.get("links"),
+                )
             }
             "assembly_seat_remove" => {
                 let id = assembly_id(&args)?;
@@ -4028,7 +4087,16 @@ impl Plugin for Voxel {
                 let seq = pilot_counter(&args, "seq")?;
                 let mode = motor_mode(&args)?;
                 let target = joint_number(&args, "target")?;
-                pilot::input(self.world()?, host, actor, lease, seq, mode, target)
+                pilot::input(
+                    self.world()?,
+                    host,
+                    actor,
+                    lease,
+                    seq,
+                    mode,
+                    target,
+                    args.get("targets"),
+                )
             }
             "assembly_dismount" => {
                 let actor = args["actor"].as_str().unwrap_or("");

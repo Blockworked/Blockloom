@@ -432,10 +432,21 @@ for each joint can create a solver link. Adding a joint that disables
 contacts or changing its collision rule marks one collider changed so
 Rapier reevaluates an existing touching pair. Motor changes and shape-only
 edits preserve the joint entity and member body. `publish_fixed_joints` runs after
-`PhysicsSet::Writeback` and publishes measured angle, speed, force and torque to
-`world.mesh_joint`; `publish_fixed_poses` publishes the fixed pose and collider
+`PhysicsSet::Writeback` and publishes angle or travel, speed, force and torque to
+`world.mesh_joint`. `publish_fixed_poses` publishes the fixed pose and collider
 generation to `world.mesh_pose` before post-physics plugin hooks. Removing or
 replacing a member drops its installed joints, and old endpoints never rebind.
+
+A slider constrains the two sockets to translate along their common axis.
+For each end, the runtime looks up its actual contact pairs. A contact
+can support the member if it has a positive upward impulse, a separation
+of at most 0.005 world units and a current collider in the same plugin.
+The strongest upward load wins. The result carries the contact in world
+and support-local coordinates, the world normal pointing into the supported
+member, the impulse and the support's identity and collider generation.
+The local point follows a rotating deck. A predicted target or a side wall
+alone cannot supply a planted foot.
+
 In VOXEL, adding a socket and editing a board advance the shape revision
 separately. The lift tests check that the board edit keeps the same native
 body and joint. Repeated pilot input refreshes the lease without restarting
@@ -459,6 +470,10 @@ Physics Debug: `SceneView.physics` (`PhysicsDebug`: shapes, aabbs, contacts,
 joints, axes; `PROTOCOL_VERSION` 30) switches Rapier's own debug renderer
 (`physics_debug::sync`), off by default. The profiler gets
 `physics/{bodies,active_bodies,sleeping_bodies,colliders,joints,step_ms}`.
+The fixed systems share a per-world timer. It starts after gameplay logic
+and before Rapier sync, then samples after writeback. The profiler smooths
+the elapsed time with a weight of 0.1. The walker benchmark samples the
+unsmoothed interval and the entire headless update separately.
 The scene view has a box button that opens the panel (`PreviewPanel.qml`).
 
 Open: no joint gizmo editing, no ragdoll handoff from animation, AI/navigation
