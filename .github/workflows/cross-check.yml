@@ -40,11 +40,23 @@ jobs:
                           env={**os.environ, **env})
           P
           python env.py > log.txt 2>&1 || true
-          tail -25 log.txt | cut -c1-9000
-          D=$(ls -d /d/t/x86_64-unknown-linux-gnu/release/build/boring-sys/*/out/build | head -1); ls -la $D | head -40
+          tail -5 log.txt | cut -c1-300
+          cat > spy.rs <<'P'
+          fn main() {
+              let args: Vec<String> = std::env::args().skip(1).collect();
+              eprintln!("SPY {} args, first {:?}", args.len(), &args[..args.len().min(4)]);
+              for a in &args { if let Some(f) = a.strip_prefix('@') { std::fs::copy(f, "D:/args.txt").unwrap(); } }
+              std::fs::write("D:/plain.txt", args.join("\n")).unwrap();
+              std::process::exit(1);
+          }
+          P
+          rustc -Clinker="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER" spy.rs -o /d/spy.exe
+          sed -i 's#-Clinker=rust-lld#-Clinker=D:/spy.exe#' env.py; python env.py > log2.txt 2>&1 || true
+          grep -a "SPY" log2.txt | cut -c1-400
           L=$(ls ~/.rustup/toolchains/1.100.0*/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe)
-          W=$(cygpath -w "$D")
-          for form in "$W" "$W\\" "$(cygpath -m "$D")"; do
-            echo "== $form"; "$L" -flavor gnu -shared -Bstatic -lssl -L "$form" -o /tmp/x.so 2>&1 | head -3
-            printf '%s\n' -shared -Bstatic -lssl -L "$form" -o x.so > args; "$L" -flavor gnu @args 2>&1 | head -3
-          done
+          for f in /d/args.txt /d/plain.txt; do [ -f $f ] || continue; echo "== $f"; wc $f
+            grep -an "lssl\|boring-sys.*build\|Bstatic\|Bdynamic\|native" $f | cut -c1-260 | cat -A | head -24; done
+          D=$(ls -d /d/t/x86_64-unknown-linux-gnu/release/build/boring-sys/*/out/build | head -1); W=$(cygpath -w "$D"); X=${W//\\/\\\\}
+          for form in "$X" "$X\\\\"; do printf '%s\n' -shared -Bstatic -lssl -L "$form" -o x.so > args; echo "== $form"; "$L" -flavor gnu @args 2>&1 | head -3; done
+          for extra in "" "--rsp-quoting=posix" "--rsp-quoting=windows"; do echo "replay $extra"; "$L" -flavor gnu $extra @D:/args.txt 2>&1 | cut -c1-200 | head -4; done
+          grep -av "^-lssl\|^-lcrypto" /d/args.txt > /d/a2.txt; (cat /d/a2.txt; echo -lssl; echo -lcrypto) > /d/a3.txt; echo "libraries last"; "$L" -flavor gnu @D:/a3.txt 2>&1 | cut -c1-200 | head -4
