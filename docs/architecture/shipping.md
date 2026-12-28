@@ -26,7 +26,10 @@ uses the shell's Play command with a software graphics adapter, then
 the exported host. Both check the saved bodies, joints, floor, seat,
 changed stop and new lease in a separate process. The script keeps
 the compiler and engine checkout out of the project build. The check
-does not publish a package.
+does not publish a package. It verifies the installed player's full digest
+against the receipt. The Windows export carries a different icon, so the
+check compares its entry point and executable sections with the installed
+player and looks for each image from the exported ICO in its resources.
 
 An Android project with engine plugins needs the matching source tree
 for the native library. Set `BLOCKLOOM_ENGINE_SOURCE` to the checkout

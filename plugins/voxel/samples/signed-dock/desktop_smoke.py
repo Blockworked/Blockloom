@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from check_export import desktop, require
+from check_export import desktop, library_digest, require, verify_player
 from check_stepper import check
 from setup import HERE, add_script, command, op, slot
 from stepper import bindings, read, when
@@ -116,8 +116,9 @@ def smoke(root, work, window, timeout):
         sh("close-project")
     folder = Path(built["dir"])
     proof = desktop(project, folder)
-    require(proof["target"] == kit["target"] and proof["player"] == kit["sha256"],
-            "Export did not reuse the staged player")
+    require(proof["target"] == kit["target"] and library_digest(player, None) == kit["sha256"],
+            "Staged player differs from its receipt")
+    verify_player(player, folder, proof)
     require(proof["plugin"] == kit["plugins"]["com.blockworked.voxel"], "Wrong VOXEL module")
     print(json.dumps(proof), flush=True)
     binary = folder / ".blockloom-player" if os.name != "nt" else Path(built["binary"])

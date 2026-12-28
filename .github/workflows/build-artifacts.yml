@@ -38,25 +38,51 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/package-setup
+      - name: Identify the engine and package sources
+        id: source
+        shell: bash
+        run: |
+          tree=$(git ls-files -s -- . ':(exclude)plugins/voxel/samples/**' ':(exclude)docs/**' | git hash-object --stdin)
+          echo "key=voxel-windows-$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: kit
+        with:
+          path: |
+            target/voxel-stock/editor
+            target/voxel-stock/adapter
+          key: ${{ steps.source.outputs.key }}
       - name: Prepare the patched engine dependencies
+        if: steps.kit.outputs.cache-hit != 'true'
         shell: bash
         run: just prepare-patched-deps
       - name: Build the shell and native player
+        if: steps.kit.outputs.cache-hit != 'true'
         run: |
           cargo build --release --locked -p blockloom-app --bin blockloom-shell -p blockloom-plugin-host --bin blockloom-plugin-worker -p blockloom-runtime --bin blockloom-runtime
       - name: Check generated engine manifests
+        if: steps.kit.outputs.cache-hit != 'true'
         run: |
           cargo test --release --locked -p blockloom-app --lib -- project_runtime::tests:: --test-threads=1
       - name: Stage the sealed package and matching player
+        if: steps.kit.outputs.cache-hit != 'true'
         run: |
           cargo test --release --locked -p blockloom-app --lib -- --ignored stage_development_player_for_installed_smoke --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($name in "blockloom-shell", "blockloom-plugin-worker", "blockloom-runtime") {
             Copy-Item "$env:CARGO_TARGET_DIR\release\$name.exe" "$env:BLOCKLOOM_STOCK_TEST_DIR\editor"
           }
+      - uses: actions/cache/save@v5
+        if: steps.kit.outputs.cache-hit != 'true'
+        with:
+          path: |
+            target/voxel-stock/editor
+            target/voxel-stock/adapter
+          key: ${{ steps.source.outputs.key }}
       - name: Export and restart the dedicated player
+        id: export
         run: python -B plugins/voxel/samples/signed-dock/desktop_smoke.py "$env:BLOCKLOOM_STOCK_TEST_DIR"
       - name: Run Play on the software adapter and resume the export
+        if: "!cancelled() && steps.export.outcome != 'skipped'"
         env:
           WGPU_BACKEND: dx12
           WGPU_FORCE_FALLBACK_ADAPTER: '1'

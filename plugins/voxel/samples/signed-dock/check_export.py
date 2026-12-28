@@ -4,7 +4,9 @@
 import argparse
 import hashlib
 import json
+import mmap
 from pathlib import Path, PurePosixPath
+import struct
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -111,6 +113,48 @@ def inspect_player(player, target):
     return sha(player)
 
 
+def windows_code(path, icon=None):
+    # Windows rewrites the resource directory when Build installs the game icon.
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        pe, = struct.unpack_from("<I", data, 60)
+        require(data[pe:pe+6] == b"PE\0\0\x64\x86", "Expected an x64 PE image")
+        count, = struct.unpack_from("<H", data, pe + 6)
+        header, = struct.unpack_from("<H", data, pe + 20)
+        entry, = struct.unpack_from("<I", data, pe + 40)
+        code = []
+        resources = b""
+        for i in range(count):
+            at = pe + 24 + header + 40 * i
+            name, size, address, length, offset = struct.unpack_from("<8sIIII", data, at)
+            flags, = struct.unpack_from("<I", data, at + 36)
+            require(offset + length <= len(data), "Truncated Windows section")
+            if flags & 0x20000000:
+                digest = hashlib.sha256(memoryview(data)[offset:offset+length]).hexdigest()
+                code.append((name, address, size, flags, digest))
+            if name.rstrip(b"\0") == b".rsrc":
+                resources = data[offset:offset+length]
+        require(code and any(start <= entry < start + size for _, start, size, _, _ in code),
+                "Missing Windows entry point")
+        if icon is not None:
+            ico = icon.read_bytes()
+            reserved, kind, images = struct.unpack_from("<HHH", ico)
+            require((reserved, kind) == (0, 1) and images, "Invalid game icon")
+            for i in range(images):
+                length, offset = struct.unpack_from("<II", ico, 14 + i * 16)
+                require(length and offset + length <= len(ico) and ico[offset:offset+length] in resources,
+                        "Missing game icon image in Windows resources")
+        return entry, code
+
+
+def verify_player(source, export, proof, strip=None):
+    if proof["target"] == "x86_64-pc-windows-msvc":
+        binary, = export.glob("*.exe")
+        require(windows_code(source) == windows_code(binary, binary.with_suffix(".ico")),
+                "Windows player code differs")
+    else:
+        require(library_digest(source, strip) == proof["player"], "Player digest differs")
+
+
 def desktop(project, folder):
     target = (folder / ".blockloom-build").read_text().strip()
     if target == "x86_64-unknown-linux-gnu":
@@ -155,7 +199,7 @@ def main():
     else:
         result = android(args.project, args.export, args.llvm_strip)
     if args.player:
-        require(library_digest(args.player, args.llvm_strip) == result["player"], "Player digest differs")
+        verify_player(args.player, args.export, result, args.llvm_strip)
     print(json.dumps(result))
 
 

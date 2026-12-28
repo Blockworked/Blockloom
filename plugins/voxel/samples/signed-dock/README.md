@@ -69,7 +69,10 @@ itself. The check compares the project ID, actors and scripts, input
 bindings, world settings, adapter version and hash, sealed source files
 and packaged assets. It prints the target and the player SHA-256 after
 reading the executable header. Supply `--player` to verify that the build
-used the expected binary. Run the game on the target to check its view,
+used the expected binary. Windows embeds the project icon during export,
+so the check compares the entry point and every executable section with
+the installed player and checks for every icon image in the resources.
+Run the game on the target to check its view,
 controls and saved world.
 
 ## Generate a grove and two gates
