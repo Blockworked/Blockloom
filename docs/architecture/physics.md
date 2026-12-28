@@ -193,12 +193,6 @@ Legacy Body actors keep their existing controls until the creator chooses
 **Upgrade physics** for the selected actor. Run the inspector tests with
 `cargo test -p blockloom --bin blockloom sidebar::inspector`.
 
-`RigidbodyForm.qml` and `ColliderForm.qml` are the cards for the two components
-(`InspectorPanel.qml` loads them; a collider is removed by id with `remove_collider`, the
-Rigidbody with `remove_rigidbody`, and Add component gives an actor a Rigidbody or another
-Collider). Every edit sends the whole next spec to `set_rigidbody`/`set_collider`, so
-validation and undo are the backend's. QML test: `tests/qml/tst_PhysicsInspector.qml`.
-
 ## Character controller (Phase 4)
 
 A `CharacterController` component (`ActorComponent::CharacterController`,
@@ -239,8 +233,7 @@ and `remove-character-controller`.
   `controller_text` and `is_grounded` (`READ_CONTROLLER` 55, `TEXT_CONTROLLER` 23).
   `tests/codegen.rs` holds the VM and
   compiled halves together against a flat-floor harness.
-- **Inspector**: `CharacterControllerForm.qml` (Add component gives an actor one;
-  `tests/qml/tst_PhysicsInspector.qml`).
+
 - Tests: `cargo test -p blockloom-core controller`, `cargo test -p blockloom-runtime
   --lib controller` (headless Rapier worlds in 3D and 2D: floor, step, slope, wall,
   trigger, overlap recovery, idle then move).
@@ -331,7 +324,7 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   runtime publishes each pad on its own, so a second player reads only their pad.
   On a touch screen the player draws a stick and buttons that drive these actions by
   name (On-screen touch controls in `shipping.md`).
-- **Inspector**: `CharacterMotorForm.qml`. Shell: `set-character-motor`,
+- **Shell**: `set-character-motor`,
   `remove-character-motor`.
 - Tests: `cargo test -p blockloom-core motor input`, `cargo test -p blockloom-runtime
   --lib controller_tests_2d` (a headless 2D motor walking, braking and jumping),
@@ -378,13 +371,10 @@ conflict that needs `convert`, and a refused apply leaves no trace.
 
 Commands (dispatch, shell and MCP): `preview-player-preset`,
 `apply-player-preset`, `save-player-profile`, `list-player-profiles`,
-`apply-player-profile`, `import-player-profile`. QML: `PlayerSetupCard.qml`
-(under the Name row: preset, preview, convert, profiles), `PlayerCameraForm.qml`
-(the component card, "PlayerCamera" in Add component). Tests:
-`tst_PhysicsInspector.qml`.
+`apply-player-profile`, `import-player-profile`.
 
 Open: no collision gizmos in the scene view, profile instance overrides and
-reset-to-profile, QML not run here (no Qt), GPU paths not run.
+reset-to-profile, GPU paths not run.
 
 ## Constraints and integration (Phase 7)
 
@@ -411,7 +401,7 @@ unchanged: `JointAct` lowers to `Action::Controller` op `joint <verb>|<name>`
 ExtOperator over `joints::read_number`. A name is the constraint's `name` or its
 1-based place. Scripts: `Actor::joint`, `joint_number`. Commands (dispatch,
 shell, MCP): `add-constraint`, `set-constraint`, `remove-constraint`,
-`list-constraints`. QML: `ConstraintForm.qml`, "Constraint" in Add component.
+`list-constraints`.
 
 Plugin members (`blockloom-runtime/src/plugin_joints.rs`) use the same Rapier
 recipe without becoming project actors. A `mesh_joint` effect names two
@@ -437,12 +427,12 @@ Physics Debug: `SceneView.physics` (`PhysicsDebug`: shapes, aabbs, contacts,
 joints, axes; `PROTOCOL_VERSION` 30) switches Rapier's own debug renderer
 (`physics_debug::sync`), off by default. The profiler gets
 `physics/{bodies,active_bodies,sleeping_bodies,colliders,joints,step_ms}`.
-The scene view has a box button that opens the panel (`PreviewPanel.qml`).
+The scene view has a box button that opens the panel.
 
 Open: no joint gizmo editing, no ragdoll handoff from animation, AI/navigation
 still drives its own movement rather than the motor, collision streaming is not
 separate from visual LOD, no single-step or fixture replay, no pair/contact
-counts in the profiler, QML and GPU paths not run here.
+counts in the profiler, GPU paths not run here.
 
 ## Upgrade, samples and shipping (Phase 8)
 
@@ -453,7 +443,7 @@ Upgrading legacy `Body` actors: `physics-migration-preview [actorId]` previews
 across every scene; `migrate-physics [actorId]` converts them (`Scene::migrate_physics`
 or `migrate_actor_physics`) as one undo step and copies `project.blockloom` to
 `.blockloom/backups/` first. A call with nothing to convert files no undo step
-and no backup. QML: `PhysicsUpgradeCard.qml` at the top of the Body card.
+and no backup.
 
 Samples: `blockloom_core::physics::sample::build` (`physics-playground`: player
 preset, crates, rope pendulum, motor wheel, 3D door, snapping weld, trigger zone,

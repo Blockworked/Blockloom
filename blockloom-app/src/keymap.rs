@@ -11,7 +11,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Binding {
     pub action: &'static str,
-    /// Qt key sequences, the first one shown in menus.
+    /// Key sequences, the first one shown in menus.
     pub keys: &'static [&'static str],
 }
 
@@ -98,7 +98,7 @@ fn known(action: &str) -> bool {
     action.starts_with("editor.") || crate::shell::COMMANDS.iter().any(|c| c.cmd == action)
 }
 
-/// A key sequence as Qt spells it: modifiers then one key, joined by `+`.
+/// A key sequence in display order: modifiers then one key, joined by `+`.
 fn check_key(key: &str) -> Result<(), String> {
     let parts: Vec<&str> = key.split('+').collect();
     let bad = key.trim() != key || parts.iter().any(|p| p.trim().is_empty() || p.trim() != *p);

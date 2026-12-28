@@ -1,4 +1,4 @@
-//! Vulkan images shared with Qt through dedicated Win32 memory handles.
+//! Vulkan images shared with the host through dedicated Win32 memory handles.
 
 use super::*;
 use ash::{khr, vk};
@@ -203,7 +203,7 @@ fn finish(
         }),
     );
     queue.submit([encoder.finish()]);
-    // Completion protects both the raw queue operation and Qt's first sample.
+    // Completion protects both the raw queue operation and the host's first sample.
     if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
         exchange.enable_sharing(false);
         return;

@@ -1,4 +1,4 @@
-//! Controller and camera fields come from the same per-dimension registry as Qt.
+//! Controller and camera fields come from the per-dimension registry.
 use super::super::Command;
 use blockloom_core::{registry, scene::Mode};
 use blockstitch_view::property_form::PropertyForm;

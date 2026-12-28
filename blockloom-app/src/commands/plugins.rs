@@ -358,63 +358,6 @@ fn blocks_json(active: &ActivePlugins) -> Vec<Value> {
         .collect()
 }
 
-/// The plugins that ship editor modules, each with whether the user has
-/// trusted this exact package. Only a trusted plugin's modules get a file to
-/// load, and the QML loads nothing else.
-fn editor_modules_json(active: &ActivePlugins) -> Vec<Value> {
-    let ledger = trust::TrustLedger::read(&trust::default_path());
-    active
-        .plugins
-        .values()
-        .filter(|p| {
-            let editor = &p.package.manifest.editor;
-            !editor.modules.is_empty() || !editor.inspectors.is_empty()
-        })
-        .map(|p| {
-            let m = &p.package.manifest;
-            let trusted = ledger.is_trusted(&m.id, &p.package.content_hash);
-            let modules: Vec<Value> = m
-                .editor
-                .modules
-                .iter()
-                .map(|path| {
-                    let stem = Path::new(path)
-                        .file_stem()
-                        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                    json!({
-                        "path": path,
-                        "title": module_title(&stem),
-                        "file": trusted.then(|| p.package.root.join(path).to_string_lossy().into_owned()),
-                    })
-                })
-                .collect();
-            // Sections the inspector draws itself for a component type.
-            let inspectors: Vec<Value> = m
-                .editor
-                .inspectors
-                .iter()
-                .map(|section| {
-                    json!({
-                        "component": section.component,
-                        "path": section.module,
-                        "file": trusted.then(|| p.package.root.join(&section.module).to_string_lossy().into_owned()),
-                    })
-                })
-                .collect();
-            json!({
-                "plugin": m.id,
-                "pluginName": m.name,
-                "hash": p.package.content_hash,
-                "inspectors": inspectors,
-                // Trusted once, but the package has changed since.
-                "changed": !trusted && ledger.granted(&m.id).is_some(),
-                "trusted": trusted,
-                "modules": modules,
-            })
-        })
-        .collect()
-}
-
 /// The engine plugins and the project runtime they need: each plugin with
 /// whether it needs trust first, and whether the runtime is built.
 fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
@@ -455,25 +398,7 @@ fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
     })
 }
 
-/// `PluginPanel` -> `Plugin panel`: a file's name as a title.
-fn module_title(stem: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in stem.chars().enumerate() {
-        if c == '_' || c == '-' {
-            out.push(' ');
-        } else if c.is_uppercase() && i > 0 {
-            out.push(' ');
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Trusts an installed plugin's editor modules at the package's current
-/// content. Only the editor window may ask: the shell and MCP have no such
-/// command, and the attach socket refuses it.
+/// Grant trust to the installed engine package at its current content hash.
 pub(crate) fn plugin_trust(
     state: &SharedState,
     app: &AppHandle,
@@ -486,11 +411,8 @@ pub(crate) fn plugin_trust(
             .get(id)
             .ok_or_else(|| format!("{id} is not installed in this project"))?;
         let manifest = &loaded.package.manifest;
-        if manifest.editor.modules.is_empty()
-            && manifest.editor.inspectors.is_empty()
-            && manifest.runtime.adapter.is_none()
-        {
-            return Err(format!("{id} ships no editor modules or engine crate"));
+        if manifest.runtime.adapter.is_none() {
+            return Err(format!("{id} ships no engine crate"));
         }
         loaded.package.content_hash.clone()
     };
@@ -502,7 +424,7 @@ pub(crate) fn plugin_trust(
     Ok(json!({ "id": id, "hash": hash }))
 }
 
-/// Takes the trust back; the plugin's modules stop loading.
+/// Revoke trust in this engine package.
 pub(crate) fn plugin_untrust(
     state: &SharedState,
     app: &AppHandle,
@@ -666,7 +588,6 @@ pub(crate) fn summary(s: &AppState) -> Value {
         "tools": tools_json(active),
         "surfaces": surfaces_json(active),
         "conflicts": active.conflicts(),
-        "editorModules": editor_modules_json(active),
         "engine": engine_json(&open.dir, active),
         "problems": active.problems,
         "issues": active.audit(project.plugin_records()),
@@ -691,7 +612,6 @@ pub(crate) fn plugin_list(state: &SharedState) -> Result<Value, String> {
         "tools": tools_json(active),
         "surfaces": surfaces_json(active),
         "conflicts": active.conflicts(),
-        "editorModules": editor_modules_json(active),
         "engine": engine_json(&dir, active),
         "problems": active.problems,
         "direct": plugins.plugins,

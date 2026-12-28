@@ -27,7 +27,7 @@ explicit Save writes everything), and `stream.rs` sends the window only what
 changed: `{"full": state}` once, then `{"patch": ...}` with the top-level
 fields whose JSON moved and, for the project, the changed fields and actors
 of the active scene. The window's copy lists scenes without their actors
-(`FrontendView`); `Main.qml`'s `applyMessage` folds each message in, and
+(`FrontendView`); the client folds each message in, and
 `tests/stream.rs` replays the stream against whole snapshots. The shell,
 MCP and the attach socket still read whole `state_dto` snapshots. Instruction
 `==` ignores ids, so the diff hashes them as well (`same_actor`). A document
@@ -255,21 +255,7 @@ save and sync path `set-property` takes. MCP gets a `blockloom://types` resource
 `typeSchema` turns any registry or plugin field into zod
 (`integration.test.ts` checks every default fits).
 
-The editor fetches the registry once per project and dimension (`Main.qml`'s
-`typeRegistry`, `componentFields`, `worldField`) and draws schema-built cards
-with blockstitch's `PropertyForm`/`PropertyEditor` through `RegistryForm.qml`,
-which supplies the editor's color swatch, asset box and actor picker. The
-Light and Emitter cards, the Fog settings, the CharacterController,
-CharacterMotor and PlayerCamera cards, most of the Rigidbody card (body type,
-mass, centre, inertia and freezes stay hand-drawn) and every plugin record
-(`PluginRecordForm.qml`) are drawn this way, and the add-component menu asks
-`add_component`, so their defaults are Rust's only. Collider and Constraint
-cards are still hand-written. `blockloom-qt/tests/qml/fixtures/Registry3d.js`
-and `Registry2d.js` are the registries the QML tests (`tst_RegistryCards.qml`,
-`tst_PhysicsInspector.qml`) read; `BLESS=1 cargo test -p blockloom-core --test
-registry_fixture` regenerates it after a schema change. A new hint or
-condition form is taught to `PropertyForm.qml` (blockstitch) and `typeSchema`
-in `mcp/src/plugins.ts`. `docs/reference/` (components, world, settings) is
+`docs/reference/` (components, world, settings) is
 generated from the registry by `blockloom-core/src/reference.rs`; rerun
 `BLESS=1 cargo test -p blockloom-core --test reference_docs` after a schema change.
 

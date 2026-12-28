@@ -264,7 +264,7 @@ pub(crate) struct LogLine {
     /// `"say"` or `"error"`.
     pub(crate) kind: String,
     /// `"info"` for a `say`, `"error"` for an error. Kept beside `kind` so
-    /// the log can grow severities without renaming what QML already reads.
+    /// the log can grow severities without renaming existing fields.
     #[serde(default = "LogLine::info_level")]
     pub(crate) level: String,
     /// Actor name, resolved when the line was made.

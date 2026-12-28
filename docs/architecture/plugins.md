@@ -26,7 +26,7 @@ count as startup dependencies. The declaration grants no file access.
 Design: `docs/plugin-system-and-voxel-plan.md`; decisions, measurements and
 deviations of the first implementation: `docs/plugin-adr-0001.md`.
 
-- **`blockloom-plugin-api`** has no Qt, Bevy or I/O: `manifest.rs`
+- **`blockloom-plugin-api`** has no UI, Bevy or I/O: `manifest.rs`
   (`plugin.json`, tiers, capabilities, per-target runtime entries), `schema.rs`
   (component/resource/block/command/hook schemas, field validation,
   migrations), `record.rs` (`PluginRecord`), `abi.rs` (the C ABI v1) and `id.rs`.
@@ -126,12 +126,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (`blockloom-gpui/src/palette/plugins.rs`) builds event hats, statements and
   reporters from those schemas. The canvas hides reporter selectors and
   presents arguments in label order. Commands restore the selectors and
-  translate nested edit and drag paths back to schema order. The Qt palette
-  draws the statement ones (`Blocks.qml`'s plugin section, grouped by category): the
-  one `PluginBlock` row's `head` is a function of the instruction that splits
-  the schema's `label` into label pieces and value pieces (`key: "args"`,
-  `index: i`, field `PluginArg:i`), cached so the canvas keeps its controls.
-  `head` as a function and `index` are blockstitch row features.
+  translate nested edit and drag paths back to schema order.
 - **Plugin code in the game world** (`blockloom-runtime/src/plugins.rs`,
   `blockloom-plugin-host/src/world.rs`, `blockloom-plugin-api/src/loadout.rs`).
   Play sends `EditorMessage::Plugins { loadout }` between `Load` and `Start`
@@ -222,30 +217,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   tally example's package source is `plugins/examples/tally/package`; `just
   example-plugin` stages and seals it with its wasm into `target/plugins/`.
   A change to `abi.rs` or `wasm.rs` goes through the SDK too.
-- **Plugin Manager**: `PluginManagerDialog.qml`, opened from the top bar's plug
-  button. It lists `plugin_list`/`plugin_check`/`plugin_commands` and runs the
-  same `plugin_*` commands the shell does (install with a dry-run preview,
-  update, remove, sync, undo the last change, clean the cache). A "Settings"
-  section edits each plugin resource in place. It has QML tests
-  (`tests/qml/tst_Plugins.qml`).
-- **Schema-generated inspectors** (`PluginRecordForm.qml` over `RegistryForm`, and
-  `PluginValueEditor.qml` for scene tool options):
+- **Schema-generated inspectors**
   `plugin_list` and the state snapshot's `plugins.types` list every component
   and resource type (`name`, `displayName`, `kind`, `version`, `fields`,
-  `defaults`), built by `types_json` from the installed schemas. A form has a
-  row per field drawn by blockstitch's `PropertyEditor` (`bool`, `int`,
-  `number`, `text`, `color`, `vec3`, `choice`, `asset`, `actor`, and `list` of
-  any of those, recursively), clamped to the schema's bounds; a sourced
-  `choice` lists `plugins.choices` (`RegistryForm.choices`). An edit reports the whole
-  next payload with any key the schema doesn't name kept, so an older plugin
-  never trims a newer document. `InspectorPanel.qml` draws a `Plugin` component
-  as that form (`pluginCard`), says so when the plugin is missing or the record
-  needs a migration and keeps the data, and lists installed component types in
-  Add component (`plugin:<name>` -> `add_plugin_component`). Editing goes
-  through `set_plugin_component`/`set_plugin_resource`, so validation and undo
-  are the backend's. QML tests: `tests/qml/tst_PluginInspector.qml`. A new
-  `FieldType` must be taught to blockstitch's `PropertyEditor.qml`,
-  `PluginValueEditor.qml` and `src/plugins.ts`.
+  `defaults`), built by `types_json` from the installed schemas. Edits go through
+  `set_plugin_component` and `set_plugin_resource` for validation and undo.
   Drawing hints are declarative and never touch a payload: a field's `ui`
   (`label`, `widget` of `slider` for a bounded int/number or `multiline` for
   text, `unit`, `step`, `visible_when` of `{field, equals | not_equals}` or
@@ -254,9 +230,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   wrong type, or draws a field twice; the form draws ungrouped fields first,
   then each group under a foldable heading, and hides a row while its
   `visible_when` fails (the value stays in the record).
-- **Plugin panels** (`PluginPanelView.qml`, `Contributions::panels`): a
+- **Plugin panels** (`Contributions::panels`): a
   package's `panels` list a name, title and items - `text`, `resource` (a
-  `PluginRecordForm` over one of its resources, written through
+  form over one of its resources, written through
   `set_plugin_resource`) and `command` (a form over the command's arguments and
   a button that runs `plugin_call`) and `graph` (a node canvas over an opaque
   resource field holding a `GraphDef`, with the package's `nodes` as its
@@ -266,7 +242,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   missing or not opaque, or in a package with no nodes. The snapshot's `plugins.panels` carries each panel with
   its owner, the commands its buttons run and, for a panel with a graph, the
   owner's nodes; each panel is a dock tab
-  (bottom by default) like the built-in panels. QML test: `tests/qml/tst_PluginPanels.qml`.
+  (bottom by default) like the built-in panels.
   In the GPUI editor (`blockloom-gpui/src/plugins/panels.rs`), a command whose
   answer carries a `picture` (`width`, `height`, each 1 to 1024, and `rgb`, six
   hex digits a pixel, rows top down) has it drawn under its Run button until
@@ -296,8 +272,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (`$hit.cell.0` reads the cast's answer, `$option.name` an option, anything
   else is text) and typed `options`. `check_definition` refuses an unknown
   command, argument or option. The snapshot's `plugins.tools` lists them and the
-  scene view's toolbar gets a toggle per tool in 3D, with the options drawn by
-  `PluginValueEditor` under it (kept in the QML `Settings` as JSON per tool).
+  scene view's toolbar gets a toggle per tool in 3D, with options per tool.
   A `choice` with a `source` takes its list from the plugin: when a preview
   starts, the world asks each module's `choices` op (`{source: [values]}`) and
   sends `RuntimeMessage::PluginChoices` (`PROTOCOL_VERSION` 40), kept as the
@@ -533,14 +508,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   This does not select voxel tiles or request missing mesh jobs. Interpolated density
   seam collars and GPU voxel job requests remain unfinished. Run GPU tests serially.
   See `docs/voxel-lod-research.md` for the LOD implementation stages.
-  Its manifest asks for `editor.preview`, `project-storage`, `gpu-compute` and
-  `trusted-editor`; preview does not load or write player saves. Its trusted
-  editor module `editor/BlockTypes.qml` edits the `block_set`'s `.blockdef`
-  files (name, id, color, model, layer, tags, properties, variants, the states
-  they make) through `read-text-asset`/`write-text-asset`, which only touch
-  files under `assets/` (not scenes) and reload the world. A preview whose
-  modules read a file through `assets.read` starts again once that file
-  changes (`services::AssetReads`). QML test: `tst_VoxelBlockTypes.qml`. With
+  VOXEL requests project storage and GPU compute. Editor previews skip player saves. With
   `lighting` on, `light.rs` flood-fills block light (a definition's `light`,
   else 15 for a glowing palette entry) and sky light 0 to 15 over each chunk
   plus a 16-cell margin, so a face's shade is exact. The field reads its whole
@@ -789,31 +757,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   upload the folder. After a package change the owner bumps the folder's
   revision (`plugins::reload(s, true)`), so an attached copy's live reload
   also reloads its active plugins.
-- **Trusted editor modules** (`PluginEditorsDialog.qml`, `blockloom-plugin-host/src/trust.rs`):
-  a package may list `editor.modules` (`.qml` files, which need the
-  `trusted-editor` capability and are left out of every build). Their QML runs
-  inside the editor with the editor's own access, so a module loads only after
-  the user trusts that exact package. `TrustLedger` (`<data dir>/blockloom/trusted-plugins.json`,
-  per user, never in the project) maps a plugin id to the package's
-  `content_hash`; an update changes the hash and asks again. `plugin_trust` and
-  `plugin_untrust` exist in dispatch for the window only: they have no shell or
-  MCP command and the attach socket refuses them (`GUI_ONLY`). The snapshot's
-  `plugins.editorModules` lists each such plugin with `trusted`, `changed` and
-  its modules, and gives a module's `file` only while trusted. The top bar's
-  app-window button opens the dialog, which asks for trust, lists the modules
-  and loads one into a `Loader` with `host` as an initial property: `host.plugin`,
-  `host.project`, `host.resource(name)`, `host.setResource(name, payload)`,
-  `host.call(command, args)` and `host.app` (the editor's `invoke` and state, i.e.
-  host-level). `plugins/examples/com.example.notes` is the example. QML test:
-  `tests/qml/tst_PluginEditors.qml`. A package may also list
-  `editor.inspectors` (`{component, module}`, one `.qml` per component, same
-  capability and trust): `InspectorPanel.qml`'s `pluginSection` loads it in place
-  of the schema form once the package is trusted (the form stays otherwise),
-  with `host.write(next)`, `host.call(...)`, `host.payload`, `host.type`,
-  `host.app` and `host.project`. `com.example.notes` has a `sticky` component
-  with one. Native compiled editor modules are deliberately not offered: they
-  would run host-level code inside the Qt process with no ABI to bound it, so a
-  plugin that needs custom UI uses trusted QML.
+- **Editor modules**: the package reader retains legacy module declarations for compatibility. GPUI does not execute those modules.
 - **Plugin code on Android**: Android loads only portable (wasmi) modules, like
   the browser (`loads_native_libraries` is false for both). The runtime `.so` is
   built with `--features plugins`, the plugin host skips `ureq` there, builds
@@ -862,8 +806,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
 - **Editor surfaces** (`blockloom-plugin-api/src/surfaces.rs`): a package's
   `menus`, `shortcuts` and `overlays`. A menu item or shortcut runs one of
   the package's commands with fixed arguments (so it is that command's
-  validated, undoable action): the top bar's plugin menus and `Main.qml`'s
-  `Instantiator` of `Shortcut`s call `plugin_call`. An overlay is a scene-view
+  validated, undoable action): editor actions call `plugin_call`. An overlay is a scene-view
   toggle that asks the hosted preview module for `overlay.<name>` and draws
   the answered `Shape`s as gizmos (`SceneView::plugin_overlays`,
   `PROTOCOL_VERSION` 29); overlays only look. `surfaces_json` in

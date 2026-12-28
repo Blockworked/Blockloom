@@ -3,7 +3,7 @@ name = "blockloom-hub-state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "What the Hub knows about projects and running editors, as one Qt-free library and CLI."
+description = "What the Hub knows about projects and running editors, as one library and CLI."
 
 [[bin]]
 name = "blockloom-hubctl"

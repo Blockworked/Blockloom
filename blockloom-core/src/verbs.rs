@@ -3,8 +3,7 @@
 //! surface reads that one row: the VM and compiled logic (one generic
 //! `Verb` instruction and the `Verb` reporter operator), scripts (the
 //! `ACT_VERB`/`READ_VERB`/`TEXT_VERB` ABI verbs plus generated typed
-//! methods), the shell and MCP (the vocabulary) and the palette (a
-//! generated table in `Blocks.qml`). A new verb is one row here plus, for a
+//! methods), the shell and MCP (the vocabulary) and the palette. A new verb is one row here plus, for a
 //! statement, the runtime system that acts on it.
 
 use crate::sense;
@@ -1314,23 +1313,6 @@ fn default_json(arg: &VerbArg) -> serde_json::Value {
         ArgType::Bool => serde_json::Value::Bool(arg.default == "true"),
         _ => serde_json::Value::String(arg.default.to_string()),
     }
-}
-
-/// The table `Blocks.qml` carries between its generated markers.
-pub fn render_qml(indent: &str) -> String {
-    let mut out = String::from("[\n");
-    for verb in VERBS {
-        out.push_str(indent);
-        out.push_str("    ");
-        // Sorted, since another crate can switch on serde_json's preserve_order.
-        let mut json = verb_json(verb);
-        json.sort_all_objects();
-        out.push_str(&json.to_string());
-        out.push_str(",\n");
-    }
-    out.push_str(indent);
-    out.push(']');
-    out
 }
 
 /// A typed method per verb on a script's `Actor`, generated into

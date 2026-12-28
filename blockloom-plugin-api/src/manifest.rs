@@ -38,7 +38,7 @@ pub enum Capability {
     Subprocess,
     /// Runs native code in the host's process. Cannot be sandboxed.
     NativeExecution,
-    /// Ships QML or native editor modules with host-level access.
+    /// Legacy permission for packages that declare editor modules.
     TrustedEditor,
     /// Asks the world to run its compute kernels on the GPU, through host-owned buffers.
     GpuCompute,
@@ -167,20 +167,19 @@ pub struct Runtime {
 /// Editor-only files. A player build omits all of them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Editor {
-    /// QML or other editor modules, relative to the package root.
+    /// Legacy editor files, validated for package integrity only.
     #[serde(default)]
     pub modules: Vec<String>,
     /// Whether the world hosts the plugin's code while nothing plays, so its
     /// meshes show in the scene view. It starts with `preview: true`.
     #[serde(default)]
     pub preview: bool,
-    /// QML the inspector draws for one of the package's component types in
-    /// place of the generated form. Trusted code, like `modules`.
+    /// Legacy inspector files, retained for package integrity checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inspectors: Vec<InspectorModule>,
 }
 
-/// A QML inspector section for one component type of the package.
+/// A legacy inspector section for one component type of the package.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InspectorModule {
     /// The component type's `type_id`.
@@ -642,7 +641,7 @@ mod tests {
         assert!(parse(v.clone()).validate().is_err());
         v["capabilities"] = json!(["trusted-editor"]);
         parse(v.clone()).validate().unwrap();
-        // Only QML is loaded into the editor.
+        // Legacy manifests must keep valid file extensions.
         v["editor"] = json!({"modules": ["editor/panel.so"]});
         v["files"] = json!({"editor/panel.so": HASH});
         assert!(parse(v).validate().is_err());

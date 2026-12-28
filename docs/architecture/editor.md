@@ -1,6 +1,6 @@
 # Editor frontend and Hub
 
-The GPUI editor, standalone Hub and optional Qt applications share the project backend and on-disk formats.
+The GPUI editor and standalone Hub share the project backend and on-disk formats.
 
 ## Default GPUI editor (`blockloom-gpui/`)
 
@@ -330,10 +330,8 @@ the native Players section with LAN verbs omitted. The join and leave
 hats take a player number or a blank field for any guest. The same section
 contains player count, player connected and player key down. The number
 slot accepts a reporter, and the key menu offers the arrows and Space.
-The GPUI palette snapshot comes from `node blockloom-gpui/export-palette.mjs`
-after updating the sensing descriptors and rows in `Blocks.qml`. It
-materializes the host's labels, slots, units, toggles and separate flat
-rows. Shared control, collection and operator layouts come from Blockstitch.
+The GPUI catalog in `blockloom-gpui/src/palette.json` defines labels,
+slots, units, toggles and flat rows. Shared control, collection and operator layouts come from Blockstitch.
 `node blockloom-gpui/check-blockwork-parity.mjs /path/to/Blockwork`
 checks the shared catalog and equivalent host layouts. Engine-specific
 units and supported arguments remain local to each host.
@@ -371,132 +369,6 @@ and installing splits on a selected device. It also opens the phone listing,
 captures foreground screenshots and checks store assets. The same shell operations are
 listed in [Android and Google Play](../android-play.md).
 
-## Optional Qt frontend (`blockloom-qt/qml/`)
-
-`Start.qml` is the entry point: it adds the Lucide icons blockstitch doesn't
-carry (`Icons.add`) and then creates `Main`. Trigger (hat) labels are
-uppercased in `buildRows()`. `Main.qml` holds the one copy of backend state (`appState`, parsed from
-`bridge.stateJson`) and `invoke(command, args, done, failed)`, which every
-other file calls. `Blocks.qml` (a singleton) is the single wiring point into
-blockstitch and where a block's row comes from: every block is described once
-as a list of pieces (a label, a value slot, a dropdown, a text field) and
-registered with blockstitch's `BlockRegistry`, which both the canvas and the
-palette read. **A new block is a `VerbSpec` row in `blockloom-core/src/verbs.rs`
-(see Block verbs above) plus `BLESS=1 cargo test -p blockloom-core --test
-verbs`.** The older blocks are each a variant of `InstructionKind`, a row
-and an icon in `Blocks.qml`'s `buildRows()`, a label in its `labels`, an
-entry in one of its `baseSections` (the palette's categories and titled
-sections, drawn by blockstitch's `PalettePanel` in `BlockSidebar.qml`), a
-field id if it has value slots, and a `Step`/`Effect`; add to that set only
-for something a verb can't express (a hat, a body, a dropdown fed by the
-project). A new sensing reporter's fresh value comes from its `default_args` in
-`blockloom-core/src/value.rs`: `Blocks.qml` carries those as a generated
-`hostDescriptors` table, so rerun `BLESS=1 cargo test -p blockloom-core --test
-operator_descriptors` after adding or changing one. `BlockHeader` and `CallBlock` take their row from
-a `BlockDef` rather than their type, which blockstitch draws itself.
-
-Keep the canvas's inputs identity-stable, since any change rebuilds what is
-bound to it. `Main.qml`'s `reuse` swaps every unchanged part of a new
-snapshot for the old object, and `Blocks.qml` bumps `BlockRegistry.revision`
-only when `optionSource` (the names its dropdowns list) changes.
-
-`MakeBlockDialog.qml` is blockstitch's shared `BlockDefinitionEditor` in a
-dialog, branches on any shape; the backend's `create_block`/`edit_block`
-take its draft as is, icon, identifier and description included, refuse more
-than `MAX_BRANCHES` branches, and turn every call into a `BranchCallBlock` or a
-plain `CallBlock` to match the new pieces before blockstitch reconciles the
-bodies. Canvas edits inside a reporter's branch name a `@reporter-branch:`
-strand. The desktop backend and the web Studio both run them through
-`blockloom_core::branches`, blockstitch's `edit_reporter_branch` with
-Blockloom's saved shape.
-
-The editor page (`EditorPage.qml`) is a shell of three `PanelDock`s
-(blockstitch `DockRegion`s): actors on the left, the inspector on the right,
-and Assets, Run log, Problems, Profiler and every plugin panel as tabs along the bottom.
-The Run log (`RunLog.qml`) keeps every line the backend holds in `all` and
-shows those that pass its kind buttons (All, Errors with a count, Says,
-Other) and its find field, which matches a line or its actor. It never
-rebuilds for new lines: `reconcile` drops the rows the backend dropped from
-the top, ticks a repeat's count and appends the rest, keyed by each line's
-`id`. It follows new lines only while scrolled to the bottom (otherwise a
-"new lines" button counts them), and its pause button holds the view while
-the world keeps logging. Rows are one line high with a run time and actor
-column; a long or multi-line one expands on click. Shared variables sit on
-their own row under the controls. The Profiler
-(`ProfilerPanel.qml`) lists every `render_metrics` row the runtime reports,
-grouped by the name before the first `/`, with the average and peak over the
-last 30 status updates; it can hold its numbers and filter by name. The fps
-chip's popup in the top bar stays as the short version. The actor list's
-find field shows a flat list of actors whose name or a component's name holds
-the words, wherever they sit in the tree. The asset tray's find field asks
-`find-assets` (`assets::find`, every folder, at most 500) and shows each match
-by its path; opening a folder ends the search. `Tour.qml` walks a first-time user round the
-window: each step rings a part found by `objectName` and explains it. It
-starts once (QML `Settings` category `tour`) and again from Help, and takes no
-clicks outside its card. Each panel lives once in a hidden pool and is parented into the region its
-id is placed in; a region's move button sends the current panel to another
-edge, and the layout is kept in QML `Settings`. Code and Game sit
-side by side when `split` is on. Everything the window can do is an id in
-`EditorActions.qml`: a dispatch command (`undo`) or the window's own
-(`editor.*`, carried out by `EditorPage.editorAction`). The top bar's menu
-bar, `CommandPalette.qml` (Ctrl+Shift+P, which also lists every shell
-command that takes no arguments) and the window's shortcuts are all built
-from it, and the keys come from `blockloom-app/src/keymap.rs` through
-`editor-commands`, so a new binding goes in `KEYMAP` and a new menu entry in
-`EditorActions.menus`. A user's own bindings override `KEYMAP` in
-`<data dir>/blockloom/keymap.json` (`set-keybinding`, `reset-keymap`, the
-Keyboard shortcuts dialog `KeymapDialog.qml`; a key another action holds is
-refused). The top bar keeps only the project's identity, the menus and the
-run controls, and with one menu open hovering another switches to it; plugin
-menu items join the Plugins menu.
-`ProblemsPanel.qml` reads `problems` (`commands/problems.rs`: plugin
-preflight and audit, script build and load errors, stale imports, asset
-warnings). `ProjectSettingsDialog.qml` is a page tree: the project's own
-pages, one page per world setting in the type registry (`RegistryForm`,
-written through `set-property target=world`), and one page per plugin with
-resource types (`PluginSettingsPage.qml`), with a filter over every label.
-
-The asset tray (`AssetTray.qml`, the bottom dock's Assets tab) is a file manager
-over the project folder: it lists, makes, imports, renames, moves and deletes
-files, and an asset dragged out of it lands on any
-`AssetField.qml` (the Look component's Image, the Script component's path).
-Asset paths are relative to the project folder with forward slashes
-(`assets/sprites/player.png`), the same spelling `Script` uses, and
-`Project::repoint_asset` follows a renamed or moved file through the document
-so the actor using it doesn't end up pointing at nothing. The listing is not
-part of the state snapshot - a folder changes for reasons the editor never
-hears about - so the tray re-lists after each of its own changes. Scenes are
-tray files too: one `.blockscene` per scene, made from the tray's New scene
-item, renamed like any other file (the filename is the scene name), and opened
-with a double-click (or the Open scene menu item). Project settings names the
-default scene, which is what a fresh open - and a built game - boots into;
-the actor list's scene box only shows which scene is open.
-
-`NewProjectDialog.qml` lists the templates for each dimension. Choosing
-[Doorways](physics.md#3d-room-faces) and switching between 2D and 3D keeps
-the selection. The editor sends `sample=doorways` and the chosen mode to
-`create_project`.
-
-A project is a folder, not a file: `<name>/project.blockloom` beside an
-`assets/`. The folder sits wherever the New Project dialog was pointed
-(`~/Blockloom/projects` by default), and the app owns the folder's name - it
-follows the project's, so renaming a project moves its folder.
-`<data dir>/blockloom/projects.json` remembers which folders the Dashboard
-lists; names and dimensions are read back off disk, never cached there. With
-`BLOCKLOOM_DATA_DIR` set, both that file and the default project location move
-under it. `blockloom-core/src/library.rs` is that list, including the one-time
-migration of pre-folder `<id>.blockloom` files.
-
-The app opens on the Dashboard (`Dashboard.qml`); the editor
-appears once a project is open, and `state.project` being null is what decides
-which of the two shows. The window saves on idle (`Backend::save_when_idle`,
-1.5 s): `auto_save` only marks an edit owed (and the copy dirty, so a live
-reload waits), `save_if_due` writes it once edits go quiet or 10 s after the
-first, and Play, Build, Close, quit and reopening write it at once
-(`flush_save`). The shell and tests keep saving every edit, so a folder
-attached from another process lags the window by up to that delay; one
-attached over the socket shares its backend and sees every edit.
-
 ## Hub coordination
 
 `blockloom-core/src/hub.rs` holds the Hub's say over the editor. The running
@@ -520,7 +392,7 @@ sets busy. The editor/Hub file formats are pinned by
 `blockloom-core/tests/fixtures/hub-contract/`, read by both
 `blockloom-core/tests/hub_contract.rs` and `blockloom-hub-state/tests/contract.rs`.
 
-`blockloom-hub-state` (Qt-free) is the whole Hub service: the project list,
+`blockloom-hub-state` is the whole Hub service: the project list,
 who holds a project, binding, snapshots, focus, starting or reusing editors,
 and installing, downloading and building them (`manage.rs`: the operation
 lock, release and dev installs, `tools.rs` the shared tool cache,
@@ -540,7 +412,7 @@ process starts only when nothing idle answers.
 
 ## Crash reports
 
-`blockloom-core/src/crash.rs`. The editor (`blockloom-qt` main) and the
+`blockloom-core/src/crash.rs`. The editor (`blockloom-gpui` main) and the
 runtime it starts (`Launch::Editor` and the Linux child Game view) install a
 panic hook; built games never do. The first panic in a process writes a
 `Report` to `<data dir>/blockloom/crashes/<unix>-<pid>.json`: the message,

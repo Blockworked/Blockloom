@@ -21,14 +21,11 @@ See `patches/README.md` for prerequisites and updating patches.
 just build              # release build with the GPUI editor, Hub and runtime
 just run                # build, then launch target/release/blockloom
 just hub-run            # build and launch the standalone GPUI Hub
-just run-qt             # optional Qt editor (also just hub-run-qt)
-just qml-preview        # Qt 6.12 live QML edits, with the real backend
 just replace-fast       # Linux: rebuild/reinstall editor and runtime, reuse staged players
 just replace [jobs]     # build editor/web concurrently, reuse runtime, reinstall
 just prune-target --dry-run          # inspect the 20 GiB build-cache budget
 cargo build --locked && target/debug/blockloom   # debug build/run - faster iteration
-just test               # workspace tests excluding the two Qt apps
-just qml-test           # every QML test against the pinned blockstitch, no build
+just test               # workspace tests
 just smoke              # shell flows: edit, undo, Play, Build, run the player, a scripted project (needs a display)
 just corpus [--bless]   # play corpus projects to a fixed tick, held to tests/corpus/
 just perf [--label N] [--check]   # release build, frame times of every template on this GPU (--check: fail over budget)
@@ -73,7 +70,7 @@ commands need `just prune-target` afterward. See README.md's Build Cache Budget.
 
 Use the default Cargo members or `just build` to keep the editor, runtime and
 plugin worker together. `cargo run -p blockloom` alone can leave the separate
-runtime missing or stale. Explicit `--workspace` builds include both Qt apps.
+runtime missing or stale.
 
 `rust-toolchain.toml` pins the Rust version (rustup installs it on first
 build). There's no clippy.toml/rustfmt.toml - just `cargo clippy`/`cargo fmt` with
@@ -93,31 +90,16 @@ The editor and Hub share the root lockfile and standalone GPUI pin.
 Read `blockloom-gpui/README.md` and `docs/architecture/editor.md` for the
 desktop UI. Test both with `cargo test --locked -p blockloom -p blockloom-hub`.
 
-### Optional Qt frontend (`blockloom-qt/qml/`, QML)
-
-The QML is compiled into the binary by `blockloom-qt/build.rs` (cxx-qt's
-`CxxQtBuilder` + qmlcachegen), so a `cargo build -p blockloom-qt` picks up every edit.
-It needs Qt 6.12 or newer with Quick, QuickControls2, QuickDialogs2 and Multimedia; use
-Qt 6's `qml`/`qmlls` (`/usr/lib/qt6/bin` on Arch), not Qt 5's. A new `.qml`
-file must also be listed in `build.rs`'s `QmlModule`.
-
-For live edits, `just qml-preview` builds the Qt editor with the development-only
-`blockloom-qt/qml-preview` feature and watches both QML modules through the selected
-Qt kit's `qmlpreview`. It needs Python 3. Use `restart` for structural edits that
-lose state; Rust/C++ changes and new QML files still need a rebuild. Run `just
-build-qt` before distributing the Qt binary. See README.md's QML Hot Reload section.
-
 ### Local `blockstitch` development
 
 `blockstitch` is a sibling repo. The desktop apps use `blockstitch-core`
 for document and editor operations, `blockstitch-view` and `blockstitch-gpui`
-for native controls, and `blockstitch-qml` for Qt. Keep their Git revisions
+for native controls. Keep their Git revisions
 and the accessibility patch together in the root manifest, and the web
 Studio's own manifest at the same revision. The release
 engine kit vendors each dependency by name and version.
 
-The local override covers the core and QML packages. To change all pins,
-choose a published revision containing both frontends.
+The local override covers core, view and GPUI.
 
 ```bash
 just blockstitch-local [path]        # default path: ../blockstitch, relative to the repo root
@@ -202,19 +184,10 @@ and installs only the bridge beside the editor.
   draw list, so the designer and web Studio show what the player shows.
 - **`blockloom-gpui/hub`** (package `blockloom-hub`) runs the standalone Hub
   over `blockloom-hub-state`.
-- **`blockloom-qt`** is the optional Qt Quick editor. It uses cxx-qt and owns `blockloom-app` directly - there
-  is no daemon. `src/app_bridge.rs` is the one QObject QML talks to:
-  `invokeCommand` runs a `Backend::dispatch` command on a worker thread, in
-  order, and answers with `replied(token, {ok, result, error})`; the
-  backend's change stream lands in the `stateJson` property as a JSON array
-  of the messages since the last burst (see Saving in `docs/architecture/data-model.md`).
-  `src/preview.rs` follows a child runtime's MJPEG preview stream into
-  `previewFrame`. `src/game_view.rs`/`.cpp` are the in-process Game view, and
-  `src/pointer_lock.cpp` its pointer lock.
 - **`blockloom-app`** - the backend: `src/commands.rs` holds every command,
   `src/dispatch.rs` maps command names + JSON args onto them, `src/state.rs`
   holds `SharedState`/`AppState` and the snapshot the frontend gets, and
-  `src/runtime.rs` is the game runtime's leash. No Qt dependency.
+  `src/runtime.rs` is the game runtime's leash.
   Commands publish changes through `AppHandle`, a plain callback the host
   supplies.
 - **`blockloom-runtime`** - the game world: a Bevy app that renders one project

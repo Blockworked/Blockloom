@@ -520,7 +520,7 @@ The GPUI Devices tab (`blockloom-gpui/src/devices`) lists the devices and
 emulators visible to adb. The editor probes OS version, CPU ABIs and page
 size before choosing a player. ADB probes, input, captures, installs and
 launches time out even when a stalled emulator is still listed as online.
-The legacy Qt panels also support mirroring. `blockloom-core/src/android.rs`
+`blockloom-core/src/android.rs`
 holds the adb/AVD plumbing and `android_tuning.rs` what makes a boot fast.
 
 An embedded emulator boot is `-no-window`, and `-gpu auto` falls back to

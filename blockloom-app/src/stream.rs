@@ -4,8 +4,8 @@
 //!
 //! A message is `{"full": state}` or `{"patch": {"set": {key: value},
 //! "project": {"set": {key: value}, "actors": {"order": [ids]?, "set": {id:
-//! actor}, "remove": [ids]}}}}`. The window applies them in order (see
-//! `Main.qml`'s `applyState`); the shell and the attach socket still read
+//! actor}, "remove": [ids]}}}}`. The window applies them in order.
+//! The shell and the attach socket still read
 //! whole snapshots through `state_dto`.
 
 use crate::state::{AppState, state_dto_with};

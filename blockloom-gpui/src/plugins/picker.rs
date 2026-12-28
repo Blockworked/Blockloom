@@ -178,7 +178,7 @@ pub(crate) fn form(
 }
 
 fn swatch(kit: &Kit, value: &str) -> Div {
-    // Plugin colors end in alpha, unlike the Qt-style colors in Blockstitch.
+    // Plugin colors end in alpha, unlike the alpha-first colors in Blockstitch.
     div()
         .flex_none()
         .size(px(20.))

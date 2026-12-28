@@ -1,4 +1,4 @@
-//! Apply the same ordered frontend messages as the Qt editor. Move large scripts
+//! Apply ordered frontend messages. Move large scripts
 //! into place, leaving every untouched actor in the existing snapshot.
 use serde::Deserialize;
 use serde_json::{Map, Value};

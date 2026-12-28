@@ -4,115 +4,11 @@ The Game and scene views, simulation registration, per-frame cost, sound and cin
 
 ## Game view
 
-`Backend::start_embedded` takes an `EmbeddedRuntime` host, and
-`RuntimeHandle` then starts the world on a `blockloom-world` thread instead of
-spawning a child - same messages, over channels. `bridge::attach` routes the
-world's `send` into that channel. A panic in the world is caught and reported
-as `Fatal`, ending the run rather than the editor; a native crash (a script
-library, a GPU fault) still takes the editor down.
-
-Bevy runs headless there: no winit, one update per frame the view presents
-(`embed::paced` waits on `FrameExchange::presented`, which the view calls on
-every swap and keeps asking for while a world runs; 50 ms at most, so a hidden
-view still hears the editor), and synchronous pipeline compilation, since async compile tasks outliving the
-device crash NVIDIA at exit. Cameras render at the view's real pixel size
-(`FrameExchange::resize`, debounced by the view, since each size is a new
-ring; a fixed resolution picked in the Game tab is sent as is at scale 1),
-with `UiScale` and the 2D projection following the view's pixel density, into a ring of three Vulkan images
-exported as dma-bufs (`embed.rs`, raw `ash` under wgpu). `FrameExchange` hands
-slots between the world and the view: the world never draws into the one
-being shown or waiting to be. The C++ `GameView` item imports the ring through
-EGL. This is why Qt is forced onto its OpenGL renderer, and onto EGL on X11.
-
-The ring's layout is negotiated. The view offers (`FrameExchange::accept`)
-the tiled DRM format modifiers its EGL samples as a plain texture; the world
-turns on `VK_EXT_image_drm_format_modifier` through Bevy's `raw_vulkan_init`,
-allocates the ring in one of those, and has the cameras draw straight into it
-(`aim_cameras` swaps the claimed slot in as their output attachment) - no copy
-on either side. With no common modifier, or once the view `refuse`s one it
-couldn't import, it falls back to a linear system-memory ring the frame is
-copied into, which NVIDIA only samples as an external texture, so the view
-copies it again through a small shader into a plain texture.
-
-While waiting for the view, the Linux pacing loop polls the GPU once per
-millisecond if a shared frame still needs its completion callback. Each
-poll delivers completed frames without waiting for later submissions.
-Once all callbacks have run, the loop sleeps until the viewer acknowledges
-presentation or the original 50 ms deadline expires.
-
-Status (positions, variables) and the run log reach QML through their own
-`statusJson` and `logJson`, not the whole state snapshot - re-evaluating every
-binding on each status or `say` stuttered the view. `AppState::push_log`
-folds a line that repeats the last one into it (`count`, latest `time`), so a
-`say` in a loop is one line, and `publish_log` sends the log at most every
-`LOG_EVERY` (100 ms), leaving the rest for the next status. `RunLog.qml`
-reconciles by line `id` rather than rebuilding its list.
-
-GPUI's offscreen MJPEG path sends `PreviewInput::Resize` to the child
-(editor/runtime protocol 41, rebuild the editor and runtime together).
-`preview::aim_preview` replaces the render target on size changes. Both the
-shared ring and the MJPEG target use `preview::Viewport` to fit the 2D
-projection and UI scale. Pointer mapping and scene gizmos use the current
-target's physical dimensions.
-
-MJPEG schedules screenshots at least 66 ms apart. Only one request is
-pending at a time. The runtime retires a missing response one second
-past the next deadline and ignores completions from superseded requests.
-The HTTP thread wakes on publication and takes the latest image with
-its frozen UI layout. A slow write holds no lock and at most one wake
-is queued. Identical pixels with a changed layout still go through.
-
-Input is `PreviewInput`, as it is for the MJPEG preview: keys, buttons,
-position, text, scroll, touch, plus `focus` (which, once sent, decides whether
-the game is focused, and releases held keys and fingers when lost) and
-`mouse_delta`. Keys travel by physical position: the view turns Qt's
-`nativeScanCode` into a `KeyCode` name through `blockloom_protocol::keys`,
-falling back to Qt's key name where there is no scan code (macOS), F1-F24
-included. Blocks ask for a key by its sensor name (`f13`, `space`, ...); the
-Copilot key, which arrives as Shift+Super+F23, also answers to `copilot`.
-Scroll and
-touch become Bevy's own `MouseWheel`/`TouchInput` messages in
-`preview::drain_preview_inputs`. A windowless
-world answers `lock mouse` with `RuntimeMessage::PointerLock`; the view then
-locks the pointer while it has the keyboard - Wayland pointer constraints and
-relative pointer (the generated glue is vendored in `blockloom-qt/src/wayland/`),
-cursor warping on X11 - and forwards raw motion. Escape always releases it and
-a click takes it back. While a headset drives the view, pointer lock stays
-off so the mirror window leaves the desktop cursor free. The player releases
-a grab once, avoiding repeated unsupported cursor requests on Android.
-
-HDR frames can't go through the 8-bit ring or Qt's 8-bit window. On Wayland
-the view makes a subsurface *under* its window (`makePlane` in
-`game_view.cpp`, input passing straight through, sized by `wp_viewporter`)
-and offers it through `FrameExchange::offer_hdr_surface`; the world makes a
-swapchain on it (`embed::HdrPlane`), which is what `DisplayOffers` then
-reports. While the frame resolves HDR, the cameras' view takes the
-swapchain's format and `aim_plane` points them at its texture instead of a
-ring slot, and `hdr_live` tells the view to draw a zero-alpha texture Qt
-thinks is opaque, which shows through to the plane while overlays still
-draw on top. That is why the window has an alpha buffer on Wayland.
-`BLOCKLOOM_HDR_VIEW=0` turns the plane off.
-
-A project runtime (engine plugins linked in) is a child, but on Linux it
-still draws into the Game view: the editor passes it one end of a socket pair
-as `--frames-fd`, and `embed::remote` (`embed_remote.rs`) carries its
-exchange's ring calls (install, claim, finished, clear, shm) to the editor's
-`FrameExchange`, the ring's dma-bufs crossing as `SCM_RIGHTS` descriptors,
-while the view's size, modifier offer and presents go back. Input stays on
-stdin. `RuntimeHandle::in_view` says which runtime shows there, and
-`runtime_embedded` follows it, so a host that can't serve frames falls back
-to the preview stream. The ignored `a_child_world_draws_into_the_view_about_as_fast`
-times key press to frame both ways (build `blockloom-runtime` first).
-
-On Linux a project with a `Script` on any actor runs as a child by default
-(`commands::isolate_runtime`): a script is native code loaded into the world,
-and a child costs nothing there because it still draws into the view. The
-child is the ordinary runtime, not a project runtime, so nothing has to be
-built first. `BLOCKLOOM_RUNTIME=embedded` asks for the in-process world
-anyway.
-
-`BLOCKLOOM_RUNTIME=process` forces the child process and MJPEG preview on
-Linux and Windows too. macOS has no embedded world yet.
+The GPUI editor runs the game in a windowless runtime process. The Game
+pane handles input, viewport changes and frame presentation. On Linux
+the runtime sends shared GPU buffers to the host over a socket, with an
+MJPEG stream as a fallback. See [Game view](gpui-game-view.md) for buffer
+ownership, resizing, transport selection and measurements.
 
 ## Scene view
 
@@ -147,7 +43,7 @@ entities and rebakes the navmesh; anything else loads the patched copy, a
 full rebuild.
 
 The tool, snapping and steps are `blockloom_protocol::SceneView`, an editor
-preference kept in QML `Settings` and re-sent to every world that comes up,
+preference kept in editor settings and re-sent to every world that comes up,
 as is the selection (`EditorMessage::Select`). `Place` has a uniform
 `scale` (the size blocks read and write) and a per-axis `stretch` in the
 actor's own frame; the scale tool's axis handles move the stretch and its

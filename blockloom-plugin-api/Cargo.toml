@@ -3,7 +3,7 @@ name = "blockloom-plugin-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The plugin contract: manifests, schemas, records and the C ABI. No Qt or Bevy."
+description = "The plugin contract: manifests, schemas, records and the C ABI. Independent of Bevy."
 
 [dependencies]
 base64.workspace = true

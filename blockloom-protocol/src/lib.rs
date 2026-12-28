@@ -8,7 +8,6 @@
 
 #[cfg(target_os = "linux")]
 pub mod frames;
-pub mod keys;
 
 use blockloom_core::project::Project;
 use blockloom_core::scene::Placement;

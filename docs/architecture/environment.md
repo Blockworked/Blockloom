@@ -700,8 +700,7 @@ are the old constants) and `sun_light` scales direct sun on the clouds only.
 `Clouds::soft_stepped_bank` is study 044's starting preset and
 `Clouds::blocky_bank` the same bank with hard 150 m steps. The GPUI Clouds
 settings page has a button for each and drafts only the dials a preset
-changes (`model::cloud_preset`), so authored noise volumes stay; the Qt
-page's Style buttons write the same values. The ignored GPU test
+changes (`model::cloud_preset`), so authored noise volumes stay. The ignored GPU test
 `stepped_cloud_sizes_side_by_side` dumps both at several step sizes.
 With `reuse` on and a valid history, the march fills one pixel of each 2x2
 per frame, visiting opposite corners first, and marks the rest (`depths.z`

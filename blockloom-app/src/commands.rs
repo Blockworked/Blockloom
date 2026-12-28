@@ -6354,7 +6354,7 @@ pub(crate) fn merge_strand(
 }
 
 /// Moves the tail at and after `path` in `strand_id` into `target_id` at
-/// `target_path` in one step - the Qt canvas's attach-on-drop for part of a
+/// `target_path` in one step - the canvas's attach-on-drop for part of a
 /// stack, with no split-then-merge round trip.
 pub(crate) fn merge_tail(
     state: &SharedState,

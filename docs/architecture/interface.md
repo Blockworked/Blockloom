@@ -240,32 +240,10 @@ and stores the tree it reads as.
 
 ## Interface editor
 
-Plan and progress: `docs/interface-editor-plan.md`. The Interface workspace
-(`UiDesigner.qml`) draws no layout of its own: `preview_interface` runs the
-document through the player's retained widget renderer in an idle design
-session and the reply carries each widget's computed transform, size, clips,
-visibility and paint order, tagged with a document revision and viewport
-generation. QML picks and draws handles from that geometry only.
-
-Edits are `blockloom_core::ui_framework::UiEdit` (`apply_edit` validates and
-swaps atomically): `Move`, `Resize`, `SetProperty` (canonical paths),
-`Reparent` (free or flow), `Reorder`, `Create`, `Delete` and `Duplicate`. A
-gesture is `begin_interface_edit` -> `update_interface_edit` (replaces the
-draft, never saves) -> `commit_interface_edit` (one undo step) or
-`cancel_interface_edit`; the same commands serve shell and MCP. `Create`
-appends a widget (a Canvas parent forces it free, any other parent flow),
-`Delete` removes the subtree and clears `scroll_target`s into it, `Duplicate`
-copies the subtree after the original as `new_id` and `new_id.<old id>`,
-remapping parents and `scroll_target`s inside the copy only. Blocks and
-scripts that name the original ids are not rewritten. `set_interface` stays
-the whole-document import path. The hierarchy is a tree built in QML from sibling order (`treeRows`) with search and fold state; Lock (`lockedIds`) is editor-only and never saved. `UiDocument.version` (`UI_SCHEMA_VERSION`) is stamped by `migrate()` on load and in `set_interface`; a newer document is refused by `validate`, not rewritten. Editor hide travels as `InterfaceDesign.hidden` and only affects the design preview. `Batch` applies several edits atomically; `property_metadata()` (`interface-properties`) is the table of `SetProperty` paths and is kept in step with `UiPropertyEdit` by a test. Selection is `selectedId` plus `extraIds` in QML (Shift-click, marquee) and Delete/Duplicate send one `Batch`. Group drag, Align and Space H/V (`arrange`) compute in QML from runtime geometry and send a `Batch` of `Move`s. Content and style fields (`style`, `class`, `bindings`, `items`, `tooltip`, `scroll_target`, `tab_index`, `transition`, `element.range`) plus `SetDocument` and `SetClass` are typed too, so `set_interface` is only the import path. Committing with a design session open sends no `Load`. A new edit shape needs the `update-interface-edit`
-summary in `shell.rs` and a case in `tst_InterfaceViewport.qml`'s mock backend.
-
-The designer loads `interface_properties` on start and `applies(path)` hides inspector rows that do not suit the selected widget kind (Modal, scroll target, Items).
-
-The workspace is split by view, all driven by the `designer` root in `UiDesigner.qml` (selection, gestures, snapping, typed edit helpers): `UiPalette` (grouped, searchable kinds), `UiHierarchy` (tree, hide/lock, arrow keys), `UiToolbar` (a wrapping `Flow`), `UiViewport` (frame, rulers, overlay, handles; its colours are named tokens), `UiInspector` (foldable `UiSection`s, a document panel when nothing is selected, one "Advanced (JSON)" property) and `UiTimeline`. New files are listed in `build.rs`. Side panels have min/max widths and drag handles so the designer fits 1100x700 (`test_panels_fit_a_small_window`). Fold state and the preview size persist in QML `Settings` when the app has an identity. Every inspector write is a typed `SetProperty`/structural edit (`world_actor` is typed too); `set_interface` is import only. An edit attempted during a gesture reports through `error` rather than being dropped. `interface-overrides` (`interface_overrides`) lists what a component instance changed, `ResetField` puts one of those fields back, and `Rename` changes a widget id (parents, scroll targets and animation tracks follow). `update-interface-edit` takes `patch=true` and then answers with `UiPatch` (`document` without widgets, `order`, changed `widgets`); the designer applies it with `applyUpdate`. Move, resize, snap, align and reparent arithmetic is in `UiEditMath.qml`, a plain object over `InterfaceGeometry.qml` (tested in `tst_InterfaceMath.qml`). A transaction holds only the interface document it started from; `UiDocument::with_edit` is one clone and one validate, `validate` walks each parent chain once, and `scale_tests::timings` prints the 1,000 and 10,000 widget cost. `ui_framework.rs` keeps the model and `ui_framework/` holds `animation`, `edit`, `prefabs`, `rich_text` and the tests; everything still re-exports through `ui::`.
-
-Components: `UiEdit::SavePrefab/InstantiatePrefab/DeletePrefab/DetachInstance` over `UiDocument.prefabs`; an instance root has `instance_of`, updating rebuilds instances but keeps widgets changed from the old source, and a missing prefab fails validation. Image widgets take `UiPaint.image_fit` (`Stretch`, `Sliced{border}`, `Tiled`), applied in `overlay.rs::image_node`.
+The desktop and browser editors share the GPUI designer in
+`blockloom-gpui/src/interface.rs`. The hierarchy, stage and property
+editors share the current selection. Edits go through document commands
+so the same changes work with undo and redo.
 
 ## Interface effects and animation preview
 
