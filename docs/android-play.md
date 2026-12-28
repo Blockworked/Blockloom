@@ -345,6 +345,13 @@ with and without multiplayer, plus the arm64 headset plugin. Use
 Both commands take an optional NDK 27 directory argument. If omitted,
 they look for the Hub's NDK, then `ANDROID_NDK_HOME`, then App settings.
 
+To compile the multiplayer player from source, install CMake 3.22 or
+newer and the libclang development files on the build machine. On Ubuntu
+use `sudo apt install cmake libclang-dev`. Leave the compiler choice to
+Blockloom. It uses [NDK Clang with an explicit target](https://developer.android.com/ndk/guides/other_build_systems)
+for C and C++ and the matching Android linker for Rust. The prebuilt
+player archive lets game developers skip this native compilation.
+
 `just android-release-test` exercises the
 installed-player path with a temporary upload key and isolated projects.
 It asks bundletool to select splits for API 29 and 36 for each included

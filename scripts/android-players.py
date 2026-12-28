@@ -43,17 +43,21 @@ def environment(ndk, target):
         raise ValueError("NDK toolchain missing: point --ndk at the installed NDK")
     host = {"linux": "linux-x86_64", "darwin": "darwin-x86_64", "win32": "windows-x86_64"}[sys.platform]
     tools = ndk.resolve() / "toolchains/llvm/prebuilt" / host / "bin"
-    suffix = ".cmd" if os.name == "nt" else ""
-    cc = str(tools / f"{target}29-clang")
+    suffix = ".exe" if os.name == "nt" else ""
+    linker = str(tools / f"{target}29-clang") + (".cmd" if os.name == "nt" else "")
     row = target.replace("-", "_")
+    # The NDK CMake toolchain selects clang. Using a wrapper here resets its cache on reconfigure.
+    env = child_env()
+    for key in (f"CFLAGS_{row}", f"CXXFLAGS_{row}"):
+        env[key] = f"{env.get(key, '')} --target={target}29".lstrip()
     return {
-        **child_env(),
+        **env,
         "ANDROID_NDK_HOME": str(ndk.resolve()),
         "CARGO_INCREMENTAL": "0",
-        f"CC_{row}": cc + suffix,
-        f"CXX_{row}": cc + "++" + suffix,
-        f"AR_{row}": str(tools / ("llvm-ar.exe" if os.name == "nt" else "llvm-ar")),
-        f"CARGO_TARGET_{row.upper()}_LINKER": cc + suffix,
+        f"CC_{row}": str(tools / f"clang{suffix}"),
+        f"CXX_{row}": str(tools / f"clang++{suffix}"),
+        f"AR_{row}": str(tools / f"llvm-ar{suffix}"),
+        f"CARGO_TARGET_{row.upper()}_LINKER": linker,
         f"CARGO_TARGET_{row.upper()}_RUSTFLAGS": "-Clink-arg=-Wl,-z,max-page-size=16384",
     }
 

@@ -45,6 +45,7 @@ class PlayerTests(unittest.TestCase):
             toolchain.parent.mkdir(parents=True)
             toolchain.touch()
             env = {"BLOCKLOOM_ANDROID_PLAYERS_NDK": str(ndk), "ANDROID_NDK_HOME": "wrong",
+                   "CFLAGS_aarch64_linux_android": "-fPIC",
                    release.STORE: "test", release.KEY: "test", "BLOCKLOOM_PLAY_ACCESS_TOKEN": "test"}
             with (patch.dict(os.environ, env), patch.object(players.subprocess, "run") as run,
                   patch.object(players, "editor_ndk", side_effect=AssertionError)):
@@ -60,9 +61,17 @@ class PlayerTests(unittest.TestCase):
                 target = cmd[cmd.index("--target") + 1]
                 if "blockloom-meta-room" in cmd:
                     self.assertEqual(target, "aarch64-linux-android")
-                compiler = child["CC_" + target.replace("-", "_")]
-                self.assertIn(str(ndk.resolve()), compiler)
-                self.assertIn(target + "29-clang", compiler)
+                row = target.replace("-", "_")
+                linker = child[f"CARGO_TARGET_{row.upper()}_LINKER"]
+                self.assertIn(target + "29-clang", linker)
+                for tool, name in [("CC", "clang"), ("CXX", "clang++"), ("AR", "llvm-ar")]:
+                    compiler = Path(child[f"{tool}_{row}"])
+                    self.assertTrue(compiler.is_relative_to(ndk.resolve()))
+                    self.assertEqual(compiler.stem, name)
+                for key in ("CFLAGS", "CXXFLAGS"):
+                    self.assertTrue(child[f"{key}_{row}"].endswith(f"--target={target}29"))
+                if target == "aarch64-linux-android":
+                    self.assertIn("-fPIC", child[f"CFLAGS_{row}"])
                 self.assertFalse({release.STORE, release.KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN"} & child.keys())
 
     def test_ndk_fallback_uses_the_configured_shell_in_the_cargo_target_directory(self):

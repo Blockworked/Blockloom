@@ -612,17 +612,10 @@ pub fn ndk_clang(ndk: &Path, host: &str) -> Option<PathBuf> {
     .find_map(|name| ndk_wrapper(&prebuilt, name))
 }
 
-/// The NDK clang wrapper for one triple: its own `{triple}{MIN_SDK}-clang`
-/// first, falling back to whatever wrapper the NDK has. The wrapper's name
-/// is its default `--target`, which rustc relies on when it shells out to
-/// link - an arm64 wrapper cannot link x86_64 objects, so each triple must
-/// take its own.
+/// Rust links through the wrapper whose default target matches the objects.
 pub fn ndk_clang_for(ndk: &Path, host: &str, triple: &str) -> Option<PathBuf> {
     let bin = ndk.join("toolchains/llvm/prebuilt").join(host).join("bin");
-    if let Some(own) = ndk_wrapper(&bin, &format!("{triple}{MIN_SDK}-clang")) {
-        return Some(own);
-    }
-    ndk_clang(ndk, host)
+    ndk_wrapper(&bin, &format!("{triple}{MIN_SDK}-clang"))
 }
 
 /// The `CARGO_TARGET_*_LINKER` env spelling for `triple`, pointed at the
@@ -695,8 +688,9 @@ fn status_for(config: &AppConfig) -> AndroidStatus {
     let ndk = ndk_status(config);
     let rust_arm64 = rust_target_status(ARM64_TRIPLE);
     let rust_emulator = rust_target_status(EMULATOR_TRIPLE);
-    let (ready_arm64, note_arm64) = readiness(config, &jdk, &sdk, &ndk, &rust_arm64);
-    let (ready_emulator, note_emulator) = readiness(config, &jdk, &sdk, &ndk, &rust_emulator);
+    let (ready_arm64, note_arm64) = readiness(config, ARM64_TRIPLE, &jdk, &sdk, &ndk, &rust_arm64);
+    let (ready_emulator, note_emulator) =
+        readiness(config, EMULATOR_TRIPLE, &jdk, &sdk, &ndk, &rust_emulator);
     AndroidStatus {
         sdk_path: sdk_dir(config),
         ndk_path: ndk_dir(config),
@@ -718,6 +712,7 @@ fn status_for(config: &AppConfig) -> AndroidStatus {
 
 fn readiness(
     config: &AppConfig,
+    triple: &str,
     jdk: &ToolStatus,
     sdk: &ToolStatus,
     ndk: &ToolStatus,
@@ -728,6 +723,12 @@ fn readiness(
             return (false, row.detail.clone());
         }
     }
+    if cargo_linker_env(config, triple).is_none() {
+        return (
+            false,
+            format!("No NDK linker for {triple}: reinstall the Android NDK in App settings."),
+        );
+    }
     if !config.licenses_accepted {
         return (
             false,
@@ -737,9 +738,7 @@ fn readiness(
     (true, "Ready to build for Android.".to_string())
 }
 
-/// Whether `triple` could build today, and why not. The desktop NDK
-/// cross-builds the runtime, so unlike desktop rows there is no staged
-/// player under `players/<triple>/` to look for.
+/// Whether the Android toolchain can build for this target.
 pub fn readiness_for(triple: &str) -> (bool, String) {
     readiness_for_config(&load(), triple)
 }
@@ -751,7 +750,7 @@ pub fn readiness_for_config(config: &AppConfig, triple: &str) -> (bool, String) 
     let sdk = sdk_status(config);
     let ndk = ndk_status(config);
     let rust = rust_target_status(triple);
-    readiness(config, &jdk, &sdk, &ndk, &rust)
+    readiness(config, triple, &jdk, &sdk, &ndk, &rust)
 }
 
 /// One connected device or emulator, as `adb devices` names it.
@@ -2737,7 +2736,7 @@ pub fn apk_tools_for(config: &AppConfig) -> Result<ApkTools, String> {
         zipalign: build_tool(config, "zipalign")?,
         apksigner: build_tool(config, "apksigner")?,
         android_jar: android_jar(config)?,
-        strip: ndk_clang_for(&ndk_dir(config), host_tag(), ARM64_TRIPLE)
+        strip: ndk_clang(&ndk_dir(config), host_tag())
             .map(|clang| clang.with_file_name(exe("llvm-strip")))
             .filter(|strip| strip.is_file()),
     })
@@ -3732,11 +3731,6 @@ pub fn ndk_cargo_env(config: &AppConfig, triple: &str) -> Option<Vec<(String, St
     let (_, clang) = cargo_linker_env(config, triple)?;
     let prebuilt = clang.parent()?;
     let lower = triple.replace('-', "_");
-    let cc = ndk_wrapper(prebuilt, &format!("{triple}{MIN_SDK}-clang"))
-        .unwrap_or_else(|| prebuilt.join(exe(&format!("{triple}{MIN_SDK}-clang"))));
-    let cxx = ndk_wrapper(prebuilt, &format!("{triple}{MIN_SDK}-clang++"))
-        .unwrap_or_else(|| prebuilt.join(exe(&format!("{triple}{MIN_SDK}-clang++"))));
-    let ar = prebuilt.join(exe("llvm-ar"));
     let upper = triple.to_uppercase().replace('-', "_");
     let mut env = vec![(
         format!("CARGO_TARGET_{upper}_LINKER"),
@@ -3750,13 +3744,19 @@ pub fn ndk_cargo_env(config: &AppConfig, triple: &str) -> Option<Vec<(String, St
         format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
         NATIVE_LINK_ARGS[0].into(),
     ));
-    for (tool, path) in [("CC", cc), ("CXX", cxx), ("AR", ar)] {
-        if path.is_file() {
-            env.push((
-                format!("{tool}_{lower}"),
-                path.to_string_lossy().into_owned(),
-            ));
-        }
+    // Match android.toolchain.cmake on each configure. Changing compilers resets CMake's cache.
+    for (tool, name) in [("CC", "clang"), ("CXX", "clang++"), ("AR", "llvm-ar")] {
+        let path = prebuilt.join(exe(name));
+        env.push((
+            format!("{tool}_{lower}"),
+            path.to_string_lossy().into_owned(),
+        ));
+    }
+    for key in ["CFLAGS", "CXXFLAGS"] {
+        let key = format!("{key}_{lower}");
+        let flags = std::env::var(&key).unwrap_or_default();
+        let flags = format!("{flags} --target={triple}{MIN_SDK}");
+        env.push((key, flags.trim_start().to_owned()));
     }
     Some(env)
 }
@@ -4354,13 +4354,15 @@ mod tests {
             emulator.to_string_lossy().contains(EMULATOR_TRIPLE),
             "{emulator:?}"
         );
-        // One wrapper left still links the other triple, as before.
+        // An incomplete NDK must not silently pick the other ABI.
         std::fs::remove_file(bin.join(format!("{EMULATOR_TRIPLE}{MIN_SDK}-clang"))).unwrap();
-        let (_, fallback) = cargo_linker_env(&config, EMULATOR_TRIPLE).unwrap();
-        assert!(
-            fallback.to_string_lossy().contains(ARM64_TRIPLE),
-            "{fallback:?}"
-        );
+        assert!(cargo_linker_env(&config, EMULATOR_TRIPLE).is_none());
+        let row = ToolStatus {
+            ok: true,
+            detail: String::new(),
+        };
+        let (ready, note) = readiness(&config, EMULATOR_TRIPLE, &row, &row, &row, &row);
+        assert!(!ready && note.contains(EMULATOR_TRIPLE), "{note}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5284,7 +5286,8 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         for name in [
             format!("{ARM64_TRIPLE}{MIN_SDK}-clang"),
-            format!("{ARM64_TRIPLE}{MIN_SDK}-clang++"),
+            "clang".to_string(),
+            "clang++".to_string(),
             "llvm-ar".to_string(),
         ] {
             std::fs::write(bin.join(exe(&name)), b"fake").unwrap();
@@ -5300,15 +5303,22 @@ mod tests {
             "CARGO_TARGET_{}_LINKER",
             ARM64_TRIPLE.to_uppercase().replace('-', "_")
         );
-        assert!(env.iter().any(|(key, _)| key == &linker), "{env:?}");
-        assert!(
-            env.iter().any(|(key, _)| key == "CC_aarch64_linux_android"),
-            "{env:?}"
-        );
-        assert!(
-            env.iter().any(|(key, _)| key == "AR_aarch64_linux_android"),
-            "{env:?}"
-        );
+        let env = env
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert!(env[&linker].contains(&format!("{ARM64_TRIPLE}{MIN_SDK}-clang")));
+        for (tool, name) in [("CC", "clang"), ("CXX", "clang++"), ("AR", "llvm-ar")] {
+            assert_eq!(
+                Path::new(&env[&format!("{tool}_aarch64_linux_android")]),
+                bin.join(exe(name))
+            );
+        }
+        for key in ["CFLAGS", "CXXFLAGS"] {
+            assert!(
+                env[&format!("{key}_aarch64_linux_android")]
+                    .ends_with(&format!("--target={ARM64_TRIPLE}{MIN_SDK}"))
+            );
+        }
         assert!(ndk_linker_for_config(&config, ARM64_TRIPLE).is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
