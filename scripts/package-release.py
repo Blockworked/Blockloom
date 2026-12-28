@@ -20,11 +20,6 @@ import hub_install
 from hub_process import bundle_rust
 
 
-def copy_tree(source, destination, symlinks=False):
-    shutil.copytree(source, destination, dirs_exist_ok=True, symlinks=symlinks,
-                    ignore=shutil.ignore_patterns("*.a", "*.lib", "*.o", "*.obj", "*.pdb", "*.prl", "*.debug"))
-
-
 def stage_script_guest(source, destination):
     """Copy the script guest kit the editor builds non-Rust scripts with.
 
@@ -96,39 +91,6 @@ def macho_needs_rpath(path):
     return any(kind in (2, 6, 8) for kind in types)
 
 
-def existing_rpaths(path):
-    """List the LC_RPATH entries already present in a Mach-O binary."""
-    output = subprocess.check_output(["otool", "-l", str(path)], text=True)
-    found = []
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if "cmd LC_RPATH" in line:
-            for following in lines[index + 1:index + 5]:
-                text = following.strip()
-                if text.startswith("path "):
-                    found.append(text.split()[1])
-                    break
-    return found
-
-
-def framework_root(path, directory):
-    """Return the outermost .framework bundle containing path, or None.
-
-    Codesign refuses to sign a framework's inner binary on its own (the
-    bundle format is ambiguous), so callers sign the bundle directory
-    instead once its binaries are patched.
-    """
-    root = None
-    for parent in Path(path).parents:
-        try:
-            parent.relative_to(directory)
-        except ValueError:
-            break
-        if parent.suffix == ".framework":
-            root = parent
-    return root
-
-
 ENTITLEMENTS = Path(__file__).with_name("macos-entitlements.plist")
 
 
@@ -181,35 +143,9 @@ def _is_windows():
     return os.name == "nt"
 
 
-def deploy_qt(directory, qmake):
-    def query(name):
-        return Path(subprocess.check_output([qmake, "-query", name], text=True).strip())
-    copy_tree(query("QT_INSTALL_PLUGINS"), directory / "plugins")
-    copy_tree(query("QT_INSTALL_QML"), directory / "qml")
-    libraries = query("QT_INSTALL_BINS" if _is_windows() else "QT_INSTALL_LIBS")
-    if _is_windows():
-        for file in libraries.glob("*.dll"):
-            shutil.copy2(file, directory / file.name)
-        subprocess.run([str(query("QT_INSTALL_BINS") / "windeployqt.exe"), "--release",
-                        "--no-translations", str(directory / ("blockloom.exe" if (directory / "blockloom.exe").exists() else "blockloom-hub.exe"))], check=True)
-    else:
-        output = directory / "lib"
-        output.mkdir()
-        for file in libraries.iterdir():
-            if file.name.endswith(".framework"):
-                # Frameworks are macOS-only; keep their symlinked layout so
-                # the copy stays a bundle codesign can identify.
-                copy_tree(file, output / file.name, symlinks=True)
-            elif ".so" in file.name or file.suffix == ".dylib":
-                shutil.copy2(file, output / file.name)
-        prepare_binaries(directory, libraries)
-    (directory / "qt.conf").write_text("[Paths]\nPrefix=.\nLibraries=lib\nPlugins=plugins\nQmlImports=qml\n", encoding="utf-8")
-
-
-def prepare_binaries(directory, libraries=None):
+def prepare_binaries(directory):
     """Set native library search paths and sign Mach-O outputs outside the toolchain."""
     output = directory / "lib"
-    frameworks = set()
     for file in directory.rglob("*"):
         if not file.is_file() or file.is_symlink():
             continue
@@ -225,41 +161,18 @@ def prepare_binaries(directory, libraries=None):
             magic = stream.read(4)
         relative = os.path.relpath(output, file.parent).replace(os.sep, "/")
         if sys.platform == "linux" and magic == b"\x7fELF":
-            # Qt ships intermediate relocatable objects next to its QML
-            # files; patchelf only handles executables and shared objects.
+            # patchelf only handles executables and shared objects.
             if elf_type(file) not in (2, 3):
                 continue
             subprocess.run(["patchelf", "--set-rpath", f"$ORIGIN:$ORIGIN/{relative}", str(file)], check=True)
         elif sys.platform == "darwin" and magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe"):
             if not macho_needs_rpath(file):
                 continue
-            if libraries is None:
-                subprocess.run(macos_sign(file), check=True)
-                continue
-            dependencies = subprocess.check_output(["otool", "-L", str(file)], text=True).splitlines()[1:]
-            for line in dependencies:
-                name = line.strip().split(" (", 1)[0]
-                if name.startswith(str(libraries) + "/"):
-                    new = "@rpath/" + name[len(str(libraries)) + 1:]
-                    subprocess.run(["install_name_tool", "-change", name, new, str(file)], check=True)
-            wanted = f"@loader_path/{relative}"
-            if wanted not in existing_rpaths(file):
-                subprocess.run(["install_name_tool", "-add_rpath", wanted, str(file)], check=True)
-            root = framework_root(file, directory)
-            if root is not None:
-                # Signing the inner binary directly fails with
-                # "bundle format is ambiguous"; the bundle is signed below.
-                frameworks.add(root)
-                continue
             subprocess.run(macos_sign(file), check=True)
-    for framework in sorted(frameworks):
-        subprocess.run(macos_sign(framework), check=True)
 
 
-def deploy(directory, qmake=None):
-    if qmake:
-        deploy_qt(directory, qmake)
-    elif not _is_windows():
+def deploy(directory):
+    if not _is_windows():
         prepare_binaries(directory)
     windows_sign(directory)
 
@@ -317,7 +230,6 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
     parser.add_argument("--tag")
     parser.add_argument("--repo", default="Blockworked/Blockloom")
-    parser.add_argument("--qmake", help="Explicitly include a Qt kit for legacy builds")
     args = parser.parse_args()
     version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
     hub_download.version(version)
@@ -339,7 +251,7 @@ def main():
                     "android_versions": hub_download.android_versions(Path(__file__).resolve().parent.parent)}
         hub.validate_tools(directory, manifest["tools"])
         hub.write_json(directory / hub.MANIFEST, manifest)
-        deploy(directory, args.qmake)
+        deploy(directory)
         finish_players(directory)
         name = f"blockloom-{version}-{target}.zip"
         entry = {**archive(directory, args.output / name), **manifest, "asset": name,
@@ -349,7 +261,7 @@ def main():
         launcher.mkdir()
         suffix = ".exe" if os.name == "nt" else ""
         shutil.copy2(Path("target/release") / ("blockloom-hub" + suffix), launcher)
-        deploy(launcher, args.qmake)
+        deploy(launcher)
         (launcher / "README.txt").write_text("Private releases use gh auth login.\n")
         archive(launcher, args.output / f"blockloom-hub-{version}-{target}.zip")
         notarize(args.output / name)

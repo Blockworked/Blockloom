@@ -2,10 +2,8 @@
 members = [
     "blockloom-gpui",
     "blockloom-gpui/hub",
-    "blockloom-hub",
     "blockloom-hub-state",
     "blockloom-net",
-    "blockloom-qt",
     "blockloom-app",
     "blockloom-core",
     "blockloom-ui",
@@ -61,9 +59,8 @@ blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "
 blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "78d9b15662b648ad8a43a26a16dc161698a96696" }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", features = ["wayland", "x11"] }
-# Keep the backend and both renderers together so Cargo can vendor a single core.
+# Keep the backend and renderer together so Cargo can vendor a single core.
 blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "78d9b15662b648ad8a43a26a16dc161698a96696" }
-blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "78d9b15662b648ad8a43a26a16dc161698a96696" }
 bevy = "0.20.1"
 # The crates.io bindings for Bevy 0.20, on rapier 0.36.
 bevy_rapier2d = "0.37.0"

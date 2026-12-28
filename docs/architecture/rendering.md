@@ -384,7 +384,7 @@ between ticks reads what the tick read. Every reader goes through
 `AtmosphereSense::field`: the `Atmosphere` reporter (VM, and compiled logic
 through `sense`) and a script's `atmosphere()` (`READ_ATMOSPHERE`). A new
 reading is one arm there, one entry in `ATMOSPHERE_FIELDS` and the reporter's
-dropdown in `Blocks.qml`.
+dropdown in the block editor.
 
 ## Models, tilemaps and surface shaders
 

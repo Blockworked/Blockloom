@@ -55,20 +55,8 @@ prepare-patched-deps:
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py scripts/prepare-patched-deps.sh
 
 # Default editor and Hub use GPUI. Keep the runtime and worker beside them.
-desktop := "--workspace --exclude blockloom-qt --exclude blockloom-hub-qt"
-
 build *args: prepare-patched-deps
-    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo build --release {{desktop}} {{args}}
-
-# Explicit Qt builds have distinct names and never replace the GPUI binaries.
-build-qt *args: prepare-patched-deps
-    {{if os() == "windows" { "python" } else { "python3" }}} scripts/prune-target.py --run cargo build --release -p blockloom-qt -p blockloom-hub-qt -p blockloom-runtime -p blockloom-plugin-host {{args}}
-
-run-qt: build-qt
-    target/release/blockloom-qt{{if os() == "windows" { ".exe" } else { "" }}}
-
-hub-run-qt: build-qt
-    target/release/blockloom-hub-qt{{if os() == "windows" { ".exe" } else { "" }}}
+    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo build --release --workspace {{args}}
 
 # Trim old caches, preserving final binaries and staged players.
 prune-target *args:
@@ -119,10 +107,6 @@ hub-uninstall:
 [macos]
 hub-uninstall:
     @echo 'Hub runs from target/release/blockloom-hub - nothing installed.'
-
-# Build the editor and runtime, then watch QML edits through Qt 6.12.
-qml-preview *args: prepare-patched-deps
-    {{if os() == "windows" { "python" } else { "python3" }}} scripts/qml-preview.py {{args}}
 
 # A shell onto the backend: each line is a command, each answer is JSON.
 # Builds the whole workspace first so Play has `blockloom-runtime` beside it.
@@ -369,12 +353,7 @@ android-smoke apk app device="":
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py scripts/android-smoke.sh "{{apk}}" "{{app}}" "{{device}}"
 
 test: prepare-patched-deps
-    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo test {{desktop}}
-
-# Qt Quick tests against the pinned (or `blockstitch-local`) blockstitch QML.
-# Needs no build; set QMLTESTRUNNER to Qt 6.12's qmltestrunner if it isn't on PATH.
-qml-test *args:
-    {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py scripts/test-qml.sh {{args}}
+    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo test --workspace
 
 # End-to-end flows through the shell: create, edit, undo, Play, Build, run the player.
 # Needs a display (xvfb-run works) and a built shell and runtime.
@@ -417,11 +396,10 @@ mcp-install: prepare-patched-deps
 clean:
     cargo clean
 
-# Work on blockstitch locally: point cargo's blockstitch-core and
-# blockstitch-qml at the same checkout, without touching the committed lockfiles.
-blockstitch-local path="../blockstitch":
+# Override the shared editor crates together.
+blockstitch-local $checkout="../blockstitch":
     {{mkdir-cargo}}
-    {{ if os() == "windows" { 'echo paths = ["' + replace(clean(justfile_directory() / path), "\\", "/") + '", "' + replace(clean(justfile_directory() / path), "\\", "/") + '/crates/blockstitch-core"] > .cargo\config.toml' } else { "printf 'paths = [\"" + "%s\", \"%s/crates/blockstitch-core" + "\"]\\n' \"$(realpath " + path + ")\" \"$(realpath " + path + ")\" > .cargo/config.toml" } }}
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/blockstitch-local.py
 
 blockstitch-published commit="": prepare-patched-deps
     {{rm-cargo-cfg}}
@@ -429,14 +407,6 @@ blockstitch-published commit="": prepare-patched-deps
     cargo fetch
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py blockloom-gpui/web/prepare-renderer.sh
     cargo fetch --manifest-path blockloom-gpui/web/Cargo.toml
-
-# Work on lucide-qt locally: point cargo's lucide-qt at the same checkout,
-# without touching the committed lockfiles. Merges with (never replaces) any
-# paths `just blockstitch-local` wrote; `just blockstitch-published` clears
-# the whole override file, including this entry.
-lucide-local path="../lucide-qt":
-    {{mkdir-cargo}}
-    {{ if os() == "windows" { 'python scripts/cargo-paths-add.py "' + clean(justfile_directory() / path) + '"' } else { 'python3 scripts/cargo-paths-add.py "' + clean(justfile_directory() / path) + '"' } }}
 
 [linux]
 install:

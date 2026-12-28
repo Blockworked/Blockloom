@@ -1,5 +1,5 @@
 //! The plugin contract: everything a package, the host and an author's
-//! tooling must agree on, with no Qt, Bevy or file-system dependency.
+//! tooling must agree on, with no UI, Bevy or file-system dependency.
 //!
 //! - [`manifest`] is `plugin.json`: identity, compatibility, dependencies,
 //!   capabilities, targets and the hash of every payload file.

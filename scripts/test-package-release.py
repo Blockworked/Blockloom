@@ -97,15 +97,6 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(packaging.macho_filetypes(binary), [ftype])
                 self.assertEqual(packaging.macho_needs_rpath(binary), needs)
             self.assertEqual(packaging.macho_filetypes(Path(__file__)), [])
-            source = root / "source"
-            (source / "nested").mkdir(parents=True)
-            (source / "keep.so").write_bytes(b"lib")
-            (source / "skip.o").write_bytes(b"object")
-            (source / "nested" / "skip.cpp.o").write_bytes(b"object")
-            packaging.copy_tree(source, root / "destination")
-            self.assertTrue((root / "destination/keep.so").is_file())
-            self.assertFalse((root / "destination/skip.o").exists())
-            self.assertFalse((root / "destination/nested/skip.cpp.o").exists())
 
     def test_script_guest_kit_ships_without_build_output(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -130,20 +121,7 @@ class PackageTests(unittest.TestCase):
         for language in ("python", "js", "go", "csharp", "kotlin"):
             self.assertTrue((real / language / "build.sh").is_file(), language)
 
-    def test_framework_root_selects_outermost_bundle(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            directory = root / "editor"
-            bundle = directory / "lib" / "Foo.framework"
-            inner = bundle / "Versions" / "A" / "Foo"
-            top = bundle / "Foo"
-            plain = directory / "lib" / "libplain.dylib"
-            self.assertEqual(packaging.framework_root(inner, directory), bundle)
-            self.assertEqual(packaging.framework_root(top, directory), bundle)
-            self.assertIsNone(packaging.framework_root(plain, directory))
-            self.assertIsNone(packaging.framework_root(bundle / ".." / "other", root / "elsewhere"))
-
-    def test_gpui_bundles_skip_qt_and_sign_native_binaries(self):
+    def test_gpui_bundles_sign_native_binaries(self):
         import struct
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -151,77 +129,14 @@ class PackageTests(unittest.TestCase):
             (root / "tools").mkdir()
             (root / "tools" / "rustc").write_bytes(header)
             (root / "blockloom").write_bytes(header)
-            with patch.object(packaging, "deploy_qt") as qt, \
-                    patch.object(packaging, "_is_windows", return_value=False), \
+            with patch.object(packaging, "_is_windows", return_value=False), \
                     patch.object(packaging.sys, "platform", "darwin"), \
                     patch.object(packaging.subprocess, "check_output", return_value=""), \
                     patch.object(packaging.subprocess, "run") as run:
                 packaging.deploy(root)
-                qt.assert_not_called()
                 signed = [call.args[0][-1] for call in run.call_args_list if call.args[0][0] == "codesign"]
                 self.assertEqual(signed, [str(root / "blockloom")])
                 self.assertNotIn("install_name_tool", [call.args[0][0] for call in run.call_args_list])
-            self.assertFalse((root / "qt.conf").exists())
-
-    def test_deploy_qt_signs_frameworks_as_bundles(self):
-        import struct
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            header = (b"\xcf\xfa\xed\xfe" + struct.pack("<III", 0x0100000C, 2, 2) + b"\x00" * 16)
-            libs = root / "qtlib"
-            (libs / "Foo.framework" / "Versions" / "A").mkdir(parents=True)
-            (libs / "Foo.framework" / "Versions" / "A" / "Foo").write_bytes(header)
-            try:
-                (libs / "Foo.framework" / "Versions" / "Current").symlink_to("A", target_is_directory=True)
-                (libs / "Foo.framework" / "Foo").symlink_to("Versions/Current/Foo")
-            except OSError as error:
-                self.skipTest(f"cannot create symlinks here: {error}")
-            (libs / "libplain.dylib").write_bytes(header)
-            plugins = root / "qtplugins"
-            plugins.mkdir()
-            (plugins / "libqcocoa.dylib").write_bytes(header)
-            qml = root / "qtqml"
-            qml.mkdir()
-            queries = {"QT_INSTALL_PLUGINS": plugins, "QT_INSTALL_QML": qml, "QT_INSTALL_LIBS": libs}
-            directory = root / "editor"
-            directory.mkdir()
-            calls = []
-
-            def check_output(cmd, text=False):
-                if cmd[1] == "-query":
-                    return str(queries[cmd[2]])
-                if cmd[0] == "otool" and cmd[1] == "-L":
-                    return cmd[2] + ":\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
-                if cmd[0] == "otool" and cmd[1] == "-l":
-                    return ""
-                raise AssertionError(cmd)
-
-            def run(cmd, check=False):
-                calls.append(cmd)
-
-            with patch.object(packaging.subprocess, "check_output", side_effect=check_output), \
-                    patch.object(packaging.subprocess, "run", side_effect=run), \
-                    patch.object(packaging, "_is_windows", return_value=False), \
-                    patch.object(packaging.sys, "platform", "darwin"):
-                packaging.deploy_qt(directory, "qmake")
-            copied = directory / "lib" / "Foo.framework"
-            # The symlinked layout is what makes the copy a bundle codesign accepts.
-            self.assertTrue((copied / "Foo").is_symlink())
-            self.assertTrue((copied / "Versions" / "Current").is_symlink())
-            signed = [cmd[-1] for cmd in calls if cmd[0] == "codesign"]
-            bundle = str(directory / "lib" / "Foo.framework")
-            self.assertEqual(signed.count(bundle), 1)
-            for target in signed:
-                self.assertFalse(target.endswith("Foo.framework/Foo"))
-                self.assertFalse(target.endswith("Versions/A/Foo"))
-            self.assertIn(str(directory / "lib" / "libplain.dylib"), signed)
-            self.assertIn(str(directory / "plugins" / "libqcocoa.dylib"), signed)
-            patched = [cmd[-1] for cmd in calls if cmd[0] == "install_name_tool"]
-            real = str(directory / "lib" / "Foo.framework" / "Versions" / "A" / "Foo")
-            self.assertIn(real, patched)
-            # One real binary means one patch, not one per flattened copy.
-            self.assertEqual(patched.count(real), 1)
-            self.assertTrue((directory / "qt.conf").is_file())
 
     def test_signing_is_ad_hoc_until_a_certificate_is_set(self):
         with patch.dict(os.environ, {}, clear=False):
@@ -235,7 +150,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "tools/rust").mkdir(parents=True)
-            for name in ("blockloom.exe", "Qt6Core.dll", "tools/rust/rustc.exe", "qt.conf"):
+            for name in ("blockloom.exe", "renderer.dll", "tools/rust/rustc.exe", "config.json"):
                 (root / name).write_bytes(b"x")
             calls = []
             with patch.dict(os.environ, {"BLOCKLOOM_WINDOWS_CERT": "c.pfx"}), \
@@ -243,7 +158,7 @@ class PackageTests(unittest.TestCase):
                     patch.object(packaging.shutil, "which", return_value="signtool"), \
                     patch.object(packaging.subprocess, "run", side_effect=lambda cmd, check: calls.append(cmd)):
                 signed = packaging.windows_sign(root)
-            self.assertEqual({f.name for f in signed}, {"Qt6Core.dll", "blockloom.exe"})
+            self.assertEqual({f.name for f in signed}, {"renderer.dll", "blockloom.exe"})
             self.assertEqual(len(calls), 1)
             with patch.dict(os.environ, {"BLOCKLOOM_WINDOWS_CERT": ""}):
                 self.assertEqual(packaging.windows_sign(root), [])
@@ -288,8 +203,6 @@ class PackageTests(unittest.TestCase):
                     binary = directory / (name + suffix)
                     binary.write_bytes(b"exe")
                     binary.chmod(0o755)
-                for name in ("blockloom-qt", "blockloom-hub-qt"):
-                    (directory / (name + suffix)).write_bytes(b"legacy")
                 (directory / "unused.rlib").write_bytes(b"cache")
                 for target in ("fixture", "wasm32-unknown-unknown"):
                     player = directory / "players" / target

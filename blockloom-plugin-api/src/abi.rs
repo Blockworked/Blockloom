@@ -1,7 +1,7 @@
 //! The native C boundary, version 1.
 //!
 //! Nothing Rust-specific crosses it: no references, trait objects, `Vec`s,
-//! Qt objects or Bevy resources, only fixed-width integers, pointer plus
+//! UI objects or Bevy resources, only fixed-width integers, pointer plus
 //! length pairs and opaque handles. Every struct starts with its own `size`
 //! and the `abi_version` it was built to, so either side can refuse a
 //! mismatch before touching a field, and a later version can append fields.

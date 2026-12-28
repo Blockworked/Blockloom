@@ -1,12 +1,12 @@
 //! The window's change stream: replaying every message the backend sent,
-//! the way `Main.qml`'s `applyMessage` does, lands on the same state a whole
+//! in order lands on the same state a whole
 //! snapshot would give, edit after edit.
 
 use blockloom_app::{AppHandle, Backend, Event};
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex};
 
-/// `Main.qml`'s `applyMessage`, without the object reuse.
+/// Apply one message to the simulated client.
 fn apply(state: &mut Value, message: &Value) {
     if let Some(full) = message.get("full") {
         *state = full.clone();

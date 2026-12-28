@@ -484,8 +484,7 @@ The APK's libraries go in compressed and without their function names
 (`strip_native_libs`). To read a crash log, give `ndk-stack` the folder with the
 whole one, `target/aarch64-linux-android/release`.
 
-The Devices tab (`DevicesPanel.qml`, `DevicePanel.qml`) lists what adb sees,
-boots emulators and shows a device's screen. `blockloom-core/src/android.rs`
+The GPUI Devices tab lists devices and emulators visible to adb. `blockloom-core/src/android.rs`
 holds the adb/AVD plumbing and `android_tuning.rs` what makes a boot fast.
 
 An embedded emulator boot is `-no-window`, and `-gpu auto` falls back to

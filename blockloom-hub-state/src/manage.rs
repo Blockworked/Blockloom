@@ -283,7 +283,7 @@ impl Hub {
             .and_then(|m| m.as_array())
             .is_some_and(|m| {
                 m.iter()
-                    .any(|x| matches!(x.as_str(), Some("blockloom-gpui" | "blockloom-qt")))
+                    .any(|x| matches!(x.as_str(), Some("blockloom-gpui")))
             });
         if !member || !repo.join("justfile").is_file() {
             return Err(Error::new(
@@ -1015,7 +1015,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::write(
             repo.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"blockloom-qt\"]\n[workspace.package]\nversion = \"0.0.9\"\n",
+            "[workspace]\nmembers = [\"blockloom-gpui\"]\n[workspace.package]\nversion = \"0.0.9\"\n",
         )
         .unwrap();
         assert!(f.hub.add_dev(&repo).is_err());

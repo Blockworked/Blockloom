@@ -47,7 +47,7 @@ struct Globals {
     global_dicts: Vec<DictData>,
 }
 
-// As in Blocks.qml, an actor's collection hides a shared one of the same name.
+// An actor's collection hides a shared one of the same name.
 fn scoped<T>(mut own: Vec<T>, mut shared: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
     shared.retain(|item| !own.iter().any(|local| name(local) == name(item)));
     own.extend(shared);

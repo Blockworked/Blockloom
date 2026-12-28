@@ -75,7 +75,7 @@ def profiles(roots):
             dirs[:] = [name for name in dirs if not (Path(directory) / name).is_symlink()]
             if "incremental" in dirs or ".fingerprint" in dirs:
                 found.add(Path(directory))
-            dirs[:] = [name for name in dirs if name not in CACHES | {"players", "cxxqt"}]
+            dirs[:] = [name for name in dirs if name not in CACHES | {"players"}]
     return sorted(found)
 
 

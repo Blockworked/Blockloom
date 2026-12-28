@@ -105,7 +105,7 @@ def stage(source, destination, manifest=None, replace=False, build_output=False,
                               "blockloom-runtime.exe", "blockloom-shell", "blockloom-shell.exe",
                               "blockloom-mcp", "blockloom-mcp.exe",
                               "blockloom-plugin-worker", "blockloom-plugin-worker.exe",
-                              "players", "plugins", "qml", "qt.conf")
+                              "players", "plugins")
                 or item.suffix in (".dll", ".dylib") or ".so" in item.name
             ):
                 continue

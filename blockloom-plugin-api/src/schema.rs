@@ -1137,7 +1137,7 @@ pub fn fill_template(template: &str, args: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-/// A backend command a package adds. QML, the shell and MCP all find it
+/// A backend command a package adds. The editor, the shell and MCP all find it
 /// through the registry as `plugin-id/name`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandSchema {

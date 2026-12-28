@@ -29,8 +29,7 @@ fn lone_script_path(s: &crate::state::AppState, actor_id: &str) -> Option<String
     scripts.next().is_none().then_some(first)
 }
 
-/// Starts a game world inside this process instead of as a child. The Qt
-/// editor supplies one, so its Game view can show the world's frames.
+/// Starts a game world inside this process instead of as a child.
 pub trait EmbeddedRuntime: Send + Sync {
     /// Starts a world for `mode` reading `incoming`. It reports through
     /// `outgoing`, and dropping that is how it says it has gone. Dropping

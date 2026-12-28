@@ -1,9 +1,4 @@
-//! Which plugins the user has let run code inside the editor.
-//!
-//! A package that ships editor modules (QML with host-level access) is only
-//! loaded once the user trusts it. The grant is kept per user, not in the
-//! project, so a project cannot trust itself, and it names the package's exact
-//! content hash: an update asks again.
+//! Engine trust grants live outside the project and name the exact package hash.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

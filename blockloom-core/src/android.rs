@@ -1412,7 +1412,7 @@ pub fn stop_emulator(serial: Option<&str>) -> Result<String, String> {
 // through `adb shell input`. Polling `screencap` runs a few frames a
 // second - fine for menus and turn-based games, while action games keep
 // the external window. A later pass can swap the transport for scrcpy's
-// H.264 stream; the QML side already speaks frames plus fractional taps.
+// H.264 stream; the editor already speaks frames plus fractional taps.
 
 /// The widest frame the mirror answers, in pixels. A phone screenshot is
 /// megabytes as PNG; a 360-wide one is tens of kilobytes and still sharp
@@ -1423,7 +1423,7 @@ pub const MIRROR_MIN_WIDTH: u32 = 144;
 /// Hard bounds on the asked width, so a typo can't ask for an 8K PNG.
 pub const MIRROR_MAX_WIDTH: u32 = 720;
 
-/// One polled screen: a `data:image/png;base64` URL the QML Image shows,
+/// One polled screen: a `data:image/png;base64` URL for the editor,
 /// its pixel size, and the device's own pixel size for input mapping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct MirrorFrame {
@@ -1579,7 +1579,7 @@ fn parse_wm_size(text: &str) -> Option<(u32, u32)> {
 }
 
 /// Maps a fractional point (0..1 across the mirror image) onto device
-/// pixels. The QML side sends fractions; the device wants pixels.
+/// pixels. The editor sends fractions; the device wants pixels.
 fn mirror_point(x: f32, y: f32, device_width: u32, device_height: u32) -> (u32, u32) {
     (
         (x.clamp(0.0, 1.0) * device_width as f32).round() as u32,
@@ -3370,7 +3370,7 @@ fn runtime_stamp_wanted(config: &AppConfig, triple: &str, linker: &Path) -> Resu
     ))
 }
 
-/// The workspace crates a runtime `.so` is built from. App and Qt changes
+/// The workspace crates a runtime `.so` is built from. App and editor changes
 /// never reach it, so they must not bust its cache.
 fn runtime_crate_dirs(root: &Path) -> [PathBuf; 9] {
     [

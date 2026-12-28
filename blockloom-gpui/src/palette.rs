@@ -129,7 +129,7 @@ pub fn reporter(name: &str) -> Option<Operator> {
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("palette.json"))
-        .expect("Invalid palette: run node export-palette.mjs")
+        .expect("Invalid palette: check blockloom-gpui/src/palette.json")
 });
 
 pub fn name_source(ty: &str) -> Option<&'static str> {

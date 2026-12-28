@@ -8,17 +8,8 @@ use std::rc::Rc;
 pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
     let mut kit = Kit::new(cx, dark, None, vec![]);
     kit.styled_choices = true;
-    // Use the same extra Lucide paths as the Qt host.
-    let source = include_str!("../../blockloom-qt/qml/Start.qml");
-    let paths = source
-        .split_once("paths: (")
-        .unwrap()
-        .1
-        .split_once("})")
-        .unwrap()
-        .0;
     let icons: std::collections::HashMap<String, String> =
-        serde_json::from_str(&format!("{paths}}}")).expect("Blockloom icons");
+        serde_json::from_str(include_str!("icons.json")).expect("Blockloom icons");
     kit.icons.add(icons);
     #[cfg(not(target_arch = "wasm32"))]
     kit.icons.add([

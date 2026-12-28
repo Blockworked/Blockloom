@@ -579,7 +579,8 @@ impl Editor {
                 {
                     this.request(cmd, args, cx);
                 } else {
-                    this.error = Some("This action is available in the Qt editor.".into());
+                    this.error =
+                        Some("This action is unavailable: choose another canvas command.".into());
                     cx.notify();
                 }
             },

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Hardened runtime exceptions for a signed Blockloom (scripts/package-release.py):
-     QML's JIT, and the project scripts and engine plugins the editor compiles
+     The runtime JIT, project scripts and engine plugins the editor compiles
      on the user's machine and loads unsigned. -->
 <plist version="1.0">
 <dict>

@@ -48,9 +48,7 @@ logic (through the generic sense read) and scripts (`READ_VERB` 76,
 `TEXT_VERB` 36). Scripts also get a typed method per verb, generated into
 `script/verbs_gen.rs`; the guest crate has `verbs::call/read_number/
 read_text` and C has `BL_ACT_VERB`. The vocabulary (`blocks` in the shell,
-`blockloom://blocks` in MCP) lists them under `verbs`, and the palette draws
-them from the generated `builtinVerbs` table in `Blocks.qml` with the plugin
-block row builders (`tst_Verbs.qml`). The desktop and web GPUI hosts also
+`blockloom://blocks` in MCP) lists them under `verbs`. The desktop and web GPUI hosts
 read verb names, purposes and choices directly from their specs. The
 first argument of a saved reporter is its selector. The corresponding
 palette draft omits the selector, so nested picker paths must account
