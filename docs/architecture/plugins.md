@@ -972,7 +972,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   wasm-bindgen output whose `register_engine_modules` the page calls before
   `start_game`, or a `.so` whose `android_main` adds the modules first. It
   lands in `.blockloom/runtime/bin/<triple>/`, stamped like the desktop one,
-  and needs the engine source tree (an install's kit links desktop only). The
+  and needs the engine source tree (an install's kit links desktop only). A
+  build for another desktop links the plugins against that
+  [export platform's engine](shipping.md#building-for-another-desktop)
+  (`project_runtime::build_for_desktop`), into the same `bin/<triple>/`. The
   engine is a source tree (`BLOCKLOOM_ENGINE_SOURCE`, else the one the editor
   was built from) or, in an install, the engine kit beside the editor
   (`engine/`, `BLOCKLOOM_ENGINE_KIT`), written by `engine-kit out=...`

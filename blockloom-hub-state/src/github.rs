@@ -43,6 +43,11 @@ fn cli() -> Result<PathBuf> {
         })
 }
 
+/// Whether the GitHub CLI is here to download with.
+pub fn available() -> bool {
+    cli().is_ok()
+}
+
 fn capture(arguments: &[&str]) -> Result<Value> {
     let output = tempfile::NamedTempFile::new()?;
     let mut command = Command::new(cli()?);
@@ -88,19 +93,23 @@ pub fn asset(
     let done = Arc::new(AtomicBool::new(false));
     let watcher = {
         let (done, path) = (done.clone(), destination.to_path_buf());
+        let job = blockloom_core::build_control::current();
         std::thread::spawn(move || {
             let mut last = 0;
             while !done.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(1));
                 let current = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 if current != last && current > 0 {
-                    match size {
-                        Some(s) => eprintln!(
-                            "Downloading: {:.1} MiB / {:.1} MiB",
-                            current as f64 / MIB,
-                            s as f64 / MIB
-                        ),
-                        None => eprintln!("Downloading: {:.1} MiB", current as f64 / MIB),
+                    let done = current as f64 / MIB;
+                    let text = match size {
+                        Some(s) => {
+                            format!("Downloading: {done:.1} MiB / {:.1} MiB", s as f64 / MIB)
+                        }
+                        None => format!("Downloading: {done:.1} MiB"),
+                    };
+                    eprintln!("{text}");
+                    if let Some(job) = &job {
+                        job.detail(&text);
                     }
                     last = current;
                 }

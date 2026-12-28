@@ -7,6 +7,7 @@
 
 use crate::engine_kit;
 use blockloom_core::build_control;
+use blockloom_core::export::{self, Platform};
 use blockloom_plugin_api::manifest::Tier;
 use blockloom_plugin_host::active::ActivePlugins;
 use blockloom_plugin_host::source::Source;
@@ -267,8 +268,9 @@ pub(crate) fn copy_keeping_times(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Writes an engine kit into `out` from the source tree `source`: the
 /// tracked sources, every crate they use vendored, and the engine's compiled
-/// crates with the flags that link them (`engine_kit::capture`).
-pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
+/// crates with the flags that link them (`engine_kit::capture`). With a
+/// `platform` it is that export platform's engine: only the compiled crates.
+pub fn make_kit(source: &Path, out: &Path, platform: Option<&Platform>) -> Result<Value, String> {
     let src = out.join("src");
     std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
     let listed = Command::new("git")
@@ -297,6 +299,16 @@ pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
     if patched.is_dir() {
         copy_keeping_times(&patched, &src.join(".patched-deps"))?;
     }
+    // Only the browser player is a `cdylib`. Natively it is a second full link
+    // that nothing loads, and one Windows' 65,535 exports can't hold.
+    let runtime = src.join("blockloom-runtime/Cargo.toml");
+    let manifest =
+        std::fs::read_to_string(&runtime).map_err(|e| format!("{}: {e}", runtime.display()))?;
+    std::fs::write(
+        &runtime,
+        manifest.replace(r#"["cdylib", "rlib"]"#, r#"["rlib"]"#),
+    )
+    .map_err(|e| format!("{}: {e}", runtime.display()))?;
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     let vendored = cargo
         .current_dir(&src)
@@ -316,15 +328,21 @@ pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
     let dot_cargo = out.join(".cargo");
     std::fs::create_dir_all(&dot_cargo).map_err(|e| e.to_string())?;
     std::fs::write(dot_cargo.join("config.toml"), config).map_err(|e| e.to_string())?;
-    let kit = engine_kit::capture(out)?;
+    let kit = engine_kit::capture(out, platform)?;
     std::fs::write(
         out.join(engine_kit::KIT_FILE),
         serde_json::to_vec_pretty(&kit).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    if platform.is_some() {
+        // The editor's own kit has these.
+        for name in ["src", "vendor", ".cargo"] {
+            std::fs::remove_dir_all(out.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
     // The kit has to link as an install will use it, from its own files.
     let check = out.join("link-check");
-    let linked = engine_kit::link(out, &check, &[]).map(|binary| binary.exists());
+    let linked = engine_kit::link(out, &check, &[], platform).map(|binary| binary.exists());
     let _ = std::fs::remove_dir_all(&check);
     let linked = linked?;
     Ok(serde_json::json!({
@@ -743,12 +761,14 @@ pub fn publish(
     Ok(out)
 }
 
-/// Where a web or Android player of the project runtime lands: the wasm
-/// and its glue, or the `.so`, under `bin/<triple>/`.
+/// Where another platform's player of the project runtime lands, under
+/// `bin/<triple>/`: a program, the wasm and its glue, or the `.so`.
 pub fn target_player(project: &Path, triple: &str) -> PathBuf {
     let dir = crate_dir(project).join("bin").join(triple);
     if triple == blockloom_plugin_api::manifest::WEB_TARGET {
         dir.join(blockloom_core::web_build::PLAYER_WASM)
+    } else if export::published(triple).is_some() {
+        dir.join(export::player_name(triple))
     } else {
         dir.join("libblockloom_runtime.so")
     }
@@ -759,6 +779,66 @@ fn target_stamp(project: &Path, triple: &str) -> PathBuf {
         .join("bin")
         .join(triple)
         .join("plugins.json")
+}
+
+/// The engine an export platform links engine plugins with here, or what to
+/// do to get one.
+pub fn platform_engine(triple: &str) -> Result<(Platform, PathBuf), String> {
+    let label = blockloom_core::build::target(triple).map_or(triple, |target| target.label);
+    let platform = export::find(triple).ok_or_else(|| {
+        format!(
+            "{label} isn't set up on this computer: add it under Export platforms in Blockloom Hub"
+        )
+    })??;
+    let engine = platform.engine().ok_or_else(|| {
+        if triple.ends_with("apple-darwin") {
+            // Linking the engine needs Apple's SDK, which only a Mac may use.
+            format!("This project has engine plugins, and those build for {label} only on a Mac")
+        } else {
+            format!(
+                "This project has engine plugins, which need the engine for {label}: add the platform's engine under Export platforms in Blockloom Hub"
+            )
+        }
+    })?;
+    Ok((platform, engine))
+}
+
+/// Links the project runtime for another desktop with that platform's
+/// engine, reusing the last one while its packages are the same.
+pub fn build_for_desktop(
+    project: &Path,
+    crates: &[EngineCrate],
+    triple: &str,
+) -> Result<PathBuf, String> {
+    let (platform, kit) = platform_engine(triple)?;
+    let bytes = std::fs::read(kit.join(engine_kit::KIT_FILE)).map_err(|e| e.to_string())?;
+    let version = env!("CARGO_PKG_VERSION");
+    let found = engine_kit::read(&kit)?;
+    if found.engine_build != version || found.target.as_deref() != Some(triple) {
+        return Err(format!(
+            "The engine for this platform was built for Blockloom {}, but this editor is {version}: add it again under Export platforms in Blockloom Hub",
+            found.engine_build
+        ));
+    }
+    let digest = short_hash(&bytes);
+    let identity = format!("kit:{version}:{digest}");
+    let out = target_player(project, triple);
+    let stamp =
+        serde_json::to_vec_pretty(&stamp_of(crates, &identity)).map_err(|e| e.to_string())?;
+    if out.is_file()
+        && std::fs::read(target_stamp(project, triple)).ok().as_deref() == Some(&stamp[..])
+    {
+        return Ok(out);
+    }
+    let build = blockloom_core::project::data_dir()
+        .join("engine-build")
+        .join(format!("{version}-{digest}"));
+    let built = engine_kit::link(&kit, &build, crates, Some(&platform))?;
+    std::fs::create_dir_all(out.parent().unwrap_or(project)).map_err(|e| e.to_string())?;
+    std::fs::copy(&built, &out).map_err(|e| format!("{}: {e}", built.display()))?;
+    blockloom_core::files::replace_file(&target_stamp(project, triple), &stamp)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// Builds the project runtime as a web or Android player (portable feature
@@ -906,7 +986,7 @@ pub fn build_for(
 fn compile(engine: &Engine, crates: &[EngineCrate]) -> Result<PathBuf, String> {
     if let Some(kit) = &engine.kit {
         build_control::step("Linking engine plugins against the engine kit")?;
-        return engine_kit::link(kit, &engine.build, crates);
+        return engine_kit::link(kit, &engine.build, crates, None);
     }
     build_control::step("Compiling project runtime with Cargo")?;
     std::fs::create_dir_all(&engine.build).map_err(|e| e.to_string())?;
@@ -1093,6 +1173,7 @@ mod tests {
         assert!(issue.message.contains("reinstall Blockloom"));
         let old_kit = engine_kit::Kit {
             engine_build: "0.0.0".into(),
+            target: None,
             rustc: "rustc 0.0.0".into(),
             profile: "release".into(),
             lib_args: vec![],

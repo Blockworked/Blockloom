@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -320,8 +321,10 @@ def build_engine_kit(directory):
     env.pop("BLOCKLOOM_PATCHED_DEPS_DIR", None)
     subprocess.check_call([sys.executable, "scripts/run-bash.py", "scripts/prepare-patched-deps.sh"], env=env)
     shell = Path("target/release") / ("blockloom-shell" + (".exe" if os.name == "nt" else ""))
-    args = {"out": str(directory / "engine"), "source": str(Path.cwd())}
-    subprocess.check_call([str(shell), "--no-state", "--eval", "engine-kit " + json.dumps(args)])
+    with hub.short_folder() as folder:
+        args = {"out": str(folder / "kit"), "source": str(Path.cwd())}
+        subprocess.check_call([str(shell), "--no-state", "--eval", "engine-kit " + json.dumps(args)])
+        shutil.move(folder / "kit", directory / "engine")
 
 
 def main():
@@ -360,6 +363,10 @@ def main():
         notarize(args.output / name)
         split_editor(args.output, entry)
         hub.write_json(args.output / f"catalog-{target}.json", {"schema": 1, "releases": [entry]})
+        # What the other desktops need to build games for this one.
+        export = importlib.import_module("export-platform")
+        export.pack(args.output, version, args.repo, Path("target/release") / ("blockloom-shell" + export.SUFFIX),
+                    export.player_in(directory))
         launcher = Path(temporary) / "hub"
         launcher.mkdir()
         suffix = ".exe" if os.name == "nt" else ""

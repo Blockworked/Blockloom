@@ -142,6 +142,19 @@ TestCase {
         verify(!findChild(dialog, "buildGameButton").enabled);
         combo.popup.close();
     }
+    function test_downloadsTheOtherDesktopFirst() {
+        const windows = { triple: "x86_64-pc-windows-msvc", label: "Windows x64", host: false, ready: false, download_mib: 90, fast_ready: false, hdr: true, note: "Not here yet.", fast_note: "", hdr_note: "" };
+        dialog.targets = [rows[0], windows];
+        dialog.triple = windows.triple;
+        const build = findChild(dialog, "buildGameButton");
+        compare(build.text, "Download and build");
+        verify(build.enabled);
+        dialog.submit();
+        const started = calls.find(c => c.command === "start_build_game").args;
+        compare(started.target, windows.triple);
+        verify(started.addPlatform);
+        verify(started.fast === undefined);
+    }
     function test_delayedPlatforms() {
         dialog.close(); tryCompare(dialog, "opened", false);
         deferTargets = true;

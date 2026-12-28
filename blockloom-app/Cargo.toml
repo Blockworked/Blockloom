@@ -17,6 +17,8 @@ path = "src/bin/mcp.rs"
 
 [dependencies]
 blockloom-core = { path = "../blockloom-core" }
+# Downloads export platforms the way the Hub does.
+blockloom-hub-state = { path = "../blockloom-hub-state" }
 blockloom-collab = { path = "../blockloom-collab" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }

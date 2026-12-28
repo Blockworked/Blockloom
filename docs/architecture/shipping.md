@@ -67,23 +67,24 @@ project and target toolchain support it. Scripts ship as the libraries the
 editor already compiled, and one that won't compile fails the build rather
 than shipping an actor that quietly does nothing.
 
-Which platforms an install can build for is a question about what it has beside
-it. The player is a native binary Blockloom can't produce, so one per platform
-is staged under `players/<triple>/` next to the editor: `just player` puts this
-machine's there (the `dist` profile - fat LTO, one codegen unit, stripped -
-while `just build` keeps the release profile's quicker link for the edit-run
-loop), and `just stage-player <triple> <file>` takes one built elsewhere. The
-machine doing the building always has one, since the runtime the editor plays
-with is a player. Host exports use the newer of the staged player and that
-runtime, so a stale staged copy cannot undo a recent editor/runtime fix. Scripts are native too, so a project with one can only be
-built for a platform this machine's rustc can compile for; `script::compile_for`
-cross-builds them into `.blockloom/build/<triple>/`, leaving Play's own build
-where the runtime has always looked for it. `build::targets` answers both
-questions at once, which is what the Build dialog lists, with the reason
-attached to every platform it can't offer. A guest-language script is one wasm
-module whatever the platform, so a build copies it into
-`.blockloom/build/guest/` rather than cross-building anything; a `.wasm` script
-ships inside `assets/`, where the runtime loads it from. Android loads Rust actor
+Which platforms an install can build for is a question about what it has. The
+machine doing the building always has a player, since the runtime the editor
+plays with is one. `just player` stages an optimized one for this machine under
+`players/<triple>/` next to the editor (the `dist` profile: fat LTO, one
+codegen unit, stripped, while `just build` keeps the release profile's quicker
+link for the edit-run loop), and `just stage-player <triple> <file>` takes one
+built elsewhere. Host exports use the newer of the staged player and that
+runtime, so a stale staged copy cannot undo a recent editor/runtime fix.
+Another desktop's player comes with its [export platform](#building-for-another-desktop).
+
+Scripts are native too, so `script::compile_for` cross-builds them into
+`.blockloom/build/<triple>/`, leaving Play's own build where the runtime has
+always looked for it. `build::targets` answers for the player and the scripts
+at once, which is what the Build dialog lists, with the reason attached to
+every platform it can't offer. A guest-language script is one wasm module
+whatever the platform, so a build copies it into `.blockloom/build/guest/`
+rather than cross-building anything; a `.wasm` script ships inside `assets/`,
+where the runtime loads it from. Android loads Rust actor
 libraries beside the player and core modules from APK assets. The Android
 exporter checks each sandbox module against the host ABI before signing.
 Both ABIs share the same C, prebuilt and Rust system modules.
@@ -92,15 +93,78 @@ A build folder is named for the project and the platform - `Pond Game (Linux
 x64)` - because one output folder holds a build per platform, and three folders
 called the same thing would be three chances to ship the wrong one.
 
+## Building for another desktop
+
+Windows, Linux and macOS games can each be built from any of the three. What
+that takes is an export platform (`blockloom_core::export`), a folder each
+release publishes per desktop:
+
+```text
+export.json          the Blockloom, rustc and formats it was made for
+player/              that desktop's player
+sysroot/             Rust's standard library for it
+  .../self-contained/  what stands in for its system libraries
+engine/<host>/       optional: the compiled engine, for engine plugins
+licenses/
+```
+
+They are a download of their own, made once per Blockloom version and shared by
+every project, in `export-platforms/<version>/` under the Hub's folder. The
+Build dialog offers **Download and build** for a desktop that isn't here yet,
+the Hub lists them on an installation's page under Export platforms, and
+`list-export-platforms`, `add-export-platform platform=<triple>` and
+`remove-export-platform` do the same from the shell or MCP
+(`build-game addPlatform=true` downloads first when it has to). `hubctl` has
+the same three commands. Uninstalling the last editor of a version removes that
+version's platforms. `BLOCKLOOM_EXPORT_PLATFORMS` names a folder of them to use
+instead. A platform for another Blockloom version or another rustc is refused
+with what to do about it.
+
+Scripts and compiled blocks link with the linker rustc ships (`rust-lld`), so no
+compiler, SDK or C library has to be installed on either side:
+
+- **Windows** libraries use Rust's `x86_64-pc-windows-gnullvm` target, whose
+  runtime files Rust itself publishes (`rust-mingw`). The player is still the
+  MSVC build. The two meet only across the C interface in `script::abi`, which
+  is the same for both. Microsoft's own libraries can't be passed on, so
+  `-msvc` is never linked away from Windows. The game's icon and version are
+  written into the player's resources by `blockloom-core/src/pe.rs`.
+- **Linux** and **macOS** system libraries are stood in for by files with only
+  names in them (`scripts/link_stubs.py`): shared objects with glibc's symbols
+  and versions, and text stubs listing what Rust's standard library calls. No
+  glibc and no Apple SDK is shipped. The linker signs Mac libraries ad hoc,
+  which Apple silicon requires.
+
+A Mac game built on another system isn't signed with a Developer ID or
+notarized, since both need a Mac and an Apple account, so a player who downloads
+it has to allow it in System Settings once. Sign it on a Mac before selling it.
+
+Engine plugins are linked into the player itself, so they also need that
+desktop's compiled engine, a second and larger download (`engine/<host>/`, one
+per kind of computer that links it, because it holds Rust's compiler plugins). It is
+an [engine kit](plugins.md) without the sources, and its player is a
+`gnullvm` program on Windows. There is none for macOS: linking the engine needs
+Apple's SDK, which its license allows only on Apple computers, so a project
+with engine plugins is built for macOS on a Mac.
+
+`scripts/export-platform.py pack` (`just export-platform`) makes this machine's
+platform, which `package-release.py` runs for each desktop. `export-platform.py
+engine <platform ZIP>` (`just export-engine`) makes the engine for another
+desktop on this one, compiling its C and C++ parts with Zig's clang
+(`scripts/cross_tools.py`). The release catalog lists both under `platforms`,
+an engine with the `host` it runs on. To try them from a source checkout, run
+`add-export-platform file=<the ZIP>`.
+
 ## Releasing Blockloom
 
 A version tag matching `Cargo.toml` runs `release.yml`: `build-packages.yml`
-builds each desktop's editor, Hub and players, and `package-release.py`
-zips the GPUI editor (with the pinned Rust toolchain and the engine kit) and
-the Hub, writing `catalog-<target>.json` beside them for the Hub's release
-list and update check. Signing happens only for a tag, and only with these
-repository secrets; without them macOS is signed ad hoc and Windows not at
-all:
+builds each desktop's editor, Hub and players, and `package-release.py` zips
+the GPUI editor (with the pinned Rust toolchain and the engine kit), the Hub
+and that desktop's export platform, then the `engines` job links each export
+platform's engine on every other desktop. They write `catalog-<target>.json`
+files beside them for the Hub's release list and update check. Signing happens
+only for a tag, and only with these repository secrets; without them macOS is
+signed ad hoc and Windows not at all:
 
 - macOS: `BLOCKLOOM_MACOS_CERT` (a base64 Developer ID Application `.p12`),
   `BLOCKLOOM_MACOS_CERT_PASSWORD` and `BLOCKLOOM_MACOS_SIGN_IDENTITY` sign

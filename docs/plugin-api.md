@@ -393,8 +393,10 @@ compiled. From a source checkout the first build compiles the engine and takes
 minutes. A package installed from anywhere but a `path:` folder
 must be trusted first, at its exact content: it runs with the editor's own
 access. A game build for the computer you build on ships that runtime as its
-player; builds for other platforms, the web and Android don't take engine
-plugins yet. The engine API is not stable, so a crate is built for one engine
+player. A build for the other of Windows and Linux links your crate against
+that desktop's engine, which the Build dialog downloads the first time; a macOS
+build with engine plugins needs a Mac. The web and Android build from the
+Blockloom source tree. The engine API is not stable, so a crate is built for one engine
 build.
 
 An installed Blockloom builds engine plugins from the engine kit it carries

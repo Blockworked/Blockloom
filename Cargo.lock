@@ -2897,6 +2897,7 @@ dependencies = [
  "base64 0.22.1",
  "blockloom-collab",
  "blockloom-core",
+ "blockloom-hub-state",
  "blockloom-plugin-api",
  "blockloom-plugin-host",
  "blockloom-protocol",

@@ -6,6 +6,7 @@ The Hub itself is Rust: `blockloom-hub --hubctl <command>` (or the
 projects. This script only forwards to it.
 """
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,16 @@ from replace import host_target
 
 ANDROID_TARGETS = ("aarch64-linux-android", "x86_64-linux-android")
 OPTIONAL_TOOLS = ("java", "android-sdk", "android-ndk")
+
+
+@contextmanager
+def short_folder():
+    """A temporary folder to build an engine kit in. On Windows it is at the
+    drive's root: Microsoft's linker can't open a path past 260 characters,
+    and Cargo adds up to 200 of its own."""
+    drive = Path.cwd().anchor if os.name == "nt" else None
+    with tempfile.TemporaryDirectory(prefix="bl", dir=drive) as folder:
+        yield Path(folder)
 
 
 def tool_path(directory, name):

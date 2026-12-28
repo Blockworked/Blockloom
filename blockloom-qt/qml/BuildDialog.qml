@@ -34,6 +34,8 @@ StitchDialog {
     property bool dedicated: false
     readonly property var summary: built && built.play ? built.play : null
     readonly property var chosen: targets.find(t => t.triple === triple) || null
+    // Another desktop whose files aren't here yet: the build gets them first.
+    readonly property bool download: !!chosen && !chosen.ready && !!chosen.download_mib
     // Release signing: the project's key rows, and this build's passwords.
     // Passwords live in these fields only, never in the project or config -
     // unless remembered into the OS keyring below, which the next build
@@ -126,9 +128,10 @@ StitchDialog {
         });
     }
     function submit() {
-        if (busy || !chosen || !chosen.ready) return;
+        if (busy || !chosen || !(chosen.ready || root.download)) return;
         clearResult();
         const args = { path: locationField.text.trim(), target: triple, fast: fast, hdr: root.android || root.web ? false : hdr };
+        if (root.download) { args.addPlatform = true; delete args.fast; }
         if (root.arm64 && root.playBundle) {
             if (!releaseKeystore.trim() || !releaseAlias.trim()) {
                 error = "Missing upload key: choose a release key and alias in Project settings or create one here.";
@@ -187,10 +190,10 @@ StitchDialog {
                     objectName: "buildPlatform"
                     enabled: !root.loadingTargets && !root.busy
                     placeholder: root.loadingTargets ? "Loading platforms..." : "No platforms available"
-                    options: root.targets.map(t => ({ value: t.triple, label: t.label + (t.host ? " (this machine)" : "") + (t.ready ? "" : " - unavailable") }))
+                    options: root.targets.map(t => ({ value: t.triple, label: t.label + (t.host ? " (this machine)" : "") + (t.ready ? "" : t.download_mib ? " - download needed" : " - unavailable") }))
                     value: root.triple; onChosen: v => root.triple = v
                 }
-                Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.note : "" }
+                Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: !root.chosen ? "" : root.chosen.note + (root.download ? " Building downloads about " + root.chosen.download_mib + " MB once, for every project." : "") }
                 StitchCheckBox { text: "Compile blocks for maximum speed"; enabled: !root.busy && !!root.chosen && root.chosen.fast_ready; checked: root.fast; onToggled: root.fast = checked }
                 Text { visible: !!root.chosen; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12; text: root.chosen ? root.chosen.fast_note : "" }
                 StitchCheckBox {
@@ -329,7 +332,7 @@ StitchDialog {
         RowLayout {
             Layout.alignment: Qt.AlignRight; Layout.topMargin: 8; spacing: 8
             StitchButton { visible: !root.busy; text: root.built ? "Done" : "Cancel"; onClicked: root.close() }
-            StitchButton { objectName: "buildGameButton"; text: root.busy ? "Building..." : "Build"; primary: true; enabled: !root.busy && !!root.chosen && root.chosen.ready; onClicked: root.submit() }
+            StitchButton { objectName: "buildGameButton"; text: root.busy ? "Building..." : root.download ? "Download and build" : "Build"; primary: true; enabled: !root.busy && !!root.chosen && (root.chosen.ready || root.download); onClicked: root.submit() }
         }
     }
     StitchDialog {

@@ -112,105 +112,13 @@ fn icns(image: &DynamicImage) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-#[cfg(windows)]
+/// Sets the icon Windows shows for the program `binary`.
 pub fn apply_windows_icon(binary: &Path, icon: &[u8]) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{
-        BeginUpdateResourceW, EndUpdateResourceW, UpdateResourceW,
-    };
-
-    let directory = IconDir::read(Cursor::new(icon))
-        .map_err(|error| format!("couldn't read the Windows icon: {error}"))?;
-    let path: Vec<u16> = binary
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let handle = unsafe { BeginUpdateResourceW(path.as_ptr(), 0) };
-    if handle.is_null() {
-        return Err(format!(
-            "couldn't open {} to set its icon: {}",
-            binary.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-
-    let update = || -> Result<(), String> {
-        let mut group = Vec::new();
-        group.extend_from_slice(&0_u16.to_le_bytes());
-        group.extend_from_slice(&1_u16.to_le_bytes());
-        group.extend_from_slice(&(directory.entries().len() as u16).to_le_bytes());
-        for (index, entry) in directory.entries().iter().enumerate() {
-            let id = u16::try_from(index + 1).map_err(|_| "too many icon sizes".to_string())?;
-            let width = if entry.width() >= 256 {
-                0
-            } else {
-                entry.width() as u8
-            };
-            let height = if entry.height() >= 256 {
-                0
-            } else {
-                entry.height() as u8
-            };
-            group.extend_from_slice(&[width, height, 0, 0]);
-            group.extend_from_slice(&1_u16.to_le_bytes());
-            group.extend_from_slice(&entry.bits_per_pixel().to_le_bytes());
-            group.extend_from_slice(&(entry.data().len() as u32).to_le_bytes());
-            group.extend_from_slice(&id.to_le_bytes());
-            let ok = unsafe {
-                UpdateResourceW(
-                    handle,
-                    resource_id(3),
-                    resource_id(id),
-                    0,
-                    entry.data().as_ptr().cast(),
-                    entry.data().len() as u32,
-                )
-            };
-            if ok == 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
-        let ok = unsafe {
-            UpdateResourceW(
-                handle,
-                resource_id(14),
-                resource_id(1),
-                0,
-                group.as_ptr().cast(),
-                group.len() as u32,
-            )
-        };
-        if ok == 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(())
-    }();
-    if let Err(error) = update {
-        unsafe { EndUpdateResourceW(handle, 1) };
-        return Err(format!(
-            "couldn't set the icon on {}: {error}",
-            binary.display()
-        ));
-    }
-    if unsafe { EndUpdateResourceW(handle, 0) } == 0 {
-        return Err(format!(
-            "couldn't save the icon on {}: {}",
-            binary.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn resource_id(id: u16) -> *const u16 {
-    std::ptr::without_provenance(usize::from(id))
-}
-
-#[cfg(not(windows))]
-pub fn apply_windows_icon(_binary: &Path, _icon: &[u8]) -> Result<(), String> {
-    Ok(())
+    let program =
+        std::fs::read(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
+    let program = crate::pe::with_icon(program, icon)
+        .map_err(|error| format!("couldn't set the icon on {}: {error}", binary.display()))?;
+    std::fs::write(binary, program).map_err(|error| format!("{}: {error}", binary.display()))
 }
 
 struct ZipEntry {

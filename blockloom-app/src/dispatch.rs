@@ -226,6 +226,13 @@ impl Backend {
                 arg(&args, "discard").unwrap_or_default(),
             )?),
             "list_build_targets" => to_json(commands::list_build_targets(state)?),
+            "list_export_platforms" => commands::list_export_platforms(),
+            "add_export_platform" => commands::add_export_platform(
+                arg(&args, "platform")?,
+                arg(&args, "engine").unwrap_or_default(),
+                arg::<Option<std::path::PathBuf>>(&args, "file")?,
+            ),
+            "remove_export_platform" => commands::remove_export_platform(arg(&args, "platform")?),
             "start_build_game" => to_json(self.builds.start(
                 self,
                 serde_json::from_value(args).map_err(|e| e.to_string())?,
@@ -1041,15 +1048,25 @@ impl Backend {
                 app,
                 &self.runtime_builds,
             )?),
+            "export_manifest" => commands::export_manifest(
+                &arg::<std::path::PathBuf>(&args, "out")?,
+                arg(&args, "target")?,
+            ),
             "engine_kit" => {
                 let source = match arg::<Option<String>>(&args, "source")? {
                     Some(source) => std::path::PathBuf::from(source),
                     None => crate::project_runtime::engine_source()
                         .ok_or("No engine source tree: pass source=<checkout>")?,
                 };
+                // An export platform's folder: the engine for that desktop.
+                let platform = match arg::<Option<String>>(&args, "platform")? {
+                    Some(folder) => Some(blockloom_core::export::open(folder.as_ref())?),
+                    None => None,
+                };
                 crate::project_runtime::make_kit(
                     &source,
                     std::path::Path::new(&arg::<String>(&args, "out")?),
+                    platform.as_ref(),
                 )
             }
             "plugin_inspect" => to_json(commands::plugins::plugin_inspect(arg(&args, "path")?)?),

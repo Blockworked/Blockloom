@@ -299,6 +299,47 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "list-export-platforms",
+        cmd: "list_export_platforms",
+        aliases: &["list_export_platforms", "export-platforms"],
+        summary: "The other desktops this Blockloom can build games for, and which are set up on this computer.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "add-export-platform",
+        cmd: "add_export_platform",
+        aliases: &["add_export_platform"],
+        summary: "Download what building games for another desktop needs: its player, and what links scripts, compiled blocks and plugins for it. Every project shares it.",
+        args: &[
+            ArgSpec {
+                name: "platform",
+                ty: "target triple",
+                required: false,
+            },
+            ArgSpec {
+                name: "engine",
+                ty: "boolean (its engine too, for a project with engine plugins, default: off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "file",
+                ty: "file path",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-export-platform",
+        cmd: "remove_export_platform",
+        aliases: &["remove_export_platform"],
+        summary: "Delete what add-export-platform downloaded for a desktop.",
+        args: &[ArgSpec {
+            name: "platform",
+            ty: "target triple",
+            required: true,
+        }],
+    },
+    CommandSpec {
         name: "build-game",
         cmd: "build_game",
         aliases: &["build_game", "build"],
@@ -372,6 +413,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "sealWorkbench",
                 ty: "boolean (strip Workbench to Off in export, default: off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "addPlatform",
+                ty: "boolean (download what the platform needs first, default: off)",
                 required: false,
             },
         ],
@@ -455,6 +501,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "device",
                 ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "addPlatform",
+                ty: "boolean (download what the platform needs first, default: off)",
                 required: false,
             },
         ],
@@ -5194,10 +5245,28 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "export-manifest",
+        cmd: "export_manifest",
+        aliases: &[],
+        summary: "Packaging tool: write export.json into out, an export platform's folder, and check the folder is whole.",
+        args: &[
+            ArgSpec {
+                name: "out",
+                ty: "folder path",
+                required: true,
+            },
+            ArgSpec {
+                name: "target",
+                ty: "target triple (default: this machine)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "engine-kit",
         cmd: "engine_kit",
         aliases: &[],
-        summary: "Packaging tool: write the engine kit an install carries (sources, vendored crates, the compiled engine and its link flags) into out, so engine plugins build without a source tree or Cargo.",
+        summary: "Packaging tool: write the engine kit an install carries (sources, vendored crates, the compiled engine and its link flags) into out, so engine plugins build without a source tree or Cargo. platform=<export platform folder> writes that desktop's engine instead.",
         args: &[
             ArgSpec {
                 name: "out",
@@ -5206,6 +5275,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "source",
+                ty: "folder path",
+                required: false,
+            },
+            ArgSpec {
+                name: "platform",
                 ty: "folder path",
                 required: false,
             },

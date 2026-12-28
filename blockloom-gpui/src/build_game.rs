@@ -106,13 +106,24 @@ impl Job {
 
 fn options(target: &TargetStatus, path: &str, fast: bool, hdr: bool) -> Option<Value> {
     let path = path.trim();
-    if !target.ready || path.is_empty() {
+    if !buildable(target) || path.is_empty() {
         return None;
     }
-    Some(json!({
+    let mut args = json!({
         "target": target.triple, "path": path, "fast": fast && target.fast_ready,
         "hdr": hdr && !android::is_android(&target.triple) && !script::is_web(&target.triple)
-    }))
+    });
+    if !target.ready {
+        // Whether blocks can be compiled is known once the platform is here.
+        args["addPlatform"] = true.into();
+        args["fast"] = Value::Null;
+    }
+    Some(args)
+}
+
+/// Ready, or one download away from it.
+fn buildable(target: &TargetStatus) -> bool {
+    target.ready || target.download_mib.is_some()
 }
 
 struct Signing {
@@ -417,8 +428,10 @@ impl BuildForm {
                         format!(
                             "{}{}",
                             t.label,
-                            if !t.ready {
+                            if !buildable(t) {
                                 " (unavailable)"
+                            } else if !t.ready {
+                                " (download needed)"
                             } else if t.host {
                                 " (this machine)"
                             } else {
@@ -551,8 +564,13 @@ impl BuildForm {
                     serde_json::from_value::<Vec<TargetStatus>>(v).map_err(|e| e.to_string())
                 }) {
                     Ok(list) if !list.is_empty() => {
+                        let chosen = self.targets.get(self.index).map(|t| t.triple.clone());
                         self.targets = list;
-                        self.select(self.targets.iter().position(|t| t.ready).unwrap_or(0), cx);
+                        let at = self
+                            .targets
+                            .iter()
+                            .position(|t| chosen.as_ref().map_or(t.ready, |c| *c == t.triple));
+                        self.select(at.unwrap_or(0), cx);
                     }
                     Ok(_) => self.error = "No build platforms are available.".into(),
                     Err(e) => self.error = e,
@@ -637,6 +655,7 @@ impl BuildForm {
                         self.job = None;
                         self.output = Some(output);
                         self.error.clear();
+                        self.downloaded(cx);
                     }
                     Err(error) => {
                         self.job = None;
@@ -646,6 +665,14 @@ impl BuildForm {
             }
         }
         cx.notify();
+    }
+
+    /// A platform the build downloaded needs nothing the next time.
+    fn downloaded(&mut self, cx: &mut Context<Self>) {
+        if self.targets.get(self.index).is_some_and(|t| !t.ready) {
+            self.send(Request::Targets, json!({}));
+            cx.notify();
+        }
     }
 
     fn choose_key(&mut self, cx: &mut Context<Self>) {
@@ -1142,6 +1169,11 @@ impl Render for BuildForm {
                 if let Some(t) = self.targets.get(self.index) {
                     body = body
                         .child(note(t.note.clone()))
+                        .children(t.download_mib.filter(|_| !t.ready).map(|size| {
+                            note(format!(
+                                "Building downloads about {size} MB once, for every project."
+                            ))
+                        }))
                         .child(title("Output folder"))
                         .child(
                             div()
@@ -1282,8 +1314,17 @@ impl Render for BuildForm {
                     }
                 }
                 let enabled = self.pending.is_none() && self.args(cx).is_some();
+                let download = self
+                    .targets
+                    .get(self.index)
+                    .is_some_and(|t| !t.ready && t.download_mib.is_some());
+                let action = if download {
+                    "Download and build"
+                } else {
+                    "Build"
+                };
                 footer = footer.child(
-                    frame::button(kit, "Build", true)
+                    frame::button(kit, action, true)
                         .when(!enabled, |b| b.opacity(0.45).cursor_default())
                         .when(enabled, |b| {
                             b.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
@@ -1366,6 +1407,7 @@ mod tests {
             hdr: true,
             hdr_note: String::new(),
             look2d_note: String::new(),
+            download_mib: None,
         };
         assert!(options(&target, "  ", true, true).is_none());
         assert_eq!(
@@ -1374,6 +1416,11 @@ mod tests {
         );
         target.ready = false;
         assert!(options(&target, "out", false, false).is_none());
+        // One that only needs its files builds too, and gets them first.
+        target.download_mib = Some(110);
+        let args = options(&target, "out", false, false).unwrap();
+        assert_eq!(args["addPlatform"], true);
+        assert!(args["fast"].is_null());
         target.ready = true;
         target.fast_ready = false;
         for triple in [android::ARM64_TRIPLE, script::WEB_TARGET] {

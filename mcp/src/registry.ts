@@ -20,6 +20,7 @@ const STRING_KINDS = new Set([
   "id",
   "component name",
   "kind name",
+  "target triple",
   "target triple (default: this machine)",
   "folder path",
   "folder, default the root",
