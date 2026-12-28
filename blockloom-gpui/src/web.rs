@@ -1,12 +1,14 @@
 //! Web entry point. Compile the native editor's adapters against a browser session.
 mod actor;
-#[path = "../web/src/audio.rs"]
-mod audio;
 #[path = "../web/src/backend.rs"]
 mod backend;
+#[path = "../web/src/cloud.rs"]
+mod cloud;
 #[path = "../web/src/coedit.rs"]
 mod coedit;
 mod dialogs;
+#[path = "../web/src/director.rs"]
+mod director;
 #[allow(dead_code)]
 mod edits;
 mod first_script;
@@ -16,15 +18,19 @@ mod interface;
 #[path = "../web/src/normals.rs"]
 mod normals;
 mod palette;
-#[path = "../web/src/preview.rs"]
-mod preview;
 #[path = "../web/src/shader.rs"]
 mod shader;
 #[path = "../web/src/sharing.rs"]
 mod sharing;
 mod sidebar;
+#[path = "../web/src/skeleton.rs"]
+mod skeleton;
 #[path = "../web/src/studio.rs"]
 mod studio;
+#[path = "../web/src/terrain.rs"]
+mod terrain;
+#[path = "../web/src/tilemap.rs"]
+mod tilemap;
 
 use backend::{Command, Session};
 use blockstitch_gpui::{

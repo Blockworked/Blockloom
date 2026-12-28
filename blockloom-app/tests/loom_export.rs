@@ -317,10 +317,10 @@ fn rejects_missing_hidden_or_escaped_assets() {
     }
 }
 
-// Requires the sibling website checkout and its generated Loom Wasm bundle.
+// Requires the sibling website checkout and its generated Loom image codec.
 #[test]
 #[ignore = "run with --ignored after building Loom"]
-fn loom_worker_and_preview() {
+fn loom_source_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new("node")
         .arg("tests/loom_export.mjs")

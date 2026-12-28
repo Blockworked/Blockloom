@@ -1,15 +1,12 @@
 //! Keep attachment names local to the tray. No file or URL is opened by a rig.
 use blockloom_core::{
     animation::BlendSpace,
-    project::Project,
     rig2d::{LocalPose, Rig},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, rc::Rc};
 use wasm_bindgen::prelude::*;
 
-pub(super) type Pose = Vec<[f32; 13]>;
-pub(super) type Rigs = HashMap<String, Rc<Skeleton>>;
+type Pose = Vec<[f32; 13]>;
 const INVALID: &str = "Unsupported skeleton: use a Spine or DragonBones region rig with up to 128 bones, 64 slots and 16 animations";
 
 #[wasm_bindgen]
@@ -111,7 +108,7 @@ impl Skeleton {
             .collect()
     }
 
-    pub(super) fn mix(&self, skin: &str, samples: &[(&str, f32, f32)], pin: bool) -> Pose {
+    fn mix(&self, skin: &str, samples: &[(&str, f32, f32)], pin: bool) -> Pose {
         let mut result: Option<LocalPose> = None;
         let mut sum = 0.;
         for &(name, t, w) in samples {
@@ -126,10 +123,6 @@ impl Skeleton {
             });
         }
         self.draw(&result.unwrap_or_else(|| self.rig.setup_pose()), skin)
-    }
-
-    pub(super) fn animation(&self, name: &str) -> Option<&blockloom_core::rig2d::RigAnimation> {
-        self.rig.animation(name)
     }
 }
 
@@ -174,24 +167,30 @@ pub fn blend_weights(json: &str, x: f32, y: f32) -> Result<String, JsValue> {
     Ok(json!(space.weights(x, y)).to_string())
 }
 
-pub(super) fn load(project: &Project) -> Result<Rigs, JsValue> {
-    let entries = project
-        .plugin_resources
-        .iter()
-        .find(|r| r.plugin == "com.blockworked.loom" && r.type_id == "Library");
-    let mut rigs = Rigs::new();
-    for actor in project.scenes.iter().flat_map(|s| &s.actors) {
-        let Some(spec) = actor.components.animation() else {
-            continue;
-        };
-        if spec.rig.is_empty() || rigs.contains_key(&spec.rig) {
-            continue;
-        }
-        let data = &entries.ok_or(INVALID)?.payload[&spec.rig]["rig"];
-        rigs.insert(
-            spec.rig.clone(),
-            Rc::new(Skeleton::parse(&data.to_string())?),
-        );
+// Match animate-from-model in the desktop editor without passing vertex data.
+#[wasm_bindgen]
+pub fn model_states(clips: &str, walk: f32, sprint: f32) -> Result<String, JsValue> {
+    use blockloom_core::{animation::AnimationSpec, pipeline::ModelClip};
+    let invalid = "Invalid model clips: choose up to eight unique animations of at most 60 seconds";
+    if clips.len() > 4096 {
+        return Err(invalid.into());
     }
-    Ok(rigs)
+    let clips: Vec<ModelClip> = serde_json::from_str(clips).map_err(|_| invalid)?;
+    if clips.is_empty()
+        || clips.len() > 8
+        || clips.iter().any(|clip| {
+            clip.name.is_empty()
+                || clip.name.trim() != clip.name
+                || clip.name.len() > 48
+                || !(0.001..=60.).contains(&clip.seconds)
+        })
+    {
+        return Err(invalid.into());
+    }
+    let mut spec: AnimationSpec = serde_json::from_str("{}").map_err(|_| invalid)?;
+    if spec.add_model_clips(&clips) != clips.len() {
+        return Err(invalid.into());
+    }
+    spec.add_locomotion(walk, sprint);
+    serde_json::to_string(&spec).map_err(|_| invalid.into())
 }

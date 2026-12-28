@@ -407,20 +407,8 @@ page (`{scale, items}`, each item a kind letter, the centre-based transform
 tree with every node id as a string, since a 64-bit hash doesn't fit a
 JavaScript number; `action_json` reads a request back the same way.
 
-The browser player (`blockloom-gpui/web/src/preview.rs`) runs a `Player`
-beside the VM. Packed screens and stylesheets are Library files named by
-`ui_layers::packed_id` (a hash of `ui:` and the file name), because a Loom
-game names them by file name only: Loom refuses folder paths in what it
-publishes. `setUiViewport`, `uiPointer` and `uiAct` take the page's view,
-pointer and mirror requests before a step, a press the interface takes
-doesn't reach `click`, and `interface()` hands over the paint with its
-`access` tree when it changed. The Loom export (`loom_export/interface.rs`)
-packs each scene's screens and stylesheets that way and renames their paths
-to file names; two files with one name are refused. Loom's page
-(`apps/loom/public/interface-paint.js` in blockworked.com) paints the list on
-a canvas over the game and keeps an invisible copy of the access tree in the
-page, positioned at each node's bounds, for screen readers. Images are still
-a tinted stand-in there, and component bindings read nothing on the web yet.
+Studio uses the registered Web player for gameplay and interface input.
+The GPUI designer edits the source document independently of a play session.
 
 `edit.rs` is typing and the wheel. `Screen::edit` applies `TextEdit`s (insert,
 delete either way, caret steps with or without selecting, home, end, select

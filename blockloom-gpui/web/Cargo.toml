@@ -21,15 +21,9 @@ blockloom-example-palette = { path = "../../plugins/examples/palette", features 
 blockloom-voxel = { path = "../../plugins/voxel", features = ["embedded"] }
 blockloom-core = { path = "../../blockloom-core" }
 blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
-blockloom-plugin-host = { path = "../../blockloom-plugin-host" }
-blockloom-protocol = { path = "../../blockloom-protocol" }
-blockloom-script-host = { path = "../../blockloom-script-host" }
 blockloom-ui = { path = "../../blockloom-ui" }
 anyhow = "1"
 image = { version = "0.25", default-features = false }
-polyanya = { version = "0.17", default-features = false }
-rapier2d = "=0.36.1"
-rapier3d = "=0.36.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wasm-bindgen = "=0.2.128"
@@ -41,11 +35,16 @@ blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "
 blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "78d9b15662b648ad8a43a26a16dc161698a96696" }
 blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "78d9b15662b648ad8a43a26a16dc161698a96696" }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
+gpui-icons = "=0.11.0"
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", default-features = false }
 
 [profile.release]
 opt-level = "s"
 strip = "symbols"
+
+[patch.crates-io]
+# Resolve gpui-icons against the same GPUI release as Blockstitch.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
 
 [patch."https://github.com/zed-industries/gpui"]
 gpui_renderer_wgpu = { path = ".patched-deps/gpui/crates/gpui_renderer_wgpu" }
