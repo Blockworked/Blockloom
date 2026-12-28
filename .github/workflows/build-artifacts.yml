@@ -24,6 +24,8 @@ jobs:
     uses: ./.github/workflows/build-packages.yml
     with:
       shipping: false
+      # Hours of compiling, so only when asked for.
+      engines: ${{ github.event_name == 'workflow_dispatch' }}
 
   voxel-windows:
     if: github.event_name == 'workflow_dispatch' && inputs.voxel_windows

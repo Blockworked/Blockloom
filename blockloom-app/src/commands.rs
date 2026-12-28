@@ -19,6 +19,7 @@ use blockloom_core::blocks::{
 use blockloom_core::build;
 use blockloom_core::codegen;
 use blockloom_core::components::{ActorComponent, Components};
+use blockloom_core::export;
 use blockloom_core::fog::Fog;
 use blockloom_core::library;
 use blockloom_core::lightning::Lightning;
@@ -3811,6 +3812,10 @@ fn build_systems(s: &mut AppState, dir: &Path) -> usize {
 pub(crate) fn list_build_targets(state: &SharedState) -> Result<Vec<build::TargetStatus>, String> {
     let s = lock(state)?;
     let project = s.project().cloned();
+    let engine_plugins = match s.open.as_ref() {
+        Some(open) => !crate::project_runtime::engine_crates(&open.plugins)?.is_empty(),
+        None => false,
+    };
     drop(s);
     let has_scripts = project.as_ref().is_some_and(|project| {
         project
@@ -3826,11 +3831,80 @@ pub(crate) fn list_build_targets(state: &SharedState) -> Result<Vec<build::Targe
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });
-    Ok(build::targets(
+    let mut targets = build::targets(
         has_scripts,
         fast_source,
         &blockloom_protocol::runtime_path(),
-    ))
+    );
+    if engine_plugins {
+        for status in targets.iter_mut().filter(|status| !status.host) {
+            needs_platform_engine(status);
+        }
+    }
+    Ok(targets)
+}
+
+/// What a project with engine plugins still needs to build for `status`.
+fn needs_platform_engine(status: &mut build::TargetStatus) {
+    let Some(platform) = export::published(&status.triple) else {
+        return;
+    };
+    let Err(reason) = crate::project_runtime::platform_engine(&status.triple) else {
+        return;
+    };
+    status.ready = false;
+    status.fast_ready = false;
+    status.note = reason;
+    status.download_mib = platform
+        .engine_mib
+        .map(|engine| engine + status.download_mib.unwrap_or(0));
+}
+
+fn hub() -> blockloom_hub_state::Hub {
+    blockloom_hub_state::Hub::new(None, None)
+}
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The other desktops this editor can build games for, and which are here.
+pub(crate) fn list_export_platforms() -> Result<serde_json::Value, String> {
+    hub().export_platforms(VERSION).map_err(|e| e.to_string())
+}
+
+pub(crate) fn add_export_platform(
+    triple: Option<String>,
+    engine: bool,
+    file: Option<PathBuf>,
+) -> Result<serde_json::Value, String> {
+    match (triple, file) {
+        (_, Some(file)) => hub().add_export_platform_file(VERSION, &file),
+        (Some(triple), None) => hub().add_export_platform(VERSION, &triple, engine),
+        (None, None) => return Err("Pass platform, or file with a platform's ZIP".into()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Writes what says an export platform is for this Blockloom's games on
+/// `triple` (default: this desktop), into the folder a release packs.
+pub(crate) fn export_manifest(
+    folder: &Path,
+    triple: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let host = build::host().map(|host| host.triple.to_string());
+    let triple = triple
+        .or(host)
+        .ok_or("Blockloom has no name for this platform: pass target")?;
+    let manifest = export::Manifest::current(&triple, &script::toolchain_version()?)?;
+    let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    std::fs::write(folder.join(export::MANIFEST_FILE), text + "\n").map_err(|e| e.to_string())?;
+    export::open(folder)?.check_files()?;
+    serde_json::to_value(manifest).map_err(|e| e.to_string())
+}
+
+pub(crate) fn remove_export_platform(triple: String) -> Result<serde_json::Value, String> {
+    hub()
+        .remove_export_platform(VERSION, &triple)
+        .map_err(|e| e.to_string())
 }
 
 enum BuildPlayer {
@@ -3918,11 +3992,8 @@ pub(crate) fn prepare_build_game(
         && let crates = crate::project_runtime::engine_crates(&open.plugins)?
         && !crates.is_empty()
     {
-        if !target.is_web() && !target.is_android() {
-            return Err(format!(
-                "Engine plugins require a matching desktop player: open this project in Blockloom on {} and build it there",
-                target.label
-            ));
+        if !params.add_platform && export::published(target.triple).is_some() {
+            crate::project_runtime::platform_engine(target.triple)?;
         }
         require_engine_trust(&crates)?;
         if target.is_android() {
@@ -3961,8 +4032,14 @@ pub(crate) fn run_build_game(
         store_pass,
         key_pass,
         remember_passwords,
+        add_platform,
         ..
     } = params;
+    if add_platform && !build::is_host(target) && export::published(target.triple).is_some() {
+        blockloom_core::build_control::step(&format!("Getting {} ready", target.label))?;
+        let engine = matches!(engine_player, BuildPlayer::Cross(_));
+        add_export_platform(Some(target.triple.into()), engine, None)?;
+    }
     blockloom_core::build_control::step("Checking build requirements")?;
     if params.play_bundle {
         android::play::check_tools()?;
@@ -4003,13 +4080,17 @@ pub(crate) fn run_build_game(
             } else {
                 Vec::new()
             };
-            crate::project_runtime::build_for(
-                &dir,
-                crates,
-                target.triple,
-                &env,
-                project.multiplayer.enabled,
-            )?
+            if export::published(target.triple).is_some() {
+                crate::project_runtime::build_for_desktop(&dir, crates, target.triple)?
+            } else {
+                crate::project_runtime::build_for(
+                    &dir,
+                    crates,
+                    target.triple,
+                    &env,
+                    project.multiplayer.enabled,
+                )?
+            }
         } else if target.is_android() {
             // Fail fast on a release row with no password, before the long NDK
             // cross-build below: the build would refuse it anyway.
@@ -4037,12 +4118,8 @@ pub(crate) fn run_build_game(
                 android::runtime_so_for(target.triple, project.multiplayer.enabled)?
             }
         } else {
-            build::player_for(target, &blockloom_protocol::runtime_path()).ok_or_else(|| {
-                format!(
-                    "There is no player for {}. Stage one in players/{}/ beside Blockloom.",
-                    target.label, target.triple
-                )
-            })?
+            build::player_for(target, &blockloom_protocol::runtime_path())
+                .ok_or_else(|| build::missing_player(target))?
         };
         Ok(player)
     };

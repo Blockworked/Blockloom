@@ -194,6 +194,7 @@ impl Hub {
             std::fs::remove_dir_all(candidate)?;
         }
         self.collect_garbage();
+        self.drop_unused_export_platforms(manifest["version"].as_str().unwrap_or(""));
         Ok(json!({"id": identity, "kind": manifest["kind"], "version": manifest["version"]}))
     }
 

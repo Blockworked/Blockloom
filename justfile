@@ -184,9 +184,8 @@ player-dlss: dlss-sdk prepare-patched-deps
     @echo Staged the DLSS player. Add DLSS_LICENSE.txt beside it in {{players-dir}} (section 9.5 blurb), or runs fall back to TAA.
 
 # Put a player built on another machine where the exporter will find it.
-# Blockloom can't cross-build a Bevy binary, so this is how another platform's
-# payload arrives: run `just player` there, bring the file here, name its
-# target triple.
+# An export platform carries one already; this is for trying a player of your
+# own: run `just player` there, bring the file here, name its target triple.
 [windows]
 stage-player target file:
     if not exist "target\release\players\{{target}}" mkdir "target\release\players\{{target}}"
@@ -196,6 +195,18 @@ stage-player target file:
 stage-player target file:
     mkdir -p "target/release/players/{{target}}"
     cp "{{file}}" "target/release/players/{{target}}/{{ if target =~ 'windows' { 'blockloom-runtime.exe' } else { 'blockloom-runtime' } }}"
+
+# What another computer needs to build games for this one: run it here, then
+# there `blockloom-shell --eval 'add-export-platform file=<the ZIP>'`. On
+# Windows, once: `rustup target add x86_64-pc-windows-gnullvm`.
+export-platform: build
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/export-platform.py pack
+
+# The engine that links engine plugins for another desktop on this one, into
+# that desktop's export platform ZIP or folder. Needs `pip install ziglang`,
+# Ninja and `rustup target add` for the platform's Rust target.
+export-engine platform:
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/export-platform.py engine "{{platform}}"
 
 # Web player (Phase 8): the runtime for wasm32-unknown-unknown, drawing
 # through WebGPU, with --no-default-features - no Solari ray tracing and no

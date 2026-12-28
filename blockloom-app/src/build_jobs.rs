@@ -33,6 +33,9 @@ pub(crate) struct BuildParams {
     #[serde(default)]
     pub seal_workbench: bool,
     pub device: Option<String>,
+    /// Downloads what the platform needs first, when it isn't here yet.
+    #[serde(default)]
+    pub add_platform: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

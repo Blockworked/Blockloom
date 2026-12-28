@@ -250,7 +250,11 @@ pub fn compile_for_with_linker(
 ) -> Result<PathBuf, String> {
     let source = compile(project).map_err(|error| error.to_string())?;
     let toolchain = crate::script::toolchain_version()?;
-    let sysroot = target.map(crate::script::target_sysroot).transpose()?;
+    let platform = crate::export::for_compiling(target)?;
+    let sysroot = match target {
+        Some(triple) if platform.is_none() => Some(crate::script::target_sysroot(triple)?),
+        _ => None,
+    };
     let build = crate::script::build_dir_for(project_dir, target);
     std::fs::create_dir_all(&build).map_err(|error| format!("{}: {error}", build.display()))?;
     let source_path = build.join(format!("{LOGIC_STEM}.rs"));
@@ -264,6 +268,9 @@ pub fn compile_for_with_linker(
     }
     if let Some(linker) = linker {
         linker.display().to_string().hash(&mut hasher);
+    }
+    if let Some(platform) = &platform {
+        platform.stamp().hash(&mut hasher);
     }
     let wanted = format!(
         "logic abi {LOGIC_ABI_VERSION}\n{toolchain}\ntarget {}\nprofile opt3-lto-fat-cu1\nsource {:016x}\n",
@@ -283,7 +290,9 @@ pub fn compile_for_with_linker(
         crate::script::remap_paths(&mut command, root, project_dir);
         command.args(crate::android::NATIVE_LINK_ARGS);
     }
-    if let Some(triple) = target {
+    if let Some(platform) = &platform {
+        platform.apply(&mut command);
+    } else if let Some(triple) = target {
         command.arg("--target").arg(triple);
         if let Some(linker) = linker {
             command

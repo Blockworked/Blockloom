@@ -1318,6 +1318,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   also build from an installed kit. Cargo runs offline against the kit's
   vendor directory and caches build files in the user's data folder under
   `blockloom/engine-build/<version-hash>/android-target/`.
+  A build for another desktop links the plugins against that
+  [export platform's engine](shipping.md#building-for-another-desktop)
+  (`project_runtime::build_for_desktop`), into the same `bin/<triple>/`.
   The engine is a source tree (`BLOCKLOOM_ENGINE_SOURCE`, else the one the editor
   was built from) or, in an install, the engine kit beside the editor
   (`engine/`, `BLOCKLOOM_ENGINE_KIT`), written by `engine-kit out=...`

@@ -33,6 +33,9 @@ pub const COMMANDS: &[&str] = &[
     "script-languages",
     "add-script-language",
     "remove-script-language",
+    "export-platforms",
+    "add-export-platform",
+    "remove-export-platform",
     "dev-options",
     "check-releases",
     "release-settings",
@@ -123,6 +126,7 @@ pub fn dispatch(hub: &Hub, command: &str, raw: &[String]) -> Result<Value> {
             "sha256",
             "jobs",
             "build-id",
+            "file",
         ],
     )?;
     let project = |i| -> Result<PathBuf> { Ok(PathBuf::from(args.at(i, "project")?)) };
@@ -164,6 +168,24 @@ pub fn dispatch(hub: &Hub, command: &str, raw: &[String]) -> Result<Value> {
         "script-languages" => hub.script_languages()?,
         "add-script-language" => hub.add_script_language(args.at(0, "language")?)?,
         "remove-script-language" => hub.remove_script_language(args.at(0, "language")?)?,
+        // An installation, or the version of an editor the Hub didn't install.
+        "export-platforms" => {
+            hub.export_platforms(&hub.version_of(args.at(0, "installation")?)?)?
+        }
+        "add-export-platform" => {
+            let version = hub.version_of(args.at(0, "installation")?)?;
+            match args.value("file") {
+                Some(file) => hub.add_export_platform_file(&version, &PathBuf::from(file))?,
+                None => {
+                    let platform = args.at(1, "platform")?;
+                    hub.add_export_platform(&version, platform, args.has("engine"))?
+                }
+            }
+        }
+        "remove-export-platform" => hub.remove_export_platform(
+            &hub.version_of(args.at(0, "installation")?)?,
+            args.at(1, "platform")?,
+        )?,
         "dev-options" => hub.dev_options(args.at(0, "installation")?)?,
         "check-releases" => hub.check_releases(args.positional.first().map(String::as_str))?,
         "release-settings" => {

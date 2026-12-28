@@ -9,6 +9,7 @@
 pub mod backup;
 pub mod cli;
 pub mod editors;
+pub mod export_platforms;
 pub mod fetch;
 pub mod github;
 pub mod installs;
@@ -124,8 +125,19 @@ pub fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Fails with a cancellation when the Hub asked this operation to stop.
+/// Reports progress: to the Hub on stderr, and to an editor's own job.
+pub fn say(text: &str) {
+    eprintln!("{text}");
+    blockloom_core::build_control::detail(text);
+}
+
+/// Fails with a cancellation when the Hub or an editor's job asked this
+/// operation to stop.
 pub fn checkpoint() -> Result<()> {
+    blockloom_core::build_control::check().map_err(|message| Error {
+        message,
+        cancelled: true,
+    })?;
     if let Some(path) = std::env::var_os(CANCEL_FILE_ENV)
         && Path::new(&path).exists()
     {
