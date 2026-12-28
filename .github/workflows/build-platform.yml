@@ -37,6 +37,9 @@ jobs:
       - uses: ./.github/actions/package-setup
       - name: Install bundled Android and Web Rust targets
         run: rustup target add aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown
+      - name: Install the Rust target Windows games' scripts link for
+        if: runner.os == 'Windows'
+        run: rustup target add x86_64-pc-windows-gnullvm
       - uses: actions/download-artifact@v7
         with:
           pattern: build-${{ inputs.os }}-*
@@ -60,6 +63,7 @@ jobs:
           python scripts/test-replace.py
           python scripts/test-package-release.py
           python scripts/test-android-tools.py
+          python -B scripts/test-export-platform.py
           python scripts/test-loom-engine.py
       - name: Check the standalone GPUI Hub without a display
         run: python scripts/test-gpui-hub.py
@@ -132,6 +136,12 @@ jobs:
           else
             python scripts/package-release.py
           fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: export-${{ inputs.os }}
+          path: artifacts/blockloom-export-*.zip
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@v6
         with:
           name: packages-${{ inputs.os }}

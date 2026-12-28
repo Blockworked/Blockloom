@@ -54,6 +54,11 @@ impl Screen {
                     "editor": editor, "usage": store.installation_usage(id)?,
                     "modules": store.modules(Some(id))?["modules"],
                     "script_languages": store.script_languages()?,
+                    // An editor that isn't built yet has no version.
+                    "export_platforms": store
+                        .version_of(id)
+                        .and_then(|version| store.export_platforms(&version))
+                        .ok(),
                     "path": store.slot(id)?, "pending": pending,
                 })
             }
@@ -88,6 +93,9 @@ pub(super) enum Job {
     AddModule(String, String),
     /// Adds a script language's toolchain, then shows this editor again.
     AddLanguage(String, String),
+    /// Adds a desktop this editor builds games for, with its engine or not.
+    AddPlatform(String, String, bool),
+    RemovePlatform(String, String),
     Build(String),
     InstallBuild(String, String),
     Remove(String),
@@ -108,6 +116,8 @@ impl Job {
             Self::Import(_) | Self::InstallBuild(..) => "Installing editor…",
             Self::Download(..) => "Downloading and installing the release…",
             Self::AddModule(..) => "Installing module…",
+            Self::AddPlatform(..) => "Downloading the platform's files…",
+            Self::RemovePlatform(..) => "Removing the platform's files…",
             Self::AddLanguage(..) => "Downloading the language's toolchain…",
             Self::Build(_) => "Building the development editor…",
             Self::Remove(_) => "Removing installation…",
@@ -225,6 +235,14 @@ impl Job {
             Self::AddLanguage(id, language) => {
                 store.add_script_language(&language)?;
                 (Editor(id), "Script language added.")
+            }
+            Self::AddPlatform(id, platform, engine) => {
+                store.add_export_platform(&store.version_of(&id)?, &platform, engine)?;
+                (Editor(id), "Platform added.")
+            }
+            Self::RemovePlatform(id, platform) => {
+                store.remove_export_platform(&store.version_of(&id)?, &platform)?;
+                (Editor(id), "Platform removed.")
             }
             Self::Build(id) => {
                 store.prepare_dev(&id, Some(2))?;

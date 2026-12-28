@@ -192,7 +192,7 @@ fn stage(root: &Path, binary: &Path, crates: &[EngineCrate]) -> Result<serde_jso
 pub(super) fn package_voxel(root: &Path) -> Result<serde_json::Value, String> {
     let work = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
     let crates = [voxel_crate(&root.join("src"), &work.path().join("voxel"))?];
-    let binary = crate::engine_kit::link(root, &work.path().join("link"), &crates)?;
+    let binary = crate::engine_kit::link(root, &work.path().join("link"), &crates, None)?;
     stage(root, &binary, &crates)
 }
 

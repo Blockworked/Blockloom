@@ -336,7 +336,8 @@ rolling window of 30 samples. Pausing the profiler leaves playback running.
 `src/build_game.rs` uses the backend's build jobs. Platform probes run on
 a separate worker because checking the toolchains can take several seconds.
 The dialog matches replies by request token and polls one job at a time.
-A cancellation requested before startup waits for the job ID.
+A cancellation requested before startup waits for the job ID. A desktop whose
+export platform isn't here gets **Download and build**, which is one job.
 
 `src/sidebar.rs` caches actor names, component search terms and tree order.
 Only the visible range gets row elements. Actor switches reuse the palette

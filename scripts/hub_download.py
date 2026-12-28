@@ -94,8 +94,15 @@ def catalog_data(data, target):
         raise ValueError("Expected a schema 1 Blockloom release catalog")
     if len(data["releases"]) > 1000:
         raise ValueError("Release catalog has too many entries")
+    entries = checked_entries(data["releases"], target)
+    # What an editor adds to build games for another desktop.
+    checked_entries(data.get("platforms", []), "")
+    return entries
+
+
+def checked_entries(listed, target):
     entries, identities = [], set()
-    for entry in data["releases"]:
+    for entry in listed:
         if not isinstance(entry, dict):
             raise ValueError("Invalid release catalog entry")
         version(entry.get("version"))
@@ -108,7 +115,7 @@ def catalog_data(data, target):
             raise ValueError("Release must declare a bounded extraction byte count")
         if entry.get("format") not in ("zip", "tar.xz", "tar.gz") or not isinstance(entry.get("target"), str):
             raise ValueError("Release archive format or target is invalid")
-        identity = (entry["version"], entry["target"])
+        identity = (entry["version"], entry["target"], entry.get("host"))
         if identity in identities:
             raise ValueError("Catalog contains duplicate releases for the same version and target")
         identities.add(identity)

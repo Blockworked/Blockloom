@@ -250,7 +250,10 @@ pub fn compile_for_with_linker(
 ) -> Result<PathBuf, String> {
     let source = compile(project).map_err(|error| error.to_string())?;
     let toolchain = crate::script::toolchain_version()?;
-    if let Some(triple) = target {
+    let platform = crate::export::for_compiling(target)?;
+    if let Some(triple) = target
+        && platform.is_none()
+    {
         crate::script::target_installed(triple)?;
     }
     let build = crate::script::build_dir_for(project_dir, target);
@@ -265,6 +268,9 @@ pub fn compile_for_with_linker(
     }
     if let Some(linker) = linker {
         linker.display().to_string().hash(&mut hasher);
+    }
+    if let Some(platform) = &platform {
+        platform.stamp().hash(&mut hasher);
     }
     let wanted = format!(
         "logic abi {LOGIC_ABI_VERSION}\n{toolchain}\ntarget {}\nprofile opt3-lto-fat-cu1\nsource {:016x}\n",
@@ -281,7 +287,9 @@ pub fn compile_for_with_linker(
     if target.is_some_and(crate::android::is_android) {
         command.args(crate::android::NATIVE_LINK_ARGS);
     }
-    if let Some(triple) = target {
+    if let Some(platform) = &platform {
+        platform.apply(&mut command);
+    } else if let Some(triple) = target {
         command.arg("--target").arg(triple);
         if let Some(linker) = linker {
             command

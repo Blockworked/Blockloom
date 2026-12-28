@@ -294,11 +294,14 @@ pub fn toolchain_version() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Whether this machine can compile for `triple`: rustc has to know the
-/// target and its `std` has to be installed, which is a separate download.
-/// A linker for it is a third thing nothing here can check - that one shows
-/// up as rustc's own error when the build runs.
+/// Whether this machine can compile for `triple`: with its export platform,
+/// or else rustc has to know the target and its `std` has to be installed,
+/// which is a separate download. A linker for it is a third thing nothing
+/// here can check - that one shows up as rustc's own error when the build runs.
 pub fn target_installed(triple: &str) -> Result<(), String> {
+    if crate::export::for_compiling(Some(triple))?.is_some() {
+        return Ok(());
+    }
     target_sysroot(triple).map(|_| ())
 }
 
@@ -435,7 +438,11 @@ pub fn compile_for_with_linker(
     let source = std::fs::read_to_string(&source_path)
         .map_err(|e| format!("{}: {e}", source_path.display()))?;
     let toolchain = toolchain_version()?;
-    let sysroot = target.map(target_sysroot).transpose()?;
+    let platform = crate::export::for_compiling(target)?;
+    let sysroot = match &platform {
+        Some(_) => None,
+        None => target.map(target_sysroot).transpose()?,
+    };
 
     let build = build_dir_for(project_dir, target);
     std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
@@ -462,6 +469,9 @@ pub fn compile_for_with_linker(
     if let Some(linker) = linker {
         wanted.push_str(&format!("linker {}\n", linker.display()));
     }
+    if let Some(platform) = &platform {
+        wanted.push_str(&platform.stamp());
+    }
     if library.is_file()
         && std::fs::read_to_string(&stamp).is_ok_and(|previous| {
             previous
@@ -479,6 +489,9 @@ pub fn compile_for_with_linker(
     // Both crates emit panic locations, including inlined standard library code.
     let compiler = || {
         let mut command = rustc_command();
+        if let Some(platform) = &platform {
+            platform.apply(&mut command);
+        }
         if let (Some(triple), Some(root)) = (target, &sysroot) {
             command.arg("--target").arg(triple);
             if is_web(triple) {
@@ -495,7 +508,14 @@ pub fn compile_for_with_linker(
         }
         command
     };
-    let rlib = build_prelude(&build, project_dir, &toolchain, target, compiler())?;
+    let rlib = build_prelude(
+        &build,
+        project_dir,
+        &toolchain,
+        target,
+        platform.as_ref(),
+        compiler(),
+    )?;
     let mut command = compiler();
     if target.is_some_and(crate::android::is_android) {
         command.args(crate::android::NATIVE_LINK_ARGS);
@@ -627,6 +647,7 @@ fn build_prelude(
     project_dir: &Path,
     toolchain: &str,
     target: Option<&str>,
+    platform: Option<&crate::export::Platform>,
     mut command: Command,
 ) -> Result<PathBuf, String> {
     let source_path = build.join("blockloom.rs");
@@ -636,6 +657,9 @@ fn build_prelude(
     let mut wanted = stamp_for(toolchain, target, PRELUDE_SOURCE);
     wanted.push_str(&symbols_stamp);
     wanted.push('\n');
+    if let Some(platform) = platform {
+        wanted.push_str(&platform.stamp());
+    }
     if rlib.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|previous| previous == wanted) {
         return Ok(rlib);
     }
