@@ -33,14 +33,51 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    pub fn verify(self) -> Result<PreparedRuntime, String> {
+    fn check_file(&self) -> Result<(), String> {
         if package::hash_file(&self.path).map_err(damaged)? != self.receipt.sha256 {
             return Err(damaged("the executable does not match its recorded hash"));
         }
+        Ok(())
+    }
+
+    pub fn verify(self) -> Result<PreparedRuntime, String> {
+        self.check_file()?;
         Ok(PreparedRuntime {
             binary: self.path,
             identity: self.identity,
         })
+    }
+}
+
+#[derive(PartialEq)]
+struct DisplayedPlayer {
+    path: PathBuf,
+    identity: String,
+    size: u64,
+    modified: std::time::SystemTime,
+}
+
+/// Only for project snapshots. Running a player always calls `Player::verify`.
+#[derive(Default)]
+pub(crate) struct DisplayStatus(std::cell::RefCell<Option<DisplayedPlayer>>);
+
+impl DisplayStatus {
+    pub(crate) fn check(&self, player: &Player) -> Result<(), String> {
+        let metadata = fs::metadata(&player.path).map_err(damaged)?;
+        let Ok(modified) = metadata.modified() else {
+            return player.check_file();
+        };
+        let key = DisplayedPlayer {
+            path: player.path.clone(),
+            identity: player.identity.clone(),
+            size: metadata.len(),
+            modified,
+        };
+        if self.0.borrow().as_ref() != Some(&key) {
+            player.check_file()?;
+            self.0.replace(Some(key));
+        }
+        Ok(())
     }
 }
 
@@ -181,6 +218,9 @@ mod tests {
         let moved = temp.path().join("another editor");
         fs::rename(&root, &moved).unwrap();
         let found = || from_root(&moved, one).unwrap().unwrap();
+        let display = DisplayStatus::default();
+        display.check(&found()).unwrap();
+        display.check(&found()).unwrap();
         let checked = found().verify().unwrap();
         assert!(checked.binary.starts_with(&moved));
         assert!(checked.identity.starts_with("prelinked:"));
@@ -195,6 +235,7 @@ mod tests {
                 .is_none()
         );
         let receipt_file = moved.join(directory(one)).join(RECEIPT);
+        let original = fs::read(&receipt_file).unwrap();
         fs::write(&receipt_file, b"broken").unwrap();
         assert!(from_root(&moved, one).is_err());
         assert!(from_root(&moved, &[]).unwrap().is_none());
@@ -212,8 +253,23 @@ mod tests {
             fs::write(&receipt_file, serde_json::to_vec(&wrong).unwrap()).unwrap();
             assert!(from_root(&moved, one).is_err(), "{field}");
         }
-        fs::write(&receipt_file, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let mut wrong = receipt.clone();
+        wrong["sha256"] = serde_json::json!("0".repeat(64));
+        fs::write(&receipt_file, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(display.check(&found()).is_err());
+        fs::write(&receipt_file, original).unwrap();
+        let time = fs::metadata(&checked.binary).unwrap().modified().unwrap();
+        fs::write(&checked.binary, b"broken player").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&checked.binary)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        // Even a same-length edit with a restored timestamp must fail at launch.
+        assert!(found().verify().is_err());
         fs::write(&checked.binary, b"other player").unwrap();
+        assert!(display.check(&found()).is_err());
         assert!(found().verify().is_err());
         fs::remove_file(&checked.binary).unwrap();
         assert!(from_root(&moved, one).is_err());

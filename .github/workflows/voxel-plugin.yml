@@ -4,7 +4,9 @@ on:
   push:
     branches: [master]
     paths:
-      - 'plugins/voxel/**'
+      # Only these directories go into the archive built by just voxel-plugin.
+      - 'plugins/voxel/package/**'
+      - 'plugins/voxel/src/**'
   workflow_dispatch:
 
 permissions:

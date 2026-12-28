@@ -3919,12 +3919,18 @@ pub(crate) fn list_build_targets(state: &SharedState) -> Result<Vec<build::Targe
     ))
 }
 
+enum BuildPlayer {
+    Stock,
+    Ready(PathBuf),
+    // Both Android ABIs must use the same plugin set that passed validation.
+    Cross(Vec<crate::project_runtime::EngineCrate>),
+}
+
 pub(crate) struct BuildRequest {
     project: Project,
     dir: PathBuf,
     target: &'static build::Target,
-    /// The project's own runtime, when engine plugins are linked into it.
-    engine_player: Option<PathBuf>,
+    engine_player: BuildPlayer,
     params: crate::build_jobs::BuildParams,
 }
 
@@ -3987,14 +3993,16 @@ pub(crate) fn prepare_build_game(
         if !server.is_file() {
             return Err("Missing blockloom-server: reinstall Blockloom or build the server beside blockloom-shell".into());
         }
-        Some(server)
+        BuildPlayer::Ready(server)
     } else if build::is_host(target) {
         match checked_player {
             Some(player) => Some(player),
             None => project_runtime_for(&s)?,
         }
+        .map_or(BuildPlayer::Stock, BuildPlayer::Ready)
     } else if let Some(open) = s.open.as_ref()
-        && !crate::project_runtime::engine_crates(&open.plugins)?.is_empty()
+        && let crates = crate::project_runtime::engine_crates(&open.plugins)?
+        && !crates.is_empty()
     {
         if !target.is_web() && !target.is_android() {
             return Err(format!(
@@ -4002,28 +4010,13 @@ pub(crate) fn prepare_build_game(
                 target.label
             ));
         }
-        if target.is_android() && crate::project_runtime::engine_source().is_none() {
-            return Err(format!(
-                "Engine plugins for {} need the engine source: set BLOCKLOOM_ENGINE_SOURCE to the matching Blockloom checkout and restart the editor",
-                target.label
-            ));
+        require_engine_trust(&crates)?;
+        if target.is_android() {
+            crate::project_runtime::check_android_sources()?;
         }
-        let ledger = blockloom_plugin_host::trust::TrustLedger::read(
-            &blockloom_plugin_host::trust::default_path(),
-        );
-        if let Some(c) = crate::project_runtime::engine_crates(&open.plugins)?
-            .iter()
-            .find(|c| crate::project_runtime::needs_trust(c, &ledger))
-        {
-            return Err(format!(
-                "Trust {} in the Plugin Manager before its engine crate is compiled",
-                c.plugin
-            ));
-        }
-        // An empty path: built for the target in `run_build_game`, the long step.
-        Some(PathBuf::new())
+        BuildPlayer::Cross(crates)
     } else {
-        None
+        BuildPlayer::Stock
     };
     auto_save(&mut s);
     Ok(BuildRequest {
@@ -4075,13 +4068,9 @@ pub(crate) fn run_build_game(
         None
     };
     let resolve_player = |target: &'static build::Target| -> Result<PathBuf, String> {
-        let player = if let Some(player) =
-            engine_player.as_ref().filter(|p| !p.as_os_str().is_empty())
-        {
-            // The project's runtime is the stock player with its plugins linked in.
+        let player = if let BuildPlayer::Ready(player) = &engine_player {
             player.clone()
-        } else if engine_player.is_some() {
-            // Cross-built here, as the stock Android runtime is.
+        } else if let BuildPlayer::Cross(crates) = &engine_player {
             if target.is_android() {
                 android::resolve_signing(
                     &project.android,
@@ -4090,14 +4079,6 @@ pub(crate) fn run_build_game(
                 )?;
             }
             blockloom_core::build_control::step("Compiling the project runtime")?;
-            let crates = {
-                let s = lock(state)?;
-                let open = s
-                    .open
-                    .as_ref()
-                    .ok_or("No project is open: open or create one on the Dashboard")?;
-                crate::project_runtime::engine_crates(&open.plugins)?
-            };
             let env = if target.is_android() {
                 android::ndk_cargo_env(&android::load(), target.triple).ok_or_else(|| {
                     format!(
@@ -4110,7 +4091,7 @@ pub(crate) fn run_build_game(
             };
             crate::project_runtime::build_for(
                 &dir,
-                &crates,
+                crates,
                 target.triple,
                 &env,
                 project.multiplayer.enabled,
@@ -4395,7 +4376,7 @@ fn web_export_builds_systems_and_inactive_scene_scripts_without_play() {
         project,
         dir,
         target: build::target(script::WEB_TARGET).unwrap(),
-        engine_player: Some(player),
+        engine_player: BuildPlayer::Ready(player),
         params: serde_json::from_value(serde_json::json!({
             "path": root.path().join("out")
         }))

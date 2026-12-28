@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import ssl
@@ -447,9 +448,65 @@ def check_xr(shell, env, projects, output, key):
     print("Signed Android XR bundle, Quest APK and loader checks passed")
 
 
-def check(shell, players, root, serial=None, tally=None, peer=None, c_script=False, xr=False):
+def check_engine_kit(shell, env, projects, output, key, kit, ndk, device):
+    """Exercise a packaged native validator and build the same project for both Android ABIs."""
+    src = kit / "src"
+    sample = Path(__file__).resolve().parents[1] / "plugins/voxel/samples/signed-dock"
+    plugin = projects.parent / "voxel"
+    shutil.copytree(src / "plugins/voxel/package", plugin)
+    shutil.copy2(src / "LICENSE", plugin)
+    shutil.copytree(src / "plugins/voxel/src", plugin / "engine/src")
+    env = {**env, "BLOCKLOOM_ENGINE_KIT": str(kit), "CARGO_NET_OFFLINE": "true"}
+    clean = without_secrets(env)
+    invoke(shell, [("plugin-seal", {"path": str(plugin)})], clean)
+    project = projects / "Dock"
+    setup = subprocess.check_output([sys.executable, "-B", sample / "setup.py", projects, "--shell", shell,
+                                     "--package", plugin, "--name", project.name, "--lan"], env=clean)
+    host = Path(json.loads(setup)["runtime"]["binary"]).resolve()
+    assert host.is_relative_to((kit / "stock").resolve())
+    receipt = json.loads(host.with_name("player.json").read_bytes())
+    assert receipt["sha256"] == digest(host)
+
+    # The prelinked validator alone cannot build a phone player.
+    desktop = projects.parent / "desktop only"
+    shutil.copytree(kit / "stock", desktop / "stock")
+    reopen = ("open-project", {"path": str(project)})
+    target = {"path": str(output), "target": "aarch64-linux-android", "fast": True}
+    reason = invoke(shell, [reopen, ("build-game", target)],
+                    {**clean, "BLOCKLOOM_ENGINE_KIT": str(desktop)}, fail=True)
+    assert "BLOCKLOOM_ENGINE_SOURCE" in reason, reason
+    assert not (Path(env["BLOCKLOOM_DATA_DIR"]) / "blockloom/blockloom-debug.keystore").exists()
+    assert not output.exists()
+
+    app = "org.blockworked.exporttest.dock.test" + secrets.token_hex(10)
+    settings = {"applicationId": app, "versionCode": 7, "versionName": "1.2.0",
+                "keystore": str(key), "keyAlias": "test-upload"}
+    result = invoke(shell, [reopen, ("set-android-settings", settings),
+                            ("build-game", {**target, "playBundle": True, "playX64": True})], env)
+    bundle = Path(result["binary"])
+    assert result["signed"] == "release" and result["play"]["applicationId"] == app
+    assert result["play"]["permissions"] == ["android.permission.INTERNET"]
+    subprocess.run([sys.executable, Path(__file__).with_name("play-internal.py"), bundle,
+                    "--verify-signature", "--app", app, "--version-code", "7"], env=clean, check=True)
+    strip = "llvm-strip.exe" if os.name == "nt" else "llvm-strip"
+    tool = next((Path(ndk) / "toolchains/llvm/prebuilt").glob("*/bin/" + strip))
+    verify = runpy.run_path(str(sample / "check_export.py"))
+    with zipfile.ZipFile(bundle) as archive:
+        game = verify["verify_game"](project, lambda name: archive.read("base/assets/" + name))
+        assert game["plugin"] == receipt["plugins"]["com.blockworked.voxel"]
+        for abi, triple in (("arm64-v8a", "aarch64-linux-android"), ("x86_64", "x86_64-linux-android")):
+            entry = f"base/lib/{abi}/libblockloom_runtime.so"
+            built = project / ".blockloom/runtime/bin" / triple / "libblockloom_runtime.so"
+            with archive.open(entry) as player:
+                assert verify["inspect_player"](player, triple) == verify["library_digest"](built, tool)
+    print("Verified VOXEL resources and both custom multiplayer players from the offline kit", flush=True)
+    if device:
+        test_startup(shell, env, device, bundle, app)
+
+
+def check(shell, players, root, serial=None, tally=None, peer=None, c_script=False, xr=False, engine_kit=None):
     env = {key: value for key, value in without_secrets(os.environ).items()
-           if key != "BLOCKLOOM_STAGED_SHELL_SOURCE"
+           if key not in ("BLOCKLOOM_STAGED_SHELL_SOURCE", "BLOCKLOOM_ENGINE_KIT")
            and not key.startswith("BLOCKLOOM_ANDROID_RUNTIME_SO")}
     status = invoke(shell, [("android-status", {})], env)
     if not (status["licenses_accepted"] and status["ready_arm64"] and status["ready_emulator"]):
@@ -501,6 +558,11 @@ def check(shell, players, root, serial=None, tally=None, peer=None, c_script=Fal
         assert key.stat().st_mode & 0o077 == 0
     projects = root / "projects, with spaces"
     output = root / "builds, with spaces"
+    if engine_kit:
+        engine_env = env.copy()
+        if os.environ.get("BLOCKLOOM_RUSTC"):
+            engine_env["BLOCKLOOM_RUSTC"] = os.environ["BLOCKLOOM_RUSTC"]
+        check_engine_kit(shell, engine_env, projects, output, key, engine_kit.resolve(), status["ndk_path"], device)
     for network in (False, True):
         name = "Co-op" if network else "Solo"
         package = "org.blockworked.exporttest." + ("coop" if network else "solo")
@@ -664,6 +726,7 @@ if __name__ == "__main__":
                         help="Include blockloom_example_tally.wasm and check its event on device")
     parser.add_argument("--c-script", action="store_true", help="Test a C guest with clang and wasm-ld")
     parser.add_argument("--xr", action="store_true", help="Also check an Android XR bundle with the Khronos loader")
+    parser.add_argument("--engine-kit", type=Path, help="Also build a VOXEL multiplayer bundle from this editor's engine folder")
     parser.add_argument("--device", default=os.environ.get("BLOCKLOOM_TEST_DEVICE"),
                         help="Install, launch and remove only the generated samples on this test device")
     parser.add_argument("--peer", default=os.environ.get("BLOCKLOOM_TEST_PEER"),
@@ -671,4 +734,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="blockloom release ") as temp:
         check(args.shell.resolve(), args.players.resolve(), Path(temp), args.device, args.tally,
-              args.peer, args.c_script, args.xr)
+              args.peer, args.c_script, args.xr, args.engine_kit)

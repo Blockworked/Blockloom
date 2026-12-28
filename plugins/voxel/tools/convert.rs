@@ -93,10 +93,12 @@ fn convert(folder: &Path, name: &str) -> Result<String, String> {
     let out = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
     let temp = index.with_extension("blockloom.tmp");
     let create = |path: &Path, data: &[u8]| -> Result<(), String> {
-        let mut file =
-            std::fs::File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
-            drop(file);
+        let result = {
+            let mut file =
+                std::fs::File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            file.write_all(data).and_then(|()| file.sync_all())
+        };
+        if let Err(e) = result {
             let _ = std::fs::remove_file(path);
             return Err(format!("{}: {e}", path.display()));
         }

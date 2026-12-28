@@ -362,8 +362,11 @@ fn blocks_json(active: &ActivePlugins) -> Vec<Value> {
 
 /// The engine plugins and the project runtime they need: each plugin with
 /// whether it needs trust first, and whether the runtime is built.
-fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
-    let Ok(crates) = crate::project_runtime::engine_crates(active) else {
+fn engine_json(s: &AppState) -> Value {
+    let Some(open) = &s.open else {
+        return Value::Null;
+    };
+    let Ok(crates) = crate::project_runtime::engine_crates(&open.plugins) else {
         return Value::Null;
     };
     if crates.is_empty() {
@@ -375,14 +378,12 @@ fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
             let trusted = crates
                 .iter()
                 .all(|c| !crate::project_runtime::needs_trust(c, &ledger));
-            let path = player.path.clone();
-            let identity = player.identity.clone();
-            match player.verify() {
-                Ok(_) => (
+            match open.player_status.check(&player) {
+                Ok(()) => (
                     if trusted { "current" } else { "missing" },
                     json!({
                         "status":"ready", "kind":"prelinked", "version":env!("CARGO_PKG_VERSION"),
-                        "path":path,"identity":identity,"target":blockloom_core::build::host().map(|host|host.triple),
+                        "path":player.path,"identity":player.identity,"target":blockloom_core::build::host().map(|host|host.triple),
                     }),
                 ),
                 Err(reason) => ("stale", json!({"status":"incompatible","reason":reason})),
@@ -390,7 +391,7 @@ fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
         }
         Err(reason) => ("stale", json!({"status":"incompatible","reason":reason})),
         Ok(None) => {
-            let built = match crate::project_runtime::built(dir, &crates) {
+            let built = match crate::project_runtime::built(&open.dir, &crates) {
                 crate::project_runtime::Built::Missing => "missing",
                 crate::project_runtime::Built::Stale => "stale",
                 crate::project_runtime::Built::Current => "current",
@@ -614,7 +615,7 @@ pub(crate) fn summary(s: &AppState) -> Value {
         "tools": tools_json(active),
         "surfaces": surfaces_json(active),
         "conflicts": active.conflicts(),
-        "engine": engine_json(&open.dir, active),
+        "engine": engine_json(s),
         "problems": active.problems,
         "issues": active.audit(project.plugin_records()),
         "choices": s.plugin_choices,
@@ -638,7 +639,7 @@ pub(crate) fn plugin_list(state: &SharedState) -> Result<Value, String> {
         "tools": tools_json(active),
         "surfaces": surfaces_json(active),
         "conflicts": active.conflicts(),
-        "engine": engine_json(&dir, active),
+        "engine": engine_json(&s),
         "problems": active.problems,
         "direct": plugins.plugins,
         "registries": plugins.registries,

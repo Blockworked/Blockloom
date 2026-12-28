@@ -99,15 +99,23 @@ package requires another review. Install the Android tools above. For a
 multiplayer build also install CMake 3.22 or newer and the libclang
 development files. On Ubuntu use `sudo apt install cmake libclang-dev`.
 
+For plugins that check project assets, open **Plugins** and choose
+**Build runtime** if prompted. Blockloom uses a matching desktop player
+to check the assets before export. The full editor includes a ready-made
+player for the bundled version of VOXEL.
+
 Build the APK or App Bundle as usual. Blockloom compiles the plugin into
-the player for each selected ABI. The installed editor uses its bundled
-Rust tools, engine sources and vendored dependencies offline. Use a
-matching source checkout if your plugin needs dependencies outside the
-kit. Allow extra time and disk space for each ABI on the first build.
+the player for each selected ABI. The full editor uses its bundled Rust
+tools, engine sources and vendored dependencies offline. If you only have
+a desktop player, install the full editor. For dependencies outside the
+kit, set `BLOCKLOOM_ENGINE_SOURCE` to a matching checkout before opening
+the editor. Allow extra time and disk space on the first build.
 
 Rebuild every player from the same project after changing the plugin or
-multiplayer settings. Host co-op from one of the players when using engine
-plugins. The stock dedicated server cannot load them.
+multiplayer settings. Host co-op from one of the players. For a plugin
+that supports headless simulation, you can also [host from a desktop
+export](multiplayer-lan.md#host-an-exported-game-without-a-window) with
+`--dedicated`. The stock dedicated server cannot load engine plugins.
 
 ## Sign and export
 
@@ -422,6 +430,14 @@ python3 scripts/test-android-export.py --shell target/release/blockloom-shell \
 The optional `--xr` check exports the 3D VR co-op sample as a Play bundle
 and a Quest APK. It checks the loader, permissions and signatures without
 installing either headset build.
+
+For an engine plugin test, add `--engine-kit /path/to/editor/engine`.
+Use the shell, kit and player archive from the same build. The test
+checks that a desktop-only install fails before signing. It then builds
+the VOXEL dock co-op sample offline with the full kit, compares the
+packaged world and both native players with the project, and launches
+the bundle if you passed `--device`. Allow space for two Cargo targets
+in the temporary folder.
 
 Package workflows build and index the Android players. To run the Linux
 signed export test in package CI, the repository owner can set the variable

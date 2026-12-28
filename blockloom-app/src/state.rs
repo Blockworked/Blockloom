@@ -41,6 +41,7 @@ pub(crate) struct OpenProject {
     /// What the project's locked plugins contribute, loaded when it opens
     /// and again after every package change.
     pub(crate) plugins: blockloom_plugin_host::active::ActivePlugins,
+    pub(crate) player_status: crate::project_runtime::stock::DisplayStatus,
     pub(crate) modules: crate::commands::plugins::Modules,
     pub(crate) script_statuses: std::collections::BTreeMap<String, ScriptStatus>,
     /// Undo, and what the disk and the frontend haven't seen yet.
@@ -71,6 +72,7 @@ impl OpenProject {
             attached,
             touched: AtomicU64::new(0),
             plugins,
+            player_status: Default::default(),
             modules: Default::default(),
             script_statuses: Default::default(),
             tracker,

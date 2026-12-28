@@ -50,8 +50,10 @@ input and removes the temporary profile on exit.
 Keep the complete project folder, including the sealed local plugin
 and `plugins.lock`. For a second desktop platform, open a copy in the
 matching editor on that platform. Sync, build the runtime and use
-Build game. On Android the editor needs the matching source checkout
-in `BLOCKLOOM_ENGINE_SOURCE` as well as the SDK, NDK and Rust target.
+Build game. For Android, use the full editor's engine kit or set
+`BLOCKLOOM_ENGINE_SOURCE` to the matching checkout. The desktop smoke
+fixture only ships a native player. Install the SDK, NDK and Rust target
+as described in [Build a custom player](../../../../docs/android-play.md#build-a-custom-player).
 Use one ABI per APK for this check.
 
 ```sh
