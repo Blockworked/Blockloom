@@ -666,7 +666,9 @@ fn engine_tables_from(engine: &Path, root: &Path) -> Result<String, String> {
         .lines()
         .position(|line| line.starts_with("[profile.") || line.starts_with("[patch"))
         .unwrap_or(usize::MAX);
-    let root = root.to_string_lossy();
+    // A Windows path can contain backslashes that start TOML escape sequences.
+    let quoted = serde_json::to_string(&root.to_string_lossy()).map_err(|e| e.to_string())?;
+    let root = &quoted[1..quoted.len() - 1];
     Ok(text
         .lines()
         .skip(start)
@@ -966,8 +968,13 @@ mod tests {
         assert!(manifest.contains("tally-engine = { path = \"/plugins/tally/engine\" }"));
         let root = engine.path().to_string_lossy();
         let near = relative(&dir, engine.path());
-        let near = near.to_string_lossy();
-        assert!(manifest.contains(&format!("foo = {{ path = \"{near}/vendor/foo\" }}")));
+        let parsed: toml::Table = toml::from_str(&manifest).unwrap();
+        assert_eq!(
+            parsed["patch"]["crates-io"]["foo"]["path"]
+                .as_str()
+                .unwrap(),
+            format!("{}/vendor/foo", near.display())
+        );
         assert!(manifest.contains("[profile.release]\nlto = true"));
         let config = author_config(&Engine {
             src: engine.path().to_path_buf(),
@@ -981,8 +988,36 @@ mod tests {
             rustc: None,
         })
         .unwrap();
-        assert!(config.contains(&format!("foo = {{ path = \"{root}/vendor/foo\" }}")));
+        let parsed: toml::Table = toml::from_str(&config).unwrap();
+        assert_eq!(
+            parsed["patch"]["crates-io"]["foo"]["path"]
+                .as_str()
+                .unwrap(),
+            format!("{root}/vendor/foo")
+        );
         assert!(!config.contains("[profile"));
+    }
+
+    #[test]
+    fn patch_paths_preserve_windows_separators() {
+        let engine = tempfile::tempdir().unwrap();
+        std::fs::write(
+            engine.path().join("Cargo.toml"),
+            r#"[patch.crates-io]
+foo = { path = "vendor/foo" }
+"#,
+        )
+        .unwrap();
+        for root in [r"..\..\..", r"C:\new tools\runtime"] {
+            let tables = engine_tables_from(engine.path(), Path::new(root)).unwrap();
+            let parsed: toml::Table = toml::from_str(&tables).unwrap();
+            assert_eq!(
+                parsed["patch"]["crates-io"]["foo"]["path"]
+                    .as_str()
+                    .unwrap(),
+                format!("{root}/vendor/foo")
+            );
+        }
     }
 
     #[test]

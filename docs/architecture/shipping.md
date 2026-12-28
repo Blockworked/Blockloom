@@ -14,7 +14,9 @@ Desktop projects with engine plugins build on the destination OS and
 architecture. To ship VOXEL on Windows x64, open the same project with
 its lockfile in the matching Windows x64 editor and build there. A
 different desktop target fails before packaging. The generic player
-lacks the native modules declared by the project.
+lacks the native modules declared by the project. The engine generator
+escapes patch paths for TOML so Windows separators survive in both
+the player manifest and the plugin author’s Cargo configuration.
 
 The optional Windows VOXEL check in Build artifacts stages a sealed
 adapter and player on a native x64 runner. It runs

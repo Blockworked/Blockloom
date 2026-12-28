@@ -44,6 +44,8 @@ jobs:
       - name: Build the shell and native player
         run: |
           cargo build --release --locked -p blockloom-app --bin blockloom-shell -p blockloom-plugin-host --bin blockloom-plugin-worker -p blockloom-runtime --bin blockloom-runtime
+      - name: Check generated engine manifests
+        run: cargo test --release --locked -p blockloom-app --lib -- project_runtime::tests::
       - name: Stage the sealed package and matching player
         run: |
           cargo test --release --locked -p blockloom-app --lib -- --ignored stage_development_player_for_installed_smoke --nocapture
