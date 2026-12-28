@@ -607,6 +607,13 @@ Pause log freezes the display while the game continues. Resume log
 shows the latest output. Run tests (Ctrl+F5) opens the log and runs
 the project's tests.
 
+During Play the open canvas outlines blocks in green as they run and in
+amber where a stack is waiting. A block that failed gets a red marker:
+hover it for the reason, or click it to open the run log's errors. The
+marker stays after Stop so you can fix the block. **Tools > Hide running
+blocks** turns this off. Problems lists failed blocks on any actor in the
+scene, and **Show block** opens the canvas on one.
+
 Problems (Ctrl+Shift+M) lists project errors and warnings. Select a
 problem to read the details, copy them or reveal the associated script
 when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate

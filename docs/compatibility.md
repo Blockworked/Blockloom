@@ -59,6 +59,10 @@ Android room opt-in in project loads. Rebuild the editor, player and any
 project runtime together. Older projects keep the headset's default rate
 and leave room access off. Performance readings stay on the local player.
 
+Editor protocol 46 lets the editor ask which blocks run, wait and fail
+(`WatchBlocks`, `Blocks`). Rebuild the editor and runtime together. Projects
+and built games don't change.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

@@ -39,6 +39,10 @@ pub enum Event {
     /// The run log alone, serialized as `{total, lines}` - a `say` in a loop
     /// would otherwise re-send the whole snapshot every frame.
     Log(Arc<str>),
+    /// What a run's blocks are doing, serialized as the snapshot's
+    /// `block_run`. Only the first snapshot carries that key: afterwards it
+    /// moves several times a second and comes this way alone.
+    Blocks(Arc<str>),
     /// The game window closed on its own.
     RuntimeClosed,
 }
@@ -82,9 +86,24 @@ impl AppHandle {
     /// Sends the window what changed since its last message. Call it under
     /// the state lock, so messages leave in the order they were made.
     pub(crate) fn publish(&self, s: &mut AppState) {
+        s.send_block_watch();
         if let Some(message) = stream::next_message(s) {
             self.send(Event::State(message.into()));
         }
+        self.publish_blocks(s);
+    }
+
+    /// Sends what the run's blocks are doing, if the window hasn't had it.
+    pub(crate) fn publish_blocks(&self, s: &mut AppState) {
+        let view = s.block_view();
+        if view == s.block_run_sent {
+            return;
+        }
+        match serde_json::to_string(&view) {
+            Ok(json) => self.send(Event::Blocks(json.into())),
+            Err(e) => tracing::warn!("Couldn't serialize what the blocks are doing: {e}"),
+        }
+        s.block_run_sent = view;
     }
 
     pub(crate) fn send(&self, event: Event) {
@@ -129,6 +148,9 @@ impl Backend {
             running: false,
             paused: false,
             status: None,
+            watch_blocks: false,
+            block_run: Default::default(),
+            block_run_sent: None,
             interface_edit: None,
             interface_design: None,
             interface_layout: None,

@@ -75,6 +75,7 @@ pub fn pump_editor(
                 | EditorMessage::Stop
                 | EditorMessage::Pause { .. }
                 | EditorMessage::Step
+                | EditorMessage::WatchBlocks(_)
                 | EditorMessage::Shutdown => following.editor(message.clone()),
                 EditorMessage::Workbench(cmd) => {
                     following.editor(message.clone());
@@ -351,6 +352,10 @@ pub fn pump_editor(
                 if let Some(scene) = scene.as_mut() {
                     scene.selected = actor;
                 }
+            }
+            EditorMessage::WatchBlocks(watch) => {
+                engine.vm.trace_blocks(watch.on, watch.actor.as_deref());
+                engine.block_watch = watch;
             }
             EditorMessage::FrameSelected => {
                 if let Some(scene) = scene.as_mut() {

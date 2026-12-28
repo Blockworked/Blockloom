@@ -350,6 +350,47 @@ and runs each language's template as a system; `set-systems` replaces
 the whole list after `validate`, which is also how a reorder or a toggle is
 saved. Both are on the MCP edit list, and `get_studio_state` reports the list.
 
+## Watching blocks run
+
+While a game plays, the open canvas outlines what its blocks are doing:
+
+- **Green** ran since the last report. A loop's body stays lit; a block that
+  ran once is lit for a fifth of a second.
+- **Amber** is holding a strand up: a `wait`, `wait until`, a glide or tween,
+  a call whose body is waiting, or wherever a paused world left the strand.
+- **A red marker** failed to evaluate. Hovering it gives the reason, clicking
+  it opens the run log on its errors. It stays after Stop, until the next Play.
+
+An actor's clones run its canvas, so they light it too. `vm/program.rs` keeps
+the authored block of every compiled step in `Program::sources` (and each
+strand's header in `Program::headers`), which is all a report needs.
+`vm/trace.rs` is the rest: `Vm::trace_blocks` turns it on for one actor's
+canvas, a step then sets one flag, and `Vm::take_block_report` turns the flags
+and the live strands into a `BlockReport`. Failures are followed for every
+actor and reported once per block and message. An error belongs to the step
+that was running when it was raised, so one inside a reporter's body goes on
+the block in there, and one in the arguments of its call goes on the caller.
+The step loop is compiled once with this and once without, so a game nobody
+watches pays nothing for it; `cargo bench -p blockloom-core --bench
+vm` times every case both ways.
+
+The editor asks with `EditorMessage::WatchBlocks` and hears back in
+`RuntimeMessage::Blocks`, at most five times a second and only on a change
+(`world::report_blocks`). The world that runs the VM answers: the integrated
+server's thread, or the drawing world when a run plays there. A LAN guest runs
+no blocks, so it has nothing to report. `AppState::send_block_watch` keeps the
+watched actor in step with the selection, and `block_run` in the state carries
+the result (`Event::Blocks` after the first snapshot). `watch_blocks on=true`
+turns it on from the shell. **Problems** lists every failed block in the open
+scene with **Show block**, whichever actor it is on.
+
+Editor Play always runs the VM, never compiled logic, so there is no compiled
+case: native logic only ships in a built game, which has no canvas to light
+and doesn't trace. What isn't a block's own evaluation isn't marked either: an
+effect the world turns down later (a sound file that is missing) is a line in
+the run log, as are script errors. The web Studio and the Qt editor don't show
+marks yet.
+
 ## Compiling the blocks
 
 `blockloom-core/src/codegen/` emits a project's blocks as Rust source: an

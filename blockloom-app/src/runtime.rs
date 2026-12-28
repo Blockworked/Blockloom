@@ -70,6 +70,8 @@ pub(crate) struct RuntimeHandle {
     pub(crate) in_view: bool,
     /// It was started to play on a VR headset.
     pub(crate) headset: bool,
+    /// Which canvas it was last asked to report the blocks of.
+    pub(crate) watching: blockloom_protocol::BlockWatch,
 }
 
 impl RuntimeHandle {
@@ -159,6 +161,7 @@ impl RuntimeHandle {
             mode,
             in_view,
             headset,
+            watching: Default::default(),
         })
     }
 
@@ -191,6 +194,7 @@ impl RuntimeHandle {
             mode,
             in_view: true,
             headset: false,
+            watching: Default::default(),
         })
     }
 
@@ -369,6 +373,11 @@ impl Backend {
                     return;
                 }
                 s.status = Some(status);
+            }
+            RuntimeMessage::Blocks(report) => {
+                s.block_run.take_report(report);
+                self.app.publish_blocks(&mut s);
+                return;
             }
             RuntimeMessage::Stopped => {
                 s.lan_session = None;
@@ -716,6 +725,7 @@ mod script_status_tests {
                 mode: Mode::TwoD,
                 in_view: true,
                 headset: false,
+                watching: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -788,6 +798,160 @@ mod script_status_tests {
 }
 
 #[cfg(test)]
+mod block_run_tests {
+    use super::*;
+    use blockloom_core::blocks::{Instruction, InstructionKind, Strand};
+    use blockloom_core::project::Project;
+    use blockloom_core::vm::{BlockFailure, BlockReport};
+    use blockloom_protocol::BlockWatch;
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    fn failure(actor: &str, block: &str, message: &str) -> BlockFailure {
+        BlockFailure {
+            actor: actor.to_string(),
+            block: block.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_run_reaches_the_window_and_only_failures_outlast_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let sent: Arc<Mutex<Vec<Value>>> = Default::default();
+        let sink = sent.clone();
+        let backend = Backend::start(crate::AppHandle::new(move |event| {
+            if let Event::Blocks(json) = event {
+                let value = serde_json::from_str(&json).unwrap();
+                sink.lock().unwrap().push(value);
+            }
+        }));
+        let mut project = Project::starter("Blocks", Mode::TwoD);
+        let first = project.actors[0].id.clone();
+        let second = project.actors[1].id.clone();
+        project.actors[1].graph.strands = vec![
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction {
+                        id: "bad".to_string(),
+                        kind: InstructionKind::StopTweens,
+                    },
+                ],
+            )
+            .into(),
+        ];
+        let (incoming, received) = channel();
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.open = Some(crate::state::OpenProject::new(
+                project,
+                temp.path().into(),
+                0,
+                false,
+                false,
+            ));
+            state.running = true;
+            state.runtime = Some(RuntimeHandle {
+                id: 77,
+                mode: Mode::TwoD,
+                in_view: true,
+                headset: false,
+                watching: Default::default(),
+                link: Link::Embedded {
+                    incoming,
+                    world: None,
+                },
+            });
+        }
+        let watches = || -> Vec<BlockWatch> {
+            received
+                .try_iter()
+                .filter_map(|message| match message {
+                    EditorMessage::WatchBlocks(watch) => Some(watch),
+                    _ => None,
+                })
+                .collect()
+        };
+        let select = |actor: &str| {
+            backend
+                .dispatch("select_actor", json!({"actorId": actor}))
+                .unwrap();
+        };
+
+        // Nothing is asked for until the editor wants it.
+        select(&first);
+        assert!(watches().is_empty());
+        backend
+            .dispatch("watch_blocks", json!({"on": true}))
+            .unwrap();
+        // Then the world follows the canvas that is on show.
+        select(&second);
+        select(&second);
+        let on = |actor: &str| BlockWatch {
+            on: true,
+            actor: Some(actor.to_string()),
+        };
+        assert_eq!(watches(), [on(&first), on(&second)]);
+
+        let report = |running: &[&str], failed: Vec<BlockFailure>| {
+            backend.on_runtime_message(
+                77,
+                RuntimeMessage::Blocks(BlockReport {
+                    actor: Some(second.clone()),
+                    running: running.iter().map(|id| id.to_string()).collect(),
+                    waiting: vec!["nap".to_string()],
+                    failed,
+                }),
+            )
+        };
+        report(&["bad"], vec![failure(&second, "bad", "division by zero")]);
+        report(&[], vec![failure(&second, "gone", "it was deleted")]);
+        let latest = || sent.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            latest(),
+            json!({
+                "actor": second,
+                "running": [],
+                "waiting": ["nap"],
+                "failed": {second.as_str(): {
+                    "bad": "division by zero",
+                    "gone": "it was deleted",
+                }},
+            })
+        );
+        backend.on_runtime_message(77, RuntimeMessage::Stopped);
+        assert_eq!(latest()["waiting"], json!([]));
+        assert_eq!(latest()["failed"][&second]["bad"], "division by zero");
+
+        // Problems points at the block, and forgets one that was deleted.
+        let problems = backend.dispatch("problems", json!({})).unwrap();
+        let blocks: Vec<&Value> = problems
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["source"] == "blocks")
+            .collect();
+        assert_eq!(blocks.len(), 1, "{problems}");
+        assert_eq!(blocks[0]["block"], json!({"actor": second, "id": "bad"}));
+        assert!(
+            blocks[0]["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("division by zero")
+        );
+
+        backend
+            .dispatch("watch_blocks", json!({"on": false}))
+            .unwrap();
+        assert_eq!(latest(), Value::Null);
+        assert_eq!(watches(), [BlockWatch::default()]);
+    }
+}
+
+#[cfg(test)]
 mod editor_phase4_tests {
     use super::*;
     use blockloom_core::{components::ActorComponent, project::Project};
@@ -810,6 +974,7 @@ mod editor_phase4_tests {
                 mode: Mode::TwoD,
                 in_view: true,
                 headset: false,
+                watching: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,

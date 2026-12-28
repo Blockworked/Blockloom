@@ -19,6 +19,12 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
+`src/block_run.rs` draws a playing game's blocks on the open canvas with
+Blockstitch's run marks (see Watching blocks run in
+[Blocks and scripts](blocks-and-scripts.md)). Its messages update the canvas
+alone, not the rest of the window. Tools > Hide running blocks turns it off
+and is remembered in `<data dir>/editor-running-blocks`.
+
 The bottom Git tab and Version control command share a tray host with
 Problems. The Git view in `src/problems/git.rs` owns file selections,
 branch controls, remote confirmations and merge choices. Its Log draws

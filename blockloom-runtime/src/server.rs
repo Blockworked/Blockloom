@@ -1080,6 +1080,7 @@ fn serve_again(world: &mut World) {
     server.editor(EditorMessage::Plugins {
         loadout: engine.plugins.loadout.clone(),
     });
+    server.editor(EditorMessage::WatchBlocks(engine.block_watch.clone()));
     if engine.save_branch.is_some() {
         server.editor(EditorMessage::Workbench(
             blockloom_protocol::WorkbenchCommand::SetSaveBranch {

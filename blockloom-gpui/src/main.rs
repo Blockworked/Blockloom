@@ -7,6 +7,7 @@ mod actor;
 mod app_settings;
 mod assets;
 mod backend;
+mod block_run;
 mod build_game;
 mod commands;
 mod devices;
@@ -95,6 +96,8 @@ struct Editor {
     /// Share for editing was asked for: show the invite when it arrives.
     pending_invite: bool,
     dirty: updates::Dirty,
+    /// A block to show once its actor's canvas is open: the actor, then it.
+    reveal: Option<(String, String)>,
     editor_3d: bool,
     plugins: palette::Plugins,
     asset_choices: Option<Task<()>>,
@@ -151,13 +154,19 @@ impl Editor {
                             reply.error.is_some() || this.can_paste != reply.can_paste;
                         let check_project = this
                             .panel_visible_anywhere(&workspace::PanelId::Problems)
-                            && reply.messages.iter().any(|m| {
-                                matches!(m, updates::Message::Full(_) | updates::Message::Patch(_))
+                            && reply.messages.iter().any(|m| match m {
+                                updates::Message::Full(_) | updates::Message::Patch(_) => true,
+                                updates::Message::Blocks(run) => {
+                                    run["failed"] != this.state["block_run"]["failed"]
+                                }
+                                _ => false,
                             });
                         for message in reply.messages {
                             refresh |= !matches!(
                                 message,
-                                updates::Message::Log(_) | updates::Message::Status(_)
+                                updates::Message::Log(_)
+                                    | updates::Message::Status(_)
+                                    | updates::Message::Blocks(_)
                             );
                             if let updates::Message::Status(next) = &message {
                                 let old = &this.state["status"];
@@ -194,6 +203,9 @@ impl Editor {
                             && let Some(log) = &this.run_log
                         {
                             log.update(cx, |log, cx| log.sync(&this.state, cx));
+                        }
+                        if std::mem::take(&mut this.dirty.blocks) {
+                            this.sync_block_run(cx);
                         }
                         if std::mem::take(&mut this.dirty.status)
                             && this.panel_visible_anywhere(&workspace::PanelId::Profiler)
@@ -396,6 +408,7 @@ impl Editor {
             checkout_pending: None,
             pending_invite: false,
             dirty: Default::default(),
+            reveal: None,
             editor_3d: false,
             plugins: Default::default(),
             asset_choices: None,
@@ -570,6 +583,10 @@ impl Editor {
                 ) {
                     return;
                 }
+                if let CanvasEvent::MarkClicked(_) = event {
+                    this.show_errors(window, cx);
+                    return;
+                }
                 if this.canvas_dialog(event, window, cx) {
                     return;
                 }
@@ -698,21 +715,26 @@ impl Editor {
             return panel.clone();
         }
         let panel = cx.new(|cx| Problems::new(self.kit.clone(), false, window, cx));
-        cx.subscribe_in(&panel, window, |this, source, event: &Action, _, cx| {
-            if this.problems.as_ref() != Some(source) {
-                return;
-            }
-            match event {
-                Action::Refresh => {
-                    this.problems_refresh = None;
-                    this.refresh_problems(cx);
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, source, event: &Action, window, cx| {
+                if this.problems.as_ref() != Some(source) {
+                    return;
                 }
-                Action::Reveal(path) => {
-                    this.request("open_asset_location", json!({"path":path}), cx)
+                match event {
+                    Action::Refresh => {
+                        this.problems_refresh = None;
+                        this.refresh_problems(cx);
+                    }
+                    Action::Reveal(path) => {
+                        this.request("open_asset_location", json!({"path":path}), cx)
+                    }
+                    Action::Block(actor, block) => this.show_block(actor, block, window, cx),
+                    Action::Git(_) | Action::Initialize(_) => {}
                 }
-                Action::Git(_) | Action::Initialize(_) => {}
-            }
-        })
+            },
+        )
         .detach();
         self.problems = Some(panel.clone());
         self.refresh_problems(cx);
@@ -769,6 +791,7 @@ impl Editor {
                     Action::Reveal(path) => {
                         this.request("open_asset_location", json!({"path":path}), cx)
                     }
+                    Action::Block(actor, block) => this.show_block(actor, block, window, cx),
                 }
             },
         )
@@ -1055,6 +1078,7 @@ impl Render for Editor {
         if sync_canvas {
             self.dirty.canvas = false;
             self.sync_actor(window, cx);
+            self.sync_block_run(cx);
         }
         if std::mem::take(&mut self.dirty.game)
             && let Some(game) = &self.game

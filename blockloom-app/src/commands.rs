@@ -3024,6 +3024,7 @@ pub(crate) fn run_project(
         s.headset = None;
     }
     if s.runtime.is_none() {
+        s.block_run = Default::default();
         s.runtime = Some(RuntimeHandle::spawn(
             project.world.mode,
             backend.clone(),
@@ -3035,6 +3036,9 @@ pub(crate) fn run_project(
         greet(&mut s);
     }
 
+    // Before Start, so a failure in the first tick is heard too.
+    s.block_run.failed.clear();
+    s.send_block_watch();
     let Some(runtime) = s.runtime.as_mut() else {
         return Err("The game isn't running: press Play first".to_string());
     };
@@ -3235,6 +3239,14 @@ pub(crate) fn set_scene_view(
     {
         s.runtime = None;
     }
+    Ok(())
+}
+
+/// Shows what a run's blocks are doing on the open canvas, or stops.
+pub(crate) fn watch_blocks(state: &SharedState, app: &AppHandle, on: bool) -> Result<(), String> {
+    let mut s = lock(state)?;
+    s.watch_blocks = on;
+    app.publish(&mut s);
     Ok(())
 }
 

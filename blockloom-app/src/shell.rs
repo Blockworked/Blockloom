@@ -3482,6 +3482,17 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "watch-blocks",
+        cmd: "watch_blocks",
+        aliases: &["watch_blocks"],
+        summary: "Follow what the blocks do in Play: state's `block_run` lists the blocks running and waiting on the selected actor's canvas, and every block that failed with its message, by actor.",
+        args: &[ArgSpec {
+            name: "on",
+            ty: "bool",
+            required: true,
+        }],
+    },
+    CommandSpec {
         name: "frame-selected",
         cmd: "frame_selected",
         aliases: &["frame_selected", "frame"],

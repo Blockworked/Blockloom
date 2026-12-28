@@ -1366,6 +1366,7 @@ impl Backend {
                 state,
                 arg::<blockloom_protocol::SceneView>(&args, "view")?,
             )?),
+            "watch_blocks" => to_json(commands::watch_blocks(state, app, arg(&args, "on")?)?),
             "frame_selected" => to_json(commands::frame_selected(state)?),
             "capture_exr" => to_json(commands::capture_exr(state)?),
             "bake_probes" => to_json(commands::bake_probes(

@@ -108,7 +108,8 @@ std::thread_local! {
 
 /// Marks this thread as an integrated server's. Its client applies the same
 /// effects and tells the editor about them, so the server only reports what
-/// no client sees: the LAN session, scripts and fatal errors.
+/// no client sees: the LAN session, scripts, what the blocks are doing and
+/// fatal errors.
 pub fn mark_server_thread() {
     SERVER_THREAD.with(|s| s.set(true));
 }
@@ -126,6 +127,7 @@ pub fn send(message: &RuntimeMessage) {
                 | RuntimeMessage::Fatal { .. }
                 | RuntimeMessage::PluginDiagnostics { .. }
                 | RuntimeMessage::Workbench(_)
+                | RuntimeMessage::Blocks(_)
         )
     {
         return;

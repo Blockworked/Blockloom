@@ -248,7 +248,8 @@ impl qobject::AppBridge {
             Event::Log(json) => {
                 post_latest(&log, &sink_thread, json.to_string(), apply_log);
             }
-            Event::RuntimeClosed => {}
+            // This editor never asks for `watch_blocks`.
+            Event::Blocks(_) | Event::RuntimeClosed => {}
         });
         let backend = match crate::game_view::host() {
             Some(host) => Backend::start_embedded(handle, host),

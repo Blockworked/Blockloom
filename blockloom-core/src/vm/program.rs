@@ -671,6 +671,62 @@ pub struct Program {
     pub entries: Vec<Entry>,
     /// Custom block id -> where its body starts.
     pub blocks: HashMap<String, usize>,
+    /// The authored block each step came from, by step index. The `End`
+    /// closing a strand has none.
+    pub sources: Vec<Option<Rc<str>>>,
+    /// Each strand's header block with the step its body starts at, in step
+    /// order.
+    pub headers: Vec<(usize, Rc<str>)>,
+}
+
+impl Program {
+    /// The authored block step `pc` belongs to.
+    pub fn source(&self, pc: usize) -> Option<&Rc<str>> {
+        self.sources.get(pc)?.as_ref()
+    }
+
+    /// The header block of the strand whose body starts at `pc`.
+    pub fn header(&self, pc: usize) -> Option<&Rc<str>> {
+        let at = self
+            .headers
+            .binary_search_by_key(&pc, |(start, _)| *start)
+            .ok()?;
+        Some(&self.headers[at].1)
+    }
+}
+
+/// The steps being emitted, each with the authored block it came from: the
+/// innermost one open when it was pushed.
+#[derive(Default)]
+struct Emitted {
+    steps: Vec<Step>,
+    sources: Vec<Option<Rc<str>>>,
+    open: Vec<Rc<str>>,
+}
+
+impl Emitted {
+    fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    fn push(&mut self, step: Step) {
+        self.steps.push(step);
+        self.sources.push(self.open.last().cloned());
+    }
+}
+
+impl std::ops::Index<usize> for Emitted {
+    type Output = Step;
+
+    fn index(&self, pc: usize) -> &Step {
+        &self.steps[pc]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Emitted {
+    fn index_mut(&mut self, pc: usize) -> &mut Step {
+        &mut self.steps[pc]
+    }
 }
 
 /// Compiles every strand on `graph`. A strand with no header block is inert -
@@ -684,6 +740,7 @@ pub fn compile(graph: &ActorGraph) -> Program {
 
 fn compile_graph(graph: &ActorGraph) -> Program {
     let mut program = Program::default();
+    let mut steps = Emitted::default();
     for strand in &graph.strands {
         let Some(header) = strand.instructions.first() else {
             continue;
@@ -763,9 +820,10 @@ fn compile_graph(graph: &ActorGraph) -> Program {
             // Not a header at all: a loose stack nothing can start.
             _ => continue,
         };
-        let pc = program.steps.len();
-        emit_body(&mut program.steps, strand.instructions.iter().skip(1));
-        program.steps.push(Step::End);
+        let pc = steps.len();
+        emit_body(&mut steps, strand.instructions.iter().skip(1));
+        steps.push(Step::End);
+        program.headers.push((pc, header.id.as_str().into()));
         match (&header.kind, trigger) {
             (InstructionKind::BlockHeader { block_id }, _) => {
                 program.blocks.insert(block_id.clone(), pc);
@@ -775,7 +833,7 @@ fn compile_graph(graph: &ActorGraph) -> Program {
                     .block_def(block_id)
                     .map(|def| def.branch_names().collect())
                     .unwrap_or_default();
-                for step in &mut program.steps[pc..] {
+                for step in &mut steps.steps[pc..] {
                     if let Step::RunBranch { name, index } = step {
                         *index = names.iter().position(|n| n == name);
                     }
@@ -789,6 +847,8 @@ fn compile_graph(graph: &ActorGraph) -> Program {
             (_, None) => {}
         }
     }
+    program.steps = steps.steps;
+    program.sources = steps.sources;
     // A reporter that waits suspends its caller, so its calls become `Invoke`
     // steps with the value in a temp slot - the same program both halves run.
     let bounds: HashMap<String, usize> = graph
@@ -800,9 +860,11 @@ fn compile_graph(graph: &ActorGraph) -> Program {
     program
 }
 
-fn emit_body<'a>(steps: &mut Vec<Step>, body: impl IntoIterator<Item = &'a Instruction>) {
+fn emit_body<'a>(steps: &mut Emitted, body: impl IntoIterator<Item = &'a Instruction>) {
     for instruction in body {
+        steps.open.push(instruction.id.as_str().into());
         emit(steps, &instruction.kind);
+        steps.open.pop();
     }
 }
 
@@ -1793,7 +1855,9 @@ fn lift_suspendable_calls(program: &mut Program, bounds: &HashMap<String, usize>
     }
     let remap = |old: usize| -> usize { *mapping.get(&old).unwrap_or(&old) };
     let mut steps = Vec::with_capacity(next);
-    for group in expanded {
+    let mut sources = Vec::with_capacity(next);
+    for (group, source) in expanded.into_iter().zip(&program.sources) {
+        sources.extend(std::iter::repeat_n(source.clone(), group.len()));
         for step in group {
             steps.push(match step {
                 Step::Jump { to } => Step::Jump { to: remap(to) },
@@ -1838,10 +1902,14 @@ fn lift_suspendable_calls(program: &mut Program, bounds: &HashMap<String, usize>
     for start in program.blocks.values_mut() {
         *start = remap(*start);
     }
+    for (start, _) in &mut program.headers {
+        *start = remap(*start);
+    }
     program.steps = steps;
+    program.sources = sources;
 }
 
-fn emit(steps: &mut Vec<Step>, kind: &InstructionKind) {
+fn emit(steps: &mut Emitted, kind: &InstructionKind) {
     if !PLACING.get() {
         return emit_kind(steps, kind);
     }
@@ -1893,7 +1961,7 @@ fn has_reporter_branches(value: &Value) -> bool {
     }
 }
 
-fn place_reporter_branches(steps: &mut Vec<Step>, value: &mut Value) {
+fn place_reporter_branches(steps: &mut Emitted, value: &mut Value) {
     match value {
         Value::Call { args, branches, .. } => {
             for arg in args {
@@ -1937,7 +2005,7 @@ fn branch_starts(branches: &[Vec<serde_json::Value>]) -> Option<Vec<usize>> {
         .collect()
 }
 
-fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
+fn emit_kind(steps: &mut Emitted, kind: &InstructionKind) {
     use InstructionKind as K;
     match kind {
         // Headers only ever appear at index 0 of a strand, which the caller
@@ -2931,7 +2999,7 @@ fn show(
 /// A call with branches: the call, a jump past the bodies, then each body
 /// ending in `BranchEnd`. The bodies sit in the caller's region, which is
 /// whose parameters they read.
-fn emit_branch_call(steps: &mut Vec<Step>, block_id: &str, args: &[Value], branches: &[Body]) {
+fn emit_branch_call(steps: &mut Emitted, block_id: &str, args: &[Value], branches: &[Body]) {
     let call = steps.len();
     steps.push(Step::Call {
         block_id: block_id.to_string(),
@@ -2953,7 +3021,7 @@ fn emit_branch_call(steps: &mut Vec<Step>, block_id: &str, args: &[Value], branc
     }
 }
 
-fn emit_loop(steps: &mut Vec<Step>, kind: LoopKind, body: &Body) {
+fn emit_loop(steps: &mut Emitted, kind: LoopKind, body: &Body) {
     let begin = steps.len();
     steps.push(Step::LoopBegin {
         kind: kind.clone(),

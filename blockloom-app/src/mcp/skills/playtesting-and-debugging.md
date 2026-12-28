@@ -4,7 +4,7 @@ Use the loop: check problems, run tests or Play, read the console, stop, fix, re
 
 ## Before running
 
-- `get_problems` lists blockers and warnings across plugins, scripts, imports, assets and screens. Errors stop Play and Build; warnings will surprise later.
+- `get_problems` lists blockers and warnings across plugins, scripts, imports, assets and screens, plus blocks that failed in the last run while the editor shows running blocks. A failed block comes with its actor and block id. Errors stop Play and Build; warnings will surprise later.
 - `get_studio_state` tells you whether the game is already running or paused.
 
 ## Headless tests

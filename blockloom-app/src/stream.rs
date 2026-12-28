@@ -59,6 +59,10 @@ pub(crate) fn next_message(s: &mut AppState) -> Option<String> {
         }
     };
     let first = publisher.fields.is_empty();
+    if !first {
+        // `Event::Blocks` keeps the window current from here on.
+        fields.remove("block_run");
+    }
     // Live log events bypass this snapshot. A clear can return to the last
     // published empty array even though the window now has lines.
     let log_changed = publisher.fields.get("log_total") != Some(&s.log_total.to_string());

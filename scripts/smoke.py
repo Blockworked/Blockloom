@@ -179,6 +179,48 @@ def flow_scripted(shell, work, mode, env, args):
     shell.run("close-project")
 
 
+def flow_blocks(shell, work, env, args):
+    """What a run's blocks are doing, as the editor's canvas shows it: one that
+    runs every tick, one that waits and one that fails with its reason."""
+    shell.run(f'create-project name="Smoke blocks" location="{work}" mode=TwoD')
+    actor = actors(shell.run("add-actor shape=Rect name=Busy")["state"])[-1]["id"]
+    number = lambda n: {"kind": "Number", "value": n}
+    zero = {"kind": "Op", "op": "Div", "args": [number(1), number(0)]}
+    loop = {"id": "loop", "type": "Forever", "body": [{"id": "step", "type": "Move", "steps": number(1)}]}
+    for x, blocks in (
+        (0, [loop]),
+        (400, [{"id": "bad", "type": "Move", "steps": zero}, {"id": "nap", "type": "Wait", "duration": number(600)}]),
+    ):
+        hat = json.dumps({"id": f"hat{x}", "type": "WhenStarted"})
+        strand = shell.run(f"add-strand x={x} y=0 instruction={hat}")["result"]
+        for index, block in enumerate(blocks, 1):
+            path = json.dumps([{"index": index}])
+            shell.run(f"add-instruction strandId={strand} path={path} instruction={json.dumps(block)}")
+    shell.run("watch-blocks on=true")
+    shell.run("run-project")
+    want = {"running": ["loop", "step"], "waiting": ["nap"], "failed": {actor: {"bad": "division by zero"}}}
+    seen, deadline = None, time.monotonic() + args.timeout
+    while time.monotonic() < deadline:
+        seen = shell.run("sync-status")["state"].get("block_run") or {}
+        if {key: seen.get(key) for key in want} == want:
+            break
+        time.sleep(0.05)
+    else:
+        raise Failed(f"the blocks never read as {want}: {seen}")
+    # Pausing holds the loop where it stands, once what ran just before it
+    # has been told.
+    shell.run("pause-project paused=true")
+    held, deadline = seen, time.monotonic() + 20
+    while (held["running"] or held["waiting"] != ["loop", "nap"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        held = shell.run("sync-status")["state"]["block_run"]
+    check(held["waiting"] == ["loop", "nap"] and not held["running"], f"a paused run read {held}")
+    shell.run("stop-project")
+    after = shell.run("sync-status")["state"]["block_run"]
+    check(not after["waiting"] and after["failed"] == want["failed"], f"after Stop it read {after}")
+    shell.run("close-project")
+
+
 def flow_lan(shell, work, env, args):
     """The LAN co-op template hosted from the shell's runtime, and its built
     player joining it as player 2 over loopback."""
@@ -235,6 +277,7 @@ FLOWS = {
     "playground-3d": lambda s, w, e, a: flow_playground(s, w, "ThreeD", e, a),
     "playground-2d": lambda s, w, e, a: flow_playground(s, w, "TwoD", e, a),
     "scripted-3d": lambda s, w, e, a: flow_scripted(s, w, "ThreeD", e, a),
+    "blocks": flow_blocks,
     "lan": flow_lan,
 }
 

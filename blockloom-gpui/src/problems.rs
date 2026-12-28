@@ -12,6 +12,8 @@ pub(super) enum Action {
     Initialize(Option<&'static str>),
     Git(Value),
     Reveal(String),
+    /// An actor and the block on its canvas to show.
+    Block(String, String),
 }
 
 #[derive(serde::Deserialize, PartialEq)]
@@ -21,6 +23,14 @@ struct Problem {
     message: String,
     path: Option<String>,
     line: Option<u32>,
+    #[serde(default)]
+    block: Option<BlockAt>,
+}
+
+#[derive(serde::Deserialize, PartialEq)]
+struct BlockAt {
+    actor: String,
+    id: String,
 }
 
 impl Problem {
@@ -29,6 +39,7 @@ impl Problem {
             "project" => "Project",
             "plugins" => "Plugins",
             "scripts" => "Script",
+            "blocks" => "Block",
             "imports" => "Import",
             "assets" => "Asset",
             "screens" => "Screen",
@@ -317,6 +328,16 @@ impl Problems {
                 row.child(self.button("Show file").child("Show file").on_click(
                     cx.listener(move |_, _, _, cx| cx.emit(Action::Reveal(path.clone()))),
                 ))
+            })
+            .when_some(problem.block.as_ref(), |row, at| {
+                let (actor, block) = (at.actor.clone(), at.id.clone());
+                row.child(
+                    self.button("Show block")
+                        .child("Show block")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(Action::Block(actor.clone(), block.clone()));
+                        })),
+                )
             })
             .child(self.button("Copy").child("Copy").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));

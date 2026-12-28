@@ -197,7 +197,12 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 .in_set(SimStep::Sample),
             plugins::stage(Stage::Input).in_set(SimStep::PluginInput),
             plugins::stage(Stage::PreSimulation).in_set(SimStep::PluginPreSimulation),
-            world::step_vm.in_set(SimStep::Vm),
+            (
+                world::step_vm,
+                world::report_blocks.run_if(crate::bridge::editor_attached),
+            )
+                .chain()
+                .in_set(SimStep::Vm),
             (
                 (world::step_scripts, ai::tick)
                     .chain()

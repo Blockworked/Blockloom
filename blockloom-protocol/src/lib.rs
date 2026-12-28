@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -267,6 +267,8 @@ pub enum EditorMessage {
         #[serde(default)]
         actor: Option<String>,
     },
+    /// Which canvas the editor shows blocks running on, if any.
+    WatchBlocks(BlockWatch),
     /// Points the scene view's camera at the selected actor.
     FrameSelected,
     /// Saves the world camera's next frame, linear and before tonemapping,
@@ -293,6 +295,17 @@ pub enum EditorMessage {
     Workbench(WorkbenchCommand),
     /// Close the window and exit.
     Shutdown,
+}
+
+/// What the editor wants to hear about a run's blocks. Off, the default,
+/// asks for nothing and costs the game nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlockWatch {
+    pub on: bool,
+    /// The authored actor whose canvas is on show. Failures are reported for
+    /// every actor, and without one here nothing else is.
+    pub actor: Option<String>,
 }
 
 /// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
@@ -435,6 +448,9 @@ pub enum RuntimeMessage {
     /// Where everything is, a few times a second - what the editor's actor
     /// inspector and variable watchers display while a project runs.
     Status(Status),
+    /// What the blocks have done since the last one of these, sent when that
+    /// changes and at most five times a second while [`BlockWatch`] is on.
+    Blocks(blockloom_core::vm::BlockReport),
     /// The play session ended through Stop or a `stop all` block.
     Stopped,
     /// The preview sidecar is serving MJPEG on this loopback port. The

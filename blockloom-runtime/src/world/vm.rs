@@ -156,6 +156,36 @@ pub fn step_vm(
     // click, collision, and broadcast events until Stop or `stop all` ends it.
 }
 
+/// Seconds between reports of what the blocks are doing, which is also how
+/// long a block that ran once stays lit.
+const BLOCK_REPORT_EVERY: f64 = 0.2;
+
+/// Tells the editor which blocks ran, wait and failed since it last heard,
+/// from the world that runs them.
+pub fn report_blocks(
+    mut engine: NonSendMut<Engine>,
+    real: Res<Time<Real>>,
+    mut last: Local<(f64, blockloom_core::vm::BlockReport)>,
+) {
+    let now = real.elapsed_secs_f64();
+    if !engine.authority || now < last.0 {
+        return;
+    }
+    last.0 = now + BLOCK_REPORT_EVERY;
+    let Some(mut report) = engine.vm.take_block_report() else {
+        last.1 = Default::default();
+        return;
+    };
+    // Failures are only ever news, so they don't count as the state it left.
+    let failed = std::mem::take(&mut report.failed);
+    if failed.is_empty() && report == last.1 {
+        return;
+    }
+    last.1 = report.clone();
+    report.failed = failed;
+    bridge::send(&RuntimeMessage::Blocks(report));
+}
+
 /// Applies the effects the engine itself answers, whoever asked: the block
 /// VM, scripts and Rust systems all come through here, so a plugin call or a
 /// save slot switch from a script does what the same block does. Says and
