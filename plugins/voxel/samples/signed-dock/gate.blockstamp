@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "size": [1, 5, 5],
+  "pivot": [0, 0, 2],
+  "palette": {
+    "states": {
+      "1": {"block": "corner", "properties": {"facing": "north"}, "model": "dock:corner north"},
+      "2": {"block": "corner", "properties": {"facing": "south"}, "model": "dock:corner south"},
+      "3": {"block": "glow", "properties": {}, "model": "cube"},
+      "4": {"block": "roof", "properties": {"facing": "north"}, "model": "dock:roof north"},
+      "5": {"block": "roof", "properties": {"facing": "south"}, "model": "dock:roof south"},
+      "6": {"block": "stone", "properties": {}, "model": "cube"},
+      "7": {"block": "wood", "properties": {}, "model": "cube"}
+    },
+    "solids": {
+      "dock:corner": {
+        "id": "dock:corner",
+        "revision": 1,
+        "primitive": {"boxes": [
+          [[0, 0, 0], [8, 2, 8]],
+          [[0, 2, 6], [8, 8, 8]],
+          [[0, 2, 0], [2, 8, 6]]
+        ]}
+      },
+      "dock:roof": {"id": "dock:roof", "revision": 1, "primitive": "wedge"}
+    }
+  },
+  "place": [
+    {"at": [0, 0, 0], "slot": 6},
+    {"at": [0, 0, 4], "slot": 6},
+    {"at": [0, 1, 0], "slot": 7},
+    {"at": [0, 1, 4], "slot": 7},
+    {"at": [0, 2, 0], "slot": 7},
+    {"at": [0, 2, 4], "slot": 7},
+    {"at": [0, 3, 0], "slot": 1},
+    {"at": [0, 3, 1], "slot": 7},
+    {"at": [0, 3, 2], "slot": 7},
+    {"at": [0, 3, 3], "slot": 7},
+    {"at": [0, 3, 4], "slot": 2},
+    {"at": [0, 4, 1], "slot": 5},
+    {"at": [0, 4, 2], "slot": 3},
+    {"at": [0, 4, 3], "slot": 4}
+  ],
+  "clear": [
+    [0, 0, 1], [0, 0, 2], [0, 0, 3],
+    [0, 1, 1], [0, 1, 2], [0, 1, 3],
+    [0, 2, 1], [0, 2, 2], [0, 2, 3]
+  ]
+}

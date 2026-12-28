@@ -1,13 +1,17 @@
 //! Bounded connectivity and conservative support across page borders.
-use crate::{Grid, Shape, Surface, World, grid, mesher, serde_value, smooth};
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBody, MeshData};
+use crate::{Grid, Surface, World, grid, mesher, rigid};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBody, MeshMember};
 use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 
+pub(crate) const ID_LIMIT: u64 = 1_000_000_000;
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Fragment {
     pub id: u64,
+    #[serde(default = "initial_revision", skip_serializing_if = "is_initial")]
+    pub shape_revision: u64,
     pub grid: grid::Snapshot,
     pub origin: [f32; 3],
     pub rotation: [f32; 4],
@@ -16,144 +20,76 @@ pub struct Fragment {
     pub angular_velocity: [f32; 3],
 }
 
+fn initial_revision() -> u64 {
+    1
+}
+fn is_initial(value: &u64) -> bool {
+    *value == 1
+}
+
 pub fn name(id: u64) -> String {
     format!("fragment/{id}")
 }
 
-/// A small grid's whole surface as one mesh in its own frame, with the
-/// average glow and the mass its materials weigh.
+/// Flattened preview for callers with a single untextured material.
 pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, f32) {
-    surface_with(world, grid, None)
-}
-
-pub(crate) fn surface_with(
-    world: &World,
-    grid: &Grid,
-    array: Option<&[String]>,
-) -> (mesher::Group, Option<[f32; 3]>, f32) {
-    let mut merged = mesher::Group::default();
-    let mut emission = [0.0f32; 3];
-    let mut glowing = 0usize;
-    let mut mass = 0.0;
-    for (cell, m) in grid.solid_cells() {
-        if m == 0 {
-            continue;
-        }
-        let volume = match grid.shape_at(cell) {
-            Shape::Cube => 1.0,
-            Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
-            Shape::Post => 0.25,
-            Shape::Stair(_) => 0.75,
-            Shape::Carved => grid.filled_fraction(cell),
-        };
-        let density = world
-            .settings
-            .palette_density
-            .get(m as usize - 1)
-            .copied()
-            .unwrap_or(1000.0);
-        mass += density as f32 * volume * world.voxel.powi(3);
-    }
-    for [x, y, z] in grid.section_addresses() {
-        let groups = match world.surface {
-            Surface::Cubes if array.is_some() => {
-                let textured = mesher::mesh_region_with(
-                    grid,
-                    &world.palette,
-                    Some(&world.registry),
-                    mesher::Shading {
-                        array,
-                        ..Default::default()
-                    },
-                    [x, y, z].map(|n| n * grid::SECTION),
-                    [grid::SECTION; 3],
-                    world.voxel,
-                );
-                // A body is one draw. Fall back as a whole if a face lacks a layer.
-                if textured
-                    .keys()
-                    .any(|(_, t)| t.as_deref() != Some(mesher::ARRAY))
-                {
-                    return surface(world, grid);
-                }
-                textured
-                    .into_iter()
-                    .map(|((glow, _), group)| (glow, group))
-                    .collect()
+    let (mass, _) = rigid::mass_and_center(world, grid, [0.; 3]);
+    let Ok(surface) = rigid::surface(world, grid, [0.; 3]) else {
+        return (Default::default(), None, mass);
+    };
+    let mut geometry = surface.geometry;
+    geometry.uvs.clear();
+    geometry.texture = None;
+    geometry.layers.clear();
+    geometry.tile_texture = false;
+    let mut emission = [0.; 3];
+    let mut glowing = false;
+    let count = geometry.positions.len() / 3;
+    for group in surface.materials {
+        if let Some(rgb) = group.emission {
+            glowing = true;
+            for a in 0..3 {
+                emission[a] += rgb[a] * group.vertices as f32 / count as f32;
             }
-            Surface::Cubes => mesher::mesh_chunk(grid, &world.palette, [x, y, z], world.voxel),
-            Surface::Smooth => smooth::mesh_chunk(grid, &world.palette, [x, y, z], world.voxel),
-        };
-        for (glow, group) in groups {
-            let base = merged.positions.len() as u32 / 3;
-            for p in group.positions.as_chunks::<3>().0 {
-                merged.positions.extend([
-                    p[0] + (x * grid::SECTION) as f32 * world.voxel,
-                    p[1] + (y * grid::SECTION) as f32 * world.voxel,
-                    p[2] + (z * grid::SECTION) as f32 * world.voxel,
-                ]);
-            }
-            if let Some(m) = glow
-                && let Some(look) = world.palette.get(m)
-            {
-                for (a, color) in look.color.iter().enumerate() {
-                    emission[a] += color * look.emission * group.normals.len() as f32 / 3.0;
-                }
-                glowing += group.normals.len() / 3;
-            }
-            merged.normals.extend(group.normals);
-            merged.colors.extend(group.colors);
-            merged.uvs.extend(group.uvs);
-            merged.layers.extend(group.layers);
-            merged
-                .indices
-                .extend(group.indices.iter().map(|i| i + base));
         }
     }
-    let count = merged.positions.len() / 3;
-    if glowing > 0 {
-        emission = emission.map(|v| v / count as f32);
-    }
-    (merged, (glowing > 0).then_some(emission), mass)
+    (geometry, glowing.then_some(emission), mass)
 }
 
 impl Fragment {
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
-        let grid = Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)?;
-        let (merged, emission, mass) = surface(world, &grid);
-        let data = MeshData {
-            name: name(self.id),
-            positions: merged.positions,
-            normals: merged.normals,
-            colors: merged.colors,
-            indices: merged.indices,
-            origin: self.origin,
-            emission,
-            roughness: 0.9,
-            transition_ms: 0,
-            collider: true,
-            collider_kind: ColliderKind::ConvexHull,
-            collider_boxes: Vec::new(),
-            member: None,
-            blend: Default::default(),
-            texture_layers: Vec::new(),
-            layers: Vec::new(),
-            gpu: None,
-            uvs: Vec::new(),
-            texture: None,
-            body: Some(MeshBody {
+        let grid = Grid::restore_for(self.grid.clone(), world).map_err(Error::new)?;
+        let (mass, center) = rigid::mass_and_center(world, &grid, [0.; 3]);
+        let compound = world.surface == Surface::Cubes
+            && (grid.solid_count() != 1
+                || !grid.plain_cubes()
+                || grid.has_contents()
+                || rigid::separate_collider(world, &grid));
+        rigid::effect(
+            world,
+            &grid,
+            name(self.id),
+            self.origin,
+            MeshMember {
+                incarnation: 1,
+                shape_revision: self.shape_revision,
+                center_of_mass: center.filter(|_| world.surface == Surface::Cubes),
+                grid_origin: [0.; 3],
+                sockets: Default::default(),
+            },
+            MeshBody {
                 mass: mass.max(0.001),
                 velocity: self.velocity,
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
                 kinematic: false,
-            }),
-            cull_cell: None,
-        };
-        data.check().map_err(Error::new)?;
-        let mut value = serde_value(&data);
-        value["effect"] = json!("mesh");
-        Ok(value)
+            },
+            if compound {
+                ColliderKind::Compound
+            } else {
+                ColliderKind::ConvexHull
+            },
+        )
     }
 }
 
@@ -162,7 +98,7 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
     let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
     let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
     let volume: i64 = (0..3)
-        .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
+        .map(|i| (i64::from(hi[i]) - i64::from(lo[i]) + 1).max(0))
         .product();
     if volume > 262144 {
         return Err(Error::bad_argument(
@@ -173,7 +109,8 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
     for z in lo[2]..=hi[2] {
         for y in lo[1]..=hi[1] {
             for x in lo[0]..=hi[0] {
-                if world.grid.get([x, y, z]) != 0 {
+                let block = world.grid.get([x, y, z]);
+                if world.grid.block_stops(block) {
                     unseen.insert([x, y, z]);
                 }
             }
@@ -201,7 +138,7 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
                 if unseen.remove(&next) {
                     queue.push_back(next);
                 } else if (0..3).any(|i| next[i] < lo[i] || next[i] > hi[i])
-                    && world.grid.get(next) != 0
+                    && world.grid.stops(next)
                 {
                     anchored = true;
                 }
@@ -230,24 +167,29 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
             pending += 1;
             continue;
         }
-        let mut grid = Grid::new([0, 1, 2].map(|i| max[i] - min[i] + 1));
+        if region
+            .iter()
+            .any(|cell| world.entities.peek(*cell).is_some())
+        {
+            return Err(Error::bad_argument(
+                "Fragment contains inventory: lift it as an assembly to carry its contents",
+            ));
+        }
+        let mut grid = world
+            .grid
+            .local_grid([0, 1, 2].map(|i| max[i] - min[i] + 1));
         // Preserve a smooth fragment's positive interpolation halo too.
         if world.surface == Surface::Smooth {
             // Use one-cell padding so the fragment retains surface positions.
-            grid = Grid::new([0, 1, 2].map(|i| max[i] - min[i] + 3));
+            grid = world
+                .grid
+                .local_grid([0, 1, 2].map(|i| max[i] - min[i] + 3));
         }
         let offset = min.map(|v| v - i32::from(world.surface == Surface::Smooth));
         let region_set: BTreeSet<_> = region.iter().copied().collect();
         for &cell in &region {
             let local = [0, 1, 2].map(|i| cell[i] - offset[i]);
-            grid.set_shaped(local, world.grid.get(cell), world.grid.shape_at(cell));
-            // A carved cell goes whole, with whatever is set into it.
-            if let Some(contents) = world.grid.contents(cell) {
-                grid.put_contents(local, contents.clone());
-            }
-            if world.grid.shape_at(cell) == Shape::Cube {
-                grid.set_density(local, world.grid.density(cell), world.grid.get(cell));
-            }
+            grid.copy_local(local, &world.grid, cell);
             if world.surface == Surface::Smooth {
                 for z in -1..=1 {
                     for y in -1..=1 {
@@ -263,10 +205,15 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
             }
         }
         let id = world.next_fragment + detached.len() as u64;
+        if id >= ID_LIMIT {
+            return Err(Error::new("Fragment IDs are exhausted: use a new world"));
+        }
         let fragment = Fragment {
             id,
+            shape_revision: 1,
             grid: grid.snapshot(),
-            origin: [0, 1, 2].map(|i| world.origin[i] + offset[i] as f32 * world.voxel),
+            origin: [0, 1, 2]
+                .map(|i| world.origin[i] + (offset[i] - world.shift[i]) as f32 * world.voxel),
             rotation: [0.0, 0.0, 0.0, 1.0],
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
@@ -279,8 +226,8 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
         let mut pages = BTreeSet::new();
         for cell in region {
             // Wait for every old source collider, including the smooth halo.
-            let lo = cell.map(|v| (v - 2).max(0) / grid::SECTION);
-            let hi = cell.map(|v| (v + 1) / grid::SECTION);
+            let lo = cell.map(|v| (v - 2).div_euclid(grid::SECTION));
+            let hi = cell.map(|v| (v + 1).div_euclid(grid::SECTION));
             for z in lo[2]..=hi[2] {
                 for y in lo[1]..=hi[1] {
                     for x in lo[0]..=hi[0] {
@@ -291,15 +238,13 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
             // Its parts left with the fragment, so none drop here.
             world.grid.take_contents(cell);
             world.grid.set(cell, 0);
+            world.touch(cell, cell);
         }
         world.next_fragment = fragment.id + 1;
         world.pending_fragments.insert(fragment.id, (pages, mesh));
         world.fragments.insert(fragment.id, fragment);
     }
     let mut effects = world.flush();
-    if cells > 0 {
-        effects.push(json!({"effect":"nav_dirty"}));
-    }
     if cells > 0 {
         effects.push(json!({"effect":"event","name":"fractured","args":[cells,world.fragments.len(),pending]}));
     }
@@ -340,11 +285,18 @@ pub fn edit(
     let mut settings = world.settings.clone();
     settings.size = fragment.grid.size.map(f64::from);
     settings.streamed = false;
+    settings.min_cell = [0.; 3];
+    settings.preset = "empty".into();
     settings.gpu_meshing = false;
     let mut local = World::new(&settings).map_err(Error::new)?;
-    local.grid = Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
+    local.grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
     local.attach_blocks();
     let changed = change(&mut local)?;
+    if !local.grid.take_spilled().is_empty() {
+        return Err(Error::bad_argument(
+            "This change would spill held water: keep the pocket or scoop it before detaching",
+        ));
+    }
     if local.grid.solid_count() > world.settings.max_fragment_cells as u64 {
         return Err(Error::bad_argument("fragment cell budget exceeded"));
     }
@@ -370,6 +322,12 @@ pub fn edit(
             effects.push(json!({"effect":"remove_mesh","name":name(id)}));
         } else {
             fragment.grid = local.grid.snapshot();
+            if fragment.shape_revision >= crate::assembly::MAX_ID {
+                return Err(Error::bad_argument(
+                    "Fragment revisions exhausted: replace the fragment",
+                ));
+            }
+            fragment.shape_revision += 1;
             let mesh = fragment.mesh(world)?;
             if let Some((_, queued)) = world.pending_fragments.get_mut(&id) {
                 *queued = mesh;
@@ -415,7 +373,7 @@ pub fn cast(
     )
     .map(|v| v / world.voxel);
     let direction = rotate(inverse, direction.map(|v| v as f32));
-    let grid = Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
+    let grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
     let hit = if world.surface == Surface::Smooth {
         crate::ray::cast_smooth(
             &grid,

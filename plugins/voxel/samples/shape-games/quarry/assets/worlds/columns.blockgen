@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "transition": 0,
+  "climate": {"temperature": 0, "moisture": 0},
+  "biomes": [{
+    "name": "Basin",
+    "terrain": {"type": "less", "inputs": [{"type": "y"}, 1]},
+    "materials": {"type": "solidity", "solid": "stone"}
+  }],
+  "structures": [
+    {
+      "name": "Rich vein",
+      "points": [[-1, -2], [-3, -2], [-8, -6], [6, -8]],
+      "y": [1, 1],
+      "pieces": [
+        {"type": "box", "from": [0, 0, 0], "to": [0, 0, 0], "material": "basalt"},
+        {"type": "box", "from": [0, 1, 0], "to": [0, 1, 0], "material": "ore[grade=high]"},
+        {"type": "box", "from": [0, 2, 0], "to": [0, 3, 0], "material": "basalt"}
+      ]
+    },
+    {
+      "name": "Lean vein",
+      "points": [[1, -2], [3, -2], [8, -6], [-6, -8]],
+      "y": [1, 1],
+      "pieces": [
+        {"type": "box", "from": [0, 0, 0], "to": [0, 0, 0], "material": "basalt"},
+        {"type": "box", "from": [0, 1, 0], "to": [0, 1, 0], "material": "ore[grade=low]"},
+        {"type": "box", "from": [0, 2, 0], "to": [0, 2, 0], "material": "basalt"}
+      ]
+    },
+    {
+      "name": "Rim",
+      "points": [[-9, -12], [-6, -13], [-3, -15], [0, -14], [3, -15], [6, -13], [9, -12]],
+      "y": [1, 1],
+      "pieces": [
+        {"type": "box", "from": [-1, 0, -1], "to": [1, 5, 1], "material": "basalt"},
+        {"type": "box", "from": [0, 6, -1], "to": [1, 7, 1], "material": "basalt"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "blocks": [
+    "assets/blocks/corner.blockdef",
+    "assets/blocks/wedge.blockdef"
+  ]
+}

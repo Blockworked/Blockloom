@@ -5,8 +5,11 @@
 //! links components one move apart. Clusters build lazily and rebuild only
 //! after an edit in reach, so an edit costs a few clusters, not the world.
 
-use crate::grid::Grid;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::grid::{Grid, SECTION, Shape};
+use crate::subcell::N;
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 
 /// Cells across one cluster of the walk graph on each axis.
 pub const CLUSTER: i32 = 4;
@@ -48,14 +51,52 @@ impl Default for Profile {
     }
 }
 
+/// Height under the centre of a standing cell, in cell units.
+pub(crate) fn floor(grid: &Grid, feet: Cell) -> Option<f32> {
+    let at = [feet[0], feet[1] - 1, feet[2]];
+    if !grid.contains(at) || !grid.resident_at(at) {
+        return None;
+    }
+    let id = grid.get(at);
+    let shape = grid.shape_of(at, id);
+    if shape == Shape::Carved {
+        let mask = grid.contents(at)?.blocking(grid, id);
+        let top = (0..N).rev().find(|&y| mask.get(N / 2, y, N / 2))?;
+        return Some((top + 1) as f32 / N as f32);
+    }
+    if !grid.block_stops(id) {
+        return None;
+    }
+    if shape == Shape::Cube {
+        return Some(1.);
+    }
+    grid.geometry(id, shape)?
+        .cast([0.5, 1.5, 0.5], [0., -1., 0.], 0., 1.5, 1.5)
+        .map(|(depth, _)| 1.5 - depth)
+}
+
+fn open(grid: &Grid, at: Cell) -> bool {
+    if !grid.contains(at) {
+        return true;
+    }
+    if !grid.resident_at(at) {
+        return false;
+    }
+    let id = grid.get(at);
+    if let Some(parts) = grid.contents(at) {
+        return parts.blocking(grid, id).is_empty();
+    }
+    !grid.block_stops(id)
+}
+
 impl Profile {
     fn clear(&self, grid: &Grid, x: i32, z: i32, lo: i32, hi: i32) -> bool {
-        (lo..hi).all(|y| !grid.stops([x, y, z]))
+        (lo..hi).all(|y| open(grid, [x, y, z]))
     }
 
     /// Whether the mob can stand with its feet in `c`.
     pub fn stands(&self, grid: &Grid, c: Cell) -> bool {
-        grid.stops([c[0], c[1] - 1, c[2]]) && self.clear(grid, c[0], c[2], c[1], c[1] + self.height)
+        floor(grid, c).is_some() && self.clear(grid, c[0], c[2], c[1], c[1] + self.height)
     }
 
     /// Every cell one move from `c`, with what the move costs: its length
@@ -92,7 +133,7 @@ impl Profile {
                 continue;
             }
             let landing = (1..=self.drop)
-                .take_while(|k| !grid.stops([nx, y - k, nz]))
+                .take_while(|k| open(grid, [nx, y - k, nz]))
                 .last()
                 .filter(|k| self.stands(grid, [nx, y - k, nz]));
             if let Some(k) = landing {
@@ -139,7 +180,9 @@ pub struct Walk {
     /// and how far apart the two components' mean cells sit.
     links: BTreeMap<Key, Vec<Vec<(Node, f64)>>>,
     /// Clusters flood-filled so far, and those filled more than once.
+    #[cfg(test)]
     built: BTreeSet<Key>,
+    #[cfg(test)]
     pub rebuilt: BTreeSet<Key>,
 }
 
@@ -155,6 +198,7 @@ impl Walk {
         if self.clusters.contains_key(&k) {
             return;
         }
+        #[cfg(test)]
         if !self.built.insert(k) {
             self.rebuilt.insert(k);
         }
@@ -269,6 +313,11 @@ impl Walk {
     pub fn edited_cluster(&mut self, k: Key) {
         let lo = k.map(|v| v * CLUSTER);
         self.forget(lo, lo.map(|v| v + CLUSTER - 1));
+    }
+
+    pub(crate) fn changed_page(&mut self, page: Key) {
+        let lo = page.map(|v| v * SECTION);
+        self.forget(lo, lo.map(|v| v + SECTION - 1));
     }
 
     fn forget(&mut self, lo: Cell, hi: Cell) {

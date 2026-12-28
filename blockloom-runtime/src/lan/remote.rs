@@ -112,6 +112,8 @@ pub fn join_target() -> Option<&'static JoinTarget> {
 
 pub struct RemoteServer {
     client: LanClient,
+    #[cfg(feature = "plugins")]
+    plugins: crate::plugins::replica::Cursor,
     motion: motion::Motion,
     failed: Option<String>,
     seen: u64,
@@ -144,6 +146,8 @@ impl RemoteServer {
         let client = LanClient::connect(invite, trusted, options)?;
         Ok(Self {
             client,
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
             motion: Default::default(),
             failed: None,
             seen: 0,
@@ -286,6 +290,16 @@ impl RemoteServer {
 impl ServerLink for RemoteServer {
     fn snapshot(&self) -> Option<&blockloom_net::game::Snapshot> {
         self.client.state()
+    }
+
+    #[cfg(feature = "plugins")]
+    fn sync_plugins(&mut self, engine: &mut crate::engine::Engine) {
+        if self.failed.is_none()
+            && let Some(state) = self.client.state()
+            && let Err(why) = self.plugins.receive(engine, state, self.client.sequence())
+        {
+            self.failed = Some(format!("Cannot follow the LAN world's plugins: {why}"));
+        }
     }
 
     fn ticks(&mut self) -> Vec<ServerTick> {

@@ -2,7 +2,12 @@
 //! button: drag to pan, Ctrl or Cmd and scroll to zoom, a card's header to
 //! select it, and the selected card's values and wiring listed below the
 //! board, so the graph reads without a pointer too.
-use super::{Plugins, Request, frame, panels::Call, picker, view::heading};
+use super::{
+    Plugins, Request, frame,
+    panels::{Call, Restore},
+    picker, preview,
+    view::heading,
+};
 use crate::node_canvas::{self, Board, GAP, HEADER, ROW, WIDTH};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
@@ -45,6 +50,9 @@ pub(super) struct BoardState {
     pub(super) edit: Option<Edit>,
     /// Unsaved text with the edits made so far; none is the file as saved.
     pub(super) draft: Option<String>,
+    /// Exact bytes of the document opened by a paired board.
+    original: Option<String>,
+    revision: u64,
     /// Earlier drafts, newest last, for Undo.
     history: Vec<Option<String>>,
     /// Values still to set, one answer at a time.
@@ -143,12 +151,107 @@ impl BoardState {
             origin: call.origin(),
             edit,
             draft: None,
+            original: None,
+            revision: 0,
             history: Vec::new(),
             queue: Vec::new(),
             values: None,
             parameters: answer["parameters"].as_array().cloned().unwrap_or_default(),
             knobs: None,
         }
+    }
+
+    fn preview_index(&self) -> Option<usize> {
+        preview::preview_for(&self.origin.0, self.origin.1)
+    }
+
+    pub(super) fn unsaved_file(&self) -> Option<&str> {
+        self.draft.as_ref()?;
+        self.edit.as_ref().map(|edit| edit.file.as_str())
+    }
+
+    pub(super) fn preview(&self, key: &str, panel: &Value) -> Option<(usize, preview::Revision)> {
+        if &self.origin.0 != panel {
+            return None;
+        }
+        Some((
+            self.preview_index()?,
+            preview::Revision {
+                board: key.to_string(),
+                file: self.unsaved_file()?.to_owned(),
+                number: self.revision,
+            },
+        ))
+    }
+
+    pub(super) fn matches(&self, rev: &preview::Revision) -> bool {
+        self.revision == rev.number && self.unsaved_file() == Some(rev.file.as_str())
+    }
+
+    fn current_text(&self) -> &str {
+        self.draft
+            .as_deref()
+            .or(self.original.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// Validate the answer before taking anything out of the live board.
+    fn accept(&mut self, call: &Call, value: &Value, old: Option<&mut Self>) -> Result<(), String> {
+        if call.board_preview().is_some() {
+            let mismatch = "The graph source changed: reopen the file before editing.";
+            let file = self.edit.as_ref().map(|e| e.file.as_str());
+            if call.is_edit() {
+                let prior = old.as_deref().ok_or(mismatch)?;
+                if call.source(value)?.is_some()
+                    || prior.original.is_none()
+                    || prior.edit != self.edit
+                    || prior.origin != self.origin
+                    || (call.restore.is_none() && value["text"].as_str().is_none_or(str::is_empty))
+                {
+                    return Err(mismatch.into());
+                }
+                self.original = prior.original.clone();
+                self.revision = prior.revision + 1;
+            } else {
+                if old.as_deref().is_some_and(|s| s.draft.is_some()) {
+                    return Err("The graph has unsaved changes: save or discard the draft before opening a graph.".into());
+                }
+                if let Some(path) = call.source(value)? {
+                    if file != Some(path) {
+                        return Err(mismatch.into());
+                    }
+                    self.original = Some(
+                        value["source_text"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or(mismatch)?
+                            .to_owned(),
+                    );
+                } else {
+                    // Pasted input has no verified file to overwrite.
+                    self.edit = None;
+                    return Ok(());
+                }
+                if let Some(prior) = old.as_deref() {
+                    if prior.origin != self.origin
+                        || prior.edit != self.edit
+                        || prior.original != self.original
+                    {
+                        return Ok(());
+                    }
+                    self.revision = prior.revision + 1;
+                }
+            }
+        }
+        if let Some(old) = old {
+            self.keep(old, call.is_edit(), value);
+            match call.restore {
+                Some(Restore::Undo) => self.draft = self.history.pop().flatten(),
+                Some(Restore::Discard) => self.history.push(self.draft.take()),
+                None => {}
+            }
+        }
+        Ok(())
     }
 
     /// Carry the view, selection and draft of an earlier answer for the same
@@ -190,7 +293,7 @@ impl BoardState {
             panel,
             *index,
             edit.expose.as_deref()?,
-            json!({"text": self.draft.clone().unwrap_or_default(), "file": edit.file,
+            json!({"text": self.current_text(), "file": edit.file,
                 "path": path, "name": name}),
         ))
     }
@@ -203,7 +306,7 @@ impl BoardState {
             panel,
             *index,
             &edit.command,
-            json!({"text": self.draft.clone().unwrap_or_default(), "file": edit.file,
+            json!({"text": self.current_text(), "file": edit.file,
                 "path": path, "value": value}),
         ))
     }
@@ -221,7 +324,7 @@ impl BoardState {
             panel,
             *index,
             &own,
-            json!({"text": text.unwrap_or(""), "file": file}),
+            json!({"text": text.or(self.original.as_deref()).unwrap_or(""), "file": file}),
         )
     }
 
@@ -579,6 +682,14 @@ impl Plugins {
                 };
             let mut row = div().flex().flex_wrap().gap_2();
             if state.draft.is_some() {
+                if state.preview_index().is_some() {
+                    let key = key.clone();
+                    row = row.child(frame::button(kit, "Preview this draft", false).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.preview_draft(&key, window, cx)
+                        }),
+                    ));
+                }
                 row = row
                     .child(action("Save draft", true, Plugins::save_draft))
                     .child(action("Discard draft", false, Plugins::discard_draft));
@@ -587,10 +698,20 @@ impl Plugins {
                 row = row.child(action("Undo", false, Plugins::undo_draft));
             }
             let note = match &state.draft {
+                Some(_) if state.preview_index().is_some() => format!(
+                    "Draft {} of {file}. Use the Preview settings above.",
+                    state.revision
+                ),
                 Some(_) => format!("Unsaved changes to {file}. Preview shows the draft."),
-                None => format!("{file} as saved."),
+                None => format!("Opened {file}."),
             };
             column = column.child(self.note(note, false)).child(row);
+        } else if state.preview_index().is_some() {
+            let label = match &state.edit {
+                Some(edit) => format!("Opened {}.", edit.file),
+                None => "Pasted text. Open a saved graph to edit it.".to_owned(),
+            };
+            column = column.child(self.note(label, false));
         }
         Some(column)
     }
@@ -620,15 +741,16 @@ impl Plugins {
     ) -> Result<(), String> {
         let key = call.name();
         if !value["nodes"].is_array() {
+            if call.board_preview().is_some() {
+                return Err("Missing graph: update the plugin and try again.".into());
+            }
             self.panels.boards.remove(&key);
             return Ok(());
         }
         let board = Board::from_answer(value)?;
         let width = (self.records.width - 28.) as f32;
         let mut state = BoardState::new(board, width, call, value);
-        if let Some(mut old) = self.panels.boards.remove(&key) {
-            state.keep(&mut old, call.is_edit(), value);
-        }
+        state.accept(call, value, self.panels.boards.get_mut(&key))?;
         let next = (!state.queue.is_empty()).then(|| state.queue.remove(0));
         let send = next.and_then(|(path, v)| state.set_call(&path, &v));
         self.panels.boards.insert(key.clone(), state);
@@ -649,6 +771,10 @@ impl Plugins {
 
     pub(super) fn board_saved(&mut self, key: &str, path: &str) {
         if let Some(state) = self.panels.boards.get_mut(key) {
+            if state.original.is_some() {
+                state.original = state.draft.take();
+                state.revision += 1;
+            }
             state.draft = None;
             state.history.clear();
         }
@@ -822,11 +948,11 @@ impl Plugins {
         let Some(state) = self.panels.boards.get_mut(key) else {
             return;
         };
-        let Some(previous) = state.history.pop() else {
+        let Some(previous) = state.history.last() else {
             return;
         };
-        state.draft = previous;
-        let call = state.outline_call(state.draft.as_deref());
+        let mut call = state.outline_call(previous.as_deref());
+        call.restore = Some(Restore::Undo);
         self.message.clear();
         self.error.clear();
         self.send(Request::Panel(call), cx);
@@ -843,8 +969,8 @@ impl Plugins {
         if state.draft.is_none() {
             return;
         }
-        state.history.push(state.draft.take());
-        let call = state.outline_call(None);
+        let mut call = state.outline_call(None);
+        call.restore = Some(Restore::Discard);
         self.message.clear();
         self.error.clear();
         self.send(Request::Panel(call), cx);
@@ -870,6 +996,7 @@ impl Plugins {
                 board: key.to_string(),
                 path: edit.file.clone(),
                 text: text.clone(),
+                expected: state.original.clone(),
             };
             self.send(request, cx);
         }
@@ -883,6 +1010,85 @@ mod tests {
     use crate::node_canvas::Board;
     use crate::plugins::panels::Call;
     use serde_json::json;
+
+    #[test]
+    fn a_paired_board_can_only_restore_its_own_document() {
+        use super::{Request, Restore};
+        use serde_json::Value;
+        let panel = json!({"plugin":"p","panel":{"name":"world","items":[
+            {"kind":"command","command":"preview","preview_of":"graph"},
+            {"kind":"command","command":"graph"}
+        ]}});
+        let a = "assets/Meadow/hills.blockgen";
+        let b = "assets/Beach/hills.blockgen";
+        let call = |path| Call::new(&panel, 1, json!({"file":path,"text":""}));
+        let answer = |path| {
+            json!({"nodes":[{"id":"a","type":"number","inputs":[]}],
+            "edit":{"command":"set","file":path},"source":{"kind":"file","file":path},
+            "source_text":" saved\n"})
+        };
+        let receive = |old: Option<&mut BoardState>, call: &Call, value: Value| {
+            let mut state =
+                BoardState::new(Board::from_answer(&value).unwrap(), 280., call, &value);
+            state.accept(call, &value, old)?;
+            Ok::<_, String>(state)
+        };
+        assert!(receive(None, &call(b), answer(a)).is_err());
+        let mut opened = receive(None, &call(""), answer(a)).unwrap();
+        let edit = opened.set_call("/base", "25").unwrap();
+        assert_eq!(edit.command().1["args"]["text"], " saved\n");
+        let by_text = |file| {
+            let mut result = answer(file);
+            result["source"] = json!({"kind":"text"});
+            result.as_object_mut().unwrap().remove("source_text");
+            result
+        };
+        let mut edited = by_text(a);
+        edited["text"] = "new".into();
+        let mut dirty = receive(Some(&mut opened), &edit, edited).unwrap();
+        let (index, revision) = dirty.preview("p/graph", &panel).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(revision.file, a);
+        assert!(dirty.matches(&revision));
+        assert!(receive(Some(&mut dirty), &call(b), answer(b)).is_err());
+        let mut restore = dirty.outline_call(None);
+        restore.restore = Some(Restore::Undo);
+        assert_eq!(restore.command().1["args"]["text"], " saved\n");
+        assert!(receive(Some(&mut dirty), &restore, by_text(b)).is_err());
+        assert_eq!(dirty.history, [None]);
+        assert_eq!(dirty.current_text(), "new");
+        let mut clean = receive(Some(&mut dirty), &restore, by_text(a)).unwrap();
+        assert!(clean.history.is_empty() && clean.draft.is_none());
+        assert!(!clean.matches(&revision));
+        assert_eq!(clean.current_text(), " saved\n");
+        let save = Request::WriteText {
+            board: "p/graph".into(),
+            path: a.into(),
+            text: "next".into(),
+            expected: clean.original.clone(),
+        };
+        assert_eq!(save.command().1["expected"], json!({(a):" saved\n"}));
+
+        // After Discard a graph can be opened, but unrelated files never inherit Undo.
+        clean.draft = Some("another draft".into());
+        restore.restore = Some(Restore::Discard);
+        let mut discarded = receive(Some(&mut clean), &restore, by_text(a)).unwrap();
+        assert_eq!(discarded.history, [Some("another draft".into())]);
+        discarded.queue.push(("/base".into(), "15".into()));
+        let mut replacement = answer(a);
+        replacement["source_text"] = "other".into();
+        let replaced = receive(Some(&mut discarded), &call(a), replacement).unwrap();
+        assert!(replaced.history.is_empty() && replaced.queue.is_empty());
+        let beach = receive(Some(&mut discarded), &call(b), answer(b)).unwrap();
+        assert!(beach.history.is_empty() && beach.queue.is_empty());
+        assert_eq!(
+            beach.set_call("/base", "3").unwrap().command().1["args"]["file"],
+            b
+        );
+        let paste = Call::new(&panel, 1, json!({"file":b,"text":"unverified"}));
+        let pasted = receive(None, &paste, by_text(b)).unwrap();
+        assert!(pasted.edit.is_none() && pasted.set_call("/base", "3").is_none());
+    }
 
     #[test]
     fn a_new_answer_keeps_the_view_and_the_selected_card() {

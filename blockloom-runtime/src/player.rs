@@ -51,7 +51,7 @@ impl Launch {
 
     /// Loads the pack `path` points at, or gives up loudly: a built game that
     /// can't find its own world has nothing else to do.
-    fn player(path: &Path) -> Self {
+    pub(crate) fn player(path: &Path) -> Self {
         let Some(pack_file) = locate_pack(path) else {
             fatal(&format!(
                 "{} doesn't hold a Blockloom game - expected a {} in it",

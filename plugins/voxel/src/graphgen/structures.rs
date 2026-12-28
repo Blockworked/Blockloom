@@ -17,6 +17,12 @@ use blockloom_plugin_sdk::serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+mod budget;
+pub(super) mod report;
+
+#[cfg(test)]
+mod gates;
+
 const MAX_STRUCTURES: usize = 8;
 /// The most cells a structure spans on each axis.
 pub const MAX_SIZE: i64 = 256;
@@ -59,7 +65,7 @@ enum Piece {
         at: [i64; 3],
         block: Block,
     },
-    /// Hand-built blocks, their bottom centre at `at`.
+    /// Hand-built blocks, with the prefab anchor at `at`.
     Prefab {
         at: [i64; 3],
         pick: Pick,
@@ -120,7 +126,7 @@ fn cells(v: &Value, key: &str) -> Result<[i64; 3], String> {
     for (o, c) in out.iter_mut().zip(a) {
         *o = c
             .as_i64()
-            .filter(|c| c.abs() <= MAX_SIZE)
+            .filter(|c| (-MAX_SIZE..=MAX_SIZE).contains(c))
             .ok_or_else(|| format!("{key} is [x, y, z] in whole cells within {MAX_SIZE}"))?;
     }
     Ok(out)
@@ -130,7 +136,7 @@ fn pair(v: &Value, key: &str) -> Result<Option<(i64, i64)>, String> {
     match v.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(a)) if a.len() == 2 => match (a[0].as_i64(), a[1].as_i64()) {
-            (Some(lo), Some(hi)) if lo <= hi && lo.abs() <= MAX_COORD && hi.abs() <= MAX_COORD => {
+            (Some(lo), Some(hi)) if lo <= hi && lo >= -MAX_COORD && hi <= MAX_COORD => {
                 Ok(Some((lo, hi)))
             }
             _ => Err(format!("{key} is [low, high] in whole cells, low first")),
@@ -195,7 +201,10 @@ impl Rule {
                             p.get(0).and_then(Value::as_i64),
                             p.get(1).and_then(Value::as_i64),
                         ) {
-                            (Some(x), Some(z)) if x.abs() <= MAX_COORD && z.abs() <= MAX_COORD => {
+                            (Some(x), Some(z))
+                                if (-MAX_COORD..=MAX_COORD).contains(&x)
+                                    && (-MAX_COORD..=MAX_COORD).contains(&z) =>
+                            {
                                 Ok([x, z])
                             }
                             _ => Err("a point is [x, z] in whole cells".to_string()),
@@ -233,6 +242,7 @@ impl Rule {
             .and_then(Value::as_array)
             .filter(|l| (1..=MAX_PIECES).contains(&l.len()))
             .ok_or(format!("a structure has 1 to {MAX_PIECES} pieces"))?;
+        let rotate = v["rotate"].as_bool().unwrap_or(false);
         let mut pieces = Vec::new();
         for (n, p) in list.iter().enumerate() {
             let piece = match p["type"].as_str() {
@@ -254,7 +264,7 @@ impl Rule {
                         None | Some(Value::Null) => [0; 3],
                         Some(_) => cells(p, "at")?,
                     },
-                    pick: b.prefab(p)?,
+                    pick: b.prefab(p, rotate)?,
                 },
                 Some(other) => return Err(format!("piece {}: no piece called {other}", n + 1)),
                 None => return Err(format!("piece {}: a piece has a type", n + 1)),
@@ -291,7 +301,7 @@ impl Rule {
             chance,
             priority,
             height,
-            rotate: v["rotate"].as_bool().unwrap_or(false),
+            rotate,
             replace: v["replace"].as_bool().unwrap_or(true),
             pieces,
             lo,
@@ -511,6 +521,22 @@ impl Graph {
     /// Stamps every plan that meets the canvas: one winner a cell, claimed
     /// so props keep out. Returns the chests it placed.
     pub(super) fn stamp_structures(&self, canvas: &mut Canvas) -> Vec<Chest> {
+        if let Some(inspection) = &self.inspection {
+            let mut report = inspection.lock().unwrap();
+            if report.start_page(canvas.bounds()) {
+                return self.stamp_with(canvas, |plan, cell, block, accepted| {
+                    report.record(plan, cell, block, accepted);
+                });
+            }
+        }
+        self.stamp_with(canvas, |_, _, _, _| {})
+    }
+
+    fn stamp_with(
+        &self,
+        canvas: &mut Canvas,
+        mut note: impl FnMut(Plan, [i32; 3], Block, bool),
+    ) -> Vec<Chest> {
         let (lo, hi) = canvas.bounds();
         let (lo, hi) = (lo.map(i64::from), hi.map(i64::from));
         let mut chests = Vec::new();
@@ -537,14 +563,17 @@ impl Graph {
                             let c = cell.map(i64::from);
                             let wall = (0..3).any(|i| c[i] == p0[i] || c[i] == p1[i]);
                             let block = if *hollow && !wall { 0 } else { *block };
-                            canvas.claim(cell, block, rule.replace);
+                            let accepted = canvas.claim(cell, block, rule.replace);
+                            note(plan, cell, block, accepted);
                         });
                     }
                     Piece::Chest { at, block } => {
                         chest_no -= 1;
                         let (c, _) = placed(plan.anchor, plan.turn, *at, *at);
                         let cell = c.map(|v| v as i32);
-                        if canvas.claim(cell, *block, rule.replace) && *block != 0 {
+                        let accepted = canvas.claim(cell, *block, rule.replace);
+                        note(plan, cell, *block, accepted);
+                        if accepted && *block != 0 {
                             mine.push(Chest {
                                 cell,
                                 plan: plan.id,
@@ -553,10 +582,11 @@ impl Graph {
                         }
                     }
                     Piece::Prefab { at, pick } => {
-                        for (c, block) in &pick.choose(plan.id as u32).cells {
-                            let c = [0, 1, 2].map(|i| at[i] + i64::from(c[i]));
-                            let (c, _) = placed(plan.anchor, plan.turn, c, c);
-                            canvas.claim(c.map(|v| v as i32), *block, rule.replace);
+                        let (origin, _) = placed(plan.anchor, plan.turn, *at, *at);
+                        for (c, block) in pick.cells(plan.id as u32, plan.turn) {
+                            let cell = [0, 1, 2].map(|i| (origin[i] + i64::from(c[i])) as i32);
+                            let accepted = canvas.claim(cell, block, rule.replace);
+                            note(plan, cell, block, accepted);
                         }
                     }
                 }

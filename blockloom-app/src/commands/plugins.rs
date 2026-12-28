@@ -41,6 +41,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod output;
+
 /// The engine version plugins are checked against.
 fn engine_version() -> Version {
     env!("CARGO_PKG_VERSION")
@@ -368,23 +370,46 @@ fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
         return Value::Null;
     }
     let ledger = trust::TrustLedger::read(&trust::default_path());
-    let built = match crate::project_runtime::built(dir, &crates) {
-        crate::project_runtime::Built::Missing => "missing",
-        crate::project_runtime::Built::Stale => "stale",
-        crate::project_runtime::Built::Current => "current",
-    };
-    let kit = match crate::project_runtime::engine_status() {
-        Ok(engine) => json!({
-            "status": "ready",
-            "kind": engine.kind,
-            "path": engine.path.to_string_lossy(),
-            "version": engine.version,
-            "rustc": engine.rustc,
-        }),
-        Err(issue) => json!({
-            "status": issue.kind,
-            "reason": issue.message,
-        }),
+    let (built, kit) = match crate::project_runtime::stock::find(&crates) {
+        Ok(Some(player)) => {
+            let trusted = crates
+                .iter()
+                .all(|c| !crate::project_runtime::needs_trust(c, &ledger));
+            let path = player.path.clone();
+            let identity = player.identity.clone();
+            match player.verify() {
+                Ok(_) => (
+                    if trusted { "current" } else { "missing" },
+                    json!({
+                        "status":"ready", "kind":"prelinked", "version":env!("CARGO_PKG_VERSION"),
+                        "path":path,"identity":identity,"target":blockloom_core::build::host().map(|host|host.triple),
+                    }),
+                ),
+                Err(reason) => ("stale", json!({"status":"incompatible","reason":reason})),
+            }
+        }
+        Err(reason) => ("stale", json!({"status":"incompatible","reason":reason})),
+        Ok(None) => {
+            let built = match crate::project_runtime::built(dir, &crates) {
+                crate::project_runtime::Built::Missing => "missing",
+                crate::project_runtime::Built::Stale => "stale",
+                crate::project_runtime::Built::Current => "current",
+            };
+            let kit = match crate::project_runtime::engine_status() {
+                Ok(engine) => json!({
+                    "status": "ready",
+                    "kind": engine.kind,
+                    "path": engine.path.to_string_lossy(),
+                    "version": engine.version,
+                    "rustc": engine.rustc,
+                }),
+                Err(issue) => json!({
+                    "status": issue.kind,
+                    "reason": issue.message,
+                }),
+            };
+            (built, kit)
+        }
     };
     json!({
         "runtime": built,
@@ -540,10 +565,11 @@ fn panels_json(active: &ActivePlugins) -> Vec<Value> {
                     if let PanelItem::Command { command, .. } = item
                         && let Some(c) = loaded.package.contributions.command(command)
                     {
-                        commands.insert(
-                            command.clone(),
-                            json!({ "summary": c.summary, "args": c.args }),
-                        );
+                        let mut description = json!({ "summary": c.summary, "args": c.args });
+                        if let Some(output) = &c.editor_output {
+                            description["editor_output"] = json!(output);
+                        }
+                        commands.insert(command.clone(), description);
                     }
                 }
             }
@@ -1703,13 +1729,12 @@ pub(crate) fn remove_plugin_resource(
 /// A command's declared action and its arguments normalized and validated
 /// against its schema.
 fn checked_args(
-    state: &SharedState,
+    s: &AppState,
     command: &str,
     args: &Value,
 ) -> Result<(CommandAction, Value), String> {
     let (action, fields) = {
-        let s = lock(state)?;
-        let (_, schema) = active(&s)?
+        let (_, schema) = active(s)?
             .command(command)
             .ok_or_else(|| format!("No plugin command named \"{command}\""))?;
         (schema.action.clone(), schema.args.clone())
@@ -1746,10 +1771,22 @@ pub(crate) fn plugin_call(
     command: String,
     args: Value,
 ) -> Result<Value, String> {
-    let (action, args) = checked_args(state, &command, &args)?;
-    let plugin = id::split_qualified(&command)
-        .map_or("", |(p, _)| p)
-        .to_string();
+    let (plugin, name) = id::split_qualified(&command)
+        .ok_or("Invalid plugin command: supply a plugin ID and command name")?;
+    let (action, args, query) = {
+        let s = lock(state)?;
+        let (action, mut args) = checked_args(&s, &command, &args)?;
+        let query = if let CommandAction::Module { op } = &action {
+            super::adapter_check::Query::prepare(&s, plugin, name, op, &mut args)?
+        } else {
+            None
+        };
+        (action, args, query)
+    };
+    if let Some(query) = query {
+        return query.run();
+    }
+    let plugin = plugin.to_string();
     let actor_of = |args: &Value| args["actor"].as_str().unwrap_or_default().to_string();
     let rest = |args: &Value| {
         let mut object = args.as_object().cloned().unwrap_or_default();
@@ -1840,6 +1877,10 @@ fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
     let project = s
         .project()
         .ok_or("No project is open: open or create one on the Dashboard")?;
+    Ok(project_resources(project, plugin))
+}
+
+pub(super) fn project_resources(project: &Project, plugin: &str) -> Value {
     let resources: Vec<Value> = project
         .plugin_resources
         .iter()
@@ -1852,7 +1893,7 @@ fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({ "resources": resources }))
+    json!({ "resources": resources })
 }
 
 /// Runs `f` against `plugin`'s module, loading it on first use, then puts
@@ -1985,10 +2026,13 @@ pub(crate) fn run_tool(
         0 => Ok(json!({ "applied": 0 })),
         1 => plugin_call(state, app, command, calls.remove(0)),
         count => {
-            let checked = calls
-                .iter()
-                .map(|args| checked_args(state, &command, args))
-                .collect::<Result<Vec<_>, _>>()?;
+            let checked = {
+                let s = lock(state)?;
+                calls
+                    .iter()
+                    .map(|args| checked_args(&s, &command, args))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             if let Some(CommandAction::SetResourceField {
                 resource,
                 field,

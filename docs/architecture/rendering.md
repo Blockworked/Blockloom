@@ -93,8 +93,31 @@ machine with a graphics adapter.
 In `plugin_arrays.rs`, meshes with `tile_texture` share a copy of the
 source image with a repeat sampler. The copy refreshes on image changes.
 Both tiles and texture arrays use nearest magnification for sharp pixel
-edges and linear minification for distant faces. Materials key on the
-image handle so smooth and tiled uses of one file can coexist.
+edges and trilinear minification for distant faces. For RGBA8 artwork
+`plugin_arrays/mips.rs` averages linear light with alpha weighting. It
+includes odd edge texels, filters each layer independently and leaves
+authored tile mipmaps intact. Stacks size each axis to the largest
+source, bounded to 256 MiB of base pixels. Skip generated mipmaps if
+the complete image would exceed that limit. Reload rebuilds the complete
+GPU image. A level-zero write would misread a layer-major mip chain.
+Materials key on the image handle so smooth and tiled uses of one file
+can coexist.
+
+## Replacing plugin geometry
+
+`plugin_meshes/handoff.rs` keeps a temporary draw of the old static
+surfaces using their existing mesh and material handles. Only the named
+live meshes have physics. In render cleanup, the render world checks
+the replacement mesh, vertex and index allocations and prepared material.
+The main world checks each handle again, including the backing texture
+array. It reveals the new set and drops the old draws in one update.
+This checks upload readiness. Camera visibility and the final pixels are
+separate observations.
+
+The runtime allows 128 concurrent groups and 2,048 retained surfaces
+with a total geometry allowance of 32 MiB. It also bounds upload tracking
+at 2,048 surfaces. A failed admission leaves ordinary publication in place.
+A group still waiting after 240 updates releases its copies and warns.
 
 ## LOD and occlusion
 
@@ -250,6 +273,13 @@ frame, and writes means and p50/p95/p99 with the adapter, resolution and
 the world camera's final MSAA. `--check` holds each entry to its GPU
 class's `BUDGETS`.
 Summaries go to `tests/perf/<label>/`, one folder per machine.
+
+For a diagnostic run set `BLOCKLOOM_PROFILE_MESHES` to a new writable
+file alongside the profile. Each JSON line gives the frame and fixed
+timing, camera, draw and fixed motor poses, collider counts, plugin
+gauges, handoffs and up to 512 mesh names in active camera visibility
+lists. A visible draw may still be behind another surface. Compare with
+the displayed frames. Leave the trace off for timing comparisons.
 
 The Linux study 092 probe tracks a drawing frame through `ExtractSchedule`
 to `RenderSystems::Cleanup` after the renderer's submission and present

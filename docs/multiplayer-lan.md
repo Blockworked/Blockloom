@@ -293,8 +293,10 @@ everything your scripts explicitly show on a shared HUD as public.
 
 A reliable stream sends one baseline/update at a time. The next delta compares
 to the state the guest acknowledged applying, with explicit creation/update and
-removal records. Updates coalesce while a guest is behind; there is no unbounded
-lifecycle tail. A scene epoch change forces a full baseline. Clients validate and
+removal records. Each guest finishes one multi-frame snapshot before picking up
+the newest one. A rapidly changing first region cannot starve the last one.
+An oversized delta of removals restarts from a bounded baseline.
+A scene epoch change forces a full baseline. Clients validate and
 apply whole frames atomically, then acknowledge. The native transport repairs
 loss and reordering. Per-tick motion travels separately over datagrams.
 
@@ -306,14 +308,17 @@ Each answer's identity and sections become regions keyed `plugin/identity` and
 a region again only when its revision or bytes change, and removals are sent
 explicitly. Regions that don't fit one frame beside the actors are staged:
 each frame carries as many as fit, the guest acknowledges that partial state,
-and the next frame continues from it. The voxel plugin sends only edited
-sections, so a guest's copy generates the rest from the same settings
-(`sync_apply_calls` turns held regions into its `sync.apply` calls). The
-spectator view and a playing guest both do this with a local build.
-`blockloom-lan` reports region counts. The guest runs no simulation hooks.
-Its local modules receive read-only project assets, no player save store,
-and a preview start. Only graphics and diagnostic output are applied from
-them. A streamed world shows what its start and synced sections mesh.
+and the next frame continues from it.
+
+Plugins can opt into atomic snapshots. The host divides their JSON into
+pieces and sends a tagged batch marker over the same stream. The marker
+identifies every piece by name and transport revision. Each guest
+reassembles complete records and calls `sync.apply` only for a matching
+set. It retains the last accepted snapshot until application succeeds.
+VOXEL sends edited sections with cell revisions, part IDs, paint and water.
+The guest generates unedited land from the same settings. It can continue
+meshing while the host is idle. Guests load textures from the local
+build, and `blockloom-lan` reports physical region counts.
 
 Limits: 16 guests, 1024 actors, 16384 regions of at most 384 KiB each
 and 128 MiB in total, 1 MiB per complete frame, 256-byte identifiers,
@@ -370,6 +375,44 @@ reads as released. `when player joins`/`when player leaves` fire on the host
 with the player number (seat plus one), and `player count`/`player connected?`
 read the seats. [Scripts](script-api.md#multiplayer-abi-57) get the same
 player events and can read player numbers, movement, jump and host status.
+When a guest exits normally it sends a close packet so a returning player can take the
+vacant seat. An abrupt disconnect or lost close uses the idle timeout.
+
+## Host an exported game without a window
+
+Use a native export with multiplayer enabled. Set `BLOCKLOOM_DATA_DIR`
+to a separate writable directory for this world. Start the exported
+player in a terminal. For example, on Linux with a game called Harbor,
+
+```sh
+BLOCKLOOM_DATA_DIR="$HOME/Games/Harbor-server" ./Harbor --dedicated
+```
+
+The default listener uses an available port on 127.0.0.1. For a second
+machine, add `--bind` with the host's numeric LAN interface and port.
+The host skips discovery and ignores in-game attempts to change the
+listener. With a compatible local player, `--game` selects another
+export folder. The server takes an exclusive lock in the data directory.
+Give each test client its own directory.
+
+The first JSON line with event `ready` includes the private invite,
+project build hash and address. Keep that line private. Use the same
+game export on the other machine and the join instructions below.
+Guest player numbers begin at 2. No one supplies input for player 1,
+so provide guest controls for actions the game needs.
+
+| Console command | Result |
+| --- | --- |
+| `status` | Read guest IDs and player assignments, simulation tick, pause state, scene, region count and plugin revisions. |
+| `kick 3` | Disconnect guest ID 3. Read the ID from `seats` in the status line. |
+| `stop` | End the game and let plugins finish saving. Ctrl+C also requests an orderly exit. |
+
+This mode needs CPU simulation and atomic section sync from each plugin.
+For VOXEL use a 3D cubic world, CPU meshes and unpacked terrain. Guests
+render their local copies. A server has no display receipt. Use a
+collision-qualified surface pick in host code. Enable persistence in
+the project to retain the VOXEL checkpoint. A restart starts scripts
+again and requires a new invitation.
 
 Players in VR (since schema 9) also send their headset: the newest input frame carries
 its head, hands, grips and sticks (at most 160 bytes, not repeated for older
@@ -392,6 +435,21 @@ rig's settings on its own seat's actor: the first actor, by id, whose
 player-driven motor or player camera names that seat. Without a build beside
 the runtime (or `--game`), or with `--spectate`, `--join` opens the diagnostic
 viewer above instead.
+
+A playable guest also consumes complete plugin regions. The link opens
+the participating modules from the local loadout, with preview records,
+read-only project data and an empty read-only save store. Only presentation
+hooks run. The host simulates fluid, joints, pilots and moving bodies.
+The guest rebuilds geometry, follows the supplied poses and streams pages
+around the project's viewers. Body geometry and poses arrive at the region
+cadence, separate from per-tick actor motion. The cursor is per connection
+and scene epoch. A rejected snapshot ends the link with a diagnostic.
+
+Use game actions to request changes. The guest sends an input sample,
+the host fires its player-specific action and a host block decides which
+cells and materials to edit. No guest command can submit a grid replacement.
+The [Signed dock](../plugins/voxel/samples/signed-dock/README.md) sample
+has two seats competing for the same empty cell.
 
 ```bash
 "Pond Game (Linux x64)/Pond Game" --join-file ./join.txt

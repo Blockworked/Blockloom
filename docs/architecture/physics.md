@@ -204,6 +204,11 @@ none). `Scene::set_character_controller`/`remove_character_controller` edit it a
 the plan carries `PhysicsPlan::controllers`; the shell has `set-character-controller`
 and `remove-character-controller`.
 
+Pilot seats use `controller::set_suspended` while they own the pose.
+Movement and the capsule stay disabled. A game can still set the desired
+enabled state during the ride. Releasing the seat applies the most recent
+write, including a disconnect handler that disabled an absent guest.
+
 - **Contract**: core decides, the runtime installs. `controller::move_call(actor,
   MoveMode, vector)` runs through a `ControllerService` (installed per frame by
   `controller::with_service`, the way queries are). `Move` is a displacement without
@@ -259,17 +264,29 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
 - **Split**: `MotorState::plan` is pure (intent and environment in, displacement and
   events out) and `settle` takes the move's hits back (landing, head hits, slope,
   sliding, support). `motor::drive` is the glue that calls the controller service
-  (`probe_move` for crouch headroom, `move_call(Move)` for the displacement, a second
-  call for ground snap). It lives in core so the runtime stays thin.
+  (`probe` for crouch headroom and `sweep` for the displacement).
+- **Ground snap**. On native desktop 3D, `View3::ground_snap` casts the actual
+  capsule down from the resolved pose, including recovery. It checks contact
+  against the same Rapier handle at the endpoint. Only a walkable normal within
+  skin and reach can amend the original pending motion, velocity and floor flags.
+  An unavailable extension, steep slope or miss preserves the base move and its
+  leave-ground event. The probe emits neither a second move nor extra hits.
+  Services without endpoint queries retain the two-move behavior.
+- **Level ground**. A grazing triangle hit while walking can push a capsule up
+  by a fraction of its skin width. On native 3D a grounded step can shed this
+  excess when both center rays find the same fixed mesh at the same level.
+  All contacts must point up and the padded capsule must fit at the result.
+  Recovery moves, slopes, steps and moving bodies keep their swept motion.
 - **Moving support**: while grounded, `env.carry` moves the rider by the support's
   rigid pose delta. `env.support_sample` carries the support episode, fixed tick and
   point velocity for that same interval. The first resolved ground-to-air transition
   seeds `MotorState::carrier` once; air steering stays relative to it, gravity and
   sweeps see total motion, and walls clip the carrier with the other velocity channels
   so blocked motion cannot reappear. Landing rebases the preserved velocity onto the
-  new floor once. A ground snap that re-grounds the capsule takes its floor support from
-  the snap hit (or keeps the held support when the solver reports grounded without a
-  hit), so the next true separation still has a continuous episode. Stale samples,
+  new floor once. A successful native snap takes its support identity from the
+  endpoint. Static terrain without an actor leaves the support ID empty so
+  ordinary gravity can detect a newly opened hole on the next fixed step.
+  A legacy service can retain held support on a hitless landing. Stale samples,
   support swaps, teleports and replacement start a new episode and do not seed a
   departure. An explicit `go to` breaks carry even below the distance limit.
   For purely vertical carry with no relative movement, the sweep excludes
@@ -406,13 +423,38 @@ shell, MCP): `add-constraint`, `set-constraint`, `remove-constraint`,
 Plugin members (`blockloom-runtime/src/plugin_joints.rs`) use the same Rapier
 recipe without becoming project actors. A `mesh_joint` effect names two
 `(plugin, member, socket, incarnation, shape_revision)` endpoints; the native
-joint resolves them at `SimStep::Joints`, refuses stale or missing endpoints,
-updates motor/limit changes in place, and keeps the joint entity and member body
-through shape-only mesh updates. `publish_fixed_joints` runs after
-`PhysicsSet::Writeback` and publishes measured angle, speed, force and torque to
-`world.mesh_joint`; `publish_fixed_poses` publishes the fixed pose and collider
+joint resolves them at `SimStep::Joints`. Missing members can wait up to
+600 fixed ticks. A stale endpoint fails immediately unless its exact new
+incarnation and revision are in the pending mesh batch. In that case the
+fixed step retries the new joint after mesh sync. Only the last command
+for each joint can create a solver link. Adding a joint that disables
+contacts or changing its collision rule marks one collider changed so
+Rapier reevaluates an existing touching pair. Motor changes and shape-only
+edits preserve the joint entity and member body. `publish_fixed_joints` runs after
+`PhysicsSet::Writeback` and publishes angle or travel, speed, force and torque to
+`world.mesh_joint`. `publish_fixed_poses` publishes the fixed pose and collider
 generation to `world.mesh_pose` before post-physics plugin hooks. Removing or
 replacing a member drops its installed joints, and old endpoints never rebind.
+
+A slider constrains the two sockets to translate along their common axis.
+For each end, the runtime looks up its actual contact pairs. A contact
+can support the member if it has a positive upward impulse, a separation
+of at most 0.005 world units and a current collider in the same plugin.
+The strongest upward load wins. The result carries the contact in world
+and support-local coordinates, the world normal pointing into the supported
+member, the impulse and the support's identity and collider generation.
+The local point follows a rotating deck. A predicted target or a side wall
+alone cannot supply a planted foot.
+
+In VOXEL, adding a socket and editing a board advance the shape revision
+separately. The lift tests check that the board edit keeps the same native
+body and joint. Repeated pilot input refreshes the lease without restarting
+the stall counter. A checkpoint parks that drive without resetting the
+body's motion. Splitting either endpoint of a piloted joint revokes the
+lease, even when the driver sits on the member that stayed intact.
+Changing draw visibility leaves the Rapier handles, collision and fixed pose
+updates intact. The native VOXEL test `a_hidden_deck_moves` checks this
+through a turn and return to view.
 
 Integration: a buoyant body is sized by its colliders (`water/buoy.rs`
 `collider_extents`), falling back to its Look, so it needs no Look. Fracture
@@ -427,6 +469,10 @@ Physics Debug: `SceneView.physics` (`PhysicsDebug`: shapes, aabbs, contacts,
 joints, axes; `PROTOCOL_VERSION` 30) switches Rapier's own debug renderer
 (`physics_debug::sync`), off by default. The profiler gets
 `physics/{bodies,active_bodies,sleeping_bodies,colliders,joints,step_ms}`.
+The fixed systems share a per-world timer. It starts after gameplay logic
+and before Rapier sync, then samples after writeback. The profiler smooths
+the elapsed time with a weight of 0.1. The walker benchmark samples the
+unsmoothed interval and the entire headless update separately.
 The scene view has a box button that opens the panel.
 
 Open: no joint gizmo editing, no ragdoll handoff from animation, AI/navigation

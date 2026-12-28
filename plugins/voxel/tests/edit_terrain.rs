@@ -4,6 +4,10 @@
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{native::NativeModule, services::HostServices};
 use serde_json::{Value, json};
+#[path = "edit_terrain/grove.rs"]
+mod grove;
+#[path = "edit_terrain/sources.rs"]
+mod sources;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -135,6 +139,7 @@ fn a_terrain_edit_previews_what_play_builds_and_undo_puts_it_back() {
 
     // The answer carries a picture the editor draws as it comes.
     let picture = &preview["picture"];
+    assert_eq!(picture["sampling"], "nearest");
     assert_eq!(
         (picture["width"].as_i64(), picture["height"].as_i64()),
         (Some(96), Some(96))

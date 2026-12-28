@@ -4,6 +4,39 @@ Desktop builds, the web player, on-screen touch controls and Android devices. Sp
 
 ## Building a game
 
+An adapter can request a [project asset check](plugins.md) at build
+admission. Blockloom runs it in the matching trusted native player before
+writing an export. For a cross-build the check receives the destination
+triple. Execution and rendering on that destination still need separate
+verification.
+
+Desktop projects with engine plugins build on the destination OS and
+architecture. To ship VOXEL on Windows x64, open the same project with
+its lockfile in the matching Windows x64 editor and build there. A
+different desktop target fails before packaging. The generic player
+lacks the native modules declared by the project. The engine generator
+escapes patch paths for TOML so Windows separators survive in both
+the player manifest and the plugin author’s Cargo configuration.
+
+The optional Windows VOXEL check in Build artifacts stages a sealed
+adapter and player on a native x64 runner. It runs
+[`desktop_smoke.py`](../../plugins/voxel/samples/signed-dock/desktop_smoke.py)
+twice. The first pass uses two loopback hosts in sequence. The second
+uses the shell's Play command with a software graphics adapter, then
+the exported host. Both check the saved bodies, joints, floor, seat,
+changed stop and new lease in a separate process. The script keeps
+the compiler and engine checkout out of the project build. The check
+does not publish a package. It verifies the installed player's full digest
+against the receipt. The Windows export carries a different icon, so the
+check compares its entry point and executable sections with the installed
+player and looks for each image from the exported ICO in its resources.
+
+An Android project with engine plugins needs the matching source tree
+for the native library. Set `BLOCKLOOM_ENGINE_SOURCE` to the checkout
+before opening a packaged editor. The desktop kit alone cannot produce
+the library. Build checks for source before creating a signing key or
+an APK. The native host still validates the adapter's assets.
+
 Build is not Export. Export writes a `.blockloom` file for somebody else's
 editor; Build makes a runnable folder and a ZIP somebody can share without
 Blockloom at all. Windows keeps the player and `game/` together. Linux adds a
@@ -135,6 +168,14 @@ each part and then the complete ZIP before extracting. For a manual install,
 download every part to one folder, concatenate them in numeric order and
 check the resulting ZIP against the top-level size and SHA-256 for that target.
 Smaller releases still ship as one ZIP.
+
+The kit also links the release's VOXEL package into one host player.
+`project_runtime::stock` stages the package, license and engine source
+with the same seal as `just voxel-plugin`. It puts the player and
+`player.json` in `engine/stock/<set>/`. After native deployment and
+signing, `finish_players` records the final executable digest before
+archiving. The catalog hash covers the receipt and executable together.
+The release should publish exactly the matching sealed adapter.
 On Windows the editor and Hub each link their own icon and version directly
 into the executable. The shared GPUI library carries neither resource.
 
@@ -376,7 +417,9 @@ None of it may choose by game, project or starter. The code is in three parts:
   goes to the second stick. Everything else is a button named after its action or
   key; actions and keys sharing a key share the button, and Escape sits in the top
   corner. Mouse look (a `PlayerCamera`, a mouse delta) makes a drag outside the
-  controls turn the view. Mouse buttons alone get no button unless an action has
+  controls turn the view. On Android this uses touch deltas and leaves the
+  window cursor free because winit cannot grab it there.
+  Mouse buttons alone get no button unless an action has
   them, and actions of player 2 and up read only their gamepad.
 - **How they press**: `follow` runs in `Update` before the interface and the
   sensors. Keys go down on `ButtonInput<KeyCode>`; actions are driven by name in

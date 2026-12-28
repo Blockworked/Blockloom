@@ -1,0 +1,24 @@
+{
+  "name": "basalt",
+  "id": 50,
+  "color": "#52617a",
+  "properties": { "facing": ["south", "west", "north", "east"] },
+  "texture_projection": "surface",
+  "model": {
+    "kind": "solid_v1",
+    "id": "quarry:post",
+    "revision": 1,
+    "facing_property": "facing",
+    "extrusion": {
+      "polygon": [
+        [0.5, 0],
+        [0.93310546875, 0.25],
+        [0.93310546875, 0.75],
+        [0.5, 1],
+        [0.06689453125, 0.75],
+        [0.06689453125, 0.25]
+      ],
+      "y": [0, 1]
+    }
+  }
+}

@@ -220,7 +220,16 @@ impl Plugins {
         self.records.width = width;
         for entity in self.records.views().chain(self.panels.views()) {
             entity.update(cx, |view, cx| {
-                view.width = (width - 28.).max(180.);
+                view.width = if self
+                    .panels
+                    .solids
+                    .values()
+                    .any(|slot| slot.form() == Some(entity))
+                {
+                    super::solids::field_width(width)
+                } else {
+                    (width - 28.).max(180.)
+                };
                 cx.notify();
             });
         }
@@ -248,6 +257,13 @@ impl Plugins {
         self.source = fresh.source;
         self.id = fresh.id;
         self.draft = fresh.draft;
+        self.rebind_forms(cx);
+        self.panels.graphs.clear();
+        self.load_graphs(cx);
+    }
+
+    // Property controls subscribe to focus events in the window that first drew them.
+    fn rebind_forms(&self, cx: &mut Context<Self>) {
         for entity in self.records.views().chain(self.panels.views()) {
             entity.update(cx, |view, cx| {
                 *view = picker::form(
@@ -259,11 +275,13 @@ impl Plugins {
                 cx.notify();
             });
         }
-        self.panels.graphs.clear();
-        self.load_graphs(cx);
     }
 
     pub(super) fn panel_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let id = window.window_handle().window_id();
+        if self.panel_window.replace(id).is_some_and(|old| old != id) {
+            self.rebind_forms(cx);
+        }
         let width = if self.leaf_width > 0. {
             self.leaf_width
         } else {
@@ -317,7 +335,7 @@ impl Plugins {
                         .id(("docked-panel", self.panels.selected))
                         .min_h_0()
                         .flex_1()
-                        .list_scroll_y(window, cx)
+                        .list_scroll_y_with_scale(window, cx, self.panels.scroll_scale())
                         .child(body),
                 ),
             )

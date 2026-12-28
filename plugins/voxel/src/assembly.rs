@@ -2,20 +2,36 @@
 //! as one kinematic body, like a ferry. Riders stand on its exact surface,
 //! edits and rays work in its local cells, block entities ride along, and
 //! docking writes it back into the main grid at the nearest quarter turn.
+#[cfg(test)]
+mod transfer_tests;
+pub(crate) mod travel;
+
+use crate::edit::transfer::Transfer;
 use crate::entities::BlockEntity;
-use crate::fracture::{rotate, surface_with};
+use crate::fracture::rotate;
+use crate::grid::patch::Payload;
 use crate::pilot::Seat;
-use crate::{Grid, Surface, World, grid, serde_value};
-use blockloom_plugin_api::mesh::{
-    ColliderBox, ColliderKind, MeshBody, MeshData, MeshMember, MeshSocket,
-};
+use crate::rigid::{self, mass_and_center};
+use crate::{Grid, Surface, World, grid};
+use blockloom_plugin_api::mesh::{ColliderBox, ColliderKind, MeshBody, MeshMember, MeshSocket};
 use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod feedback;
+
 /// The most bodies one save holds, detached pieces included.
 pub const BODY_LIMIT: usize = 128;
 pub const MAX_ASSEMBLIES: usize = 16;
+
+pub(crate) const MAX_ID: u64 = (1 << 53) - 1;
+
+fn next_id(value: u64) -> Result<u64, Error> {
+    if value >= MAX_ID {
+        return Err(Error::new("Assembly IDs are exhausted: use a new world"));
+    }
+    Ok(value.max(1))
+}
 
 fn one() -> u64 {
     1
@@ -48,7 +64,7 @@ impl Authority {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Socket {
     pub name: String,
     /// The local cell that bears this socket; edits may not remove it.
@@ -65,15 +81,17 @@ pub enum JointKind {
     #[default]
     Hinge,
     Fixed,
+    Slider,
 }
 
 impl JointKind {
     pub fn parse(text: &str) -> Result<Self, Error> {
         match text.trim().to_ascii_lowercase().as_str() {
             "hinge" => Ok(Self::Hinge),
+            "slider" => Ok(Self::Slider),
             "fixed" => Ok(Self::Fixed),
             other => Err(Error::bad_argument(format!(
-                "A joint kind is hinge or fixed, not \"{other}\": choose one"
+                "Unknown joint kind {other}: choose hinge, slider or fixed"
             ))),
         }
     }
@@ -81,6 +99,7 @@ impl JointKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Hinge => "hinge",
+            Self::Slider => "slider",
             Self::Fixed => "fixed",
         }
     }
@@ -187,6 +206,8 @@ pub struct Assembly {
     pub velocity: [f32; 3],
     /// Radians a second about each world axis.
     pub angular_velocity: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trip: Option<travel::Trip>,
     /// The point it turns about, in metres from its grid's low corner.
     pub pivot: [f32; 3],
     /// Block entities by local cell.
@@ -207,7 +228,7 @@ pub struct Assembly {
     /// Stable attachment sockets and their bearing cells.
     #[serde(default)]
     pub sockets: Vec<Socket>,
-    /// Pilot seats bound to bearing cells and hinge joints.
+    /// Pilot seats bound to bearing cells and drives.
     #[serde(default)]
     pub seats: Vec<Seat>,
     /// A pose the world has not heard yet.
@@ -257,7 +278,7 @@ fn inverse(q: [f32; 4]) -> [f32; 4] {
 }
 
 /// A local cell offset turned `quarters` quarter turns of positive yaw.
-fn turn_cell(d: [i32; 3], quarters: i32) -> [i32; 3] {
+pub(crate) fn turn_cell(d: [i32; 3], quarters: i32) -> [i32; 3] {
     let mut d = d;
     for _ in 0..quarters.rem_euclid(4) {
         d = [d[2], d[1], -d[0]];
@@ -271,49 +292,6 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
-}
-
-/// The material-weighted mass and body-frame centre of mass of a small grid.
-fn mass_and_center(world: &World, grid: &Grid, pivot: [f32; 3]) -> (f32, Option<[f32; 3]>) {
-    let v = world.voxel;
-    let mut mass = 0.0f32;
-    let mut moment = [0.0f32; 3];
-    for (cell, block) in grid.solid_cells() {
-        if block == 0 {
-            continue;
-        }
-        let volume = match grid.shape_at(cell) {
-            crate::Shape::Cube => 1.0,
-            crate::Shape::Slab | crate::Shape::TopSlab | crate::Shape::Ramp(_) => 0.5,
-            crate::Shape::Post => 0.25,
-            crate::Shape::Stair(_) => 0.75,
-            crate::Shape::Carved => grid.filled_fraction(cell),
-        };
-        let density = world
-            .settings
-            .palette_density
-            .get(block as usize - 1)
-            .copied()
-            .unwrap_or(1000.0) as f32;
-        let cell_mass = density * volume * v.powi(3);
-        if !(cell_mass.is_finite() && cell_mass > 0.0) {
-            continue;
-        }
-        let center = [
-            (cell[0] as f32 + 0.5) * v - pivot[0],
-            (cell[1] as f32 + 0.5) * v - pivot[1],
-            (cell[2] as f32 + 0.5) * v - pivot[2],
-        ];
-        mass += cell_mass;
-        for a in 0..3 {
-            moment[a] += center[a] * cell_mass;
-        }
-    }
-    if mass.is_finite() && mass > 0.0 {
-        (mass, Some(moment.map(|m| m / mass)))
-    } else {
-        (0.001, None)
-    }
 }
 
 fn is_fluid(world: &World, block: grid::Block) -> bool {
@@ -341,56 +319,13 @@ fn axis_rotation(axis: [f32; 3]) -> [f32; 4] {
     [0.0, -a[2] / scale, a[1] / scale, scale / 2.0]
 }
 
+pub use crate::rigid::{Compound, compound as compound_collider};
+
+/// Box pieces only. Use compound_collider for slopes or admission errors.
 pub fn compound_boxes(grid: &Grid, voxel: f32, pivot: [f32; 3]) -> Vec<ColliderBox> {
-    let solid = grid.solid_cells();
-    let mut cubes: BTreeSet<[i32; 3]> = solid
-        .iter()
-        .filter(|(cell, _)| grid.shape_at(*cell) == crate::Shape::Cube)
-        .map(|(cell, _)| *cell)
-        .collect();
-    let mut boxes = Vec::new();
-    while let Some(&cell) = cubes.iter().next() {
-        let mut end = cell;
-        while cubes.contains(&[end[0] + 1, end[1], end[2]]) {
-            end[0] += 1;
-        }
-        for x in cell[0]..=end[0] {
-            cubes.remove(&[x, cell[1], cell[2]]);
-        }
-        boxes.push(ColliderBox {
-            center: [
-                ((cell[0] + end[0] + 1) as f32 * 0.5) * voxel - pivot[0],
-                (cell[1] as f32 + 0.5) * voxel - pivot[1],
-                (cell[2] as f32 + 0.5) * voxel - pivot[2],
-            ],
-            half_extents: [
-                (end[0] - cell[0] + 1) as f32 * 0.5 * voxel,
-                0.5 * voxel,
-                0.5 * voxel,
-            ],
-        });
-    }
-    for (cell, _) in solid {
-        let shape = grid.shape_at(cell);
-        if shape == crate::Shape::Cube {
-            continue;
-        }
-        for (lo, hi) in shape.collision_boxes() {
-            boxes.push(ColliderBox {
-                center: [
-                    (cell[0] as f32 + (lo[0] + hi[0]) * 0.5) * voxel - pivot[0],
-                    (cell[1] as f32 + (lo[1] + hi[1]) * 0.5) * voxel - pivot[1],
-                    (cell[2] as f32 + (lo[2] + hi[2]) * 0.5) * voxel - pivot[2],
-                ],
-                half_extents: [
-                    (hi[0] - lo[0]) * 0.5 * voxel,
-                    (hi[1] - lo[1]) * 0.5 * voxel,
-                    (hi[2] - lo[2]) * 0.5 * voxel,
-                ],
-            });
-        }
-    }
-    boxes
+    rigid::compound(grid, voxel, pivot)
+        .map(|c| c.boxes)
+        .unwrap_or_default()
 }
 
 impl Assembly {
@@ -421,7 +356,7 @@ impl Assembly {
     }
 
     pub fn restore(&self, world: &World) -> Result<Grid, Error> {
-        Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)
+        Grid::restore_for(self.grid.clone(), world).map_err(Error::new)
     }
 
     fn cells(&self, world: &World) -> u64 {
@@ -430,80 +365,53 @@ impl Assembly {
 
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
         let grid = self.restore(world)?;
-        let mut textures = if world.settings.texture_arrays
-            && grid.plain_cubes()
-            && world.surface == Surface::Cubes
-        {
-            world.registry.texture_layers()
-        } else {
-            Vec::new()
-        };
-        let array = (!textures.is_empty()
-            && textures.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS)
-            .then_some(textures.as_slice());
-        let (mut merged, emission, _) = surface_with(world, &grid, array);
-        if merged.layers.is_empty() {
-            textures.clear();
-            merged.uvs.clear();
-        }
-        let (mass, center_of_mass) = mass_and_center(world, &grid, self.pivot);
-        for p in merged.positions.as_chunks_mut::<3>().0 {
-            for a in 0..3 {
-                p[a] -= self.pivot[a];
+        self.mesh_from(world, &grid)
+    }
+
+    pub(crate) fn advance_revision(&mut self) -> Result<(), Error> {
+        self.shape_revision = next_id(self.shape_revision)? + 1;
+        Ok(())
+    }
+
+    /// A new socket or edit can supersede a joint still waiting for this mesh.
+    pub(crate) fn revised_effects(&self, world: &World, grid: &Grid) -> Result<Vec<Value>, Error> {
+        let mut effects = vec![self.mesh_from(world, grid)?];
+        for joint in world.joints.values() {
+            if joint.a == self.id {
+                effects.push(link_effect(joint, self, get(world, joint.b)?)?);
+            } else if joint.b == self.id {
+                effects.push(link_effect(joint, get(world, joint.a)?, self)?);
             }
         }
+        Ok(effects)
+    }
+
+    pub(crate) fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
+        let (mass, center_of_mass) = mass_and_center(world, grid, self.pivot);
         let dynamic = self.authority == Authority::Dynamic;
-        let collision_boxes = if dynamic {
-            compound_boxes(&grid, world.voxel, self.pivot)
-        } else {
-            Vec::new()
-        };
-        let data = MeshData {
-            name: name(self.id),
-            positions: merged.positions,
-            normals: merged.normals,
-            colors: merged.colors,
-            indices: merged.indices,
-            origin: self.position,
-            emission,
-            roughness: 0.9,
-            transition_ms: 0,
-            collider: true,
-            // Kinematic keeps the exact trimesh; dynamic uses compound cell
-            // boxes so a hollow cabin stays open.
-            collider_kind: if dynamic {
-                ColliderKind::Compound
-            } else {
-                ColliderKind::Trimesh
-            },
-            collider_boxes: collision_boxes,
-            member: Some(self.member(center_of_mass)),
-            blend: Default::default(),
-            texture_layers: textures,
-            layers: merged.layers,
-            gpu: None,
-            uvs: merged.uvs,
-            // It moves, so it sits in no cave cell.
-            cull_cell: None,
-            texture: None,
-            body: Some(MeshBody {
+        let compound = dynamic || rigid::separate_collider(world, grid);
+        rigid::effect(
+            world,
+            grid,
+            name(self.id),
+            self.position,
+            self.member(center_of_mass),
+            MeshBody {
                 mass: mass.max(0.001),
                 velocity: self.velocity,
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
                 kinematic: !dynamic,
-            }),
-        };
-        data.check().map_err(Error::new)?;
-        let mut value = serde_value(&data);
-        if !data.layers.is_empty() && world.settings.lighting_texels != 0 {
-            value["lighting_texels"] = json!(world.settings.lighting_texels);
-        }
-        value["effect"] = json!("mesh");
-        Ok(value)
+            },
+            if compound {
+                ColliderKind::Compound
+            } else {
+                ColliderKind::Trimesh
+            },
+        )
     }
 
-    fn pose(&self) -> Value {
+    pub(crate) fn pose(&self) -> Value {
         json!({"effect":"mesh_pose","name":name(self.id),"position":self.position,
             "rotation":self.rotation,"velocity":self.velocity,"angular_velocity":self.angular_velocity})
     }
@@ -517,16 +425,87 @@ impl Assembly {
         [0, 1, 2].map(|a| r[a] + self.pivot[a])
     }
 
+    pub(crate) fn traveling(&self) -> bool {
+        self.trip.is_some()
+    }
+
+    pub(crate) fn installed(&self, request: &Value, receipt: &Value, voxel: f32) -> bool {
+        if receipt["ready"] != true
+            || receipt["tick"]
+                .as_u64()
+                .is_none_or(|tick| tick == 0 || tick < self.solver_tick)
+            || ["epoch", "incarnation", "revision", "group"]
+                .iter()
+                .any(|&key| receipt[key] != request[key])
+        {
+            return false;
+        }
+        let Ok(position) = crate::serde_json_from::<[f32; 3]>(receipt["position"].clone()) else {
+            return false;
+        };
+        let Ok(rotation) = crate::serde_json_from::<[f32; 4]>(receipt["rotation"].clone()) else {
+            return false;
+        };
+        let sign = if (0..4).map(|i| rotation[i] * self.rotation[i]).sum::<f32>() < 0. {
+            -1.
+        } else {
+            1.
+        };
+        (0..3).all(|i| (position[i] - self.position[i]).abs() <= voxel * 0.0001)
+            && (0..4).all(|i| (rotation[i] * sign - self.rotation[i]).abs() <= 0.00001)
+    }
+
+    pub(crate) fn version(&self, world: &World) -> Value {
+        json!({"generation":world.lod_generation,"epoch":world.coverage.epoch,
+            "assembly":self.id,"incarnation":self.incarnation,"revision":self.shape_revision})
+    }
+
+    pub(crate) fn pose_stamp(&self) -> Value {
+        json!({"position":self.position,"rotation":self.rotation,"pivot":self.pivot,"tick":self.solver_tick})
+    }
+
     fn summary(&self, world: &World) -> Value {
         let (yaw, _) = yaw_and_lean(self.rotation);
-        json!({"id":self.id,"label":self.label,"position":self.position,"rotation":self.rotation,
+        json!({"id":self.id,"label":self.label,"version":self.version(world),"pose":self.pose_stamp(),
+            "position":self.position,"rotation":self.rotation,
             "yaw":crate::round(yaw.to_degrees()),"velocity":self.velocity,
             "turn":crate::round(self.angular_velocity[1].to_degrees()),
             "size":self.grid.size,"cells":self.cells(world),"entities":self.entities.len(),
             "authority":self.authority.name(),"incarnation":self.incarnation,
             "shape_revision":self.shape_revision,"sockets":self.sockets.len(),
-            "seats":self.seats.len(),"solver_tick":self.solver_tick})
+            "seats":self.seats.len(),"solver_tick":self.solver_tick,"trip":self.trip})
     }
+}
+
+pub(crate) fn validate_expected(world: &World, id: Option<u64>, args: &Value) -> Result<(), Error> {
+    if let Some(expected) = args.get("expected") {
+        let body = id.map(|id| get(world, id)).transpose()?;
+        let valid = if let Some(body) = body {
+            let now = body.version(world);
+            ["assembly", "incarnation", "revision", "generation", "epoch"]
+                .iter()
+                .all(|&k| expected[k] == now[k])
+                && args
+                    .get("expected_pose")
+                    .is_none_or(|pose| *pose == body.pose_stamp())
+        } else {
+            expected["assembly"].is_null()
+                && expected["revision"].as_u64() == Some(world.grid.revision())
+                && expected["generation"].as_u64() == Some(world.lod_generation)
+                && (expected["epoch"].is_null()
+                    || expected["epoch"].as_u64() == Some(world.coverage.epoch))
+        };
+        if !valid {
+            return Err(Error::bad_argument(
+                "Stale assembly operation: refresh the selection and try again",
+            ));
+        }
+    } else if args.get("expected_pose").is_some() {
+        return Err(Error::bad_argument(
+            "Missing assembly version: send expected with expected_pose",
+        ));
+    }
+    Ok(())
 }
 
 fn get(world: &World, id: u64) -> Result<&Assembly, Error> {
@@ -568,9 +547,15 @@ pub fn assemble(
     for z in lo[2]..=hi[2] {
         for y in lo[1]..=hi[1] {
             for x in lo[0]..=hi[0] {
-                let block = world.grid.get([x, y, z]);
+                let cell = [x, y, z];
+                if !world.grid.resident_at(cell) {
+                    return Err(Error::bad_argument(format!(
+                        "Unloaded assembly cell {cell:?}: move closer and retry"
+                    )));
+                }
+                let block = world.grid.get(cell);
                 if block != 0 && !is_fluid(world, block) {
-                    cells.push([x, y, z]);
+                    cells.push(cell);
                 }
             }
         }
@@ -595,52 +580,34 @@ pub fn assemble(
             "An assembly spans at most 128 blocks a side: assemble a smaller box",
         ));
     }
-    let mut local = Grid::new(size);
+    let mut change = Transfer::new(world);
+    let mut local = world.grid.local_grid(size);
     let mut entities = Vec::new();
+    let mut ticks = Vec::new();
     for &cell in &cells {
         let at = [0, 1, 2].map(|i| cell[i] - min[i]);
-        let density = world.grid.density(cell);
-        let contents = world.grid.take_contents(cell);
-        let shape = if contents.is_some() {
-            crate::Shape::Cube
-        } else {
-            world.grid.shape_at(cell)
-        };
-        local.set_shaped(at, world.grid.get(cell), shape);
-        if let Some(contents) = contents {
-            local.put_contents(at, contents);
-        } else if shape == crate::Shape::Cube && density != -256 {
-            local.set_density(at, density, world.grid.get(cell));
+        local.copy_local(at, &world.grid, cell);
+        if let Some(entity) = world.entities.peek(cell) {
+            entity
+                .check(&world.registry, &local, at)
+                .map_err(Error::bad_argument)?;
+            entities.push((at, entity.clone()));
         }
-        if let Some(entity) = world.entities.take_at(cell) {
-            entities.push((at, entity));
+        if let Some(due) = world.ticks.due_at(cell) {
+            ticks.push((at, due.saturating_sub(world.ticks.now)));
         }
+        change.stage(world, cell, Payload::whole(0), None, None)?;
     }
-    let selected: BTreeSet<[i32; 3]> = cells.iter().copied().collect();
-    let (ticks, untouched): (Vec<_>, Vec<_>) = world
-        .ticks
-        .take_in(min, max)
-        .into_iter()
-        .partition(|(cell, _)| selected.contains(cell));
-    world.ticks.put_back(untouched);
-    let ticks = ticks
-        .into_iter()
-        .map(|(cell, left)| ([0, 1, 2].map(|i| cell[i] - min[i]), left))
-        .collect();
-    for &cell in &cells {
-        world.grid.set(cell, 0);
-    }
-    world.touch(min, max);
     let v = world.voxel;
     // It turns about the middle of its floor.
     let pivot = [size[0] as f32 * v / 2.0, 0.0, size[2] as f32 * v / 2.0];
-    let id = world.next_assembly.max(1);
-    world.next_assembly = id + 1;
+    let id = next_id(world.next_assembly)?;
     let assembly = Assembly {
         id,
         label: label.to_string(),
         grid: local.snapshot(),
-        position: [0, 1, 2].map(|i| world.origin[i] + min[i] as f32 * v + pivot[i]),
+        position: [0, 1, 2]
+            .map(|i| world.origin[i] + (min[i] - world.shift[i]) as f32 * v + pivot[i]),
         rotation: [0.0, 0.0, 0.0, 1.0],
         velocity: [0.0; 3],
         angular_velocity: [0.0; 3],
@@ -652,17 +619,19 @@ pub fn assemble(
         shape_revision: 1,
         sockets: Vec::new(),
         seats: Vec::new(),
+        trip: None,
         moved: false,
         solver_tick: 0,
     };
-    let mesh = assembly.mesh(world)?;
+    let mesh = assembly.mesh_from(world, &local)?;
+    let mut effects = change.commit(world)?;
+    let version = assembly.version(world);
+    world.next_assembly = id + 1;
     world.assemblies.insert(id, assembly);
-    let mut effects = world.flush();
     effects.push(mesh);
-    effects.push(json!({"effect":"nav_dirty"}));
     effects.push(json!({"effect":"event","name":"assembled","args":[id, cells.len()]}));
     Ok(
-        json!({"id":id,"value":id,"cells":cells.len(),"authority":authority.name(),"effects":effects}),
+        json!({"id":id,"value":id,"cells":cells.len(),"version":version,"authority":authority.name(),"effects":effects}),
     )
 }
 
@@ -674,12 +643,16 @@ pub fn motion(world: &mut World, id: u64, velocity: [f32; 3], turn: f32) -> Resu
             "A dynamic assembly is driven by its joints, not assembly_motion: set a joint motor or use a kinematic assembly",
         ));
     }
-    if velocity.iter().any(|v| v.abs() > 200.0) || turn.abs() > 720.0 {
+    if velocity.iter().any(|v| !v.is_finite() || v.abs() > 200.0)
+        || !turn.is_finite()
+        || turn.abs() > 720.0
+    {
         return Err(Error::bad_argument(
             "An assembly moves at most 200 m/s and turns at most 720 degrees/s: slow it down",
         ));
     }
     let assembly = world.assemblies.get_mut(&id).unwrap();
+    assembly.trip = None;
     assembly.velocity = velocity;
     assembly.angular_velocity = [0.0, turn.to_radians(), 0.0];
     assembly.moved = true;
@@ -689,12 +662,21 @@ pub fn motion(world: &mut World, id: u64, velocity: [f32; 3], turn: f32) -> Resu
 /// Puts its pivot at a world point, turned `yaw` degrees about up.
 pub fn place(world: &mut World, id: u64, at: [f32; 3], yaw: f32) -> Result<Value, Error> {
     let assembly = get(world, id)?;
+    if !yaw.is_finite() || at.iter().any(|v| !v.is_finite()) {
+        return Err(Error::bad_argument(
+            "Invalid assembly pose: use finite coordinates and yaw",
+        ));
+    }
     if assembly.authority == Authority::Dynamic {
         return Err(Error::bad_argument(
             "A dynamic assembly's pose belongs to the solver: change it while kinematic, then make it dynamic",
         ));
     }
     let assembly = world.assemblies.get_mut(&id).unwrap();
+    if assembly.trip.take().is_some() {
+        assembly.velocity = [0.; 3];
+        assembly.angular_velocity = [0.; 3];
+    }
     assembly.position = at;
     assembly.rotation = yaw_rotation(yaw.to_radians());
     assembly.moved = true;
@@ -726,16 +708,16 @@ pub fn authority(world: &mut World, id: u64, next: Authority) -> Result<Value, E
             "Remove the assembly's joints before changing its physics authority: detach it first",
         ));
     }
-    let incarnation = {
-        let assembly = world.assemblies.get_mut(&id).unwrap();
-        assembly.authority = next;
-        assembly.incarnation = assembly.incarnation.wrapping_add(1).max(1);
-        assembly.velocity = [0.0; 3];
-        assembly.angular_velocity = [0.0; 3];
-        assembly.moved = false;
-        assembly.incarnation
-    };
-    let mesh = world.assemblies.get(&id).unwrap().mesh(world)?;
+    let mut candidate = get(world, id)?.clone();
+    candidate.trip = None;
+    candidate.authority = next;
+    let incarnation = next_id(candidate.incarnation)? + 1;
+    candidate.incarnation = incarnation;
+    candidate.velocity = [0.0; 3];
+    candidate.angular_velocity = [0.0; 3];
+    candidate.moved = false;
+    let mesh = candidate.mesh(world)?;
+    world.assemblies.insert(id, candidate);
     Ok(
         json!({"id":id,"authority":next.name(),"incarnation":incarnation,
         "effects":[mesh]}),
@@ -752,7 +734,11 @@ pub fn tick(world: &mut World, dt: f32) -> Vec<Value> {
             continue;
         }
         let spin = assembly.angular_velocity;
-        if dt > 0. && assembly.velocity.iter().chain(&spin).any(|v| *v != 0.0) {
+        if let Some(trip) = assembly.trip
+            && dt > 0.
+        {
+            trip.advance(assembly, dt);
+        } else if dt > 0. && assembly.velocity.iter().chain(&spin).any(|v| *v != 0.0) {
             for a in 0..3 {
                 assembly.position[a] += assembly.velocity[a] * dt;
             }
@@ -826,41 +812,74 @@ pub fn open_at(world: &World, id: u64, cell: [i32; 3]) -> Result<bool, Error> {
 
 /// Grows a grid so a local cell fits; returns the grid and how far the old
 /// cells moved within it.
-fn grown(world: &World, grid: &Grid, cell: [i32; 3]) -> Result<(Grid, [i32; 3]), Error> {
+fn grown(grid: &Grid, cell: [i32; 3]) -> Result<(Grid, [i32; 3]), Error> {
     let size = grid.size();
-    let shift = [0, 1, 2].map(|a| (-cell[a]).max(0));
-    let new = [0, 1, 2].map(|a| (size[a] + shift[a]).max(cell[a] + shift[a] + 1));
-    if new == size {
-        return Ok((
-            Grid::restore(grid.snapshot(), world.palette.len()).map_err(Error::new)?,
-            [0; 3],
+    if cell.iter().any(|v| !(-127..=127).contains(v)) {
+        return Err(Error::bad_argument(
+            "This cell is too far from the assembly: build within 128 blocks",
         ));
     }
+    let shift = [0, 1, 2].map(|a| (-cell[a]).max(0));
+    let new = [0, 1, 2].map(|a| (size[a] + shift[a]).max(cell[a] + shift[a] + 1));
     if new.iter().any(|s| *s > 128) {
         return Err(Error::bad_argument(
             "An assembly spans at most 128 blocks a side: build closer to the deck",
         ));
     }
-    let mut bigger = Grid::new(new);
-    for (at, block) in grid.solid_cells() {
+    let mut bigger = grid.local_grid(new);
+    for (at, _) in grid.solid_cells() {
         let target = [0, 1, 2].map(|a| at[a] + shift[a]);
-        let contents = grid.contents(at).cloned();
-        let shape = if contents.is_some() {
-            crate::Shape::Cube
-        } else {
-            grid.shape_at(at)
-        };
-        bigger.set_shaped(target, block, shape);
-        if let Some(contents) = contents {
-            bigger.put_contents(target, contents);
-        } else if shape == crate::Shape::Cube {
-            let density = grid.density(at);
-            if density != -256 {
-                bigger.set_density(target, density, block);
+        bigger.copy_local(target, grid, at);
+    }
+    bigger.reserved_ids(grid.next_part_id(), 1);
+    Ok((bigger, shift))
+}
+
+pub(super) fn socket_point(cell: [i32; 3], args: &Value) -> Result<[f32; 3], Error> {
+    let mut point = cell.map(|c| c as f32 + 0.5);
+    let face = match args.get("face") {
+        None => "center",
+        Some(face) => face.as_str().unwrap_or(""),
+    };
+    if face == "center" {
+        for (i, key) in ["px", "py", "pz"].into_iter().enumerate() {
+            if let Some(n) = args.get(key) {
+                point[i] = n
+                    .as_f64()
+                    .map(|n| n as f32)
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| {
+                        Error::bad_argument(
+                            "Invalid socket point: enter three finite local coordinates",
+                        )
+                    })?;
             }
         }
+        return Ok(point);
     }
-    Ok((bigger, shift))
+    if ["px", "py", "pz"]
+        .iter()
+        .any(|key| args.get(*key).is_some())
+    {
+        return Err(Error::bad_argument(
+            "Two socket points supplied: choose a face or local coordinates",
+        ));
+    }
+    let (axis, delta) = match face {
+        "west" => (0, -0.5),
+        "east" => (0, 0.5),
+        "bottom" => (1, -0.5),
+        "top" => (1, 0.5),
+        "north" => (2, -0.5),
+        "south" => (2, 0.5),
+        _ => {
+            return Err(Error::bad_argument(
+                "Unknown socket face: choose east, west, top, bottom, north or south",
+            ));
+        }
+    };
+    point[axis] += delta;
+    Ok(point)
 }
 
 /// Adds a stable socket frame to an assembly. `cell` is the local bearing
@@ -873,22 +892,10 @@ pub fn socket(
     point: [f32; 3],
     axis: [f32; 3],
 ) -> Result<Value, Error> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(Error::bad_argument(
-            "A socket name is 1 to 64 characters: give it a short name",
-        ));
-    }
-    if !name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(Error::bad_argument(
-            "A socket name uses letters, digits, underscores or hyphens: rename it",
-        ));
-    }
-    let assembly = get(world, id)?.clone();
+    crate::pilot::check_name(name, "socket")?;
+    let mut assembly = get(world, id)?.clone();
     let grid = assembly.restore(world)?;
-    if !grid.contains(cell) || grid.get(cell) == 0 {
+    if !grid.contains(cell) || !grid.stops(cell) {
         return Err(Error::bad_argument(format!(
             "Socket {name} needs a solid bearing cell at {} {} {}: mark a solid block first",
             cell[0], cell[1], cell[2]
@@ -909,19 +916,29 @@ pub fn socket(
     }
     let v = world.voxel;
     let n = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if !n.is_finite() {
+        return Err(Error::bad_argument("Axis too large: use a unit vector"));
+    }
     let axis = axis.map(|a| a / n);
     let anchor = [0, 1, 2].map(|a| point[a] * v - assembly.pivot[a]);
-    {
-        let assembly = world.assemblies.get_mut(&id).unwrap();
-        assembly.sockets.push(Socket {
-            name: name.to_string(),
-            cell,
-            anchor,
-            axis,
-        });
+    if anchor.iter().any(|v| !v.is_finite()) {
+        return Err(Error::bad_argument(
+            "Socket anchor out of range: move it closer to the assembly",
+        ));
     }
-    let mesh = world.assemblies.get(&id).unwrap().mesh(world)?;
-    Ok(json!({"id":id,"socket":name,"anchor":anchor,"axis":axis,"effects":[mesh]}))
+    assembly.sockets.push(Socket {
+        name: name.to_string(),
+        cell,
+        anchor,
+        axis,
+    });
+    assembly.advance_revision()?;
+    let effects = assembly.revised_effects(world, &grid)?;
+    let version = assembly.version(world);
+    world.assemblies.insert(id, assembly);
+    Ok(
+        json!({"id":id,"socket":name,"anchor":anchor,"axis":axis,"version":version,"effects":effects}),
+    )
 }
 
 /// Removes an unloaded socket. Joints must be removed first.
@@ -938,30 +955,82 @@ pub fn remove_socket(world: &mut World, id: u64, name: &str) -> Result<Value, Er
             "Socket {name} on assembly {id} carries a joint: remove the joint first"
         )));
     }
+    let mut assembly = get(world, id)?.clone();
+    assembly.sockets.retain(|socket| socket.name != name);
+    assembly.advance_revision()?;
+    let effects = assembly.revised_effects(world, &assembly.restore(world)?)?;
+    let version = assembly.version(world);
+    world.assemblies.insert(id, assembly);
+    Ok(json!({"id":id,"removed":name,"version":version,"effects":effects}))
+}
+
+fn joint_version(world: &World, joint: &AssemblyJoint) -> Value {
+    let version = |id| {
+        world
+            .assemblies
+            .get(&id)
+            .map(|member| member.version(world))
+    };
+    json!({"joint":joint.id,"a":version(joint.a),"b":version(joint.b)})
+}
+
+pub(super) fn validate_joint(
+    world: &World,
+    a: u64,
+    b: u64,
+    id: Option<u64>,
+    args: &Value,
+) -> Result<(), Error> {
+    let Some(expected) = args.get("expected") else {
+        if args.get("expected_pose").is_some() {
+            return Err(Error::bad_argument(
+                "Missing joint versions: supply both member versions with the poses",
+            ));
+        }
+        return Ok(());
+    };
+    let current = |key: &str, member: &Assembly| {
+        expected[key] == member.version(world)
+            && args
+                .get("expected_pose")
+                .is_none_or(|poses| poses[key] == member.pose_stamp())
+    };
+    if expected.get("joint") != id.map(Value::from).as_ref()
+        || !current("a", get(world, a)?)
+        || !current("b", get(world, b)?)
     {
-        let assembly = world.assemblies.get_mut(&id).unwrap();
-        assembly.sockets.retain(|socket| socket.name != name);
+        return Err(Error::bad_argument(
+            "Stale joint endpoints: refresh both members and their sockets",
+        ));
     }
-    let mesh = world.assemblies.get(&id).unwrap().mesh(world)?;
-    Ok(json!({"id":id,"removed":name,"effects":[mesh]}))
+    Ok(())
+}
+
+pub(super) fn validate_drive(world: &World, id: u64, args: &Value) -> Result<(), Error> {
+    let joint = world
+        .joints
+        .get(&id)
+        .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
+    validate_joint(world, joint.a, joint.b, Some(id), args)
 }
 
 pub(crate) fn joint_effect(world: &World, joint: &AssemblyJoint) -> Result<Value, Error> {
-    let a = get(world, joint.a)?;
-    let b = get(world, joint.b)?;
-    let a_socket = a.socket(&joint.socket_a).ok_or_else(|| {
+    link_effect(joint, get(world, joint.a)?, get(world, joint.b)?)
+}
+
+fn link_effect(joint: &AssemblyJoint, a: &Assembly, b: &Assembly) -> Result<Value, Error> {
+    a.socket(&joint.socket_a).ok_or_else(|| {
         Error::new(format!(
             "Assembly {} lost socket {}: define it again before joining",
             joint.a, joint.socket_a
         ))
     })?;
-    let b_socket = b.socket(&joint.socket_b).ok_or_else(|| {
+    b.socket(&joint.socket_b).ok_or_else(|| {
         Error::new(format!(
             "Assembly {} lost socket {}: define it again before joining",
             joint.b, joint.socket_b
         ))
     })?;
-    let _ = (a_socket, b_socket);
     Ok(json!({
         "effect":"mesh_joint",
         "name":joint.name,
@@ -1005,13 +1074,21 @@ pub fn join(
         )));
     }
     if let Some((lo, hi)) = limit
-        && (!lo.is_finite() || !hi.is_finite() || lo > hi || lo < -180.0 || hi > 180.0)
+        && (!lo.is_finite() || !hi.is_finite() || lo > hi)
+    {
+        return Err(Error::bad_argument(
+            "Invalid joint travel: set finite lower and upper bounds in order",
+        ));
+    }
+    if kind != JointKind::Slider
+        && let Some((lo, hi)) = limit
+        && (lo < -180. || hi > 180.)
     {
         return Err(Error::bad_argument(
             "A hinge limit is ordered within -180 to 180 degrees: fix min and max",
         ));
     }
-    let id = world.next_joint.max(1);
+    let id = next_id(world.next_joint)?;
     let name = if name.trim().is_empty() {
         format!("joint/{id}")
     } else {
@@ -1041,12 +1118,12 @@ pub fn join(
         limit_max: limit.map_or(0.0, |l| l.1),
         motor: JointMotor::default(),
     };
-    world.next_joint = id + 1;
     let effect = joint_effect(world, &joint)?;
+    world.next_joint = id + 1;
     world.joints.insert(id, joint.clone());
     Ok(
         json!({"id":id,"value":id,"name":joint.name,"kind":joint.kind.name(),
-        "effects":[effect]}),
+        "version":joint_version(world,&joint),"effects":[effect]}),
     )
 }
 
@@ -1062,23 +1139,20 @@ pub fn configure_joint(
     damping: Option<f32>,
     enabled: Option<bool>,
 ) -> Result<Value, Error> {
-    if world
-        .pilot
-        .as_ref()
-        .is_some_and(|active| active.joint == id)
-    {
+    if world.pilot.as_ref().is_some_and(|active| active.drives(id)) {
         return Err(Error::bad_argument(format!(
             "Pilot is driving joint {id}: dismount before changing its motor directly"
         )));
     }
-    let joint = world
+    let mut joint = world
         .joints
-        .get_mut(&id)
+        .get(&id)
+        .cloned()
         .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
     if let Some(mode) = mode {
-        if mode != JointMotorMode::Off && joint.kind != JointKind::Hinge {
+        if mode != JointMotorMode::Off && joint.kind == JointKind::Fixed {
             return Err(Error::bad_argument(
-                "Only a hinge has a motor: use a hinge joint or leave the motor off",
+                "Fixed joint has no motor: use a hinge or slider or leave the motor off",
             ));
         }
         joint.motor.mode = mode;
@@ -1114,7 +1188,6 @@ pub fn configure_joint(
     if let Some(enabled) = enabled {
         joint.enabled = enabled;
     }
-    let joint = joint.clone();
     let effect = joint_effect(world, &joint)?;
     world.joints.insert(id, joint.clone());
     Ok(
@@ -1124,22 +1197,30 @@ pub fn configure_joint(
     )
 }
 
+// A seat belongs to its bearing cell even when the other end of its drive disappears.
+fn detach(world: &mut World, id: u64) -> Option<AssemblyJoint> {
+    let joint = world.joints.remove(&id)?;
+    world.joint_status.remove(&id);
+    for member in world.assemblies.values_mut() {
+        for seat in &mut member.seats {
+            if seat.joint == id || seat.links.contains(&id) {
+                seat.joint = 0;
+                seat.links.clear();
+            }
+        }
+    }
+    Some(joint)
+}
+
 /// Disconnects and removes a joint.
 pub fn remove_joint(world: &mut World, id: u64) -> Result<Value, Error> {
-    if world
-        .pilot
-        .as_ref()
-        .is_some_and(|active| active.joint == id)
-    {
+    if world.pilot.as_ref().is_some_and(|active| active.drives(id)) {
         return Err(Error::bad_argument(format!(
             "Pilot is driving joint {id}: dismount before removing it"
         )));
     }
-    let joint = world
-        .joints
-        .remove(&id)
+    let joint = detach(world, id)
         .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
-    world.joint_status.remove(&id);
     Ok(json!({"removed":id,"name":joint.name,
         "effects":[json!({"effect":"remove_mesh_joint","name":joint.name})]}))
 }
@@ -1152,6 +1233,7 @@ pub fn joints(world: &World) -> Value {
         .map(|joint| {
             json!({
                 "id":joint.id,
+                "version":joint_version(world,joint),
                 "name":joint.name,
                 "kind":joint.kind.name(),
                 "enabled":joint.enabled,
@@ -1180,6 +1262,14 @@ pub fn poses(world: &mut World, host: &blockloom_plugin_sdk::Host) {
             continue;
         }
         if let Ok(pose) = host.call_json("world.mesh_pose", &json!({"name":name(assembly.id)})) {
+            if pose["incarnation"].as_u64() != Some(assembly.incarnation)
+                || pose["shape_revision"].as_u64() != Some(assembly.shape_revision)
+                || pose["tick"]
+                    .as_u64()
+                    .is_none_or(|tick| tick < assembly.solver_tick)
+            {
+                continue;
+            }
             if let Ok(position) = crate::serde_json_from(pose["position"].clone()) {
                 assembly.position = position;
             }
@@ -1204,8 +1294,12 @@ pub fn poses(world: &mut World, host: &blockloom_plugin_sdk::Host) {
         };
         if let Ok(state) = host.call_json("world.mesh_joint", &json!({"name":name}))
             && !state.is_null()
+            && (world.joints[&id].kind != JointKind::Slider
+                || feedback::agrees(world, &world.joints[&id], &state))
         {
             world.joint_status.insert(id, state);
+        } else {
+            world.joint_status.remove(&id);
         }
     }
     crate::pilot::observe(world);
@@ -1219,9 +1313,23 @@ pub fn set(
     block: grid::Block,
     shape: Option<crate::Shape>,
 ) -> Result<Value, Error> {
+    if is_fluid(world, block) {
+        return Err(Error::bad_argument(
+            "Open fluid cannot ride an assembly: put the water in a pocket first",
+        ));
+    }
     let assembly = get(world, id)?.clone();
     let old = assembly.restore(world)?;
     let inside = old.contains(cell);
+    if inside
+        && old
+            .contents(cell)
+            .is_some_and(|c| !c.parts.is_empty() || c.water.is_some())
+    {
+        return Err(Error::bad_argument(
+            "Cell holds parts or water: remove them before replacing its host",
+        ));
+    }
     if inside && let Some(socket) = assembly.sockets.iter().find(|socket| socket.cell == cell) {
         return Err(Error::bad_argument(format!(
             "Cell {} {} {} carries socket {}: edit another cell or remove the socket first",
@@ -1240,7 +1348,7 @@ pub fn set(
         }
         (old, [0; 3])
     } else {
-        grown(world, &old, cell)?
+        grown(&old, cell)?
     };
     let cell = [0, 1, 2].map(|a| cell[a] + shift[a]);
     let changed = match shape {
@@ -1302,15 +1410,21 @@ pub fn set(
     assembly.grid = grid.snapshot();
     // Shape-only edits increment the revision and keep the incarnation, so
     // the solver body and its joints survive.
-    assembly.shape_revision = assembly.shape_revision.wrapping_add(1).max(1);
-    effects.push(assembly.mesh(world)?);
+    assembly.advance_revision()?;
+    effects.extend(assembly.revised_effects(world, &grid)?);
+    let version = assembly.version(world);
     world.assemblies.insert(id, assembly);
-    Ok(json!({"changed":1,"effects":effects,"cell":cell}))
+    Ok(json!({"changed":1,"effects":effects,"cell":cell,"shift":shift,"version":version}))
 }
 
 /// Writes it back into the main grid at the nearest quarter turn, or changes
 /// nothing and says what is in the way.
 pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
+    if get(world, id)?.traveling() {
+        return Err(Error::bad_argument(
+            "Assembly in transit: wait for its trip or stop it first",
+        ));
+    }
     let assembly = get(world, id)?.clone();
     if world
         .pilot
@@ -1337,7 +1451,6 @@ pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
         ));
     }
     let quarters = (yaw / std::f32::consts::FRAC_PI_2).round() as i32;
-    let snapped = yaw_rotation(quarters as f32 * std::f32::consts::FRAC_PI_2);
     let grid = assembly.restore(world)?;
     let solid = grid.solid_cells();
     let Some(&(first, _)) = solid.first() else {
@@ -1347,25 +1460,53 @@ pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
     };
     let v = world.voxel;
     let centre = [0, 1, 2].map(|a| (first[a] as f32 + 0.5) * v - assembly.pivot[a]);
-    let turned = rotate(snapped, centre);
-    let anchor = [0, 1, 2]
-        .map(|a| ((assembly.position[a] + turned[a] - world.origin[a]) / v).floor() as i32);
+    let mut turned = centre;
+    for _ in 0..quarters.rem_euclid(4) {
+        turned = [turned[2], turned[1], -turned[0]];
+    }
+    let mut anchor = [0; 3];
+    for a in 0..3 {
+        let value = (f64::from(assembly.position[a]) - f64::from(world.origin[a])
+            + f64::from(turned[a]))
+            / f64::from(v)
+            + f64::from(world.shift[a]);
+        if !value.is_finite() || value.abs() > f64::from(1 << 30) {
+            return Err(Error::bad_argument(
+                "Dock outside the address range: move the assembly closer to the terrain",
+            ));
+        }
+        anchor[a] = value.floor() as i32;
+    }
     let mut targets = Vec::with_capacity(solid.len());
     let mut blocked = Vec::new();
-    for &(cell, block) in &solid {
+    for &(cell, _) in &solid {
         let d = turn_cell([0, 1, 2].map(|a| cell[a] - first[a]), quarters);
         let at = [0, 1, 2].map(|a| anchor[a] + d[a]);
-        if !world.grid.contains(at)
-            || !open(world, world.grid.get(at))
-            || world.grid.contents(at).is_some()
+        if !world.grid.contains(at) {
+            blocked.push(at);
+            continue;
+        }
+        if !world.grid.resident_at(at) {
+            return Err(Error::bad_argument(format!(
+                "Unloaded dock cell {at:?}: move closer and retry"
+            )));
+        }
+        let dest = world.grid.capture(at);
+        if !open(world, dest.block)
+            || is_fluid(world, dest.block)
+            || dest.contents.is_some()
+            || dest.source.is_some()
+            || dest.color.is_some()
+            || dest.density.is_some()
+            || world.entities.peek(at).is_some()
         {
             blocked.push(at);
         }
-        targets.push((cell, at, block));
+        targets.push((cell, at));
     }
     if let Some(at) = blocked.first() {
         return Err(Error::bad_argument(format!(
-            "{} of its blocks would land on solid blocks or outside the world, first at {} {} {}: move it clear and dock again",
+            "{} dock cells are occupied or outside the world, first at {} {} {}: clear the destination and dock again",
             blocked.len(),
             at[0],
             at[1],
@@ -1374,66 +1515,69 @@ pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
     }
     // Merging two grids gives any colliding part id a fresh world id once,
     // before the first write.
-    let mut parts = BTreeSet::new();
-    for (_, contents) in grid.contents_iter() {
-        parts.extend(contents.parts.iter().map(|part| part.id));
-    }
+    let parts: BTreeSet<_> = grid
+        .contents_iter()
+        .flat_map(|(_, c)| c.parts.iter().map(|p| p.id))
+        .collect();
     let mut fresh = world.grid.next_part_id().max(grid.next_part_id());
-    if let Some(last) = parts.last() {
-        fresh = fresh.max(last.saturating_add(1));
-    }
     let mut alias = BTreeMap::new();
-    for &id in &parts {
-        if world.grid.contains_part(id) {
-            alias.insert(id, fresh);
-            fresh = fresh.saturating_add(1);
+    if !parts.is_empty() {
+        for (_, contents) in world.grid.contents_iter() {
+            for part in &contents.parts {
+                if parts.contains(&part.id) {
+                    alias.insert(part.id, next_id(fresh)?);
+                    fresh += 1;
+                }
+            }
         }
     }
     let mut entities: BTreeMap<_, _> = assembly.entities.into_iter().collect();
+    let deadlines: BTreeMap<_, _> = assembly.ticks.into_iter().collect();
     let mut lo = [i32::MAX; 3];
     let mut hi = [i32::MIN; 3];
-    let mut ticks = Vec::new();
-    for (cell, at, block) in &targets {
-        if let Some(contents) = grid.contents(*cell) {
-            let mut moved = contents.yawed(quarters);
-            for part in &mut moved.parts {
+    let mut change = Transfer::new(world);
+    for &(cell, at) in &targets {
+        let mut data = grid.capture(cell);
+        data.block = world
+            .registry
+            .turned_solid(data.block, quarters)
+            .map_err(Error::bad_argument)?;
+        if let Some(contents) = &mut data.contents {
+            *contents = contents.yawed(quarters);
+            for part in &mut contents.parts {
                 if let Some(&id) = alias.get(&part.id) {
                     part.id = id;
                 }
             }
-            world.grid.set_shaped(*at, *block, crate::Shape::Cube);
-            world.grid.put_contents(*at, moved);
+        } else if let Some(shape) = &mut data.shape {
+            *shape = shape.yawed(quarters);
         } else {
-            let shape = grid.shape_at(*cell).yawed(quarters);
-            world.grid.set_shaped(*at, *block, shape);
-            if shape == crate::Shape::Cube {
-                let density = grid.density(*cell);
-                if density != -256 {
-                    world.grid.set_density(*at, density, *block);
-                }
+            let implicit = grid.shape_at(cell);
+            let rotated = implicit.yawed(quarters);
+            if rotated != implicit && !matches!(rotated, crate::Shape::Defined(_)) {
+                data.shape = Some(rotated);
             }
         }
-        if let Some(entity) = entities.remove(cell) {
-            world.entities.put_at(*at, entity);
-        }
-        if let Some((_, left)) = assembly.ticks.iter().find(|(c, _)| c == cell) {
-            ticks.push((*at, *left));
-        }
+        change.stage(
+            world,
+            at,
+            data,
+            entities.remove(&cell),
+            deadlines.get(&cell).copied(),
+        )?;
         for a in 0..3 {
             lo[a] = lo[a].min(at[a]);
             hi[a] = hi[a].max(at[a]);
         }
     }
-    world.ticks.put_back(ticks);
-    world.touch(lo, hi);
+    let mut effects = change.commit(world)?;
+    world.grid.reserved_ids(fresh, 1);
     world.assemblies.remove(&id);
-    let mut effects = vec![json!({"effect":"remove_mesh","name":name(id)})];
-    effects.extend(world.flush());
-    effects.push(json!({"effect":"nav_dirty"}));
+    effects.push(json!({"effect":"remove_mesh","name":name(id)}));
     effects.push(json!({"effect":"event","name":"docked","args":[id, targets.len()]}));
     Ok(
         json!({"docked":targets.len(),"value":targets.len(),"yaw":quarters.rem_euclid(4) * 90,
-        "min":lo,"max":hi,"effects":effects}),
+        "min":lo,"max":hi,"part_ids":alias,"effects":effects}),
     )
 }
 
@@ -1464,6 +1608,11 @@ pub fn split(
         return Err(Error::bad_argument(format!(
             "A world moves at most {MAX_ASSEMBLIES} assemblies: dock one first"
         )));
+    }
+    if get(world, id)?.traveling() {
+        return Err(Error::bad_argument(
+            "Assembly in transit: wait for its trip or stop it first",
+        ));
     }
     let old = get(world, id)?.clone();
     let source = old.restore(world)?;
@@ -1497,30 +1646,17 @@ pub fn split(
     }
     let fill =
         |cells: &[([i32; 3], grid::Block)], min: [i32; 3], size: [i32; 3]| -> Result<Grid, Error> {
-            let mut grid = Grid::new(size);
-            for &(cell, block) in cells {
+            let mut grid = source.local_grid(size);
+            for &(cell, _) in cells {
                 let at = [0, 1, 2].map(|a| cell[a] - min[a]);
-                let contents = source.contents(cell).cloned();
-                let shape = if contents.is_some() {
-                    crate::Shape::Cube
-                } else {
-                    source.shape_at(cell)
-                };
-                grid.set_shaped(at, block, shape);
-                if let Some(contents) = contents {
-                    grid.put_contents(at, contents);
-                } else if shape == crate::Shape::Cube {
-                    let density = source.density(cell);
-                    if density != -256 {
-                        grid.set_density(at, density, block);
-                    }
-                }
+                grid.copy_local(at, &source, cell);
             }
+            grid.reserved_ids(source.next_part_id(), 1);
             Ok(grid)
         };
     let grid_low = fill(&low_cells, min_low, size_low)?;
     let grid_high = fill(&high_cells, min_high, size_high)?;
-    let valid_cells = |grid: &Grid, cell: [i32; 3]| grid.contains(cell) && grid.get(cell) != 0;
+    let valid_cells = |grid: &Grid, cell: [i32; 3]| grid.contains(cell) && grid.stops(cell);
     let low_side = |cell: [i32; 3]| cell[axis] < plane;
     for socket in &old.sockets {
         if !valid_cells(&source, socket.cell) {
@@ -1583,6 +1719,7 @@ pub fn split(
             anchor: seat.anchor,
             exit: seat.exit,
             joint: 0,
+            links: Vec::new(),
             speed: seat.speed,
         })
         .collect();
@@ -1596,6 +1733,7 @@ pub fn split(
             anchor: seat.anchor,
             exit: seat.exit,
             joint: 0,
+            links: Vec::new(),
             speed: seat.speed,
         })
         .collect();
@@ -1626,14 +1764,14 @@ pub fn split(
     let v = world.voxel;
     let pivot_low = [0, 1, 2].map(|a| old.pivot[a] - min_low[a] as f32 * v);
     let pivot_high = [0, 1, 2].map(|a| old.pivot[a] - min_high[a] as f32 * v);
-    let new_id = world.next_assembly.max(1);
+    let new_id = next_id(world.next_assembly)?;
     let new_label = if label.trim().is_empty() {
         if old.label.is_empty() {
             String::new()
         } else {
             let mut text = format!("{} 2", old.label);
             if text.len() > 64 {
-                text = text.chars().take(64).collect();
+                text.truncate(text.floor_char_boundary(64));
             }
             text
         }
@@ -1652,7 +1790,8 @@ pub fn split(
             [0, 1, 2].map(|a| com[a] - old_com[a])
         };
         let dv = |delta: [f32; 3]| {
-            let spin = cross(old.angular_velocity, delta);
+            // Mass centres are local to the member. The solver reports world angular velocity.
+            let spin = cross(old.angular_velocity, rotate(old.rotation, delta));
             [0, 1, 2].map(|a| old.velocity[a] + spin[a])
         };
         (dv(offset(low_com)), dv(offset(high_com)))
@@ -1669,10 +1808,11 @@ pub fn split(
         entities: entities_low,
         ticks: ticks_low,
         authority: old.authority,
-        incarnation: old.incarnation.wrapping_add(1).max(1),
-        shape_revision: old.shape_revision.wrapping_add(1).max(1),
+        incarnation: next_id(old.incarnation)? + 1,
+        shape_revision: next_id(old.shape_revision)? + 1,
         sockets: sockets_low,
         seats: seats_low,
+        trip: None,
         moved: false,
         solver_tick: 0,
     };
@@ -1692,6 +1832,7 @@ pub fn split(
         shape_revision: 1,
         sockets: sockets_high,
         seats: seats_high,
+        trip: None,
         moved: false,
         solver_tick: 0,
     };
@@ -1706,14 +1847,19 @@ pub fn split(
         .filter(|joint| joint.a == id || joint.b == id)
         .map(|joint| (joint.id, joint.name.clone()))
         .collect();
-    let ejected = world
-        .pilot
-        .as_ref()
-        .is_some_and(|active| active.assembly == id);
-    let mut effects = crate::pilot::revoke_for(world, id);
+    let ejected = world.pilot.as_ref().is_some_and(|active| {
+        active.assembly == id
+            || removed_joints
+                .iter()
+                .any(|(joint, _)| active.drives(*joint))
+    });
+    let mut effects = if ejected {
+        crate::pilot::revoke(world)
+    } else {
+        Vec::new()
+    };
     for (joint_id, joint_name) in &removed_joints {
-        world.joints.remove(joint_id);
-        world.joint_status.remove(joint_id);
+        detach(world, *joint_id);
         effects.push(json!({"effect":"remove_mesh_joint","name":joint_name}));
     }
     let axis_name = ["x", "y", "z"][axis];
@@ -1724,7 +1870,6 @@ pub fn split(
     world.next_assembly = new_id + 1;
     effects.push(low_mesh);
     effects.push(high_mesh);
-    effects.push(json!({"effect":"nav_dirty"}));
     effects.push(json!({"effect":"event","name":"split","args":[id,new_id,axis_name,plane]}));
     Ok(json!({
         "id": id,
@@ -1759,6 +1904,15 @@ pub fn list(world: &World) -> Value {
 
 /// Checks assemblies read from a save against this world's limits.
 pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, Error> {
+    decode_members(world, value, true, &world.registry)
+}
+
+pub(crate) fn decode_members(
+    world: &World,
+    value: &Value,
+    check_mesh: bool,
+    layouts: &crate::registry::Registry,
+) -> Result<BTreeMap<u64, Assembly>, Error> {
     let list: Vec<Assembly> =
         crate::serde_json_from(value.get("assemblies").cloned().unwrap_or(json!([])))
             .map_err(Error::new)?;
@@ -1773,12 +1927,15 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
     }
     let mut table = BTreeMap::new();
     for assembly in list {
-        let grid = assembly.restore(world)?;
         if assembly.grid.generator.is_some()
-            || assembly.id == 0
+            || assembly.grid.min != [0; 3]
+            || !assembly.grid.sources.is_empty()
+            || assembly.grid.next_source != 1
+            || assembly.label.len() > 64
+            || !(1..MAX_ID).contains(&assembly.id)
             || table.contains_key(&assembly.id)
             || assembly.grid.size.iter().any(|s| *s > 128)
-            || grid.solid_count() > world.settings.max_fragment_cells as u64
+            || (assembly.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
             || assembly
                 .position
                 .iter()
@@ -1788,16 +1945,57 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                 .chain(&assembly.pivot)
                 .any(|v| !v.is_finite())
         {
-            return Err(Error::new("invalid checkpoint assembly"));
+            return Err(Error::new(
+                "Invalid assembly: restore its local grid, ID and pose",
+            ));
+        }
+        let grid = assembly.restore(world)?;
+        if !(1..=world.settings.max_fragment_cells as u64).contains(&grid.solid_count())
+            || grid
+                .solid_cells()
+                .into_iter()
+                .any(|(_, material)| is_fluid(world, material))
+        {
+            return Err(Error::new(
+                "Invalid assembly blocks: restore a nonempty structure within the cell budget",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        if assembly.entities.len() > crate::entities::MAX_ENTITIES {
+            return Err(Error::new(
+                "Too many assembly entities: restore a smaller structure",
+            ));
+        }
+        for (cell, entity) in &assembly.entities {
+            if !seen.insert(*cell) {
+                return Err(Error::new(
+                    "Duplicate assembly entity: keep one inventory per cell",
+                ));
+            }
+            entity.check(layouts, &grid, *cell).map_err(Error::new)?;
+        }
+        seen.clear();
+        for &(cell, left) in &assembly.ticks {
+            if !seen.insert(cell) || grid.get(cell) == 0 || left > u64::from(u32::MAX) {
+                return Err(Error::new(
+                    "Invalid assembly ticks: use one delay per occupied local cell",
+                ));
+            }
+        }
+        if let Some(trip) = assembly.trip {
+            trip.check(&assembly)?;
         }
         let mut assembly = assembly;
         assembly.rotation = normalized(assembly.rotation);
-        if assembly.incarnation == 0 || assembly.shape_revision == 0 {
+        if !(1..=MAX_ID).contains(&assembly.incarnation)
+            || !(1..=MAX_ID).contains(&assembly.shape_revision)
+        {
             return Err(Error::new("invalid checkpoint assembly identity"));
         }
         let mut names = BTreeSet::new();
         for socket in &assembly.sockets {
-            if socket.name.is_empty()
+            if crate::pilot::check_name(&socket.name, "socket").is_err()
+                || (socket.axis.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
                 || !names.insert(socket.name.clone())
                 || socket.cell.iter().any(|c| *c < 0)
                 || socket
@@ -1806,14 +2004,14 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                     .chain(&socket.axis)
                     .any(|v| !v.is_finite())
                 || !grid.contains(socket.cell)
-                || grid.get(socket.cell) == 0
+                || !grid.stops(socket.cell)
             {
                 return Err(Error::new("invalid checkpoint assembly socket"));
             }
         }
         let mut seat_names = BTreeSet::new();
         for seat in &assembly.seats {
-            if seat.name.is_empty()
+            if crate::pilot::check_name(&seat.name, "seat").is_err()
                 || !seat_names.insert(seat.name.clone())
                 || seat.cell.iter().any(|c| *c < 0)
                 || seat.anchor.iter().chain(&seat.exit).any(|v| !v.is_finite())
@@ -1821,10 +2019,13 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                 || seat.speed <= 0.0
                 || seat.speed > 720.0
                 || !grid.contains(seat.cell)
-                || grid.get(seat.cell) == 0
+                || !grid.stops(seat.cell)
             {
                 return Err(Error::new("invalid checkpoint assembly seat"));
             }
+        }
+        if check_mesh {
+            assembly.mesh_from(world, &grid)?;
         }
         table.insert(assembly.id, assembly);
     }
@@ -1843,8 +2044,9 @@ pub fn decode_joints(
     for joint in list {
         let a = assemblies.get(&joint.a);
         let b = assemblies.get(&joint.b);
-        let valid = joint.id != 0
-            && !joint.name.is_empty()
+        let valid = (1..MAX_ID).contains(&joint.id)
+            && !joint.name.trim().is_empty()
+            && joint.name.len() <= 128
             && names.insert(joint.name.clone())
             && !table.contains_key(&joint.id)
             && joint.a != joint.b
@@ -1859,11 +2061,11 @@ pub fn decode_joints(
             && joint.limit_max.is_finite()
             && (!joint.limit_enabled
                 || (joint.limit_min <= joint.limit_max
-                    && joint.limit_min >= -180.0
-                    && joint.limit_max <= 180.0))
+                    && (joint.kind == JointKind::Slider
+                        || (joint.limit_min >= -180.0 && joint.limit_max <= 180.0))))
             && a.is_some_and(|a| a.socket(&joint.socket_a).is_some())
             && b.is_some_and(|b| b.socket(&joint.socket_b).is_some())
-            && (joint.motor.mode == JointMotorMode::Off || joint.kind == JointKind::Hinge);
+            && (joint.motor.mode == JointMotorMode::Off || joint.kind != JointKind::Fixed);
         if !valid {
             return Err(Error::new("invalid checkpoint assembly joint"));
         }
@@ -1871,13 +2073,7 @@ pub fn decode_joints(
     }
     for assembly in assemblies.values() {
         for seat in &assembly.seats {
-            if seat.joint == 0 {
-                continue;
-            }
-            let valid = table.get(&seat.joint).is_some_and(|joint| {
-                joint.kind == JointKind::Hinge && (joint.a == assembly.id || joint.b == assembly.id)
-            });
-            if !valid {
+            if !seat.connected(assembly.id, &table) {
                 return Err(Error::new("invalid checkpoint assembly joint"));
             }
         }

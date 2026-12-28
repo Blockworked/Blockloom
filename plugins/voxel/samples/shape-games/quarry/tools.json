@@ -1,0 +1,17 @@
+{
+  "Drill": {
+    "version": 1,
+    "when": {"type": "ore", "tags": ["mineral", "hard"], "state": {"grade": "high"}},
+    "action": "remove",
+    "inputs": [{"cell": [-3, 1, 1], "material": "bit"}],
+    "outputs": [
+      {"cell": [1, 1, 1], "material": "bar"},
+      {"cell": [2, 1, 1], "material": "bar"}
+    ]
+  },
+  "Unpack": {
+    "version": 1,
+    "when": {"type": "wood"},
+    "action": "remove"
+  }
+}

@@ -78,6 +78,7 @@ impl Change {
 pub(super) enum Request {
     Record(super::records::Change),
     Panel(super::panels::Call),
+    Solid(Box<super::solids::Save>),
     Create(super::create::NewPlugin),
     List,
     Check,
@@ -98,6 +99,7 @@ pub(super) enum Request {
         board: String,
         path: String,
         text: String,
+        expected: Option<String>,
     },
 }
 
@@ -106,6 +108,8 @@ impl Request {
         match self {
             Self::Record(change) => change.current(state),
             Self::Panel(call) => call.current(state),
+            Self::WriteText { .. } => state["running"] != true && state["paused"] != true,
+            Self::Solid(save) => save.current(state),
             _ => true,
         }
     }
@@ -114,6 +118,7 @@ impl Request {
         match self {
             Self::Record(change) => change.command(),
             Self::Panel(call) => call.command(),
+            Self::Solid(save) => save.command(),
             Self::Create(plugin) => plugin.command(),
             Self::List => ("plugin_list", json!({})),
             Self::Check => ("plugin_check", json!({})),
@@ -126,8 +131,17 @@ impl Request {
             Self::Inspect { path, .. } => ("plugin_inspect", json!({"path":path})),
             Self::Preview(change) => change.command(true),
             Self::Apply(change) => change.command(false),
-            Self::WriteText { path, text, .. } => {
-                ("write_text_asset", json!({"path": path, "text": text}))
+            Self::WriteText {
+                path,
+                text,
+                expected,
+                ..
+            } => {
+                let mut args = json!({"path": path, "text": text});
+                if let Some(original) = expected {
+                    args["expected"] = json!({(path):original});
+                }
+                ("write_text_asset", args)
             }
         }
     }
@@ -513,6 +527,7 @@ pub(super) fn engine_kit_summary(engine: &Value) -> Option<String> {
                 "Engine kit".into()
             }
         }
+        "prelinked" => format!("Installed player / Blockloom {version}"),
         "source" => "Engine source".into(),
         _ if status == "missing" || status == "incompatible" => "Engine kit".into(),
         _ => "Engine".into(),
@@ -562,13 +577,17 @@ pub(super) fn engine_plan(engine: &Value, building: bool, runtime_error: &str) -
         let error = runtime_error.trim();
         (!error.is_empty()).then(|| error.to_owned())
     };
-    let base = if runtime == "stale" {
+    let prelinked = engine["kit"]["kind"] == "prelinked";
+    let base = if prelinked {
+        "Use installed player"
+    } else if runtime == "stale" {
         "Rebuild runtime"
     } else {
         "Build runtime"
     };
     let warning = match runtime.as_str() {
         "current" => None,
+        _ if prelinked => Some("Review the engine plugins before Play.".to_owned()),
         "stale" => Some("Rebuild the project runtime before Play.".to_owned()),
         _ => Some("Build the project runtime before Play.".to_owned()),
     };
@@ -607,10 +626,12 @@ pub(super) fn engine_plan(engine: &Value, building: bool, runtime_error: &str) -
         })
         .collect();
     if !untrusted.is_empty() {
-        reasons.push(format!(
-            "Trust {} before building the project runtime.",
-            untrusted.join(", ")
-        ));
+        let names = untrusted.join(", ");
+        reasons.push(if prelinked {
+            format!("Trust {names} to use the installed player.")
+        } else {
+            format!("Trust {names} before building the project runtime.")
+        });
     }
     if let Some(reason) = kit_warning.as_ref()
         && !reasons.contains(reason)

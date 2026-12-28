@@ -62,12 +62,16 @@ pub fn orientation(seed: u32, cell: [i32; 3], turn: bool) -> u8 {
     if !turn {
         return 0;
     }
+    cell_hash(seed, cell) as u8 & 3
+}
+
+pub(crate) fn cell_hash(seed: u32, cell: [i32; 3]) -> u32 {
     let [x, y, z] = cell.map(|n| n as u32);
     let mut h =
         seed ^ x.wrapping_mul(0x8da6b343) ^ y.wrapping_mul(0xd8163841) ^ z.wrapping_mul(0xcb1ab31f);
     h = (h ^ (h >> 16)).wrapping_mul(0x7feb352d);
     h ^= h >> 15;
-    h as u8 & 3
+    h
 }
 
 #[cfg(test)]

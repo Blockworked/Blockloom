@@ -45,13 +45,17 @@ fn vertex(slot:u32, p:vec3<f32>, n:vec3<f32>, m:u32) {
         let record=offsets[id.x*2u]; let dimensions=offsets[id.x*2u+1u];let m=(dimensions>>16u)&255u;
         let face=(record>>24u)&7u;
         let axis=face/2u; let sign=select(-1,1,(face%2u)==1u);
-        let u=(axis+1u)%3u; let v=(axis+2u)%3u;
-        var p=vec3(0.0);
-        p[axis]=f32(record&255u);
-        p[u]=f32((record>>8u)&255u);p[v]=f32((record>>16u)&255u);
-        let width=f32(dimensions&255u);let height=f32((dimensions>>8u)&255u);
-        var quad:array<vec3<f32>,4>;quad[0]=p;quad[1]=p;quad[1][u]+=width;quad[2]=quad[1];quad[2][v]+=height;quad[3]=p;quad[3][v]+=height;
-        var n=vec3(0.0);n[axis]=f32(sign);
+        // FXC cannot write dynamically indexed components of a vector in an array.
+        let axes = array<vec3<f32>, 3>(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+        let u = axes[(axis + 1u) % 3u];
+        let v = axes[(axis + 2u) % 3u];
+        let p = axes[axis] * f32(record & 255u)
+            + u * f32((record >> 8u) & 255u)
+            + v * f32((record >> 16u) & 255u);
+        let du = u * f32(dimensions & 255u);
+        let dv = v * f32((dimensions >> 8u) & 255u);
+        let quad = array<vec3<f32>, 4>(p, p + du, p + du + dv, p + dv);
+        let n = axes[axis] * f32(sign);
         let order=array<u32,6>(0u,1u,2u,0u,2u,3u);
         for(var i=0u;i<6u;i=i+1u) {
             var q=order[i];if sign<0 {q=order[(i/3u)*3u+select(i%3u,3u-i%3u,i%3u!=0u)];}

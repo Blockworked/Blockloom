@@ -16,12 +16,22 @@ pub mod engine;
 #[cfg(feature = "engine")]
 pub use engine::blockloom_module;
 pub mod assembly;
+mod block_names;
 mod blockworld;
+mod checkpoint;
+use checkpoint::{NextIds, Restored};
+mod coverage;
+mod distances;
 #[cfg(feature = "engine")]
 pub mod driver;
+mod edit;
 mod entities;
+mod member_view;
 pub mod pack;
+mod pick;
 mod pilot;
+mod sync;
+mod trace;
 
 /// How many `blocks` definition lines a world may hold.
 const MAX_BLOCK_LINES: usize = 4096;
@@ -46,11 +56,17 @@ mod mesher;
 mod navigate;
 pub mod palette;
 pub mod ray;
+mod regions;
 pub mod registry;
+mod relight;
+mod rigid;
 mod route;
 mod section;
 mod shape;
 mod smooth;
+pub mod solid;
+pub mod solid_format;
+mod solid_geometry;
 mod subcell;
 mod terrain;
 mod ticks;
@@ -64,7 +80,7 @@ use blockloom_plugin_sdk::{Error, Host, Plugin, Value, json};
 
 use grid::{Grid, SECTION, Shape};
 
-const MESH_TILE: i32 = 16;
+const MESH_TILE: i32 = grid::TILE;
 use blockloom_plugin_sdk::serde_json::map as serde_json_map;
 use palette::Palette;
 use serde::{Deserialize, Serialize};
@@ -76,6 +92,13 @@ const MAX_CELLS: i64 = 4_194_304;
 const CHECKPOINT_VERSION: u64 = 3;
 /// Checkpoint version carrying non-destructive cosmetic paint tints.
 const CHECKPOINT_VERSION_PAINT: u64 = 4;
+const CHECKPOINT_VERSION_SOLIDS: u64 = 5;
+const CHECKPOINT_VERSION_SOURCES: u64 = 6;
+const CHECKPOINT_VERSION_TRIP: u64 = 7;
+const CHECKPOINT_VERSION_SPILL: u64 = 8;
+const CHECKPOINT_VERSION_IDS: u64 = 9;
+const CHECKPOINT_VERSION_LEASE: u64 = 10;
+const CHECKPOINT_VERSION_STAMPS: u64 = 11;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -142,6 +165,12 @@ pub struct Settings {
     /// Near render distance in blocks; steps by 32, one chunk.
     #[serde(default = "default_render_distance")]
     pub render_distance: i32,
+    /// Horizontal simulation radius, or -1 to keep the preset's existing selector.
+    pub simulation_chunks: i32,
+    /// Full resolution outside the simulation window. Zero uses projected size.
+    pub detail_chunks: i32,
+    /// Minimum projected diameter of a distant body in logical pixels.
+    pub member_pixels: i32,
     /// Far LOD reach in chunks; 128 chunks is 4096 blocks.
     #[serde(default = "default_distant_chunks")]
     pub distant_chunks: i32,
@@ -228,6 +257,9 @@ impl Default for Settings {
             features: Vec::new(),
             landmarks: Vec::new(),
             render_distance: default_render_distance(),
+            simulation_chunks: -1,
+            detail_chunks: 0,
+            member_pixels: 12,
             distant_chunks: default_distant_chunks(),
             pregen_distant: false,
             chunk_workers: default_chunk_workers(),
@@ -247,7 +279,7 @@ impl Settings {
     fn identity(&self) -> Value {
         json!({"seed":self.seed,"min_cell":self.min_cell,"size":self.size,
             "voxel_size":self.voxel_size,"origin":self.origin,"preset":self.preset,
-            "surface":self.surface,"edits":self.edits,"streamed":self.streamed})
+            "surface":self.surface,"world_file":self.world_file,"edits":self.edits,"streamed":self.streamed})
     }
 }
 
@@ -261,10 +293,13 @@ pub enum Surface {
 
 pub struct World {
     pub grid: Grid,
+    history: edit::History,
+    stamp_outline: Option<edit::Outline>,
     lod_meshes: lod_mesh::Cache,
     lod_selector: lod_select::Selector,
     lod_publisher: lod_publish::Publisher,
     distant: lod_far::Far,
+    trace: trace::Costs,
     visual_selector: lod_select::Selector,
     pub lod_generation: u64,
     pub palette: Palette,
@@ -278,6 +313,8 @@ pub struct World {
     pub seed: i64,
     pub settings: Settings,
     preview: bool,
+    dedicated: bool,
+    autosave_blocked: bool,
     pub visible: BTreeSet<[i32; 3]>,
     centres: Vec<[i32; 3]>,
     invocation: Option<(i32, i32, usize)>,
@@ -286,12 +323,12 @@ pub struct World {
     /// as a bit mask (see `grid::Grid::take_dirty_tiles`). Every other
     /// pending section redraws whole.
     pub partial: BTreeMap<[i32; 3], u8>,
-    /// Chunks waiting to be lit again for a new daylight, one a frame.
-    relight: BTreeSet<[i32; 3]>,
-    /// The section being relit now, with the tiles it has left.
-    relighting: Option<([i32; 3], u8)>,
+    relight: relight::Queue,
+    coverage: coverage::Coverage,
     collision_ready: BTreeMap<[i32; 3], u64>,
     collision_needed: BTreeSet<[i32; 3]>,
+    sweep_pages: BTreeMap<[i32; 3], u64>,
+    sweep_limit: Option<&'static str>,
     stream_frame: u64,
     partial_mesh: Option<([i32; 3], usize, BTreeSet<String>)>,
     pending_fragments: BTreeMap<u64, (BTreeSet<[i32; 3]>, Value)>,
@@ -300,6 +337,7 @@ pub struct World {
     fragments: BTreeMap<u64, fracture::Fragment>,
     next_fragment: u64,
     pub assemblies: BTreeMap<u64, assembly::Assembly>,
+    hidden_bodies: BTreeSet<member_view::Body>,
     pub next_assembly: u64,
     pub joints: BTreeMap<u64, assembly::AssemblyJoint>,
     next_joint: u64,
@@ -327,6 +365,7 @@ pub struct World {
     last_removed: Value,
     pub sync: SectionSync,
     navigator: navigate::Navigator,
+    regions: regions::Changes,
     /// The next cave masks sent start the host's over.
     pub cull_reset: bool,
 }
@@ -342,7 +381,9 @@ pub struct SectionSync {
     revision: u64,
     /// Each edited section and the revision it last changed in.
     sections: BTreeMap<[i32; 3], u64>,
+    members: sync::Tracker,
     preset: String,
+    restored: bool,
     /// A guest's copy: the generation it last laid the host's sections over.
     pub replica: Option<u64>,
 }
@@ -350,19 +391,22 @@ pub struct SectionSync {
 impl SectionSync {
     fn restart(&mut self, preset: &str) {
         self.reset();
+        self.restored = false;
         self.preset = preset.to_string();
     }
 
     pub fn reset(&mut self) {
         self.generation += 1;
+        self.restored = true;
         self.sections.clear();
+        self.members = sync::Tracker::default();
     }
 }
 
 fn check_edit_bounds(lo: [i32; 3], hi: [i32; 3]) -> Result<(), String> {
-    let cells: i64 = (0..3)
-        .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
-        .product();
+    let cells = (0..3)
+        .map(|i| (i64::from(hi[i]) - i64::from(lo[i]) + 1).max(0))
+        .fold(1i64, i64::saturating_mul);
     if cells > 262144 {
         return Err("one voxel brush may visit at most 262144 cells; split the region".into());
     }
@@ -442,22 +486,65 @@ impl World {
 
     /// The generator id a checkpoint is held to: none over Highlands land.
     fn saved_worldgen(&self) -> Value {
-        if self.settings.preset == "infinite" {
+        if self.settings.preset == "infinite"
+            && !self.graph.as_ref().is_some_and(|graph| graph.has_stamps())
+        {
             return Value::Null;
         }
         self.worldgen_id()
     }
 
     pub fn checkpoint(&self) -> Value {
-        let version = if self.grid.has_paint_tints() {
+        let version = if self.ticks.has_spouts() {
+            CHECKPOINT_VERSION_SPILL
+        } else if self.assemblies.values().any(assembly::Assembly::traveling) {
+            CHECKPOINT_VERSION_TRIP
+        } else if self.grid.next_source_id() > 1 {
+            CHECKPOINT_VERSION_SOURCES
+        } else if self.registry.has_solids() || self.grid.has_forced_cubes() {
+            CHECKPOINT_VERSION_SOLIDS
+        } else if self.grid.has_paint_tints() {
             CHECKPOINT_VERSION_PAINT
         } else {
             CHECKPOINT_VERSION
         };
-        json!({"version":version,"settings":self.settings,"worldgen":self.saved_worldgen(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+        let mut value = json!({"version":version,"settings":self.settings,"worldgen":self.saved_worldgen(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
-            "joints":self.joints.values().collect::<Vec<_>>(),
-            "ticks":self.ticks,"entities":self.entities})
+            "joints":self.saved_joints(),
+            "ticks":self.ticks,"entities":self.entities});
+        let stamps = self.graph.as_ref().filter(|graph| graph.has_stamps());
+        if self.next_lease > 1 || stamps.is_some() {
+            if let Some(graph) = stamps {
+                value["version"] = json!(CHECKPOINT_VERSION_STAMPS);
+                value["stamps"] = json!(graph.stamp_files());
+            } else {
+                value["version"] = json!(CHECKPOINT_VERSION_LEASE);
+            }
+            value["payload_version"] = json!(version);
+            value["next_ids"] = json!(NextIds::live(self));
+            value["next_lease"] = json!(self.next_lease);
+        } else if let Some(ids) = NextIds::retired(self) {
+            value["version"] = json!(CHECKPOINT_VERSION_IDS);
+            value["payload_version"] = json!(version);
+            value["next_ids"] = json!(ids);
+        }
+        if version >= CHECKPOINT_VERSION_SOLIDS {
+            value["solids"] = self.registry.solid_dictionary();
+        }
+        if version >= CHECKPOINT_VERSION_SOURCES {
+            value["grid"]["next_source"] = json!(self.grid.next_source_id());
+        }
+        value.sort_all_objects();
+        value
+    }
+
+    fn autosave(&self, host: &Host) -> Result<(), Error> {
+        if self.autosave_blocked {
+            return Err(Error::new(
+                "The active slot failed to load: reopen a compatible save or explicitly save to a different slot",
+            ));
+        }
+        self.save(host, &self.settings.save_slot)
     }
 
     fn save(&self, host: &Host, slot: &str) -> Result<(), Error> {
@@ -485,31 +572,14 @@ type Checkpoint = (
 );
 
 pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
-    if !matches!(
-        value["version"].as_u64(),
-        Some(CHECKPOINT_VERSION | CHECKPOINT_VERSION_PAINT)
-    ) {
-        return Err(Error::new("unsupported voxel checkpoint version"));
-    }
-    let settings: Settings = serde_json_from(value["settings"].clone()).map_err(Error::new)?;
-    if settings.identity() != world.settings.identity() {
-        return Err(Error::new(
-            "voxel checkpoint belongs to different world settings",
-        ));
-    }
-    if value["worldgen"] != world.saved_worldgen() {
-        return Err(Error::new(
-            "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
-        ));
-    }
-    let snapshot: grid::Snapshot = serde_json_from(value["grid"].clone()).map_err(Error::new)?;
-    if snapshot.size != world.grid.size()
-        || snapshot.min != world.grid.min()
-        || snapshot.generator.is_some() != world.settings.streamed
-    {
-        return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
-    }
-    let grid = Grid::restore(snapshot, world.palette.len()).map_err(Error::new)?;
+    parse_checkpoint(world, value).map(|save| save.data)
+}
+
+fn decode_fragments(
+    world: &World,
+    value: &Value,
+    check_mesh: bool,
+) -> Result<BTreeMap<u64, fracture::Fragment>, Error> {
     let fragments: Vec<fracture::Fragment> =
         serde_json_from(value.get("fragments").cloned().unwrap_or(json!([])))
             .map_err(Error::new)?;
@@ -519,28 +589,160 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
     let mut table = BTreeMap::new();
     for mut fragment in fragments {
         if fragment.grid.generator.is_some()
+            || fragment.grid.min != [0; 3]
+            || !fragment.grid.sources.is_empty()
+            || fragment.grid.next_source != 1
+            || fragment
+                .rotation
+                .iter()
+                .chain(&fragment.origin)
+                .chain(&fragment.velocity)
+                .chain(&fragment.angular_velocity)
+                .any(|x| !x.is_finite())
+            || (fragment.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
             || fragment.id == 0
-            || fragment.id >= 1000000000
+            || fragment.id >= fracture::ID_LIMIT
+            || !(1..=assembly::MAX_ID).contains(&fragment.shape_revision)
             || table.contains_key(&fragment.id)
             || fragment.grid.size.iter().any(|s| *s > 128)
         {
             return Err(Error::new("invalid checkpoint fragment"));
         }
-        let fragment_grid =
-            Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
-        if fragment_grid.solid_count() > world.settings.max_fragment_cells as u64 {
+        let fragment_grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
+        if !(1..=world.settings.max_fragment_cells as u64).contains(&fragment_grid.solid_count()) {
             return Err(Error::new("checkpoint fragment cell budget exceeded"));
         }
         fragment.grid = fragment_grid.snapshot();
-        fragment.mesh(world)?;
+        if check_mesh {
+            fragment.mesh(world)?;
+        }
         table.insert(fragment.id, fragment);
     }
-    let mut ticks: ticks::Ticks =
-        serde_json_from(value.get("ticks").cloned().unwrap_or(json!({}))).map_err(Error::new)?;
-    if ticks.len() > ticks::MAX_QUEUED {
-        return Err(Error::new("voxel checkpoint holds too many ticks"));
+    Ok(table)
+}
+
+fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
+    let format = value["version"].as_u64().unwrap_or(0);
+    let version = match (format, value.get("payload_version")) {
+        (CHECKPOINT_VERSION_IDS..=CHECKPOINT_VERSION_STAMPS, Some(v)) => v.as_u64().unwrap_or(0),
+        (n, None) => n,
+        _ => 0,
+    };
+    if !(CHECKPOINT_VERSION..=CHECKPOINT_VERSION_SPILL).contains(&version) {
+        return Err(Error::new(
+            "Unsupported voxel checkpoint version: open it with a compatible VOXEL release",
+        ));
     }
-    ticks.reindex();
+    let modern = version >= CHECKPOINT_VERSION_SOLIDS;
+    if modern != value.get("solids").is_some() {
+        return Err(Error::new(
+            "Checkpoint solid metadata is incomplete: restore a compatible save",
+        ));
+    }
+    world
+        .registry
+        .check_solids(&value["solids"])
+        .map_err(Error::new)?;
+    let settings: Settings = serde_json_from(value["settings"].clone()).map_err(Error::new)?;
+    if settings.identity() != world.settings.identity() {
+        return Err(Error::new(
+            "voxel checkpoint belongs to different world settings",
+        ));
+    }
+    let saved;
+    let layouts = if settings.blocks != world.settings.blocks {
+        if settings.blocks.len() > MAX_BLOCK_LINES {
+            return Err(Error::new(
+                "Too many saved blocks: restore a smaller palette",
+            ));
+        }
+        saved = registry::Registry::parse(&settings.blocks).map_err(Error::new)?;
+        world.registry.check_bindings(&saved).map_err(Error::new)?;
+        &saved
+    } else {
+        &world.registry
+    };
+    let graph = world.restored_graph(format, &value)?;
+    let snapshot: grid::Snapshot = serde_json_from(value["grid"].clone()).map_err(Error::new)?;
+    if snapshot.size != world.grid.size()
+        || snapshot.min != world.grid.min()
+        || snapshot.generator.is_some() != world.settings.streamed
+    {
+        return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
+    }
+    let seed = match value.get("active_seed") {
+        None => snapshot
+            .generator
+            .as_ref()
+            .map_or(settings.seed, |(_, s)| *s),
+        Some(v) => v
+            .as_i64()
+            .ok_or_else(|| Error::new("Invalid active seed: restore the saved whole number"))?,
+    };
+    if let Some((preset, generated)) = &snapshot.generator
+        && (*generated != seed
+            || (preset == "graph" && world.graph.is_none())
+            || (snapshot.min != [0; 3] && !matches!(preset.as_str(), "graph" | "empty"))
+            || (preset == "infinite"
+                && (settings.noise != world.settings.noise
+                    || settings.biomes != world.settings.biomes
+                    || settings.features != world.settings.features
+                    || settings.landmarks != world.settings.landmarks
+                    || settings.packed_terrain != world.settings.packed_terrain)))
+    {
+        return Err(Error::new(
+            "Incompatible voxel generator: restore the saved terrain settings and seed",
+        ));
+    }
+    let generated = if format == CHECKPOINT_VERSION_STAMPS {
+        match snapshot
+            .generator
+            .as_ref()
+            .map(|(preset, _)| preset.as_str())
+        {
+            Some("infinite") if seed != settings.seed => graph
+                .as_ref()
+                .map(|g| g.reseeded(seed, &|name| world.registry.state_id(name)))
+                .transpose()
+                .map_err(Error::new)?
+                .map(std::sync::Arc::new),
+            Some("infinite" | "graph") => graph.clone(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let grid = Grid::restore_generated(snapshot, world, generated).map_err(Error::new)?;
+    if (version >= CHECKPOINT_VERSION_SOURCES && value["grid"]["next_source"].as_u64().is_none())
+        || (version <= CHECKPOINT_VERSION_SOURCES
+            && (version == CHECKPOINT_VERSION_SOURCES) != (grid.next_source_id() > 1))
+    {
+        return Err(Error::new(
+            "Checkpoint source IDs are incomplete: restore a compatible save",
+        ));
+    }
+    if version < CHECKPOINT_VERSION_PAINT && grid.has_paint_tints() {
+        return Err(Error::new(
+            "Missing paint version: restore a checkpoint that supports paint",
+        ));
+    }
+    if !modern && grid.has_forced_cubes() {
+        return Err(Error::new(
+            "Unversioned cube overrides: restore a compatible save",
+        ));
+    }
+    let table = decode_fragments(world, &value, true)?;
+    let ticks: ticks::Ticks =
+        serde_json_from(value.get("ticks").cloned().unwrap_or(json!({}))).map_err(Error::new)?;
+    ticks.check(&grid).map_err(Error::new)?;
+    if (version == CHECKPOINT_VERSION_SPILL) != ticks.has_spouts() {
+        return Err(Error::new(
+            "Missing or unexpected outlets: restore the matching water checkpoint",
+        ));
+    }
+    ticks
+        .check_spouts(&world.tick_rules, &grid)
+        .map_err(Error::new)?;
     let entities: entities::Entities = serde_json_from(
         value
             .get("entities")
@@ -548,32 +750,39 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
             .unwrap_or(json!({"by_cell":[]})),
     )
     .map_err(Error::new)?;
-    if entities.len() > entities::MAX_ENTITIES {
-        return Err(Error::new("voxel checkpoint holds too many block entities"));
+    entities.check(layouts, &grid).map_err(Error::new)?;
+    let assemblies = assembly::decode_members(world, &value, true, layouts)?;
+    if version <= CHECKPOINT_VERSION_TRIP
+        && (version == CHECKPOINT_VERSION_TRIP)
+            != assemblies.values().any(assembly::Assembly::traveling)
+    {
+        return Err(Error::new(
+            "Checkpoint trip metadata is incomplete: restore a matching save",
+        ));
     }
-    let assemblies = assembly::decode(world, &value)?;
     let (joints, _) = assembly::decode_joints(&assemblies, &value)?;
-    Ok((
-        grid,
-        table,
-        value
-            .get("active_seed")
-            .and_then(Value::as_i64)
-            .unwrap_or(settings.seed),
-        (ticks, entities),
-        assemblies,
-        joints,
-    ))
+    Restored::check(
+        (grid, table, seed, (ticks, entities), assemblies, joints),
+        graph,
+        format,
+        &value,
+    )
 }
 
-fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Checkpoint>, Error> {
+fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Restored>, Error> {
     let answer = save_service(
         host,
         "save.read",
         &json!({"key":save_key(slot)?, "as":"text"}),
     )?;
-    if answer["found"] != true {
-        return Ok(None);
+    match answer["found"].as_bool() {
+        Some(false) => return Ok(None),
+        Some(true) => {}
+        None => {
+            return Err(Error::new(
+                "Invalid save response: check the storage service",
+            ));
+        }
     }
     let value = blockloom_plugin_sdk::serde_json::from_str(
         answer["text"]
@@ -581,7 +790,14 @@ fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Chec
             .ok_or_else(|| Error::new("invalid voxel save text"))?,
     )
     .map_err(|e| Error::new(e.to_string()))?;
-    decode_checkpoint(world, value).map(Some)
+    parse_checkpoint(world, value).map(Some)
+}
+
+// FNV-1a is stable across builds and platforms.
+fn data_revision(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 fn round(v: f32) -> f64 {
@@ -681,8 +897,16 @@ impl World {
             return Err("invalid visual LOD distance or hysteresis".into());
         }
         validate_save_slot(&settings.save_slot)?;
+        if !(0..=256).contains(&settings.member_pixels) {
+            return Err("Invalid moving body threshold: use 0 to 256 pixels".into());
+        }
         worldgen::stream_radius_for(settings.render_distance)?;
-        worldgen::lod_distance_for(settings.distant_chunks)?;
+        distances::validate(
+            settings,
+            settings.simulation_chunks,
+            settings.detail_chunks,
+            settings.distant_chunks,
+        )?;
         if settings.blocks.len() > MAX_BLOCK_LINES {
             return Err(format!(
                 "a world holds at most {MAX_BLOCK_LINES} block definitions"
@@ -692,6 +916,20 @@ impl World {
             return Err("too many noise, biome or feature lines".into());
         }
         let registry = registry::Registry::parse(&settings.blocks)?;
+        if (settings.surface != Surface::Cubes || settings.packed_terrain)
+            && registry.defs().any(|def| def.texture_variation.is_some())
+        {
+            return Err(
+                "Texture variation requires tiled faces: choose cubes and disable packed_terrain"
+                    .into(),
+            );
+        }
+        if registry.has_solids() && settings.surface != Surface::Cubes {
+            return Err(
+                "Data-defined solids require cubic terrain: choose cubes for the world surface"
+                    .into(),
+            );
+        }
         let mut tick_rules = ticks::TickRules::new(&registry)?;
         tick_rules.seek_drops = settings.water_seeks_drops;
         if settings.random_tick_speed > 64 || !(1..=65536).contains(&settings.tick_budget) {
@@ -735,7 +973,7 @@ impl World {
         if (0..3).any(|a| {
             f64::from(min[a]) != settings.min_cell[a]
                 || min[a] % SECTION != 0
-                || min[a].abs() > grid::MAX_MIN
+                || min[a].unsigned_abs() > grid::MAX_MIN as u32
         }) {
             return Err(format!(
                 "min_cell must be multiples of {SECTION} within {} of 0, not {:?}",
@@ -787,10 +1025,13 @@ impl World {
         }
         let mut world = World {
             grid,
+            history: Default::default(),
+            stamp_outline: None,
             lod_meshes: lod_mesh::Cache::default(),
             lod_selector: lod_select::Selector::default(),
             lod_publisher: lod_publish::Publisher::default(),
             distant: lod_far::Far::default(),
+            trace: trace::Costs::default(),
             visual_selector: lod_select::Selector::default(),
             lod_generation: 0,
             palette: Palette::new(&colors, &emission)?,
@@ -812,10 +1053,13 @@ impl World {
             last_removed: Value::Null,
             settings: settings.clone(),
             preview: false,
+            dedicated: false,
+            autosave_blocked: false,
             serial: 0,
             fragments: BTreeMap::new(),
             next_fragment: 1,
             assemblies: BTreeMap::new(),
+            hidden_bodies: BTreeSet::new(),
             next_assembly: 1,
             joints: BTreeMap::new(),
             next_joint: 1,
@@ -829,13 +1073,16 @@ impl World {
             invocation: None,
             pending: BTreeSet::new(),
             partial: BTreeMap::new(),
-            relight: BTreeSet::new(),
-            relighting: None,
+            relight: Default::default(),
             sync: SectionSync::default(),
             navigator: navigate::Navigator::default(),
+            regions: Default::default(),
             cull_reset: true,
+            coverage: coverage::Coverage::default(),
             collision_ready: BTreeMap::new(),
             collision_needed: BTreeSet::new(),
+            sweep_pages: BTreeMap::new(),
+            sweep_limit: None,
             stream_frame: 0,
             partial_mesh: None,
             pending_fragments: BTreeMap::new(),
@@ -858,12 +1105,11 @@ impl World {
             .into_iter()
             .filter_map(|id| match &self.registry.get(id)?.model {
                 registry::BlockModel::Shape(shape) if *shape != Shape::Cube => Some((id, *shape)),
+                registry::BlockModel::Solid(binding) => Some((id, Shape::Defined(binding.facing))),
                 _ => None,
             })
             .collect();
-        if !shapes.is_empty() {
-            self.grid.set_block_shapes(std::sync::Arc::new(shapes));
-        }
+        self.grid.set_models(shapes, self.registry.models());
         let passable: BTreeSet<_> = self
             .registry
             .defs()
@@ -881,7 +1127,9 @@ impl World {
             [0, 1, 2].map(|a| lo[a].min(hi[a])),
             [0, 1, 2].map(|a| lo[a].max(hi[a])),
         );
-        if let Some(edits) = &mut self.sync.journal {
+        if let Some(edits) = &mut self.sync.journal
+            && let Some((lo, hi)) = self.grid.clip_box(lo, hi)
+        {
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
                     for z in lo[2]..=hi[2] {
@@ -929,35 +1177,46 @@ impl World {
             self.settings.random_tick_speed,
             self.settings.tick_budget,
         );
-        if self.settings.lighting && !stepped.cells.is_empty() {
-            // Crops growing and water levels moving leave light alone, so
-            // only their own chunks remesh, not everything light could reach.
-            let rules = light::LightRules::new(&self.registry, &self.palette);
-            let quiet = stepped
-                .cells
-                .iter()
-                .zip(&stepped.before)
-                .all(|(c, (old, shape))| {
-                    rules.same_light(*old, self.grid.get(*c)) && *shape == self.grid.shape_at(*c)
-                });
-            if quiet {
-                let dirty = self.grid.take_dirty_tiles();
-                self.queue_tiles(dirty);
+        if !stepped.cells.is_empty() {
+            let mut relight = self.settings.lighting;
+            if relight {
+                let rules = light::LightRules::new(&self.registry, &self.palette);
+                let filter = |id| self.registry.get(id).and_then(|def| def.transmit);
+                relight = stepped
+                    .cells
+                    .iter()
+                    .zip(&stepped.before)
+                    .any(|(c, (old, shape))| {
+                        let new = self.grid.get(*c);
+                        !rules.same_light(*old, new)
+                            || (self.settings.colored_sun && filter(*old) != filter(new))
+                            || *shape != self.grid.shape_at(*c)
+                    });
             }
+            self.collect_changes(relight);
         }
         for cell in &stepped.cells {
             self.touch(*cell, *cell);
         }
         let mut effects = std::mem::take(&mut self.events);
-        if !stepped.cells.is_empty() {
+        // Streaming owns the page budget, even on a frame with several fixed steps.
+        if !stepped.cells.is_empty() && !self.settings.streamed {
             effects.extend(self.flush());
-            effects.push(json!({"effect":"nav_dirty"}));
         }
         effects
     }
 
     pub fn reset_lod_meshes(&mut self) {
+        self.history = Default::default();
+        self.navigator = Default::default();
+        self.regions.reset();
+        self.relight = Default::default();
         self.partial_mesh = None;
+        self.coverage.reset();
+        self.sweep_pages.clear();
+        self.collision_needed.clear();
+        self.sweep_limit = None;
+        self.invocation = None;
         self.lod_meshes = lod_mesh::Cache::default();
         self.lod_selector = lod_select::Selector::default();
         self.lod_publisher.reset_jobs();
@@ -980,7 +1239,10 @@ impl World {
 
     /// Hands a streamed grid what its preset samples from.
     pub fn attach_generator(&mut self) {
-        match self.settings.preset.as_str() {
+        if let Some(preset) = self.grid.active_preset() {
+            self.sync.preset = preset.to_owned();
+        }
+        match self.sync.preset.as_str() {
             "infinite" => {
                 self.attach_worldgen();
                 self.attach_graph_above();
@@ -1121,109 +1383,6 @@ impl World {
         Ok(())
     }
 
-    fn sync_identity(&self) -> Value {
-        json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
-            "preset":self.sync.preset,"generation":self.sync.generation})
-    }
-
-    /// The sections edited since `since` in `generation` (all of them for
-    /// another generation), as a host sends them to guests.
-    fn sync_sections(&mut self, since: u64, generation: Option<u64>) -> Value {
-        let edited = self.grid.take_edited();
-        if !edited.is_empty() {
-            self.sync.revision += 1;
-            for chunk in edited {
-                self.sync.sections.insert(chunk, self.sync.revision);
-            }
-        }
-        let since = if generation == Some(self.sync.generation) {
-            since
-        } else {
-            0
-        };
-        let sections: Vec<Value> = self
-            .sync
-            .sections
-            .iter()
-            .filter(|(_, r)| **r > since)
-            .map(|(c, r)| {
-                json!({"key":format!("section/{}/{}/{}", c[0], c[1], c[2]),"revision":r,
-                    "data":self.grid.section_record(*c)})
-            })
-            .collect();
-        json!({"generation":self.sync.generation,"revision":self.sync.revision,
-            "identity":self.sync_identity(),"sections":sections})
-    }
-
-    /// Lays a host's sections over this copy, regenerating first when the
-    /// host's world was generated again.
-    fn sync_apply(&mut self, args: &Value) -> Result<Vec<Value>, String> {
-        let identity = &args["identity"];
-        if !identity.is_null() {
-            if identity["settings"] != self.settings.identity() {
-                return Err("the host's voxel world has different settings".into());
-            }
-            if identity["worldgen"] != self.worldgen_id() {
-                return Err("the host's voxel world uses a different worldgen graph".into());
-            }
-            let generation = identity["generation"].as_u64().unwrap_or(0);
-            let seed = identity["seed"].as_i64().unwrap_or(self.seed);
-            let preset = identity["preset"].as_str().unwrap_or("").to_string();
-            if self.sync.replica != Some(generation)
-                && (generation > 1 || seed != self.seed || preset != self.sync.preset)
-            {
-                self.generate(&preset, seed)?;
-                self.ticks = ticks::Ticks::default();
-                self.entities.clear();
-            }
-            self.sync.replica = Some(generation);
-        } else if self.sync.replica.is_none() {
-            return Err("sync the host's world identity first".into());
-        }
-        let sections = args["sections"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let palette = self.palette.len();
-        for section in sections {
-            let record: grid::SectionRecord = serde_json_from(section["data"].clone())
-                .map_err(|e| format!("a synced section: {e}"))?;
-            self.grid.apply_section(&record, palette)?;
-        }
-        self.grid.take_edited();
-        Ok(self.flush())
-    }
-
-    /// Where a mob walking from `from` toward `to` heads next: the feet of
-    /// its next standing cell, or no route when it stands off this world.
-    fn walk_step(
-        &mut self,
-        actor: &str,
-        from: [f64; 3],
-        to: [f64; 3],
-        height: Option<f64>,
-    ) -> Value {
-        let voxel = f64::from(self.voxel);
-        let origin = self.origin.map(f64::from);
-        let cell = |p: [f64; 3]| [0, 1, 2].map(|a| ((p[a] - origin[a]) / voxel).floor() as i32);
-        let tall = height
-            .filter(|h| h.is_finite() && *h > 0.0)
-            .map_or(2, |h| ((h / voxel).ceil() as i32).clamp(1, 8));
-        match self
-            .navigator
-            .step(&mut self.grid, actor, cell(from), cell(to), tall)
-        {
-            None => json!({"route": false}),
-            Some(step) => {
-                let c = step.next.map(f64::from);
-                json!({"route": true, "reached": step.reached,
-                    "x": origin[0] + (c[0] + 0.5) * voxel,
-                    "y": origin[1] + c[1] * voxel,
-                    "z": origin[2] + (c[2] + 0.5) * voxel})
-            }
-        }
-    }
-
     fn invoker_section(&self, point: [f64; 3]) -> [i32; 3] {
         let mut cell = [0, 1, 2].map(|a| {
             ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel)).floor() as i32
@@ -1238,7 +1397,18 @@ impl World {
         cell.map(|c| c.div_euclid(SECTION))
     }
 
+    #[cfg(test)]
     fn collision_region_ready(&mut self, lo: [f64; 3], hi: [f64; 3]) -> bool {
+        self.check_collision(lo, hi, |_| None)
+    }
+
+    fn check_collision(
+        &mut self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        mut check: impl FnMut(&Value) -> Option<Value>,
+    ) -> bool {
+        self.sweep_limit = None;
         if !self.settings.streamed || !self.solid {
             return true;
         }
@@ -1248,18 +1418,27 @@ impl World {
         let (first, last) = self.grid.section_bounds();
         let bounds = |point: [f64; 3]| {
             [0, 1, 2].map(|a| {
-                ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel * SECTION as f32))
-                    .floor() as i32
+                ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel)).floor() as i32
             })
         };
         let a = bounds(lo);
         let b = bounds(hi);
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(first[i]));
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(last[i] - 1));
+        let sweep = (
+            [0, 1, 2].map(|i| a[i].min(b[i])),
+            [0, 1, 2].map(|i| a[i].max(b[i])),
+        );
+        let lo = [0, 1, 2].map(|i| sweep.0[i].div_euclid(SECTION).max(first[i]));
+        let hi = [0, 1, 2].map(|i| sweep.1[i].div_euclid(SECTION).min(last[i] - 1));
         let count: i64 = (0..3)
             .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
             .product();
         if count > 64 {
+            self.sweep_limit = Some("Movement crosses over 64 sections: shorten the movement step");
+            return false;
+        }
+        let capacity = self.settings.page_capacity();
+        if count > capacity as i64 {
+            self.sweep_limit = Some(distances::MORE_PAGES);
             return false;
         }
         let mut ready = true;
@@ -1267,16 +1446,28 @@ impl World {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
                     let page = [x, y, z];
-                    // Allow the renderer and Rapier to install the new collider.
-                    let installed = self
-                        .collision_ready
-                        .get(&page)
-                        .is_some_and(|frame| self.stream_frame.saturating_sub(*frame) >= 2);
-                    if !installed || self.pending.contains(&page) || !self.visible.contains(&page) {
+                    if !self.reserve_sweep(page, capacity) {
+                        ready = false;
+                        continue;
+                    }
+                    let installed = if self.coverage.epoch != 0 {
+                        self.coverage.covers(page, sweep, &mut check)
+                    } else {
+                        // Older hosts have no fixed-step readback.
+                        !self.pending.contains(&page)
+                            && self
+                                .collision_ready
+                                .get(&page)
+                                .is_some_and(|frame| self.stream_frame.saturating_sub(*frame) >= 2)
+                    };
+                    if !installed || !self.visible.contains(&page) {
                         self.collision_needed.insert(page);
-                        if self.visible.insert(page) {
-                            self.pending.insert(page);
+                        if !self.visible.contains(&page) {
                             self.invocation = None;
+                            if self.visible.len() < capacity {
+                                self.visible.insert(page);
+                                self.pending.insert(page);
+                            }
                         }
                         ready = false;
                     }
@@ -1288,6 +1479,10 @@ impl World {
 
     fn set_render_distance(&mut self, distance: i32) -> Vec<Value> {
         self.settings.render_distance = distance;
+        self.refresh_viewers()
+    }
+
+    fn refresh_viewers(&mut self) -> Vec<Value> {
         // Collision requests can invalidate the selection without moving any viewers.
         let centres = self.centres.clone();
         if centres.is_empty() {
@@ -1302,17 +1497,9 @@ impl World {
             return Vec::new();
         }
         let (first, last) = self.grid.section_bounds();
-        // Near render distance steps by chunk: 256 blocks is 8 sections.
-        let radius = if self.settings.preset == "infinite" {
-            worldgen::stream_radius_for(self.settings.render_distance)
-                .unwrap_or(self.settings.stream_radius)
-        } else {
-            self.settings.stream_radius
-        };
-        let capacity = self
-            .settings
-            .max_pages
-            .min(self.settings.max_resident_bytes / grid::SECTION_CELLS);
+        let radius = self.settings.simulation_radius();
+        let capacity = self.settings.page_capacity();
+        self.expire_sweeps();
         let request = (radius, self.settings.vertical_radius, capacity);
         if self.invocation == Some(request) && self.centres == centres {
             return Vec::new();
@@ -1333,6 +1520,7 @@ impl World {
                 }
             }
         }
+        candidates.extend(self.sweep_pages.keys().copied());
         let mut candidates: Vec<_> = candidates.into_iter().collect();
         candidates.sort_by_cached_key(|c| {
             // Compare both distances to the same viewer, including on stacked floors.
@@ -1344,14 +1532,8 @@ impl World {
                     (dx * dx + dz * dz, (c[1] - at[1]).abs())
                 })
                 .min();
-            (nearest, *c)
+            (!self.sweep_pages.contains_key(c), nearest, *c)
         });
-        for page in &self.collision_needed {
-            if !candidates.contains(page) {
-                candidates.push(*page);
-            }
-        }
-        candidates.sort_by_key(|c| !self.collision_needed.contains(c));
         candidates.truncate(capacity);
         let next: BTreeSet<_> = candidates.into_iter().collect();
         for chunk in next.difference(&self.visible) {
@@ -1360,6 +1542,9 @@ impl World {
         }
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
+            self.coverage.evict(*gone);
+            self.regions.evict(*gone);
+            self.relight.evict(*gone, self.mesh_width());
             if !self.distant.highlands {
                 self.distant.dirty(*gone);
             }
@@ -1368,7 +1553,15 @@ impl World {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
             }
-            for name in self.published.remove(gone).unwrap_or_default() {
+            let names = self.published.remove(gone).unwrap_or_default();
+            if self.distant.handoffs && !names.is_empty() {
+                let visible = self.distant.in_view(self, *gone);
+                self.distant.demote(*gone, visible, &names, &mut effects);
+            }
+            for name in names {
+                if self.coverage.epoch != 0 {
+                    self.tile_shape_revs.remove(&name);
+                }
                 effects.push(json!({"effect":"remove_mesh","name":name}));
             }
             if self.surface == Surface::Cubes {
@@ -1423,9 +1616,11 @@ impl World {
         b: [i32; 3],
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let (min, max) = self.grid.play_bounds();
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
+        let lo = [0, 1, 2].map(|i| a[i].min(b[i]));
+        let hi = [0, 1, 2].map(|i| a[i].max(b[i]));
+        let Some((lo, hi)) = self.grid.clip_box(lo, hi) else {
+            return Ok(0);
+        };
         check_edit_bounds(lo, hi)?;
         let mut changed = 0;
         for z in lo[2]..=hi[2] {
@@ -1445,10 +1640,13 @@ impl World {
         radius: f64,
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let (min, max) = self.grid.play_bounds();
         let reach = radius.ceil() as i32 + i32::from(self.surface == Surface::Smooth);
-        let lo = [0, 1, 2].map(|i| (centre[i] - reach).max(min[i]));
-        let hi = [0, 1, 2].map(|i| (centre[i] + reach).min(max[i] - 1));
+        let Some((lo, hi)) = self
+            .grid
+            .clip_box(centre.map(|c| c - reach), centre.map(|c| c + reach))
+        else {
+            return Ok(0);
+        };
         check_edit_bounds(lo, hi)?;
         let mut changed = 0;
         for z in lo[2]..=hi[2] {
@@ -1495,7 +1693,7 @@ impl World {
 
     /// Applies one saved edit line: `set X Y Z material`, `fill X1 Y1 Z1 X2
     /// Y2 Z2 material`, `sphere X Y Z radius material` or `shape X Y Z
-    /// shape` (which only reshapes a solid cell).
+    /// shape`. A stamp's `override X Y Z material [shape]` retains explicit air.
     pub fn apply_edit(&mut self, line: &str) -> Result<u64, String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (verb, rest) = words.split_first().ok_or("an empty edit")?;
@@ -1518,6 +1716,28 @@ impl World {
             self.material_id(&value)
         };
         match *verb {
+            "override" => {
+                let c = cells(0, 3)?;
+                let at = [c[0], c[1], c[2]];
+                if !self.grid.contains(at) || self.surface != Surface::Cubes {
+                    return Err("Invalid override: choose a cell inside cubic terrain".into());
+                }
+                let id = material(3)?;
+                let shape = if rest.len() > 4 {
+                    let name = rest[4..].join(" ");
+                    let parsed = grid::parse_override(&name)?;
+                    if id == 0 || parsed.map(grid::override_name).as_deref() != Some(name.as_str())
+                    {
+                        return Err(
+                            "Invalid shape: omit it for air or use a saved stock shape".into()
+                        );
+                    }
+                    parsed
+                } else {
+                    None
+                };
+                Ok(u64::from(self.grid.set_authored(at, id, shape)))
+            }
             "set" => {
                 let c = cells(0, 3)?;
                 let m = material(3)?;
@@ -1540,8 +1760,10 @@ impl World {
             }
             "shape" => {
                 let c = cells(0, 3)?;
-                let shape = Shape::from_name(&rest.get(3..).unwrap_or_default().join(" "))?;
-                Ok(u64::from(self.grid.reshape([c[0], c[1], c[2]], shape)))
+                let name = rest.get(3..).unwrap_or_default().join(" ");
+                Ok(u64::from(
+                    self.grid.reshape_named([c[0], c[1], c[2]], &name)?,
+                ))
             }
             other => Err(format!("unknown edit \"{other}\"")),
         }
@@ -1556,21 +1778,21 @@ impl World {
                 self.distant = distant;
                 return Vec::new();
             }
-            if view.is_null() || self.settings.distant_chunks == 0 {
-                let effects = if self.distant.active() || self.settings.distant_chunks == 0 {
+            let radius = self.settings.visual_radius();
+            if view.is_null() || radius == 0 {
+                let effects = if self.distant.active() || radius == 0 {
                     self.distant.clear()
                 } else {
                     Vec::new()
                 };
-                if self.settings.pregen_distant && self.settings.distant_chunks > 0 {
+                if self.settings.pregen_distant && radius > 0 {
                     self.distant
                         .warm(&self.grid, self.centre, self.lod_generation);
                 }
                 return effects;
             }
             let mut input = Value::Object(view.as_object().cloned().unwrap_or_default());
-            input["render_distance"] =
-                json!(self.settings.distant_chunks as f64 * SECTION as f64 * f64::from(self.voxel));
+            input["render_distance"] = json!(f64::from(radius * SECTION) * f64::from(self.voxel));
             input["split_pixels"] = json!(self.settings.lod_split_pixels);
             input["merge_pixels"] = json!(self.settings.lod_merge_pixels);
             let mut distant = std::mem::take(&mut self.distant);
@@ -1679,31 +1901,6 @@ impl World {
         self.grid.lod_samples()
     }
 
-    /// Meshes every dirty section and says what the game should now draw.
-    /// Nearest pages first, at most `pages_per_tick` per call. Portable
-    /// infinite cube worlds process one 8-cell mesh tile per call.
-    /// An edit changes light up to 15 cells away, and the sky's shadow all
-    /// the way down, so lit worlds remesh the neighbours and every chunk below them.
-    fn light_reach(&self, dirty: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
-        let (first, last) = self.grid.section_bounds();
-        let bounded = self.settings.preset != "infinite";
-        let mut out = BTreeSet::new();
-        for c in dirty {
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    for y in first[1]..=c[1] + 1 {
-                        let n = [c[0] + dx, y, c[2] + dz];
-                        if bounded && (0..3).any(|a| n[a] < first[a] || n[a] >= last[a]) {
-                            continue;
-                        }
-                        out.insert(n);
-                    }
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
     /// Queues sections for meshing, each with the tiles it needs. A section
     /// already queued whole stays whole.
     fn queue_tiles(&mut self, dirty: Vec<([i32; 3], u8)>) {
@@ -1720,63 +1917,6 @@ impl World {
         }
     }
 
-    /// Queues one more tile of the sections waiting to be relit. Frames call
-    /// this, so relighting costs one tile a frame, not a section.
-    fn relight_step(&mut self) {
-        if self.relighting.is_none()
-            && let Some(chunk) = self
-                .relight
-                .iter()
-                .find(|c| !self.pending.contains(*c) || self.partial.contains_key(*c))
-                .copied()
-        {
-            self.relight.remove(&chunk);
-            self.relighting = Some((chunk, grid::ALL_TILES));
-        }
-        if let Some((chunk, left)) = self.relighting {
-            let tile = 1 << left.trailing_zeros();
-            self.queue_tiles(vec![(chunk, tile)]);
-            self.relighting = Some((chunk, left & !tile)).filter(|(_, left)| *left != 0);
-        }
-    }
-
-    /// Tiles still waiting to be relit.
-    fn relighting(&self) -> usize {
-        self.relight.len() * 8
-            + self
-                .relighting
-                .map_or(0, |(_, left)| left.count_ones() as usize)
-    }
-
-    /// Sections whose sun rays cross the dirty ones, which a tinting edit
-    /// can recolor far past the light's own reach.
-    fn sun_reach(&self, dirty: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
-        let sun = self.settings.sun_direction.map(|c| c as f32);
-        let len = sun.iter().map(|c| c * c).sum::<f32>().sqrt();
-        if !len.is_finite() || len <= 1e-6 || sun[1] >= 0.0 || self.registry.filters().is_empty() {
-            return dirty;
-        }
-        let (first, last) = self.grid.section_bounds();
-        let bounded = self.settings.preset != "infinite";
-        let mut out: BTreeSet<[i32; 3]> = dirty.iter().copied().collect();
-        let reach = light::SUN_REACH + SECTION as f32;
-        for c in dirty {
-            for corner in 0..8 {
-                let p = [0, 1, 2].map(|a| ((c[a] + (corner >> a & 1)) * SECTION) as f32);
-                let mut t = 0.0;
-                while t <= reach {
-                    let n = [0, 1, 2]
-                        .map(|a| ((p[a] + sun[a] / len * t) / SECTION as f32).floor() as i32);
-                    if !(bounded && (0..3).any(|a| n[a] < first[a] || n[a] >= last[a])) {
-                        out.insert(n);
-                    }
-                    t += SECTION as f32 / 4.0;
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
     pub fn packed_terrain(&self) -> bool {
         cfg!(feature = "engine")
             && self.settings.packed_terrain
@@ -1791,27 +1931,32 @@ impl World {
             && self.grid.plain_cubes()
     }
 
-    fn flush(&mut self) -> Vec<Value> {
-        self.invalidate_lod_changes();
-        let mut effects = Vec::new();
+    fn take_dirty_tiles(&mut self, relight: bool) -> Vec<([i32; 3], u8)> {
+        let bounds = self.grid.dirty_bounds().map(|(lo, hi)| {
+            let pad = i32::from(self.surface == Surface::Smooth);
+            (lo.map(|c| c - pad), hi.map(|c| c + pad))
+        });
+        let sites = self
+            .grid
+            .take_dirty_sites()
+            .filter(|_| self.surface == Surface::Cubes);
         let dirty = self.grid.take_dirty_tiles();
-        if self.settings.lighting && !dirty.is_empty() {
-            // The tiles an edit reached redraw now with fresh light. Light
-            // also spreads past them, so the rest of those sections and the
-            // ones the change can reach relight over the next frames, one a
-            // frame (study 034).
-            let edited: Vec<_> = dirty.iter().map(|(c, _)| *c).collect();
-            for chunk in self.light_reach(edited) {
-                self.relight.insert(chunk);
-            }
-            if self.settings.colored_sun && !self.registry.filters().is_empty() {
-                // A tint can move far along sun rays: those sections relight too.
-                let edited: Vec<_> = dirty.iter().map(|(c, _)| *c).collect();
-                for chunk in self.sun_reach(edited) {
-                    self.relight.insert(chunk);
-                }
-            }
+        self.coverage
+            .invalidate(&dirty, bounds, sites.as_deref(), self.grid.revision());
+        self.changed_regions(&dirty, bounds, sites.as_deref());
+        if relight && !dirty.is_empty() {
+            self.relight_affected(bounds, sites.as_deref());
         }
+        dirty
+    }
+
+    fn collect_dirty(&mut self) {
+        self.collect_changes(self.settings.lighting);
+    }
+
+    fn collect_changes(&mut self, relight: bool) {
+        self.invalidate_lod_changes();
+        let dirty = self.take_dirty_tiles(relight);
         if self
             .partial_mesh
             .as_ref()
@@ -1827,18 +1972,36 @@ impl World {
         if self.packed_terrain() && !self.solid {
             self.pending.clear();
             self.partial.clear();
-            return effects;
+            return;
         }
-        // A section queued whole will be lit anyway; one queued for a few
-        // tiles still needs the rest relit, on a later frame.
-        self.relight
-            .retain(|c| !self.pending.contains(c) || self.partial.contains_key(c));
         if self.settings.streamed {
             self.pending.retain(|c| self.visible.contains(c));
         }
         self.partial.retain(|c, _| self.pending.contains(c));
+    }
+
+    fn flush(&mut self) -> Vec<Value> {
+        self.flush_pages(None)
+    }
+
+    fn flush_pages(&mut self, handoff: Option<&BTreeMap<[i32; 3], u8>>) -> Vec<Value> {
+        let mut effects = self.mesh_pages(handoff);
+        if self.coverage.epoch == 0 {
+            self.publish_regions(&mut effects, |_| None);
+        }
+        effects
+    }
+
+    fn mesh_pages(&mut self, handoff: Option<&BTreeMap<[i32; 3], u8>>) -> Vec<Value> {
+        self.collect_dirty();
+        let mut effects = Vec::new();
+        if self.packed_terrain() && !self.solid {
+            return effects;
+        }
         let mut work: Vec<_> = self.pending.iter().copied().collect();
-        if self.settings.streamed {
+        if let Some(pages) = handoff {
+            work.retain(|page| pages.contains_key(page));
+        } else if self.settings.streamed {
             work.sort_by_cached_key(|c| {
                 (
                     !self.collision_needed.contains(c),
@@ -1888,22 +2051,36 @@ impl World {
                         if made {
                             return false;
                         }
+                        let start = self.trace.start();
                         self.grid.prefetch(page);
+                        self.trace.paging += trace::elapsed(start);
                         made = true;
                     }
                 }
                 true
             });
         }
-        if work.is_empty() {
-            effects.extend(self.release_fragments());
+        let allow_light = handoff.is_none() && self.take_light_budget(work.len());
+        let colors = self.color_work(allow_light);
+        effects.extend(self.draw_sections(work, colors));
+        effects.extend(self.release_fragments());
+        effects
+    }
+
+    fn draw_sections(
+        &mut self,
+        work: Vec<[i32; 3]>,
+        colors: BTreeMap<[i32; 3], u64>,
+    ) -> Vec<Value> {
+        let mut effects = Vec::new();
+        if work.is_empty() && colors.is_empty() {
             return effects;
         }
         let packed = self.packed_terrain();
         let rules = light::LightRules::new(&self.registry, &self.palette);
         let levels = water::Levels::new(&self.registry);
         let family = self.registry.families();
-        let looks = Some(self.registry.looks()).filter(|l| !l.is_empty());
+        let looks = Some(self.registry.looks_at(self.seed)).filter(|l| !l.is_empty());
         let filters = self.registry.filters();
         let sun = self.settings.sun_direction.map(|c| c as f32);
         let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
@@ -1913,25 +2090,27 @@ impl World {
             .texture_arrays
             .then(|| self.registry.texture_layers())
             .filter(|l| !l.is_empty() && l.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS);
-        for chunk in work {
-            let sliced = cfg!(target_arch = "wasm32")
-                && self.settings.preset == "infinite"
-                && self.surface == Surface::Cubes;
-            let tile_width = if sliced { MESH_TILE / 2 } else { MESH_TILE };
-            let tiles_per_axis = SECTION / tile_width;
-            let tile_count = tiles_per_axis.pow(3) as usize;
-            let (start, mut names) = self
-                .partial_mesh
-                .take()
-                .filter(|(c, _, _)| *c == chunk)
-                .map_or_else(|| (0, BTreeSet::new()), |(_, start, names)| (start, names));
-            // An edit redraws only the tiles it reached (study 034), GPU
-            // meshed or not: GPU buffers are kept per tile.
-            let tiles = match self.partial.remove(&chunk) {
-                Some(tiles) if !sliced => tiles,
-                _ => grid::ALL_TILES,
+        let tile_width = self.mesh_width();
+        let tiles_per_axis = SECTION / tile_width;
+        let tile_count = tiles_per_axis.pow(3) as usize;
+        let geometry = work.into_iter().map(|chunk| (chunk, None));
+        let colors = colors.into_iter().map(|(chunk, mask)| (chunk, Some(mask)));
+        for (chunk, visual) in geometry.chain(colors) {
+            let sliced = visual.is_none() && tile_width < MESH_TILE;
+            let (start, mut names) = if sliced {
+                self.partial_mesh
+                    .take()
+                    .filter(|(c, _, _)| *c == chunk)
+                    .map_or_else(|| (0, BTreeSet::new()), |(_, start, names)| (start, names))
+            } else {
+                (0, BTreeSet::new())
             };
-            if tiles != grid::ALL_TILES {
+            let tiles = visual.unwrap_or_else(|| {
+                let mask = self.partial.remove(&chunk).unwrap_or(grid::ALL_TILES);
+                if sliced { u64::MAX } else { u64::from(mask) }
+            });
+            let whole = visual.is_none() && (sliced || tiles == u64::from(grid::ALL_TILES));
+            if !whole && visual.is_none() {
                 let redrawn: Vec<String> = (0..8)
                     .filter(|i| tiles & (1 << i) != 0)
                     .map(|i| {
@@ -1958,8 +2137,10 @@ impl World {
             // light their own, which is cheaper. A streamed section with
             // nothing solid meshes no tile, so it lights nothing either.
             // Loaded first, so what the field and the meshes read is the page.
-            if self.settings.streamed {
+            if visual.is_none() && self.settings.streamed {
+                let start = self.trace.start();
                 self.grid.load_page(chunk);
+                self.trace.paging += trace::elapsed(start);
             }
             let section_base = chunk.map(|c| c * SECTION);
             let section_extent =
@@ -1968,23 +2149,38 @@ impl World {
                 || self
                     .grid
                     .loaded_region_has_solid(section_base, section_extent);
-            let field = lit
-                .filter(|_| tiles == grid::ALL_TILES && draws)
-                .map(|rules| {
-                    light::LightField::compute(
-                        &self.grid,
-                        rules,
-                        chunk.map(|c| c * SECTION),
-                        [SECTION; 3],
-                    )
-                });
+            let field = lit.filter(|_| whole && draws).map(|rules| {
+                light::LightField::profiled(
+                    &self.grid,
+                    rules,
+                    chunk.map(|c| c * SECTION),
+                    [SECTION; 3],
+                    self.trace.enabled.then_some(&mut self.trace.light),
+                )
+            });
             let colored = self.settings.colored_sun && !filters.is_empty();
-            let tinted =
+            let measure = self.trace.enabled;
+            let mut tint_ms = 0.;
+            #[cfg(test)]
+            let mut rays = std::mem::take(&mut self.trace.light.rays);
+            let mut tinted =
                 |grid: &grid::Grid, field: &light::LightField, base: [i32; 3], extent: [i32; 3]| {
                     colored.then(|| {
-                        light::SunTint::compute(
-                            grid, &rules, &filters, field, daylight, sun, base, extent,
-                        )
+                        let start = measure.then(std::time::Instant::now);
+                        let tint = light::SunTint::compute(
+                            grid,
+                            &rules,
+                            &filters,
+                            field,
+                            daylight,
+                            sun,
+                            base,
+                            extent,
+                            #[cfg(test)]
+                            &mut rays,
+                        );
+                        tint_ms += trace::elapsed(start);
+                        tint
                     })
                 };
             let tint = field
@@ -2009,7 +2205,7 @@ impl World {
             // still draw.
             let old_buffers = if start != 0 {
                 Vec::new()
-            } else if tiles == grid::ALL_TILES {
+            } else if whole {
                 self.gpu_buffers.remove(&chunk).unwrap_or_default()
             } else {
                 let kept = self.gpu_buffers.remove(&chunk).unwrap_or_default();
@@ -2026,11 +2222,18 @@ impl World {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
             }
-            if !sliced {
-                self.pending.remove(&chunk);
-            }
-            if start == 0 && self.surface == Surface::Cubes && !packed {
-                effects.push(self.cull_cells(chunk, &rules));
+            if visual.is_none()
+                && start == 0
+                && self.surface == Surface::Cubes
+                && !packed
+                && !self.dedicated
+            {
+                let began = self.trace.start();
+                // A sliced page publishes its visibility once, before its first mesh.
+                let mask = if whole { grid::ALL_TILES } else { tiles as u8 };
+                effects.push(self.cull_cells(chunk, mask, &rules));
+                self.trace.culling += trace::elapsed(began);
+                self.trace.cull_tiles += mask.count_ones();
             }
             let mut next = start;
             let mut meshed = false;
@@ -2044,8 +2247,16 @@ impl World {
                         if !sliced && tiles & (1 << index) == 0 {
                             continue;
                         }
+                        let publication = if visual.is_none() {
+                            self.coverage.submit(chunk, index, self.grid.revision())
+                        } else {
+                            0
+                        };
                         let tile = [x, y, z];
                         let base = [0, 1, 2].map(|a| chunk[a] * SECTION + tile[a] * tile_width);
+                        if lit.is_some() {
+                            self.relight.forget(base);
+                        }
                         let extent =
                             [0, 1, 2].map(|a| (self.grid.max()[a] - base[a]).clamp(0, tile_width));
                         if extent.contains(&0) {
@@ -2070,8 +2281,14 @@ impl World {
                             // can mean generating the next page, goes unread.
                             continue;
                         }
-                        let tile_field = lit.filter(|_| tiles != grid::ALL_TILES).map(|rules| {
-                            light::LightField::compute(&self.grid, rules, base, extent)
+                        let tile_field = lit.filter(|_| !whole).map(|rules| {
+                            light::LightField::profiled(
+                                &self.grid,
+                                rules,
+                                base,
+                                extent,
+                                self.trace.enabled.then_some(&mut self.trace.light),
+                            )
                         });
                         let tile_tint = tile_field
                             .as_ref()
@@ -2086,6 +2303,7 @@ impl World {
                         };
                         // Smooth terrain stays vertex-colored; cubes carry
                         // per-face textures through the same loop.
+                        let began = self.trace.start();
                         let groups: BTreeMap<
                             (Option<crate::grid::Block>, Option<String>),
                             mesher::Group,
@@ -2122,6 +2340,10 @@ impl World {
                             .map(|(glow, group)| ((glow, None), group))
                             .collect(),
                         };
+                        self.trace.meshing += trace::elapsed(began);
+                        if lit.is_some() && !packed && !groups.is_empty() {
+                            self.relight.publish(base, self.grid.revision());
+                        }
                         for ((glow, texture), group) in groups {
                             // Keep mesh names stable while storage uses larger sections.
                             let name =
@@ -2155,9 +2377,18 @@ impl World {
                             } else {
                                 None
                             };
-                            let shape_revision = {
+                            let shape_revision = if visual.is_some() {
+                                let Some(&revision) = self.tile_shape_revs.get(&name) else {
+                                    continue;
+                                };
+                                revision
+                            } else {
                                 let rev = self.tile_shape_revs.entry(name.clone()).or_insert(0);
-                                *rev += 1;
+                                *rev = if publication == 0 {
+                                    *rev + 1
+                                } else {
+                                    publication
+                                };
                                 *rev
                             };
                             let mesh = MeshData {
@@ -2180,7 +2411,7 @@ impl World {
                                 collider_kind: ColliderKind::Terrain,
                                 collider_boxes: Vec::new(),
                                 member: Some(MeshMember {
-                                    incarnation: 1,
+                                    incarnation: self.coverage.epoch.max(1),
                                     shape_revision,
                                     grid_origin: [0.0; 3],
                                     sockets: BTreeMap::new(),
@@ -2200,6 +2431,9 @@ impl World {
                                 cull_cell: (!packed && self.surface == Surface::Cubes)
                                     .then(|| base.map(|c| c.div_euclid(visibility::TILE))),
                             };
+                            if publication != 0 {
+                                self.coverage.member(chunk, index, mesh.collider);
+                            }
                             let effect = terrain_effect(&mesh, group.tile_texture);
                             effects.push(effect);
                             if packed || self.lod_publisher.active {
@@ -2212,6 +2446,14 @@ impl World {
                     }
                 }
             }
+            self.trace.tint += tint_ms;
+            #[cfg(test)]
+            {
+                self.trace.light.rays = rays;
+            }
+            if visual.is_some() {
+                continue;
+            }
             if sliced && next < tile_count {
                 self.published
                     .entry(chunk)
@@ -2221,10 +2463,13 @@ impl World {
                 continue;
             }
             self.pending.remove(&chunk);
-            self.distant.retire(chunk, &mut effects);
+            self.distant.promote(chunk, &names, &mut effects);
             self.collision_ready.insert(chunk, self.stream_frame);
             let before = self.published.remove(&chunk).unwrap_or_default();
             for gone in before.difference(&names) {
+                if self.coverage.epoch != 0 {
+                    self.tile_shape_revs.remove(gone);
+                }
                 effects.push(json!({"effect": "remove_mesh", "name": gone}));
             }
             if names.is_empty() {
@@ -2233,161 +2478,12 @@ impl World {
                 self.published.insert(chunk, names);
             }
         }
-        effects.extend(self.flush_paint());
-        effects.extend(self.release_fragments());
         effects
     }
 
-    /// Visual-only remesh for cosmetic paint tiles. Never touches `pending`,
-    /// `collision_ready`, `relight`, `ticks`, or `shape_revision`, so the host
-    /// swaps mesh+material in place while leaving the Rapier collider intact.
     fn flush_paint(&mut self) -> Vec<Value> {
-        let dirty = self.grid.take_paint_dirty_tiles();
-        if dirty.is_empty() || self.surface != Surface::Cubes || self.packed_terrain() {
-            return Vec::new();
-        }
-        let mut effects = Vec::new();
-        let rules = light::LightRules::new(&self.registry, &self.palette);
-        let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
-        let levels = water::Levels::new(&self.registry);
-        let family = self.registry.families();
-        let looks = self.registry.looks();
-        let looks = (!looks.is_empty()).then_some(looks);
-        let array = (self.settings.texture_arrays && self.surface == Surface::Cubes)
-            .then(|| self.registry.texture_layers())
-            .filter(|l| !l.is_empty() && l.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS);
-        let sliced = cfg!(target_arch = "wasm32")
-            && self.settings.preset == "infinite"
-            && self.surface == Surface::Cubes;
-        let tile_width = if sliced { MESH_TILE / 2 } else { MESH_TILE };
-        let tiles_per_axis = SECTION / tile_width;
-        let lit = self.settings.lighting.then_some(&rules);
-        let sun = self.settings.sun_direction.map(|c| c as f32);
-        let filters = self.registry.filters();
-        let colored = self.settings.colored_sun && !filters.is_empty();
-        let packed = self.packed_terrain();
-        for (chunk, tile_mask) in dirty {
-            self.distant.dirty(chunk);
-            // Never publish orphan cosmetic meshes for sections that have not
-            // been meshed or were already evicted.
-            if !self.published.contains_key(&chunk) {
-                continue;
-            }
-            for z in 0..tiles_per_axis {
-                for y in 0..tiles_per_axis {
-                    for x in 0..tiles_per_axis {
-                        let index = ((z * tiles_per_axis + y) * tiles_per_axis + x) as usize;
-                        if !sliced && tile_mask & (1 << index) == 0 {
-                            continue;
-                        }
-                        let base =
-                            [0, 1, 2].map(|a| chunk[a] * SECTION + [x, y, z][a] * tile_width);
-                        let extent =
-                            [0, 1, 2].map(|a| (self.grid.max()[a] - base[a]).clamp(0, tile_width));
-                        if extent.contains(&0) {
-                            continue;
-                        }
-                        let origin =
-                            [0, 1, 2].map(|a| self.origin[a] + base[a] as f32 * self.voxel);
-                        let tile_field = lit.map(|rules| {
-                            light::LightField::compute(&self.grid, rules, base, extent)
-                        });
-                        let tile_tint = tile_field.as_ref().and_then(|f| {
-                            colored.then(|| {
-                                light::SunTint::compute(
-                                    &self.grid, &rules, &filters, f, daylight, sun, base, extent,
-                                )
-                            })
-                        });
-                        let shading = mesher::Shading {
-                            light: tile_field.as_ref().map(|f| (f, daylight)),
-                            rules: Some(&rules),
-                            array: array.as_deref(),
-                            texture_seed: (self.worldgen.highlands()
-                                && array.is_some()
-                                && looks.is_none())
-                            .then(|| worldgen::seed32(self.seed)),
-                            family: Some(&family),
-                            looks: looks.as_ref(),
-                            sun: tile_tint.as_ref(),
-                            water: (!levels.is_empty()).then_some(&levels),
-                            candidates: None,
-                            ambient: None,
-                            paint: None,
-                        };
-                        let groups = mesher::mesh_region_with(
-                            &self.grid,
-                            &self.palette,
-                            Some(&self.registry),
-                            shading,
-                            base,
-                            extent,
-                            self.voxel,
-                        );
-                        for ((glow, texture), group) in groups {
-                            let name =
-                                chunk_name(base.map(|c| c / tile_width), glow, texture.as_deref());
-                            let emission = glow
-                                .and_then(|m| self.palette.get(m))
-                                .filter(|m| m.emission > 0.0)
-                                .map(|m| m.color.map(|c| c * m.emission));
-                            let blend = match group.layer {
-                                registry::Layer::Opaque => MeshBlend::Opaque,
-                                registry::Layer::Cutout => MeshBlend::Cutout,
-                                registry::Layer::Translucent => MeshBlend::Translucent,
-                            };
-                            let arrayed = texture.as_deref() == Some(mesher::ARRAY);
-                            // Reuse existing shape_revision so host swaps visuals only.
-                            let shape_revision =
-                                *self.tile_shape_revs.entry(name.clone()).or_insert(1);
-                            let mesh = MeshData {
-                                name: name.clone(),
-                                positions: group.positions,
-                                normals: group.normals,
-                                colors: group.colors,
-                                indices: group.indices,
-                                origin,
-                                emission,
-                                roughness: 0.9,
-                                transition_ms: 0,
-                                collider: self.solid
-                                    && glow
-                                        .and_then(|m| self.registry.get(m))
-                                        .is_none_or(|d| d.collide),
-                                collider_kind: ColliderKind::Terrain,
-                                collider_boxes: Vec::new(),
-                                member: Some(MeshMember {
-                                    incarnation: 1,
-                                    shape_revision,
-                                    grid_origin: [0.0; 3],
-                                    sockets: BTreeMap::new(),
-                                    center_of_mass: None,
-                                }),
-                                blend,
-                                texture_layers: if arrayed {
-                                    array.clone().unwrap_or_default()
-                                } else {
-                                    Vec::new()
-                                },
-                                layers: group.layers,
-                                uvs: group.uvs,
-                                texture: group.texture.filter(|_| !arrayed),
-                                gpu: None,
-                                body: None,
-                                cull_cell: Some(base.map(|c| c.div_euclid(visibility::TILE))),
-                            };
-                            effects.push(terrain_effect(&mesh, group.tile_texture));
-                            if packed || self.lod_publisher.active {
-                                effects.push(
-                                    json!({"effect":"mesh_visibility","name":name,"visible":false}),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        effects
+        let colors = self.color_work(false);
+        self.draw_sections(Vec::new(), colors)
     }
 
     /// Validates whether `cell` is eligible for non-destructive cosmetic paint.
@@ -2428,7 +2524,7 @@ impl World {
     }
 
     /// Which faces air joins in each culling tile of a section.
-    fn cull_cells(&mut self, chunk: [i32; 3], rules: &light::LightRules) -> Value {
+    fn cull_cells(&mut self, chunk: [i32; 3], tiles: u8, rules: &light::LightRules) -> Value {
         let packed = self.grid.section(chunk);
         let plain = self.settings.streamed && self.grid.plain_cubes();
         let blocks = |c: [i32; 3]| {
@@ -2443,7 +2539,9 @@ impl World {
         };
         let cells: Vec<_> = self
             .cull_tiles(chunk)
-            .map(|t| {
+            .enumerate()
+            .filter(|(i, _)| tiles & (1 << i) != 0)
+            .map(|(_, t)| {
                 let mask = if plain && packed.is_none() {
                     blockloom_plugin_api::cull::OPEN
                 } else {
@@ -2615,23 +2713,52 @@ fn fragment_id(args: &Value) -> Result<u64, Error> {
     Ok(id as u64)
 }
 
-fn assembly_joint_id(args: &Value) -> Result<u64, Error> {
-    match args.get("id").and_then(Value::as_i64) {
-        Some(id) if id > 0 => Ok(id as u64),
-        _ => Err(Error::bad_argument(
-            "joint id must be a positive integer: assembly_join returns one",
-        )),
-    }
+fn pilot_counter(args: &Value, key: &str) -> Result<Option<u64>, Error> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (0.0..=assembly::MAX_ID as f64).contains(n))
+        .map(|n| Some(n as u64))
+        .ok_or_else(|| {
+            Error::bad_argument(format!(
+                "Invalid pilot {key}: supply a nonnegative whole number"
+            ))
+        })
+}
+
+fn member_number(args: &Value, key: &str, what: &str) -> Result<u64, Error> {
+    args[key]
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (1.0..assembly::MAX_ID as f64).contains(n))
+        .map(|n| n as u64)
+        .ok_or_else(|| {
+            Error::bad_argument(format!(
+                "Invalid {what} ID: use a positive whole number from the {what} list"
+            ))
+        })
 }
 
 fn assembly_id(args: &Value) -> Result<u64, Error> {
-    let id = number(args, "id")?;
-    if !(1.0..1000000000.0).contains(&id) || id.fract() != 0.0 {
-        return Err(Error::bad_argument(
-            "assembly id must be a positive integer: assemble returns one",
-        ));
-    }
-    Ok(id as u64)
+    member_number(args, "id", "assembly")
+}
+
+fn joint_number(args: &Value, key: &str) -> Result<Option<f32>, Error> {
+    args.get(key)
+        .map(|v| {
+            v.as_f64()
+                .map(|n| n as f32)
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| Error::bad_argument(format!("Invalid {key}: enter a finite number")))
+        })
+        .transpose()
+}
+
+fn motor_mode(args: &Value) -> Result<Option<assembly::JointMotorMode>, Error> {
+    args.get("mode")
+        .map(|v| assembly::JointMotorMode::parse(v.as_str().unwrap_or("")))
+        .transpose()
 }
 
 /// A ray's reach in metres: 32 unless the args say otherwise.
@@ -2674,18 +2801,36 @@ impl Voxel {
             .ok_or_else(|| Error::new("the voxel world starts with the game; press Play first"))
     }
 
-    fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
-        self.render_enabled = args["mode"].as_str() != Some("TwoD");
+    /// Reads project data without opening player saves or publishing a mesh.
+    fn project_world(
+        host: &Host,
+        args: &Value,
+        generation: u64,
+    ) -> Result<(World, Vec<Value>), Error> {
         let settings = settings_of(host, args)?;
+        let dedicated = args["dedicated"] == true;
+        if dedicated
+            && (args["mode"] != "ThreeD"
+                || args["preview"] == true
+                || args["replica"] == true
+                || settings.packed_terrain
+                || settings.gpu_meshing
+                || settings.surface != Surface::Cubes)
+        {
+            return Err(Error::bad_argument(
+                "Unsupported VOXEL server settings: use a 3D cubic world with packed terrain and GPU meshing off",
+            ));
+        }
         let mut world = World::new(&settings).map_err(Error::new)?;
+        world.dedicated = dedicated;
         if world.worldgen.highlands() {
             world.registry.local_textures(host);
         }
-        world.lod_generation = self.lod_generation;
+        world.lod_generation = generation;
         if !settings.worldgen_file.is_empty() {
             read_asset(host, &settings.worldgen_file)
                 .and_then(|text| {
-                    let prefabs = load_prefabs(host, &text)?;
+                    let prefabs = load_prefabs(host, &world, &text)?;
                     world.load_graph(&text, settings.seed, &prefabs)
                 })
                 .map_err(|why| {
@@ -2698,26 +2843,55 @@ impl Voxel {
         world
             .generate(&settings.preset, settings.seed)
             .map_err(Error::new)?;
-        // A bad saved edit is reported and skipped; the rest still apply.
-        let mut problems = Vec::new();
-        if !settings.world_file.is_empty()
-            && let Err(why) = load_world_file(host, &mut world, &settings)
-        {
-            problems.push(json!({
-                "effect": "error",
-                "message": format!("voxel world file {}: {why}", settings.world_file),
-            }));
+        if !settings.world_file.is_empty() {
+            load_world_file(host, &mut world, &settings).map_err(|why| {
+                Error::new(format!(
+                    "Voxel world file {} ({why}): restore the matching file and world settings",
+                    settings.world_file
+                ))
+            })?;
         }
+        // Legacy nonpersistent projects can still preview the valid lines.
+        let mut problems = Vec::new();
         for (n, line) in settings.edits.iter().enumerate() {
             if let Err(why) = world.apply_edit(line) {
-                problems.push(json!({
-                    "effect": "error",
-                    "message": format!("voxel edit {} ({line}): {why}", n + 1),
-                }));
+                let message = format!("Voxel edit {} ({line}): {why}", n + 1);
+                if settings.persistent || world.registry.has_solids() {
+                    return Err(Error::new(format!(
+                        "{message}. Fix this edit before playing"
+                    )));
+                }
+                problems.push(json!({"effect": "error", "message": message}));
             }
         }
+        Ok((world, problems))
+    }
+
+    fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
+        let render_enabled = args["mode"].as_str() != Some("TwoD");
+        let (mut world, problems) = Self::project_world(host, args, self.lod_generation)?;
+        let settings = world.settings.clone();
         world.preview = args["preview"].as_bool().unwrap_or(false);
-        self.invokers = args["records"]
+        if render_enabled
+            && !world.dedicated
+            && !world.preview
+            && settings.streamed
+            && settings.surface == Surface::Cubes
+            && !cfg!(target_arch = "wasm32")
+            && let Ok(info) = host.call_json("world.mesh_display", &json!({}))
+        {
+            world.distant.handoffs =
+                !settings.gpu_meshing && !settings.packed_terrain && info["available"] == true;
+            world.trace.enabled = info["trace"] == true;
+        }
+        if world.solid
+            && !world.preview
+            && !cfg!(target_arch = "wasm32")
+            && let Ok(info) = host.call_json("world.mesh_installation", &json!({}))
+        {
+            world.coverage.epoch = info["epoch"].as_u64().unwrap_or_default();
+        }
+        let invokers = args["records"]
             .as_array()
             .map(|r| {
                 r.iter()
@@ -2728,7 +2902,13 @@ impl Voxel {
             .unwrap_or_default();
         if settings.persistent && !world.preview {
             match read_checkpoint(host, &world, &settings.save_slot) {
-                Ok(Some((grid, fragments, seed, (ticks, entities), assemblies, joints))) => {
+                Ok(Some(Restored {
+                    data: (grid, fragments, seed, (ticks, entities), assemblies, joints),
+                    ids,
+                    next_lease,
+                    graph,
+                })) => {
+                    world.graph = graph;
                     world.seed = seed;
                     // A restored grid replaces what guests hold.
                     world.sync.reset();
@@ -2739,21 +2919,27 @@ impl Voxel {
                     world.attach_generator();
                     world.reset_lod_meshes();
                     world.fragments = fragments;
-                    world.next_fragment =
-                        world.fragments.keys().next_back().copied().unwrap_or(0) + 1;
-                    world.next_assembly = assemblies.keys().next_back().copied().unwrap_or(0) + 1;
                     world.assemblies = assemblies;
-                    world.next_joint = joints.keys().next_back().copied().unwrap_or(0) + 1;
+                    ids.install(&mut world);
+                    world.next_lease = next_lease;
                     world.joints = joints;
                 }
                 Ok(None) => {}
                 Err(why) => {
-                    problems.push(json!({"effect":"error", "message":format!("voxel save: {why}")}))
+                    if let Some(previous) = &mut self.world
+                        && previous.settings.save_slot == settings.save_slot
+                    {
+                        previous.autosave_blocked = true;
+                    }
+                    return Err(Error::new(format!(
+                        "Cannot load voxel save '{}' ({why}): restore a compatible save or select another save slot",
+                        settings.save_slot
+                    )));
                 }
             }
         }
         let mut effects = Vec::new();
-        if self.render_enabled {
+        if render_enabled {
             let mut centres: Vec<_> = args["records"]
                 .as_array()
                 .into_iter()
@@ -2777,6 +2963,16 @@ impl Voxel {
                 effects.push(assembly::joint_effect(&world, joint)?);
             }
         }
+        // Revoke only after preparing all replacement meshes and joints.
+        if let Some(previous) = &mut self.world {
+            let mut retire = Vec::new();
+            retire.extend(previous.hide_stamp());
+            if !world.preview {
+                world.next_lease = world.next_lease.max(previous.next_lease);
+                retire.extend(pilot::revoke(previous));
+            }
+            effects.splice(..0, retire);
+        }
         effects.extend(problems);
         let line = format!(
             "voxel world {}x{}x{}, {} sections drawn",
@@ -2788,9 +2984,14 @@ impl Voxel {
         #[cfg(feature = "engine")]
         {
             self.driver = None;
-            self.driver = driver::make(&world);
+            if args["replica"] != true {
+                self.driver = driver::make(&world);
+            }
         }
+        world.regions.active = render_enabled && !world.preview && args["replica"] != true;
         self.world = Some(world);
+        self.invokers = invokers;
+        self.render_enabled = render_enabled;
         effects.push(json!({"effect": "say", "text": line}));
         Ok(json!({ "effects": effects }))
     }
@@ -2822,9 +3023,6 @@ impl Voxel {
         }
         let mut effects = std::mem::take(&mut world.events);
         effects.extend(world.flush());
-        if changed > 0 {
-            effects.push(json!({"effect":"nav_dirty"}));
-        }
         json!({"changed": changed, "effects":effects})
     }
 
@@ -2863,10 +3061,14 @@ impl Voxel {
 
     fn shape(&mut self, args: &Value) -> Result<Value, Error> {
         let at = cell(args)?;
-        let shape = Shape::from_name(args["shape"].as_str().unwrap_or("cube"))
-            .map_err(Error::bad_argument)?;
+        let name = args["shape"].as_str().unwrap_or("cube");
         let world = self.world()?;
-        let changed = u64::from(world.grid.reshape(at, shape));
+        let changed = u64::from(
+            world
+                .grid
+                .reshape_named(at, name)
+                .map_err(Error::bad_argument)?,
+        );
         world.touch(at, at);
         Ok(Voxel::edited(world, changed))
     }
@@ -3296,20 +3498,15 @@ impl Voxel {
         world.generate(preset, seed).map_err(Error::bad_argument)?;
         world.ticks = ticks::Ticks::default();
         world.entities.clear();
-        let mut answer = Voxel::edited(world, 0);
-        answer["effects"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"effect":"nav_dirty"}));
-        Ok(answer)
+        Ok(Voxel::edited(world, 0))
     }
 }
 
 /// The `.blockgen` draft a worldgen op works on: the editor's unsaved
 /// `text`, else the named `file` (or the world's `worldgen_file`) as saved.
-fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<String, Error> {
+fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<(String, Value), Error> {
     if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
-        return Ok(text.to_string());
+        return Ok((text.to_string(), json!({"kind":"text"})));
     }
     let file = args["file"]
         .as_str()
@@ -3320,7 +3517,8 @@ fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<String, 
             "name a .blockgen file: this world has no worldgen_file",
         ));
     }
-    read_asset(host, file).map_err(Error::bad_argument)
+    let text = read_asset(host, file).map_err(Error::bad_argument)?;
+    Ok((text, json!({"kind":"file","file":file})))
 }
 
 fn read_asset(host: &Host, path: &str) -> Result<String, String> {
@@ -3351,13 +3549,29 @@ fn read_bytes(host: &Host, path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The prefabs a `.blockgen` names, read from the project's files.
-fn load_prefabs(host: &Host, text: &str) -> Result<graphgen::prefab::Prefabs, String> {
-    graphgen::prefab::paths(text)
+fn load_prefabs(
+    host: &Host,
+    world: &World,
+    text: &str,
+) -> Result<graphgen::prefab::Prefabs, String> {
+    let paths = graphgen::prefab::paths(text);
+    let stamps = paths.iter().filter(|p| p.ends_with(".blockstamp")).count();
+    graphgen::prefab::pins::check_budget(stamps, 0)?;
+    let mut bytes = 0usize;
+    paths
         .into_iter()
         .map(|path| {
-            let prefab = read_bytes(host, &path)
-                .and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
-                .map_err(|why| format!("prefab {path}: {why}"))?;
+            let prefab = if path.ends_with(".blockstamp") {
+                edit::prefab_stamp(world, &path, |p| {
+                    let text = read_asset(host, p)?;
+                    bytes += text.len();
+                    graphgen::prefab::pins::check_budget(stamps, bytes)?;
+                    Ok(text)
+                })
+            } else {
+                read_bytes(host, &path).and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
+            }
+            .map_err(|why| format!("prefab {path}: {why}"))?;
             Ok((path, std::sync::Arc::new(prefab)))
         })
         .collect()
@@ -3365,9 +3579,14 @@ fn load_prefabs(host: &Host, text: &str) -> Result<graphgen::prefab::Prefabs, St
 
 /// A `.blockset` (`{"blocks": [...]}` of `.blockdef` paths or inline
 /// definitions) as `blocks` lines, in order.
-fn load_block_set(host: &Host, path: &str) -> Result<Vec<String>, String> {
-    let set: Value = blockloom_plugin_sdk::serde_json::from_str(&read_asset(host, path)?)
+pub fn load_block_set(
+    path: &str,
+    mut read: impl FnMut(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let mut set: Value = blockloom_plugin_sdk::serde_json::from_str(&read(path)?)
         .map_err(|e| format!("not a block set ({e})"))?;
+    // Native dependency features can preserve insertion order while Wasm sorts keys.
+    set.sort_all_objects();
     let entries = set["blocks"]
         .as_array()
         .ok_or("a block set lists its blocks")?;
@@ -3380,9 +3599,10 @@ fn load_block_set(host: &Host, path: &str) -> Result<Vec<String>, String> {
         .iter()
         .map(|entry| match entry {
             Value::String(file) => {
-                let text = read_asset(host, file)?;
-                let def: Value = blockloom_plugin_sdk::serde_json::from_str(&text)
+                let text = read(file)?;
+                let mut def: Value = blockloom_plugin_sdk::serde_json::from_str(&text)
                     .map_err(|e| format!("{file} is not a block definition ({e})"))?;
+                def.sort_all_objects();
                 Ok(def.to_string())
             }
             Value::Object(_) => Ok(entry.to_string()),
@@ -3401,13 +3621,16 @@ fn load_world_file(host: &Host, world: &mut World, settings: &Settings) -> Resul
             header["preset"], header["seed"], settings.preset, settings.seed
         ));
     }
+    if header["min"] != json!(world.grid.min()) || header["size"] != json!(world.grid.size()) {
+        return Err("the saved bounds differ from this world".into());
+    }
+    let regions = world.registry.resolve_regions(&header, regions)?;
     world.grid.apply_regions(&regions, world.palette.len())
 }
 
 /// A 0.3.x world's saved `edits` lines as a `.blockworld`: the world is
 /// generated twice, the lines laid over one, and only what differs is kept.
-/// A bad line is skipped as `start` skips it. Answers the file's bytes, how
-/// many sections it holds and the skipped lines' reasons.
+/// Return file bytes, section count and the reasons for any skipped lines.
 pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), String> {
     let settings: Settings = serde_json_from(settings.clone())?;
     if settings.preset == "infinite" {
@@ -3424,12 +3647,13 @@ pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), 
         }
     }
     let regions = edited.grid.edit_regions(&base.grid);
-    let header = blockworld::header(
+    let mut header = blockworld::header(
         edited.grid.min(),
         edited.grid.size(),
         &settings.preset,
         settings.seed,
     );
+    edited.registry.identify_regions(&mut header, &regions)?;
     let sections = regions.pages.len();
     Ok((blockworld::encode(&regions, &header), sections, skipped))
 }
@@ -3466,7 +3690,7 @@ fn settings_of(host: &Host, args: &Value) -> Result<Settings, Error> {
         }
     }
     if !settings.block_set.is_empty() {
-        let mut lines = load_block_set(host, &settings.block_set)
+        let mut lines = load_block_set(&settings.block_set, |file| read_asset(host, file))
             .map_err(|why| Error::new(format!("voxel block set {}: {why}", settings.block_set)))?;
         lines.append(&mut settings.blocks);
         settings.blocks = lines;
@@ -3481,34 +3705,162 @@ impl Plugin for Voxel {
     }
 
     fn call_json(&mut self, host: &Host, op: &str, args: Value) -> Result<Value, Error> {
-        if matches!(
-            op,
-            "save"
+        let (op, args) = if op == "display_surface_pick" {
+            let mut args = args;
+            args.as_object_mut()
+                .ok_or_else(|| Error::bad_argument("Invalid pick: provide the ray as an object"))?
+                .insert("display".into(), json!(true));
+            ("surface_pick", args)
+        } else {
+            (op, args)
+        };
+        let replica = self
+            .world
+            .as_ref()
+            .is_some_and(|w| w.sync.replica.is_some());
+        if replica {
+            match op {
+                "inspect_block_entity" => {
+                    return Err(Error::bad_argument(
+                        "Block inventories live on the host: inspect this cell there",
+                    ));
+                }
+                "hook.poses" | "hook.tick" => return Ok(json!({"effects":[]})),
+                "sync.apply"
+                | "world.preview"
                 | "world.save"
                 | "world.stop"
-                | "fracture"
-                | "fragment_set"
-                | "fragment_shape"
-                | "fragment_sphere"
-                | "fragment_cast"
-                | "hook.poses"
-                | "fragments"
+                | "hook.stream"
+                | "stream"
+                | "render"
+                | "distant"
+                | "ranges"
+                | "stream_stat"
+                | "get"
+                | "contents"
+                | "ticks"
+                | "blocks"
+                | "height"
+                | "count"
+                | "surface_pick"
+                | "cast"
+                | "water_cast"
+                | "water_at"
+                | "submerged"
+                | "tool_cell"
+                | "tool_place"
+                | "collision_ready"
+                | "tile_status"
+                | "walk_step"
+                | "paint_preview"
+                | "lod_sample"
+                | "lod_select"
+                | "lod_mesh"
                 | "assemblies"
+                | "assembly_id"
+                | "assembly_cast"
                 | "assembly_joints"
-                | "assembly_split"
-        ) && let Some(world) = &mut self.world
+                | "assembly_joint_id"
+                | "assembly_joint_state"
+                | "fragments"
+                | "fragment_cast"
+                | "pilot_status"
+                | "pilot_blocked"
+                | "edit_batch"
+                | "member_edit"
+                | "surface_edit"
+                | "edit_history"
+                | "last_edit"
+                | "regions"
+                | "surface_info"
+                | "edit_info"
+                | "capture_stamp"
+                | "preview_stamp"
+                | "stamp_info"
+                | "place_stamp" => {}
+                _ => {
+                    return Err(Error::bad_argument(
+                        "This copy follows a host: run changes on the host",
+                    ));
+                }
+            }
+        }
+        if !replica
+            && matches!(
+                op,
+                "save"
+                    | "world.save"
+                    | "world.stop"
+                    | "fracture"
+                    | "fragment_set"
+                    | "fragment_shape"
+                    | "fragment_sphere"
+                    | "fragment_cast"
+                    | "hook.poses"
+                    | "fragments"
+                    | "assemblies"
+                    | "assembly_joints"
+                    | "assembly_split"
+                    | "dock"
+                    | "assembly_cast"
+                    | "assembly_set"
+                    | "surface_edit"
+                    | "member_edit"
+                    | "surface_pick"
+            )
+            && let Some(world) = &mut self.world
         {
             fracture::poses(world, host);
             assembly::poses(world, host);
         }
+        if matches!(
+            op,
+            "assemble"
+                | "dock"
+                | "assembly_set"
+                | "assembly_split"
+                | "assembly_authority"
+                | "assembly_socket"
+                | "assembly_socket_remove"
+                | "assembly_trip"
+                | "assembly_motion"
+                | "assembly_place"
+                | "assembly_seat"
+                | "assembly_seat_remove"
+        ) {
+            let id = (op != "assemble").then(|| assembly_id(&args)).transpose()?;
+            assembly::validate_expected(self.world()?, id, &args)?;
+        }
         let mut answer = match op {
+            "editor.capture_stamp" | "editor.preview_stamp" => {
+                let (mut world, warnings) = Self::project_world(host, &args["$project"], 0)?;
+                if let Some(warning) = warnings.first() {
+                    return Err(Error::new(format!(
+                        "Invalid existing terrain edit ({}): correct the edit before using stamps",
+                        warning["message"]
+                    )));
+                }
+                world
+                    .stamp_editor(op, &args, |p| read_asset(host, p))
+                    .map_err(Error::bad_argument)
+            }
+            "editor.check" => {
+                let (world, mut warnings) = Self::project_world(host, &args, 0)?;
+                warnings.extend(
+                    world
+                        .registry
+                        .name_warnings()
+                        .into_iter()
+                        .map(|message| json!({"message":message})),
+                );
+                return Ok(
+                    json!({"valid":true,"warnings":warnings,"solid_v1":world.registry.has_solids()}),
+                );
+            }
             "fracture" => {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
                 let b = [int(&args, "x2")?, int(&args, "y2")?, int(&args, "z2")?];
-                let world = self.world()?;
-                let answer = fracture::detach(world, a, b);
-                world.touch(a, b);
-                answer
+                fracture::detach(self.world()?, a, b)
             }
             "fragment_set" => {
                 let id = fragment_id(&args)?;
@@ -3517,6 +3869,11 @@ impl Plugin for Voxel {
                 let material = world
                     .material_id(&args["material"])
                     .map_err(Error::bad_argument)?;
+                if material != 0 && !world.grid.block_stops(material) {
+                    return Err(Error::bad_argument(
+                        "Fragment material needs collision: use a solid block or air",
+                    ));
+                }
                 fracture::edit(world, id, |local| {
                     Ok(u64::from(local.grid.set(cell, material)))
                 })
@@ -3524,10 +3881,13 @@ impl Plugin for Voxel {
             "fragment_shape" => {
                 let id = fragment_id(&args)?;
                 let cell = cell(&args)?;
-                let shape = Shape::from_name(args["shape"].as_str().unwrap_or("cube"))
-                    .map_err(Error::bad_argument)?;
+                let shape = args["shape"].as_str().unwrap_or("cube");
                 fracture::edit(self.world()?, id, |local| {
-                    Ok(u64::from(local.grid.reshape(cell, shape)))
+                    local
+                        .grid
+                        .reshape_named(cell, shape)
+                        .map(u64::from)
+                        .map_err(Error::bad_argument)
                 })
             }
             "fragment_sphere" => {
@@ -3541,6 +3901,11 @@ impl Plugin for Voxel {
                 let material = world
                     .material_id(&args["material"])
                     .map_err(Error::bad_argument)?;
+                if material != 0 && !world.grid.block_stops(material) {
+                    return Err(Error::bad_argument(
+                        "Fragment material needs collision: use a solid block or air",
+                    ));
+                }
                 fracture::edit(world, id, |local| {
                     local
                         .fill_sphere(centre, radius, material)
@@ -3562,9 +3927,13 @@ impl Plugin for Voxel {
                     && !(world.fragments.is_empty() && world.assemblies.is_empty())
                     && args["tick"].as_u64().is_some_and(|tick| tick % 300 == 0)
                 {
-                    world.save(host, &world.settings.save_slot)?;
+                    world.autosave(host)?;
                 }
-                Ok(Value::Null)
+                let mut effects = Vec::new();
+                world.publish_regions(&mut effects, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                });
+                Ok(json!({"effects":effects}))
             }
             "assemble" => {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
@@ -3588,19 +3957,11 @@ impl Plugin for Voxel {
                 let id = assembly_id(&args)?;
                 let name = args["name"].as_str().unwrap_or("");
                 let cell = cell(&args)?;
-                let point = [
-                    args["px"].as_f64().unwrap_or(cell[0] as f64 + 0.5),
-                    args["py"].as_f64().unwrap_or(cell[1] as f64 + 0.5),
-                    args["pz"].as_f64().unwrap_or(cell[2] as f64 + 0.5),
-                ]
-                .map(|v| v as f32);
-                if point.iter().any(|v| !v.is_finite()) {
-                    return Err(Error::bad_argument("socket point must be finite"));
-                }
+                let point = assembly::socket_point(cell, &args)?;
                 let axis = [
-                    args["ax"].as_f64().unwrap_or(0.0) as f32,
-                    args["ay"].as_f64().unwrap_or(0.0) as f32,
-                    args["az"].as_f64().unwrap_or(1.0) as f32,
+                    joint_number(&args, "ax")?.unwrap_or(0.0),
+                    joint_number(&args, "ay")?.unwrap_or(0.0),
+                    joint_number(&args, "az")?.unwrap_or(1.0),
                 ];
                 assembly::socket(self.world()?, id, name, cell, point, axis)
             }
@@ -3610,15 +3971,20 @@ impl Plugin for Voxel {
                 assembly::remove_socket(self.world()?, id, name)
             }
             "assembly_join" => {
-                let a = int(&args, "a")? as u64;
-                let b = int(&args, "b")? as u64;
+                let a = member_number(&args, "a", "assembly")?;
+                let b = member_number(&args, "b", "assembly")?;
+                assembly::validate_joint(self.world()?, a, b, None, &args)?;
                 let socket_a = args["socket_a"].as_str().unwrap_or("");
                 let socket_b = args["socket_b"].as_str().unwrap_or("");
                 let name = args["name"].as_str().unwrap_or("");
-                let kind = assembly::JointKind::parse(args["kind"].as_str().unwrap_or("hinge"))?;
+                let kind = args
+                    .get("kind")
+                    .map(|v| assembly::JointKind::parse(v.as_str().unwrap_or("")))
+                    .transpose()?
+                    .unwrap_or(assembly::JointKind::Hinge);
                 let limit = if args.get("min").is_some() || args.get("max").is_some() {
-                    let min = args["min"].as_f64().unwrap_or(0.0) as f32;
-                    let max = args["max"].as_f64().unwrap_or(0.0) as f32;
+                    let min = joint_number(&args, "min")?.unwrap_or(0.0);
+                    let max = joint_number(&args, "max")?.unwrap_or(0.0);
                     Some((min, max))
                 } else {
                     None
@@ -3626,23 +3992,23 @@ impl Plugin for Voxel {
                 assembly::join(self.world()?, a, socket_a, b, socket_b, name, kind, limit)
             }
             "assembly_joint_motor" => {
-                let id = assembly_joint_id(&args)?;
-                let mode = args["mode"]
-                    .as_str()
-                    .map(assembly::JointMotorMode::parse)
+                let id = member_number(&args, "id", "joint")?;
+                assembly::validate_drive(self.world()?, id, &args)?;
+                let mode = motor_mode(&args)?;
+                let target = joint_number(&args, "target")?;
+                let max_force = joint_number(&args, "max_force")?;
+                let stiffness = joint_number(&args, "stiffness")?;
+                let damping = joint_number(&args, "damping")?;
+                let enabled = args
+                    .get("enabled")
+                    .map(|v| {
+                        v.as_bool().ok_or_else(|| {
+                            Error::bad_argument(
+                                "Invalid joint switch: set enabled to true or false",
+                            )
+                        })
+                    })
                     .transpose()?;
-                let number_arg = |key: &str| -> Result<Option<f32>, Error> {
-                    match args.get(key).and_then(Value::as_f64) {
-                        Some(v) if v.is_finite() => Ok(Some(v as f32)),
-                        Some(_) => Err(Error::bad_argument(format!("{key} must be finite"))),
-                        None => Ok(None),
-                    }
-                };
-                let target = number_arg("target")?;
-                let max_force = number_arg("max_force")?;
-                let stiffness = number_arg("stiffness")?;
-                let damping = number_arg("damping")?;
-                let enabled = args.get("enabled").and_then(Value::as_bool);
                 assembly::configure_joint(
                     self.world()?,
                     id,
@@ -3655,21 +4021,35 @@ impl Plugin for Voxel {
                 )
             }
             "assembly_joint_remove" => {
-                let id = assembly_joint_id(&args)?;
+                let id = member_number(&args, "id", "joint")?;
+                assembly::validate_drive(self.world()?, id, &args)?;
                 assembly::remove_joint(self.world()?, id)
             }
             "assembly_joints" => Ok(assembly::joints(self.world()?)),
+            "assembly_joint_state" => {
+                let name = args["name"].as_str().unwrap_or("");
+                let end = args["end"].as_str().unwrap_or("a");
+                if !matches!(end, "a" | "b") {
+                    return Err(Error::bad_argument("Unknown joint endpoint: choose a or b"));
+                }
+                Ok(assembly::feedback::read(self.world()?, name, end))
+            }
+            "assembly_joint_id" => {
+                let name = args["name"].as_str().unwrap_or("");
+                let id = self
+                    .world()?
+                    .joints
+                    .values()
+                    .find(|joint| joint.name == name)
+                    .map(|j| j.id);
+                Ok(json!({"id":id,"value":id.unwrap_or(0)}))
+            }
             "assembly_seat" => {
                 let id = assembly_id(&args)?;
                 let name = args["name"].as_str().unwrap_or("");
                 let cell = cell(&args)?;
-                let number_or = |key: &str, default: f64| -> Result<f32, Error> {
-                    match args.get(key).and_then(Value::as_f64) {
-                        Some(v) if v.is_finite() => Ok(v as f32),
-                        Some(_) => Err(Error::bad_argument(format!("{key} must be finite"))),
-                        None => Ok(default as f32),
-                    }
-                };
+                let number_or =
+                    |key: &str, default| joint_number(&args, key).map(|n| n.unwrap_or(default));
                 let offset = [
                     number_or("px", 0.5)?,
                     number_or("py", 2.0)?,
@@ -3680,16 +4060,19 @@ impl Plugin for Voxel {
                     number_or("ey", 0.0)?,
                     number_or("ez", 0.0)?,
                 ];
-                let joint = match args.get("joint").and_then(Value::as_i64) {
-                    Some(id) if id > 0 => id as u64,
-                    _ => {
-                        return Err(Error::bad_argument(
-                            "seat joint must be a positive integer: assembly_join returns one",
-                        ));
-                    }
-                };
+                let joint = member_number(&args, "joint", "joint")?;
                 let speed = number_or("speed", 90.0)?;
-                pilot::define_seat(self.world()?, id, name, cell, offset, exit, joint, speed)
+                pilot::define_seat(
+                    self.world()?,
+                    id,
+                    name,
+                    cell,
+                    offset,
+                    exit,
+                    joint,
+                    speed,
+                    args.get("links"),
+                )
             }
             "assembly_seat_remove" => {
                 let id = assembly_id(&args)?;
@@ -3704,23 +4087,24 @@ impl Plugin for Voxel {
             }
             "assembly_pilot_input" => {
                 let actor = args["actor"].as_str().unwrap_or("");
-                let lease = args.get("lease").and_then(Value::as_u64);
-                let seq = args.get("seq").and_then(Value::as_u64);
-                let mode = args
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .map(assembly::JointMotorMode::parse)
-                    .transpose()?;
-                let target = match args.get("target").and_then(Value::as_f64) {
-                    Some(v) if v.is_finite() => Some(v as f32),
-                    Some(_) => return Err(Error::bad_argument("target must be finite")),
-                    None => None,
-                };
-                pilot::input(self.world()?, actor, lease, seq, mode, target)
+                let lease = pilot_counter(&args, "lease")?;
+                let seq = pilot_counter(&args, "seq")?;
+                let mode = motor_mode(&args)?;
+                let target = joint_number(&args, "target")?;
+                pilot::input(
+                    self.world()?,
+                    host,
+                    actor,
+                    lease,
+                    seq,
+                    mode,
+                    target,
+                    args.get("targets"),
+                )
             }
             "assembly_dismount" => {
                 let actor = args["actor"].as_str().unwrap_or("");
-                let lease = args.get("lease").and_then(Value::as_u64);
+                let lease = pilot_counter(&args, "lease")?;
                 pilot::dismount(self.world()?, host, actor, lease)
             }
             "pilot_status" => {
@@ -3731,6 +4115,7 @@ impl Plugin for Voxel {
                 let actor = args.get("actor").and_then(Value::as_str);
                 Ok(pilot::blocked_status(self.world()?, actor))
             }
+            "assembly_trip" => assembly::travel::begin(self.world()?, assembly_id(&args)?, &args),
             "assembly_motion" => {
                 let id = assembly_id(&args)?;
                 let velocity = triple(&args, ["vx", "vy", "vz"])?.map(|v| v as f32);
@@ -3799,6 +4184,19 @@ impl Plugin for Voxel {
                 assembly::split(self.world()?, id, axis, plane, label)
             }
             "assemblies" => Ok(assembly::list(self.world()?)),
+            "assembly_id" => {
+                let label = args["label"].as_str().unwrap_or("");
+                let mut ids = self
+                    .world()?
+                    .assemblies
+                    .values()
+                    .filter(|body| !label.is_empty() && body.label == label)
+                    .map(|body| body.id);
+                let first = ids.next();
+                let ambiguous = ids.next().is_some();
+                let id = first.filter(|_| !ambiguous);
+                Ok(json!({"value":id.unwrap_or(0),"id":id,"ambiguous":ambiguous}))
+            }
             "fragments" => {
                 let world = self.world()?;
                 Ok(
@@ -3810,8 +4208,10 @@ impl Plugin for Voxel {
                 if !world.preview {
                     return Ok(Value::Null);
                 }
-                Ok(json!({"effects":world.flush()}))
+                let effects = world.flush();
+                Ok(json!({"effects":effects, "preview_pending":!world.pending.is_empty()}))
             }
+            "server.capabilities" => Ok(json!({"version":1,"cpu":true,"sections":"atomic"})),
             "world.start" => self.start(host, &args),
             "sync.sections" => {
                 let since = args["since"].as_u64().unwrap_or(0);
@@ -3821,39 +4221,22 @@ impl Plugin for Voxel {
             "sync.apply" => {
                 let world = self.world()?;
                 let effects = world.sync_apply(&args).map_err(Error::bad_argument)?;
-                Ok(json!({"effects":effects}))
+                Ok(json!({"effects":effects,"preview_pending":!world.pending.is_empty()}))
             }
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {
                 let world = self.world()?;
-                let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
-                    decode_checkpoint(world, args["state"].clone())?;
-                let mut effects = world.replace_fragments(fragments)?;
-                effects.extend(world.replace_assemblies(assemblies)?);
-                let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
-                effects.extend(world.replace_joints(joints, next)?);
-                grid.resume_after(world.grid.revision());
-                world.grid = grid;
-                world.ticks = ticks;
-                world.entities = entities;
-                world.attach_blocks();
-                world.attach_generator();
-                world.reset_lod_meshes();
-                world.seed = seed;
-                // A restored grid replaces what guests hold.
-                world.sync.reset();
-                world.pending.extend(&world.visible);
-                world.partial.clear();
-                if !world.settings.streamed {
-                    world.grid.mark_all_dirty();
-                }
-                effects.extend(world.flush());
+                let save = parse_checkpoint(world, args["state"].clone())?;
+                let effects = save.install(world)?;
                 Ok(json!({"effects":effects}))
             }
             "save" => {
                 let world = self.world()?;
                 let slot = args["slot"].as_str().unwrap_or(&world.settings.save_slot);
                 world.save(host, slot)?;
+                if slot == world.settings.save_slot {
+                    world.autosave_blocked = false;
+                }
                 Ok(json!({"saved":true}))
             }
             "load" => {
@@ -3862,29 +4245,17 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
                 }
-                let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
-                    read_checkpoint(host, world, slot)?
-                        .ok_or_else(|| Error::new("no voxel save in this slot"))?;
-                let mut effects = world.replace_fragments(fragments)?;
-                effects.extend(world.replace_assemblies(assemblies)?);
-                let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
-                effects.extend(world.replace_joints(joints, next)?);
-                grid.resume_after(world.grid.revision());
-                world.grid = grid;
-                world.ticks = ticks;
-                world.entities = entities;
-                world.attach_blocks();
-                world.attach_generator();
-                world.reset_lod_meshes();
-                world.seed = seed;
-                // A restored grid replaces what guests hold.
-                world.sync.reset();
-                world.pending.extend(&world.visible);
-                world.partial.clear();
-                if !world.settings.streamed {
-                    world.grid.mark_all_dirty();
+                let current = slot == world.settings.save_slot;
+                let checkpoint = read_checkpoint(host, world, slot);
+                if current && checkpoint.is_err() {
+                    world.autosave_blocked = true;
                 }
-                effects.extend(world.flush());
+                let save = checkpoint?
+                    .ok_or_else(|| Error::new("No voxel save in this slot: select a saved slot"))?;
+                let effects = save.install(world)?;
+                if current {
+                    world.autosave_blocked = false;
+                }
                 Ok(json!({"loaded":true,"effects":effects}))
             }
             "clear_save" => {
@@ -3894,6 +4265,9 @@ impl Plugin for Voxel {
                 }
                 let slot = args["slot"].as_str().unwrap_or(&world.settings.save_slot);
                 save_service(host, "save.delete", &json!({"key":save_key(slot)?}))?;
+                if slot == world.settings.save_slot {
+                    world.autosave_blocked = false;
+                }
                 Ok(json!({"cleared":true}))
             }
             "stream" => {
@@ -3910,6 +4284,8 @@ impl Plugin for Voxel {
                     json!({"effects":effects,"pending":world.pending.len(),"resident":world.grid.resident_pages()}),
                 )
             }
+            "ranges" => self.world()?.ranges(&args),
+            "stream_stat" => self.world()?.stream_stat(&args),
             "render" => {
                 // Live near render distance in blocks; steps by chunk.
                 let distance = number(&args, "distance")? as i32;
@@ -3934,14 +4310,20 @@ impl Plugin for Voxel {
                     world.settings.pregen_distant = pregen;
                 }
                 let mut effects = world.flush();
-                if chunks == 0 || !args["view"].is_null() || !world.distant.active() {
+                if world.settings.visual_radius() == 0
+                    || !args["view"].is_null()
+                    || !world.distant.active()
+                {
                     effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
                 }
                 Ok(
                     json!({"effects":effects,"distant_chunks":chunks,"pregen_distant":world.settings.pregen_distant}),
                 )
             }
-            "hook.stream" => {
+            "server.step" if !self.world.as_ref().is_some_and(|world| world.dedicated) => Err(
+                Error::bad_argument("No dedicated world: use the regular streaming hook"),
+            ),
+            "hook.stream" | "server.step" => {
                 let mut points = Vec::new();
                 for actor in &self.invokers {
                     // GoTo reaches the host a frame later. Read the new position with its own origin.
@@ -3960,18 +4342,33 @@ impl Plugin for Voxel {
                 }
                 let world = self.world()?;
                 world.stream_frame = world.stream_frame.saturating_add(1);
+                world.trace.begin(world.trace.enabled);
+                world.distant.trace.begin(world.trace.enabled);
+                let start = world.trace.start();
                 let centres: Vec<_> = points
                     .iter()
                     .map(|point| world.invoker_section(*point))
                     .collect();
-                let mut effects = if centres.is_empty() {
+                let mut effects = if centres.is_empty() && !world.sweep_pages.is_empty() {
+                    world.refresh_viewers()
+                } else if centres.is_empty() {
                     Vec::new()
                 } else {
                     world.invoke(&centres)
                 };
+                let request = trace::elapsed(start);
+                let start = world.trace.start();
                 world.relight_step();
+                let light = trace::elapsed(start);
+                let start = world.trace.start();
                 effects.extend(world.flush());
-                effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                let near = trace::elapsed(start);
+                let start = world.trace.start();
+                if !world.dedicated {
+                    effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                    world.member_view(&args["view"], &points, &mut effects);
+                }
+                world.measure_stream(host, request, light, near, trace::elapsed(start));
                 world.collision_needed.clear();
                 Ok(json!({"effects":effects}))
             }
@@ -3986,6 +4383,7 @@ impl Plugin for Voxel {
                 let mut effects = Vec::new();
                 if let Some(mut world) = self.world.take() {
                     let mut publisher = std::mem::take(&mut world.lod_publisher);
+                    effects.extend(world.hide_stamp());
                     effects.extend(world.distant.clear());
                     publisher.reset_jobs();
                     if let Some(request) = publisher.request_effect(&world) {
@@ -3995,7 +4393,7 @@ impl Plugin for Voxel {
                     if world.settings.persistent
                         && self.render_enabled
                         && !world.preview
-                        && let Err(why) = world.save(host, &world.settings.save_slot)
+                        && let Err(why) = world.autosave(host)
                     {
                         effects.push(json!({"effect":"error","message":format!("voxel stop save failed: {why}")}));
                     }
@@ -4034,12 +4432,7 @@ impl Plugin for Voxel {
                 // Relighting everything at once would stall a frame, so the
                 // stream hook takes one tile a frame.
                 if relight {
-                    if world.settings.streamed {
-                        world.distant.relight();
-                        world.relight.extend(&world.visible);
-                    } else {
-                        world.relight.extend(world.grid.section_addresses());
-                    }
+                    world.relight_all();
                 }
                 world.relight_step();
                 let effects = world.flush();
@@ -4060,15 +4453,10 @@ impl Plugin for Voxel {
                     && dir != world.settings.sun_direction;
                 world.settings.sun_direction = dir;
                 if relight {
-                    if world.settings.streamed {
-                        world.distant.relight();
-                        world.relight.extend(&world.visible);
-                    } else {
-                        world.relight.extend(world.grid.section_addresses());
-                    }
+                    world.relight_all();
                 }
                 let effects = world.flush();
-                Ok(json!({"effects":effects,"relighting":world.relight.len()}))
+                Ok(json!({"effects":effects,"relighting":world.relighting()}))
             }
             "hook.tick" => {
                 let Some(world) = &mut self.world else {
@@ -4096,14 +4484,26 @@ impl Plugin for Voxel {
                 };
                 #[cfg(not(feature = "engine"))]
                 let (mut effects, step) = (Vec::new(), dt);
+                effects.extend(pilot::check_assignment(world, host));
                 effects.extend(assembly::tick(world, step));
                 effects.extend(world.tick());
                 Ok(json!({"effects":effects}))
             }
             "ticks" => {
                 let world = self.world()?;
-                Ok(json!({"step":world.ticks.now,"queued":world.ticks.len(),
-                    "entities":world.entities.len(),"value":world.ticks.len()}))
+                Ok(
+                    json!({"step":world.ticks.now,"queued":world.ticks.len(),"waiting":world.ticks.waiting(),
+                    "entities":world.entities.len(),"value":world.ticks.len()}),
+                )
+            }
+            "inspect_block_entity" => {
+                let at = cell(&args)?;
+                let world = self.world()?;
+                let snapshot = world
+                    .entities
+                    .inspect(at, world.grid.get(at))
+                    .map_err(Error::bad_argument)?;
+                Ok(json!({"value":snapshot}))
             }
             "block_entity" => {
                 let at = cell(&args)?;
@@ -4140,12 +4540,16 @@ impl Plugin for Voxel {
                 let count = args["count"].as_f64().unwrap_or(1.0).clamp(0.0, 1e9) as u32;
                 let world = self.world()?;
                 let block = world.grid.get(at);
-                let stack = world.entities.stack_of(block);
                 let entity = world.entities.at(at, block).map_err(Error::bad_argument)?;
                 let value = match op {
-                    "add_items" => entity
-                        .add(item, count, stack)
-                        .map_err(Error::bad_argument)?,
+                    "add_items" => {
+                        let stack = entity
+                            .stack_limit(&world.registry, block)
+                            .map_err(Error::bad_argument)?;
+                        entity
+                            .add(item, count, stack)
+                            .map_err(Error::bad_argument)?
+                    }
                     "take_items" => entity.take(item, count),
                     _ => entity.count(item),
                 };
@@ -4172,7 +4576,7 @@ impl Plugin for Voxel {
                 let at = cell(&args)?;
                 let grid = &self.world()?.grid;
                 let material = grid.get(at);
-                let shape = grid.shape_at(at).name();
+                let shape = grid.shape_name(at);
                 let paint_version = grid.paint_version(at);
                 let paint = grid.paint_tint_rgb8(at);
                 Ok(
@@ -4375,6 +4779,27 @@ impl Plugin for Voxel {
                     "generation":world.lod_generation,"reduction_version":lod::REDUCTION_VERSION}),
                 )
             }
+            "tile_status" => {
+                let at = cell(&args)?;
+                let world = self.world()?;
+                let tile = at.map(|n| n.div_euclid(MESH_TILE));
+                let page = at.map(|n| n.div_euclid(SECTION));
+                let ready = world.coverage.epoch != 0
+                    && world.coverage.ready(tile, (at, at), &mut |req| {
+                        host.call_json("world.mesh_installation", req).ok()
+                    });
+                let light = world.light_status(at);
+                let display = world.inspect_display(tile, &mut |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                });
+                Ok(
+                    json!({"tile":tile,"section":page,"revision":world.grid.revision(),
+                    "collision":world.coverage.status(tile),"ready":ready,"display":display,
+                    "fixed_readback":world.coverage.epoch != 0,"stream_frame":world.stream_frame,
+                    "pending":world.pending.contains(&page),"relight":!light["queued"].is_null(),
+                    "light":light}),
+                )
+            }
             "collision_ready" => {
                 let actor = args["actor"].as_str().unwrap_or_default();
                 if !self.invokers.iter().any(|id| id == actor) {
@@ -4390,7 +4815,13 @@ impl Plugin for Voxel {
                     number(&args, "y1")?,
                     number(&args, "z1")?,
                 ];
-                let ready = self.world()?.collision_region_ready(lo, hi);
+                let world = self.world()?;
+                let ready = world.check_collision(lo, hi, |request| {
+                    host.call_json("world.mesh_installation", request).ok()
+                });
+                if let Some(reason) = world.sweep_limit {
+                    return Ok(json!({"value":false,"reason":reason}));
+                }
                 Ok(json!({"value":ready}))
             }
             "height" => {
@@ -4403,7 +4834,45 @@ impl Plugin for Voxel {
                 let to = triple(&args, ["tx", "ty", "tz"])?;
                 let actor = args["actor"].as_str().unwrap_or_default().to_string();
                 let height = args["height"].as_f64();
-                Ok(self.world()?.walk_step(&actor, from, to, height))
+                Ok(self.world()?.walk_step(&actor, from, to, height, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                }))
+            }
+            "tool_place" | "tool_cell" => {
+                if self.world()?.surface == Surface::Smooth {
+                    self.cast(&args)
+                } else {
+                    self.world()?.tool_pick(args, op == "tool_place")
+                }
+            }
+            "capture_stamp" | "preview_stamp" | "show_stamp" | "stamp_info" | "place_stamp" => {
+                Ok(self.world()?.stamp(op, args, |path| read_asset(host, path)))
+            }
+            "edit_batch" | "member_edit" | "surface_edit" | "edit_history" => {
+                Ok(self.world()?.transact(op, args, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                }))
+            }
+            "regions" => {
+                let after = regions::counter(&args, "after")?.unwrap_or(0);
+                Ok(self
+                    .world()?
+                    .regions_since(after, regions::counter(&args, "generation")?))
+            }
+            "surface_info" => Ok(json!({"value":pick::details::pick(&args["pick"])})),
+            "edit_info" => Ok(json!({"value":self.world()?.history.details(&args)})),
+            "last_edit" => {
+                let mut last = self.world()?.history.last.clone();
+                last.sort_all_objects();
+                Ok(json!({"value":last.to_string(),"receipt":last}))
+            }
+            "surface_pick" => {
+                let mut answer = self.world()?.surface_pick(&args, |req| {
+                    host.call_json("world.mesh_installation", req).ok()
+                })?;
+                answer.sort_all_objects();
+                answer["value"] = Value::String(answer.to_string());
+                Ok(answer)
             }
             "cast" => self.cast(&args),
             "water_cast" => self.water_cast(&args),
@@ -4413,7 +4882,13 @@ impl Plugin for Voxel {
             "place" => self.dig(&args, true),
             "count" => {
                 let world = self.world()?;
+                let display = world
+                    .distant
+                    .handoffs
+                    .then(|| host.call_json("world.mesh_display", &json!({})).ok())
+                    .flatten();
                 Ok(json!({
+                    "mesh_display":display,
                     "solid": world.grid.solid_count(),
                     "chunks": world.published.keys().map(|c| [c[0], c[2]]).collect::<BTreeSet<_>>().len(),
                     "column_counts": world.grid.column_counts(),
@@ -4436,11 +4911,13 @@ impl Plugin for Voxel {
                     "lod_mesh_tile_limit": lod_mesh::MAX_TILES,
                     "lod_generation": world.lod_generation,
                     "voxel_revision": world.grid.revision(),
+                    "pending_regions": world.regions.pending(),
                     "size": world.grid.size(),
                     "resident": world.grid.resident_pages(),
                     "pending": world.pending.len(),
                     "preset": world.settings.preset,
                     "render_distance": world.settings.render_distance,
+                    "ranges":world.range_status(),
                     "distant_chunks": world.settings.distant_chunks,
                     "pregen_distant": world.settings.pregen_distant,
                     "chunk_workers": world.settings.chunk_workers,
@@ -4473,9 +4950,12 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
-                let prefabs = load_prefabs(host, &text).map_err(Error::bad_argument)?;
-                graph_preview::answer(world, &text, &prefabs, &args).map_err(Error::bad_argument)
+                let (text, source) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                let prefabs = load_prefabs(host, world, &text).map_err(Error::bad_argument)?;
+                let mut answer = graph_preview::answer(world, &text, &prefabs, &args)
+                    .map_err(Error::bad_argument)?;
+                answer["source"] = source;
+                Ok(answer)
             }
             "worldgen.catalog" => Ok(graph_catalog::to_json()),
             "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
@@ -4488,7 +4968,7 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let mut text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                let (mut text, origin) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
                 if op == "worldgen.set" {
                     let path = args["path"].as_str().unwrap_or("");
                     let spelled = args["value"]
@@ -4513,7 +4993,7 @@ impl Plugin for Voxel {
                     graph_catalog::check(&text, &|name| registry.state_id(name).is_ok())
                         .unwrap_or_default()
                 );
-                let compiled = load_prefabs(host, &text)
+                let compiled = load_prefabs(host, world, &text)
                     .and_then(|prefabs| world.compile_graph(&text, world.seed, &prefabs));
                 match compiled {
                     Ok(graph) => {
@@ -4535,8 +5015,12 @@ impl Plugin for Voxel {
                     }
                 }
                 if op != "worldgen.outline" {
-                    answer["text"] = json!(text);
+                    answer["text"] = text.into();
+                } else if origin["kind"] == "file" {
+                    // Save compares these exact bytes against the asset under the project lock.
+                    answer["source_text"] = text.into();
                 }
+                answer["source"] = origin;
                 // How the editor sets a value on a card, and where it saves.
                 let file = args["file"]
                     .as_str()
@@ -4554,6 +5038,7 @@ impl Plugin for Voxel {
                     json!({"id": def.id, "name": def.name, "type": def.type_name,
                         "state": def.state.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json_map::Map<String, Value>>(),
                         "tags": def.tags, "layer": def.layer.name(), "textures": def.textures,
+                        "texture_variation": def.texture_variation,
                         "model": format!("{:?}", def.model)})
                 }).collect();
                 let types: Vec<Value> = world.registry.types().map(|t| {
@@ -4568,33 +5053,51 @@ impl Plugin for Voxel {
             .world
             .as_ref()
             .map_or(self.lod_generation, |w| w.lod_generation);
-        if matches!(
+        if let Some(world) = &mut self.world
+            && world.stamp_outline.is_some()
+            && (op == "place_stamp" || answer["effects"].is_array())
+            && (op == "place_stamp" || world.stamp_outdated())
+            && let Some(obj) = answer.as_object_mut()
+            && let Some(effects) = obj
+                .entry("effects")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+        {
+            effects.extend(world.hide_stamp());
+        }
+        if ((matches!(
             op,
-            "set"
-                | "fill"
-                | "sphere"
-                | "shape"
-                | "carve"
-                | "uncarve"
-                | "embed"
-                | "remove_part"
-                | "set_part"
-                | "generate"
-                | "break"
-                | "place"
-                | "fracture"
-                | "fragment_set"
-                | "fragment_shape"
-                | "fragment_sphere"
-                | "assemble"
-                | "assembly_set"
-                | "assembly_seat"
-                | "assembly_seat_remove"
-                | "dock"
-        ) && let Some(world) = &self.world
+            "edit_batch" | "member_edit" | "surface_edit" | "edit_history" | "place_stamp"
+        ) && answer["status"] == "accepted")
+            || matches!(
+                op,
+                "set"
+                    | "fill"
+                    | "sphere"
+                    | "shape"
+                    | "carve"
+                    | "uncarve"
+                    | "embed"
+                    | "remove_part"
+                    | "set_part"
+                    | "generate"
+                    | "break"
+                    | "place"
+                    | "fracture"
+                    | "fragment_set"
+                    | "fragment_shape"
+                    | "fragment_sphere"
+                    | "assemble"
+                    | "assembly_set"
+                    | "assembly_trip"
+                    | "assembly_seat"
+                    | "assembly_seat_remove"
+                    | "dock"
+            ))
+            && let Some(world) = &self.world
             && world.settings.persistent
             && !world.preview
-            && let Err(why) = world.save(host, &world.settings.save_slot)
+            && let Err(why) = world.autosave(host)
         {
             answer["effects"]
                 .as_array_mut()
@@ -4715,6 +5218,44 @@ mod collision_safety_tests {
     }
 
     #[test]
+    fn extra_sweep_pages_protect_the_seam_then_retire_without_moving_the_viewer() {
+        let mut world = World::new(&Settings {
+            streamed: true,
+            preset: "flat".into(),
+            simulation_chunks: 0,
+            max_pages: 2,
+            vertical_radius: 0,
+            size: [192., 32., 32.],
+            ..Default::default()
+        })
+        .unwrap();
+        world.generate("flat", 7).unwrap();
+        let step = |world: &mut World| {
+            world.stream_frame += 1;
+            world.invoke(&[[0; 3]]);
+            world.flush();
+            world.collision_needed.clear();
+            assert!(world.grid.resident_pages() <= 2);
+        };
+        step(&mut world);
+        for i in 0..12 {
+            let ready = world.collision_region_ready([31., 8., 1.], [33., 10., 1.]);
+            if i >= 3 {
+                assert!(ready, "seam lost at {i}");
+            }
+            step(&mut world);
+        }
+        for _ in 0..12 {
+            assert!(world.collision_region_ready([16., 8., 1.], [17., 10., 1.]));
+            step(&mut world);
+        }
+        assert_eq!(world.visible, BTreeSet::from([[0; 3]]));
+        assert_eq!(world.grid.resident_pages(), 1);
+        assert!(!world.collision_region_ready([0., 8., 1.], [191., 10., 1.]));
+        assert_eq!(world.visible, BTreeSet::from([[0; 3]]));
+    }
+
+    #[test]
     fn invalid_or_large_sweeps_cannot_bypass_loading_safety() {
         let mut world = World::new(&Settings {
             streamed: true,
@@ -4772,7 +5313,7 @@ mod lighting_tests {
     }
 
     /// Every mesh the world draws, by name, after applying `effects`.
-    fn apply(drawn: &mut BTreeMap<String, Value>, effects: Vec<Value>) {
+    pub(crate) fn apply(drawn: &mut BTreeMap<String, Value>, effects: Vec<Value>) {
         for effect in effects {
             let name = effect["name"].as_str().unwrap_or_default().to_string();
             match effect["effect"].as_str() {

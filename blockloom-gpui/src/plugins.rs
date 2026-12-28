@@ -1,4 +1,6 @@
 //! Manage packages in the open project through backend transactions.
+#[path = "../../plugins/voxel/src/block_names.rs"]
+mod block_names;
 mod board;
 mod create;
 mod dock;
@@ -8,7 +10,13 @@ mod graphs;
 mod model;
 mod panels;
 pub(crate) mod picker;
+mod preview;
 mod records;
+#[path = "../../plugins/voxel/src/solid_format.rs"]
+mod solid_format;
+#[path = "../../plugins/voxel/src/solid_geometry.rs"]
+mod solid_geometry;
+mod solids;
 pub(crate) use records::choices as plugin_choices;
 #[cfg(test)]
 mod tests;
@@ -24,7 +32,7 @@ use blockstitch_view::{
 };
 use gpui::{prelude::*, *};
 use model::{Change, Request, names, rows, text};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -71,6 +79,7 @@ pub(crate) struct Plugins {
     assets: Option<Entity<crate::assets::Assets>>,
     dialog_width: f64,
     leaf_width: f64,
+    panel_window: Option<WindowId>,
     panels: panels::Panels,
     mode: Mode,
     panel_locations: HashMap<PanelKey, crate::workspace::PanelLocation>,
@@ -167,6 +176,7 @@ impl Plugins {
             assets: None,
             dialog_width: width,
             leaf_width: 0.,
+            panel_window: None,
             kit,
             records: records::Records::new(width, cx),
             panels: panels::Panels::default(),
@@ -220,6 +230,7 @@ impl Plugins {
     pub(crate) fn has_unsaved_or_pending(&self, cx: &App) -> bool {
         !self.pending.is_empty()
             || self.records.any_unsaved(cx)
+            || self.panels.solids.values().any(solids::Slot::dirty)
             || self.panels.boards.values().any(|b| b.draft.is_some())
     }
 
@@ -231,6 +242,7 @@ impl Plugins {
                     | Request::Create(_)
                     | Request::Record(_)
                     | Request::Panel(_)
+                    | Request::Solid(_)
                     | Request::Inspect {
                         confirm: Some(_),
                         ..
@@ -283,6 +295,11 @@ impl Plugins {
 
     fn send(&mut self, request: Request, cx: &mut Context<Self>) {
         let (command, args) = tagged(&mut self.pending, request);
+        if let Some(token) = args["_plugins"].as_u64()
+            && let Some(Request::Panel(call)) = self.pending.get(&token)
+        {
+            self.panels.submitted(call, token);
+        }
         cx.emit(Action::Request(command, args));
     }
 
@@ -401,6 +418,15 @@ impl Plugins {
         let Some(request) = self.pending.remove(&token) else {
             return;
         };
+        if let Request::Panel(call) = &request
+            && !self.panels.accepts(call, token, &self.folder)
+        {
+            if call.is_edit() {
+                self.board_failed(&call.name());
+            }
+            cx.notify();
+            return;
+        }
         let edit = match &request {
             Request::Panel(call) if call.is_edit() => Some(call.name()),
             _ => None,
@@ -460,15 +486,12 @@ impl Plugins {
                             }
                         }
                         Request::Create(plugin) => self.created(plugin, &value, cx)?,
+                        Request::Panel(call) if call.apply.is_some() => {
+                            self.message = format!("Applied to {}.", text(&value["applied"]));
+                            cx.emit(Action::ShowData);
+                        }
                         Request::Panel(call) => {
-                            match panels::picture(&value)? {
-                                Some(picture) => {
-                                    self.panels.pictures.insert(call.name(), picture);
-                                }
-                                None => {
-                                    self.panels.pictures.remove(&call.name());
-                                }
-                            }
+                            self.panels.answered(&call, token, &value)?;
                             self.board_answer(&call, &value, cx)?;
                             self.message = format!("Completed {}.", call.name());
                             cx.emit(Action::ShowData);
@@ -500,6 +523,7 @@ impl Plugins {
                             });
                         }
                         Request::WriteText { board, path, .. } => self.board_saved(&board, &path),
+                        Request::Solid(save) => self.solid_saved(&save, cx),
                         Request::Apply(_) => {
                             self.message = model::changes(&value).join("\n");
                             self.page = Page::Installed;

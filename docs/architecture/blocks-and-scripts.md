@@ -112,6 +112,14 @@ network - the `blockloom` rlib, then the script as a `cdylib` - cached in the
 project's `.blockloom/build` against the source, the toolchain and the ABI.
 There is no Cargo, so a script gets `std` and nothing else.
 
+[Hex crossing](../../plugins/voxel/samples/hex-crossing/README.md)
+builds a native actor script from a pure rules module and an input adapter.
+It consumes each button press in `Event::Action`, since one input frame may
+span several fixed ticks. It samples held drags in `tick`. The project
+saves an ordered route and edit log in one actor variable, checks it on
+startup and leaves incompatible data intact. Its six movement directions
+belong to the project. The underlying VOXEL terrain uses cubic addresses.
+
 For WebAssembly, both crates remap project paths to relative names and the
 toolchain directory to `/rust`. The cache stamps include the remapping version
 so a new export rebuilds older modules. This covers compiler-generated paths.

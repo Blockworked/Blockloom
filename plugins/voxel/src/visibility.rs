@@ -7,7 +7,7 @@
 use blockloom_plugin_api::cull::{OPEN, pair};
 
 /// Cells across one culling tile.
-pub const TILE: i32 = 16;
+pub const TILE: i32 = crate::grid::TILE;
 
 /// The face pairs joined by open cells of the tile whose lowest cell is
 /// `base`. `wall` says whether a cell blocks sight.
@@ -95,6 +95,74 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn edits_patch_only_the_needed_sight_masks_across_a_signed_seam() {
+        use crate::{Settings, World};
+        use blockloom_plugin_api::cull::CullCells;
+        use std::collections::BTreeMap;
+
+        let mut world = World::new(&Settings {
+            preset: "empty".into(),
+            size: [64., 32., 32.],
+            min_cell: [-32., 0., 0.],
+            lighting: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Two solid partitions in adjacent tiles. Perforating one joins both x faces.
+        for x in [-8, 8] {
+            for y in 0..16 {
+                for z in 0..16 {
+                    world.grid.set([x, y, z], 1);
+                }
+            }
+        }
+        let masks = |world: &mut World| {
+            let mut masks = BTreeMap::new();
+            for effect in world.flush() {
+                if effect["effect"] != "cull_cells" {
+                    continue;
+                }
+                let batch: CullCells =
+                    blockloom_plugin_sdk::serde_json::from_value(effect).unwrap();
+                batch.check().unwrap();
+                if batch.reset {
+                    assert!(masks.is_empty());
+                }
+                for [x, y, z, bits] in batch.cells {
+                    assert!(masks.insert([x, y, z], bits as u16).is_none());
+                }
+            }
+            masks
+        };
+        world.grid.mark_all_dirty();
+        let mut visible = masks(&mut world);
+        assert_eq!(visible.len(), 16);
+        let left = [-1, 0, 0];
+        let right = [0; 3];
+        let across = pair(0, 1);
+        assert_eq!(visible[&left] & across, 0);
+        assert_eq!(visible[&right] & across, 0);
+
+        for (cell, block, expected) in [
+            ([-8, 7, 6], 0, vec![left]),
+            ([0, 7, 6], 1, vec![left, right]),
+            ([8, 7, 6], 0, vec![right]),
+            ([-8, 7, 6], 1, vec![left]),
+        ] {
+            assert!(world.grid.set(cell, block));
+            let patch = masks(&mut world);
+            assert_eq!(patch.keys().copied().collect::<Vec<_>>(), expected);
+            visible.extend(patch);
+            world.grid.mark_all_dirty();
+            assert_eq!(masks(&mut world), visible);
+            for (tile, x) in [(left, -8), (right, 8)] {
+                assert_eq!(visible[&tile] & across != 0, world.grid.get([x, 7, 6]) == 0);
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,13 @@
+{
+  "name": "awning",
+  "id": 43,
+  "color": "#188F91",
+  "properties": {"facing": ["south", "west", "north", "east"]},
+  "model": {
+    "kind": "solid_v1",
+    "id": "yard:awning",
+    "revision": 1,
+    "facing_property": "facing",
+    "wedge": true
+  }
+}

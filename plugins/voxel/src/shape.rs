@@ -6,36 +6,13 @@
 //! boxes of one shape press together are dropped. Facing turns the shape a
 //! quarter turn at a time about the cell's vertical axis.
 
-/// Which side of the cell a stair or ramp rises towards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Facing {
-    #[default]
-    South,
-    West,
-    North,
-    East,
-}
-
-impl Facing {
-    const ALL: [Facing; 4] = [Facing::South, Facing::West, Facing::North, Facing::East];
-
-    pub fn all() -> [Facing; 4] {
-        Self::ALL
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Facing::South => "south",
-            Facing::West => "west",
-            Facing::North => "north",
-            Facing::East => "east",
-        }
-    }
-
-    fn turns(self) -> usize {
-        Facing::ALL.iter().position(|&f| f == self).unwrap_or(0)
-    }
-}
+use crate::solid_format::EighthBox;
+pub use crate::solid_format::Facing;
+#[cfg(test)]
+use crate::solid_geometry::EPS;
+pub use crate::solid_geometry::Face;
+use crate::solid_geometry::Primitive;
+pub(crate) use crate::solid_geometry::{Geometry, compile_solid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Shape {
@@ -51,22 +28,13 @@ pub enum Shape {
     Stair(Facing),
     /// A wedge rising towards one side.
     Ramp(Facing),
+    /// The cell material selects an immutable definition in this world's registry.
+    Defined(Facing),
     /// Carved on the 8x8x8 lattice: the cell's `grid::Contents` says which
     /// subcells it still fills and what parts sit in the rest. Carving is
     /// saved with those contents, never by this name.
     Carved,
 }
-
-/// One flat piece of a shape's surface, in cell units.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Face {
-    pub points: Vec<[f32; 3]>,
-    pub normal: [f32; 3],
-    /// Hidden when the neighbour in this direction is a whole cube.
-    pub edge: Option<[i32; 3]>,
-}
-
-const EPS: f32 = 1e-4;
 
 impl Shape {
     /// The shape after `quarters` quarter turns of positive yaw (counter-clockwise
@@ -76,6 +44,7 @@ impl Shape {
         match self {
             Shape::Stair(f) => Shape::Stair(turn(f)),
             Shape::Ramp(f) => Shape::Ramp(turn(f)),
+            Shape::Defined(f) => Shape::Defined(turn(f)),
             other => other,
         }
     }
@@ -117,246 +86,83 @@ impl Shape {
             Shape::Post => "post".to_string(),
             Shape::Stair(f) => format!("stair {}", f.name()),
             Shape::Ramp(f) => format!("ramp {}", f.name()),
+            Shape::Defined(f) => format!("solid {}", f.name()),
             Shape::Carved => "carved".to_string(),
         }
     }
 
-    pub(crate) fn solids(self) -> Vec<Vec<Face>> {
-        let (parts, facing) = match self {
-            Shape::Cube => (vec![boxes_faces(&[([0.0; 3], [1.0; 3])])], Facing::South),
-            Shape::Slab => (
-                vec![boxes_faces(&[([0.0; 3], [1.0, 0.5, 1.0])])],
-                Facing::South,
-            ),
-            Shape::TopSlab => (
-                vec![boxes_faces(&[([0.0, 0.5, 0.0], [1.0; 3])])],
-                Facing::South,
-            ),
-            Shape::Post => (
-                vec![boxes_faces(&[([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])])],
-                Facing::South,
-            ),
-            Shape::Stair(f) => (
-                vec![
-                    boxes_faces(&[([0.0; 3], [1.0, 0.5, 0.5])]),
-                    boxes_faces(&[([0.0, 0.0, 0.5], [1.0; 3])]),
-                ],
-                f,
-            ),
-            Shape::Ramp(f) => (vec![wedge_faces()], f),
-            // Drawn from the cell's masks (`subcell::faces`), not from here.
-            Shape::Carved => (Vec::new(), Facing::South),
-        };
-        parts
-            .into_iter()
-            .map(|faces| {
-                faces
-                    .into_iter()
-                    .map(|face| turned(face, facing.turns()))
-                    .collect()
-            })
-            .collect()
+    fn recipe(self) -> Option<(&'static StockRecipe, Facing)> {
+        static CUBE: StockRecipe = StockRecipe::boxes(&[([0; 3], [8; 3])]);
+        static SLAB: StockRecipe = StockRecipe::boxes(&[([0; 3], [8, 4, 8])]);
+        static TOP: StockRecipe = StockRecipe::boxes(&[([0, 4, 0], [8; 3])]);
+        static POST: StockRecipe = StockRecipe::boxes(&[([2, 0, 2], [6, 8, 6])]);
+        static STAIR: StockRecipe = StockRecipe::boxes(&[([0; 3], [8, 4, 4]), ([0, 0, 4], [8; 3])]);
+        static RAMP: StockRecipe = StockRecipe::new(Primitive::Wedge);
+        Some(match self {
+            Shape::Cube => (&CUBE, Facing::South),
+            Shape::Slab => (&SLAB, Facing::South),
+            Shape::TopSlab => (&TOP, Facing::South),
+            Shape::Post => (&POST, Facing::South),
+            Shape::Stair(f) => (&STAIR, f),
+            Shape::Ramp(f) => (&RAMP, f),
+            Shape::Defined(_) | Shape::Carved => return None,
+        })
     }
 
-    /// Boxes that approximate the filled part of a cell, for dynamic compound
-    /// colliders. They are `(low, high)` corners in cell units. Ramps and
-    /// carved cells keep their full cell box in the first slice.
-    pub(crate) fn collision_boxes(self) -> Vec<([f32; 3], [f32; 3])> {
-        let (boxes, facing) = match self {
-            Shape::Cube => (vec![([0.0; 3], [1.0; 3])], Facing::South),
-            Shape::Slab => (vec![([0.0; 3], [1.0, 0.5, 1.0])], Facing::South),
-            Shape::TopSlab => (vec![([0.0, 0.5, 0.0], [1.0; 3])], Facing::South),
-            Shape::Post => (vec![([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])], Facing::South),
-            Shape::Stair(f) => (
-                vec![([0.0; 3], [1.0, 0.5, 0.5]), ([0.0, 0.0, 0.5], [1.0; 3])],
-                f,
-            ),
-            Shape::Ramp(f) => (vec![([0.0; 3], [1.0; 3])], f),
-            Shape::Carved => (vec![([0.0; 3], [1.0; 3])], Facing::South),
-        };
-        boxes
-            .into_iter()
-            .map(|(mut lo, mut hi)| {
-                for _ in 0..facing.turns() {
-                    let next_lo = [1.0 - hi[2], lo[1], lo[0]];
-                    let next_hi = [1.0 - lo[2], hi[1], hi[0]];
-                    lo = next_lo;
-                    hi = next_hi;
-                }
-                (lo, hi)
-            })
-            .collect()
+    pub(crate) fn geometry(self) -> Option<&'static Geometry> {
+        let (recipe, facing) = self.recipe()?;
+        Some(recipe.geometry(facing))
+    }
+
+    pub(crate) fn mask(self) -> Option<crate::subcell::Mask> {
+        if self == Self::Cube {
+            return Some(crate::subcell::Mask::FULL);
+        }
+        self.geometry()?.mask
     }
 
     /// The faces to draw, before any neighbour hides one.
     pub fn faces(self) -> Vec<Face> {
-        let (faces, facing) = match self {
-            Shape::Cube => (boxes_faces(&[([0.0; 3], [1.0; 3])]), Facing::South),
-            Shape::Slab => (boxes_faces(&[([0.0; 3], [1.0, 0.5, 1.0])]), Facing::South),
-            Shape::TopSlab => (boxes_faces(&[([0.0, 0.5, 0.0], [1.0; 3])]), Facing::South),
-            Shape::Post => (
-                boxes_faces(&[([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])]),
-                Facing::South,
-            ),
-            Shape::Stair(f) => (
-                boxes_faces(&[([0.0; 3], [1.0, 0.5, 0.5]), ([0.0, 0.0, 0.5], [1.0; 3])]),
-                f,
-            ),
-            Shape::Ramp(f) => (wedge_faces(), f),
-            Shape::Carved => (Vec::new(), Facing::South),
-        };
-        faces
-            .into_iter()
-            .map(|f| turned(f, facing.turns()))
-            .collect()
+        self.surface().to_vec()
     }
-}
 
-/// A quarter turn about the cell's vertical axis, `n` times: (x, z) goes to
-/// (1 - z, x), and a direction to (-z, x).
-fn turned(mut face: Face, n: usize) -> Face {
-    for _ in 0..n {
-        for p in &mut face.points {
-            *p = [1.0 - p[2], p[1], p[0]];
+    pub(crate) fn surface(self) -> &'static [Face] {
+        self.geometry().map_or(&[], |g| &g.faces)
+    }
+
+    pub(crate) fn volume(self) -> Option<f32> {
+        if self == Self::Cube {
+            return Some(1.0);
         }
-        face.normal = [-face.normal[2], face.normal[1], face.normal[0]];
-        face.edge = face.edge.map(|e| [-e[2], e[1], e[0]]);
+        Some(self.geometry()?.volume)
     }
-    face
 }
 
-type Rect = ([f32; 2], [f32; 2]);
+struct StockRecipe {
+    primitive: Primitive<'static>,
+    rotations: [std::sync::OnceLock<Geometry>; 4],
+}
 
-/// What is left of `a` once `b`, lying on the same plane, is taken away -
-/// when that is still one rectangle.
-fn without(a: Rect, b: Rect) -> Option<Rect> {
-    let covers = |d: usize| b.0[d] <= a.0[d] + EPS && b.1[d] >= a.1[d] - EPS;
-    let inside = |d: usize| b.0[d] >= a.0[d] - EPS && b.1[d] <= a.1[d] + EPS;
-    if covers(0) && covers(1) {
-        return None;
+impl StockRecipe {
+    const fn boxes(boxes: &'static [EighthBox]) -> Self {
+        Self::new(Primitive::Boxes(boxes))
     }
-    for d in 0..2 {
-        let other = 1 - d;
-        if covers(other) && inside(d) {
-            let mut r = a;
-            if b.0[d] <= a.0[d] + EPS {
-                r.0[d] = b.1[d];
-                return Some(r);
-            }
-            if b.1[d] >= a.1[d] - EPS {
-                r.1[d] = b.0[d];
-                return Some(r);
-            }
+
+    const fn new(primitive: Primitive<'static>) -> Self {
+        Self {
+            primitive,
+            rotations: [const { std::sync::OnceLock::new() }; 4],
         }
     }
-    Some(a)
-}
 
-/// Every outward face of a set of boxes that do not overlap, with the faces
-/// they press together taken out.
-fn boxes_faces(boxes: &[([f32; 3], [f32; 3])]) -> Vec<Face> {
-    let mut out = Vec::new();
-    for (i, (lo, hi)) in boxes.iter().enumerate() {
-        for axis in 0..3 {
-            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-            for sign in [1i32, -1] {
-                let plane = if sign > 0 { hi[axis] } else { lo[axis] };
-                let mut rect: Rect = ([lo[u], lo[v]], [hi[u], hi[v]]);
-                let mut gone = false;
-                for (j, (olo, ohi)) in boxes.iter().enumerate() {
-                    if i == j {
-                        continue;
-                    }
-                    let other_plane = if sign > 0 { olo[axis] } else { ohi[axis] };
-                    if (other_plane - plane).abs() > EPS {
-                        continue;
-                    }
-                    let theirs: Rect = ([olo[u], olo[v]], [ohi[u], ohi[v]]);
-                    match without(rect, theirs) {
-                        Some(left) => rect = left,
-                        None => gone = true,
-                    }
-                }
-                if gone {
-                    continue;
-                }
-                let corner = |a: f32, b: f32| {
-                    let mut p = [0.0; 3];
-                    p[axis] = plane;
-                    p[u] = a;
-                    p[v] = b;
-                    p
-                };
-                let mut normal = [0.0; 3];
-                normal[axis] = sign as f32;
-                let on_edge = if sign > 0 {
-                    plane >= 1.0 - EPS
-                } else {
-                    plane <= EPS
-                };
-                let mut edge = [0; 3];
-                edge[axis] = sign;
-                out.push(Face {
-                    points: vec![
-                        corner(rect.0[0], rect.0[1]),
-                        corner(rect.1[0], rect.0[1]),
-                        corner(rect.1[0], rect.1[1]),
-                        corner(rect.0[0], rect.1[1]),
-                    ],
-                    normal,
-                    edge: on_edge.then_some(edge),
-                });
-            }
-        }
+    fn geometry(&self, facing: Facing) -> &Geometry {
+        let turns = facing.turns();
+        self.rotations[turns].get_or_init(|| {
+            self.primitive
+                .compile(facing)
+                .expect("valid stock voxel geometry")
+        })
     }
-    out
-}
-
-/// The wedge that rises towards +z: low at z = 0, a full wall at z = 1.
-fn wedge_faces() -> Vec<Face> {
-    let s = std::f32::consts::FRAC_1_SQRT_2;
-    vec![
-        Face {
-            points: vec![
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [1.0, 0.0, 1.0],
-                [0.0, 0.0, 1.0],
-            ],
-            normal: [0.0, -1.0, 0.0],
-            edge: Some([0, -1, 0]),
-        },
-        Face {
-            points: vec![
-                [0.0, 0.0, 1.0],
-                [1.0, 0.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [0.0, 1.0, 1.0],
-            ],
-            normal: [0.0, 0.0, 1.0],
-            edge: Some([0, 0, 1]),
-        },
-        Face {
-            points: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
-            normal: [-1.0, 0.0, 0.0],
-            edge: Some([-1, 0, 0]),
-        },
-        Face {
-            points: vec![[1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]],
-            normal: [1.0, 0.0, 0.0],
-            edge: Some([1, 0, 0]),
-        },
-        Face {
-            points: vec![
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [1.0, 1.0, 1.0],
-                [0.0, 1.0, 1.0],
-            ],
-            normal: [0.0, s, -s],
-            edge: None,
-        },
-    ]
 }
 
 #[cfg(test)]
@@ -462,5 +268,72 @@ mod tests {
         };
         assert_eq!(high(Shape::Ramp(Facing::South)), [0.0, 0.0, 1.0]);
         assert_eq!(high(Shape::Ramp(Facing::East)), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn l_step_clips_multiple_contacts_without_internal_faces() {
+        // Start with the corner piece so the first contact splits the base.
+        let boxes: Vec<EighthBox> = serde_json::from_str(
+            r#"[
+            [[0,0,0], [8,2,8]],
+            [[0,2,0], [2,8,2]],
+            [[0,2,2], [2,8,8]],
+            [[2,2,0], [8,8,2]]
+        ]"#,
+        )
+        .unwrap();
+        for facing in Facing::all() {
+            let g = Primitive::Boxes(&boxes).compile(facing).unwrap();
+            assert_eq!(g.mask.unwrap().count(), 128 + 6 * 28);
+            assert_eq!(g.parts.len(), 4);
+            for x in 0..8 {
+                for z in 0..8 {
+                    let origin = [(x as f32 + 0.5) / 8.0, 2.0, (z as f32 + 0.5) / 8.0];
+                    let (distance, face) = g.cast(origin, [0.0, -1.0, 0.0], 1.0, 2.0, 2.0).unwrap();
+                    let tall = g.mask.unwrap().get(x, 7, z);
+                    assert_eq!(distance, if tall { 1.0 } else { 1.75 });
+                    assert_eq!(face.unwrap().edge, tall.then_some([0, 1, 0]));
+                }
+            }
+            let inset = g
+                .faces
+                .iter()
+                .filter(|f| f.normal[1] == 1.0 && f.edge.is_none())
+                .map(area)
+                .sum::<f32>();
+            assert_eq!(inset, 36.0 / 64.0);
+            assert_eq!(g.faces.iter().map(area).sum::<f32>(), 6.0);
+        }
+    }
+
+    #[test]
+    fn an_inset_post_leaves_a_ring_on_the_base() {
+        let recipe = StockRecipe::boxes(&[([0; 3], [8, 2, 8]), ([2, 2, 2], [6, 8, 6])]);
+        let g = recipe.geometry(Facing::South);
+        let ring: Vec<_> = g
+            .faces
+            .iter()
+            .filter(|f| f.normal[1] == 1.0 && f.edge.is_none())
+            .collect();
+        assert_eq!(ring.len(), 4);
+        assert_eq!(ring.into_iter().map(area).sum::<f32>(), 0.75);
+    }
+
+    #[test]
+    fn box_validation_precedes_rotation_and_mask_generation() {
+        let check = |pieces: &[EighthBox]| Primitive::Boxes(pieces).compile(Facing::West);
+        assert!(check(&[]).is_err());
+        assert!(check(&[([0; 3], [8, 0, 8])]).is_err());
+        assert!(check(&[([2; 3], [1; 3])]).is_err());
+        assert!(check(&[([0; 3], [8, 8, 9])]).is_err());
+        assert!(check(&[([0; 3], [5; 3]), ([4; 3], [8; 3])]).is_err());
+        let strips: Vec<_> = (0..8).map(|x| ([x, 0, 0], [x + 1, 8, 8])).collect();
+        assert_eq!(check(&strips).unwrap().volume, 1.0);
+        assert!(
+            check(&[([0; 3], [1; 3]); 9])
+                .err()
+                .unwrap()
+                .contains("eight")
+        );
     }
 }

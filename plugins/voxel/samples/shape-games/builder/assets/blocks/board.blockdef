@@ -1,0 +1,12 @@
+{
+  "name": "board",
+  "id": 41,
+  "color": "#F2B847",
+  "tags": ["carvable"],
+  "model": {
+    "kind": "solid_v1",
+    "id": "yard:quarter_board",
+    "revision": 1,
+    "boxes": [[[0, 0, 0], [1, 0.25, 1]]]
+  }
+}

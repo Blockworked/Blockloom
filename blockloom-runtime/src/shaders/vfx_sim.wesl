@@ -208,47 +208,34 @@ fn scene_at(world: vec3<f32>) -> array<vec4<f32>, 2> {
     return array<vec4<f32>, 2>(vec4<f32>(s, 1.0), vec4<f32>(n, 0.0));
 }
 
-// Where the segment enters a box start outside, as [t, hit] and the face's
-// normal. `physics_query::enter_box` on the CPU.
-fn enter_box(start: vec3<f32>, to: vec3<f32>, center: vec3<f32>, half: vec3<f32>) -> array<vec4<f32>, 2> {
-    var none = array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(0.0));
-    var tmin = 0.0;
-    var tmax = 1.0;
-    var normal = vec3<f32>(0.0);
-    var outside = false;
-    for (var axis = 0; axis < 3; axis++) {
-        let origin = start[axis] - center[axis];
-        let dir = to[axis] - start[axis];
-        if (abs(origin) > half[axis]) {
-            outside = true;
-        }
-        if (abs(dir) < 1e-9) {
-            if (abs(origin) > half[axis]) {
-                return none;
-            }
-            continue;
-        }
-        var t0 = (-half[axis] - origin) / dir;
-        var t1 = (half[axis] - origin) / dir;
-        var sign = -1.0;
-        if (t0 > t1) {
-            let swap = t0;
-            t0 = t1;
-            t1 = swap;
-            sign = 1.0;
-        }
-        if (t0 > tmin) {
-            tmin = t0;
-            normal = vec3<f32>(0.0);
-            normal[axis] = sign;
-        }
-        tmax = min(tmax, t1);
-        if (tmin > tmax) {
-            return none;
-        }
+// Slab entry, exit and entry normal. A parallel miss gives an empty interval.
+fn box_interval(origin: f32, dir: f32, extent: f32) -> vec3<f32> {
+    if (abs(dir) < 1e-9) {
+        return select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(2.0, -1.0, 0.0), abs(origin) > extent);
     }
-    if (!outside || all(normal == vec3<f32>(0.0))) {
-        return none;
+    let a = (-extent - origin) / dir;
+    let b = (extent - origin) / dir;
+    return select(vec3<f32>(a, b, -1.0), vec3<f32>(b, a, 1.0), a > b);
+}
+
+// Match physics_query::enter_box, including x, y, z priority at an edge.
+// FXC cannot unroll an indexed normal write inside the collider loop.
+fn enter_box(start: vec3<f32>, to: vec3<f32>, center: vec3<f32>, half: vec3<f32>) -> array<vec4<f32>, 2> {
+    let origin = start - center;
+    let dir = to - start;
+    let x = box_interval(origin.x, dir.x, half.x);
+    let y = box_interval(origin.y, dir.y, half.y);
+    let z = box_interval(origin.z, dir.z, half.z);
+    let tmin = max(x.x, max(y.x, z.x));
+    let tmax = min(1.0, min(x.y, min(y.y, z.y)));
+    if (all(abs(origin) <= half) || tmin <= 0.0 || tmin > tmax) {
+        return array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    var normal = vec3<f32>(0.0, 0.0, z.z);
+    if (x.x == tmin) {
+        normal = vec3<f32>(x.z, 0.0, 0.0);
+    } else if (y.x == tmin) {
+        normal = vec3<f32>(0.0, y.z, 0.0);
     }
     return array<vec4<f32>, 2>(vec4<f32>(tmin, 1.0, 0.0, 0.0), vec4<f32>(normal, 0.0));
 }

@@ -285,6 +285,7 @@ pub struct Graph {
     caves: Caves,
     rivers: Rivers,
     structures: Structures,
+    inspection: Option<Mutex<structures::report::Inspection>>,
     id: u64,
     fanout: BTreeMap<String, Fanout>,
     ignored: Vec<String>,
@@ -1081,8 +1082,8 @@ impl Graph {
                 }
             }
             P::Prefab(pick) => {
-                for ([x, y, z], b) in &pick.choose(h).cells {
-                    write([a[0] + x, a[1] + y, a[2] + z], *b);
+                for ([x, y, z], b) in pick.cells(h, 0) {
+                    write([a[0] + x, a[1] + y, a[2] + z], b);
                 }
             }
             P::Column(b, height) => {
@@ -1192,12 +1193,18 @@ pub fn parse_with(
 ) -> Result<Graph, String> {
     let doc: Value = blockloom_plugin_sdk::serde_json::from_str(text)
         .map_err(|e| format!("not a worldgen graph ({e})"))?;
-    let doc = parameters::resolve(doc)?;
+    let mut doc = parameters::resolve(doc)?;
+    let pinned = prefab::pins::resolve(&mut doc, prefabs)?;
+    let prefabs = pinned.as_ref().unwrap_or(prefabs);
     let (mut graph, used) = compile(&doc, seed, block, prefabs)?;
     // Members that change nothing (notes, unknown fields, unused exports)
     // stay out of the id, so editing them keeps saved worlds loading.
     let (kept, ignored) = effective(&doc, &graph.shape(), seed, block, prefabs);
     graph.id = preview::digest(&kept, seed, &used);
+    // Unused exports do not take part in a world's checkpoint contract.
+    graph
+        .prefabs
+        .retain(|key, _| used.contains_key(&format!("{key}#0")));
     graph.ignored = ignored;
     graph.kept = kept;
     Ok(graph)
@@ -1514,9 +1521,13 @@ fn compile(
         caves,
         rivers,
         structures,
+        inspection: None,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),
     };
+    if graph.has_stamps() {
+        graph.stamp_budget()?;
+    }
     Ok((graph, used))
 }
 
@@ -2327,7 +2338,8 @@ impl Builder<'_> {
                 0,
             ),
             "prefab" => {
-                let pick = self.prefab(v)?;
+                let pick = self.prefab(v, false)?;
+                pick.check_prop()?;
                 let (lo, hi) = pick.bounds();
                 let reach = [lo[0], hi[0], lo[2], hi[2]].map(i32::abs);
                 (P::Prefab(pick), reach.into_iter().max().unwrap_or(0))

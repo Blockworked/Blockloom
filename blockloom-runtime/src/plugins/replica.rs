@@ -1,135 +1,118 @@
-//! Guest presentation uses only local modules, with read-only project assets.
-use super::{Applied, Engine, MeshOp, Outcome, WorldPlugins, applied, apply, records_for};
+//! A playable LAN guest draws its own installed plugins from host-authored records.
+use super::{
+    Applied, Engine, Rc, RefCell, WorldPlugins, applied, apply, end, records_for, services,
+};
 use blockloom_net::game::{Region, Snapshot};
-use blockloom_plugin_host::services::HostServices;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
-pub(super) struct Replica {
-    world: WorldPlugins,
-    names: BTreeSet<String>,
-    applied: BTreeMap<String, Region>,
-    epoch: u64,
+#[derive(Default)]
+pub(crate) struct Cursor {
+    epoch: Option<u64>,
+    seen: u64,
+    accepted: Option<BTreeMap<String, Region>>,
 }
 
-fn present(engine: &mut Engine, outcomes: Vec<Outcome>) {
-    let mut graphics = applied(outcomes);
-    graphics.retain(|effect| {
-        matches!(
-            effect,
-            Applied::Error(_)
-                | Applied::Log(_)
-                | Applied::Mesh { .. }
-                | Applied::MeshVisibility { .. }
-                | Applied::RemoveMesh { .. }
-                | Applied::MeshPose { .. }
-                | Applied::LodTiles { .. }
-                | Applied::CullCells { .. }
-                | Applied::Instances { .. }
-                | Applied::RemoveInstances { .. }
-        )
-    });
-    apply(engine, graphics);
-}
-
-pub(super) fn end(engine: &mut Engine) {
-    if let Some(mut replica) = engine.plugins.replica.take() {
-        replica.world.stop();
-        engine.plugins.meshes.push(MeshOp::Clear);
-    }
-}
-
-fn install(engine: &mut Engine, mut world: WorldPlugins, names: BTreeSet<String>, epoch: u64) {
-    let started = world.start(&|id| records_for(engine, id, true));
-    present(engine, started);
-    engine.plugins.replica = Some(Replica {
-        world,
-        names,
-        applied: BTreeMap::new(),
-        epoch,
-    });
-}
-
-fn open(engine: &mut Engine, state: &Snapshot) {
-    use blockloom_plugin_api::data::DATA_DIR;
-    use blockloom_plugin_host::storage::{DiskStore, PackStore};
-    let mut loadout = engine.plugins.loadout.clone();
-    loadout
-        .plugins
-        .retain(|p| state.regions.contains_key(&format!("{}/identity", p.id)));
-    if loadout.plugins.is_empty() {
-        return;
-    }
-    let mut host = HostServices::new(env!("CARGO_PKG_VERSION"));
-    if let Some(dir) = &engine.project_dir {
-        let data = dir.join(DATA_DIR);
-        host = host.with_assets(dir.clone());
-        host = if blockloom_core::pack::pack_path(dir).is_file() {
-            host.with_project_store(Arc::new(PackStore::open(data)))
-        } else {
-            host.with_project_store(Arc::new(DiskStore::new(data, true)))
-        };
-    }
-    for plugin in &mut loadout.plugins {
-        plugin.hooks.clear();
-    }
-    let world = WorldPlugins::load_with(&loadout, &host);
-    let names = loadout.plugins.into_iter().map(|p| p.id).collect();
-    install(engine, world, names, state.epoch);
-}
-
-pub(crate) fn receive(engine: &mut Engine, state: &Snapshot) {
-    if engine
-        .plugins
-        .replica
-        .as_ref()
-        .is_some_and(|r| r.epoch != state.epoch)
-    {
-        end(engine);
-    }
-    if engine.plugins.loadout.plugins.iter().any(|p| {
-        engine
-            .plugins
-            .replica
-            .as_ref()
-            .is_none_or(|r| !r.names.contains(&p.id))
-            && state.regions.contains_key(&format!("{}/identity", p.id))
-    }) {
-        end(engine);
-        open(engine, state);
-    }
-    let Some(replica) = engine.plugins.replica.as_mut() else {
-        return;
-    };
-    let mut out = Vec::new();
-    if replica.applied != state.regions {
-        for (id, args) in crate::lan::sync_apply_calls(Some(&replica.applied), &state.regions) {
-            if replica.names.contains(&id) {
-                out.extend(replica.world.act(&id, "sync.apply", &args));
-            }
+impl Cursor {
+    pub(crate) fn receive(
+        &mut self,
+        engine: &mut Engine,
+        state: &Snapshot,
+        sequence: u64,
+    ) -> Result<(), String> {
+        if state.scene != engine.project.active_scene().name {
+            return Ok(());
         }
-        replica.applied.clone_from(&state.regions);
-    }
-    out.extend(replica.world.drain());
-    if !out.is_empty() {
-        present(engine, out);
+        if self.epoch.is_some_and(|epoch| epoch != state.epoch)
+            || (self.accepted.is_some() && !engine.plugins.replica)
+        {
+            end(engine);
+            *self = Self {
+                epoch: Some(state.epoch),
+                ..Self::default()
+            };
+        }
+        self.epoch = Some(state.epoch);
+        if sequence == self.seen {
+            return Ok(());
+        }
+        self.seen = sequence;
+        let regions = &state.regions;
+        if regions
+            .keys()
+            .all(|key| key.starts_with(crate::tiles::replica::PREFIX))
+        {
+            if self.accepted.take().is_some() {
+                end(engine);
+            }
+            return Ok(());
+        }
+        if self.accepted.as_ref() == Some(regions) {
+            return Ok(());
+        }
+        let Some(calls) = crate::lan::sync_apply_calls(self.accepted.as_ref(), regions)? else {
+            return Ok(());
+        };
+        let mut events = Vec::new();
+        if !engine.plugins.replica {
+            let mut local = engine.plugins.loadout.clone();
+            local
+                .plugins
+                .retain(|p| calls.iter().any(|(id, _)| id == &p.id));
+            local
+                .kernels
+                .retain(|k| local.plugins.iter().any(|p| p.id == k.plugin));
+            local.shaders.clear();
+            for plugin in &mut local.plugins {
+                plugin.hooks.clear();
+            }
+            if let Some((id, _)) = calls
+                .iter()
+                .find(|(id, _)| !local.plugins.iter().any(|p| &p.id == id))
+            {
+                return Err(format!(
+                    "Missing local plugin {id}: join with the host's game build"
+                ));
+            }
+            let mut world = WorldPlugins::load_with(&local, &services(engine, true));
+            events.extend(world.start(&|id| {
+                let mut args = records_for(engine, id, true);
+                args["replica"] = true.into();
+                args
+            }));
+            engine.plugins.world = Some(Rc::new(RefCell::new(world)));
+            engine.plugins.replica = true;
+        }
+        let Some(world) = engine.plugins.world.clone() else {
+            return Err("Missing guest world: rejoin with the host's game build".into());
+        };
+        let mut world = world.borrow_mut();
+        for (plugin, args) in calls {
+            let (_, out) = world.act_with_answer(&plugin, "sync.apply", &args)?;
+            events.extend(out);
+        }
+        events.extend(world.drain());
+        drop(world);
+        let batch = applied(events);
+        if let Some(message) = batch.iter().find_map(|event| match event {
+            Applied::Error(why) => Some(why),
+            _ => None,
+        }) {
+            return Err(message.clone());
+        }
+        apply(engine, batch);
+        self.accepted = Some(regions.clone());
+        Ok(())
     }
 }
 
 #[cfg(test)]
-pub(crate) fn install_test_world(engine: &mut Engine, world: WorldPlugins, epoch: u64) {
-    let names = world.plugins().map(str::to_owned).collect();
-    install(engine, world, names, epoch);
-}
-
-#[cfg(test)]
-pub(crate) fn query(engine: &mut Engine, id: &str, args: &serde_json::Value) -> serde_json::Value {
-    engine
-        .plugins
-        .replica
-        .as_mut()
-        .unwrap()
-        .world
-        .query(id, "get", args)
-        .unwrap()
+pub(crate) fn install_test_world(engine: &mut Engine, mut world: WorldPlugins) {
+    let started = world.start(&|id| {
+        let mut args = records_for(engine, id, true);
+        args["replica"] = true.into();
+        args
+    });
+    engine.plugins.world = Some(Rc::new(RefCell::new(world)));
+    engine.plugins.replica = true;
+    apply(engine, applied(started));
 }
