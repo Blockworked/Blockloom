@@ -397,7 +397,8 @@ one `EmitterState`, `simulate` steps every slot, spawning claims slots
 through an atomic budget, and `Collide` tries the frame's actor shapes first
 (`collider_shapes`, the nearest `GPU_COLLIDERS` bodies' sensed boxes and
 balls, the emitter's own left out), then the depth prepass (reverse Z), so
-bodies off screen or hidden still stop particles.
+bodies off screen or hidden still stop particles. The box test evaluates
+each axis separately for DirectX FXC, with the same edge priority as the CPU.
 `SimParams` in `vfx.rs` matches the WGSL field for field; change the two
 together, and `ParticleLook` with `vfx_particles.wesl`.
 
