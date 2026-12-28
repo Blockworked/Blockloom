@@ -1,26 +1,35 @@
-name: Cross check run on Windows
+name: Cross check BoringSSL on Windows
 on:
   push:
     branches: [cross-platform-export-check]
 permissions:
   contents: read
-  actions: read
 defaults:
   run:
     shell: bash
 jobs:
-  run-on-windows:
+  boring:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with: {python-version: '3.12'}
-      - uses: actions/download-artifact@v7
-        with: {pattern: '*-from-linux', path: games, merge-multiple: true, run-id: '52262138973', github-token: '${{ github.token }}'}
-      # The software GPU here is DirectX only, and Windows' older shader compiler refuses the player's effects.
-      - name: The current DirectX shader compiler
-        run: |
-          compiler=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/dxcompiler.dll | tail -1)
-          cygpath -w "$(dirname "$compiler")" | tee -a "$GITHUB_PATH"
-      - run: WGPU_DX12_COMPILER=dxc python scripts/cross_games.py run games
+      - uses: ./.github/actions/package-setup
+      - run: |
+          rustup target add x86_64-unknown-linux-gnu
+          python -m pip install ziglang==0.17.1 ninja
+          python scripts/run-bash.py scripts/prepare-patched-deps.sh
+          cat > env.py <<'P'
+          import sys, os, subprocess
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import cross_tools, ziglang
+          zig = Path(ziglang.__file__).parent / "zig.exe"
+          env = cross_tools.environment("x86_64-unknown-linux-gnu", zig, Path("D:/xt"))
+          for name, value in env.items(): print(name, value)
+          subprocess.call(["cargo", "build", "-vv", "--release", "-p", "boring-sys", "--target", "x86_64-unknown-linux-gnu",
+                           "--target-dir", "D:/t"], env={**os.environ, **env})
+          P
+          python env.py > log.txt 2>&1 || true
+          grep -E "^(CC|CMAKE|BINDGEN)|cargo:rustc-link|CMAKE_|-- |Linking|error" log.txt | cut -c1-600 | tail -90
+          find /d/t -name "*.a" -o -name "*.lib" | grep -v "/deps/" | head -20
+          find /d/t -path "*boring-sys*out/build*" -maxdepth 9 | head -40
