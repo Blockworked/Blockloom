@@ -95,6 +95,65 @@ fn thumbs(app: &App) -> &TouchControls {
     app.world().resource::<TouchControls>()
 }
 
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+#[test]
+fn changing_seats_rebuilds_buttons_and_releases_the_old_finger() {
+    use crate::server::{ClientInput, Following, ServerLink, ServerTick};
+    struct Guest(u8);
+    impl ServerLink for Guest {
+        fn ticks(&mut self) -> Vec<ServerTick> {
+            Vec::new()
+        }
+        fn send(&mut self, _: ClientInput) {}
+        fn editor(&mut self, _: blockloom_protocol::EditorMessage) {}
+        fn is_running(&self) -> bool {
+            true
+        }
+        fn remote(&self) -> bool {
+            true
+        }
+        fn seat(&self) -> u8 {
+            self.0
+        }
+    }
+
+    let mut app = game(&["q"], &["Fire", "Interact P2", "Jump P3"]);
+    {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        engine.project.multiplayer.enabled = true;
+        let input = &mut engine.project.settings.input;
+        input.add_player_actions();
+        for (name, seat) in [("Interact", 1), ("Jump", 2)] {
+            input.actions.push(input.player_copy(name, seat).unwrap());
+        }
+    }
+    let labels = |app: &App| {
+        thumbs(app)
+            .shown
+            .buttons
+            .iter()
+            .map(|b| b.label.clone())
+            .collect::<Vec<_>>()
+    };
+    let local = labels(&app);
+    assert!(local.iter().any(|s| s == "Fire"));
+    app.insert_resource(Following::new(Box::new(Guest(1))));
+    app.update();
+    assert_eq!(labels(&app), ["Interact"]);
+    let at = button(&app, "Interact");
+    finger(&mut app, 17, TouchPhase::Started, at);
+    assert!(sensed(|s| s.actions["Interact"].held));
+    app.insert_resource(Following::new(Box::new(Guest(2))));
+    app.update();
+    assert_eq!(labels(&app), ["Jump"]);
+    assert!(sensed(
+        |s| !s.actions["Interact"].held && !s.actions["Jump"].held
+    ));
+    app.world_mut().remove_resource::<Following>();
+    app.update();
+    assert_eq!(labels(&app), local);
+}
+
 fn button(app: &App, label: &str) -> Vec2 {
     let thumbs = thumbs(app);
     let i = thumbs.shown.buttons.iter().position(|b| b.label == label);

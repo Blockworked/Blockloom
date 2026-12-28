@@ -100,6 +100,29 @@ impl Reads {
         all
     }
 
+    /// Only named actions travel to the host. A phone drives their local bindings.
+    pub fn for_guest(&self, input: &InputConfig, seat: u8) -> Reads {
+        let mut guest = Reads {
+            look: self.look,
+            ..Reads::default()
+        };
+        for name in &self.actions {
+            let Some(action) = input.find(name) else {
+                continue;
+            };
+            if action.player == seat {
+                guest.action(crate::multiplayer::players::base_action(&action.name, seat));
+            } else if action.player == 0
+                && input
+                    .find(&format!("{} P{}", action.name, u16::from(seat) + 1))
+                    .is_some_and(|copy| copy.player == seat)
+            {
+                guest.action(&action.name);
+            }
+        }
+        guest
+    }
+
     fn value(&mut self, value: &Value) {
         match value {
             Value::Op { op, args, .. } => {
@@ -150,13 +173,29 @@ fn usable(key: &str) -> bool {
 
 /// What the blocks, motors and cameras of `actors` read.
 pub fn scene_reads<'a>(actors: impl IntoIterator<Item = &'a Actor>) -> Reads {
+    scene_reads_for(actors, None)
+}
+
+/// A guest controls its assigned motor through the local camera.
+pub fn scene_reads_for<'a>(
+    actors: impl IntoIterator<Item = &'a Actor>,
+    guest: Option<(u8, &InputConfig)>,
+) -> Reads {
     let mut reads = Reads::default();
+    let mut movement = Reads::default();
+    let player = guest.map_or(0, |(seat, _)| seat);
     for actor in actors {
         if let Some(motor) = actor.components.character_motor()
             && motor.enabled
             && motor.owner == MotorOwner::Player
-            && motor.player == 0
+            && motor.player == player
         {
+            // Seat motors consume the base inputs directly even without action copies.
+            let reads = if guest.is_some() {
+                &mut movement
+            } else {
+                &mut reads
+            };
             reads.action("Move");
             if !motor.top_down && motor.max_jumps > 0 && motor.jump_height > 0.0 {
                 reads.action("Jump");
@@ -172,7 +211,7 @@ pub fn scene_reads<'a>(actors: impl IntoIterator<Item = &'a Actor>) -> Reads {
             && actor
                 .components
                 .player_camera()
-                .is_some_and(|c| c.enabled && c.look && c.player == 0);
+                .is_some_and(|c| c.enabled && c.look && (c.player == 0 || c.player == player));
         // A strand with no event on top never runs.
         for strand in &actor.graph.strands {
             if !strand
@@ -195,7 +234,10 @@ pub fn scene_reads<'a>(actors: impl IntoIterator<Item = &'a Actor>) -> Reads {
             }
         }
     }
-    reads
+    match guest {
+        Some((seat, input)) => movement.with(&reads.for_guest(input, seat)),
+        None => reads,
+    }
 }
 
 // ─── What the running game asks for ──────────────────────────────────────────
@@ -1036,9 +1078,46 @@ mod tests {
             .components
             .insert(ActorComponent::CharacterMotor { motor });
         assert!(made(&project).is_empty());
+        let input = &project.settings.input;
+        let guest = |seat| {
+            controls(
+                &scene_reads_for(&project.actors, Some((seat, input))),
+                input,
+            )
+        };
+        assert_eq!(shown(&guest(1)), shown(&walk));
+        assert!(guest(2).is_empty());
         let mut looks = Reads::default();
         looks.action("Look");
         assert!(controls(&looks, &project.settings.input).look);
+    }
+
+    #[test]
+    fn guests_get_their_own_action_copies_on_the_local_touch_bindings() {
+        let mut input = InputConfig::starter();
+        input.add_player_actions();
+        input.find_mut("Interact").unwrap().touch_label = "Build".into();
+        for (name, seat) in [("Move", 1), ("Jump", 2), ("Interact", 1)] {
+            input.actions.push(input.player_copy(name, seat).unwrap());
+        }
+        let reads = Reads {
+            keys: vec!["u".into()],
+            actions: ["Fire", "Move", "interact p2", "Jump P3", "Interact P2"]
+                .map(String::from)
+                .into(),
+            look: true,
+            ..Reads::default()
+        };
+        let second = reads.for_guest(&input, 1);
+        assert!(second.keys.is_empty() && second.look);
+        assert_eq!(second.actions, ["Move", "Interact"]);
+        assert_eq!(
+            shown(&controls(&second, &input)),
+            (vec!["Move".into()], "Build".into())
+        );
+        assert_eq!(reads.for_guest(&input, 2).actions, ["Jump"]);
+        assert_eq!(reads.for_guest(&input, 0).actions, ["Fire", "Move"]);
+        assert!(reads.for_guest(&input, 3).actions.is_empty());
     }
 
     #[test]
