@@ -601,8 +601,10 @@ pub fn apply_cursor_lock(
     headset: Option<Res<crate::xr::Headset>>,
     mut targets: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    // The headset owns the view. Leave the mirror window's pointer free.
-    let fenced = headset.is_some() || workbench.is_some_and(|w| w.is_fenced());
+    // Android has no winit cursor grab. Headsets own the view on desktop too.
+    let fenced = cfg!(target_os = "android")
+        || headset.is_some()
+        || workbench.is_some_and(|w| w.is_fenced());
     let wanted = engine.wants_cursor_locked && !fenced;
     if !engine.running {
         engine.wants_cursor_locked = false;

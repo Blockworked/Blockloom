@@ -396,7 +396,9 @@ None of it may choose by game, project or starter. The code is in three parts:
   goes to the second stick. Everything else is a button named after its action or
   key; actions and keys sharing a key share the button, and Escape sits in the top
   corner. Mouse look (a `PlayerCamera`, a mouse delta) makes a drag outside the
-  controls turn the view. Mouse buttons alone get no button unless an action has
+  controls turn the view. On Android this uses touch deltas and leaves the
+  window cursor free because winit cannot grab it there.
+  Mouse buttons alone get no button unless an action has
   them, and actions of player 2 and up read only their gamepad.
 - **How they press**: `follow` runs in `Update` before the interface and the
   sensors. Keys go down on `ButtonInput<KeyCode>`; actions are driven by name in
