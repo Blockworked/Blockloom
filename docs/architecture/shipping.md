@@ -31,11 +31,13 @@ against the receipt. The Windows export carries a different icon, so the
 check compares its entry point and executable sections with the installed
 player and looks for each image from the exported ICO in its resources.
 
-An Android project with engine plugins needs the matching source tree
-for the native library. Set `BLOCKLOOM_ENGINE_SOURCE` to the checkout
-before opening a packaged editor. The desktop kit alone cannot produce
-the library. Build checks for source before creating a signing key or
-an APK. The native host still validates the adapter's assets.
+For Android, the native host checks the adapter's assets for the target.
+Build then compiles the approved plugins into a library for each ABI.
+The full editor includes the engine sources and vendored crates for
+offline builds. An installation with only a prelinked desktop player
+needs the full kit or a matching checkout in `BLOCKLOOM_ENGINE_SOURCE`.
+Build checks for these files before creating a debug key or an APK.
+See [Build a custom player](../android-play.md#build-a-custom-player).
 
 Build is not Export. Export writes a `.blockloom` file for somebody else's
 editor; Build makes a runnable folder and a ZIP somebody can share without

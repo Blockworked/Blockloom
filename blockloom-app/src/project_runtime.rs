@@ -153,11 +153,45 @@ pub fn engine_status() -> Result<Engine, EngineIssue> {
             rustc: None,
         });
     }
-    let kit = engine_dir_with(Path::new(engine_kit::KIT_FILE)).ok_or_else(|| EngineIssue {
+    engine_from_kit(installed_kit()?)
+}
+
+fn installed_kit() -> Result<PathBuf, EngineIssue> {
+    engine_dir_with(Path::new(engine_kit::KIT_FILE)).ok_or_else(|| EngineIssue {
         kind: "missing",
         message: "No engine kit was found beside the editor: reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE to a Blockloom source checkout.".into(),
+    })
+}
+
+// A prelinked desktop player can validate resources without any Android sources.
+pub(crate) fn check_android_sources() -> Result<(), String> {
+    if engine_source().is_none() {
+        let kit = installed_kit().map_err(|issue| issue.message)?;
+        android_kit_config(&kit)?;
+    }
+    Ok(())
+}
+
+fn android_kit_config(kit: &Path) -> Result<String, String> {
+    let vendor = kit.join("vendor");
+    let populated = std::fs::read_dir(&vendor).is_ok_and(|mut entries| {
+        entries.any(|entry| entry.is_ok_and(|e| e.path().join("Cargo.toml").is_file()))
+    });
+    if !populated
+        || [
+            "src/Cargo.toml",
+            "src/Cargo.lock",
+            "src/blockloom-engine/Cargo.toml",
+        ]
+        .iter()
+        .any(|file| !kit.join(file).is_file())
+    {
+        return Err("The engine kit lacks Android sources or dependencies: reinstall the full editor or set BLOCKLOOM_ENGINE_SOURCE to its matching checkout".into());
+    }
+    let config = std::fs::read_to_string(kit.join(".cargo/config.toml")).map_err(|e| {
+        format!("Missing Android build dependencies ({e}): reinstall the engine kit")
     })?;
-    engine_from_kit(kit)
+    vendor_config(&config, &vendor)
 }
 
 fn engine_from_kit(kit: PathBuf) -> Result<Engine, EngineIssue> {
@@ -845,11 +879,7 @@ pub fn build_for(
     let dir = generate(&engine.build, &engine.src, crates)?;
     // Web artifacts keep their own target, as `just web-player` does.
     let target = if let Some(kit) = &engine.kit {
-        let vendor = kit.join("vendor");
-        let config = std::fs::read_to_string(kit.join(".cargo/config.toml")).map_err(|e| {
-            format!("Missing Android build dependencies ({e}): reinstall the engine kit")
-        })?;
-        let config = vendor_config(&config, &vendor)?;
+        let config = android_kit_config(kit)?;
         let dot = dir.join(".cargo");
         std::fs::create_dir_all(&dot).map_err(|e| e.to_string())?;
         blockloom_core::files::write_atomic(&dot.join("config.toml"), config.as_bytes())
@@ -981,6 +1011,42 @@ fn compile(engine: &Engine, crates: &[EngineCrate]) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_requires_a_source_kit_even_with_a_desktop_player() {
+        let root = tempfile::tempdir().unwrap();
+        let kit = root.path().join("installed editor/engine");
+        let write = |name: &str, text: &str| {
+            let file = kit.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write("stock/example/player.json", "{}");
+        write(
+            ".cargo/config.toml",
+            "[source.vendored-sources]\ndirectory = 'vendor'",
+        );
+        assert!(
+            android_kit_config(&kit)
+                .unwrap_err()
+                .contains("BLOCKLOOM_ENGINE_SOURCE")
+        );
+        write("src/Cargo.toml", "[workspace]");
+        write("src/Cargo.lock", "");
+        write("src/blockloom-engine/Cargo.toml", "[package]");
+        std::fs::create_dir_all(kit.join("vendor")).unwrap();
+        assert!(android_kit_config(&kit).is_err());
+        write("vendor/example-1.0.0/Cargo.toml", "[package]");
+        let config: toml::Table = toml::from_str(&android_kit_config(&kit).unwrap()).unwrap();
+        assert_eq!(
+            config["source"]["vendored-sources"]["directory"]
+                .as_str()
+                .unwrap(),
+            kit.join("vendor").to_string_lossy()
+        );
+        write(".cargo/config.toml", "[source]");
+        assert!(android_kit_config(&kit).is_err());
+    }
 
     #[test]
     fn moving_a_windows_kit_relocates_cargo_sources_for_android() {
