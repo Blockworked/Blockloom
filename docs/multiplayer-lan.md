@@ -356,11 +356,15 @@ from seat 0. Every guest receives its seat before its first state. It sends its
 own actions by base name (`Jump`, `Move`) and its view (camera yaw, and the
 body yaw a first-person camera turns, each optional) once a fixed tick,
 numbered by its own tick counter from 1 (`server::sample_tick`,
-`LanClient::send_input`). Each input frame repeats the 8 ticks before it,
-with runs of the same sample sent once, and goes as a datagram (on the
-stream when it doesn't fit one), so a lost packet costs nothing: at most 64
-actions, names up to 64 bytes, finite values within 10000, and no history
-before tick 1. Invalid samples drop the guest. The host ignores duplicate
+`LanClient::send_input`). A quick tap between ticks counts for one tick on
+the host and in guest movement prediction. Taps of the same action within
+one tick count once.
+
+Each input frame includes up to 8 ticks including the newest, with identical
+samples grouped together. It travels in a datagram or, if too large, on the
+stream. This history covers short gaps in delivery. A sample allows at most
+64 actions, names up to 64 bytes and finite values within 10000. History
+starts at tick 1. Invalid samples drop the guest. The host ignores duplicate
 ticks and input from an earlier scene. The seat assignment and every input
 frame include the scene epoch. A new epoch clears queued input, held
 actions, view angles and the guest's retransmission history.

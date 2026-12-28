@@ -266,7 +266,10 @@ timestamps keyboard edges in `PreUpdate` and the runner in `Last`, then
 passes that frame number to the render world. The headless oracle publishes
 actions before the update. The desktop publishes them inside `Update`, after
 the fixed steps. Direct play latches the new input for a subsequent fixed
-step. LAN sends it at the next `sample_tick`. Solo and LAN can preview
+step. LAN sends it at the next `sample_tick`. If a guest presses and releases
+an action between ticks, `Following` keeps one press for the host and the
+guest's predicted motor. A scene or server change clears pending presses.
+Solo and LAN can preview
 a new press on this redraw. See [the desktop measurements](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
 
 A guest hands its link its input once a fixed tick (`server::sample_tick`,

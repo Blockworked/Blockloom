@@ -934,6 +934,61 @@ fn solo_previews_only_the_latest_frame_once_from_each_baseline() {
 }
 
 #[test]
+fn a_guest_tap_between_fixed_ticks_jumps_once_on_both_machines() {
+    use bevy::time::TimeUpdateStrategy;
+
+    let (project, id) = course(Mode::ThreeD, 1);
+    let (mut authority, mut host, mut guest, mut pace) = paired(project, 0, 0.);
+    host.init_resource::<crate::motor::SeatTrace>();
+    guest.world_mut().non_send_mut::<Engine>().window_focused = true;
+    let tick = prediction(&guest).latest_tick();
+    let dt = guest.world().resource::<Time<Fixed>>().timestep();
+    guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt / 4));
+    let jump = |app: &mut App, down: bool| {
+        let mut sensors = Sensors::default();
+        sensors.actions.insert(
+            "Jump".into(),
+            ActionSense {
+                pressed: down,
+                held: down,
+                released: !down,
+                value: if down { 1. } else { 0. },
+                ..Default::default()
+            },
+        );
+        sense::publish(sensors);
+        app.update();
+    };
+    jump(&mut guest, true);
+    jump(&mut guest, false);
+    assert_eq!(prediction(&guest).latest_tick(), tick);
+    guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt - 2 * (dt / 4)));
+    jump(&mut guest, false);
+    assert_eq!(prediction(&guest).latest_tick(), tick + 1);
+    assert!(pose(&guest, &id).jump);
+
+    guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt));
+    let mut history = Vec::new();
+    for _ in 0..120 {
+        pace();
+        authority.scope(|| step_host(&mut host, &id, &mut history));
+        jump(&mut guest, false);
+        assert!(!pose(&guest, &id).jump);
+        if link(&host).input_tick(1) >= tick + 3 {
+            break;
+        }
+    }
+    assert!(link(&host).input_tick(1) >= tick + 3);
+    assert!(!link(&host).input(1).unwrap()["Jump"].held);
+    let jumps: Vec<_> = history
+        .iter()
+        .filter(|(_, p)| p.jump)
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(jumps, [tick + 1]);
+}
+
+#[test]
 fn guest_redraws_preview_only_one_step_without_advancing_the_motor() {
     use bevy::time::TimeUpdateStrategy;
     use blockloom_core::physics::controller;

@@ -339,6 +339,8 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   look. `InputConfig::add_player_actions` adds the standard Gameplay map (Move, Look,
   Jump, Sprint, Crouch, Interact) and `player_copy` makes per-player copies. The
   runtime publishes each pad on its own, so a second player reads only their pad.
+  A key, mouse button or gamepad button tapped entirely between redraws drives
+  its bound action for one frame. Raw held-button reporters still read released.
   On a touch screen the player draws a stick and buttons that drive these actions by
   name (On-screen touch controls in `shipping.md`).
 - **Shell**: `set-character-motor`,

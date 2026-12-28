@@ -815,6 +815,8 @@ pub struct Following {
     pub trace: Option<Vec<(Instant, ServerTick)>>,
     /// This world's own player, moved ahead of the authority.
     pub(crate) prediction: crate::predict::Prediction,
+    /// Guest action presses since the last fixed tick.
+    presses: std::collections::HashMap<String, blockloom_core::input::ActionSense>,
 }
 
 /// Each actor's newest pose, and who has one this world has yet to apply.
@@ -885,6 +887,7 @@ impl Following {
             #[cfg(test)]
             trace: None,
             prediction: Default::default(),
+            presses: Default::default(),
         }
     }
 }
@@ -1068,6 +1071,21 @@ fn sample_tick(
     let following = &mut *following;
     let mut link = following.server.lock().expect("server link");
     blockloom_core::sense::read(|sensors| {
+        // Redraws can press and release before the next tick. Feed the same
+        // one-tick tap to the host and to local movement prediction.
+        following
+            .presses
+            .retain(|name, _| sensors.actions.get(name).is_some_and(|action| !action.held));
+        let tapped = (!following.presses.is_empty()).then(|| {
+            let mut actions = sensors.actions.clone();
+            actions.extend(following.presses.drain());
+            Sensors {
+                actions,
+                vr: sensors.vr,
+                ..Default::default()
+            }
+        });
+        let sensors = tapped.as_ref().unwrap_or(sensors);
         if let Some(tick) = link.sample_tick(sensors, &view) {
             following.prediction.record(tick, sensors, view.yaw);
         }
@@ -1289,6 +1307,7 @@ fn take_ticks(
         }
         following.poses.everyone = true;
         following.prediction = Default::default();
+        following.presses.clear();
         return;
     }
     let seat = following.seat();
@@ -1317,6 +1336,7 @@ fn take_ticks(
             // Anything still queued belongs to the outgoing scene and would
             // otherwise hit the incoming interface before its own effects.
             effects.0.clear();
+            following.presses.clear();
             crate::world::apply_remote_scene_switch(
                 &mut engine,
                 &transforms,
@@ -1506,7 +1526,7 @@ fn seat_sensors(snapshot: &Sensors) -> Sensors {
 
 /// Once a frame: this world's input and the events it saw.
 fn send_input(
-    following: Res<Following>,
+    mut following: ResMut<Following>,
     mut engine: NonSendMut<Engine>,
     mut exit: MessageWriter<AppExit>,
     cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
@@ -1600,17 +1620,33 @@ fn send_input(
             }
         }
     }
-    following
-        .server
-        .lock()
-        .expect("server link")
-        .send(ClientInput {
-            sensors,
-            events,
-            switches: std::mem::take(&mut engine.client_scene_switches),
-            view,
-            reset_seat0_motor,
-        });
+    let following = &mut *following;
+    let mut link = following.server.lock().expect("server link");
+    if link.remote() {
+        if !engine.running
+            || !engine.window_focused
+            || engine.paused
+            || fenced
+            || neutral_sync
+            || reset_seat0_motor
+            || !sensors.ui_focus.is_empty()
+        {
+            following.presses.clear();
+        } else {
+            for (name, action) in &sensors.actions {
+                if action.pressed && action.held {
+                    following.presses.insert(name.clone(), *action);
+                }
+            }
+        }
+    }
+    link.send(ClientInput {
+        sensors,
+        events,
+        switches: std::mem::take(&mut engine.client_scene_switches),
+        view,
+        reset_seat0_motor,
+    });
 }
 
 #[cfg(test)]
@@ -2233,13 +2269,7 @@ mod tests {
             let mut wb = crate::workbench::WorkbenchHost::default();
             wb.sync_from_project(&project, 1);
             app.insert_resource(wb);
-            app.insert_resource(Following {
-                server: std::sync::Mutex::new(Box::new(tap.clone())),
-                poses: Default::default(),
-                last_tick: 0,
-                trace: None,
-                prediction: Default::default(),
-            });
+            app.insert_resource(Following::new(Box::new(tap.clone())));
             crate::engine::InsertEngine::insert_engine(&mut app, engine);
             app.world_mut()
                 .spawn((Window::default(), bevy::window::PrimaryWindow));
@@ -2247,7 +2277,52 @@ mod tests {
             let b = app.world_mut().spawn(Gamepad::default()).id();
             app.add_systems(Update, crate::world::publish_sensors);
             app.add_systems(Last, send_input);
+            // This fixture injects buttons directly, without Bevy's per-frame input reset.
+            app.add_systems(Last, clear_edges.after(send_input));
             (app, tap, a, b)
+        }
+
+        fn clear_edges(
+            mut keys: ResMut<ButtonInput<KeyCode>>,
+            mut mouse: ResMut<ButtonInput<MouseButton>>,
+            mut pads: Query<&mut Gamepad>,
+        ) {
+            keys.clear();
+            mouse.clear();
+            for mut pad in &mut pads {
+                pad.digital_mut().clear();
+            }
+        }
+
+        #[test]
+        fn short_mouse_and_gamepad_taps_reach_the_right_seat() {
+            let (mut app, tap, _, b) = two_seat_app();
+            app.update();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.press(MouseButton::Left);
+            mouse.release(MouseButton::Left);
+            app.update();
+            let last = tap.0.lock().unwrap().last().unwrap().clone();
+            assert!(last.sensors.actions["Fire"].pressed);
+            assert!(!last.sensors.mouse_down);
+            assert!(!last.sensors.actions["Fire2"].held);
+            app.update();
+            assert!(tap.0.lock().unwrap().last().unwrap().sensors.actions["Fire"].released);
+
+            app.world_mut()
+                .resource_mut::<crate::workbench::WorkbenchHost>()
+                .enter_create("workspace", &Default::default(), &Default::default());
+            app.update();
+            let mut pad = app.world_mut().get_mut::<Gamepad>(b).unwrap();
+            pad.digital_mut().press(GamepadButton::South);
+            pad.digital_mut().release(GamepadButton::South);
+            app.update();
+            let last = tap.0.lock().unwrap().last().unwrap().clone();
+            assert!(last.sensors.actions["Fire2"].pressed);
+            assert!(!last.sensors.actions["Fire"].held);
+            assert!(last.sensors.gamepad_buttons.is_empty());
+            app.update();
+            assert!(tap.0.lock().unwrap().last().unwrap().sensors.actions["Fire2"].released);
         }
 
         #[test]

@@ -650,6 +650,7 @@ pub fn publish_sensors(
     let action_defs = engine.project.settings.input.actions.clone();
     let isolate_seat0_pads = fenced && action_defs.iter().any(|a| a.player >= 2);
     let mut pad_buttons: HashSet<String> = HashSet::new();
+    let mut pad_taps = HashSet::new();
     let mut pad_axes: HashMap<String, f32> = HashMap::new();
     let mut pad_count = 0;
     // Each pad on its own too, for actions that belong to one local player.
@@ -662,14 +663,21 @@ pub fn publish_sensors(
         let mut raw_own_buttons: HashSet<String> = HashSet::new();
         let mut own_axes: HashMap<String, f32> = HashMap::new();
         for button in GamepadButton::all() {
-            if pad.pressed(button) {
+            let down = pad.pressed(button);
+            if down || (pad.just_pressed(button) && pad.just_released(button)) {
                 let name = pad_button_name(button);
-                raw_own_buttons.insert(name.clone());
+                if down {
+                    raw_own_buttons.insert(name.clone());
+                }
                 let seat0_fenced = workbench
                     .as_deref()
                     .is_some_and(|wb| wb.is_pad0_fenced(&name));
                 if seat0_owns_pad && !fenced && !seat0_fenced {
-                    pad_buttons.insert(name.clone());
+                    if down {
+                        pad_buttons.insert(name.clone());
+                    } else {
+                        pad_taps.insert(name.clone());
+                    }
                 }
                 // Only filter pad 0's per-player map; Player 2+ pads stay unfiltered.
                 if pad_index != 0 || !seat0_fenced {
@@ -703,7 +711,18 @@ pub fn publish_sensors(
     } else {
         HashSet::new()
     };
-    let live = LiveInput {
+    let mut key_presses = Vec::new();
+    if engine.running && !typing && !fenced {
+        key_presses.extend(keys.get_just_pressed().filter_map(key_name).filter(|key| {
+            !workbench
+                .as_deref()
+                .is_some_and(|wb| wb.is_key_fenced(key) || (wb.is_exposed() && key == "f6"))
+        }));
+        if key_presses.iter().any(|key| key == "f23") && is_copilot_chord(keys.get_pressed()) {
+            key_presses.push("copilot".to_string());
+        }
+    }
+    let mut live = LiveInput {
         keys: keys_live.clone(),
         mouse: mouse_buttons.clone(),
         pad_buttons: pad_buttons.clone(),
@@ -711,6 +730,26 @@ pub fn publish_sensors(
         // Up is positive, as a stick's is.
         mouse_delta: [mouse_delta[0], -mouse_delta[1]],
     };
+    // A complete tap between redraws drives its action for one frame.
+    // Raw reporters still show what is down now.
+    live.pad_buttons.extend(pad_taps);
+    if focused && !fenced && !menu_open {
+        live.keys.extend(key_presses.iter().cloned());
+        for (button, name) in [
+            (MouseButton::Left, "left"),
+            (MouseButton::Right, "right"),
+            (MouseButton::Middle, "middle"),
+        ] {
+            if buttons.just_pressed(button)
+                && buttons.just_released(button)
+                && !workbench
+                    .as_deref()
+                    .is_some_and(|wb| wb.is_mouse_fenced(name))
+            {
+                live.mouse.insert(name.to_owned());
+            }
+        }
+    }
     // Raw unfenced input for Seat 0 so controls held across Create transitions
     // (including buttons on another pad that merge into `player == 0` in Play)
     // are detected and stay fenced on exit until neutral.
@@ -964,19 +1003,7 @@ pub fn publish_sensors(
 
     // No Seat 0 world event queues while typing or while Seat 0 is fenced in Create mode.
     if engine.running && !typing && !fenced {
-        let mut just_pressed: Vec<String> = keys
-            .get_just_pressed()
-            .filter_map(key_name)
-            .filter(|k| {
-                !workbench
-                    .as_deref()
-                    .is_some_and(|wb| wb.is_key_fenced(k) || (wb.is_exposed() && k == "f6"))
-            })
-            .collect();
-        if just_pressed.iter().any(|key| key == "f23") && is_copilot_chord(keys.get_pressed()) {
-            just_pressed.push("copilot".to_string());
-        }
-        for key in just_pressed {
+        for key in key_presses {
             if engine.paused && key != "escape" {
                 continue;
             }
