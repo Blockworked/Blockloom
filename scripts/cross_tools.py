@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 
+from replace import host_target
+
 # Rust's target, then Zig's. The glibc is the oldest the player supports.
 ZIG_TARGETS = {
     "x86_64-pc-windows-gnullvm": "x86_64-windows-gnu",
@@ -87,7 +89,10 @@ def launchers(folder, zig, target):
     (folder / "launcher.txt").write_text("\n".join(map(str, command)), encoding="utf-8")
     suffix = ".exe" if os.name == "nt" else ""
     program = folder / f"launcher{suffix}"
-    subprocess.check_call(["rustc", "-O", str(source), "-o", str(program)])
+    # Cargo's setting, for a shell where another link.exe comes before Microsoft's.
+    linker = os.environ.get(f"CARGO_TARGET_{host_target().upper().replace('-', '_')}_LINKER")
+    subprocess.check_call(["rustc", "-O", str(source), "-o", str(program),
+                           *([f"-Clinker={linker}"] if linker else [])])
     tools = {tool: folder / f"{tool}{suffix}" for tool in TOOLS}
     for path in tools.values():
         shutil.copy2(program, path)

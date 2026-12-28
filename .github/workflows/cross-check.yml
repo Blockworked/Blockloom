@@ -1,5 +1,5 @@
-# Every desktop builds a game for the others, then runs theirs. Scratch branch only.
-name: Cross check games
+# A shorter check of building games across desktops, on this scratch branch only.
+name: Cross check Linux plugins
 on:
   push:
     branches: [cross-platform-export-check]
@@ -7,55 +7,47 @@ permissions:
   contents: read
   actions: read
 env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
   RUN: '52245385281'
-  WINDOWS: '52262138973'
 defaults:
   run:
     shell: bash
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025-vs2026, xcode-27]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+  linux-engine-on-windows:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/package-setup
       - uses: actions/download-artifact@v7
-        with: {name: 'build-${{ matrix.os }}-editor', path: outputs, run-id: '${{ env.RUN }}', github-token: '${{ github.token }}'}
-      - uses: actions/download-artifact@v7
         with: {name: export-ubuntu-24.04, path: packages, run-id: '${{ env.RUN }}', github-token: '${{ github.token }}'}
       - uses: actions/download-artifact@v7
-        with: {name: export-xcode-27, path: packages, run-id: '${{ env.RUN }}', github-token: '${{ github.token }}'}
-      - uses: actions/download-artifact@v7
-        with: {name: export-windows, path: packages, run-id: '${{ env.WINDOWS }}', github-token: '${{ github.token }}'}
+        with: {name: shell, path: target/release, run-id: '52262138973', github-token: '${{ github.token }}'}
       - run: |
-          tar -xf outputs/build-output.tar
+          rustup target add x86_64-unknown-linux-gnu
+          python -m pip install ziglang==0.17.1 ninja
           python scripts/cross_games.py build packages games
+          python scripts/run-bash.py scripts/prepare-patched-deps.sh
+          python scripts/export-platform.py --output packages engine packages/blockloom-export-[0-9]*.zip
+          python scripts/cross_games.py build --plugin packages games
       - uses: actions/upload-artifact@v6
-        with: {name: 'games-from-${{ matrix.os }}', path: 'games/*/*.zip', retention-days: 1}
-  run:
-    needs: build
+        if: ${{ !cancelled() }}
+        with: {name: games-from-windows, path: 'games/*/*.zip', retention-days: 1}
+
+  run-on-linux:
+    needs: linux-engine-on-windows
     if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025-vs2026, xcode-27]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
-      - if: runner.os == 'Linux'
-        run: |
+      - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2t64 libudev1 libwayland-client0 \
             libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 mesa-vulkan-drivers libvulkan1 xvfb
       - uses: actions/download-artifact@v7
-        with: {pattern: 'games-from-*', path: games, merge-multiple: true}
-      - run: |
-          if [ "$RUNNER_OS" = Linux ]; then start="xvfb-run -a"; fi
-          $start python scripts/cross_games.py run games
+        with: {name: games-from-windows, path: games}
+      - run: xvfb-run -a python scripts/cross_games.py run games
