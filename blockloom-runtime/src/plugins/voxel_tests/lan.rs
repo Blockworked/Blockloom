@@ -287,7 +287,7 @@ fn contend(dedicated: bool) {
                     Instruction::new(K::PluginBlock {
                         plugin: ID.into(),
                         block: "voxel_stroke".into(),
-                        args: vec![Slot::text(&ops.to_string())],
+                        args: vec![Slot::text(ops.to_string())],
                     }),
                 ],
             )));
