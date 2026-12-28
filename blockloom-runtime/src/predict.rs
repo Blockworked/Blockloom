@@ -143,8 +143,6 @@ pub struct Prediction {
     remote: bool,
     epoch: u64,
     reset_tick: u64,
-    /// Settled guest position before this fixed step and its replay.
-    pub(crate) previous: Vec3,
     /// Start display interpolation at the new baseline on this tick.
     pub(crate) snapped: bool,
     #[cfg(test)]
@@ -499,7 +497,6 @@ pub fn drive(
             motor::drive(&actor, yaw, carry, sample)
         });
     };
-    p.previous = p.rewound_from.unwrap_or(transform.translation);
     let Some((newest, earlier)) = p.steps.make_contiguous().split_last_mut() else {
         return;
     };

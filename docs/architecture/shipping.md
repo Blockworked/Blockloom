@@ -130,7 +130,10 @@ called the same thing would be three chances to ship the wrong one.
 ## Releasing Blockloom
 
 A version tag matching `Cargo.toml` runs `release.yml`: `build-packages.yml`
-builds each desktop's editor, Hub and players, and `package-release.py`
+builds each desktop's editor, Hub and players. Each desktop package waits
+for its own editor and native player plus the shared Android and web players.
+If a runner is unavailable, the other platforms can still produce test kits.
+Publishing waits for all packages. `package-release.py`
 zips the GPUI editor (with the pinned Rust toolchain and the engine kit) and
 the Hub, writing `catalog-<target>.json` beside them for the Hub's release
 list and update check. Signing happens only for a tag, and only with these

@@ -9,9 +9,13 @@ const STRIDE: usize = 18;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Route {
     Direct,
+    DirectBoundary,
     Solo,
     Lan(u64),
 }
+
+#[derive(Resource, Default)]
+struct Fresh(Keys);
 
 #[derive(Resource)]
 struct DirectTimes {
@@ -48,6 +52,7 @@ fn ms(a: Instant, b: Instant) -> f64 {
 fn measure(route: Route) {
     let mode = Mode::TwoD;
     let lan = matches!(route, Route::Lan(_));
+    let direct = matches!(route, Route::Direct | Route::DirectBoundary);
     let (project, id) = course(mode, u8::from(lan));
     let mut pair = None;
     let mut client = if let Route::Lan(rtt) = route {
@@ -65,7 +70,15 @@ fn measure(route: Route) {
         app
     };
     client.add_systems(Update, crate::world::interpolate_poses);
-    if route == Route::Direct {
+    if lan {
+        // The player publishes new controls in Update, after sampling the fixed tick.
+        client.init_resource::<Fresh>().add_systems(
+            Update,
+            (|fresh: Res<Fresh>, _main: NonSend<Engine>| fresh.0.publish())
+                .before(crate::predict::preview_guest),
+        );
+    }
+    if direct {
         use crate::simulation::SimStep;
         client
             .insert_resource(DirectTimes {
@@ -107,6 +120,8 @@ fn measure(route: Route) {
     let mut start = next;
     let mut duration = 0.;
     let mut last_draw = 0.;
+    let mut solo_x = None;
+    let mut previous = Keys::default();
     let mut redraws = 0;
     let warm = 60;
     for frame in 0..warm + PRESSES * STRIDE + 60 {
@@ -141,15 +156,29 @@ fn measure(route: Route) {
             assert!(press.is_none());
             press = Some((edge, frame, last_draw));
         }
-        Keys {
+        let keys = Keys {
             x,
             ..Default::default()
+        };
+        // Exercise interpolation both midway through a tick and exactly on its boundary.
+        if route == Route::Direct && (frame == 1 || frame == 2) {
+            let dt = client.world().resource::<Time<Fixed>>().timestep();
+            client.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                if frame == 1 { dt + dt / 2 } else { dt },
+            ));
         }
-        .play(&mut client);
+        if lan {
+            // The host shares this thread's sensors, so restore the guest's last frame.
+            client.world_mut().resource_mut::<Fresh>().0 = keys;
+            previous.play(&mut client);
+            previous = keys;
+        } else {
+            keys.play(&mut client);
+        }
         let changed = Instant::now();
         let drawn_x = drawn(&client, &id).x;
         let input = if lan {
-            prediction(&client).latest_tick()
+            prediction(&client).latest_tick() + 1
         } else {
             frame as u64 + 1
         };
@@ -158,7 +187,7 @@ fn measure(route: Route) {
         {
             assert!(
                 (drawn_x - prior) * x > 0.,
-                "{route:?} motion in the wrong direction at {i}"
+                "{route:?} motion in the wrong direction at {i}: {prior} to {drawn_x}, input {x}"
             );
             pulses.push(Pulse {
                 input: input - (frame - first) as u64,
@@ -172,14 +201,14 @@ fn measure(route: Route) {
             redraws += 1;
         }
         last_draw = drawn_x;
-        if route == Route::Direct {
+        if direct {
             let times = client.world().resource::<DirectTimes>();
             applied.push(Applied {
                 input,
                 tick: times.tick,
                 at: times.at,
                 settled: times.settled,
-                x: drawn_x,
+                x: pose(&client, &id).position.x,
             });
             continue;
         }
@@ -190,24 +219,21 @@ fn measure(route: Route) {
             poses.extend(link.pose_ticks(&id));
         }
         for (now, tick) in following.trace.as_mut().unwrap().drain(..) {
+            if let Some(pose) = tick.poses.iter().find(|p| p.id == id) {
+                solo_x = Some(pose.transform.translation.x);
+            } else if !tick.partial {
+                solo_x = None;
+            }
             let Some(seat) = tick.seat.filter(|s| s.actor == id) else {
                 continue;
             };
             if let Some((at, settled)) = tick.authority_times {
-                let x = tick
-                    .poses
-                    .iter()
-                    .find(|p| p.id == id)
-                    .unwrap()
-                    .transform
-                    .translation
-                    .x;
                 applied.push(Applied {
                     input: seat.input_tick,
                     tick: tick.tick,
                     at,
                     settled,
-                    x,
+                    x: solo_x.expect("missing the integrated player's initial pose"),
                 });
             }
             if sampling {
@@ -261,10 +287,14 @@ fn measure(route: Route) {
         apply.push(ms(p.edge, a.at));
         settle.push(ms(p.edge, first.settled));
         let trace = n == 0 || std::env::var_os("BLOCKLOOM_TRACE_PULSES").is_some();
-        if route == Route::Direct {
+        if direct {
+            assert_eq!(
+                first.input, p.input,
+                "direct motion must start on the input tick"
+            );
             if trace {
                 eprintln!(
-                    "Direct input={} applied={} moved={} apply={:.2} pose={:.2} transform={:.2} ms",
+                    "{route:?} input={} applied={} moved={} apply={:.2} pose={:.2} transform={:.2} ms",
                     p.input,
                     a.tick,
                     first.tick,
@@ -328,7 +358,12 @@ fn measure(route: Route) {
         }
         assert!(peak <= 0.1);
     }
-    assert_eq!(visible, (1., 1.));
+    if route == Route::DirectBoundary {
+        // At zero overstep interpolation draws the preceding fixed pose exactly.
+        assert!(pulses.iter().all(|p| p.frames == 2));
+    } else {
+        assert_eq!(visible, (1., 1.));
+    }
 }
 
 #[test]
@@ -337,6 +372,7 @@ fn first_motion_phases() {
     std::thread::scope(|s| {
         for route in [
             Route::Direct,
+            Route::DirectBoundary,
             Route::Solo,
             Route::Lan(0),
             Route::Lan(50),

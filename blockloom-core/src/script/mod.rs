@@ -302,7 +302,7 @@ pub fn target_installed(triple: &str) -> Result<(), String> {
     target_sysroot(triple).map(|_| ())
 }
 
-fn target_sysroot(triple: &str) -> Result<PathBuf, String> {
+pub(crate) fn target_sysroot(triple: &str) -> Result<PathBuf, String> {
     let output = crate::build_control::output(
         rustc_command()
             .arg("--print")
@@ -343,6 +343,21 @@ fn target_sysroot(triple: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "Missing rustc sysroot: check the script toolchain".into())
 }
 
+pub(crate) const REMAP_STAMP: &str = "remap 1\n";
+
+/// Keep developer directories out of panic locations and file!() in exported code.
+pub(crate) fn remap_paths(command: &mut Command, sysroot: &Path, project_dir: &Path) {
+    let mut rust = sysroot.as_os_str().to_owned();
+    rust.push("=/rust");
+    let mut project = project_dir.as_os_str().to_owned();
+    project.push("=");
+    command
+        .arg("--remap-path-prefix")
+        .arg(rust)
+        .arg("--remap-path-prefix")
+        .arg(project);
+}
+
 /// What a built library has to match to be reused: change any of it and the
 /// script is compiled again.
 fn stamp_for(toolchain: &str, target: Option<&str>, source: &str) -> String {
@@ -354,8 +369,8 @@ fn stamp_for(toolchain: &str, target: Option<&str>, source: &str) -> String {
         abi::ABI_VERSION,
         toolchain,
         target.unwrap_or("host"),
-        if target.is_some_and(is_web) {
-            "remap 1\n"
+        if target.is_some_and(|triple| is_web(triple) || crate::android::is_android(triple)) {
+            REMAP_STAMP
         } else {
             ""
         },
@@ -481,16 +496,8 @@ pub fn compile_for_with_linker(
         let mut command = rustc_command();
         if let (Some(triple), Some(root)) = (target, &sysroot) {
             command.arg("--target").arg(triple);
-            if is_web(triple) {
-                let mut rust = root.as_os_str().to_owned();
-                rust.push("=/rust");
-                let mut project = project_dir.as_os_str().to_owned();
-                project.push("=");
-                command
-                    .arg("--remap-path-prefix")
-                    .arg(rust)
-                    .arg("--remap-path-prefix")
-                    .arg(project);
+            if is_web(triple) || crate::android::is_android(triple) {
+                remap_paths(&mut command, root, project_dir);
             }
         }
         command
@@ -858,6 +865,14 @@ mod tests {
     #[test]
     fn the_stamp_changes_with_the_abi_the_toolchain_the_target_or_the_source() {
         let base = stamp_for("rustc 1.90.0", None, "fn main() {}");
+        assert!(!base.contains(REMAP_STAMP));
+        for target in [
+            "aarch64-linux-android",
+            "x86_64-linux-android",
+            "wasm32-unknown-unknown",
+        ] {
+            assert!(stamp_for("rustc 1.90.0", Some(target), PRELUDE_SOURCE).contains(REMAP_STAMP));
+        }
         assert_ne!(base, stamp_for("rustc 1.91.0", None, "fn main() {}"));
         assert_ne!(base, stamp_for("rustc 1.90.0", None, "fn main() {} "));
         assert_ne!(base, stamp_for("rustc 1.90.0", None, "fn main(){ }"));

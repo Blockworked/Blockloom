@@ -124,8 +124,9 @@ saves an ordered route and edit log in one actor variable, checks it on
 startup and leaves incompatible data intact. Its six movement directions
 belong to the project. The underlying VOXEL terrain uses cubic addresses.
 
-For WebAssembly, both crates remap project paths to relative names and the
-toolchain directory to `/rust`. The cache stamps include the remapping version
+For WebAssembly and Android, both crates remap project paths to relative
+names and the toolchain directory to `/rust`. Android applies the same
+mapping to compiled blocks. The cache stamps include the remapping version
 so a new export rebuilds older modules. This covers compiler-generated paths.
 A string a script author writes into a game stays as written.
 

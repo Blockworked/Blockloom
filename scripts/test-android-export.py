@@ -121,6 +121,10 @@ def check_bundle(result, package, network, abis, key, tally=None, c_script=False
                 for library in ("libobserver.so", "libblockloom_logic.so"):
                     assert report["nativeBuildIds"][f"{abi}/{library}"]
                     assert f"{abi}/{library}" in debug.namelist()
+                    binary = archive.read(f"base/lib/{abi}/{library}")
+                    assert b"projects, with spaces" not in binary, f"local project path in {library}"
+                    if library == "libobserver.so":
+                        assert b"observer.rs" in binary
         assert not any(name.endswith((".jks", ".keystore", ".rs", ".c")) for name in archive.namelist())
     subprocess.run([sys.executable, Path(__file__).with_name("play-internal.py"), bundle,
                     "--verify-signature", "--app", package, "--version-code", "7", "--upload-sha256",
@@ -608,6 +612,7 @@ fn report(_msg: &std::ffi::CStr) {
     }
 }
 fn start(me: &Actor) {
+    std::hint::black_box(file!());
     report(if me.variable("Visited") == 42.0 { c"save restored" } else { c"new game" });
     me.set_variable("Visited", 42.0);
     me.save_variable("Visited");

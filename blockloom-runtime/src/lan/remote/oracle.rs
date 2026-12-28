@@ -934,6 +934,61 @@ fn solo_previews_only_the_latest_frame_once_from_each_baseline() {
 }
 
 #[test]
+fn a_guest_tap_between_fixed_ticks_jumps_once_on_both_machines() {
+    use bevy::time::TimeUpdateStrategy;
+
+    let (project, id) = course(Mode::ThreeD, 1);
+    let (mut authority, mut host, mut guest, mut pace) = paired(project, 0, 0.);
+    host.init_resource::<crate::motor::SeatTrace>();
+    guest.world_mut().non_send_mut::<Engine>().window_focused = true;
+    let tick = prediction(&guest).latest_tick();
+    let dt = guest.world().resource::<Time<Fixed>>().timestep();
+    guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt / 4));
+    let jump = |app: &mut App, down: bool| {
+        let mut sensors = Sensors::default();
+        sensors.actions.insert(
+            "Jump".into(),
+            ActionSense {
+                pressed: down,
+                held: down,
+                released: !down,
+                value: if down { 1. } else { 0. },
+                ..Default::default()
+            },
+        );
+        sense::publish(sensors);
+        app.update();
+    };
+    jump(&mut guest, true);
+    jump(&mut guest, false);
+    assert_eq!(prediction(&guest).latest_tick(), tick);
+    guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt - 2 * (dt / 4)));
+    jump(&mut guest, false);
+    assert_eq!(prediction(&guest).latest_tick(), tick + 1);
+    assert!(pose(&guest, &id).jump);
+
+    guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt));
+    let mut history = Vec::new();
+    for _ in 0..120 {
+        pace();
+        authority.scope(|| step_host(&mut host, &id, &mut history));
+        jump(&mut guest, false);
+        assert!(!pose(&guest, &id).jump);
+        if link(&host).input_tick(1) >= tick + 3 {
+            break;
+        }
+    }
+    assert!(link(&host).input_tick(1) >= tick + 3);
+    assert!(!link(&host).input(1).unwrap()["Jump"].held);
+    let jumps: Vec<_> = history
+        .iter()
+        .filter(|(_, p)| p.jump)
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(jumps, [tick + 1]);
+}
+
+#[test]
 fn guest_redraws_preview_only_one_step_without_advancing_the_motor() {
     use bevy::time::TimeUpdateStrategy;
     use blockloom_core::physics::controller;
@@ -1011,5 +1066,39 @@ fn guest_press_into_a_wall_cannot_preview_through_it() {
         Keys::default().play(&mut guest);
         assert_eq!(pose(&guest, &id), before);
         assert_eq!(drawn(&guest, &id), before.position);
+    }
+}
+
+#[test]
+fn guest_interpolates_from_its_last_step_across_delayed_snapshots() {
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        let (project, id) = course(mode, 1);
+        let (mut authority, mut host, mut guest, mut pace) = paired(project, 50, 0.);
+        guest.add_systems(Update, crate::world::interpolate_poses);
+        let mut rewinds = 0;
+        for i in 0..42 {
+            pace();
+            let before = pose(&guest, &id).position.x;
+            Keys {
+                x: -1.,
+                ..Default::default()
+            }
+            .play(&mut guest);
+            let after = pose(&guest, &id).position.x;
+            let shown = drawn(&guest, &id).x;
+            let p = prediction(&guest);
+            if i >= 6 && p.correction.is_some() {
+                rewinds += 1;
+            }
+            // At zero overstep the display starts at the last locally settled pose.
+            assert!(after < before);
+            assert!(
+                (shown - before).abs() < mode.units_per_metre() * 1e-4,
+                "{mode:?} step {i}: drew {shown} instead of {before}, settled {after}, correction {:?}",
+                p.correction
+            );
+            authority.scope(|| Keys::default().play(&mut host));
+        }
+        assert!(rewinds > 0, "no delayed snapshot received while walking");
     }
 }

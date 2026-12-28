@@ -199,6 +199,10 @@ pub fn commit_replay(commands: &mut Commands, entity: Entity, position: Vec3) {
             };
             transform.translation = position;
             let global = GlobalTransform::from(*transform);
+            // Interpolate from the replayed step, never the delayed host snapshot.
+            if let Some(mut pose) = entity.get_mut::<crate::engine::PhysicsPose>() {
+                pose.0.translation = position;
+            }
             if let Some(mut current) = entity.get_mut::<GlobalTransform>() {
                 *current = global;
             }

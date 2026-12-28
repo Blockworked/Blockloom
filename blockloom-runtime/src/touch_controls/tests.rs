@@ -251,6 +251,36 @@ fn events(app: &mut App) -> Vec<Event> {
 }
 
 #[test]
+fn a_physical_tap_inside_one_frame_reaches_the_bound_action_once() {
+    let mut app = game(&["space"], &["Jump"]);
+    app.world_mut().non_send_mut::<Engine>().authority = false;
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Space,
+            logical_key: bevy::input::keyboard::Key::Space,
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+    app.update();
+    assert_eq!(
+        events(&mut app),
+        [Event::Key("space".into()), Event::Action("jump".into())]
+    );
+    assert!(keys().is_empty());
+    assert!(sensed(
+        |s| s.actions["Jump"].pressed && s.actions["Jump"].held
+    ));
+    app.update();
+    assert!(events(&mut app).is_empty());
+    assert!(sensed(
+        |s| s.actions["Jump"].released && !s.actions["Jump"].held
+    ));
+}
+
+#[test]
 fn a_control_keeps_its_touch_from_the_game() {
     let mut app = game(&["space"], &[]);
     app.world_mut().non_send_mut::<Engine>().authority = false;

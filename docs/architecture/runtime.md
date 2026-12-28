@@ -266,7 +266,10 @@ timestamps keyboard edges in `PreUpdate` and the runner in `Last`, then
 passes that frame number to the render world. The headless oracle publishes
 actions before the update. The desktop publishes them inside `Update`, after
 the fixed steps. Direct play latches the new input for a subsequent fixed
-step. LAN sends it at the next `sample_tick`. Solo and LAN can preview
+step. LAN sends it at the next `sample_tick`. If a guest presses and releases
+an action between ticks, `Following` keeps one press for the host and the
+guest's predicted motor. A scene or server change clears pending presses.
+Solo and LAN can preview
 a new press on this redraw. See [the desktop measurements](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
 
 A guest hands its link its input once a fixed tick (`server::sample_tick`,
@@ -280,12 +283,15 @@ the same motor through its own copy of the level each tick, and on a snapshot
 puts the player back where the host has it, restores the host's motor state,
 replays the ticks the host hasn't applied and draws any difference as an
 offset that fades (`predict::show_offset`). `pose_from_server` leaves that
-player's place alone. On redraws faster than the fixed tick, interpolation
-starts at the predicted position from before replay. A guest's physics never
-steps. After sampling the link and before sweeping, `predict::refresh` moves
-kinematic bodies to their playback poses, propagates those poses to child
-colliders and refreshes Rapier's queries. Replay uses the current collision
-world. The visual correction also sweeps so it can stop at a blocker.
+player's place alone. Before applying the newest input, `commit_replay`
+writes the replayed position to both the transform and the settled pose.
+The renderer blends just the last step at every display rate. An old
+host snapshot cannot pull the drawing back to the start of replay.
+A guest's physics never steps. After sampling the link and before sweeping,
+`predict::refresh` moves kinematic bodies to their playback poses, propagates
+those poses to child colliders and refreshes Rapier's queries. Replay uses
+the current collision world. The visual correction also sweeps so it can
+stop at a blocker.
 
 After interpolation, visual correction and input publication, the LAN
 guest compares Move and Jump with the last numbered input. On a new press
