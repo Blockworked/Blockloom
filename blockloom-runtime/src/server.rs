@@ -1288,6 +1288,7 @@ fn take_ticks(
     mut everybody: ResMut<crate::vr_seen::Everybody>,
     mut own: ResMut<crate::vr_player::OwnSeat>,
     transforms: Query<&Transform, With<ActorId>>,
+    colors: Query<&roster::LiveColor>,
     time: Res<Time>,
 ) {
     let ticks = following.server.lock().expect("server link").ticks();
@@ -1381,7 +1382,9 @@ fn take_ticks(
         if let Some(roster) = tick.roster
             && !engine.rebuild
         {
-            roster.catch_up(&mut engine, &mut effects.0);
+            roster.catch_up(&mut engine, &mut effects.0, |entity| {
+                colors.get(entity).copied().ok()
+            });
         }
     }
     #[cfg(feature = "plugins")]
