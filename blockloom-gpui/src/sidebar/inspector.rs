@@ -155,7 +155,7 @@ impl Number {
             Size => (&mut place.scale, "placement.scale".into()),
             Stretch(i) => (&mut place.stretch[i], "placement.stretch".into()),
             Layer => {
-                // Match Math.round in the Qt layer field, including negative ties.
+                // Round layers toward positive infinity on ties, including negative ties.
                 let layer = (raw.parse::<f64>().ok()? + 0.5).floor();
                 if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&layer) {
                     return None;

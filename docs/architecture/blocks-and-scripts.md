@@ -52,9 +52,7 @@ logic (through the generic sense read) and scripts (`READ_VERB` 76,
 `TEXT_VERB` 36). Scripts also get a typed method per verb, generated into
 `script/verbs_gen.rs`; the guest crate has `verbs::call/read_number/
 read_text` and C has `BL_ACT_VERB`. The vocabulary (`blocks` in the shell,
-`blockloom://blocks` in MCP) lists them under `verbs`, and the palette draws
-them from the generated `builtinVerbs` table in `Blocks.qml` with the plugin
-block row builders (`tst_Verbs.qml`). The desktop and web GPUI hosts also
+`blockloom://blocks` in MCP) lists them under `verbs`. The desktop and web GPUI hosts
 read verb names, purposes and choices directly from their specs. The
 first argument of a saved reporter is its selector. The corresponding
 palette draft omits the selector, so nested picker paths must account
@@ -400,8 +398,7 @@ Editor Play always runs the VM, never compiled logic, so there is no compiled
 case: native logic only ships in a built game, which has no canvas to light
 and doesn't trace. What isn't a block's own evaluation isn't marked either: an
 effect the world turns down later (a sound file that is missing) is a line in
-the run log, as are script errors. The web Studio and the Qt editor don't show
-marks yet.
+the run log, as are script errors. The web Studio doesn't show marks yet.
 
 ## Compiling the blocks
 

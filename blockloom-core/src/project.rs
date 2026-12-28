@@ -1312,7 +1312,7 @@ impl Project {
         s.serialize_field("active_scene", &self.active_scene)?;
         s.serialize_field("default_scene", &self.default_scene)?;
         // Compat: the active scene flattened, so older readers and the
-        // current QML (`project.world`, `project.actors`) keep working.
+        // existing clients (`project.world`, `project.actors`) keep working.
         s.serialize_field("world", &active.world)?;
         if active_actors {
             s.serialize_field("actors", &active.actors)?;

@@ -11,13 +11,13 @@ cargo run --locked -p blockloom -- /path/to/project
 cargo test --locked -p blockloom -p blockloom-hub
 ```
 
-The root workspace pins Rust 1.100 and standalone GPUI. Both desktop
-frontends and the backend use the same Blockstitch revision.
+The root workspace pins Rust 1.100 and standalone GPUI. The editor, Hub
+and backend use the same Blockstitch revision.
 
 The editor uses the real project library. It saves after 1.5 seconds of
 inactivity and flushes pending edits when you close the project or quit.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
-directory to isolate the library. Close the project in Qt before opening it.
+directory to isolate the library.
 
 ## Project library
 
@@ -52,8 +52,7 @@ cargo build --locked
 cargo run --locked -p blockloom-hub
 ```
 
-The Hub uses the same project list, editor installations and backups as the
-Qt Hub. Open uses the assigned editor, then the default installation if the
+Open uses the assigned editor, then the default installation if the
 project has no assignment. With neither, it starts the adjacent GPUI editor.
 New project opens the creation form in that editor. Editor and backups lets
 you change the assigned editor or restore a backup. Installations manages
@@ -494,9 +493,8 @@ the palette before a drag or edited on the canvas afterward.
 In Data, make a variable, list or dictionary for the current actor or
 share it with every actor. Use the checkboxes to show collection cards.
 
-Run `node export-palette.mjs` from this directory after changing the
-groups, defaults, input rows or sensing labels in `Blocks.qml`. Commit
-the refreshed `src/palette.json`. Update help and search terms in
+Edit groups, defaults, input rows and sensing labels directly in
+`src/palette.json`. Update help and search terms in
 `src/palette/guide.txt` and exact requests in `src/palette/goals.rs`.
 The Rust vocabulary supplies the 3D restrictions.
 Run `node check-blockwork-parity.mjs /path/to/Blockwork` to compare the

@@ -1,5 +1,5 @@
 //! Blockloom's backend: the project document, every command the editor issues,
-//! and the game runtime's leash. It has no dependency on Qt, so the editor
+//! and the game runtime's leash. The editor
 //! window and the shell host the same code.
 
 pub mod attach;
@@ -49,7 +49,7 @@ pub enum Event {
 }
 
 /// Where the backend publishes [`Event`]s. The host supplies the sink: the
-/// editor forwards them to QML.
+/// editor forwards them to the UI.
 #[derive(Clone)]
 pub struct AppHandle {
     #[cfg(target_os = "linux")]

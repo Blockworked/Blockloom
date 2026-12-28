@@ -97,9 +97,9 @@ don't need one.
 Routes run on the biggest static Plane in 3D. In 2D they run on the biggest
 static rectangle most other solids stand on, which can be a trigger so nobody
 bumps into it, or on open space around every wall when there is none. Routes keep
-**Walker radius** (Scene settings, Navigation) off walls. Set it to about half
-the width of what walks: 0.4 suits a person in metres, and a 2D game wants
-pixels.
+the scene's walker radius off walls. The editor has no field for it: set
+`agent_radius` with `set-navigation` in the shell or MCP, to about half the
+width of what walks. 0.4 suits a person in metres, and a 2D game wants pixels.
 
 A character with a Character controller walks through it, so walls, slopes and
 closed doors stop it, and a Character motor moves it at its own acceleration

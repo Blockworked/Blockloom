@@ -1,4 +1,4 @@
-//! Manage packages in the open project through the same transactions as Qt.
+//! Manage packages in the open project through backend transactions.
 mod board;
 mod create;
 mod dock;

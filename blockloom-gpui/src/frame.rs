@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px, size,
 };
 
-/// Room for the shadow around a restored window (Main.qml `shadowPadding`).
+/// Room for the shadow around a restored window.
 pub const SHADOW: f32 = 18.0;
 const RADIUS: f32 = 10.0;
 /// Resize grips reach this far into the frame.
@@ -106,7 +106,7 @@ pub fn frame(content: AnyElement, kit: &Kit, window: &mut Window) -> AnyElement 
             }])
         })
         .child(content)
-        // Main.qml draws the outline over the page rather than around it.
+        // Draw the outline over the page rather than around it.
         .when(restored, |d| {
             d.child(
                 div()
@@ -231,12 +231,12 @@ fn logo_at(pixels: u32) -> Arc<Image> {
     })
 }
 
-/// Minimize, maximize or restore, and close (WindowControls.qml).
+/// Minimize, maximize or restore, and close.
 pub fn window_buttons(kit: &Kit, window: &Window) -> AnyElement {
     let maximized = window.is_maximized();
     let hover = kit.c("hover");
     let button = |id: &'static str, name: &'static str, close: bool, area| {
-        // WindowControls.qml's labels, read out by screen readers.
+        // Screen reader labels.
         let label = match id {
             "minimize" => "Minimize",
             "close" => "Close",
@@ -383,7 +383,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grips_match_the_qt_frame() {
+    fn grips_follow_the_window_frame() {
         let window = size(px(1000.0), px(800.0));
         let inset = px(SHADOW);
         let at = |x: f32, y: f32| resize_edge(point(px(x), px(y)), window, inset);

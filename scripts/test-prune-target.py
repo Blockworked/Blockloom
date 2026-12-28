@@ -120,8 +120,8 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(web.exists())
         self.assertFalse(cache.exists())
 
-    def test_preview_keeps_resource_manifests(self):
-        manifest = self.write(self.profile / "build/qt/out/module.qrc")
+    def test_keep_profile_preserves_build_outputs(self):
+        manifest = self.write(self.profile / "build/editor/out/icons.json")
         output = self.prune(1, keep_profiles=["release"])
         self.assertTrue(manifest.exists())
         self.assertIn("protected outputs", output)

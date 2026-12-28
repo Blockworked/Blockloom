@@ -1,4 +1,4 @@
-//! Match the Qt state editor's compact transition syntax.
+//! Parse compact state transitions.
 use blockloom_core::animation::{Compare, Transition, TransitionWhen};
 
 const SIGNS: [(&str, Compare); 7] = [

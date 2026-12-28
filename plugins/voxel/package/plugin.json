@@ -17,10 +17,7 @@
     }
   },
   "editor": {
-    "preview": true,
-    "modules": [
-      "editor/BlockTypes.qml"
-    ]
+    "preview": true
   },
   "contributions": [
     "schemas/voxel.json"
@@ -28,7 +25,6 @@
   "capabilities": [
     "native-execution",
     "project-storage",
-    "gpu-compute",
-    "trusted-editor"
+    "gpu-compute"
   ]
 }
