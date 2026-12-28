@@ -92,6 +92,8 @@ class ExportPlatformTests(unittest.TestCase):
         log = ("ld.lld --verbose /cache/old/libc++.a\nld.lld -o out /cache/1/Scrt1.o "
                "/cache/2/libc++.a -L/\n")
         self.assertEqual(sorted(cross_tools.linked_files(log)), ["libc++.a", "scrt1.o"])
+        lines = b'"-L"\n"D:\\ssl\\out\\build\\"\r\n"-o"\n"D:\\a b\\x.so"'
+        self.assertEqual(cross_tools.without_closing_backslashes(lines), lines.replace(b'build\\"', b'build"'))
 
     @unittest.skipIf(os.name == "nt", "a shell stands in for Zig")
     def test_launchers_run_zig_for_the_target(self):

@@ -107,6 +107,14 @@ pub fn capture(root: &Path, platform: Option<&Platform>) -> Result<Kit, String> 
         let triple = &platform.manifest.rust_target;
         let native = root.join(NATIVE_DIR);
         let mut flags = platform.link_args();
+        // These come after Cargo's own linker setting, which the build tools may need.
+        let linker = format!(
+            "CARGO_TARGET_{}_LINKER",
+            triple.to_uppercase().replace('-', "_")
+        );
+        if std::env::var_os(linker).is_some() {
+            flags.retain(|flag| !flag.starts_with("-Clinker="));
+        }
         flags.push(format!("-Lnative={}", native.display()));
         if let Ok(bytes) = std::fs::read(native.join(NATIVE_FLAGS)) {
             let own: Vec<String> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -218,6 +226,11 @@ fn own_args(words: Vec<String>, platform: Option<&Platform>) -> Vec<String> {
     while let Some(word) = words.next() {
         if word == "--target" {
             words.next();
+        } else if word == "-C" {
+            let value = words.next().unwrap_or_default();
+            if !value.starts_with("linker=") {
+                kept.extend([word, value]);
+            }
         } else if !added.contains(&word) {
             kept.push(word);
         }
@@ -674,6 +687,11 @@ fn clean(words: &[String], keep_externs: bool, root: &Path) -> Vec<String> {
         if dropped.iter().any(|p| word.starts_with(p)) || word.ends_with(".rs") {
             continue;
         }
+        // rustc hands its linker a folder's closing backslash as an escaped quote.
+        let word = match word.strip_prefix("native=") {
+            Some(_) => word.trim_end_matches('\\'),
+            None => word,
+        };
         out.push(hide_root(word, root));
     }
     out
@@ -1319,6 +1337,7 @@ dormant = []
              --error-format=json --json=artifacts --crate-type lib --emit=dep-info,metadata,link \
              -C opt-level=3 -C embed-bitcode=no -C metadata=abc -C extra-filename=-abc \
              --out-dir /kit/target/debug/deps -L dependency=/kit/target/debug/deps \
+             -L native=/kit/target/build/ssl\\ \
              --extern bevy=/kit/target/debug/deps/libbevy-1.rlib --cfg feature=\"x\" -Cincremental=/tmp"
             .split_whitespace()
             .map(String::from)
@@ -1331,7 +1350,9 @@ dormant = []
                 "-C",
                 "embed-bitcode=no",
                 "-L",
-                "dependency={kit}/target/debug/deps"
+                "dependency={kit}/target/debug/deps",
+                "-L",
+                "native={kit}/target/build/ssl"
             ]
         );
         assert!(
