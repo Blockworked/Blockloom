@@ -1095,7 +1095,7 @@ pub static VERBS: &[VerbSpec] = &[
         category: "actors",
         section: "Jobs",
         purpose: "Asks for a free Job spot with this job and waits until I have one or time is up: job spot of myself is then its id, or empty. Only one actor has a spot at a time. The highest priority goes first, then whoever asked first; nobody is pushed off a spot. I let go of any other job I have.",
-        icon: "clipboard-list",
+        icon: "hammer",
         args: &[
             VerbArg {
                 name: "job",
@@ -1115,7 +1115,7 @@ pub static VERBS: &[VerbSpec] = &[
         category: "actors",
         section: "Jobs",
         purpose: "Gives up an actor's Job spot, or its place in the queue, without finishing. A finish that comes later from that turn doesn't count.",
-        icon: "clipboard-x",
+        icon: "log-out",
         args: &[ACTOR],
         shape: Shape::Statement,
     },
@@ -1125,7 +1125,7 @@ pub static VERBS: &[VerbSpec] = &[
         category: "actors",
         section: "Jobs",
         purpose: "Finishes the job I have and frees its spot, once: ask did my last finish count next. It counts only while the claim is still mine. Keep my claim in a variable when you start and give it here if something could take the job away meanwhile; empty is whatever claim I have now.",
-        icon: "clipboard-check",
+        icon: "check",
         args: &[VerbArg {
             name: "claim",
             ty: ArgType::Text,
@@ -1141,7 +1141,7 @@ pub static VERBS: &[VerbSpec] = &[
         category: "actors",
         section: "Jobs",
         purpose: "Whether my latest finish my job was accepted. Give the reward only when it was.",
-        icon: "clipboard-check",
+        icon: "check",
         args: &[],
         shape: Shape::Reporter {
             returns: Returns::Bool,
@@ -1154,7 +1154,7 @@ pub static VERBS: &[VerbSpec] = &[
         category: "actors",
         section: "Jobs",
         purpose: "Whether I am not waiting for a Job spot right now.",
-        icon: "clipboard-list",
+        icon: "hammer",
         args: &[],
         shape: Shape::Reporter {
             returns: Returns::Bool,
@@ -1180,7 +1180,7 @@ pub static VERBS: &[VerbSpec] = &[
         category: "actors",
         section: "Jobs",
         purpose: "The claim I have my Job spot under, or empty. Each turn at a spot has its own.",
-        icon: "ticket",
+        icon: "hash",
         args: &[],
         shape: Shape::Reporter {
             returns: Returns::Text,

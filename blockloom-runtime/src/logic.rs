@@ -1639,6 +1639,124 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A block that waits for its answer holds the strand for as many ticks
+    /// compiled as it does in the VM.
+    #[test]
+    fn a_waiting_verb_holds_its_strand_the_same_compiled() {
+        use blockloom_core::ai::approach::{ApproachSense, Arrival};
+        if blockloom_core::script::toolchain_version().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "blockloom-native-waits-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        blockloom_core::init();
+        let mut project = Project::starter("Native waits", Mode::TwoD);
+        project.actors.clear();
+        let mut actor = Actor::new(
+            "Walker",
+            Visual::Circle {
+                color: "#fff".to_string(),
+                radius: 1.0,
+            },
+        );
+        actor.id = "a1".to_string();
+        actor.graph.push_strand(Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(K::WhenStarted),
+                Instruction::new(K::Verb {
+                    verb: "approach".to_string(),
+                    args: vec![Value::text("Walker")],
+                }),
+                Instruction::new(K::Say {
+                    text: Value::op(
+                        Op::from_name(blockloom_core::verbs::OPERATOR),
+                        vec![Value::text("approach_result")],
+                    ),
+                }),
+            ],
+        ));
+        project.actors.push(actor);
+        let publish = |state: Option<Arrival>| {
+            let mut actors = sense::IdMap::default();
+            actors.insert(
+                "a1".to_string(),
+                sense::ActorSense {
+                    name: "Walker".to_string(),
+                    ..Default::default()
+                },
+            );
+            sense::publish(sense::Sensors {
+                actors,
+                ..Default::default()
+            });
+            sense::update_npcs(|npcs| {
+                npcs.approaches.extend(state.map(|state| {
+                    let target = "a1".to_string();
+                    ("a1".to_string(), ApproachSense { target, state })
+                }));
+            });
+        };
+        // What the world would say after each tick.
+        let tape = [
+            None,
+            Some(Arrival::Walking),
+            Some(Arrival::Walking),
+            Some(Arrival::NoRoute),
+            Some(Arrival::NoRoute),
+        ];
+        let mut vm = blockloom_core::vm::Vm::new();
+        vm.load(&project);
+        vm.fire(Event::Started);
+        let expected: Vec<Vec<Effect>> = tape
+            .iter()
+            .enumerate()
+            .map(|(i, state)| {
+                publish(*state);
+                let mut effects = Vec::new();
+                vm.tick_at(i as f64 / 60.0, i as f64 / 60.0, &mut effects);
+                effects
+            })
+            .collect();
+        assert!(matches!(&expected[0][..], [Effect::Verb { verb, .. }] if verb == "approach"));
+        assert!(expected[1].is_empty() && expected[2].is_empty());
+        assert!(
+            matches!(&expected[3][..], [Effect::Say { text, .. }] if text == "no route"),
+            "{expected:?}"
+        );
+
+        codegen::compile_for(&project, &root, None).unwrap();
+        let mut logic = LoadedLogic::load(&root).unwrap();
+        logic.fire(Event::Started, &project);
+        for (i, state) in tape.iter().enumerate() {
+            publish(*state);
+            let (variables, lists, dicts) =
+                (Variables::default(), Lists::default(), Dicts::default());
+            variables.load(&project);
+            lists.load(&project);
+            dicts.load(&project);
+            let (mut effects, mut messages) = (Vec::new(), Vec::new());
+            logic.tick(
+                i as f64 / 60.0,
+                i as f64 / 60.0,
+                variables,
+                lists,
+                dicts,
+                &mut effects,
+                &mut messages,
+            );
+            assert_eq!(effects, expected[i], "tick {i}");
+        }
+        drop(logic);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn plugin_blocks_run_through_the_player_boundary() {
         if blockloom_core::script::toolchain_version().is_err() {

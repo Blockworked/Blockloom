@@ -67,8 +67,8 @@ impl Inspector {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use super::of;
+    use serde_json::{Value, json};
 
     #[test]
     fn rows_belong_to_the_selected_actor_only() {
