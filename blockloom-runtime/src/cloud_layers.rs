@@ -122,7 +122,7 @@ pub fn register(app: &mut App) {
         .unwrap()
         .init_resource::<LayerBuffer>()
         .init_gpu_resource::<SpecializedRenderPipelines<LayerPipeline>>()
-        .add_systems(RenderStartup, init)
+        .add_systems(RenderStartup, init.run_if(crate::passes::can_load_depth))
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
         .add_systems(
             Core3d,

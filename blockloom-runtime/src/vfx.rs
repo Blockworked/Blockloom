@@ -26,7 +26,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::ShaderType;
-use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::storage::ShaderBuffer;
 use bevy::sprite_render::{Material2dPlugin, MeshMaterial2d};
 use blockloom_core::material::ParticleSpec;
@@ -328,13 +328,11 @@ impl Draws {
     }
 }
 
-/// Where the GPU sim can run.
-fn gpu_ready(device: Option<&RenderDevice>) -> bool {
-    device.is_some_and(|device| {
-        let limits = device.limits();
-        limits.max_compute_workgroup_size_x >= 64
-            && limits.max_storage_buffers_per_shader_stage >= 5
-    })
+/// The simulation dispatches 64 lanes and binds five storage buffers.
+fn supports_sim(limits: &wgpu::Limits) -> bool {
+    limits.max_compute_workgroup_size_x >= 64
+        && limits.max_compute_invocations_per_workgroup >= 64
+        && limits.max_storage_buffers_per_shader_stage >= 5
 }
 
 #[derive(SystemParam)]
@@ -343,6 +341,7 @@ struct DrawAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<ParticleMaterial>>,
     server: Res<'w, AssetServer>,
+    adapter: Option<Res<'w, RenderAdapterInfo>>,
     device: Option<Res<'w, RenderDevice>>,
 }
 
@@ -385,8 +384,16 @@ fn step_emitters(
                 .and_then(|editor| editor.selected.clone())
         })
         .flatten();
-    let gpu_ok =
-        mode.is_3d() && gpu_ready(assets.device.as_deref()) && !engine.project.world.vfx.cpu_only;
+    let gpu_ok = mode.is_3d()
+        && !engine.project.world.vfx.cpu_only
+        && assets
+            .adapter
+            .as_ref()
+            .is_some_and(|info| crate::passes::depth_loads(info.backend))
+        && assets
+            .device
+            .as_ref()
+            .is_some_and(|device| supports_sim(&device.limits()));
     let authored_budget = engine.project.world.vfx.budget;
     let budget = around
         .scaling
@@ -1282,6 +1289,22 @@ fn sim_params(spec: &ParticleSpec, input: SimInput) -> SimParams {
 mod tests {
     use super::*;
     use crate::engine::InsertEngine;
+
+    #[test]
+    fn a_four_buffer_gpu_uses_the_cpu_pool_even_with_compute() {
+        let mut limits = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 4,
+            ..default()
+        };
+        assert!(!supports_sim(&limits));
+        limits.max_storage_buffers_per_shader_stage = 5;
+        assert!(supports_sim(&limits));
+        limits.max_compute_workgroup_size_x = 32;
+        assert!(!supports_sim(&limits));
+        limits.max_compute_workgroup_size_x = 64;
+        limits.max_compute_invocations_per_workgroup = 32;
+        assert!(!supports_sim(&limits));
+    }
 
     #[test]
     fn local_density_resizes_cpu_pools_and_enforces_the_total_allocation() {

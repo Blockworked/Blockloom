@@ -1,5 +1,5 @@
 //! Local Google Play phone listing. Keep editable artwork outside the rebuilt release.
-use super::{adb_binary, capture_screen, validate_application_id};
+use super::{AdbCommand, adb_binary, capture_screen, validate_application_id};
 use image::{ColorType, ImageFormat};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -98,7 +98,7 @@ impl Listing {
         let focused = || {
             let output = crate::process::background_command(&adb)
                 .args(["-s", serial, "shell", "dumpsys", "window"])
-                .output()
+                .adb_output(10)
                 .map_err(|e| e.to_string())?;
             if !output.status.success()
                 || !in_front(&String::from_utf8_lossy(&output.stdout), &self.app)

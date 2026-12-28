@@ -1,0 +1,48 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -620,8 +620,18 @@
+     driver_version.parse::<u32>().ok()
+ }
+ 
+-/// Returns true if storage buffers are unsupported on this platform or false
+-/// if they are supported.
++// Lighting needs three slots, the model one and instanced materials two.
++// Keep the device limit intact for compute and material-specific layouts.
++fn mesh_storage_slots(limits: &WgpuLimits) -> u32 {
++    let slots = limits.max_storage_buffers_per_shader_stage;
++    if cfg!(target_os = "android") && slots < 6 {
++        0
++    } else {
++        slots
++    }
++}
++
++/// Whether mesh data needs the uniform buffer path.
+ pub fn storage_buffers_are_unsupported(limits: &WgpuLimits) -> bool {
+-    limits.max_storage_buffers_per_shader_stage == 0
+-}
++    mesh_storage_slots(limits) == 0
++}
+--- a/src/renderer/render_device.rs
++++ b/src/renderer/render_device.rs
+@@ -299,7 +299,7 @@
+         &self,
+         buffers_per_shader_stage: u32,
+     ) -> BufferBindingType {
+-        if self.limits().max_storage_buffers_per_shader_stage >= buffers_per_shader_stage {
++        if crate::mesh_storage_slots(&self.limits()) >= buffers_per_shader_stage {
+             BufferBindingType::Storage { read_only: true }
+         } else {
+             BufferBindingType::Uniform
+--- a/src/render_resource/pipeline_cache.rs
++++ b/src/render_resource/pipeline_cache.rs
+@@ -258,8 +258,7 @@
+             global_shader_defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
+         }
+ 
+-        let available_storage_buffer_bindings =
+-            device.limits().max_storage_buffers_per_shader_stage;
++        let available_storage_buffer_bindings = crate::mesh_storage_slots(&device.limits());
+         global_shader_defs.push(ShaderDefVal::UInt(
+             "AVAILABLE_STORAGE_BUFFER_BINDINGS".into(),
+             available_storage_buffer_bindings,

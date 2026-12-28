@@ -1,0 +1,40 @@
+--- a/src/render/shadow_sampling.wesl
++++ b/src/render/shadow_sampling.wesl
+@@ -31,7 +31,7 @@
+     depth: f32,
+     array_index: i32,
+ ) -> vec2<f32> {
+-    @if(WEBGL2) {
++    @if(WEBGL2 || ANDROID_GLES) {
+     // Make sure that the WebGL 2 compiler doesn't see `sampled_depth` sampled
+     // with different samplers, or it'll blow up.
+     return vec2(0.0);
+@@ -340,7 +340,7 @@
+     depth: f32,
+     light_id: u32,
+ ) -> vec2<f32> {
+-    @if(WEBGL2) {
++    @if(WEBGL2 || ANDROID_GLES) {
+     // Make sure that the WebGL 2 compiler doesn't see `sampled_depth` sampled
+     // with different samplers, or it'll blow up.
+     return vec2(0.0);
+--- a/src/transmission.wesl
++++ b/src/transmission.wesl
+@@ -80,7 +80,7 @@
+         0.0
+     );
+ 
+-    @if(DEPTH_PREPASS && !WEBGL2)
++    @if(DEPTH_PREPASS && !WEBGL2 && !ANDROID_GLES)
+     // Use depth prepass data to reject values that are in front of the current fragment
+     if prepass_utils::prepass_depth(vec4<f32>(offset_position * view_bindings::view.viewport.zw, 0.0, 0.0), 0u) > frag_coord.z {
+         background_color.a = 0.0;
+@@ -176,7 +176,7 @@
+             0.0
+         );
+ 
+-        @if(DEPTH_PREPASS && !WEBGL2)
++        @if(DEPTH_PREPASS && !WEBGL2 && !ANDROID_GLES)
+         // Use depth prepass data to reject values that are in front of the current fragment
+         if prepass_utils::prepass_depth(vec4<f32>(modified_offset_position * view_bindings::view.viewport.zw, 0.0, 0.0), 0u) > frag_coord.z {
+             sample = vec4<f32>(0.0);

@@ -1,0 +1,95 @@
+--- a/src/render/light.rs
++++ b/src/render/light.rs
+@@ -1179,7 +1179,11 @@
+         not(target_arch = "wasm32"),
+         feature = "webgpu"
+     ))]
+-    let max_texture_cubes = max_texture_array_layers / 6;
++    let max_texture_cubes = if render_device.supports_cube_arrays() {
++        max_texture_array_layers / 6
++    } else {
++        1
++    };
+     #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+     let max_texture_array_layers = 1;
+     #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+@@ -1519,22 +1523,11 @@
+             .create_view(&TextureViewDescriptor {
+                 label: Some("point_light_shadow_map_array_texture_view"),
+                 format: None,
+-                // NOTE: iOS Simulator is missing CubeArray support so we use Cube instead.
+-                // See https://github.com/bevyengine/bevy/pull/12052 - remove if support is added.
+-                #[cfg(all(
+-                    not(target_abi = "sim"),
+-                    any(
+-                        not(feature = "webgl"),
+-                        not(target_arch = "wasm32"),
+-                        feature = "webgpu"
+-                    )
+-                ))]
+-                dimension: Some(TextureViewDimension::CubeArray),
+-                #[cfg(any(
+-                    target_abi = "sim",
+-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
+-                ))]
+-                dimension: Some(TextureViewDimension::Cube),
++                dimension: Some(if render_device.supports_cube_arrays() {
++                    TextureViewDimension::CubeArray
++                } else {
++                    TextureViewDimension::Cube
++                }),
+                 usage: None,
+                 aspect: TextureAspect::DepthOnly,
+                 base_mip_level: 0,
+--- a/src/render/mesh_view_bindings.rs
++++ b/src/render/mesh_view_bindings.rs
+@@ -257,6 +257,7 @@
+         irradiance_volume_entries,
+         clustered_decal_entries,
+         is_oit_supported,
++        cube_arrays,
+     }: &MeshPipelineViewLayoutParams,
+ ) -> [Vec<BindGroupLayoutEntry>; 2] {
+     let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
+@@ -272,20 +273,11 @@
+             // Point Shadow Texture Cube Array
+             (
+                 2,
+-                #[cfg(all(
+-                    not(target_abi = "sim"),
+-                    any(
+-                        not(feature = "webgl"),
+-                        not(target_arch = "wasm32"),
+-                        feature = "webgpu"
+-                    )
+-                ))]
+-                texture_cube_array(TextureSampleType::Depth),
+-                #[cfg(any(
+-                    target_abi = "sim",
+-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
+-                ))]
+-                texture_cube(TextureSampleType::Depth),
++                if cube_arrays {
++                    texture_cube_array(TextureSampleType::Depth)
++                } else {
++                    texture_cube(TextureSampleType::Depth)
++                },
+             ),
+             // Point Shadow Texture Array Comparison Sampler
+             (3, sampler(SamplerBindingType::Comparison)),
+@@ -569,6 +561,7 @@
+     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
+     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
+     is_oit_supported: bool,
++    cube_arrays: bool,
+ }
+ 
+ /// Stores the view layouts entries for creating bind group layouts of pipeline keys.
+@@ -589,6 +582,7 @@
+ 
+     let res = MeshPipelineViewLayouts {
+         params: Arc::new(MeshPipelineViewLayoutParams {
++            cube_arrays: render_device.supports_cube_arrays(),
+             clustered_forward_buffer_binding_type,
+             visibility_ranges_buffer_binding_type,
+             environment_map_entries: environment_map::get_bind_group_layout_entries(

@@ -264,6 +264,7 @@ impl Default for SmokeLog {
 
 pub fn register(app: &mut App) {
     app.init_resource::<Background>()
+        .add_systems(Last, single_sample_gles)
         .add_systems(PreUpdate, suspend_session);
     app.init_resource::<AutoPaused>()
         .init_resource::<SmokeLog>()
@@ -290,6 +291,18 @@ pub fn register(app: &mut App) {
         app.init_resource::<HeadsetFocus>()
             .add_oxr_event_handler(note_focus)
             .add_systems(Update, pause_unworn);
+    }
+}
+
+// The Android 10 GLES translator rejects multisample texture storage.
+fn single_sample_gles(
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
+    mut cameras: Query<&mut Msaa, Changed<Msaa>>,
+) {
+    if adapter.backend == wgpu::Backend::Gl {
+        for mut msaa in &mut cameras {
+            msaa.set_if_neq(Msaa::Off);
+        }
     }
 }
 

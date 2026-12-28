@@ -1,0 +1,90 @@
+--- a/src/view/window/mod.rs
++++ b/src/view/window/mod.rs
+@@ -75,8 +75,7 @@
+     pub swap_chain_texture_view: Option<TextureView>,
+     pub swap_chain_texture: Option<SurfaceTexture>,
+     pub swap_chain_texture_format: Option<TextureFormat>,
+-    /// This is an srgb view of [`ExtractedWindow::swap_chain_texture_format`]
+-    /// so that in shaders we are always in linear space.
++    /// The sRGB view if supported, otherwise the surface format.
+     pub swap_chain_texture_view_format: Option<TextureFormat>,
+     pub size_changed: bool,
+     pub present_mode_changed: bool,
+@@ -89,8 +88,14 @@
+ }
+ 
+ impl ExtractedWindow {
+-    fn set_swapchain_texture(&mut self, frame: wgpu::SurfaceTexture) {
+-        self.swap_chain_texture_view_format = Some(frame.texture.format().add_srgb_suffix());
++    fn set_swapchain_texture(
++        &mut self,
++        frame: wgpu::SurfaceTexture,
++        view_format: Option<TextureFormat>,
++    ) {
++        // Downlevel GLES surfaces may only allow the swapchain's own format.
++        self.swap_chain_texture_view_format =
++            Some(view_format.unwrap_or_else(|| frame.texture.format()));
+         let texture_view_descriptor = TextureViewDescriptor {
+             format: self.swap_chain_texture_view_format,
+             ..default()
+@@ -315,7 +320,7 @@
+         match surface.get_current_texture() {
+             wgpu::CurrentSurfaceTexture::Success(surface_texture)
+             | wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => {
+-                window.set_swapchain_texture(surface_texture);
++                window.set_swapchain_texture(surface_texture, surface_data.texture_view_format);
+             }
+             #[cfg(target_os = "linux")]
+             wgpu::CurrentSurfaceTexture::Timeout if may_erroneously_timeout() => {
+@@ -338,7 +343,7 @@
+                         continue;
+                     }
+                 };
+-                window.set_swapchain_texture(frame);
++                window.set_swapchain_texture(frame, surface_data.texture_view_format);
+             }
+             wgpu::CurrentSurfaceTexture::Occluded => {}
+             other => {
+@@ -411,7 +416,12 @@
+                 }
+             }
+ 
+-            let texture_view_format = if !format.is_srgb() {
++            let texture_view_format = if !format.is_srgb()
++                && render_adapter
++                    .get_downlevel_capabilities()
++                    .flags
++                    .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
++            {
+                 Some(format.add_srgb_suffix())
+             } else {
+                 None
+--- a/src/view/mod.rs
++++ b/src/view/mod.rs
+@@ -1413,6 +1413,7 @@
+ 
+ pub fn prepare_view_targets(
+     mut commands: Commands,
++    render_adapter: Res<crate::renderer::RenderAdapter>,
+     clear_color_global: Res<ClearColor>,
+     render_device: Res<RenderDevice>,
+     mut texture_cache: ResMut<TextureCache>,
+@@ -1429,6 +1430,10 @@
+     mut main_texture_atomics: Local<HashMap<MainTextureKey, Weak<AtomicUsize>>>,
+ ) {
+     main_texture_atomics.retain(|_, weak| weak.strong_count() > 0);
++    let alternate_views = render_adapter
++        .get_downlevel_capabilities()
++        .flags
++        .contains(wgpu::DownlevelFlags::VIEW_FORMATS);
+ 
+     let mut textures = <HashMap<_, _>>::default();
+     let mut stereo = None;
+@@ -1481,6 +1486,7 @@
+                 format: main_texture_format,
+                 usage: texture_usage.0,
+                 view_formats: match main_texture_format {
++                    _ if !alternate_views => &[],
+                     TextureFormat::Bgra8Unorm => &[TextureFormat::Bgra8UnormSrgb],
+                     TextureFormat::Rgba8Unorm => &[TextureFormat::Rgba8UnormSrgb],
+                     _ => &[],

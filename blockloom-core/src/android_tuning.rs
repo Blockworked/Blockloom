@@ -10,9 +10,13 @@ use std::process::Child;
 use std::sync::Mutex;
 
 /// The GPU modes the emulator's `-gpu` flag takes that Blockloom allows.
-const GPU_MODES: [&str; 5] = [
+const GPU_MODES: [&str; 9] = [
     "host",
     "auto",
+    "software",
+    "lavapipe",
+    "swiftshader",
+    "swangle",
     "angle_indirect",
     "swangle_indirect",
     "swiftshader_indirect",
@@ -87,13 +91,30 @@ pub fn tune(
     }
 }
 
-/// Reads `key=value` out of an AVD `config.ini`.
-pub fn ini_number(config: &str, key: &str) -> Option<u32> {
+fn ini_value<'a>(config: &'a str, key: &str) -> Option<&'a str> {
     config
         .lines()
         .filter_map(|line| line.split_once('='))
         .find(|(name, _)| name.trim() == key)
-        .and_then(|(_, value)| value.trim().parse().ok())
+        .map(|(_, value)| value.trim())
+}
+
+/// Reads `key=value` out of an AVD `config.ini`.
+pub fn ini_number(config: &str, key: &str) -> Option<u32> {
+    ini_value(config, key)?.parse().ok()
+}
+
+fn avd_gpu(config: &str, requested: Option<&str>) -> String {
+    // The API 29 emulator needs GLES 3.1. Its direct SwiftShader driver only offers 3.0.
+    if requested.is_none_or(|s| s.trim().is_empty())
+        && ini_value(config, "image.sysdir.1").is_some_and(|path| {
+            let mut parts = path.trim_end_matches(['/', '\\']).split(['/', '\\']);
+            parts.next_back() == Some("x86_64") && parts.any(|p| p == "android-29")
+        })
+    {
+        return "swangle".into();
+    }
+    gpu_mode(requested)
 }
 
 /// Follow the emulator's environment overrides, including isolated test homes.
@@ -119,7 +140,10 @@ pub fn tuning_for(avd: &str) -> Tuning {
     let config = std::fs::read_to_string(avd_dir().join(format!("{avd}.avd")).join("config.ini"))
         .unwrap_or_default();
     tune(
-        gpu_mode(std::env::var("BLOCKLOOM_EMULATOR_GPU").ok().as_deref()),
+        avd_gpu(
+            &config,
+            std::env::var("BLOCKLOOM_EMULATOR_GPU").ok().as_deref(),
+        ),
         ini_number(&config, "hw.cpu.ncore"),
         ini_number(&config, "hw.ramSize"),
         std::thread::available_parallelism().map_or(4, |n| n.get() as u32),
@@ -339,9 +363,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_android_10_emulator_defaults_to_angle() {
+        let config = "image.sysdir.1 = system-images/android-29/google_apis/x86_64/";
+        assert_eq!(avd_gpu(config, None), "swangle");
+        assert_eq!(avd_gpu(&config.replace('/', "\\"), None), "swangle");
+        assert_eq!(avd_gpu(config, Some("host")), "host");
+        for other in [
+            config.replace("29", "35"),
+            config.replace("x86_64", "arm64-v8a"),
+        ] {
+            assert_eq!(avd_gpu(&other, None), "host");
+        }
+    }
+
+    #[test]
     fn the_gpu_defaults_to_host_and_refuses_unknown_modes() {
         assert_eq!(gpu_mode(None), "host");
         assert_eq!(gpu_mode(Some(" Auto ")), "auto");
+        for mode in ["software", "swangle", "swiftshader", "lavapipe"] {
+            assert_eq!(gpu_mode(Some(mode)), mode);
+        }
         assert_eq!(
             gpu_mode(Some("swiftshader_indirect")),
             "swiftshader_indirect"

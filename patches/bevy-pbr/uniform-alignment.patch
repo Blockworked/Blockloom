@@ -1,0 +1,29 @@
+--- a/src/contact_shadows.rs
++++ b/src/contact_shadows.rs
+@@ -63,7 +63,7 @@
+     pub linear_steps: u32,
+     pub thickness: f32,
+     pub length: f32,
+-    #[cfg(feature = "webgl")]
++    #[cfg(any(feature = "webgl", target_os = "android"))]
+     pub _padding: f32,
+ }
+ 
+@@ -73,7 +73,7 @@
+             linear_steps: settings.linear_steps,
+             thickness: settings.thickness,
+             length: settings.length,
+-            #[cfg(feature = "webgl")]
++            #[cfg(any(feature = "webgl", target_os = "android"))]
+             _padding: 0.0,
+         }
+     }
+--- a/src/render/mesh_view_types.wesl
++++ b/src/render/mesh_view_types.wesl
+@@ -207,5 +207,5 @@
+     thickness: f32,
+     length: f32,
+-    @if(SIXTEEN_BYTE_ALIGNMENT)
++    @if(SIXTEEN_BYTE_ALIGNMENT || ANDROID_UNIFORM_ALIGNMENT)
+     _padding: f32,
+ };

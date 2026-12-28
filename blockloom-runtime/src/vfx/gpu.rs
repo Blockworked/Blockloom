@@ -42,7 +42,10 @@ pub fn register_sim(app: &mut App, shader: Handle<Shader>) {
     render
         .insert_resource(SimShader(shader))
         .init_resource::<SimUniforms>()
-        .add_systems(RenderStartup, init_pipelines)
+        .add_systems(
+            RenderStartup,
+            init_pipelines.run_if(crate::passes::can_load_depth),
+        )
         .add_systems(Render, prepare_sims.in_set(RenderSystems::PrepareResources))
         .add_systems(
             Core3d,
@@ -131,9 +134,8 @@ fn init_pipelines(
     device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    // No compute on this device: the main world already put every emitter
-    // on the CPU pool (`VfxSupport`).
-    if device.limits().max_compute_workgroup_size_x == 0 {
+    // Creating an unsupported layout fails even when every emitter uses the CPU pool.
+    if !super::supports_sim(&device.limits()) {
         return;
     }
     let layout = |multisampled: bool| {

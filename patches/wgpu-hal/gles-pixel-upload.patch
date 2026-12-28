@@ -1,0 +1,48 @@
+--- a/src/gles/queue.rs
++++ b/src/gles/queue.rs
+@@ -774,15 +774,13 @@
+                 unsafe { gl.bind_texture(dst_target, Some(dst)) };
+                 unsafe { gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, row_texels as i32) };
+                 unsafe { gl.pixel_store_i32(glow::UNPACK_IMAGE_HEIGHT, column_texels as i32) };
+-                let mut unbind_unpack_buffer = false;
++                // A buffer barrier may have left a PBO bound. Client pixels
++                // must be read as a pointer, never an offset into that PBO.
++                unsafe { gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, src.raw) };
+                 if !dst_format.is_compressed() {
+                     let map_state;
+                     let unpack_data = match src.raw {
+-                        Some(buffer) => {
+-                            unsafe { gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(buffer)) };
+-                            unbind_unpack_buffer = true;
+-                            glow::PixelUnpackData::BufferOffset(copy.buffer_layout.offset as u32)
+-                        }
++                        Some(_) => glow::PixelUnpackData::BufferOffset(copy.buffer_layout.offset as u32),
+                         None => {
+                             map_state = lock(&src.map_state);
+                             let src_data = &map_state.data.as_ref().unwrap().as_slice()
+@@ -840,13 +838,9 @@
+ 
+                     let map_state;
+                     let unpack_data = match src.raw {
+-                        Some(buffer) => {
+-                            unsafe { gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(buffer)) };
+-                            unbind_unpack_buffer = true;
+-                            glow::CompressedPixelUnpackData::BufferRange(
+-                                offset..offset + bytes_in_upload,
+-                            )
+-                        }
++                        Some(_) => glow::CompressedPixelUnpackData::BufferRange(
++                            offset..offset + bytes_in_upload,
++                        ),
+                         None => {
+                             map_state = lock(&src.map_state);
+                             let src_data = &map_state.data.as_ref().unwrap().as_slice()
+@@ -885,7 +879,7 @@
+                         };
+                     }
+                 }
+-                if unbind_unpack_buffer {
++                if src.raw.is_some() {
+                     unsafe { gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None) };
+                 }
+             }

@@ -1,0 +1,98 @@
+--- a/src/upscaling/mod.rs
++++ b/src/upscaling/mod.rs
+@@ -1,12 +1,12 @@
+ use crate::blit::{BlitPipeline, BlitPipelineKey};
+ use bevy_app::prelude::*;
+-use bevy_camera::CameraOutputMode;
++use bevy_camera::{CameraOutputMode, NormalizedRenderTarget};
+ use bevy_ecs::prelude::*;
+ use bevy_render::{
+     camera::ExtractedCamera,
+     render_resource::*,
+     view::{ResolvedCompositingSpace, ViewTarget},
+-    Render, RenderApp, RenderStartup, RenderSystems,
++    GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
+ };
+ 
+ mod node;
+@@ -29,13 +29,17 @@
+                     .in_set(RenderSystems::Prepare)
+                     .ambiguous_with_all(),
+             );
++            render_app.init_gpu_resource::<SrgbBlits>();
+             render_app.add_systems(RenderStartup, clear_view_upscaling_pipelines);
+         }
+     }
+ }
+ 
+ #[derive(Component)]
+-pub struct ViewUpscalingPipeline(CachedRenderPipelineId, BlitPipelineKey);
++pub struct ViewUpscalingPipeline(CachedRenderPipelineId, BlitPipelineKey, bool);
++
++#[derive(Resource, Default)]
++struct SrgbBlits(bevy_platform::collections::HashMap<BlitPipelineKey, CachedRenderPipelineId>);
+ 
+ /// This is not required on first startup but is required during render recovery
+ fn clear_view_upscaling_pipelines(
+@@ -51,6 +55,7 @@
+     mut commands: Commands,
+     mut pipeline_cache: ResMut<PipelineCache>,
+     mut pipelines: ResMut<SpecializedRenderPipelines<BlitPipeline>>,
++    mut srgb_blits: ResMut<SrgbBlits>,
+     blit_pipeline: Res<BlitPipeline>,
+     view_targets: Query<(
+         Entity,
+@@ -96,8 +101,26 @@
+             source_space: ResolvedCompositingSpace::space(resolved_space),
+         };
+ 
+-        if maybe_pipeline.is_none_or(|ViewUpscalingPipeline(_, cached_key)| *cached_key != key) {
+-            let pipeline = pipelines.specialize(&pipeline_cache, &blit_pipeline, key);
++        // Some Android windows only expose unorm views. Encode the final
++        // window copy, leaving offscreen textures and HDR targets untouched.
++        let encode = cfg!(target_os = "android")
++            && matches!(target_format, TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm)
++            && matches!(
++                camera.and_then(|c| c.target.as_ref()),
++                Some(NormalizedRenderTarget::Window(_))
++            );
++        if maybe_pipeline.is_none_or(|cached| cached.1 != key || cached.2 != encode) {
++            let pipeline = if encode {
++                *srgb_blits.0.entry(key).or_insert_with(|| {
++                    let mut descriptor = blit_pipeline.specialize(key);
++                    if let Some(fragment) = descriptor.fragment.as_mut() {
++                        fragment.shader_defs.push("ENCODE_WINDOW_SRGB".into());
++                    }
++                    pipeline_cache.queue_render_pipeline(descriptor)
++                })
++            } else {
++                pipelines.specialize(&pipeline_cache, &blit_pipeline, key)
++            };
+ 
+             // Ensure the pipeline is loaded before continuing the frame to prevent frames without
+             // any GPU work submitted
+@@ -105,7 +128,7 @@
+ 
+             commands
+                 .entity(entity)
+-                .insert(ViewUpscalingPipeline(pipeline, key));
++                .insert(ViewUpscalingPipeline(pipeline, key, encode));
+         }
+     }
+ }
+--- a/src/blit/blit.wesl
++++ b/src/blit/blit.wesl
+@@ -1,4 +1,5 @@
+ import package::fullscreen_vertex_shader::FullscreenVertexOutput;
++@if(ENCODE_WINDOW_SRGB) import bevy_render::color_operations::linear_to_srgb;
+ @if(SRGB_TO_LINEAR) import bevy_render::color_operations::srgb_to_linear;
+ @if(OKLAB_TO_LINEAR) import bevy_render::color_operations::oklab_to_linear_rgb;
+ 
+@@ -12,5 +13,7 @@
+     color = vec4(srgb_to_linear(color.rgb), color.a);
+     @if(OKLAB_TO_LINEAR)
+     color = vec4(oklab_to_linear_rgb(color.rgb), color.a);
++    @if(ENCODE_WINDOW_SRGB)
++    color = vec4(linear_to_srgb(color.rgb), color.a);
+     return color;
+ }

@@ -294,12 +294,13 @@ pub fn run_process() {
 /// Called from the `bevy_main` entry, never from the binary.
 #[cfg(target_os = "android")]
 pub fn run_android() {
-    // winit forbids building its event loop twice in one process, so a
-    // second activity in a lingering process would panic with
-    // RecreationAttempt. Die instead; the relaunch then forks fresh.
+    // Android can start the replacement before destroying the old activity.
+    // Winit only allows one event loop per process.
     static ENTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if ENTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        std::process::exit(0);
+        // SAFETY: exit the process without running native destructors while
+        // the old game's threads are still calling into those libraries.
+        unsafe { libc::_exit(0) }
     }
     crate::android::install_panic_hook();
     // Forwards `log` records (wgpu, driver notes) into Bevy's tracing so

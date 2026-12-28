@@ -1,5 +1,7 @@
 //! Follow a device without clearing other apps' log buffers.
-use super::{ApkInstall, Logcat, adb_binary, install_apk, play, validate_application_id};
+use super::{
+    AdbCommand, ApkInstall, Logcat, adb_binary, install_apk, play, validate_application_id,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +44,7 @@ fn timestamp(stamp: &str) -> bool {
 pub(super) fn before_launch(adb: &Path, device: Option<&str>) -> String {
     let Ok(output) = command(adb, device)
         .args(["shell", "date", "+%s.%N"])
-        .output()
+        .adb_output(5)
     else {
         return String::new();
     };
@@ -77,7 +79,7 @@ fn dump(
         cmd.args(["-T", &cursor.since]);
     }
     let output = cmd
-        .output()
+        .adb_output(20)
         .map_err(|e| format!("Could not read logcat ({e}): check adb"))?;
     if !output.status.success() {
         return Err(format!(
@@ -85,11 +87,37 @@ fn dump(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    Ok(parse(
-        &String::from_utf8_lossy(&output.stdout),
-        cursor,
-        needle,
-    ))
+    let text = String::from_utf8_lossy(&output.stdout);
+    if let Some(pid) = pid {
+        check_renderer(&text, pid)?;
+    }
+    Ok(parse(&text, cursor, needle))
+}
+
+// A failed shader can leave the world blank while game logic keeps running.
+fn check_renderer(text: &str, pid: u32) -> Result<(), String> {
+    for line in text.lines() {
+        if !(line.contains("bevy_render::")
+            || line.contains("bevy-render/src/")
+            || line.contains("emuglGLESv2_enc:"))
+        {
+            continue;
+        }
+        for issue in [
+            "failed to create shader module",
+            "failed to process shader error",
+            "Caught rendering error",
+            "Caught DeviceLost error",
+            "GL error",
+        ] {
+            if line.contains(issue) {
+                return Err(format!(
+                    "Graphics error ({issue}): check the GPU and run adb logcat -d --pid={pid} on the selected device"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse(text: &str, cursor: &mut Cursor, needle: &str) -> Logcat {
@@ -150,10 +178,26 @@ pub struct Startup {
     pub later_frame: String,
 }
 
-fn game_pid(adb: &Path, device: Option<&str>, app: &str) -> Result<u32, String> {
+fn memory_kill(messages: &str, app: &str, expected_pid: Option<u32>) -> bool {
+    let prefix = format!("Kill '{app}' (");
+    messages.lines().any(|line| {
+        line.strip_prefix(&prefix)
+            .and_then(|tail| tail.split_once(')'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok())
+            .is_some_and(|pid| pid > 0 && expected_pid.is_none_or(|expected| expected == pid))
+    })
+}
+
+fn game_pid(
+    adb: &Path,
+    device: Option<&str>,
+    app: &str,
+    since: &str,
+    expected_pid: Option<u32>,
+) -> Result<u32, String> {
     let result = command(adb, device)
         .args(["shell", "pidof", "-s", app])
-        .output()
+        .adb_output(5)
         .map_err(|e| format!("Could not locate the game ({e}): check adb"))?;
     if result.status.success()
         && let Ok(pid) = String::from_utf8_lossy(&result.stdout)
@@ -163,24 +207,60 @@ fn game_pid(adb: &Path, device: Option<&str>, app: &str) -> Result<u32, String> 
     {
         return Ok(pid);
     }
+    // Android reports memory kills from a system process outside the game PID.
+    if let Ok(output) = command(adb, device)
+        .args([
+            "logcat",
+            "-d",
+            "-v",
+            "raw",
+            "-T",
+            since,
+            "-s",
+            "lowmemorykiller:I",
+        ])
+        .adb_output(20)
+        && output.status.success()
+        && memory_kill(&String::from_utf8_lossy(&output.stdout), app, expected_pid)
+    {
+        return Err(format!(
+            "Android closed {app} to free memory: close other apps or increase emulator RAM and retry"
+        ));
+    }
     Err(format!(
         "{app} stopped during startup: check android-logcat on the selected device"
     ))
 }
 
-fn frames(log: Logcat) -> Result<Option<(String, String)>, String> {
-    if !log.panics.is_empty() {
-        return Err(format!(
-            "The game crashed: check logcat\n{}",
-            log.panics.join("\n")
-        ));
+#[derive(Default)]
+struct Frames {
+    started: bool,
+    first: Option<String>,
+}
+
+impl Frames {
+    fn read(&mut self, log: Logcat) -> Result<Option<(String, String)>, String> {
+        if !log.panics.is_empty() {
+            return Err(format!(
+                "The game crashed: check logcat\n{}",
+                log.panics.join("\n")
+            ));
+        }
+        for line in log.lines {
+            if line.contains("blockloom: run started") {
+                self.started = true;
+                self.first = None;
+            } else if self.started
+                && (line.contains("blockloom: actors {") || line.contains("blockloom: game frame"))
+            {
+                if let Some(first) = self.first.take() {
+                    return Ok(Some((first, line)));
+                }
+                self.first = Some(line);
+            }
+        }
+        Ok(None)
     }
-    let mut snapshots = log
-        .lines
-        .into_iter()
-        .skip_while(|s| !s.contains("blockloom: run started"))
-        .filter(|s| s.contains("blockloom: actors {") || s.contains("blockloom: game frame"));
-    Ok(snapshots.next().zip(snapshots.next()))
 }
 
 /// Install one build and wait for two distinct markers from the same launch.
@@ -220,15 +300,16 @@ pub fn smoke(path: &Path, app: &str, device: Option<&str>) -> Result<Startup, St
         return Err("Could not read the device clock: check adb shell date before testing".into());
     }
     let adb = adb_binary()?;
-    let pid = game_pid(&adb, device, app)?;
+    let pid = game_pid(&adb, device, app, &install.started, None)?;
     let deadline = Instant::now() + Duration::from_secs(120);
+    let mut cursor = Cursor {
+        since: install.started.clone(),
+        count: 0,
+    };
+    let mut frames = Frames::default();
     loop {
-        let mut cursor = Cursor {
-            since: install.started.clone(),
-            count: 0,
-        };
-        let result = frames(dump(&adb, device, Some(pid), &mut cursor, "blockloom:")?)?;
-        if game_pid(&adb, device, app)? != pid {
+        let result = frames.read(dump(&adb, device, Some(pid), &mut cursor, "blockloom:")?)?;
+        if game_pid(&adb, device, app, &install.started, Some(pid))? != pid {
             return Err("Game restarted during startup: check android-logcat and try again".into());
         }
         if let Some((first_frame, later_frame)) = result {
@@ -249,30 +330,69 @@ pub fn smoke(path: &Path, app: &str, device: Option<&str>) -> Result<Startup, St
 mod tests {
     use super::*;
     #[test]
+    fn low_memory_diagnostics_match_the_launched_game_and_process() {
+        let log =
+            "Kill 'org.test.game.demo' (23), uid 10340\nKill 'org.test.game' (789), uid 10123";
+        assert!(memory_kill(log, "org.test.game", None));
+        assert!(memory_kill(log, "org.test.game", Some(789)));
+        assert!(!memory_kill(log, "org.test.game", Some(23)));
+        assert!(!memory_kill(log, "org.test", None));
+        assert!(!memory_kill(
+            "Kill 'org.test.game' (0)",
+            "org.test.game",
+            None
+        ));
+    }
+
+    #[test]
+    fn android_panic_tag_keeps_the_driver_error_after_the_source_location() {
+        let log = "1790000000.100123  123  123 E RustPanic: Unable to find a GPU!";
+        let error = Frames::default()
+            .read(parse(log, &mut Cursor::default(), "blockloom:"))
+            .unwrap_err();
+        assert!(error.contains("Unable to find a GPU!"));
+    }
+
+    #[test]
+    fn a_render_failure_invalidates_a_running_game() {
+        for message in [
+            "E event .patched-deps/bevy-render/src/render_resource/pipeline_cache.rs:936: failed to create shader module: Validation Error",
+            "RustStdoutStderr: ERROR bevy_render::error_handler: Caught rendering error: Validation Error",
+            "E emuglGLESv2_enc: GL2Encoder.cpp:s_glTexSubImage2D:2472 GL error 0x502",
+        ] {
+            let error = check_renderer(message, 123).unwrap_err();
+            assert!(error.contains("Graphics error"));
+            assert!(error.contains("adb logcat -d --pid=123"));
+        }
+        assert!(check_renderer("game chat: failed to create shader module", 123).is_ok());
+        assert!(check_renderer("bevy_render::renderer: AdapterInfo", 123).is_ok());
+    }
+
+    #[test]
     fn only_new_frames_after_a_start_count_and_a_panic_fails_the_run() {
         let row =
             |text: &str| format!("1790000000.100123  123  123 I blockloom: blockloom: {text}\n");
         let first = row("game frame") + &row("run started") + &row("game frame");
         let mut cursor = Cursor::default();
+        let mut frames = Frames::default();
         assert!(
-            frames(parse(&first, &mut cursor, "blockloom:"))
+            frames
+                .read(parse(&first, &mut cursor, "blockloom:"))
                 .unwrap()
                 .is_none()
         );
         let next = first + &row("game frame");
-        assert_eq!(parse(&next, &mut cursor, "blockloom:").lines.len(), 1);
+        let latest = parse(&next, &mut cursor, "blockloom:");
+        assert_eq!(latest.lines.len(), 1);
+        assert!(frames.read(latest).unwrap().is_some());
         assert!(
-            frames(parse(&next, &mut Cursor::default(), "blockloom:"))
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            frames(parse(
-                &(next + &row("panic: bad state")),
-                &mut Cursor::default(),
-                "blockloom:"
-            ))
-            .is_err()
+            Frames::default()
+                .read(parse(
+                    &(next + &row("panic: bad state")),
+                    &mut Cursor::default(),
+                    "blockloom:"
+                ))
+                .is_err()
         );
         assert!(!timestamp("today"));
     }

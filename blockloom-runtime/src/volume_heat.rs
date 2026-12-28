@@ -285,6 +285,7 @@ impl SpecializedRenderPipeline for HeatPipeline {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_heat(
     mut commands: Commands,
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
@@ -314,6 +315,7 @@ fn prepare_heat(
         *slot = *volume;
     }
     for (entity, view, camera, msaa, depth) in &views {
+        let depth = depth && crate::passes::depth_loads(adapter.backend);
         let guide = match (depth, msaa.is_some_and(|msaa| msaa.samples() > 1)) {
             (false, _) => Guide::Flat,
             (true, false) => Guide::Depth,

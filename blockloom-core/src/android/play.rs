@@ -161,7 +161,12 @@ pub fn check_tools() -> Result<(), String> {
 fn bundletool(jar: &Path, args: &[String]) -> Result<String, String> {
     let mut cmd = vec!["-jar".to_string(), jar.display().to_string()];
     cmd.extend_from_slice(args);
-    run_tool(Path::new(&exe("java")), &cmd)
+    let java = exe("java");
+    let java = Path::new(&java);
+    if args.first().is_some_and(|arg| arg == "install-apks") {
+        return tool_result(java, tool_command(java).args(&cmd).adb_output(900));
+    }
+    run_tool(java, &cmd)
 }
 
 fn make_module(proto: &Path, base: &Path) -> Result<(), String> {
@@ -423,16 +428,11 @@ fn check_xr_device(bundle: &Path, adb: &Path, serial: &str) -> Result<(), String
         .file_names()
         .any(|name| name.starts_with("base/lib/") && name.ends_with("/libopenxr_loader.so"))
     {
-        let list = run_tool(
+        let list = tool_result(
             adb,
-            &[
-                "-s".into(),
-                serial.into(),
-                "shell".into(),
-                "pm".into(),
-                "list".into(),
-                "features".into(),
-            ],
+            crate::process::background_command(adb)
+                .args(["-s", serial, "shell", "pm", "list", "features"])
+                .adb_output(10),
         )?;
         for feature in [
             "android.software.xr.api.openxr",

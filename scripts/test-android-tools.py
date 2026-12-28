@@ -108,6 +108,38 @@ class ExportTests(unittest.TestCase):
                              [device[0], "-s", "serial", "uninstall", "example.fresh"])
             self.assertTrue(all(call.kwargs["env"] == {"PATH": "tools"} for call in adb.call_args_list))
 
+    def test_a_returning_guest_must_generate_new_host_events(self):
+        game = release.Sample("shell", {}, ("adb", "host", "x64"), "example.pair")
+        game.pid = "1234"
+        log = "second joined\nguest spawned\nguest input\nguest moved\nsecond left\nsecond joined\n"
+        with patch.object(game, "command", return_value=log):
+            self.assertTrue(game.marker("second joined", seconds=0, count=2))
+            for marker in ("guest spawned", "guest input", "guest moved", "second left"):
+                self.assertFalse(game.marker(marker, seconds=0, count=2), marker)
+
+    def test_a_join_without_a_spawn_does_not_send_movement_to_a_parked_actor(self):
+        host = release.Sample("shell", {}, ("adb", "host", "x64"), "example.pair")
+        with (patch.object(release, "Sample") as sample, patch.object(release.time, "sleep"),
+              patch.object(host, "key"), patch.object(host, "marker", side_effect=[True, True, False])):
+            guest = sample.return_value.__enter__.return_value
+            with self.assertRaisesRegex(AssertionError, "never entered"):
+                host.play_together(("adb", "peer", "x64"), Path("game.aab"))
+            guest.key.assert_called_once_with("J")
+
+    def test_task_replacement_waits_for_the_new_game_and_checks_the_old_process(self):
+        game = release.Sample("shell", {}, ("adb", "host", "x64"), "example.pair")
+        game.pid = "1234"
+        gap = release.subprocess.CalledProcessError(1, "pidof")
+        with (patch.object(game, "command", side_effect=["", "1234", gap, "3456", ""]) as adb,
+              patch.object(release.time, "sleep")):
+            game.replace_task()
+            self.assertEqual(game.pid, "3456")
+            self.assertEqual(adb.call_args_list[0].args[-1], "example.pair/android.app.NativeActivity")
+            self.assertEqual(adb.call_args.args[-2:], ("--pid", "1234"))
+        with patch.object(game, "command", side_effect=["", "4567", "Fatal signal 11 (SIGSEGV)"]):
+            with self.assertRaisesRegex(RuntimeError, "crashed"):
+                game.replace_task()
+
     def test_pair_input_requires_the_foreground_sample_on_the_selected_device(self):
         game = release.Sample("shell", {play.TOKEN: "test"}, ("adb", "peer", "x64"), "example.pair")
         focus = "  mCurrentFocus=Window{744 u0 example.pair/android.app.NativeActivity}"

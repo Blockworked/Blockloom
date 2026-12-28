@@ -29,8 +29,8 @@ report. Building a game never contacts Play Console.
 The build uses Android platform 36, build-tools 36.0.0, platform-tools and
 NDK 27. It targets API 36 and requires Android 10 (API 29) or later. The
 default emulator image is API 35 with the host's ABI. On an x86_64 host
-you can also install the Android 16 image with 16 KB pages. The minimum OS version alone does
-not guarantee that a device's graphics driver can run a particular game.
+you can also install the Android 16 image with 16 KB pages. Test the
+graphics driver on each type of device you plan to support.
 Check the [current target API requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
 before a release.
 
@@ -169,6 +169,10 @@ install signed by a different key can block the test. Use a separate test
 device or profile with no existing installation. Preserve player saves.
 Test Play-signed updates through a Play testing track.
 
+Blockloom installs the whole APK. If an older build crashes in the system
+linker on a 16 KB emulator, reinstall with `adb install -r --no-incremental game.apk`.
+This avoids loading extracted libraries from Android's incremental filesystem.
+
 Check the cold start, touch input, cutouts, rotation, background and resume,
 audio, saving and relaunch. Test on a [16 KB page-size device or emulator](https://developer.android.com/guide/practices/page-sizes).
 For multiplayer use two builds of the same project and test private invites,
@@ -181,6 +185,25 @@ editor installation is `python3 android-export.py avd-create Loom16 --page-16k`.
 Start Loom16 in Devices. The device details include the ABI,
 API level and page size. Check for 16 KB and build with x86_64 selected.
 An emulator test still leaves GPU, thermal and touch testing on real phones.
+
+If Android closes the game to free memory, let a newly created emulator
+finish setting up its apps before retrying. Use 4 GB of guest RAM if the
+host has room. On a phone, repeat the cold start after closing other apps
+and check peak memory use on a representative device.
+
+If the emulator fails to draw on the host GPU, stop it and set
+`BLOCKLOOM_EMULATOR_GPU=software` before starting Blockloom again. For
+an explicit backend, use one of the emulator's
+[graphics modes](https://developer.android.com/studio/run/emulator-acceleration)
+such as `swangle`, `swiftshader` or `lavapipe`. This changes the emulator
+process only. It does not change the game you export.
+
+The Android 10 x86_64 emulator uses OpenGL ES with `swangle`. Use a recent
+Vulkan device to check the full 3D effects. On Android OpenGL ES the player
+uses single-sample rendering, simpler shadows and CPU particles. Some effects
+that read the depth buffer, including volumetric clouds, are unavailable.
+After a graphics error, run `adb -s SERIAL logcat -d --pid=PID` with the
+process number from the smoke test to read the driver's full message.
 
 ## Read a native crash
 
@@ -290,8 +313,10 @@ just android-forget-passwords "/projects/Pond"
 The two `true` arguments to `android-play` enable x86_64 and force media
 packs, in that order. Both are optional. The smoke test checks the package
 name before installation. It launches the game and waits up to two minutes
-for startup and two frame markers from the new process. A crash, restart or
-timeout fails the test. The device log stays intact. Use the serial shown by `android-device-status`.
+for startup and two frame markers from the new process. A crash, restart,
+shader failure, rendering error or timeout fails the test. The device log
+stays intact. Check the visible game and input on the device as well.
+Use the serial shown by `android-device-status`.
 For example, from an editor installation run
 `python3 android-export.py play "/projects/Pond" --out "/builds" --x64`.
 Use `--vm` for interpreted blocks and `--asset-packs` to test asset delivery
@@ -329,18 +354,26 @@ than the bundle. The older devices receive a different base APK.
 To test a device as well, pass its serial, for example
 `just android-release-test emulator-5554`. This installs the offline debug
 APK and the signed multiplayer bundle's matching splits on the selected
-device. It checks two frames from each, installs an update over the game,
-checks saved data and broadcasts from both a Rust game system and its
-prebuilt module, and removes both samples.
+device. It checks two frames from each, installs an update over the game
+and checks saved data and broadcasts from a Rust game system and its
+prebuilt module. It then replaces the Android task, checks the old process
+for crashes, verifies the save in the new process and removes both samples.
 Each run creates fresh package IDs to protect existing installations.
 
 For a multiplayer test use two unlocked test devices on the same isolated
 network. Run `just android-release-test emulator-5554 emulator-5556` with
 their serials. This announces the sample on the LAN and sends key events to
 the game. The first device hosts the updated game. The second discovers it,
-joins, moves Player 2 and goes to the home screen. The host's script checks
-the player count, remote input, change in position and disconnection.
-Keep both devices in the foreground until the test finishes.
+joins, moves Player 2 and goes to the home screen. The test reopens the
+guest and repeats the join. The host's script checks the player count,
+remote input, movement and disconnection on both visits. Keep both
+devices unlocked and let the test switch apps.
+
+For [emulator networking](https://developer.android.com/studio/run/emulator-networking),
+use a recent Android Emulator and let both devices connect to AndroidWifi.
+Run `adb -s SERIAL shell ip -4 addr show wlan0` for each serial. They need
+different Wi-Fi addresses. If one device loses Wi-Fi when its peer restarts,
+stop both test emulators and start them together before retrying.
 
 For a portable plugin test, build the example module first. The game script
 adds coins through a plugin call, handles the plugin event and checks the

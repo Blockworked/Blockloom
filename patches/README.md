@@ -79,6 +79,36 @@ with both ordinary and positional playback. Also run the runtime's
 
 ## Preserved Workarounds
 
+- Winit 0.30.13 (`android-destroy.patch`) exits the event loop on Destroy.
+  Android waits for the native thread to finish during activity teardown.
+  Check Home, resume and "Don't keep activities" when updating Winit.
+- On the Android 10 x86_64 emulator, `android-10-emulator.patch` skips
+  Vulkan initialization so wgpu can use OpenGL ES. The guest advertises
+  Vulkan features it cannot forward and can crash the emulator process.
+  Check a cold start with `-gpu swangle` after upgrading wgpu-hal.
+- Bevy render 0.20.1 (`surface-views.patch`) checks separate support for
+  sRGB views of the swapchain and the camera's textures. After a resize
+  the new frame uses the same format as the original surface.
+- On Android, `android-mesh-buffers.patch` keeps lighting, mesh metadata
+  and visibility ranges in uniform buffers when the adapter has fewer
+  than six storage buffers per stage. The shader definitions and layouts
+  must agree. Check a 3D scene with instanced materials on a four-slot GPU.
+- The paired `texture-cubes.patch` files in bevy_render and bevy_pbr
+  use the adapter's cube array flag for shadow shaders, texture views and
+  bindings. Check a lit 3D scene with and without cube arrays.
+- The paired `uniform-alignment.patch` files pad the graphics globals
+  and contact shadow settings on both sides of the shader interface.
+  Android GLES needs 16 byte uniform bindings. Its shader flag selects
+  the single-sampler shadow path in `gles-shadow-sampling.patch` and
+  avoids unsupported depth loads for transmission.
+- On GLES, `gles-readback.patch` logs the normal buffer map fallback
+  at trace level. Check that GPU readback leaves startup logs readable.
+- In wgpu-hal, `gles-pixel-upload.patch` explicitly binds or clears
+  the pixel unpack buffer after a GPU barrier. Check font atlas uploads
+  on an Android 10 emulator with the multiplayer controls visible.
+- In bevy_core_pipeline, `android-window-color.patch` converts linear
+  colors to sRGB when Android exposes only a plain unorm window.
+  Check that offscreen targets keep their requested format.
 - wgpu-hal 30.0.1: descriptor allocation retries once in a fresh pool instead of
   panicking on pool exhaustion/fragmentation; Android/Mali command pools request
   resource release every 64 resets. The latter remains experimental.

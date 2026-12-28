@@ -1,0 +1,43 @@
+--- a/src/globals.rs
++++ b/src/globals.rs
+@@ -51,8 +51,11 @@
+     /// Frame count since the start of the app.
+     /// It wraps to zero when it reaches `u32::MAX`.
+     frame_count: u32,
+-    /// WebGL2 structs must be 16 byte aligned.
+-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
++    /// WebGL2 and Android GLES require 16 byte uniform bindings.
++    #[cfg(any(
++        target_os = "android",
++        all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
++    ))]
+     _webgl2_padding: f32,
+ }
+ 
+--- a/src/globals.wesl
++++ b/src/globals.wesl
+@@ -7,7 +7,7 @@
+     /// Frame count since the start of the app.
+     /// It wraps to zero when it reaches the maximum value of a u32.
+     frame_count: u32,
+-    @if(SIXTEEN_BYTE_ALIGNMENT)
++    @if(SIXTEEN_BYTE_ALIGNMENT || ANDROID_UNIFORM_ALIGNMENT)
+     // WebGL2 structs must be 16 byte aligned.
+     _webgl2_padding: f32
+ };
+--- a/src/render_resource/pipeline_cache.rs
++++ b/src/render_resource/pipeline_cache.rs
+@@ -251,6 +251,13 @@
+         {
+             global_shader_defs.push("NO_ARRAY_TEXTURES_SUPPORT".into());
+             global_shader_defs.push("SIXTEEN_BYTE_ALIGNMENT".into());
++        }
++
++        if cfg!(target_os = "android") {
++            global_shader_defs.push("ANDROID_UNIFORM_ALIGNMENT".into());
++            if device.wgpu_device().adapter_info().backend == wgpu::Backend::Gl {
++                global_shader_defs.push("ANDROID_GLES".into());
++            }
+         }
+ 
+         if !device.supports_cube_arrays() {

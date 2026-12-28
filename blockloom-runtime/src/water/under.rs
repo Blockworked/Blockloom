@@ -40,7 +40,9 @@ pub fn register(app: &mut App) {
         .add_systems(RenderStartup, init_pipeline)
         .add_systems(
             Render,
-            prepare_under.in_set(RenderSystems::PrepareResources),
+            prepare_under
+                .in_set(RenderSystems::PrepareResources)
+                .run_if(crate::passes::can_load_depth),
         )
         .add_systems(
             Core3d,

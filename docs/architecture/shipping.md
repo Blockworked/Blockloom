@@ -119,6 +119,14 @@ Before creating the engine kit, `package-release.py` prepares the pinned
 patches in that checkout so Cargo can vendor the staged engine sources.
 The packager clamps file timestamps to the ZIP date range so bundled tools
 with dates before 1980 can ship without changing the source files.
+When the editor ZIP reaches [GitHub's 2 GiB asset limit](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases),
+the packager splits it after signing and notarization. Each numbered file
+(`.zip.001`, `.zip.002` and so on) has its own size and SHA-256 in the
+catalog's `parts` list. Use the Hub from the same release or newer. It checks
+each part and then the complete ZIP before extracting. For a manual install,
+download every part to one folder, concatenate them in numeric order and
+check the resulting ZIP against the top-level size and SHA-256 for that target.
+Smaller releases still ship as one ZIP.
 On Windows the editor and Hub each link their own icon and version directly
 into the executable. The shared GPUI library carries neither resource.
 
@@ -430,6 +438,12 @@ with multiplayer enabled selects the QUIC player and requests INTERNET.
 its digest against the editor's release index. Engine plugins get a custom
 player through `project_runtime::build_for`.
 
+The native activity draws its own UI. The manifest uses
+[`allKnown`](https://developer.android.com/guide/topics/manifest/activity-element#config)
+so changes such as Android applying a system overlay reach the running game
+without recreating the activity. Suspend leaves the event loop available for
+resume. Destroy exits it so the Android UI thread can finish teardown.
+
 `android::native` checks the ELF machine, load alignment and runtime entry point
 for each ABI. The player's `.blockloom.abi` section records the script, compiled
 logic, game pack and plugin versions. The exporter reads them with the NDK
@@ -493,19 +507,24 @@ build IDs to the report, and resolves only game frames through the NDK.
 
 `android::smoke` checks the package before installing the APK or AAB splits.
 It uses the device clock from just before launch and follows the new game
-PID through two frame markers. `device_log` tracks a separate logcat cursor
+PID through two frame markers. If the process vanishes, it checks the system
+memory killer log for the same package and PID. The panic report includes
+the Android `RustPanic` tag. `device_log` tracks a separate logcat cursor
 per device so polling in the editor leaves the device's log buffers intact.
 
 The GPUI Devices tab (`blockloom-gpui/src/devices`) lists the devices and
 emulators visible to adb. The editor probes OS version, CPU ABIs and page
-size before choosing a player. The legacy Qt panels also support mirroring. `blockloom-core/src/android.rs`
+size before choosing a player. ADB probes, input, captures, installs and
+launches time out even when a stalled emulator is still listed as online.
+The legacy Qt panels also support mirroring. `blockloom-core/src/android.rs`
 holds the adb/AVD plumbing and `android_tuning.rs` what makes a boot fast.
 
 An embedded emulator boot is `-no-window`, and `-gpu auto` falls back to
 software drawing once the window is hidden, so `android::start_emulator`
-always passes `-gpu host` (`BLOCKLOOM_EMULATOR_GPU` picks another mode from
-`tuning::gpu_mode`'s list), plus `-cores`/`-memory` raised (never lowered)
-from the AVD's own `config.ini`, `-no-metrics`, and `-grpc <port>`. Its output
+defaults to `-gpu host`. For an Android 10 x86_64 image it uses `-gpu swangle`
+to provide OpenGL ES 3.1. `BLOCKLOOM_EMULATOR_GPU` overrides either default.
+The editor can raise `-cores` and `-memory` above the AVD's own `config.ini`
+settings. It also passes `-no-metrics` and `-grpc <port>`. Its output
 goes to `emulator-<avd>.log` in the data dir and the child is tracked, so a
 boot that dies (no hypervisor, a bad GPU mode) shows up as
 `EmulatorState.failure` on the next status read instead of a five minute

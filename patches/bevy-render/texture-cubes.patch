@@ -1,0 +1,56 @@
+--- a/src/renderer/render_device.rs
++++ b/src/renderer/render_device.rs
+@@ -19,6 +19,7 @@
+ #[derive(Resource, Clone)]
+ pub struct RenderDevice {
+     device: WgpuDevice,
++    pub(crate) cube_arrays: bool,
+ }
+ 
+ impl From<wgpu::Device> for RenderDevice {
+@@ -31,7 +32,16 @@
+     pub fn new(device: wgpu::Device) -> Self {
+         Self {
+             device: WgpuDevice::new(device),
+-        }
++            cube_arrays: !cfg!(any(
++                target_abi = "sim",
++                all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
++            )),
++        }
++    }
++
++    /// Whether point shadows can use several cubes in one texture.
++    pub fn supports_cube_arrays(&self) -> bool {
++        self.cube_arrays
+     }
+ 
+     /// List all [`Features`](wgpu::Features) that may be used with this device.
+--- a/src/settings.rs
++++ b/src/settings.rs
+@@ -187,7 +187,11 @@
+         render_world: &mut World,
+         synchronous_pipeline_compilation: bool,
+     ) {
+-        let RenderResources(device, queue, adapter_info, render_adapter, instance, ..) = self;
++        let RenderResources(mut device, queue, adapter_info, render_adapter, instance, ..) = self;
++        device.cube_arrays &= render_adapter
++            .get_downlevel_capabilities()
++            .flags
++            .contains(wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES);
+ 
+         let compressed_image_format_support =
+             CompressedImageFormatSupport(CompressedImageFormats::from_features(device.features()));
+--- a/src/render_resource/pipeline_cache.rs
++++ b/src/render_resource/pipeline_cache.rs
+@@ -251,9 +251,8 @@
+         {
+             global_shader_defs.push("NO_ARRAY_TEXTURES_SUPPORT".into());
+-            global_shader_defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
+             global_shader_defs.push("SIXTEEN_BYTE_ALIGNMENT".into());
+         }
+ 
+-        if cfg!(target_abi = "sim") {
++        if !device.supports_cube_arrays() {
+             global_shader_defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
+         }

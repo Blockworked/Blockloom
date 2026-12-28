@@ -1,0 +1,11 @@
+--- a/src/gles/adapter.rs
++++ b/src/gles/adapter.rs
+@@ -1413,7 +1413,7 @@
+         {
+             unsafe { gl.get_buffer_sub_data(target, offset, dst_data) };
+         } else {
+-            log::error!("Fake map");
++            log::trace!("Reading a GLES buffer with glMapBufferRange");
+             let length = dst_data.len();
+             // glMapBufferRange throws an error if length is 0.
+             if length != 0 {

@@ -31,6 +31,15 @@ use blockloom_core::shader_lib;
 /// The working targets' format: HDR, blendable and storage-writable.
 pub const WORKING_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
+/// Naga cannot translate WGSL textureLoad on a depth texture to GLSL.
+pub(crate) fn depth_loads(backend: wgpu::Backend) -> bool {
+    backend != wgpu::Backend::Gl
+}
+
+pub(crate) fn can_load_depth(adapter: Res<bevy::render::renderer::RenderAdapterInfo>) -> bool {
+    depth_loads(adapter.backend)
+}
+
 pub fn register(app: &mut App) {
     register_library(app);
     app.add_systems(Update, sync_plugin_shaders);
@@ -392,12 +401,14 @@ pub struct ViewUpsample {
 
 fn prepare_upsample_pipelines(
     mut commands: Commands,
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<BilateralUpsample>>,
     upsample: Res<BilateralUpsample>,
     views: Query<(Entity, &ExtractedView, Option<&Msaa>, Has<DepthPrepass>), With<WorkingTargets>>,
 ) {
     for (entity, view, msaa, depth) in &views {
+        let depth = depth && depth_loads(adapter.backend);
         let guide = match (depth, msaa.is_some_and(|msaa| msaa.samples() > 1)) {
             (false, _) => UpsampleGuide::None,
             (true, false) => UpsampleGuide::Depth,
@@ -501,6 +512,14 @@ pub fn upsample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_loads_use_the_render_backend() {
+        assert!(!depth_loads(wgpu::Backend::Gl));
+        assert!(depth_loads(wgpu::Backend::Vulkan));
+        assert!(depth_loads(wgpu::Backend::Metal));
+        assert!(depth_loads(wgpu::Backend::BrowserWebGpu));
+    }
 
     #[test]
     fn the_upsample_shader_compiles_for_every_guide() {

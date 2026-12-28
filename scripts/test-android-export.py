@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import ssl
@@ -152,12 +153,19 @@ def test_delivery(bundle, abis, jar, sdk):
                 subprocess.run([*java, "extract-apks", f"--apks={apks}", f"--output-dir={folder}",
                                 f"--device-spec={spec}"], env=env, check=True)
                 delivered = {}
+                config = 0
                 for path in folder.glob("*.apk"):
+                    xml = subprocess.check_output([aapt, "dump", "xmltree", path,
+                                                   "--file", "AndroidManifest.xml"], env=env)
+                    if match := re.search(rb":configChanges\([^)]*\)=(0x[\da-fA-F]+)", xml):
+                        config = int(match[1], 16)
                     with zipfile.ZipFile(path) as split:
                         for entry in split.infolist():
                             if entry.filename.startswith(("lib/", "assets/")) and not entry.is_dir():
                                 assert entry.filename not in delivered, (abi, api, entry.filename)
                                 delivered[entry.filename] = entry.CRC
+                # A system overlay or font scale change must not tear down NativeActivity.
+                assert config & 0xC0000000 == 0xC0000000, (abi, api, hex(config))
                 expected = {**assets, **libs}
                 assert delivered.keys() == expected.keys(), (abi, api, delivered.keys() ^ expected.keys())
                 for name, checksum in expected.items():
@@ -279,11 +287,11 @@ class Sample:
         flags = () if key == "HOME" else ("--longpress",)
         self.command("shell", "input", "keyevent", *flags, "KEYCODE_" + key)
 
-    def marker(self, marker, seconds=10):
+    def marker(self, marker, seconds=10, count=1):
         end = time.monotonic() + seconds
         while True:
             log = self.command("logcat", "-d", "-v", "raw", "--pid", self.pid, "-s", "BlockloomUpgrade:I")
-            if marker in log.splitlines():
+            if log.splitlines().count(marker) >= count:
                 return True
             if time.monotonic() >= end:
                 return False
@@ -297,27 +305,55 @@ class Sample:
         if tally:
             assert self.marker("tally changed"), "No event from the packaged portable plugin"
 
+    def replace_task(self):
+        # NEW_TASK | CLEAR_TASK can create the next activity before destroying the last.
+        previous = self.pid
+        self.command("shell", "am", "start", "-W", "-f", "0x10008000", "-n",
+                     self.package + "/android.app.NativeActivity")
+        end = time.monotonic() + 30
+        while True:
+            try:
+                current = self.command("shell", "pidof", self.package).strip()
+            except subprocess.CalledProcessError:
+                current = ""
+            if current.isdecimal() and current != previous:
+                break
+            if time.monotonic() >= end:
+                raise RuntimeError("Game task did not restart: check the selected device's activity log")
+            time.sleep(0.4)
+        self.pid = current
+        crash = self.command("logcat", "-d", "-b", "crash", "-v", "raw", "--pid", previous)
+        if any(tag in crash for tag in ("Fatal signal", "FATAL EXCEPTION", "Abort message:")):
+            raise RuntimeError("Game crashed during task replacement: check the old process in logcat")
+
     def play_together(self, other, bundle):
         with Sample(self.shell, self.env, other, self.package) as guest:
             guest.launch(bundle)
             self.key("H")
             assert self.marker("hosting"), "The sample failed to open a LAN session"
-            for _ in range(5):
-                time.sleep(2)
-                guest.key("J")
-                if self.marker("second joined", seconds=3):
-                    break
-            else:
-                raise RuntimeError("Guest did not join: check discovery and UDP on the isolated test network")
-            for _ in range(3):
-                guest.key("DPAD_RIGHT")
-                if self.marker("guest moved", seconds=3):
-                    break
-            else:
-                raise RuntimeError("No Player 2 motion on the host: check remote input and the character motor")
-            guest.key("HOME")
-            assert self.marker("second left"), "Backgrounding the guest did not release Player 2"
-            print("Verified LAN discovery, guest admission, movement and background disconnect", flush=True)
+            for visit in (1, 2):
+                if visit == 2:
+                    guest.command("shell", "am", "start", "-W", "-n",
+                                  self.package + "/android.app.NativeActivity")
+                for _ in range(5):
+                    time.sleep(2)
+                    guest.key("J")
+                    if self.marker("second joined", seconds=3, count=visit):
+                        break
+                else:
+                    raise RuntimeError("Guest did not join: check discovery and UDP on the isolated test network")
+                assert self.marker("guest spawned", count=visit), "Player 2 never entered the arena"
+                for _ in range(3):
+                    guest.key("DPAD_RIGHT")
+                    if self.marker("guest moved", seconds=3, count=visit):
+                        break
+                else:
+                    if not self.marker("guest input", seconds=0, count=visit):
+                        raise RuntimeError("No Player 2 input on the host: check guest controls and replication")
+                    raise RuntimeError("No Player 2 motion on the host: check the character motor")
+                guest.key("HOME")
+                assert self.marker("second left", count=visit), "Backgrounding did not release Player 2"
+                print(f"Verified LAN join, movement and background disconnect on visit {visit}", flush=True)
 
 
 def test_startup(shell, env, device, binary, package, update=None, tally=None, peer=None, c_script=False):
@@ -329,6 +365,9 @@ def test_startup(shell, env, device, binary, package, update=None, tally=None, p
             game.saved_state("save restored", tally, c_script)
             print("Upgraded the same package from version 7 to 8 and restored its saved variable", flush=True)
             print("Verified Rust and prebuilt WebAssembly game systems", flush=True)
+            game.replace_task()
+            assert game.marker("save restored", seconds=120), "Missing save in the replacement activity"
+            print("Verified a fresh game process and save after Android task replacement", flush=True)
             if peer:
                 game.play_together(peer, update)
 
@@ -516,12 +555,19 @@ fn tick(me: &Actor, _: f32) {
         me.set_data("host", 1.0);
         report(c"hosting");
     }
-    if me.player_connected(2) && me.data("motion") == 0.0 {
-        if me.player_key_down(2, "right arrow") {
+    if me.player_connected(2) && me.data("watching") != 0.0 {
+        let x = f64::from(me.position_of("Player 2", Axis::X));
+        // The join event can still see the parked actor outside the arena walls.
+        if x.abs() >= 380.0 { return; }
+        if me.data("spawned") == 0.0 {
+            me.set_data("spawn", x);
+            me.set_data("spawned", 1.0);
+            report(c"guest spawned");
+        } else if me.data("pressed") == 0.0 && me.player_key_down(2, "right arrow") {
             me.set_data("pressed", 1.0);
-        }
-        if me.data("pressed") != 0.0 && f64::from(me.position_of("Player 2", Axis::X)) > me.data("spawn") + 1.0 {
-            me.set_data("motion", 1.0);
+            report(c"guest input");
+        } else if me.data("pressed") != 0.0 && x > me.data("spawn") + 1.0 {
+            me.set_data("watching", 0.0);
             report(c"guest moved");
         }
     }
@@ -534,7 +580,9 @@ fn event(me: &Actor, event: &Event) {
     if let Event::PlayerJoined(player) = event && me.player_connected(*player) {
         me.say(&format!("Players: {}", me.player_count()));
         if *player == 2 && me.player_count() == 2 {
-            me.set_data("spawn", f64::from(me.position_of("Player 2", Axis::X)));
+            me.set_data("watching", 1.0);
+            me.set_data("spawned", 0.0);
+            me.set_data("pressed", 0.0);
             report(c"second joined");
         }
     }
@@ -593,6 +641,7 @@ blockloom::export!(start = start, tick = tick, event = event);
             apk = invoke(shell, [reopen, ("set-android-settings", {"keystore": "", "keyAlias": ""}),
                                  ("build-game", {**build, "playBundle": False})], env)
             assert apk["signed"] == "debug"
+            assert not Path(apk["binary"] + ".idsig").exists()
             with zipfile.ZipFile(apk["binary"]) as debug:
                 assert "assets/.blockloom/release" not in debug.namelist()
                 assert b"android.permission.INTERNET" not in debug.read("AndroidManifest.xml")

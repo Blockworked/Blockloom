@@ -827,6 +827,26 @@ impl Device {
     }
 }
 
+// A stalled emulator may stay listed as online while every adb request blocks.
+trait AdbCommand {
+    fn adb_output(&mut self, seconds: u64) -> std::io::Result<std::process::Output>;
+}
+
+impl AdbCommand for Command {
+    fn adb_output(&mut self, seconds: u64) -> std::io::Result<std::process::Output> {
+        let limit = std::time::Duration::from_secs(seconds);
+        crate::build_control::output_with_timeout(self, Some(limit)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                std::io::Error::new(error.kind(), format!(
+                    "Device did not respond in {seconds} seconds: check the connection or restart the emulator"
+                ))
+            } else {
+                error
+            }
+        })
+    }
+}
+
 /// `adb devices` from the installed platform-tools, or why there is none.
 pub fn device_status() -> Result<Vec<Device>, String> {
     let config = load();
@@ -843,7 +863,7 @@ pub fn device_status() -> Result<Vec<Device>, String> {
                 "shell",
                 "getprop ro.product.cpu.abilist; getprop ro.build.version.sdk; getconf PAGE_SIZE",
             ])
-            .output();
+            .adb_output(6);
         if let Ok(output) = output {
             device.read_properties(&String::from_utf8_lossy(&output.stdout));
         }
@@ -854,7 +874,7 @@ pub fn device_status() -> Result<Vec<Device>, String> {
 fn devices_with_adb(adb: &Path) -> Result<Vec<Device>, String> {
     let output = crate::process::background_command(adb)
         .arg("devices")
-        .output()
+        .adb_output(10)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err("`adb devices` failed. Is the SDK's platform-tools intact?".to_string());
@@ -1000,12 +1020,11 @@ fn emulator_status_for(config: &AppConfig) -> EmulatorStatus {
     let mut running: Vec<(String, String, bool)> = Vec::new();
     if adb.is_file() {
         for device in devices_with_adb(&adb).unwrap_or_default() {
-            if device.serial.starts_with("emulator-") {
-                running.push((
-                    avd_name_with_adb(&adb, &device.serial).unwrap_or_default(),
-                    device.serial.clone(),
-                    booted_with_adb(&adb, &device.serial),
-                ));
+            if device.emulator
+                && let Some(name) = avd_name_with_adb(&adb, &device.serial)
+            {
+                let booted = device.state == "device" && booted_with_adb(&adb, &device.serial);
+                running.push((name, device.serial, booted));
             }
         }
     }
@@ -1459,7 +1478,7 @@ fn boot_prop_with_adb(adb: &Path, serial: &str) -> Option<String> {
         .arg("shell")
         .arg("getprop")
         .arg("sys.boot_completed")
-        .output()
+        .adb_output(4)
         .ok()?;
     output
         .status
@@ -1476,7 +1495,7 @@ fn avd_name_with_adb(adb: &Path, serial: &str) -> Option<String> {
         .arg("emu")
         .arg("avd")
         .arg("name")
-        .output()
+        .adb_output(4)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -1531,7 +1550,7 @@ pub fn stop_emulator(serial: Option<&str>) -> Result<String, String> {
         .arg(&serial)
         .arg("emu")
         .arg("kill")
-        .output()
+        .adb_output(10)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -1612,7 +1631,7 @@ fn capture_screen(adb: &Path, serial: &str) -> Result<image::DynamicImage, Strin
         .arg("exec-out")
         .arg("screencap")
         .arg("-p")
-        .output()
+        .adb_output(20)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -1694,7 +1713,7 @@ fn device_size_with_adb(adb: &Path, serial: &str) -> Result<(u32, u32), String> 
         .arg("shell")
         .arg("wm")
         .arg("size")
-        .output()
+        .adb_output(5)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -1746,7 +1765,7 @@ pub fn mirror_tap(device: Option<&str>, x: f32, y: f32) -> Result<String, String
         .arg("tap")
         .arg(px.to_string())
         .arg(py.to_string())
-        .output()
+        .adb_output(10)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -1786,7 +1805,7 @@ pub fn mirror_swipe(
         .arg(x2.to_string())
         .arg(y2.to_string())
         .arg(duration_ms.unwrap_or(300).to_string())
-        .output()
+        .adb_output(duration_ms.unwrap_or(300) / 1000 + 10)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -1835,7 +1854,7 @@ pub fn mirror_key(device: Option<&str>, code: &str) -> Result<String, String> {
         .arg("input")
         .arg("keyevent")
         .arg(keycode)
-        .output()
+        .adb_output(10)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -3200,8 +3219,14 @@ fn run_tool(tool: &Path, args: &[String]) -> Result<String, String> {
 }
 
 fn run_command(tool: &Path, command: &mut Command) -> Result<String, String> {
-    let output = crate::build_control::output(command)
-        .map_err(|e| format!("Couldn't run {}: {e}", tool.display()))?;
+    tool_result(tool, crate::build_control::output(command))
+}
+
+fn tool_result(
+    tool: &Path,
+    result: std::io::Result<std::process::Output>,
+) -> Result<String, String> {
+    let output = result.map_err(|e| format!("Couldn't run {}: {e}", tool.display()))?;
     if !output.status.success() {
         return Err(format!(
             "{} failed: {} {}",
@@ -3400,6 +3425,9 @@ pub fn zipalign_args(from: &Path, to: &Path) -> Vec<String> {
 pub fn apksigner_args(signing: &Signing, from: &Path, to: &Path) -> Vec<String> {
     let mut args = vec![
         "sign".to_string(),
+        // An .idsig makes adb select IncFS, which can SIGBUS in the 16 KB emulator's linker.
+        "--v4-signing-enabled".to_string(),
+        "false".to_string(),
         "--ks".to_string(),
         signing.keystore.to_string_lossy().into_owned(),
         "--ks-pass".to_string(),
@@ -4059,7 +4087,13 @@ fn install_apk_with_adb(
     if let Some(serial) = device {
         install.arg("-s").arg(serial);
     }
-    let output = crate::build_control::output(install.arg("install").arg("-r").arg(apk))
+    let output = install
+        .arg("install")
+        .arg("-r")
+        // Also cover APKs built elsewhere with a v4 sidecar.
+        .arg("--no-incremental")
+        .arg(apk)
+        .adb_output(900)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -4083,21 +4117,27 @@ fn launch_with_adb(
     if let Some(serial) = device {
         start.arg("-s").arg(serial);
     }
-    let output = crate::build_control::output(
-        start
-            .arg("shell")
-            .arg("am")
-            .arg("start")
-            .arg("-W")
-            .arg("-n")
-            .arg(&component),
-    )
-    .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
-    if !output.status.success() || String::from_utf8_lossy(&output.stdout).contains("Error:") {
+    let output = start
+        .arg("shell")
+        .arg("am")
+        .arg("start")
+        .arg("-W")
+        .arg("-n")
+        .arg(&component)
+        .adb_output(90)
+        .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        || [&stdout, &stderr].iter().any(|text| {
+            text.lines()
+                .any(|line| line.starts_with("Error:") || line.starts_with("Error type "))
+        })
+    {
         return Err(format!(
-            "The APK installed but wouldn't start: {} {}",
-            String::from_utf8_lossy(&output.stderr).trim(),
-            String::from_utf8_lossy(&output.stdout).trim()
+            "The APK installed but wouldn't start ({} {}): check the selected device and its log",
+            stderr.trim(),
+            stdout.trim()
         ));
     }
     Ok(ApkInstall {
@@ -4161,7 +4201,7 @@ fn logcat_with_adb(adb: &Path, device: Option<&str>, needle: &str) -> Result<Log
     let output = dump
         .arg("logcat")
         .arg("-d")
-        .output()
+        .adb_output(20)
         .map_err(|e| format!("Couldn't run {}: {e}", adb.display()))?;
     if !output.status.success() {
         return Err(format!(
@@ -4180,16 +4220,19 @@ fn logcat_with_adb(adb: &Path, device: Option<&str>, needle: &str) -> Result<Log
 
 fn collect_log_line(line: &str, needle: &str, lines: &mut Vec<String>, panics: &mut Vec<String>) {
     let lower = line.to_lowercase();
-    if [
-        "panicked",
-        "blockloom: panic:",
-        "fatal exception",
-        "fatal:",
-        "fatal signal",
-        "abort message",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
+    if line
+        .split_once(':')
+        .is_some_and(|(tag, _)| tag.trim() == "RustPanic")
+        || [
+            "panicked",
+            "blockloom: panic:",
+            "fatal exception",
+            "fatal:",
+            "fatal signal",
+            "abort message",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
     {
         panics.push(line.to_owned());
     }
@@ -4567,6 +4610,7 @@ mod tests {
         assert!(settings.allow_backup);
         let xml = render_manifest(&settings, "Game").unwrap();
         assert!(xml.contains(r#"android:screenOrientation="unspecified""#));
+        assert!(xml.contains(r#"android:configChanges="allKnown""#));
         assert!(xml.contains(r#"android:allowBackup="true""#));
         settings.keep_screen_on = true;
         settings.allow_backup = false;
@@ -4701,6 +4745,10 @@ mod tests {
         };
         let sign = apksigner_args(&signing, &root.join("in.apk"), &root.join("out.apk"));
         assert_eq!(sign[0], "sign");
+        assert!(
+            sign.windows(2)
+                .any(|args| args == ["--v4-signing-enabled", "false"])
+        );
         assert!(sign.contains(&format!("env:{STORE_PASS_ENV}")), "{sign:?}");
         assert!(sign.contains(&"blockloom-debug".to_string()), "{sign:?}");
         // A key with its own password signs under an extra flag.
@@ -4793,7 +4841,10 @@ mod tests {
         assert_eq!(installed.device, "emulator-5554");
         let calls = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = calls.lines().collect();
-        assert!(lines[0].contains("-s emulator-5554 install -r"), "{calls}");
+        assert!(
+            lines[0].contains("-s emulator-5554 install -r --no-incremental"),
+            "{calls}"
+        );
         assert!(lines[0].contains("pond.apk"), "{calls}");
         assert!(
             lines[2].contains(
@@ -4803,7 +4854,25 @@ mod tests {
         );
         assert_eq!(lines.len(), 3, "{calls}");
         assert!(lines[1].contains("shell date +%s.%N"), "{calls}");
+        let broken = stub_tool(
+            &bin,
+            "adb-broken",
+            "#!/bin/sh\nprintf 'Error type 3\\nError: Activity class does not exist\\n' >&2\n",
+        );
+        let error = launch_with_adb(&broken, "com.blockloom.game.pond", None).unwrap_err();
+        assert!(error.contains("Activity class does not exist"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unresponsive_adb_probe_has_a_deadline_and_a_recovery_message() {
+        let mut command = crate::process::background_command("sh");
+        let started = std::time::Instant::now();
+        let error = command.args(["-c", "sleep 20"]).adb_output(1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("restart the emulator"));
+        assert!(started.elapsed().as_secs() < 6);
     }
 
     #[test]

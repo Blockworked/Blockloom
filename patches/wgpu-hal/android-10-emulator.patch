@@ -1,0 +1,21 @@
+--- a/src/vulkan/instance.rs
++++ b/src/vulkan/instance.rs
+@@ -572,6 +572,18 @@
+         callback: Option<Box<super::CreateInstanceCallback>>,
+     ) -> Result<Self, crate::InstanceError> {
+         profiling::scope!("Init Vulkan Backend");
++        // The API 29 emulator forwards incompatible Vulkan packets to the host.
++        #[cfg(all(target_os = "android", target_arch = "x86_64"))]
++        {
++            let properties = android_system_properties::AndroidSystemProperties::new();
++            if properties.get("ro.build.version.sdk").as_deref() == Some("29")
++                && properties.get("ro.kernel.qemu").as_deref() == Some("1")
++            {
++                return Err(crate::InstanceError::new(String::from(
++                    "Android 10 emulator Vulkan is unavailable: use the OpenGL ES backend",
++                )));
++            }
++        }
+ 
+         let entry = unsafe {
+             profiling::scope!("Load vk library");

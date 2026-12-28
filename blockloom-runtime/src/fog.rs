@@ -85,7 +85,10 @@ pub fn register(app: &mut App) {
     render
         .init_gpu_resource::<SpecializedRenderPipelines<FogComposite>>()
         .init_resource::<FogUniformBuffer>()
-        .add_systems(RenderStartup, init_pipelines)
+        .add_systems(
+            RenderStartup,
+            init_pipelines.run_if(crate::passes::can_load_depth),
+        )
         .add_systems(
             Render,
             prepare_fog_views.in_set(RenderSystems::PrepareResources),

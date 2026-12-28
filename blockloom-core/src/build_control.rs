@@ -5,6 +5,7 @@ use std::io::{self, BufRead, BufReader};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Default)]
 pub struct BuildControl {
@@ -70,11 +71,19 @@ pub fn step(text: &str) -> Result<(), String> {
 
 /// Drains both pipes while waiting, so long compiler output cannot block Cancel.
 pub fn output(command: &mut Command) -> io::Result<Output> {
+    output_with_timeout(command, None)
+}
+
+pub(crate) fn output_with_timeout(
+    command: &mut Command,
+    limit: Option<Duration>,
+) -> io::Result<Output> {
     crate::process::protect_signing_environment(command);
-    let control = ACTIVE.with(|active| active.borrow().clone());
-    let Some(control) = control else {
+    let control = current();
+    if control.is_none() && limit.is_none() {
         return command.output();
-    };
+    }
+    let control = control.unwrap_or_default();
     check().map_err(io::Error::other)?;
     command
         .stdin(Stdio::null())
@@ -86,15 +95,22 @@ pub fn output(command: &mut Command) -> io::Result<Output> {
         command.process_group(0);
     }
     let mut child = command.spawn()?;
+    let started = Instant::now();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let out = std::thread::spawn(move || read_pipe(stdout, None));
     let detail = control.clone();
     let err = std::thread::spawn(move || read_pipe(stderr, Some(detail)));
     let mut status = None;
-    let mut killed = false;
     loop {
-        if control.cancelled() && !killed {
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
+        if status.is_some() && out.is_finished() && err.is_finished() {
+            break;
+        }
+        let timed_out = limit.is_some_and(|limit| started.elapsed() >= limit);
+        if control.cancelled() || timed_out {
             // Compilers spawn linkers and workers; cancel their whole process tree.
             #[cfg(unix)]
             let _ = Command::new("kill")
@@ -105,15 +121,16 @@ pub fn output(command: &mut Command) -> io::Result<Output> {
                 .args(["/F", "/T", "/PID", &child.id().to_string()])
                 .status();
             let _ = child.kill();
-            killed = true;
+            let _ = child.wait();
+            if timed_out {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Tool did not respond before the time limit",
+                ));
+            }
+            return Err(io::Error::other("Build cancelled."));
         }
-        if status.is_none() {
-            status = child.try_wait()?;
-        }
-        if status.is_some() && out.is_finished() && err.is_finished() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(75));
+        std::thread::sleep(Duration::from_millis(if limit.is_some() { 10 } else { 75 }));
     }
     let status = status.unwrap();
     let stdout = out
@@ -188,6 +205,25 @@ mod tests {
         control.cancel();
         assert!(control.run(|| Ok(())).is_err());
         assert!(check().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_probe_reaps_the_child_without_an_active_build() {
+        let started = Instant::now();
+        let error = output_with_timeout(
+            Command::new("sh").args(["-c", "echo ready; sleep 30 & wait"]),
+            Some(Duration::from_millis(125)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let result = output_with_timeout(
+            Command::new("sh").args(["-c", "printf recovered"]),
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
+        assert_eq!(result.stdout, b"recovered");
     }
 
     #[cfg(unix)]

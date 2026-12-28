@@ -911,6 +911,7 @@ fn mip_views(texture: &CachedTexture, levels: u32, label: &'static str) -> Vec<T
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_post(
     mut commands: Commands,
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
@@ -946,7 +947,8 @@ fn prepare_post(
     };
     for (entity, view, stack, msaa, prepass, ao, dof) in &views {
         let mut entity = commands.entity(entity);
-        let depth = prepass.is_some_and(|prepass| prepass.depth.is_some());
+        let depth = crate::passes::depth_loads(adapter.backend)
+            && prepass.is_some_and(|prepass| prepass.depth.is_some());
         let focus = dof.map(|dof| dof.focal_distance);
         let uniforms = PostUniforms::new(stack, view, frame.0, focus, (ao, depth));
         let offset = buffer.0.push(&uniforms);

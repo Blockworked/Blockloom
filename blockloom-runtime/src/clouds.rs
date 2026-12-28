@@ -307,7 +307,7 @@ pub fn register(app: &mut App) {
         .init_resource::<CloudBuffer>()
         .init_gpu_resource::<SpecializedRenderPipelines<CloudPipeline>>()
         .init_gpu_resource::<SpecializedRenderPipelines<ShadowComposite>>()
-        .add_systems(RenderStartup, init)
+        .add_systems(RenderStartup, init.run_if(crate::passes::can_load_depth))
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
         .add_systems(
             Core3d,
