@@ -760,6 +760,14 @@ impl Manifest {
             pending.push("default");
         }
         while let Some(name) = pending.pop() {
+            // The SDK's linked switch only changes wasm32. Native kits already use its C ABI.
+            if let Some(sdk) = name.strip_suffix("/linked")
+                && deps.iter().any(|dep| {
+                    dep.package == "blockloom-plugin-sdk" && dep.name == sdk.replace('-', "_")
+                })
+            {
+                continue;
+            }
             if !features.insert(name.to_owned()) {
                 continue;
             }
@@ -1059,6 +1067,25 @@ unused = ["dep:extra"]
         for edge in ["dep:extra", "extra", "extra/derive", "extra?/derive"] {
             let err = Manifest::parse(&src.replace("a = [\"b\"]", &format!("a = [{edge:?}]")))
                 .unwrap_err();
+            assert!(err.contains(edge), "{err}");
+        }
+    }
+
+    #[test]
+    fn stock_voxel_can_use_the_native_sdk_without_changing_the_kit() {
+        let src = include_str!("../../plugins/voxel/package/engine/Cargo.toml");
+        let manifest = Manifest::parse(src).unwrap();
+        assert_eq!(
+            manifest.features,
+            BTreeSet::from(["default".into(), "engine".into()])
+        );
+        for edge in [
+            "blockloom-plugin-sdk/testing",
+            "serde/linked",
+            "unknown/linked",
+        ] {
+            let err =
+                Manifest::parse(&src.replace("blockloom-plugin-sdk/linked", edge)).unwrap_err();
             assert!(err.contains(edge), "{err}");
         }
     }
