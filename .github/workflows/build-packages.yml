@@ -47,64 +47,73 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  compile:
-    name: Build ${{ matrix.component }} on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025-vs2026, xcode-27]
-        component: [editor, native]
-        include:
-          - os: xcode-27
-            deployment-target: '27.0'
-          - os: ubuntu-24.04
-            component: web
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: '0'
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment-target || '' }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
-      - uses: ./.github/actions/package-setup
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: packages-${{ matrix.os }}-${{ matrix.component }}-${{ inputs.shipping }}
-      - name: Build component
-        env:
-          SHIPPING: ${{ inputs.shipping }}
-          COMPONENT: ${{ matrix.component }}
-        run: |
-          args=()
-          if [ "$SHIPPING" = true ]; then args+=(--shipping); fi
-          python scripts/ci-build.py --component "$COMPONENT" "${args[@]}"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ${{ matrix.component == 'web' && 'web-player' || format('build-{0}-{1}', matrix.os, matrix.component) }}
-          path: build-output.tar
-          if-no-files-found: error
-          retention-days: 1
+  # Each editor needs the two shared players and only its own desktop builds.
+  web:
+    uses: ./.github/workflows/build-component.yml
+    with:
+      os: ubuntu-24.04
+      component: web
+      shipping: ${{ inputs.shipping }}
+      tag: ${{ inputs.tag }}
 
-  platforms:
-    needs: [compile, android]
+  linux:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-          - os: windows-2025-vs2026
-          - os: xcode-27
-            deployment-target: '27.0'
+        component: [editor, native]
+    uses: ./.github/workflows/build-component.yml
+    with:
+      os: ubuntu-24.04
+      component: ${{ matrix.component }}
+      shipping: ${{ inputs.shipping }}
+      tag: ${{ inputs.tag }}
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [editor, native]
+    uses: ./.github/workflows/build-component.yml
+    with:
+      os: windows-2025-vs2026
+      component: ${{ matrix.component }}
+      shipping: ${{ inputs.shipping }}
+      tag: ${{ inputs.tag }}
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [editor, native]
+    uses: ./.github/workflows/build-component.yml
+    with:
+      os: xcode-27
+      deployment-target: '27.0'
+      component: ${{ matrix.component }}
+      shipping: ${{ inputs.shipping }}
+      tag: ${{ inputs.tag }}
+
+  package-linux:
+    needs: [android, web, linux]
     uses: ./.github/workflows/build-platform.yml
     with:
-      os: ${{ matrix.os }}
-      deployment-target: ${{ matrix.deployment-target || '' }}
+      os: ubuntu-24.04
       tag: ${{ inputs.tag }}
-    # Signing certificates, when the repository has them (see build-platform.yml).
+    secrets: inherit
+
+  package-windows:
+    needs: [android, web, windows]
+    uses: ./.github/workflows/build-platform.yml
+    with:
+      os: windows-2025-vs2026
+      tag: ${{ inputs.tag }}
+    secrets: inherit
+
+  package-macos:
+    needs: [android, web, macos]
+    uses: ./.github/workflows/build-platform.yml
+    with:
+      os: xcode-27
+      deployment-target: '27.0'
+      tag: ${{ inputs.tag }}
     secrets: inherit
