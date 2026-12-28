@@ -42,19 +42,44 @@ impl Actor {
         self.verb("set_layer_weight", &[PluginArg::from(layer), PluginArg::from(weight)]);
     }
 
-    /// Turns my model's head toward another actor every frame, as far as my Animation component's IK look limit allows, until stop looking.
+    /// Turns my model's eyes and head toward another actor every frame, at its head when its own Animation component names one, as far as my look limits allow, until stop looking. The eyes get there first when my Animation component names them.
     pub fn look_at(&self, target: &str) {
         self.verb("look_at", &[PluginArg::from(target)]);
     }
 
-    /// Turns my model's head toward a point in the world, as far as my Animation component's IK look limit allows, until stop looking.
+    /// Turns my model's eyes and head toward a point in the world, as far as my look limits allow, until stop looking.
     pub fn look_at_point(&self, x: f64, y: f64, z: f64) {
         self.verb("look_at_point", &[PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
     }
 
-    /// Hands my model's head back to its animation.
+    /// Hands my model's head and eyes back to the animation.
     pub fn stop_looking(&self) {
         self.verb("stop_looking", &[]);
+    }
+
+    /// Has my model carry an actor in one of the hands my Animation component names, following every move the hand makes. It sits at its Grabbable's grip point when it has one, else at its middle. It leaves whatever else held it.
+    pub fn put_in_hand(&self, prop: &str, hand: &str) {
+        self.verb("put_in_hand", &[PluginArg::from(prop), PluginArg::from(hand)]);
+    }
+
+    /// Keeps one of my model's hands on an actor while either of us moves: a railing, a handle, the far end of a rifle in my other hand. It takes its Grabbable's grip point when it has one, else the nearest place on it, sliding along as I pass. It doesn't move me or the actor.
+    pub fn hold_onto(&self, target: &str, hand: &str) {
+        self.verb("hold_onto", &[PluginArg::from(target), PluginArg::from(hand)]);
+    }
+
+    /// Hands one or both of my model's arms back to the animation. A carried actor with a dynamic body falls, keeping the hand's speed.
+    pub fn let_go(&self, hand: &str) {
+        self.verb("let_go", &[PluginArg::from(hand)]);
+    }
+
+    /// The id of the actor one of my model's hands carries or holds onto, or empty for none.
+    pub fn in_hand(&self, hand: &str) -> Option<String> {
+        self.verb_text("in_hand", &[PluginArg::from(hand)])
+    }
+
+    /// How far, in metres, my arm falls short of what that hand holds onto: 0 while it reaches or holds nothing. Let go or step closer when it grows.
+    pub fn hand_gap(&self, hand: &str) -> Option<f64> {
+        self.verb_number("hand_gap", &[PluginArg::from(hand)])
     }
 
     /// Sets how hard my model's tail wags, from 0 (it hangs and only trails my turns) to 1, easing into it. My Animation component's IK names the tail.

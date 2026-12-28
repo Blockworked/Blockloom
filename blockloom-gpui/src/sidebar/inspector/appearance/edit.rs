@@ -154,6 +154,11 @@ pub(super) fn patch(name: &str, before: &Value, key: &str, value: &Value) -> Res
     {
         return super::gait::patch(before, field, value);
     }
+    if name == "Animation"
+        && let Some(field) = key.strip_prefix("body/")
+    {
+        return super::body::patch(before, field, value);
+    }
     let mut next = before.clone();
     if name == "Animation"
         && matches!(

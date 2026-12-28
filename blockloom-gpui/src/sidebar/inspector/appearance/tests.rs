@@ -296,3 +296,45 @@ fn gait_warns_only_about_a_marker_playing_the_same_step_file() {
     body[1]["body"][0]["sound"]["value"] = json!("assets/clink.wav");
     assert!(super::gait::overlaps(&state, &spec).is_empty());
 }
+
+#[test]
+fn body_parts_are_picked_from_the_models_bones() {
+    use super::body;
+    let folder = tempfile::tempdir().unwrap();
+    let path = "assets/figure.glb";
+    std::fs::create_dir_all(folder.path().join("assets")).unwrap();
+    std::fs::write(folder.path().join(path), blockloom_core::figure::glb()).unwrap();
+    let look = json!({"shape": "Model", "path": path});
+    let mut bones = body::Bones::default();
+    let model = bones.of(folder.path().to_str().unwrap(), &look).unwrap();
+    let names: Vec<String> = model.bones.iter().map(|bone| bone.name.clone()).collect();
+    assert!(bones.of("/nowhere", &look).is_none());
+
+    let empty = json!(AnimationSpec::default());
+    let set = |spec: &Value, field: &str, value: Value| {
+        patch("Animation", spec, &format!("body/{field}"), &value).unwrap()
+    };
+    let form = form::body(&empty, &names);
+    assert_eq!(form.value["body/left_hand"], "");
+    assert_eq!(form.value["body/head_share"].as_f64().unwrap() as f32, 0.7);
+    let mut spec = set(&empty, "left_hand", json!("HandL"));
+    spec = set(&spec, "feet", json!("FootL, FootR"));
+    spec = set(&spec, "eye_limit", json!(20));
+    assert_eq!(spec["ik"]["left_hand"], "HandL");
+    assert_eq!(spec["ik"]["feet"], json!(["FootL", "FootR"]));
+    assert_eq!(body::problems(Some(&model), &spec), Vec::<String>::new());
+    let shown = form::body(&spec, &names);
+    assert_eq!(shown.value["body/feet"], "FootL, FootR");
+    assert_eq!(shown.value["body/eye_limit"], 20.);
+    // A bone the model lost says so, and is still there to change.
+    let lost = set(&spec, "head", json!("Skull"));
+    assert_eq!(body::problems(Some(&model), &lost).len(), 1);
+    assert_eq!(form::body(&lost, &names).value["body/head"], "Skull");
+    assert!(patch("Animation", &spec, "body/head_share", &json!(2)).is_err());
+    assert!(patch("Animation", &spec, "body/knee", &json!("x")).is_err());
+    // Everything cleared again is no body at all.
+    let mut cleared = set(&spec, "left_hand", json!(""));
+    cleared = set(&cleared, "feet", json!(""));
+    cleared = set(&cleared, "eye_limit", json!(30));
+    assert_eq!(cleared, empty);
+}

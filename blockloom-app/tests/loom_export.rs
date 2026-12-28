@@ -532,6 +532,58 @@ fn refuses_clipless_creature_motion_it_cannot_play() {
     }
 }
 
+/// A copy has no hands or eyes to move: it leaves their names out, and turns
+/// a body part a ragdoll names into the model's own bone.
+#[test]
+fn a_copy_spells_out_body_parts_and_refuses_what_hands_do() {
+    use blockloom_core::physics::sample;
+    let root = tempfile::tempdir().unwrap();
+    for (path, bytes) in sample::files("third-person") {
+        fs::create_dir_all(root.path().join(path).parent().unwrap()).unwrap();
+        fs::write(root.path().join(path), bytes).unwrap();
+    }
+    let mut p = sample::build("third-person", "Runner", Mode::ThreeD).unwrap();
+    let plain = web_copy(&p, Some(root.path())).unwrap();
+    let player = p.actors.iter_mut().find(|a| a.name == "Player").unwrap();
+    let mut animation = player.components.animation().cloned().unwrap();
+    let ik = animation.ik.as_mut().unwrap();
+    blockloom_core::skeleton::Skeleton::read(blockloom_core::human::GLB)
+        .unwrap()
+        .name_parts(ik);
+    assert_eq!(ik.right_hand, "RightHand");
+    let ragdoll = animation.ragdoll.as_mut().unwrap();
+    let mut arms = 0;
+    for bone in &mut ragdoll.bones {
+        if let Some(side) = bone
+            .strip_suffix("Arm")
+            .filter(|side| !side.contains("Fore"))
+        {
+            *bone = format!("{} arm", side.to_lowercase());
+            arms += 1;
+        }
+    }
+    assert_eq!(arms, 2, "{:?}", ragdoll.bones);
+    player
+        .components
+        .insert(ActorComponent::Animation { animation });
+    assert_eq!(web_copy(&p, Some(root.path())).unwrap(), plain);
+    let player = p.actors.iter_mut().find(|a| a.name == "Player").unwrap();
+    let hold = InstructionKind::Verb {
+        verb: "hold_onto".into(),
+        args: vec![Slot::text("Boulder"), Slot::text("right hand")],
+    };
+    player.graph.push_strand(Strand::with_instructions(
+        960,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(hold),
+        ],
+    ));
+    let refused = web_copy(&p, Some(root.path())).unwrap_err();
+    assert!(refused.contains("hold_onto"), "{refused}");
+}
+
 fn custom_figure(root: &Path) -> Value {
     use blockloom_core::{animation::RagdollSpec, figure, pipeline::ModelClip};
     let mut p =

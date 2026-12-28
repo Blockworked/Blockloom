@@ -37,7 +37,72 @@ pub struct ModelRig {
     nodes: HashMap<String, Vec<AnimationNodeIndex>>,
     /// The lowercased layer each region after the base belongs to.
     layers: Vec<String>,
+    masks: Masks,
     missing: Option<String>,
+}
+
+/// What decides which bones each animation layer owns.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Masks {
+    layers: Vec<(String, Vec<String>)>,
+    ik: Option<blockloom_core::animation::ModelIk>,
+}
+
+impl Masks {
+    fn of(engine: &Engine, actor: &str) -> Self {
+        let Some(spec) = engine
+            .actor(actor)
+            .and_then(|a| a.components.animation())
+            .filter(|spec| !spec.layers.is_empty())
+        else {
+            return Self::default();
+        };
+        Self {
+            layers: spec
+                .layers
+                .iter()
+                .map(|layer| (layer.name.to_lowercase(), layer.bones.clone()))
+                .collect(),
+            // Only the names: a new look limit moves no bone to another layer.
+            ik: spec
+                .ik
+                .as_ref()
+                .map(|ik| blockloom_core::animation::ModelIk {
+                    hips: ik.hips.clone(),
+                    head: ik.head.clone(),
+                    left_hand: ik.left_hand.clone(),
+                    right_hand: ik.right_hand.clone(),
+                    ..Default::default()
+                }),
+        }
+    }
+}
+
+/// The bone called `name` under `scene`, or else the one the body part `name`
+/// starts at (see `ModelIk::part`).
+pub fn find_part(
+    scene: Entity,
+    ik: Option<&blockloom_core::animation::ModelIk>,
+    name: &str,
+    children: &Query<&Children>,
+    names: &Query<&Name>,
+    parents: &Query<&ChildOf>,
+) -> Option<Entity> {
+    let find = |wanted: &str| {
+        children.iter_descendants(scene).find(|&bone| {
+            names
+                .get(bone)
+                .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(wanted))
+        })
+    };
+    find(name).or_else(|| {
+        let (bone, up) = ik?.part(name)?;
+        let mut at = find(bone)?;
+        for _ in 0..up {
+            at = parents.get(at).ok()?.parent();
+        }
+        Some(at)
+    })
 }
 
 impl ModelRig {
@@ -48,6 +113,7 @@ impl ModelRig {
             players: Vec::new(),
             nodes: HashMap::new(),
             layers: Vec::new(),
+            masks: Masks::default(),
             missing: None,
         }
     }
@@ -64,6 +130,11 @@ impl ModelRig {
         self.layers.iter().position(|l| *l == layer).map(|i| i + 1)
     }
 }
+
+/// On a loaded model scene: each bone's own transform as the file stands it,
+/// before any animation touched it.
+#[derive(Component, Default)]
+pub struct RestPose(pub HashMap<Entity, Transform>);
 
 /// Mask groups for a rig with `regions` regions (the base plus its layers):
 /// every target sits in exactly one group, and a region's nodes mask out
@@ -220,7 +291,9 @@ fn on_ready(
     cameras: Query<(), With<Camera>>,
     mut players: Query<&mut AnimationPlayer>,
     names: Query<&Name>,
+    parents: Query<&ChildOf>,
     targets: Query<&bevy::animation::AnimationTargetId>,
+    transforms: Query<&Transform>,
     gltfs: Res<Assets<Gltf>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
     engine: NonSend<Engine>,
@@ -244,47 +317,119 @@ fn on_ready(
             commands.entity(entity).despawn();
         }
     }
+    let rest = children
+        .iter_descendants(ready.entity)
+        .filter_map(|bone| Some((bone, *transforms.get(bone).ok()?)))
+        .collect();
+    commands.entity(ready.entity).insert(RestPose(rest));
     let Some(gltf) = gltfs.get(&scene.gltf) else {
         return;
     };
-    // Every animation goes in one graph, so the animator can crossfade
-    // between them; the look's own animation loops until it takes over.
-    let mut graph = AnimationGraph::new();
-    // Each animation layer owns its bones and everything under them; a bone
-    // two layers name goes to the later one. The rest is the base's.
-    let layers: Vec<(String, Vec<String>)> = engine
-        .actor(&scene.id)
-        .and_then(|a| a.components.animation())
-        .map(|spec| {
-            spec.layers
-                .iter()
-                .map(|layer| {
-                    let bones = layer.bones.iter().map(|b| b.to_lowercase()).collect();
-                    (layer.name.to_lowercase(), bones)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let regions = layers.len() + 1;
-    if regions > 1 {
-        let mut owner: HashMap<Entity, usize> = HashMap::new();
-        for entity in children.iter_descendants(ready.entity) {
-            let Ok(name) = names.get(entity) else {
-                continue;
-            };
-            let name = name.as_str().to_lowercase();
-            for (i, (_, bones)) in layers.iter().enumerate() {
-                if bones.contains(&name) {
-                    owner.insert(entity, i + 1);
-                    for below in children.iter_descendants(entity) {
-                        owner.insert(below, i + 1);
-                    }
+    let masks = Masks::of(&engine, &scene.id);
+    let owner = layer_owners(ready.entity, &masks, &children, &names, &parents);
+    build_rig(
+        &mut commands,
+        ready.entity,
+        scene,
+        gltf,
+        masks,
+        &owner,
+        &children,
+        &targets,
+        &mut graphs,
+        &mut players,
+    );
+}
+
+/// Which region past the base owns each bone: the last layer that names it or
+/// anything above it.
+fn layer_owners(
+    scene: Entity,
+    masks: &Masks,
+    children: &Query<&Children>,
+    names: &Query<&Name>,
+    parents: &Query<&ChildOf>,
+) -> HashMap<Entity, usize> {
+    let mut owner = HashMap::new();
+    for (i, (_, bones)) in masks.layers.iter().enumerate() {
+        for bone in bones {
+            let ik = masks.ik.as_ref();
+            if let Some(bone) = find_part(scene, ik, bone, children, names, parents) {
+                owner.insert(bone, i + 1);
+                for below in children.iter_descendants(bone) {
+                    owner.insert(below, i + 1);
                 }
             }
         }
-        for entity in std::iter::once(ready.entity).chain(children.iter_descendants(ready.entity)) {
-            if let Ok(target) = targets.get(entity) {
-                let region = owner.get(&entity).copied().unwrap_or(0);
+    }
+    owner
+}
+
+/// Changed layers take their bones at once, not when the model next loads.
+#[allow(clippy::too_many_arguments)]
+pub fn remask(
+    mut commands: Commands,
+    engine: NonSend<Engine>,
+    rigs: Query<(Entity, &ModelScene, &ModelRig)>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    parents: Query<&ChildOf>,
+    targets: Query<&bevy::animation::AnimationTargetId>,
+    gltfs: Res<Assets<Gltf>>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
+    mut players: Query<&mut AnimationPlayer>,
+) {
+    for (entity, scene, rig) in &rigs {
+        let masks = Masks::of(&engine, &scene.id);
+        if masks == rig.masks {
+            continue;
+        }
+        let Some(gltf) = gltfs.get(&scene.gltf) else {
+            continue;
+        };
+        for &player in &rig.players {
+            if let Ok(mut player) = players.get_mut(player) {
+                player.stop_all();
+            }
+        }
+        let owner = layer_owners(entity, &masks, &children, &names, &parents);
+        build_rig(
+            &mut commands,
+            entity,
+            scene,
+            gltf,
+            masks,
+            &owner,
+            &children,
+            &targets,
+            &mut graphs,
+            &mut players,
+        );
+    }
+}
+
+/// Puts every animation of a loaded model in one graph and starts it.
+#[allow(clippy::too_many_arguments)]
+fn build_rig(
+    commands: &mut Commands,
+    entity: Entity,
+    scene: &ModelScene,
+    gltf: &Gltf,
+    masks: Masks,
+    owner: &HashMap<Entity, usize>,
+    children: &Query<&Children>,
+    targets: &Query<&bevy::animation::AnimationTargetId>,
+    graphs: &mut Assets<AnimationGraph>,
+    players: &mut Query<&mut AnimationPlayer>,
+) {
+    // Every animation goes in one graph, so the animator can crossfade
+    // between them; the look's own animation loops until it takes over.
+    let mut graph = AnimationGraph::new();
+    let regions = masks.layers.len() + 1;
+    if regions > 1 {
+        for bone in std::iter::once(entity).chain(children.iter_descendants(entity)) {
+            if let Ok(target) = targets.get(bone) {
+                let region = owner.get(&bone).copied().unwrap_or(0);
                 graph.add_target_to_mask_group(*target, region as u32);
             }
         }
@@ -340,24 +485,93 @@ fn on_ready(
     };
     let graph = graphs.add(graph);
     let mut rigged = Vec::new();
-    for entity in children.iter_descendants(ready.entity) {
-        if let Ok(mut player) = players.get_mut(entity) {
+    for bone in children.iter_descendants(entity) {
+        if let Ok(mut player) = players.get_mut(bone) {
             let mut transitions = AnimationTransitions::new();
             if let Some(node) = start {
                 transitions.play(&mut player, node, Duration::ZERO).repeat();
             }
             commands
-                .entity(entity)
+                .entity(bone)
                 .insert((AnimationGraphHandle(graph.clone()), transitions));
-            rigged.push(entity);
+            rigged.push(bone);
         }
     }
-    commands.entity(ready.entity).insert(ModelRig {
+    commands.entity(entity).insert(ModelRig {
         players: rigged,
         nodes,
-        layers: layers.into_iter().map(|(name, _)| name).collect(),
+        layers: masks.layers.iter().map(|(name, _)| name.clone()).collect(),
+        masks,
         missing: None,
     });
+}
+
+/// Every model clip an animator shows `overstep` seconds past its tick, with
+/// its weight and its own time.
+pub fn showing(
+    spec: &blockloom_core::animation::AnimationSpec,
+    logical: &crate::engine::AnimationPlayer,
+    overstep: f32,
+) -> Vec<(String, f32, f32)> {
+    // Between ticks the rig carries on at the animator's speed.
+    let ahead = |speed: f32| {
+        if logical.playing {
+            overstep * speed.max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let fade_in = logical
+        .fade
+        .as_ref()
+        .filter(|fade| fade.total > 0.0)
+        .map_or(1.0, |fade| (1.0 - fade.left / fade.total).clamp(0.0, 1.0));
+    let mut wanted: Vec<(String, f32, f32)> = Vec::new();
+    let mut put = |clip_name: &str, weight: f32, elapsed: f32, phase: Option<f32>| {
+        let Some(clip) = spec.find_clip(clip_name) else {
+            return;
+        };
+        let at = match phase {
+            Some(phase) => clip.local_time(phase * clip.duration()),
+            None => clip.local_time(elapsed),
+        };
+        wanted.push((clip.rig_name().to_string(), weight, at));
+    };
+    let now = ahead(logical.speed);
+    if logical.blend.is_empty() {
+        put(&logical.clip, fade_in, logical.elapsed + now, None);
+    } else {
+        let phase = cycle_phase(logical.phase, now, logical.cycle);
+        for (name, w) in &logical.blend {
+            if logical.free.contains(name) {
+                put(name, w * fade_in, logical.elapsed + now, None);
+            } else {
+                put(
+                    name,
+                    w * fade_in,
+                    0.0,
+                    Some(synced(&logical.sync, name, phase)),
+                );
+            }
+        }
+    }
+    if let Some(fade) = &logical.fade {
+        let out = 1.0 - fade_in;
+        let then = ahead(fade.speed);
+        if fade.blend.is_empty() {
+            put(&fade.clip, out, fade.elapsed + then, None);
+        } else {
+            let phase = cycle_phase(fade.phase, then, fade.cycle);
+            for (name, w) in &fade.blend {
+                if fade.free.contains(name) {
+                    put(name, w * out, fade.elapsed + then, None);
+                } else {
+                    put(name, w * out, 0.0, Some(synced(&fade.sync, name, phase)));
+                }
+            }
+        }
+    }
+    wanted
 }
 
 /// The drawing half of the 3D animator: puts the clips each actor's animator
@@ -389,65 +603,8 @@ pub fn drive_animations(
         if spec.find_clip(&logical.clip).is_none() {
             continue;
         }
-        // Between ticks the rig carries on at the animator's speed.
-        let ahead = |speed: f32, playing: bool| {
-            if playing {
-                fixed.overstep().as_secs_f32() * speed.max(0.0)
-            } else {
-                0.0
-            }
-        };
-        let fade_in = logical
-            .fade
-            .as_ref()
-            .filter(|fade| fade.total > 0.0)
-            .map_or(1.0, |fade| (1.0 - fade.left / fade.total).clamp(0.0, 1.0));
-        // Every clip showing, its weight and its time.
-        let mut wanted: Vec<(String, f32, f32)> = Vec::new();
-        let mut put = |clip_name: &str, weight: f32, elapsed: f32, phase: Option<f32>| {
-            let Some(clip) = spec.find_clip(clip_name) else {
-                return;
-            };
-            let at = match phase {
-                Some(phase) => clip.local_time(phase * clip.duration()),
-                None => clip.local_time(elapsed),
-            };
-            wanted.push((clip.rig_name().to_string(), weight, at));
-        };
-        let now = ahead(logical.speed, logical.playing);
-        if logical.blend.is_empty() {
-            put(&logical.clip, fade_in, logical.elapsed + now, None);
-        } else {
-            let phase = cycle_phase(logical.phase, now, logical.cycle);
-            for (name, w) in &logical.blend {
-                if logical.free.contains(name) {
-                    put(name, w * fade_in, logical.elapsed + now, None);
-                } else {
-                    put(
-                        name,
-                        w * fade_in,
-                        0.0,
-                        Some(synced(&logical.sync, name, phase)),
-                    );
-                }
-            }
-        }
-        if let Some(fade) = &logical.fade {
-            let out = 1.0 - fade_in;
-            let then = ahead(fade.speed, logical.playing);
-            if fade.blend.is_empty() {
-                put(&fade.clip, out, fade.elapsed + then, None);
-            } else {
-                let phase = cycle_phase(fade.phase, then, fade.cycle);
-                for (name, w) in &fade.blend {
-                    if fade.free.contains(name) {
-                        put(name, w * out, fade.elapsed + then, None);
-                    } else {
-                        put(name, w * out, 0.0, Some(synced(&fade.sync, name, phase)));
-                    }
-                }
-            }
-        }
+        let overstep = fixed.overstep().as_secs_f32();
+        let wanted = showing(spec, logical, overstep);
         // A layer's bones take its weight of the layer's clip, and keep the
         // rest of the base.
         let mut layer_clips: Vec<(usize, f32, String, f32)> = Vec::new();
@@ -457,7 +614,8 @@ pub fn drive_animations(
             else {
                 continue;
             };
-            let at = clip.local_time(play.elapsed + ahead(1.0, !play.ended && logical.playing));
+            let moving = !play.ended && logical.playing;
+            let at = clip.local_time(play.elapsed + if moving { overstep } else { 0.0 });
             layer_clips.push((
                 region,
                 play.weight.clamp(0.0, 1.0),
@@ -665,6 +823,7 @@ mod tests {
                 .into_iter()
                 .collect(),
                 layers: vec!["upper body".to_string()],
+                masks: Masks::default(),
                 missing: None,
             })
             .id();
@@ -889,7 +1048,7 @@ mod tests {
         let bytes = blockloom_core::figure::glb();
         let gltf = bevy::gltf::gltf::Gltf::from_slice(&bytes).expect("a valid glb");
         let skin = gltf.skins().next().expect("a skin");
-        assert_eq!(skin.joints().count(), 11);
+        assert_eq!(skin.joints().count(), 17);
         let names: Vec<_> = gltf
             .animations()
             .filter_map(|a| a.name().map(str::to_string))
@@ -915,6 +1074,77 @@ mod tests {
             .filter_map(|a| a.name().map(str::to_string))
             .collect();
         assert_eq!(names, ["Idle", "Walk", "Run", "Jump", "Punch", "Death"]);
+    }
+
+    /// The simulation reads a hand from the file itself, so it has to put
+    /// every bone where the drawn model has it.
+    #[test]
+    fn the_simulations_bones_stand_where_the_loaded_models_do() {
+        use blockloom_core::skeleton::Skeleton;
+        let figure = blockloom_core::figure::glb();
+        for glb in [figure.as_slice(), blockloom_core::human::GLB] {
+            let model = Skeleton::read(glb).unwrap();
+            for clip in ["Walk", "Jump"] {
+                let drawn = posed(glb, clip);
+                let keys = model.find_clip(clip).unwrap();
+                for (i, bone) in model.bones.iter().enumerate() {
+                    let ours = model.world(i, |_| vec![(keys, 0.0, 1.0)]);
+                    let theirs = Mat4::from(drawn[&bone.name]);
+                    let ours = Mat4::from_cols_array(&ours.to_cols_array());
+                    assert!(theirs.abs_diff_eq(ours, 1e-4), "{clip}: {}", bone.name);
+                }
+            }
+        }
+    }
+
+    /// A layer on "right arm" owns the arm that the named hand hangs from,
+    /// and a bone that really has a layer's word for a name comes first.
+    #[test]
+    fn a_layer_owns_the_body_part_it_names() {
+        use bevy::ecs::system::RunSystemOnce;
+        use blockloom_core::animation::ModelIk;
+        let mut world = World::new();
+        let mut bone = |name: &str, parent: Option<Entity>| {
+            let bone = world.spawn(Name::new(name.to_string())).id();
+            if let Some(parent) = parent {
+                world.entity_mut(parent).add_child(bone);
+            }
+            bone
+        };
+        let scene = bone("Scene", None);
+        let chest = bone("Chest", Some(scene));
+        let upper = bone("upperarm_r", Some(chest));
+        let lower = bone("lowerarm_r", Some(upper));
+        let hand = bone("Paw", Some(lower));
+        let head = bone("Skull", Some(chest));
+        let odd = bone("head", Some(scene));
+        let owners = move |masks: Masks| {
+            move |children: Query<&Children>, names: Query<&Name>, parents: Query<&ChildOf>| {
+                layer_owners(scene, &masks, &children, &names, &parents)
+            }
+        };
+        let masks = |hand: &str| Masks {
+            layers: vec![
+                ("wave".to_string(), vec!["right arm".to_string()]),
+                ("nod".to_string(), vec!["head".to_string()]),
+            ],
+            ik: Some(ModelIk {
+                right_hand: hand.to_string(),
+                head: "Skull".to_string(),
+                ..Default::default()
+            }),
+        };
+        let owned = world.run_system_once(owners(masks("Paw")));
+        let owned = owned.unwrap();
+        assert_eq!(
+            owned,
+            [(upper, 1), (lower, 1), (hand, 1), (odd, 2)]
+                .into_iter()
+                .collect()
+        );
+        assert!(!owned.contains_key(&head) && !owned.contains_key(&chest));
+        // Another bone named for the hand moves the layer.
+        assert_ne!(masks("Paw"), masks("lowerarm_r"));
     }
 
     #[test]

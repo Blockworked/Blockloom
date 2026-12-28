@@ -2,8 +2,8 @@
 //! when a foot is planted. Read straight from the file so a rig's stance can
 //! be measured without a renderer.
 
-use glam::{Mat4, Quat, Vec3};
-use serde_json::Value;
+use crate::skeleton::Skeleton;
+use glam::Vec3;
 
 /// A bone's model-space position, sampled evenly over one clip.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,246 +120,31 @@ pub fn stance_direction(trace: &ClipTrace, band: StanceBand, up: Vec3) -> Vec3 {
 /// Samples `bone`'s model-space position through `clip` of a binary glTF,
 /// at `samples + 1` even steps.
 pub fn trace_bone(glb: &[u8], clip: &str, bone: &str, samples: usize) -> Result<ClipTrace, String> {
-    let file = Glb::read(glb)?;
-    let nodes = file.json["nodes"]
-        .as_array()
-        .ok_or("the model has no nodes: export it with its skeleton")?;
-    let index = nodes
+    let model = Skeleton::read(glb)?;
+    let index = model
+        .bones
         .iter()
-        .position(|n| n["name"].as_str() == Some(bone))
+        .position(|b| b.name == bone)
         .ok_or_else(|| format!("the model has no bone called \"{bone}\": check the bone name"))?;
-    let animation = file.json["animations"]
-        .as_array()
-        .and_then(|all| all.iter().find(|a| a["name"].as_str() == Some(clip)))
-        .ok_or_else(|| format!("the model has no clip called \"{clip}\": check the clip name"))?;
-    let channels = Channel::all(&file, animation)?;
-    let duration = channels
-        .iter()
-        .filter_map(|c| c.times.last().copied())
-        .fold(0.0f32, f32::max);
-    let mut parents = vec![None; nodes.len()];
-    for (p, node) in nodes.iter().enumerate() {
-        for child in node["children"].as_array().into_iter().flatten() {
-            if let Some(c) = child
-                .as_u64()
-                .map(|c| c as usize)
-                .filter(|&c| c < nodes.len())
-            {
-                parents[c] = Some(p);
-            }
-        }
+    let clip =
+        model.clips.iter().find(|c| c.name == clip).ok_or_else(|| {
+            format!("the model has no clip called \"{clip}\": check the clip name")
+        })?;
+    if let Some(broken) = &clip.broken {
+        return Err(broken.clone());
     }
-    let rest: Vec<Trs> = nodes.iter().map(Trs::of).collect();
     let steps = samples.max(1);
     let samples = (0..=steps)
         .map(|k| {
-            let time = duration * k as f32 / steps as f32;
-            let mut pose = rest.clone();
-            for channel in &channels {
-                channel.apply(time, &mut pose[channel.node]);
-            }
-            let mut at = Some(index);
-            let mut world = Mat4::IDENTITY;
-            while let Some(i) = at {
-                world = pose[i].matrix() * world;
-                at = parents[i];
-            }
-            world.w_axis.truncate()
+            let time = clip.seconds * k as f32 / steps as f32;
+            model
+                .world(index, |_| vec![(clip, time, 1.0)])
+                .w_axis
+                .truncate()
         })
         .collect();
-    Ok(ClipTrace { duration, samples })
-}
-
-struct Glb<'a> {
-    json: Value,
-    bin: &'a [u8],
-}
-
-impl<'a> Glb<'a> {
-    fn read(bytes: &'a [u8]) -> Result<Self, String> {
-        let not = "the model is not a binary glTF: export it as .glb";
-        if bytes.get(..4) != Some(b"glTF") {
-            return Err(not.to_string());
-        }
-        let word = |at: usize| -> Option<usize> {
-            Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
-        };
-        let length = word(12).ok_or(not)?;
-        let json = serde_json::from_slice(bytes.get(20..20 + length).ok_or(not)?)
-            .map_err(|e| format!("the model's JSON does not parse ({e}): re-export it"))?;
-        let at = 20 + length;
-        let bin = match word(at) {
-            Some(size) => bytes.get(at + 8..at + 8 + size).ok_or(not)?,
-            None => &[],
-        };
-        Ok(Glb { json, bin })
-    }
-
-    /// A float accessor's values, `width` to an element.
-    fn floats(&self, accessor: u64, width: usize) -> Result<Vec<f32>, String> {
-        let broken = || format!("accessor {accessor} is unreadable: re-export the model");
-        let a = &self.json["accessors"][accessor as usize];
-        if a["componentType"].as_u64() != Some(5126) || a.get("sparse").is_some() {
-            return Err(format!(
-                "accessor {accessor} is not plain float data: export animations as float keys"
-            ));
-        }
-        let count = a["count"].as_u64().ok_or_else(broken)? as usize;
-        let view = &self.json["bufferViews"][a["bufferView"].as_u64().ok_or_else(broken)? as usize];
-        let start =
-            view["byteOffset"].as_u64().unwrap_or(0) + a["byteOffset"].as_u64().unwrap_or(0);
-        let stride = view["byteStride"].as_u64().unwrap_or(width as u64 * 4) as usize;
-        let mut out = Vec::with_capacity(count * width);
-        for e in 0..count {
-            for c in 0..width {
-                let at = start as usize + e * stride + c * 4;
-                let raw = self.bin.get(at..at + 4).ok_or_else(broken)?;
-                out.push(f32::from_le_bytes(raw.try_into().map_err(|_| broken())?));
-            }
-        }
-        Ok(out)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Trs {
-    translation: Vec3,
-    rotation: Quat,
-    scale: Vec3,
-}
-
-impl Trs {
-    fn of(node: &Value) -> Trs {
-        let v = |key: &str, n: usize, default: &[f32]| -> Vec<f32> {
-            node[key]
-                .as_array()
-                .filter(|a| a.len() == n)
-                .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect())
-                .unwrap_or_else(|| default.to_vec())
-        };
-        if let Some(m) = node["matrix"].as_array().filter(|m| m.len() == 16) {
-            let m: Vec<f32> = m.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
-            let (scale, rotation, translation) =
-                Mat4::from_cols_slice(&m).to_scale_rotation_translation();
-            return Trs {
-                translation,
-                rotation,
-                scale,
-            };
-        }
-        let t = v("translation", 3, &[0.0; 3]);
-        let r = v("rotation", 4, &[0.0, 0.0, 0.0, 1.0]);
-        let s = v("scale", 3, &[1.0; 3]);
-        Trs {
-            translation: Vec3::new(t[0], t[1], t[2]),
-            rotation: Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize(),
-            scale: Vec3::new(s[0], s[1], s[2]),
-        }
-    }
-
-    fn matrix(&self) -> Mat4 {
-        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
-    }
-}
-
-enum Path {
-    Translation,
-    Rotation,
-    Scale,
-}
-
-struct Channel {
-    node: usize,
-    path: Path,
-    step: bool,
-    times: Vec<f32>,
-    values: Vec<f32>,
-}
-
-impl Channel {
-    fn all(file: &Glb, animation: &Value) -> Result<Vec<Channel>, String> {
-        let samplers = animation["samplers"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let mut out = Vec::new();
-        for channel in animation["channels"].as_array().into_iter().flatten() {
-            let target = &channel["target"];
-            let (Some(node), Some(sampler)) = (
-                target["node"].as_u64(),
-                channel["sampler"]
-                    .as_u64()
-                    .and_then(|s| samplers.get(s as usize)),
-            ) else {
-                continue;
-            };
-            let (path, width) = match target["path"].as_str() {
-                Some("translation") => (Path::Translation, 3),
-                Some("rotation") => (Path::Rotation, 4),
-                Some("scale") => (Path::Scale, 3),
-                _ => continue,
-            };
-            let step = match sampler["interpolation"].as_str().unwrap_or("LINEAR") {
-                "STEP" => true,
-                "LINEAR" => false,
-                other => {
-                    return Err(format!(
-                        "{other} interpolation is not traced: export the clip with linear keys"
-                    ));
-                }
-            };
-            let input = sampler["input"].as_u64().ok_or("a sampler has no times")?;
-            let output = sampler["output"]
-                .as_u64()
-                .ok_or("a sampler has no values")?;
-            out.push(Channel {
-                node: node as usize,
-                path,
-                step,
-                times: file.floats(input, 1)?,
-                values: file.floats(output, width)?,
-            });
-        }
-        Ok(out)
-    }
-
-    fn apply(&self, time: f32, trs: &mut Trs) {
-        let width = match self.path {
-            Path::Rotation => 4,
-            _ => 3,
-        };
-        let key = |i: usize| &self.values[i * width..i * width + width];
-        let n = self.times.len().min(self.values.len() / width);
-        if n == 0 {
-            return;
-        }
-        let (i, t) = match self.times[..n].iter().position(|&k| k > time) {
-            Some(0) => (0, 0.0),
-            None => (n - 1, 0.0),
-            Some(j) => {
-                let (a, b) = (self.times[j - 1], self.times[j]);
-                let t = if self.step || b - a <= 1e-6 {
-                    0.0
-                } else {
-                    (time - a) / (b - a)
-                };
-                (j - 1, t)
-            }
-        };
-        let next = if t > 0.0 { i + 1 } else { i };
-        match self.path {
-            Path::Rotation => {
-                let q = |k: &[f32]| Quat::from_xyzw(k[0], k[1], k[2], k[3]).normalize();
-                trs.rotation = q(key(i)).slerp(q(key(next)), t);
-            }
-            Path::Translation | Path::Scale => {
-                let v = |k: &[f32]| Vec3::new(k[0], k[1], k[2]);
-                let value = v(key(i)).lerp(v(key(next)), t);
-                match self.path {
-                    Path::Translation => trs.translation = value,
-                    _ => trs.scale = value,
-                }
-            }
-        }
-    }
+    Ok(ClipTrace {
+        duration: clip.seconds,
+        samples,
+    })
 }

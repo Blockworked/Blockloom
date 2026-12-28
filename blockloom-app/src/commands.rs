@@ -2728,6 +2728,70 @@ pub(crate) fn animate_from_model(
     Ok(added)
 }
 
+/// Names the body parts of a model actor that its Animation component has no
+/// bone for yet, from the bones' own names. Answers how many it named, the
+/// parts as they stand now, and a line for each name the model doesn't have.
+pub(crate) fn name_body_parts(
+    state: &SharedState,
+    app: &AppHandle,
+    actor_id: String,
+) -> Result<serde_json::Value, String> {
+    let mut s = lock(state)?;
+    let dir = s
+        .project_dir()
+        .map(Path::to_path_buf)
+        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let actor = s
+        .project()
+        .and_then(|p| p.actor(&actor_id))
+        .ok_or("That actor isn't in this scene: pick one from the actor list")?;
+    let Some(blockloom_core::scene::Visual::Model { path, scale, .. }) = actor.visual() else {
+        return Err(format!(
+            "{} has no model: give it a Model shape first",
+            actor.name
+        ));
+    };
+    let file = blockloom_core::assets::resolve(&dir, path)
+        .ok_or_else(|| format!("{path} isn't in the project's assets: choose the model again"))?;
+    let bytes = std::fs::read(&file)
+        .map_err(|e| format!("Can't read {path} ({e}): choose the model again"))?;
+    let model = blockloom_core::skeleton::Skeleton::read(&bytes)?;
+    let mut spec = actor.components.animation().cloned().unwrap_or_default();
+    let mut ik = spec.ik.clone().unwrap_or_default();
+    let had_feet = !ik.feet.is_empty();
+    let named = model.name_parts(&mut ik);
+    if !had_feet
+        && ik.foot_height == 0.0
+        && let Some(foot) = ik.feet.first().and_then(|foot| model.find(foot))
+    {
+        ik.foot_height = model.sole(foot) * scale[1] * actor.placement().scale3()[1];
+    }
+    ik.normalize();
+    let problems = model.check(&ik);
+    let parts: serde_json::Map<_, _> = ik
+        .named_parts()
+        .into_iter()
+        .filter(|(part, _)| *part != "foot")
+        .map(|(part, bone)| (part.to_string(), bone.into()))
+        .chain((!ik.feet.is_empty()).then(|| ("feet".to_string(), serde_json::json!(ik.feet))))
+        .collect();
+    if named > 0 {
+        spec.ik = Some(ik);
+        spec.measure_ik_strides(&bytes);
+        push_undo(&mut s);
+        let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
+            return Err("That actor isn't in this scene: pick one from the actor list".to_string());
+        };
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        auto_save(&mut s);
+        sync_runtime(&mut s);
+        emit(app, &mut s);
+    }
+    Ok(serde_json::json!({ "named": named, "parts": parts, "problems": problems }))
+}
+
 /// A structure change needs its own undo step. Only a single distance
 /// field can vary within a tree while editing a number.
 fn component_edit_session(

@@ -9,7 +9,7 @@
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
-use blockloom_core::animation::RagdollSpec;
+use blockloom_core::animation::{ModelIk, RagdollSpec};
 use blockloom_protocol::RuntimeMessage;
 
 use crate::bridge;
@@ -106,19 +106,14 @@ fn ground_under(
 fn find_parts(
     scene: Entity,
     spec: &RagdollSpec,
+    ik: Option<&ModelIk>,
     children: &Query<&Children>,
     names: &Query<&Name>,
     parents: &Query<&ChildOf>,
 ) -> Result<Vec<(Entity, Option<usize>, Option<Entity>)>, String> {
     let mut found = Vec::new();
     for wanted in &spec.bones {
-        let bone = children
-            .iter_descendants(scene)
-            .find(|&e| {
-                names
-                    .get(e)
-                    .is_ok_and(|n| n.as_str().eq_ignore_ascii_case(wanted))
-            })
+        let bone = crate::model::find_part(scene, ik, wanted, children, names, parents)
             .ok_or_else(|| format!("the model has no bone called \"{wanted}\" for its ragdoll"))?;
         found.push(bone);
     }
@@ -213,10 +208,12 @@ pub fn apply_ragdoll_verbs(
             if limp.is_some() {
                 continue;
             }
-            let Some(spec) = engine
+            let animation = engine
                 .actor(actor)
                 .and_then(|a| a.components.animation())
-                .filter(|_| engine.has_component(actor, "Animation"))
+                .filter(|_| engine.has_component(actor, "Animation"));
+            let ik = animation.and_then(|spec| spec.ik.as_ref());
+            let Some(spec) = animation
                 .and_then(|spec| spec.ragdoll.clone())
                 .filter(|spec| !spec.bones.is_empty())
             else {
@@ -226,7 +223,7 @@ pub fn apply_ragdoll_verbs(
                 );
                 continue;
             };
-            let found = match find_parts(model.0, &spec, &children, &names, &parents) {
+            let found = match find_parts(model.0, &spec, ik, &children, &names, &parents) {
                 Ok(found) => found,
                 Err(message) => {
                     report(actor, message);

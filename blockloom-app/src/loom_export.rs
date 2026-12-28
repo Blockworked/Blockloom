@@ -7,7 +7,8 @@ mod scripts;
 mod sounds;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blockloom_core::{
-    assets, components::LightSpec, material::SurfaceMaterial, project::Project, scene::Mode,
+    animation::ModelIk, assets, components::LightSpec, material::SurfaceMaterial, project::Project,
+    scene::Mode,
 };
 use image::{ImageFormat, ImageReader};
 use serde_json::{Value, json};
@@ -1071,10 +1072,16 @@ fn convert_actor(
                         .into(),
                 );
             }
-            // The web IK schema has no tail controls. A real tail was rejected above.
+            name_bones(spec, &mesh["skeleton"]);
+            // The web IK schema has no tail controls. A real tail was rejected
+            // above, and so is every block that moves a hand. A look turns
+            // only the head there.
             if let Some(ik) = spec.get_mut("ik").and_then(Value::as_object_mut) {
-                ik.remove("tail_sway");
-                ik.remove("tail_wag");
+                for key in "tail_sway tail_wag left_eye right_eye eye_limit head_share left_hand right_hand"
+                    .split_whitespace()
+                {
+                    ik.remove(key);
+                }
             }
             if let Some(rag) = spec.get("ragdoll") {
                 let names = mesh["skeleton"]["names"]
@@ -1736,6 +1743,45 @@ const LOOK_DIALS: &str = "Zoom ZoomHeight Shake Hitstop BoundsLeft BoundsRight B
 /// The `set sprite [dial] to` dials the web player follows: all but the
 /// effect shader's palette and outline.
 const SPRITE_DIALS: &str = "FlipX FlipY Order YSort Pop FloatNumber";
+
+/// Layers and ragdolls may name a body part (`left arm`), which Loom doesn't
+/// know: puts the bone's own name there.
+fn name_bones(spec: &mut Value, skeleton: &Value) {
+    let Ok(ik) = serde_json::from_value::<ModelIk>(spec["ik"].clone()) else {
+        return;
+    };
+    let names: Vec<&str> = skeleton["names"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let bone = |word: &str| {
+        if names.contains(&word) {
+            return None;
+        }
+        let (named, climb) = ik.part(word)?;
+        let mut at = names.iter().position(|name| *name == named)?;
+        for _ in 0..climb {
+            at = usize::try_from(skeleton["parents"][at].as_i64()?).ok()?;
+        }
+        names.get(at).map(|name| json!(name))
+    };
+    let rename = |bones: Option<&mut Value>| {
+        for name in bones.and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(own) = name.as_str().and_then(bone) {
+                *name = own;
+            }
+        }
+    };
+    let layers = spec.get_mut("layers").and_then(Value::as_array_mut);
+    for layer in layers.into_iter().flatten() {
+        rename(layer.get_mut("bones"));
+    }
+    if let Some(ragdoll) = spec.get_mut("ragdoll") {
+        rename(ragdoll.get_mut("bones"));
+    }
+}
 
 /// Whether a script anywhere under `v` uses the `kind` block.
 fn uses_block(v: &Value, kind: &str) -> bool {

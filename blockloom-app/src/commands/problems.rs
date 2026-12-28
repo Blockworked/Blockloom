@@ -5,9 +5,12 @@ use super::{lock, plugins};
 use crate::state::{BlockRun, SharedState};
 use blockloom_core::pipeline;
 use blockloom_core::project::Project;
+use blockloom_core::scene::Visual;
+use blockloom_core::skeleton::Skeleton;
 use blockloom_plugin_host::imports::{self, ImportState};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct Problem {
@@ -151,6 +154,7 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             });
         }
     }
+    out.extend(body_parts(&open.dir, project));
     for action in &project.settings.input.actions {
         let path = &action.touch_image;
         let missing = !path.is_empty()
@@ -194,6 +198,34 @@ fn failed_blocks(run: &BlockRun, project: &Project) -> Vec<Problem> {
                 id: id.clone(),
             });
             out.push(problem);
+        }
+    }
+    out
+}
+
+/// Every actor whose Animation names a bone its model doesn't have, or one
+/// that can't do the job.
+fn body_parts(dir: &Path, project: &Project) -> Vec<Problem> {
+    let mut skeletons: HashMap<&str, Option<Skeleton>> = HashMap::new();
+    let mut out = Vec::new();
+    for scene in &project.scenes {
+        for actor in &scene.actors {
+            let ik = actor.components.animation().and_then(|a| a.ik.as_ref());
+            let (Some(ik), Some(Visual::Model { path, .. })) = (ik, actor.visual()) else {
+                continue;
+            };
+            if ik.named_parts().is_empty() {
+                continue;
+            }
+            let model = skeletons.entry(path).or_insert_with(|| {
+                blockloom_core::assets::resolve(dir, path)
+                    .and_then(|file| Skeleton::bones_in(&file).ok())
+            });
+            // A model that is missing or can't be read is another problem.
+            for wrong in model.iter().flat_map(|model| model.check(ik)) {
+                let message = format!("{}: {}: {wrong}", scene.name, actor.name);
+                out.push(Problem::new("project", "warning", message).at(path, None));
+            }
         }
     }
     out

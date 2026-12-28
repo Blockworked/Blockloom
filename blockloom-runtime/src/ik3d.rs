@@ -1,9 +1,9 @@
 //! 3D model IK, laid over the animated pose each frame: feet set on the
-//! ground under them (the hips dropping so the lower one reaches) and a
-//! head turned toward what `look at` names. The bones come from the
-//! Animation component's `ik`; the look target is set on the tick and the
-//! pose fix is presentation, after Bevy animates and before transforms
-//! propagate.
+//! ground under them (the hips dropping so the lower one reaches), a head
+//! and eyes turned toward what `look at` names, and hands kept on what they
+//! hold. The bones come from the Animation component's `ik`; the look target
+//! and the holds are set on the tick and the pose fix is presentation, after
+//! Bevy animates and before transforms propagate.
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
@@ -15,16 +15,22 @@ use blockloom_core::creature_motion::{
 use blockloom_core::foot_plant::{
     self as plant, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Support,
 };
+use blockloom_core::gaze::{Gaze, GazeSettings};
+use blockloom_core::grab::{Hand, Pose};
+use blockloom_core::limb;
 use blockloom_core::physics::motor;
+use blockloom_core::settle::Settle;
 use blockloom_protocol::RuntimeMessage;
 use serde_json::Value;
 
 use crate::bridge;
 use crate::engine::{ActorId, Engine, PendingEffects};
-use crate::model::{ModelChild, ModelRig};
+use crate::grab::{from_core, pose_of_transform, quat_from_core, to_core};
+use crate::holds::{self, BodyHolds};
+use crate::model::{ModelChild, ModelRig, RestPose};
 use crate::verbs::calls;
 
-/// What an actor's head looks at, set by `look at`.
+/// What an actor's eyes and head look at, set by `look at`.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub enum LookTarget {
     Actor(String),
@@ -84,9 +90,13 @@ pub struct IkBones {
     /// Thigh, shin and foot of each leg.
     legs: Vec<[Entity; 3]>,
     hips: Option<Entity>,
-    head: Option<Entity>,
+    head: Option<Sight>,
+    eyes: [Option<Sight>; 2],
+    gaze: Gaze,
+    /// What the gaze was on last frame.
+    looked: Option<LookTarget>,
+    arms: [Option<Arm>; 2],
     leg_weights: Vec<f32>,
-    look_weight: f32,
     /// Where each foot is held, when `spec.plant` isn't Follow.
     planter: FootPlanter,
     /// The fixed clock when the planter, gait and tail last ticked.
@@ -110,6 +120,40 @@ pub struct IkBones {
     rest: Vec<(Entity, Option<(Transform, Transform)>)>,
 }
 
+/// A bone that faces somewhere: the head or an eye.
+#[derive(Debug, Clone, Copy)]
+struct Sight {
+    bone: Entity,
+    /// Ahead in the bone's own frame, from the pose the model stands in.
+    ahead: Vec3,
+}
+
+/// An arm and what its hand is doing.
+#[derive(Debug, Clone)]
+struct Arm {
+    /// Upper arm, forearm and hand.
+    bones: [Entity; 3],
+    /// The closed fist in the hand's frame, for an actor at scale 1.
+    palm: Pose,
+    /// Where a hand rests on something without a grip point, in the body's
+    /// frame at scale 1.
+    rests: Vec3,
+    /// What it held last frame.
+    held: Option<String>,
+    /// Where the palm aimed last frame, in the body's frame.
+    goal: Option<Vec3>,
+    settle: Settle,
+    /// How far the hand has turned to a grip, and that grip's turn in the
+    /// body's frame.
+    turned: f32,
+    turn: Quat,
+}
+
+/// How fast a hand settles on a new hold, a second: it takes about 0.4 s.
+const HAND_RATE: f32 = 14.0;
+/// Seconds a hand takes to turn to a grip and back.
+const HAND_TURN: f32 = 0.25;
+
 /// How hard a model's tail wags, set by `wag tail`; without it the Animation
 /// component's `tail_wag`.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -125,46 +169,11 @@ const STANCE_LIFT: f32 = 0.05;
 /// The most simulation ticks a planter catches up in one frame.
 const CATCH_UP: u32 = 8;
 
-/// The world deltas that bend a two-bone chain `a`-`b`-`c` (hip, knee,
-/// ankle) to put `c` on `target`, keeping the knee bending the way it does:
-/// the upper bone's rotation, then the lower's after it.
-pub fn two_bone(a: Vec3, b: Vec3, c: Vec3, target: Vec3) -> (Quat, Quat) {
-    let (upper, lower) = (b - a, c - b);
-    let (l1, l2) = (upper.length(), lower.length());
-    let to = target - a;
-    if l1 < 1e-5 || l2 < 1e-5 || to.length() < 1e-5 {
-        return (Quat::IDENTITY, Quat::IDENTITY);
-    }
-    let dir = to.normalize();
-    let d = to
-        .length()
-        .clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9999);
-    let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
-    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-    let bend = upper - dir * dir.dot(upper);
-    let side = bend
-        .try_normalize()
-        .unwrap_or_else(|| dir.any_orthonormal_vector());
-    let knee = a + dir * (l1 * cos_a) + side * (l1 * sin_a);
-    let first = Quat::from_rotation_arc(upper / l1, (knee - a) / l1);
-    let lower_now = (first * lower).normalize();
-    let wanted = (a + dir * d - knee).normalize();
-    (first, Quat::from_rotation_arc(lower_now, wanted))
-}
-
-/// The world rotation that turns `forward` toward `to`, at most `limit`
-/// radians of it.
-pub fn look_delta(forward: Vec3, to: Vec3, limit: f32) -> Quat {
-    let (Some(forward), Some(to)) = (forward.try_normalize(), to.try_normalize()) else {
-        return Quat::IDENTITY;
-    };
-    let full = Quat::from_rotation_arc(forward, to);
-    let angle = forward.angle_between(to);
-    if angle <= limit || angle < 1e-5 {
-        full
-    } else {
-        Quat::IDENTITY.slerp(full, limit / angle)
-    }
+/// [`limb::two_bone`] in the renderer's own maths.
+pub fn two_bone(a: Vec3, b: Vec3, c: Vec3, target: Vec3, bend: Vec3) -> (Quat, Quat) {
+    let [a, b, c, target, bend] = [a, b, c, target, bend].map(to_core);
+    let (first, second) = limb::two_bone(a, b, c, target, bend);
+    (quat_from_core(first), quat_from_core(second))
 }
 
 fn to_plant(v: Vec3) -> plant::Vec3 {
@@ -250,14 +259,44 @@ fn report(actor: &str, message: String) {
 }
 
 /// Finds the bones on a freshly loaded (or re-specced) model scene.
+#[allow(clippy::too_many_arguments)]
 fn find_bones(
     actor: &str,
     scene: Entity,
     spec: &ModelIk,
+    rest: Option<&RestPose>,
     children: &Query<&Children>,
     names: &Query<&Name>,
     parents: &Query<&ChildOf>,
+    transforms: &Query<&mut Transform>,
 ) -> IkBones {
+    // A bone's place in the body's frame as the model stands at rest, before
+    // the actor's own scale.
+    let stands = |bone: Entity| {
+        let own = |at: Entity| {
+            rest.and_then(|rest| rest.0.get(&at).copied())
+                .or_else(|| transforms.get(at).ok().copied())
+                .unwrap_or_default()
+        };
+        let mut out = own(bone);
+        let mut at = bone;
+        while at != scene
+            && let Ok(parent) = parents.get(at)
+        {
+            at = parent.parent();
+            out = own(at).mul_transform(out);
+        }
+        out
+    };
+    // A file's rest pose can face another way than its clips do.
+    let sides = children.iter_descendants(scene).filter_map(|bone| {
+        let name = names.get(bone).ok()?;
+        Some((name.as_str(), to_core(stands(bone).translation)))
+    });
+    let ahead = blockloom_core::skeleton::faces(sides).map_or(Quat::IDENTITY, |front| {
+        Quat::from_rotation_arc(from_core(front), Vec3::NEG_Z)
+    });
+    let stands = |bone: Entity| Transform::from_rotation(ahead).mul_transform(stands(bone));
     let find = |wanted: &str| {
         children.iter_descendants(scene).find(|&entity| {
             names
@@ -289,13 +328,49 @@ fn find_bones(
             legs.push([thigh, shin, foot]);
         }
     }
+    let sight = |bone: Entity| Sight {
+        bone,
+        ahead: stands(bone).rotation.inverse() * Vec3::NEG_Z,
+    };
+    let arm = |hand: Hand| {
+        let bone = named(spec.hand(hand))?;
+        let forearm = parents.get(bone).ok()?.parent();
+        let upper = parents.get(forearm).ok()?.parent();
+        let [shoulder, elbow, wrist] = [upper, forearm, bone].map(stands);
+        let knuckles: Vec<_> = children
+            .get(bone)
+            .into_iter()
+            .flatten()
+            .map(|&finger| to_core(stands(finger).translation))
+            .collect();
+        let palm = limb::palm(
+            to_core(elbow.translation),
+            &pose_of_transform(wrist.translation, wrist.rotation),
+            &knuckles,
+        );
+        let reach = shoulder.translation.distance(elbow.translation)
+            + elbow.translation.distance(wrist.translation);
+        Some(Arm {
+            bones: [upper, forearm, bone],
+            palm,
+            rests: from_core(limb::resting_place(to_core(shoulder.translation), reach)),
+            held: None,
+            goal: None,
+            settle: Settle::default(),
+            turned: 0.0,
+            turn: Quat::IDENTITY,
+        })
+    };
     let mut bones = IkBones {
         spec: spec.clone(),
         leg_weights: vec![0.0; legs.len()],
         legs,
         hips: named(&spec.hips),
-        head: named(&spec.head),
-        look_weight: 0.0,
+        head: named(&spec.head).map(sight),
+        eyes: [&spec.left_eye, &spec.right_eye].map(|eye| named(eye).map(sight)),
+        gaze: Gaze::default(),
+        looked: None,
+        arms: Hand::BOTH.map(arm),
         planter: FootPlanter::new(spec.feet.len()),
         ticked_at: None,
         tail_motion: Tail::new(spec.tail.len()),
@@ -319,7 +394,14 @@ fn find_bones(
     bones.tail_motion = Tail::new(bones.tail.len());
     let mut rest: Vec<Entity> = bones.legs.iter().flatten().copied().collect();
     rest.extend(bones.hips);
-    rest.extend(bones.head);
+    rest.extend(
+        bones
+            .head
+            .iter()
+            .chain(bones.eyes.iter().flatten())
+            .map(|s| s.bone),
+    );
+    rest.extend(bones.arms.iter().flatten().flat_map(|arm| arm.bones));
     rest.extend(bones.tail.iter().copied());
     rest.extend(bones.wings.iter().flatten().copied());
     rest.sort();
@@ -391,11 +473,13 @@ pub fn solve_ik(
             &ModelChild,
             Option<&LookTarget>,
             Option<&TailWag>,
+            Option<&BodyHolds>,
             Has<crate::ragdoll::GettingUp>,
         ),
         Without<crate::ragdoll::Ragdoll>,
     >,
-    mut rigs: Query<Option<&mut IkBones>, With<ModelRig>>,
+    models: Query<&ModelChild>,
+    mut rigs: Query<(Option<&mut IkBones>, Option<&RestPose>), With<ModelRig>>,
     children: Query<&Children>,
     names: Query<&Name>,
     parents: Query<&ChildOf>,
@@ -408,7 +492,7 @@ pub fn solve_ik(
         *weight = (*weight + if on { step } else { -step }).clamp(0.0, 1.0);
     };
     let rapier = context.single().ok();
-    for (entity, id, child, look, wag, rising) in &actors {
+    for (entity, id, child, look, wag, holding, rising) in &actors {
         let Some(ik) = engine
             .actor(&id.0)
             .and_then(|a| a.components.animation())
@@ -417,17 +501,34 @@ pub fn solve_ik(
         else {
             continue;
         };
-        let Ok(bones) = rigs.get_mut(child.0) else {
+        // Someone it looks at is looked at in the face, where they have one.
+        let aim = match look {
+            Some(LookTarget::Point(point)) => Some(*point),
+            Some(LookTarget::Actor(other)) => engine.entities.get(other).map(|&other| {
+                let face = models
+                    .get(other)
+                    .ok()
+                    .filter(|_| other != entity)
+                    .and_then(|model| rigs.get(model.0).ok()?.0?.head);
+                let at = face.map_or(other, |head| head.bone);
+                global(at, &transforms, &parents).translation
+            }),
+            None => None,
+        };
+        let Ok((bones, rest)) = rigs.get_mut(child.0) else {
             continue;
         };
+        let find = |transforms: &Query<&mut Transform>| {
+            find_bones(
+                &id.0, child.0, ik, rest, &children, &names, &parents, transforms,
+            )
+        };
         let Some(mut bones) = bones else {
-            commands
-                .entity(child.0)
-                .insert(find_bones(&id.0, child.0, ik, &children, &names, &parents));
+            commands.entity(child.0).insert(find(&transforms));
             continue;
         };
         if bones.spec != *ik {
-            *bones = find_bones(&id.0, child.0, ik, &children, &names, &parents);
+            *bones = find(&transforms);
         }
         let bones = &mut *bones;
         // Bones nothing animated since last frame go back to their pose
@@ -703,36 +804,11 @@ pub fn solve_ik(
             let a = global(thigh, &transforms, &parents).translation;
             let b = global(shin, &transforms, &parents).translation;
             let foot_now = global(foot, &transforms, &parents);
-            let (first, second) = two_bone(a, b, foot_now.translation, *target);
+            let (first, second) = two_bone(a, b, foot_now.translation, *target, Vec3::ZERO);
             turn(thigh, first, &mut transforms, &parents);
             turn(shin, second, &mut transforms, &parents);
             // The foot keeps the angle its animation gave it.
             face(foot, foot_now.rotation, &mut transforms, &parents);
-        }
-
-        // The head, toward the target from the body's own facing.
-        let aim = match look {
-            Some(LookTarget::Point(point)) => Some(*point),
-            Some(LookTarget::Actor(other)) => engine
-                .entities
-                .get(other)
-                .map(|&other| global(other, &transforms, &parents).translation),
-            None => None,
-        };
-        ease(&mut bones.look_weight, aim.is_some());
-        if let Some(head) = bones.head
-            && bones.look_weight > 0.0
-            && let Some(aim) = aim
-        {
-            let from = global(head, &transforms, &parents).translation;
-            let forward = body.rotation * Vec3::NEG_Z;
-            let delta = look_delta(forward, aim - from, bones.spec.look_limit.to_radians());
-            turn(
-                head,
-                Quat::IDENTITY.slerp(delta, bones.look_weight),
-                &mut transforms,
-                &parents,
-            );
         }
 
         // The tail, swaying on the tick from the body's own turns and falls.
@@ -854,10 +930,175 @@ pub fn solve_ik(
             }
         }
 
+        turn_gaze(bones, look, aim, &body, dt, &mut transforms, &parents);
+        // A carried prop goes to its hand first, so the other can hold it.
+        let holds = holding.map(|holding| &holding.0);
+        for carried in [true, false] {
+            for hand in Hand::BOTH {
+                let hold = holds.and_then(|holds| holds[hand.index()].as_ref());
+                if let Some(arm) = &mut bones.arms[hand.index()]
+                    && hold.is_some_and(|hold| hold.carried) == carried
+                {
+                    reach_out(
+                        arm,
+                        hand,
+                        hold,
+                        &engine,
+                        &body,
+                        dt,
+                        &mut transforms,
+                        &parents,
+                    );
+                }
+            }
+        }
+
         for (bone, kept) in &mut bones.rest {
             if let (Some((_, left)), Ok(local)) = (kept.as_mut(), transforms.get(*bone)) {
                 *left = *local;
             }
+        }
+    }
+}
+
+/// Turns the head and then the eyes toward `aim`, or back to the animation.
+fn turn_gaze(
+    bones: &mut IkBones,
+    look: Option<&LookTarget>,
+    aim: Option<Vec3>,
+    body: &Transform,
+    dt: f32,
+    transforms: &mut Query<&mut Transform>,
+    parents: &Query<&ChildOf>,
+) {
+    let new_target = bones.looked.as_ref() != look;
+    if new_target {
+        bones.looked = look.cloned();
+    }
+    let Some(head) = bones.head else {
+        return;
+    };
+    if aim.is_none() && bones.gaze.is_resting() {
+        return;
+    }
+    let settings = GazeSettings::of(&bones.spec);
+    let has_eyes = bones.eyes.iter().any(Option::is_some);
+    // Which way a bone faces and the way to the target, in the body's frame.
+    let into = body.rotation.inverse();
+    let facing = |sight: Sight, transforms: &Query<&mut Transform>| {
+        let now = global(sight.bone, transforms, parents);
+        let faces = to_core(into * (now.rotation * sight.ahead));
+        (
+            faces,
+            aim.map(|aim| to_core(into * (aim - now.translation))),
+        )
+    };
+    let turned =
+        |from, to| body.rotation * Quat::from_rotation_arc(from_core(from), from_core(to)) * into;
+    let (animated, to) = facing(head, transforms);
+    let faces = bones
+        .gaze
+        .head(&settings, dt, animated, to, new_target, has_eyes);
+    turn(head.bone, turned(animated, faces), transforms, parents);
+    for (i, eye) in bones.eyes.iter().enumerate() {
+        let Some(eye) = *eye else {
+            continue;
+        };
+        let (animated, to) = facing(eye, transforms);
+        let sees = bones.gaze.eye(i, &settings, dt, faces, animated, to);
+        turn(eye.bone, turned(animated, sees), transforms, parents);
+    }
+}
+
+/// Puts a hand on what it holds onto, puts what it carries in it, or eases
+/// it back to the animation.
+#[allow(clippy::too_many_arguments)]
+fn reach_out(
+    arm: &mut Arm,
+    hand: Hand,
+    hold: Option<&holds::BodyHold>,
+    engine: &Engine,
+    body: &Transform,
+    dt: f32,
+    transforms: &mut Query<&mut Transform>,
+    parents: &Query<&ChildOf>,
+) {
+    let [upper, forearm, bone] = arm.bones;
+    let size = body.scale.abs().max_element();
+    // Where the palm is as the hand stands now.
+    let palm_now = |transforms: &Query<&mut Transform>| {
+        let wrist = global(bone, transforms, parents);
+        let palm = Pose::new(arm.palm.position * size, arm.palm.rotation);
+        pose_of_transform(wrist.translation, wrist.rotation).then(&palm)
+    };
+    let into = body.rotation.inverse();
+    let to_body = |at: Vec3| into * (at - body.translation);
+    let to_world = |at: Vec3| body.translation + body.rotation * at;
+
+    let gripped = hold.filter(|hold| !hold.carried).and_then(|hold| {
+        let (at, shape) = holds::place(engine, &hold.target, |target| {
+            global(target, transforms, parents)
+        })?;
+        let near = to_world(arm.rests * size);
+        Some((hold.target.clone(), shape.taken(&at, near)))
+    });
+    let held = gripped.as_ref().map(|(target, _)| target.clone());
+    let animated = to_body(from_core(palm_now(transforms).position));
+    let goal = match &gripped {
+        Some((_, (at, _))) => to_body(*at),
+        None => animated,
+    };
+    let was = arm.goal.replace(goal).unwrap_or(animated);
+    if held != arm.held {
+        arm.held = held;
+        arm.settle.jump(to_core(was), to_core(goal));
+    }
+    let off = from_core(arm.settle.tick(dt, HAND_RATE));
+    // A grip point turns the hand too; anywhere else it follows its forearm.
+    let grip = gripped.as_ref().and_then(|(_, (_, turn))| *turn);
+    if let Some(turn) = grip {
+        arm.turn = into * turn;
+    }
+    let step = if grip.is_some() { dt } else { -dt };
+    arm.turned = (arm.turned + step / HAND_TURN).clamp(0.0, 1.0);
+
+    if gripped.is_some() || !arm.settle.is_done() {
+        let target = to_world(goal + off);
+        let bend = body.rotation * from_core(limb::elbow_way(hand));
+        let [a, b] = [upper, forearm].map(|at| global(at, transforms, parents).translation);
+        let palm = from_core(palm_now(transforms).position);
+        let (first, second) = two_bone(a, b, palm, target, bend);
+        turn(upper, first, transforms, parents);
+        turn(forearm, second, transforms, parents);
+        if arm.turned > 0.0 {
+            // Turn the hand, then bend again so the palm is still there.
+            let rides = global(bone, transforms, parents).rotation;
+            let fist = body.rotation * arm.turn * quat_from_core(arm.palm.rotation).inverse();
+            let share = arm.turned * arm.turned * (3.0 - 2.0 * arm.turned);
+            let faces = rides.slerp(fist, share);
+            let wrist = target - faces * from_core(arm.palm.position) * size;
+            let [a, b, c] =
+                [upper, forearm, bone].map(|at| global(at, transforms, parents).translation);
+            let (first, second) = two_bone(a, b, c, wrist, bend);
+            turn(upper, first, transforms, parents);
+            turn(forearm, second, transforms, parents);
+            face(bone, faces, transforms, parents);
+        }
+    }
+
+    if let Some(hold) = hold.filter(|hold| hold.carried)
+        && let Some(&prop) = engine.entities.get(&hold.target)
+    {
+        let at = palm_now(transforms).then(&holds::sits(engine, &hold.target));
+        let parent = parent_of(prop, transforms, parents);
+        if let Ok(mut local) = transforms.get_mut(prop) {
+            let world = Transform::from_translation(from_core(at.position))
+                .with_rotation(quat_from_core(at.rotation))
+                .with_scale(local.scale);
+            let placed = parent.compute_affine().inverse() * world.compute_affine();
+            let placed = Transform::from_matrix(placed.into());
+            local.translation = placed.translation;
+            local.rotation = placed.rotation;
         }
     }
 }
@@ -902,39 +1143,6 @@ fn legs_for(rests: &[creature::Vec3]) -> Vec<Leg> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn two_bones_reach_a_target_and_keep_their_bend() {
-        let (a, b, c) = (
-            Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(0.0, 0.5, -0.05),
-            Vec3::ZERO,
-        );
-        let target = Vec3::new(0.0, 0.2, 0.0);
-        let (first, second) = two_bone(a, b, c, target);
-        let knee = a + first * (b - a);
-        let ankle = knee + second * (first * (c - b));
-        assert!(ankle.distance(target) < 1e-3, "ankle at {ankle}");
-        // Lengths hold, and the knee still bends forward (-Z).
-        assert!(((knee - a).length() - (b - a).length()).abs() < 1e-4);
-        assert!(knee.z < b.z, "knee at {knee}");
-        // Out of reach, the leg straightens toward it.
-        let (first, second) = two_bone(a, b, c, Vec3::new(0.0, -5.0, 0.0));
-        let knee = a + first * (b - a);
-        let ankle = knee + second * (first * (c - b));
-        assert!(ankle.x.abs() < 1e-3 && ankle.y < 0.0);
-    }
-
-    #[test]
-    fn a_look_turns_no_further_than_its_limit() {
-        let forward = Vec3::NEG_Z;
-        let side = look_delta(forward, Vec3::X, 30f32.to_radians());
-        let turned = side * forward;
-        assert!((turned.angle_between(forward) - 30f32.to_radians()).abs() < 1e-4);
-        assert!(turned.x > 0.0);
-        let near = look_delta(forward, Vec3::new(0.1, 0.0, -1.0), 30f32.to_radians());
-        assert!((near * forward).angle_between(Vec3::new(0.1, 0.0, -1.0)) < 1e-4);
-    }
 
     #[test]
     fn a_head_turns_toward_its_target_within_the_limit_and_eases_in() {
@@ -1013,6 +1221,381 @@ mod tests {
         );
         let facing = app.world().get::<Transform>(head).unwrap().rotation * Vec3::NEG_Z;
         assert!(facing.x > 0.0, "toward +X: {facing}");
+    }
+
+    /// A model file's bones standing as an actor's drawn model, its body
+    /// parts found by name, with a "Handle" actor beside it: the app, the
+    /// hero, the handle and every bone by name. `animate` poses the bones
+    /// each frame before the fixes, the way clips do.
+    struct Stand {
+        app: App,
+        hero: Entity,
+        handle: Entity,
+        handle_id: String,
+        bones: std::collections::HashMap<String, Entity>,
+    }
+
+    fn stand(glb: &[u8], handle: Option<blockloom_core::grab::GrabbableSpec>) -> Stand {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        use blockloom_core::skeleton::Skeleton;
+        let model = Skeleton::read(glb).unwrap();
+        let (sender, incoming) = std::sync::mpsc::channel();
+        std::mem::forget(sender);
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let cube = |name: &str| {
+            Actor::new(
+                name,
+                Visual::Cuboid {
+                    color: "#FFFFFF".to_string(),
+                    size: [0.1, 0.1, 0.1],
+                },
+            )
+        };
+        let mut actor = cube("Hero");
+        let mut ik = ModelIk::default();
+        model.name_parts(&mut ik);
+        // Only what this is about: no ground to stand on, so no feet.
+        ik.feet.clear();
+        ik.hips.clear();
+        let animation = AnimationSpec {
+            ik: Some(ik),
+            ..Default::default()
+        };
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation });
+        let id = actor.id.clone();
+        let mut held = cube("Handle");
+        let handle_id = held.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        if let Some(grabbable) = handle {
+            held.components
+                .insert(ActorComponent::Grabbable { grabbable });
+            engine.attached.insert(
+                handle_id.clone(),
+                ["Grabbable".to_string()].into_iter().collect(),
+            );
+        }
+        engine.project.actors.extend([actor, held]);
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), bevy::time::TimePlugin));
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
+        let mut rest = std::collections::HashMap::new();
+        let mut bones = std::collections::HashMap::new();
+        // Turned so it faces its actor's -Z, however its file stands.
+        let named = model.bones.iter().enumerate();
+        let named = named.map(|(i, bone)| (bone.name.as_str(), model.rest(i).w_axis.truncate()));
+        let faces = from_core(blockloom_core::skeleton::faces(named).unwrap());
+        let scene = app
+            .world_mut()
+            .spawn((
+                ModelRig::empty(),
+                Transform::from_rotation(Quat::from_rotation_arc(faces, Vec3::NEG_Z)),
+            ))
+            .id();
+        let stands: Vec<Mat4> = (0..model.bones.len())
+            .map(|i| Mat4::from_cols_array(&model.rest(i).to_cols_array()))
+            .collect();
+        let made: Vec<Entity> = model
+            .bones
+            .iter()
+            .zip(&stands)
+            .map(|(bone, stands)| {
+                let above = bone.parent.map_or(Mat4::IDENTITY, |parent| {
+                    Mat4::from_cols_array(&model.rest(parent).to_cols_array())
+                });
+                let local = Transform::from_matrix(above.inverse() * *stands);
+                let entity = app
+                    .world_mut()
+                    .spawn((Name::new(bone.name.clone()), local))
+                    .id();
+                rest.insert(entity, local);
+                bones.insert(bone.name.clone(), entity);
+                entity
+            })
+            .collect();
+        for (bone, &entity) in model.bones.iter().zip(&made) {
+            let above = bone.parent.map_or(scene, |parent| made[parent]);
+            app.world_mut().entity_mut(above).add_child(entity);
+        }
+        app.world_mut().entity_mut(scene).insert(RestPose(rest));
+        let hero = app
+            .world_mut()
+            .spawn((ActorId(id.clone()), ModelChild(scene), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(hero).add_child(scene);
+        let handle = app
+            .world_mut()
+            .spawn((ActorId(handle_id.clone()), Transform::default()))
+            .id();
+        engine.entities.insert(id, hero);
+        engine.entities.insert(handle_id.clone(), handle);
+        app.insert_engine(engine);
+        Stand {
+            app,
+            hero,
+            handle,
+            handle_id,
+            bones,
+        }
+    }
+
+    impl Stand {
+        fn at(&mut self, mut entity: Entity) -> Transform {
+            let world = self.app.world();
+            let mut out = *world.get::<Transform>(entity).unwrap();
+            while let Some(parent) = world.get::<ChildOf>(entity) {
+                entity = parent.parent();
+                out = world.get::<Transform>(entity).unwrap().mul_transform(out);
+            }
+            out
+        }
+
+        /// How many degrees a bone's gaze is off `target`, and off the
+        /// body's own facing.
+        fn sight(&mut self, eye: bool, target: Vec3) -> (f32, f32) {
+            let scene = self.app.world().get::<ModelChild>(self.hero).unwrap().0;
+            let bones = self.app.world().get::<IkBones>(scene).unwrap();
+            let sight = if eye { bones.eyes[0] } else { bones.head }.unwrap();
+            let now = self.at(sight.bone);
+            let faces = now.rotation * sight.ahead;
+            let ahead = self.at(self.hero).rotation * Vec3::NEG_Z;
+            (
+                faces.angle_between(target - now.translation).to_degrees(),
+                faces.angle_between(ahead).to_degrees(),
+            )
+        }
+
+        fn palm(&mut self, hand: Hand) -> Transform {
+            let scene = self.app.world().get::<ModelChild>(self.hero).unwrap().0;
+            let bones = self.app.world().get::<IkBones>(scene).unwrap();
+            let arm = bones.arms[hand.index()].as_ref().unwrap();
+            let (bone, palm) = (arm.bones[2], arm.palm);
+            let wrist = self.at(bone);
+            let palm = pose_of_transform(wrist.translation, wrist.rotation).then(&palm);
+            Transform::from_translation(from_core(palm.position))
+                .with_rotation(quat_from_core(palm.rotation))
+        }
+    }
+
+    /// The study's own acceptance: the eyes on the target within 2 degrees
+    /// by 0.3 s, the eyes ahead of the head, and no bone past its limit.
+    #[test]
+    fn eyes_reach_a_target_before_the_head_and_neither_passes_its_limit() {
+        let mut it = stand(&blockloom_core::figure::glb(), None);
+        it.app.add_systems(Update, solve_ik);
+        it.app.update();
+        let hero = it.hero;
+        let look = |it: &mut Stand, target: Vec3| {
+            it.app
+                .world_mut()
+                .entity_mut(hero)
+                .insert(LookTarget::Point(target));
+        };
+        let beside = Vec3::new(1.6, 1.1, -1.6);
+        look(&mut it, beside);
+        for _ in 0..6 {
+            it.app.update();
+        }
+        let (eyes, head) = (it.sight(true, beside).0, it.sight(false, beside).0);
+        assert!(eyes + 5.0 < head, "eyes {eyes}, head {head} off it");
+        for _ in 0..12 {
+            it.app.update();
+        }
+        let (off, _) = it.sight(true, beside);
+        assert!(off < 2.0, "{off} degrees off after 0.3 s");
+        // Behind it: as far as the limits let them, and no further.
+        let behind = Vec3::new(1.0, 1.0, 4.0);
+        look(&mut it, behind);
+        for frame in 0..120 {
+            it.app.update();
+            let (_, head) = it.sight(false, behind);
+            let (_, eyes) = it.sight(true, behind);
+            assert!(head <= 70.5 && eyes <= 100.5, "{frame}: {head}, {eyes}");
+        }
+        assert!(it.sight(false, behind).1 > 69.0);
+        // Let go of, they come back to where the model had them.
+        it.app.world_mut().entity_mut(hero).remove::<LookTarget>();
+        for _ in 0..90 {
+            it.app.update();
+        }
+        let (_, head) = it.sight(false, behind);
+        assert!(head < 0.5, "back ahead: {head}");
+    }
+
+    #[test]
+    fn a_look_at_someone_is_at_their_face() {
+        let mut it = stand(&blockloom_core::figure::glb(), None);
+        it.app.add_systems(Update, solve_ik);
+        // The handle stands in for someone 1.5 m tall with a named head.
+        let head = it
+            .app
+            .world_mut()
+            .spawn((Name::new("Head"), Transform::from_xyz(0.0, 1.5, 0.0)))
+            .id();
+        let scene = it
+            .app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        it.app.world_mut().entity_mut(scene).add_child(head);
+        let (hero, handle) = (it.hero, it.handle);
+        it.app
+            .world_mut()
+            .entity_mut(handle)
+            .insert((ModelChild(scene), Transform::from_xyz(0.5, 0.0, -2.0)))
+            .add_child(scene);
+        let mut engine = it.app.world_mut().non_send_mut::<Engine>();
+        let animation: blockloom_core::animation::AnimationSpec =
+            serde_json::from_str(r#"{"ik":{"head":"Head"}}"#).unwrap();
+        let mut actors = engine.project.actors.iter_mut();
+        let someone = actors.find(|a| a.id == it.handle_id).unwrap();
+        someone
+            .components
+            .insert(blockloom_core::components::ActorComponent::Animation { animation });
+        engine.attached.insert(
+            it.handle_id.clone(),
+            ["Animation".to_string()].into_iter().collect(),
+        );
+        let target = LookTarget::Actor(it.handle_id.clone());
+        it.app.world_mut().entity_mut(hero).insert(target);
+        for _ in 0..60 {
+            it.app.update();
+        }
+        let (off, _) = it.sight(true, Vec3::new(0.5, 1.5, -2.0));
+        assert!(off < 1.0, "{off} degrees off their face");
+    }
+
+    /// Both sample bodies walk past with their arms and backs swinging while
+    /// a hand stays on a handle that moves with them, and turns to its grip.
+    #[test]
+    fn a_hand_stays_on_a_moving_handle_while_the_body_walks() {
+        let grip = blockloom_core::grab::GrabbableSpec {
+            snap: true,
+            grip_position: [0.0, 0.05, 0.0],
+            grip_rotation: [0.0, 40.0, 0.0],
+            ..Default::default()
+        };
+        for (glb, spine) in [
+            (blockloom_core::figure::glb(), "Spine"),
+            (blockloom_core::human::GLB.to_vec(), "Spine"),
+        ] {
+            for hand in Hand::BOTH {
+                let mut it = stand(&glb, Some(grip.clone()));
+                let (hero, handle, spine) = (it.hero, it.handle, it.bones[spine]);
+                it.app.update();
+                let arms: Vec<(Entity, Quat)> = {
+                    let mut ik = ModelIk::default();
+                    blockloom_core::skeleton::Skeleton::read(&glb)
+                        .unwrap()
+                        .name_parts(&mut ik);
+                    let bone = it.bones[ik.hand(hand)];
+                    let world = it.app.world();
+                    let above = |e: Entity| world.get::<ChildOf>(e).unwrap().parent();
+                    let own = |e: Entity| (e, world.get::<Transform>(e).unwrap().rotation);
+                    vec![
+                        own(spine),
+                        own(above(above(bone))),
+                        own(above(bone)),
+                        own(bone),
+                    ]
+                };
+                let side = if hand == Hand::Left { -0.25 } else { 0.25 };
+                let walk = move |mut frame: Local<u32>, mut t: Query<&mut Transform>| {
+                    *frame += 1;
+                    let phase = *frame as f32 / 60.0 * std::f32::consts::TAU;
+                    for (i, (bone, rest)) in arms.iter().enumerate() {
+                        let swing = [0.1, 0.5, 0.2, 0.1][i] * phase.sin();
+                        t.get_mut(*bone).unwrap().rotation = *rest * Quat::from_rotation_x(swing);
+                    }
+                    let at =
+                        Vec3::new(0.0, 0.03 * (phase * 2.0).sin(), -1.4 * *frame as f32 / 60.0);
+                    t.get_mut(hero).unwrap().translation = at;
+                    let sway = Vec3::new(side, 0.35 + 0.05 * phase.cos(), -0.32);
+                    let mut handle = t.get_mut(handle).unwrap();
+                    handle.translation = Vec3::new(0.0, 0.0, at.z) + sway;
+                    handle.rotation = Quat::from_rotation_y(0.2 * phase.sin());
+                };
+                it.app.add_systems(Update, (walk, solve_ik).chain());
+                it.app.update();
+                let resting = it.palm(hand).translation;
+                let mut holds: holds::BodyHolds = Default::default();
+                holds.0[hand.index()] = Some(holds::BodyHold {
+                    target: it.handle_id.clone(),
+                    carried: false,
+                });
+                it.app.world_mut().entity_mut(hero).insert(holds);
+                it.app.update();
+                let first = it.palm(hand).translation;
+                assert!(first.distance(resting) < 0.1, "it doesn't snap there");
+                for _ in 0..40 {
+                    it.app.update();
+                }
+                for tick in 0..120 {
+                    it.app.update();
+                    let handle = it.at(it.handle);
+                    let held = pose_of_transform(handle.translation, handle.rotation)
+                        .then(&grip.grip().inverse());
+                    let palm = it.palm(hand);
+                    let off = palm.translation.distance(from_core(held.position));
+                    let turned = palm.rotation.angle_between(quat_from_core(held.rotation));
+                    assert!(off < 0.01, "{tick}: {off} m off the grip");
+                    assert!(turned < 0.02, "{tick}: turned {turned} off the grip");
+                }
+                // Let go of, it goes back to the swing.
+                it.app
+                    .world_mut()
+                    .entity_mut(hero)
+                    .remove::<holds::BodyHolds>();
+                for _ in 0..60 {
+                    it.app.update();
+                }
+                let arm = it.app.world().get::<ModelChild>(hero).unwrap().0;
+                let bones = it.app.world().get::<IkBones>(arm).unwrap();
+                assert!(bones.arms[hand.index()].as_ref().unwrap().settle.is_done());
+            }
+        }
+    }
+
+    /// A prop drawn in one hand is where that hand is drawn, and the other
+    /// hand can hold onto it.
+    #[test]
+    fn a_carried_prop_is_drawn_in_its_hand_with_the_other_hand_on_it() {
+        let mut it = stand(&blockloom_core::figure::glb(), None);
+        it.app.add_systems(Update, solve_ik);
+        it.app.update();
+        // The arm is up and across, so the other hand can reach.
+        let arms = [it.bones["ArmR"], it.bones["ForearmR"]];
+        for arm in arms {
+            let mut at = it.app.world_mut().get_mut::<Transform>(arm).unwrap();
+            at.rotation = Quat::from_rotation_x(-0.7) * Quat::from_rotation_z(0.2);
+        }
+        let hold = |carried| {
+            Some(holds::BodyHold {
+                target: it.handle_id.clone(),
+                carried,
+            })
+        };
+        let holds = holds::BodyHolds([hold(false), hold(true)]);
+        let hero = it.hero;
+        it.app.world_mut().entity_mut(hero).insert(holds);
+        for _ in 0..60 {
+            it.app.update();
+        }
+        let prop = it.at(it.handle).translation;
+        let (left, right) = (it.palm(Hand::Left), it.palm(Hand::Right));
+        assert!(prop.distance(right.translation) < 1e-3, "in its hand");
+        // On its surface: the prop is a 0.1 m cube.
+        let off = left.translation.distance(prop);
+        assert!((0.0499..0.09).contains(&off), "{off} m from its middle");
     }
 
     #[test]

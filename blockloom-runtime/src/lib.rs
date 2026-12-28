@@ -66,6 +66,7 @@ mod gpu;
 mod grab;
 mod hdr;
 mod hearing;
+mod holds;
 mod ik3d;
 mod indirect;
 mod input_caret;
@@ -1073,7 +1074,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
             Update,
             (
                 model::watch_models,
-                (model::pause_rigs, model::drive_animations).chain(),
+                (model::remask, model::pause_rigs, model::drive_animations).chain(),
                 (
                     light_probes::start_bakes,
                     probes::run_captures,

@@ -42,14 +42,14 @@ const BONES: &[Bone] = &[
         name: "ArmL",
         parent: Some(1),
         at: [0.26, 0.45, 0.0],
-        min: [-0.06, -0.6, -0.06],
+        min: [-0.06, -0.3, -0.06],
         max: [0.06, 0.0, 0.06],
     },
     Bone {
         name: "ArmR",
         parent: Some(1),
         at: [-0.26, 0.45, 0.0],
-        min: [-0.06, -0.6, -0.06],
+        min: [-0.06, -0.3, -0.06],
         max: [0.06, 0.0, 0.06],
     },
     Bone {
@@ -94,12 +94,56 @@ const BONES: &[Bone] = &[
         min: [-0.06, -0.05, -0.05],
         max: [0.06, 0.03, 0.18],
     },
+    Bone {
+        name: "ForearmL",
+        parent: Some(3),
+        at: [0.0, -0.3, 0.0],
+        min: [-0.05, -0.24, -0.05],
+        max: [0.05, 0.0, 0.05],
+    },
+    Bone {
+        name: "HandL",
+        parent: Some(11),
+        at: [0.0, -0.24, 0.0],
+        min: [-0.05, -0.12, -0.03],
+        max: [0.05, 0.0, 0.03],
+    },
+    Bone {
+        name: "EyeL",
+        parent: Some(2),
+        at: [0.05, 0.15, 0.1],
+        min: [-0.02, -0.02, 0.0],
+        max: [0.02, 0.02, 0.04],
+    },
+    Bone {
+        name: "ForearmR",
+        parent: Some(4),
+        at: [0.0, -0.3, 0.0],
+        min: [-0.05, -0.24, -0.05],
+        max: [0.05, 0.0, 0.05],
+    },
+    Bone {
+        name: "HandR",
+        parent: Some(14),
+        at: [0.0, -0.24, 0.0],
+        min: [-0.05, -0.12, -0.03],
+        max: [0.05, 0.0, 0.03],
+    },
+    Bone {
+        name: "EyeR",
+        parent: Some(2),
+        at: [-0.05, 0.15, 0.1],
+        min: [-0.02, -0.02, 0.0],
+        max: [0.02, 0.02, 0.04],
+    },
 ];
 
 /// The bones the figure names, for an Animation component's IK and ragdoll.
 pub const FEET: [&str; 2] = ["FootL", "FootR"];
 pub const HIPS: &str = "Hips";
 pub const HEAD: &str = "Head";
+pub const EYES: [&str; 2] = ["EyeL", "EyeR"];
+pub const HANDS: [&str; 2] = ["HandL", "HandR"];
 pub const RAGDOLL: [&str; 9] = [
     "Hips", "Spine", "Head", "ArmL", "ArmR", "ThighL", "ShinL", "ThighR", "ShinR",
 ];

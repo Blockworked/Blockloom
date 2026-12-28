@@ -1,4 +1,5 @@
 //! The actor's Look, sprite effects and animation player.
+mod body;
 mod edit;
 
 use super::{Command, Inspector};
@@ -57,6 +58,15 @@ impl Inspector {
                 backend.dispatch("remove_actor_component", json!({"actorId":id,"name":name}))?
             }
             "from_model" => backend.dispatch("animate_from_model", json!({"actorId":id}))?,
+            "name_parts" => {
+                let found = backend.dispatch("name_body_parts", json!({"actorId":id}))?;
+                if found["named"] == 0 {
+                    return Err(
+                        "No more body parts to find: pick the rest from the model's bones".into(),
+                    );
+                }
+                found
+            }
             _ => {
                 let before =
                     component(parts, name).ok_or("Component removed: add it before editing")?;
@@ -95,6 +105,7 @@ enum Tab {
     Sprite,
     Clips,
     States,
+    Body,
 }
 
 impl Tab {
@@ -102,7 +113,7 @@ impl Tab {
         match self {
             Self::Look => "Look",
             Self::Sprite => "Sprite",
-            Self::Clips | Self::States => "Animation",
+            Self::Clips | Self::States | Self::Body => "Animation",
         }
     }
     fn list(self) -> &'static str {
@@ -124,6 +135,8 @@ pub(super) struct Panel {
     index: usize,
     picture: Option<Entity<preview::Picture>>,
     overlay: preview::collider::Overlay,
+    bones: body::Bones,
+    problems: Vec<String>,
     form: Entity<StitchPropertyForm>,
     _edited: Subscription,
 }
@@ -144,7 +157,17 @@ impl Panel {
         if let Some(tab) = self.active {
             let count = self.source()[tab.list()].as_array().map_or(0, Vec::len);
             self.index = self.index.min(count.saturating_sub(1));
-            let next = form::build(tab, self.source(), self.index, three);
+            let next = if tab == Tab::Body {
+                let folder = self.scope["folder"].as_str().unwrap_or_default();
+                let model = self.bones.of(folder, &self.parts["Look"]);
+                self.problems = body::problems(model.as_deref(), self.source());
+                let bones = model.iter().flat_map(|model| &model.bones);
+                let mut names: Vec<_> = bones.map(|bone| bone.name.clone()).collect();
+                names.retain(|name| !name.is_empty());
+                form::body(self.source(), &names)
+            } else {
+                form::build(tab, self.source(), self.index, three)
+            };
             self.form.update(cx, |form, cx| {
                 form.form.fields = next.fields;
                 form.form.value = next.value;
@@ -270,6 +293,8 @@ impl Inspector {
             index: 0,
             picture: None,
             overlay,
+            bones: Default::default(),
+            problems: vec![],
             form,
             _edited: edited,
         });
@@ -386,8 +411,11 @@ impl Inspector {
             (Tab::Sprite, "Effects"),
             (Tab::Clips, "Clips"),
             (Tab::States, "States"),
+            (Tab::Body, "Body"),
         ] {
-            if self.three_d && section == Tab::Sprite {
+            // Effects are for sprites and bodies for models.
+            let other = if self.three_d { Tab::Sprite } else { Tab::Body };
+            if section == other {
                 continue;
             }
             tabs = tabs.child(
@@ -422,6 +450,18 @@ impl Inspector {
         let source = p.source();
         if p.parts["Look"]["shape"] == "Model" && tab == Tab::Clips {
             body = body.child(action("Read clips from model", "from_model"));
+        }
+        if tab == Tab::Body {
+            if p.parts["Look"]["shape"] == "Model" {
+                body = body.child(action("Find body parts", "name_parts"));
+            } else {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .text_color(kit.c("textDim"))
+                        .child("Only a model has a body: choose Model under Shape first."),
+                );
+            }
         }
         if source.is_null() {
             let label = match tab {
@@ -493,6 +533,17 @@ impl Inspector {
                         }
                     }
                 }
+            }
+            Tab::Body => {
+                body = body.children(p.problems.iter().cloned().map(|problem| {
+                    div()
+                        .flex_none()
+                        .text_color(kit.c("warning"))
+                        .child(problem)
+                }));
+                body = body.child(hint(
+                    "Name each part once. Looking, holding, planted feet, layers and ragdolls all go by these names.",
+                ));
             }
             _ => {}
         }
