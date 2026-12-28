@@ -52,6 +52,7 @@ fn project_with(strands: Vec<Strand>) -> Project {
         multiplayer: Default::default(),
         localization: Default::default(),
         systems: Vec::new(),
+        living: Default::default(),
         workbench: Default::default(),
         settings: Default::default(),
     }
@@ -1116,6 +1117,7 @@ fn project_with_two(first: Vec<Strand>, second: Vec<Strand>) -> Project {
         multiplayer: Default::default(),
         localization: Default::default(),
         systems: Vec::new(),
+        living: Default::default(),
         workbench: Default::default(),
         settings: Default::default(),
     }

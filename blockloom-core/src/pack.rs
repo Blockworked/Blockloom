@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 5;
+pub const PACK_VERSION: u32 = 6;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -40,6 +40,9 @@ const PACK_WORKBENCH: u32 = 4;
 
 /// A multiplayer game whose source identity survives different target ABIs.
 const PACK_MULTIPLAYER: u32 = 5;
+
+/// A pack with a living world, which older players would leave standing still.
+const PACK_LIVING: u32 = 6;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -119,6 +122,9 @@ impl GamePack {
         if project.workbench.is_enabled() || project_has_encounter_zones(&project) {
             pack = pack.max(PACK_WORKBENCH);
         }
+        if project.living.enabled {
+            pack = pack.max(PACK_LIVING);
+        }
         Self {
             pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
@@ -195,7 +201,11 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        if pack.pack >= PACK_MULTIPLAYER {
+        // Later packs may be games for one player.
+        if pack.pack == PACK_MULTIPLAYER
+            || pack.pack > PACK_MULTIPLAYER
+                && (pack.project.multiplayer.enabled || pack.multiplayer_content.is_some())
+        {
             let Some(digest) = pack
                 .multiplayer_content
                 .as_ref()

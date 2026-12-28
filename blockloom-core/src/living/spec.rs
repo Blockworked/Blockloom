@@ -39,6 +39,7 @@ pub struct LivingSpec {
     pub crowds: Vec<CrowdSpec>,
     pub limits: Limits,
     pub changes: RuleChanges,
+    pub saves: SavePolicy,
 }
 
 impl LivingSpec {
@@ -57,6 +58,18 @@ pub enum RuleChanges {
     Adopt,
     /// It goes on with the rules it was made with.
     Keep,
+}
+
+/// When the world is written down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SavePolicy {
+    /// All the time. A crash loses a few seconds and never a command.
+    #[default]
+    Always,
+    /// Only when the game saves it, so loading an older save goes back to
+    /// the world as it was then.
+    Asked,
 }
 
 /// When the world's time moves. Frames and cameras never move it.
@@ -116,6 +129,8 @@ pub struct Limits {
     pub receipts: usize,
     /// Background work per fixed step, in microseconds.
     pub step_micros: u32,
+    /// The most people and crowd members on screen as actors at once.
+    pub near: usize,
 }
 
 impl Default for Limits {
@@ -126,6 +141,7 @@ impl Default for Limits {
             pending: 1_000_000,
             receipts: 1024,
             step_micros: 1500,
+            near: 64,
         }
     }
 }
@@ -165,8 +181,11 @@ pub struct RegionSpec {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub scene: String,
     pub center: [f32; 3],
-    /// How near a player or the camera gets before its people appear.
+    /// How near a player gets before its people appear as actors. Zero is
+    /// all the while its scene is open.
     pub radius: f32,
+    /// How far around the center they stand when they do.
+    pub spread: f32,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub stock: BTreeMap<String, i64>,
     /// The most of a resource it has room for. Unlisted ones have no limit.
@@ -543,6 +562,13 @@ pub struct RuleSpec {
     /// Steps for when `if` is false.
     #[serde(rename = "else", skip_serializing_if = "Vec::is_empty")]
     pub otherwise: Vec<StepSpec>,
+    /// Tries again this many ticks later when its steps can't happen. For
+    /// rules something sets off once: the rest come round on their own.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub retry: i64,
+    /// How many times it tries again before it gives up.
+    #[serde(skip_serializing_if = "is_usual_tries")]
+    pub tries: u32,
     /// Leaves it out of the history, and lets steady production be worked
     /// out in one go instead of tick by tick.
     #[serde(skip_serializing_if = "is_false")]
@@ -553,6 +579,12 @@ pub struct RuleSpec {
     /// What the provider is told.
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub settings: serde_json::Value,
+}
+
+const TRIES: u32 = 100;
+
+fn is_usual_tries(tries: &u32) -> bool {
+    *tries == TRIES
 }
 
 impl Default for RuleSpec {
@@ -568,6 +600,8 @@ impl Default for RuleSpec {
             only_if: String::new(),
             steps: Vec::new(),
             otherwise: Vec::new(),
+            retry: 0,
+            tries: TRIES,
             quiet: false,
             provider: String::new(),
             settings: serde_json::Value::Null,

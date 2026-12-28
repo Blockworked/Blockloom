@@ -215,6 +215,10 @@ impl Maker {
             1 => rule["regions"] = json!(["#busy"]),
             _ => {}
         }
+        if self.n(3) == 0 && !matches!(rule["trigger"]["on"].as_str(), Some("every" | "random")) {
+            rule["retry"] = (1 + self.n(6)).into();
+            rule["tries"] = self.n(4).into();
+        }
         // Steady production, which the engine works out without running it.
         if self.n(4) == 0 {
             rule = json!({

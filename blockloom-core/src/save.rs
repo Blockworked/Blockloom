@@ -242,13 +242,17 @@ pub fn list_slots_in(project_id: &str, branch: Option<&str>) -> Result<Vec<Strin
     };
     let mut slots = Vec::new();
     let plain = format!("{project_id}.json");
+    // A slot may hold a living world and no variables.
+    let living = format!("{project_id}.living");
     let prefix = format!("{project_id}__");
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == plain {
+        if name == plain || name == living {
             slots.push(DEFAULT_SLOT.to_string());
         } else if let Some(rest) = name.strip_prefix(&prefix)
-            && let Some(slot) = rest.strip_suffix(".json")
+            && let Some(slot) = rest
+                .strip_suffix(".json")
+                .or_else(|| rest.strip_suffix(".living"))
             && !slot.is_empty()
             && slot == normalize_slot(slot)
         {
@@ -256,6 +260,7 @@ pub fn list_slots_in(project_id: &str, branch: Option<&str>) -> Result<Vec<Strin
         }
     }
     slots.sort();
+    slots.dedup();
     if let Some(at) = slots.iter().position(|s| s == DEFAULT_SLOT) {
         let default = slots.remove(at);
         slots.insert(0, default);
@@ -272,10 +277,19 @@ pub fn list_slots(project_id: &str) -> Vec<String> {
 /// Deletes one named slot's file in `branch`. Answers whether a file was there.
 pub fn delete_slot_in(project_id: &str, branch: Option<&str>, slot: &str) -> Result<bool, String> {
     let file = slot_path_in(project_id, branch, slot)?;
-    if !file.is_file() {
-        return Ok(false);
+    let gone = |path: &Path, result: std::io::Result<()>| {
+        result.map_err(|e| format!("{}: {e}", path.display()))
+    };
+    // Its living world is part of the save.
+    let world = crate::living::store::dir_for(&file);
+    let had_world = world.is_dir();
+    if had_world {
+        gone(&world, std::fs::remove_dir_all(&world))?;
     }
-    std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if !file.is_file() {
+        return Ok(had_world);
+    }
+    gone(&file, std::fs::remove_file(&file))?;
     Ok(true)
 }
 

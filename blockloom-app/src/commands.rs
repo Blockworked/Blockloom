@@ -942,6 +942,60 @@ pub(crate) fn set_systems(
     Ok(())
 }
 
+/// Replaces the project's living world whole. One that is off is only
+/// written down, so it can be worked on in steps.
+pub(crate) fn set_living_world(
+    state: &SharedState,
+    app: &AppHandle,
+    world: blockloom_core::living::LivingSpec,
+) -> Result<LivingCheck, String> {
+    let mut s = lock(state)?;
+    let project = s.project().ok_or("Open a project first")?;
+    let check = check_living(&world);
+    if world.enabled && !check.problems.is_empty() {
+        return Err(check.problems.join("; "));
+    }
+    if project.living == world {
+        return Ok(check);
+    }
+    push_undo(&mut s);
+    s.project_mut().unwrap().living = world;
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(check)
+}
+
+/// What is wrong with a living world, and what only looks odd.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct LivingCheck {
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+pub fn check_living(world: &blockloom_core::living::LivingSpec) -> LivingCheck {
+    let mut check = LivingCheck::default();
+    for problem in blockloom_core::living::rules::check(world) {
+        if problem.warning {
+            check.warnings.push(problem.to_string());
+        } else {
+            check.problems.push(problem.to_string());
+        }
+    }
+    check
+}
+
+/// Checks a living world without changing the project: the one given, or
+/// the project's own.
+pub(crate) fn check_living_world(
+    state: &SharedState,
+    world: Option<blockloom_core::living::LivingSpec>,
+) -> Result<LivingCheck, String> {
+    let s = lock(state)?;
+    let project = s.project().ok_or("Open a project first")?;
+    Ok(check_living(world.as_ref().unwrap_or(&project.living)))
+}
+
 /// Adds a system at the end of the list with a new file made from its
 /// language's system starter (Rust unless `language` names another), and
 /// answers the row it added.

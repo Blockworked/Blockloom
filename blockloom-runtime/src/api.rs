@@ -27,6 +27,7 @@ pub mod xr {
 }
 
 pub use crate::engine::{ActorId, Dimension, PendingEffects, PluginComponents, SceneDocument};
+pub use crate::living::AddLivingRule;
 pub use crate::module::{AddModule, Modules, RunState, WorldRebuilt};
 /// A set now, so `.before(apply_common)` also comes before the interface,
 /// saves, verbs and spawns, which read the same effects earlier in the tick.

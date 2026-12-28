@@ -96,6 +96,14 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Lily Pad Launch",
             "Edit a frog drawing and a rocket model. Click them in Play to switch between 2D and 3D.",
         ),
+        "two-villages" => (
+            "Two villages",
+            "Five people farm, forge and trade. Press M to leave: their world goes on without you, and while the game is closed.",
+        ),
+        "wild-meadows" => (
+            "Wild meadows",
+            "Grass, rabbits and foxes keep each other in check across three meadows.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }
@@ -466,6 +474,7 @@ mod tests {
                     | "vr-co-op"
                     | "doorways"
                     | "lily-pad-launch"
+                    | "two-villages"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -474,7 +483,7 @@ mod tests {
                 starter.sample,
                 if matches!(
                     key,
-                    "third-person" | "first-person" | "vr-starter" | "vr-co-op"
+                    "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
                 ) {
                     ""
                 } else {

@@ -391,4 +391,109 @@ impl Actor {
     pub fn job_worker(&self, role: &str, spot: &str) -> Option<String> {
         self.verb_text("job_worker", &[PluginArg::from(role), PluginArg::from(spot)])
     }
+
+    /// Adds to or uses up a resource a region or somebody in the living world holds. Whole numbers. Taking more than there is changes nothing.
+    pub fn living_change(&self, resource: &str, place: &str, amount: f64) {
+        self.verb("living_change", &[PluginArg::from(resource), PluginArg::from(place), PluginArg::from(amount)]);
+    }
+
+    /// Hands a resource over between a region and somebody in it, or between two people there. All of it or none.
+    pub fn living_move(&self, amount: f64, resource: &str, from: &str, to: &str) {
+        self.verb("living_move", &[PluginArg::from(amount), PluginArg::from(resource), PluginArg::from(from), PluginArg::from(to)]);
+    }
+
+    /// Sends goods along a route to another region. They are on the road until they arrive, on screen or not.
+    pub fn living_send(&self, amount: f64, resource: &str, from: &str, to: &str, carrier: &str) {
+        self.verb("living_send", &[PluginArg::from(amount), PluginArg::from(resource), PluginArg::from(from), PluginArg::from(to), PluginArg::from(carrier)]);
+    }
+
+    /// Somebody in the living world sets out along a route to another region.
+    pub fn living_travel(&self, person: &str, region: &str) {
+        self.verb("living_travel", &[PluginArg::from(person), PluginArg::from(region)]);
+    }
+
+    /// Writes a field of a region or somebody in the living world: a whole number or words.
+    pub fn living_set(&self, field: &str, place: &str, value: impl Into<PluginArg>) {
+        self.verb("living_set", &[PluginArg::from(field), PluginArg::from(place), value.into()]);
+    }
+
+    /// Sends a signal the living world's rules can wait for, now or later. It still comes when the region is far away or the game was closed.
+    pub fn living_signal(&self, signal: &str, region: &str, person: &str, ticks: f64) {
+        self.verb("living_signal", &[PluginArg::from(signal), PluginArg::from(region), PluginArg::from(person), PluginArg::from(ticks)]);
+    }
+
+    /// Calls off every waiting signal of this name in a region.
+    pub fn living_cancel(&self, signal: &str, region: &str) {
+        self.verb("living_cancel", &[PluginArg::from(signal), PluginArg::from(region)]);
+    }
+
+    /// Opens or closes a route of the living world. Who gets to the end of a closed one waits there.
+    pub fn living_route(&self, state: &str, route: &str) {
+        self.verb("living_route", &[PluginArg::from(state), PluginArg::from(route)]);
+    }
+
+    /// Somebody in the living world is gone for good. What they held stays in their region.
+    pub fn living_retire(&self, person: &str, reason: &str) {
+        self.verb("living_retire", &[PluginArg::from(person), PluginArg::from(reason)]);
+    }
+
+    /// Runs any steps a rule could, as JSON, all or none. With a name in once it happens a single time in the world's life.
+    pub fn living_ask(&self, steps: &str, region: &str, once: &str) {
+        self.verb("living_ask", &[PluginArg::from(steps), PluginArg::from(region), PluginArg::from(once)]);
+    }
+
+    /// Writes the living world down as it is now. Only needed when the project saves it on request.
+    pub fn living_save(&self) {
+        self.verb("living_save", &[]);
+    }
+
+    /// Begins the living world again from what the project says, in this save.
+    pub fn living_restart(&self) {
+        self.verb("living_restart", &[]);
+    }
+
+    /// How much of a resource a region or somebody in the living world has.
+    pub fn living_stock(&self, resource: &str, place: &str) -> Option<f64> {
+        self.verb_number("living_stock", &[PluginArg::from(resource), PluginArg::from(place)])
+    }
+
+    /// A field of a region or somebody in the living world.
+    pub fn living_field(&self, field: &str, place: &str) -> Option<String> {
+        self.verb_text("living_field", &[PluginArg::from(field), PluginArg::from(place)])
+    }
+
+    /// Where somebody in the living world is or is going, and who they are. Their region is empty while they travel.
+    pub fn living_about(&self, what: &str, person: &str) -> Option<String> {
+        self.verb_text("living_about", &[PluginArg::from(what), PluginArg::from(person)])
+    }
+
+    /// How many of a kind are in a region of the living world right now. Any counts everybody.
+    pub fn living_count(&self, kind: &str, region: &str) -> Option<f64> {
+        self.verb_number("living_count", &[PluginArg::from(kind), PluginArg::from(region)])
+    }
+
+    /// The living world's own time, and how far it is behind its clock.
+    pub fn living_time(&self, part: &str) -> Option<f64> {
+        self.verb_number("living_time", &[PluginArg::from(part)])
+    }
+
+    /// The living world's name for the person an actor stands in for, or nothing.
+    pub fn living_who(&self, actor: &str) -> Option<String> {
+        self.verb_text("living_who", &[PluginArg::from(actor)])
+    }
+
+    /// The actor on screen standing in for somebody of the living world, or nothing while they are out of sight.
+    pub fn living_actor(&self, person: &str) -> Option<String> {
+        self.verb_text("living_actor", &[PluginArg::from(person)])
+    }
+
+    /// Why the last thing this actor asked of the living world didn't happen. Empty when it did.
+    pub fn living_answer(&self) -> Option<String> {
+        self.verb_text("living_answer", &[])
+    }
+
+    /// Which region or person the message the living world just sent is about.
+    pub fn living_news(&self, part: &str) -> Option<String> {
+        self.verb_text("living_news", &[PluginArg::from(part)])
+    }
 }

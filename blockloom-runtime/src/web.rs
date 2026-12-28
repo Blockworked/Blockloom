@@ -391,9 +391,44 @@ pub(crate) fn delete_save_slot_in(
 ) -> Result<(), String> {
     let key = save_key_slot_in(project_id, branch, slot)?;
     let store = storage().ok_or_else(|| "this browser won't keep saves".to_string())?;
+    let _ = store.remove_item(&living_key(&key));
     store
         .remove_item(&key)
         .map_err(|_| "could not remove a save".to_string())
+}
+
+/// Where a save's living world is, beside the save.
+fn living_key(save: &str) -> String {
+    format!("blockloom-living:{save}")
+}
+
+/// A save's living world as text, if it has one.
+pub(crate) fn load_living_in(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+) -> Result<Option<String>, String> {
+    let key = living_key(&save_key_slot_in(project_id, branch, slot)?);
+    storage()
+        .ok_or("this browser won't keep saves")?
+        .get_item(&key)
+        .map_err(|_| "this browser's saves can't be read".to_string())
+}
+
+pub(crate) fn store_living_in(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+    text: &str,
+) -> Result<(), String> {
+    let key = living_key(&save_key_slot_in(project_id, branch, slot)?);
+    storage()
+        .ok_or("this browser won't keep saves")?
+        .set_item(&key, text)
+        .map_err(|_| {
+            "this browser has no room left for the living world: clear other sites' data, or make the world's history shorter"
+                .to_string()
+        })
 }
 
 /// Every slot with an entry in localStorage for `branch`, default first.

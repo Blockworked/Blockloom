@@ -346,6 +346,7 @@ impl Words<'_> {
                 self.word(*signal),
                 self.who(*who)
             ),
+            Change::GaveUp { why } => format!("Gave up: {}", why.explain(self.s)),
             Change::Route { route, open } => format!(
                 "{} {}",
                 self.s.tables.routes.get(*route).readable(),

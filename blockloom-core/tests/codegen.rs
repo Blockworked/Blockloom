@@ -1910,6 +1910,7 @@ fn project_with_headers(
         multiplayer: Default::default(),
         localization: Default::default(),
         systems: Vec::new(),
+        living: Default::default(),
         workbench: Default::default(),
         settings: Default::default(),
     }

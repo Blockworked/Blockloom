@@ -437,6 +437,20 @@ pub fn copy_from(bytes: &[u8]) -> Result<Saved, String> {
     serde_json::from_slice(&json).map_err(|e| format!("the file makes no sense: {e}"))
 }
 
+/// A copy as plain text, for a browser's storage.
+pub fn copy_text(saved: &Saved) -> Result<String, Trouble> {
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(copy_bytes(saved)?))
+}
+
+pub fn copy_from_text(text: &str) -> Result<Saved, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|e| format!("the save is damaged: {e}"))?;
+    copy_from(&bytes)
+}
+
 fn read_copy(path: &Path) -> Result<Saved, String> {
     copy_from(&std::fs::read(path).map_err(|e| e.to_string())?)
 }

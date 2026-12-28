@@ -50,6 +50,9 @@ pub enum Logged {
         /// [`World::digest`] at the end of `tick`, when it was worked out.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         digest: String,
+        /// The clock on the wall, as [`State::seen`].
+        #[serde(default)]
+        seen: i64,
     },
     Away {
         tick: i64,
@@ -139,6 +142,7 @@ impl World {
             noticed: 0,
             epochs: Vec::new(),
             done: 0,
+            seen: 0,
             by_id: FxHashMap::default(),
         };
         let mut world = Self::around(
@@ -585,6 +589,13 @@ impl World {
         taken
     }
 
+    /// Notes the time on the wall, in seconds, and answers how many passed
+    /// since the last note. A clock set back counts as none.
+    pub fn see(&mut self, now: i64) -> i64 {
+        let was = std::mem::replace(&mut self.s.seen, now);
+        if was == 0 { 0 } else { (now - was).max(0) }
+    }
+
     fn go_away(&mut self, tick: i64, ticks: i64, dropped: i64) {
         self.s.clock += ticks;
         self.s.epochs.push(Epoch {
@@ -774,6 +785,38 @@ impl World {
                     self.fire(place, key.region, key, None, 0, depth, Some(id));
                 }
             }
+            What::Again {
+                rule,
+                them,
+                amount,
+                left,
+            } => {
+                let (rule, them, amount, left) = (*rule, *them, *amount, *left);
+                self.finish(slot);
+                let Some(place) = self
+                    .rules
+                    .rules
+                    .iter()
+                    .position(|r| r.id == rule && r.regions.contains(&key.region))
+                else {
+                    return;
+                };
+                let start = Start {
+                    key: *key,
+                    region: key.region,
+                    them,
+                    amount,
+                    depth,
+                    cause: Some(id),
+                    hash: self.rules.rules[place].hash,
+                };
+                match them {
+                    Some(who) if matches!(self.s.entities[who as usize].place, Place::Gone(_)) => {
+                        self.give_up(rule, &start, Refusal::Gone { who });
+                    }
+                    _ => self.fire_once(place as u32, start, left),
+                }
+            }
             What::Command(command) => {
                 let command = command.clone();
                 self.finish(slot);
@@ -846,8 +889,9 @@ impl World {
             cause,
             hash: rule.hash,
         };
+        let tries = rule.retry.1;
         let Some(kind) = rule.each else {
-            self.fire_once(place, start);
+            self.fire_once(place, start, tries);
             return;
         };
         let crowd: Vec<u32> = self.s.regions[region as usize]
@@ -865,12 +909,14 @@ impl World {
                         them: Some(who),
                         ..start
                     },
+                    tries,
                 );
             }
         }
     }
 
-    fn fire_once(&mut self, place: u32, start: Start) {
+    /// `left` is how many more goes it gets if its steps can't happen.
+    fn fire_once(&mut self, place: u32, start: Start, left: u32) {
         let rule = &self.rules.rules[place as usize];
         let mut tx = Tx::new(
             &mut self.s,
@@ -900,9 +946,63 @@ impl World {
             }
             Err(why) => {
                 tx.undo();
+                let ((after, _), phase) = (rule.retry, rule.phase);
+                if after > 0 && left > 0 {
+                    self.again(id, phase, &start, after, left - 1);
+                } else if after > 0 {
+                    self.give_up(id, &start, why.clone());
+                }
                 self.refuse(id, start.region, start.key.tick, why);
             }
         }
+    }
+
+    fn again(&mut self, rule: u32, phase: Phase, start: &Start, after: i64, left: u32) {
+        let made = &mut self.s.regions[start.region as usize].made;
+        *made += 1;
+        let id = EventId {
+            from: start.region,
+            number: *made,
+        };
+        let key = Key {
+            tick: start.key.tick.saturating_add(after),
+            round: 0,
+            phase,
+            region: start.region,
+            class: EVENT,
+            from: id.from,
+            number: id.number,
+        };
+        let (slot, gen_) = self.s.events.add(Event {
+            id,
+            key,
+            what: What::Again {
+                rule,
+                them: start.them,
+                amount: start.amount,
+                left,
+            },
+            cause: start.cause,
+            depth: 0,
+        });
+        self.calendar.push(Due { key, slot, gen_ });
+    }
+
+    fn give_up(&mut self, rule: u32, start: &Start, why: Refusal) {
+        let them = start.them.as_slice().to_vec();
+        self.remember(
+            Entry {
+                tick: start.key.tick,
+                round: start.key.round,
+                region: start.region,
+                by: By::Rule(rule),
+                them: start.them,
+                event: start.cause,
+                cause: None,
+                changes: vec![Change::GaveUp { why }],
+            },
+            &them,
+        );
     }
 
     fn refuse(&mut self, rule: u32, region: u32, tick: i64, why: Refusal) {
@@ -1440,6 +1540,7 @@ impl World {
             } else {
                 String::new()
             },
+            seen: self.s.seen,
         }
     }
 
@@ -1479,12 +1580,14 @@ impl World {
                     clock,
                     tick,
                     digest,
+                    seen,
                 } => {
                     if *clock < self.s.clock || tick > clock || *tick < self.s.tick {
                         return Err("its clock runs backwards".to_string());
                     }
                     self.run_to(*tick);
                     self.s.clock = *clock;
+                    self.s.seen = *seen;
                     if !digest.is_empty() && *digest != self.digest() {
                         return Err(format!(
                             "tick {tick} comes out differently than it did: an engine plugin or this version of the engine works it out another way"
@@ -1636,6 +1739,7 @@ pub fn mark_of(s: &State) -> Logged {
         } else {
             String::new()
         },
+        seen: s.seen,
     }
 }
 

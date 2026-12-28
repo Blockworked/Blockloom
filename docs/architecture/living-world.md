@@ -6,6 +6,10 @@ that can be counted and named. It is off until the project turns it on, and it
 knows nothing about any one kind of game. `blockloom-core/src/living/` holds
 all of it that isn't on screen. It has no actors, cameras, frames or files in
 it, so it runs the same in the player, a dedicated server and a test.
+`blockloom-runtime/src/living.rs` runs it in a game, and `blockloom-gpui/src/living.rs`
+is the panel it is made and looked into with. The samples `two-villages` and
+`wild-meadows` (`blockloom-core/src/physics/sample/living.rs`) are the two to
+start from.
 
 ## What it is made of
 
@@ -17,7 +21,8 @@ it, so it runs the same in the player, a dedicated server and a test.
   without one. Goods on the road are held by the trip and by nothing else.
 - **Rules** have a trigger (every so often, a signal, an arrival, a stock
   crossing a line, chance), an optional condition, and steps. All of a rule's
-  steps happen or none do, and a rule that couldn't run says why.
+  steps happen or none do, and a rule that couldn't run says why. One that
+  was set off once can try again (`retry`) until it gives up, which is noted.
 - **Commands** are the same steps, asked for from outside.
 
 `spec.rs` is the document a creator writes. `rules.rs` checks it, with a fix
@@ -88,11 +93,52 @@ last time, because entities and history are shared until they do.
 `World::digest` names everything rules can see and everything still to come.
 Two worlds with one digest go on the same.
 
+## In a game
+
+The world belongs to whoever has authority: the game itself, its integrated
+server or a dedicated one. A LAN guest runs none and is sent none, only the
+actors that stand in for it, like any others.
+
+Two systems run it each fixed step. `ready` has the save's world open before
+the first block reads it. `step` hands over what blocks asked, moves the
+clock, and works for at most `step_micros`. Time is counted in whole fixed
+steps, so frame rate and camera never come into it. With `policy: host` it
+goes on while the game is paused, and with `away` it catches up on the time
+the game was closed, up to a limit, a bit each step. What is left to do is
+the debt the panel shows.
+
+**Near and far** (`living/near.rs`) are one world. When a player is within a
+region's radius its people get actors: clones of their kind's actor, placed
+around the center or along the road they are on, up to `limits.near`. An actor
+is lent to a person and owns nothing. It can fall over, be deleted or be left
+behind with its scene, and the person goes on. `forget` and `leave` give the
+actors back. Crowds are the same for a count: twelve deer on screen for
+`stock.deer`, with no names. Whether an actor is loaded, drawn or simulated is
+up to streaming, visibility and physics as for any actor. None of them is
+asked whether the region goes on.
+
+**Blocks and scripts** use the verbs in the Living world section of
+`verbs.rs`. Reporters read the world as it is. Statements are commands from
+the actor that runs them, answered by the next step in `living answer`.
+A rule's `tell` step is a broadcast.
+
+**Saving**: with `saves: always` the journal is marked every 5 seconds and the
+world copied every two minutes. With `asked` it is only written when the game
+saves, so loading goes back. Every save slot has a world of its own. In a
+browser the whole copy goes into `localStorage` instead (`living/kept.rs`).
+
+**The editor** hears about it only while the panel is open: `WatchLiving` says
+which region or person to put up close, and `Status.living` is a
+`view::Report`. The panel's fields are a table (`blockloom-gpui/src/living/form.rs`),
+so a new part of the document needs one line there. A change that would stop
+the world from running stays in the panel until it is put right.
+
 ## Rust rules
 
 An engine plugin can add a `Provider` for what steps can't say. It declares
 what it touches, runs in the same transaction, and is refused the moment it
-reaches past that. Its version is part of the rules' digest.
+reaches past that. Its version is part of the rules' digest. Register it with
+`app.add_living_rule(..)` (`blockloom_runtime::api`).
 
 ## Looking
 

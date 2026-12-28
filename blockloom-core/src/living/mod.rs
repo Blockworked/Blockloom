@@ -21,6 +21,7 @@ pub mod id;
 pub mod provider;
 pub mod rng;
 pub mod rules;
+pub mod sense;
 pub mod spec;
 pub mod state;
 pub mod store;

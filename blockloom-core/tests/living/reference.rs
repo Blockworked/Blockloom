@@ -59,6 +59,7 @@ enum Next {
         amount: i64,
     },
     Crossed(usize),
+    Again(usize, usize, i64, u64),
 }
 
 #[derive(Clone, Debug)]
@@ -439,6 +440,11 @@ impl Reference {
                 }
             }
             Next::Crossed(rule) => self.fire(rule, l.region, round, NONE, 0, l.depth, l.id),
+            Next::Again(rule, them, amount, left) => {
+                if them == NONE || self.w.people[them].at != At::Gone {
+                    self.once(rule, l.region, round, them, amount, l.depth, l.id, left);
+                }
+            }
         }
     }
 
@@ -481,8 +487,9 @@ impl Reference {
         event: (usize, u64),
     ) {
         let each = text(&self.rules()[rule], "each").to_string();
+        let tries = self.rules()[rule]["tries"].as_u64().unwrap_or(100);
         if each.is_empty() {
-            self.once(rule, region, round, them, amount, depth, event);
+            self.once(rule, region, round, them, amount, depth, event, tries);
             return;
         }
         let crowd: Vec<usize> = (0..self.w.people.len())
@@ -490,7 +497,7 @@ impl Reference {
             .collect();
         for who in crowd {
             if self.w.people[who].at == At::In(region) {
-                self.once(rule, region, round, who, amount, depth, event);
+                self.once(rule, region, round, who, amount, depth, event, tries);
             }
         }
     }
@@ -505,6 +512,7 @@ impl Reference {
         amount: i64,
         depth: u32,
         event: (usize, u64),
+        left: u64,
     ) {
         let spec = self.rules()[rule].clone();
         let before = self.w.clone();
@@ -521,7 +529,22 @@ impl Reference {
         })();
         match went {
             Ok(()) => self.after(f),
-            Err(No) => self.w = before,
+            Err(No) => {
+                self.w = before;
+                let after = spec["retry"].as_i64().unwrap_or(0);
+                if after > 0 && left > 0 {
+                    self.w.places[region].made += 1;
+                    self.w.later.push(Later {
+                        tick: self.w.tick + after,
+                        round: 0,
+                        phase: self.phase(rule),
+                        region,
+                        id: (region, self.w.places[region].made),
+                        depth: 0,
+                        what: Next::Again(rule, them, amount, left - 1),
+                    });
+                }
+            }
         }
     }
 

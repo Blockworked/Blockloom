@@ -412,6 +412,7 @@ pub fn header_of(p: &Project) -> Project {
         workbench,
         localization,
         systems,
+        living,
         settings,
     } = p;
     Project {
@@ -431,6 +432,7 @@ pub fn header_of(p: &Project) -> Project {
         workbench: workbench.clone(),
         localization: localization.clone(),
         systems: systems.clone(),
+        living: living.clone(),
         settings: settings.clone(),
     }
 }
@@ -453,6 +455,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         workbench,
         localization,
         systems,
+        living,
         settings,
     } = a;
     *id == b.id
@@ -470,6 +473,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         && *workbench == b.workbench
         && *localization == b.localization
         && *systems == b.systems
+        && *living == b.living
         && *settings == b.settings
 }
 

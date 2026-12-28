@@ -1,0 +1,650 @@
+use super::*;
+use crate::simulation::headless;
+use blockloom_core::living::spec::LivingSpec;
+use blockloom_core::project::{Actor, Project};
+use blockloom_core::scene::{Mode, Visual};
+use serde_json::{Value, json};
+use std::path::Path;
+
+const STEPS: usize = 60;
+
+/// Two villages far apart with a road between them, and a herd by the one.
+fn villages() -> Value {
+    json!({
+        "enabled": true,
+        "clock": {"tick_millis": 250, "day_ticks": 24, "seed": 5},
+        "resources": [{"id": "grain"}, {"id": "tools"}, {"id": "deer"}],
+        "kinds": [{"id": "farmer", "actor": "Farmer"}, {"id": "trader", "actor": "Farmer"}],
+        "regions": [
+            {"id": "ashford", "stock": {"grain": 40, "deer": 7}, "center": [0, 0, 0], "radius": 30, "spread": 4},
+            {"id": "brook", "stock": {"tools": 6}, "center": [200, 0, 0], "radius": 30, "spread": 4},
+        ],
+        "routes": [{"id": "road", "from": "ashford", "to": "brook", "ticks": 20, "path": [[100, 0, 50]]}],
+        "entities": [
+            {"id": "mara", "kind": "farmer", "home": "ashford"},
+            {"id": "tobin", "kind": "trader", "home": "ashford"},
+            {"id": "ilse", "kind": "farmer", "home": "brook"},
+        ],
+        "crowds": [{"resource": "deer", "actor": "Deer", "each": 2, "most": 10}],
+        "rules": [
+            {"id": "harvest", "regions": ["ashford"], "trigger": {"on": "every", "ticks": 3}, "quiet": true,
+                "steps": [{"do": "make", "resource": "grain", "amount": "5"}]},
+            {"id": "market", "regions": ["ashford"], "trigger": {"on": "every", "ticks": 60, "offset": 8},
+                "phase": "leave", "steps": [
+                    {"do": "send", "resource": "grain", "amount": "15", "to": "brook", "with": "tobin"},
+                    {"do": "tell", "message": "tobin left"}]},
+            {"id": "pay", "regions": ["brook"], "trigger": {"on": "arrival", "resource": "grain"},
+                "steps": [{"do": "send", "resource": "tools", "amount": "1", "to": "ashford", "with": "them"}]},
+            {"id": "wolves", "regions": ["ashford"], "trigger": {"on": "random", "rate": "stock.deer * 3000"},
+                "steps": [{"do": "use", "resource": "deer", "amount": "1"}]},
+        ],
+    })
+}
+
+/// A folder that goes away with the test.
+struct Dir(std::path::PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("blockloom-living-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn actor(name: &str) -> Actor {
+    Actor::new(
+        name,
+        Visual::Rect {
+            color: "#FFFFFF".to_string(),
+            size: [1.0, 1.0],
+        },
+    )
+}
+
+fn project(living: Value) -> Project {
+    let mut project = Project::starter("villages", Mode::ThreeD);
+    let mut player = actor("Player");
+    player.components.insert(
+        blockloom_core::registry::default_component("Camera", Mode::ThreeD).expect("a camera"),
+    );
+    project.actors = vec![player, actor("Farmer"), actor("Deer")];
+    project.living = serde_json::from_value(living).unwrap();
+    project
+}
+
+/// A game running `project`, keeping its save at `save` if one is named.
+fn game(project: Project, save: Option<&Path>) -> App {
+    blockloom_core::value::register_blockloom_operators();
+    let (_sender, incoming) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(incoming, Mode::ThreeD);
+    engine.project = project;
+    let loaded = engine.project.clone();
+    engine.vm.load(&loaded);
+    if let Some(save) = save {
+        engine.save_path = save.to_path_buf();
+    }
+    let mut app = headless(engine, Mode::ThreeD, true);
+    // The first frame has no time in it.
+    app.update();
+    app
+}
+
+fn run(app: &mut App, ticks: usize) {
+    // Four world ticks a second at 60 steps.
+    for _ in 0..ticks * STEPS / 4 {
+        app.update();
+    }
+}
+
+fn move_player(app: &mut App, to: Vec3) {
+    let actor = {
+        let engine = app.world().non_send::<Engine>();
+        engine.project.actors[0].id.clone()
+    };
+    app.world_mut()
+        .resource_mut::<PendingEffects>()
+        .0
+        .push(Effect::GoTo {
+            actor,
+            position: to.to_array(),
+        });
+}
+
+fn world<R>(app: &App, f: impl FnOnce(&mut LivingWorld) -> R) -> R {
+    let living = app.world().resource::<Living>();
+    f(&mut lock(living.world().expect("it runs")))
+}
+
+fn digest(app: &App) -> String {
+    world(app, |w| w.digest())
+}
+
+/// The same world with no game around it.
+fn alone(living: Value, ticks: i64) -> LivingWorld {
+    let spec: LivingSpec = serde_json::from_value(living).unwrap();
+    let mut world = LivingWorld::new(&spec, &Providers::default()).unwrap();
+    world.pass(ticks);
+    world.catch_up();
+    world
+}
+
+/// Who stands in for whom, and where.
+fn on_screen(app: &App) -> Vec<(String, Vec3)> {
+    let living = app.world().resource::<Living>();
+    let engine = app.world().non_send::<Engine>();
+    let world = lock(living.world().unwrap());
+    living
+        .near()
+        .unwrap()
+        .leases
+        .iter()
+        .filter_map(|(part, lease)| {
+            let entity = engine.entities.get(&lease.actor)?;
+            let at = app.world().get::<Transform>(*entity).unwrap().translation;
+            let name = match part {
+                near::Part::Person(who) => {
+                    world.state().entities[*who as usize].id.short().to_string()
+                }
+                near::Part::Crowd(..) => "deer".to_string(),
+            };
+            Some((name, at))
+        })
+        .collect()
+}
+
+fn verb(app: &mut App, actor: &str, verb: &str, args: Value) {
+    let args = args.as_array().unwrap().clone();
+    app.world_mut()
+        .resource_mut::<PendingEffects>()
+        .0
+        .push(Effect::Verb {
+            actor: actor.to_string(),
+            verb: verb.to_string(),
+            args,
+        });
+    app.update();
+}
+
+fn answer(actor: &str) -> String {
+    sense::update(|sense| sense.answers.get(actor).cloned().unwrap_or_default())
+}
+
+/// Watched from close by, from far away, from both in turn or not at all,
+/// it is the same world. Only who is on screen differs.
+#[test]
+fn watching_changes_nothing() {
+    let expected = alone(villages(), 100).digest();
+    let mut near = game(project(villages()), None);
+    let mut far = game(project(villages()), None);
+    let mut both = game(project(villages()), None);
+    move_player(&mut far, Vec3::new(0.0, 0.0, 900.0));
+    let mut seen = 0;
+    for turn in 0..20 {
+        run(&mut near, 5);
+        run(&mut far, 5);
+        let at = if turn % 2 == 0 { 0.0 } else { 200.0 };
+        move_player(&mut both, Vec3::new(at, 0.0, 0.0));
+        run(&mut both, 5);
+        assert!(on_screen(&far).is_empty());
+        seen = seen.max(on_screen(&near).len());
+    }
+    assert!(seen >= 5, "two people and some deer stand near: {seen}");
+    assert_eq!(digest(&near), expected);
+    assert_eq!(digest(&far), expected);
+    assert_eq!(digest(&both), expected);
+}
+
+/// Somebody keeps their actor as they set out, walk the road and arrive.
+#[test]
+fn a_traveller_walks_the_road_as_one_actor() {
+    let mut value = villages();
+    for region in value["regions"].as_array_mut().unwrap() {
+        region["radius"] = 0.into();
+    }
+    let mut app = game(project(value), None);
+    run(&mut app, 7);
+    let find = |app: &App| {
+        let at = on_screen(app)
+            .into_iter()
+            .find(|(name, _)| name == "tobin")
+            .unwrap()
+            .1;
+        let living = app.world().resource::<Living>();
+        let lease = living.near().unwrap().leases[&near::Part::Person(1)].clone();
+        (at, lease.actor)
+    };
+    let (start, actor) = find(&app);
+    assert!(start.length() <= 4.0);
+    let mut last = start;
+    let mut furthest = 0.0_f32;
+    for _ in 0..22 * STEPS / 4 {
+        app.update();
+        let (at, same) = find(&app);
+        assert_eq!(same, actor);
+        assert!(at.distance(last) < 2.0, "jumped from {last} to {at}");
+        furthest = furthest.max(at.z);
+        last = at;
+    }
+    assert!(furthest > 45.0, "went past the bend: {furthest}");
+    assert!(last.distance(Vec3::new(200.0, 0.0, 0.0)) <= 15.0, "{last}");
+}
+
+/// Leaving takes the actors away, coming back brings the same people, and
+/// one the game took away isn't put back under its nose.
+#[test]
+fn actors_come_and_go_and_people_stay() {
+    let mut app = game(project(villages()), None);
+    run(&mut app, 2);
+    let mut names: Vec<String> = on_screen(&app).into_iter().map(|(name, _)| name).collect();
+    names.sort();
+    assert_eq!(names, ["deer", "deer", "deer", "deer", "mara", "tobin"]);
+    let count = |app: &App| app.world().non_send::<Engine>().entities.len();
+    assert_eq!(count(&app), 3 + 6);
+    move_player(&mut app, Vec3::new(500.0, 0.0, 0.0));
+    run(&mut app, 1);
+    assert_eq!(count(&app), 3);
+    move_player(&mut app, Vec3::ZERO);
+    run(&mut app, 1);
+    let mara = app.world().resource::<Living>().near().unwrap().leases[&near::Part::Person(0)]
+        .actor
+        .clone();
+    app.world_mut()
+        .resource_mut::<PendingEffects>()
+        .0
+        .push(Effect::DeleteActor {
+            actor: mara.clone(),
+        });
+    run(&mut app, 2);
+    assert!(!on_screen(&app).iter().any(|(name, _)| name == "mara"));
+    assert!(world(&app, |w| w.state().regions[0].here.contains(&0)));
+    // Out of sight and back, she is there again.
+    move_player(&mut app, Vec3::new(500.0, 0.0, 0.0));
+    run(&mut app, 1);
+    move_player(&mut app, Vec3::ZERO);
+    run(&mut app, 1);
+    assert!(on_screen(&app).iter().any(|(name, _)| name == "mara"));
+}
+
+/// Blocks ask, get an answer, and an actor made for somebody who has moved
+/// on since can't speak for them.
+#[test]
+fn blocks_ask_and_are_answered() {
+    let mut app = game(project(villages()), None);
+    run(&mut app, 1);
+    verb(
+        &mut app,
+        "p",
+        "living_change",
+        json!(["grain", "ashford", 7]),
+    );
+    assert_eq!(answer("p"), "");
+    verb(
+        &mut app,
+        "p",
+        "living_change",
+        json!(["grain", "ashford", -500]),
+    );
+    assert_eq!(answer("p"), "Ashford has 47 grain and it takes 500");
+    verb(
+        &mut app,
+        "p",
+        "living_change",
+        json!(["gold", "ashford", 1]),
+    );
+    assert!(answer("p").contains("gold"), "{}", answer("p"));
+    verb(
+        &mut app,
+        "p",
+        "living_change",
+        json!(["grain", "ashford", 0.5]),
+    );
+    assert!(answer("p").contains("whole numbers"));
+    verb(
+        &mut app,
+        "p",
+        "living_move",
+        json!([4, "grain", "ashford", "mara"]),
+    );
+    assert_eq!(answer("p"), "");
+    verb(
+        &mut app,
+        "p",
+        "living_set",
+        json!(["mood", "mara", "very glad"]),
+    );
+    verb(&mut app, "p", "living_route", json!(["close", "road"]));
+    verb(&mut app, "p", "living_travel", json!(["mara", "brook"]));
+    assert_eq!(answer("p"), "The route Road is closed");
+    verb(&mut app, "p", "living_route", json!(["open", "road"]));
+
+    let read = |name: &str, args: Value| {
+        let spec = blockloom_core::verbs::find(name).unwrap();
+        let blockloom_core::verbs::Shape::Reporter { read, .. } = spec.shape else {
+            panic!("{name} reads nothing")
+        };
+        let args = blockloom_core::verbs::args_of(args.as_array().unwrap());
+        read("p", &args).unwrap().as_text()
+    };
+    assert_eq!(read("living_stock", json!(["grain", "mara"])), "4");
+    assert_eq!(read("living_field", json!(["mood", "mara"])), "very glad");
+    assert_eq!(read("living_about", json!(["region", "mara"])), "ashford");
+    assert_eq!(read("living_count", json!(["any", "ashford"])), "2");
+
+    // Her stand-in speaks for her only while she is still here.
+    let stand_in = read("living_actor", json!(["mara"]));
+    assert_eq!(read("living_who", json!([stand_in])), "mara");
+    verb(
+        &mut app,
+        &stand_in,
+        "living_change",
+        json!(["tools", "me", 1]),
+    );
+    assert_eq!(answer(&stand_in), "");
+    let old = sense::update(|sense| sense.standing[&stand_in].clone());
+    verb(&mut app, "p", "living_travel", json!(["mara", "brook"]));
+    sense::update(|sense| sense.standing.insert("ghost".to_string(), old));
+    verb(
+        &mut app,
+        "ghost",
+        "living_change",
+        json!(["tools", "me", 1]),
+    );
+    assert!(answer("ghost").contains("moved on"), "{}", answer("ghost"));
+    assert_eq!(read("living_about", json!(["going to", "mara"])), "brook");
+    world(&app, |w| w.audit().unwrap());
+}
+
+/// What a rule tells arrives as a broadcast, with what it is about.
+#[test]
+fn news_arrives_as_a_broadcast() {
+    let mut app = game(project(villages()), None);
+    run(&mut app, 7);
+    let heard = |app: &App| {
+        app.world()
+            .non_send::<Engine>()
+            .vm
+            .pending_events()
+            .iter()
+            .any(|e| matches!(e, Event::Message(m) if m == "tobin left"))
+    };
+    let mut times = 0;
+    for _ in 0..5 * STEPS / 4 {
+        app.update();
+        if heard(&app) {
+            times += 1;
+            assert_eq!(sense::update(|s| s.news.0.clone()), "ashford");
+        }
+    }
+    assert_eq!(times, 1);
+}
+
+/// Closed and opened again at any moment, in as many sittings as you like,
+/// it comes to the same world as one long one.
+#[test]
+fn it_goes_on_in_the_next_sitting() {
+    let dir = Dir::new();
+    let save = dir.0.join("game.json");
+    for ticks in [3, 9, 1, 40, 17] {
+        let mut app = game(project(villages()), Some(&save));
+        run(&mut app, ticks);
+    }
+    let mut app = game(project(villages()), Some(&save));
+    app.update();
+    assert_eq!(world(&app, |w| w.tick()), 70);
+    assert_eq!(digest(&app), alone(villages(), 70).digest());
+    // Another game can't open it meanwhile, and this one goes on.
+    let second = {
+        let mut second = game(project(villages()), Some(&save));
+        second.update();
+        second.world().resource::<Living>().trouble.clone()
+    };
+    assert!(second.contains("open"), "{second}");
+    run(&mut app, 5);
+    assert_eq!(world(&app, |w| w.tick()), 75);
+}
+
+/// The ways time can pass: with the game, with the machine, and while away.
+#[test]
+fn time_passes_as_the_project_says() {
+    let mut app = game(project(villages()), None);
+    run(&mut app, 4);
+    let set_paused = |app: &mut App, paused| {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        crate::world::set_paused(&mut engine, paused, 0.0);
+    };
+    set_paused(&mut app, true);
+    run(&mut app, 10);
+    assert_eq!(world(&app, |w| w.tick()), 4);
+    set_paused(&mut app, false);
+    run(&mut app, 2);
+    assert_eq!(world(&app, |w| w.tick()), 6);
+
+    let mut value = villages();
+    value["clock"]["policy"] = "host".into();
+    let mut app = game(project(value), None);
+    run(&mut app, 4);
+    set_paused(&mut app, true);
+    run(&mut app, 10);
+    assert!((13..=14).contains(&world(&app, |w| w.tick())));
+
+    let dir = Dir::new();
+    let save = dir.0.join("game.json");
+    let mut value = villages();
+    value["clock"]["away"] = true.into();
+    value["clock"]["away_limit"] = 50.into();
+    {
+        let mut app = game(project(value.clone()), Some(&save));
+        run(&mut app, 4);
+    }
+    // An hour ago, by the clock on the wall.
+    {
+        let folder = blockloom_core::living::store::dir_for(&save);
+        let (mut store, opened) =
+            blockloom_core::living::store::Store::open(&folder, &Providers::default()).unwrap();
+        let mut world = opened.unwrap().world;
+        let now = wall();
+        world.see(now - 3600);
+        store.keep(&[], &world.save()).unwrap();
+    }
+    let mut app = game(project(value.clone()), Some(&save));
+    app.update();
+    assert_eq!(world(&app, |w| (w.tick(), w.behind())), (54, 0));
+    assert_eq!(digest(&app), alone(value, 54).digest());
+}
+
+/// Each save slot has its own world. Starting over begins a new one and
+/// keeps the old files, and a world saved on request goes back to that.
+#[test]
+fn each_save_has_its_own_world() {
+    let dir = Dir::new();
+    let save = dir.0.join("game.json");
+    let mut app = game(project(villages()), Some(&save));
+    run(&mut app, 10);
+    let switch = |app: &mut App, name: &str| {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        engine.save_slot = name.to_string();
+        engine.save_serial += 1;
+        engine.save_path = dir.0.join(format!("{name}.json"));
+    };
+    switch(&mut app, "second");
+    run(&mut app, 3);
+    assert_eq!(world(&app, |w| w.tick()), 3);
+    switch(&mut app, "game");
+    run(&mut app, 1);
+    assert_eq!(world(&app, |w| w.tick()), 11);
+    verb(&mut app, "p", "living_restart", json!([]));
+    run(&mut app, 2);
+    assert_eq!(world(&app, |w| w.tick()), 2);
+    assert!(dir.0.join("game.living.aside-1").exists());
+    drop(app);
+
+    let mut value = villages();
+    value["saves"] = "asked".into();
+    let save = dir.0.join("asked.json");
+    {
+        let mut app = game(project(value.clone()), Some(&save));
+        run(&mut app, 6);
+        verb(&mut app, "p", "living_save", json!([]));
+        run(&mut app, 20);
+    }
+    let mut app = game(project(value), Some(&save));
+    app.update();
+    assert_eq!(world(&app, |w| w.tick()), 6);
+}
+
+/// A damaged save stops the living world and says so. The game goes on and
+/// the files stay as they were.
+#[test]
+fn a_damaged_save_is_not_replaced() {
+    let dir = Dir::new();
+    let save = dir.0.join("game.json");
+    {
+        let mut app = game(project(villages()), Some(&save));
+        run(&mut app, 10);
+    }
+    let folder = blockloom_core::living::store::dir_for(&save);
+    for file in std::fs::read_dir(&folder).unwrap().flatten() {
+        if file.file_name().to_string_lossy().starts_with("world-") {
+            std::fs::write(file.path(), b"nonsense").unwrap();
+        }
+    }
+    let mut app = game(project(villages()), Some(&save));
+    run(&mut app, 3);
+    let living = app.world().resource::<Living>();
+    assert!(living.world().is_none());
+    assert!(
+        living.trouble.contains("left as it is"),
+        "{}",
+        living.trouble
+    );
+    assert_eq!(
+        std::fs::read(folder.join("world-2")).unwrap_or_else(|_| b"nonsense".to_vec()),
+        b"nonsense"
+    );
+    // Asking for a new one is what makes a new one.
+    verb(&mut app, "p", "living_restart", json!([]));
+}
+
+/// A follower of a server never runs a world of its own.
+#[test]
+fn a_guest_runs_nothing() {
+    use crate::server::{ClientInput, Following, ServerLink, ServerTick};
+    struct Guest;
+    impl ServerLink for Guest {
+        fn ticks(&mut self) -> Vec<ServerTick> {
+            Vec::new()
+        }
+        fn send(&mut self, _: ClientInput) {}
+        fn editor(&mut self, _: blockloom_protocol::EditorMessage) {}
+        fn is_running(&self) -> bool {
+            true
+        }
+        fn remote(&self) -> bool {
+            true
+        }
+        fn seat(&self) -> u8 {
+            1
+        }
+    }
+    let mut app = game(project(villages()), None);
+    app.insert_resource(Following::new(Box::new(Guest)));
+    run(&mut app, 5);
+    assert!(app.world().resource::<Living>().world().is_none());
+}
+
+/// Rules an engine plugin adds in Rust.
+#[test]
+fn an_engine_plugin_adds_rules() {
+    struct Tide;
+    impl Provider for Tide {
+        fn id(&self) -> &str {
+            "sea:tide"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn declare(
+            &self,
+            _: &Value,
+            touches: &mut blockloom_core::living::provider::Declared,
+        ) -> Result<(), String> {
+            touches.writes("tools").map(drop)
+        }
+        fn run(
+            &self,
+            _: &Value,
+            call: &mut blockloom_core::living::provider::Call,
+        ) -> Result<(), blockloom_core::living::tx::Refusal> {
+            call.make("tools", 2, "here").map(drop)
+        }
+    }
+    let mut value = villages();
+    value["rules"] = json!([{"id": "tide", "regions": ["brook"], "provider": "sea:tide",
+        "trigger": {"on": "every", "ticks": 1}}]);
+    let mut app = game(project(value), None);
+    app.add_living_rule(Tide);
+    run(&mut app, 5);
+    assert_eq!(world(&app, |w| w.state().regions[1].stock[1]), 16);
+}
+
+fn press(app: &mut App, key: &str) {
+    app.world_mut()
+        .non_send_mut::<Engine>()
+        .fire(Event::Key(key.into()));
+}
+
+/// The sample, played: both villages go on with the player in the hills and
+/// come out as they would have with nobody looking.
+#[test]
+fn the_two_villages_go_on_without_the_player() {
+    let sample =
+        blockloom_core::physics::sample::build("two-villages", "Villages", Mode::ThreeD).unwrap();
+    let spec = serde_json::to_value(&sample.living).unwrap();
+    let dir = Dir::new();
+    let save = dir.0.join("save.json");
+    let mut app = game(sample, Some(&save));
+    let step = |app: &mut App, n: usize| (0..n).for_each(|_| app.update());
+    step(&mut app, 120);
+    assert!(on_screen(&app).iter().any(|(who, ..)| who == "mara"));
+    let left = world(&app, |w| w.tick());
+
+    press(&mut app, "m");
+    step(&mut app, 120);
+    let scene = app
+        .world()
+        .non_send::<Engine>()
+        .project
+        .active_scene
+        .clone();
+    assert_eq!(
+        app.world()
+            .non_send::<Engine>()
+            .project
+            .scenes
+            .iter()
+            .find(|s| s.id == scene)
+            .unwrap()
+            .name,
+        "Hills"
+    );
+    assert!(on_screen(&app).is_empty(), "nobody is loaded in the hills");
+    step(&mut app, 60 * 60);
+    assert!(world(&app, |w| w.tick()) > left + 100);
+
+    // Back again: the same people, wherever they got to.
+    press(&mut app, "m");
+    step(&mut app, 120);
+    assert!(on_screen(&app).iter().any(|(who, ..)| who == "mara"));
+    let ticks = world(&app, |w| w.tick());
+    assert_eq!(digest(&app), alone(spec, ticks).digest());
+    world(&app, |w| w.audit()).unwrap();
+}

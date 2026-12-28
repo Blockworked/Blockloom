@@ -210,6 +210,8 @@ pub struct Rule {
     pub each: Option<u32>,
     pub body: Body,
     pub quiet: bool,
+    /// Ticks until another go, or 0, and how many goes there are.
+    pub retry: (i64, u32),
     pub regions: Vec<u32>,
     pub footprint: Footprint,
     /// Keys this rule's dice.
@@ -675,6 +677,32 @@ fn ids<'a>(
             Some(id)
         })
         .collect()
+}
+
+/// Everything wrong or odd with a world, for whoever is writing it. The
+/// editor hasn't the engine plugins a game has, so a rule that runs one's
+/// code only gets a note here and is checked when the game starts.
+pub fn check(spec: &LivingSpec) -> Vec<Problem> {
+    let mut here = spec.clone();
+    let mut notes = Vec::new();
+    here.rules.retain(|rule| {
+        let plugin = rule.provider.trim();
+        if !plugin.is_empty() {
+            notes.push(Problem {
+                place: format!("rule:{}", rule.id),
+                message: format!(
+                    "It runs \"{plugin}\", which only a game with that engine plugin has: it is checked when the game starts"
+                ),
+                warning: true,
+            });
+        }
+        plugin.is_empty()
+    });
+    let found = match compile(&here, &mut Tables::default(), &Providers::default()) {
+        Ok((_, warnings)) => warnings,
+        Err(problems) => problems,
+    };
+    found.into_iter().chain(notes).collect()
 }
 
 /// Looks every name up in `tables`, adding the new ones, and makes the rules
@@ -1155,6 +1183,15 @@ fn compile_rule(
             scope.footprint,
         )
     };
+    if rule.retry < 0 {
+        return Err("It can't try again in the past: set retry to 0 or more ticks".to_string());
+    }
+    if rule.retry > 0 && matches!(trigger, Trigger::Every { .. } | Trigger::Random(_)) {
+        return Err(
+            "It comes round again on its own: leave retry at 0, or set it off with a signal"
+                .to_string(),
+        );
+    }
     let law = steady(&trigger, each, &body, rule.quiet);
     Ok((
         Rule {
@@ -1169,6 +1206,7 @@ fn compile_rule(
             each,
             body,
             quiet: rule.quiet,
+            retry: (rule.retry, rule.tries),
             regions,
             footprint,
             hash: id.stable_hash(),

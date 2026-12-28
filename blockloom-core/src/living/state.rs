@@ -209,6 +209,14 @@ pub enum What {
     Crossed {
         rule: u32,
     },
+    /// Another go at a rule whose steps couldn't happen.
+    Again {
+        rule: u32,
+        them: Option<u32>,
+        amount: i64,
+        /// Goes left after this one.
+        left: u32,
+    },
     Command(Box<CommandSpec>),
 }
 
@@ -374,6 +382,10 @@ pub enum Change {
     TooLate {
         signal: u32,
         who: u32,
+    },
+    /// A rule stopped trying again.
+    GaveUp {
+        why: super::tx::Refusal,
     },
     Route {
         route: u32,
@@ -655,6 +667,10 @@ pub struct State {
     pub epochs: Vec<Epoch>,
     /// Events done, ever.
     pub done: u64,
+    /// The clock on the wall when it was last written down, in seconds, for
+    /// time spent away. Nothing in the world can read it.
+    #[serde(default)]
+    pub seen: i64,
     #[serde(skip)]
     pub by_id: FxHashMap<Id, u32>,
 }
