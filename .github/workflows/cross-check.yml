@@ -4,6 +4,7 @@ on:
     branches: [cross-platform-export-check]
 permissions:
   contents: read
+  actions: read
 defaults:
   run:
     shell: bash
@@ -14,22 +15,36 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/package-setup
+      - uses: actions/download-artifact@v7
+        with: {name: export-ubuntu-24.04, path: packages, run-id: '52245385281', github-token: '${{ github.token }}'}
       - run: |
           rustup target add x86_64-unknown-linux-gnu
           python -m pip install ziglang==0.17.1 ninja
           python scripts/run-bash.py scripts/prepare-patched-deps.sh
+          mkdir pack; unzip -q packages/blockloom-export-*.zip -d pack
           cat > env.py <<'P'
-          import sys, os, subprocess
+          import sys, os, subprocess, json
           from pathlib import Path
           sys.path.insert(0, "scripts")
           import cross_tools, ziglang
           zig = Path(ziglang.__file__).parent / "zig.exe"
-          env = cross_tools.environment("x86_64-unknown-linux-gnu", zig, Path("D:/xt"))
-          for name, value in env.items(): print(name, value)
-          subprocess.call(["cargo", "build", "-vv", "--release", "-p", "boring-sys", "--target", "x86_64-unknown-linux-gnu",
-                           "--target-dir", "D:/t"], env={**os.environ, **env})
+          triple = "x86_64-unknown-linux-gnu"
+          env = cross_tools.environment(triple, zig, Path("D:/xt"))
+          native = Path("D:/native")
+          own = cross_tools.native_libraries(triple, zig, native, Path("D:/xt"))
+          held = Path.cwd() / "pack/sysroot/lib/rustlib" / triple / "lib/self-contained"
+          flags = ["-Clinker=rust-lld", "-Clinker-flavor=ld.lld", "-Cstrip=symbols", f"-Lnative={held}", f"-Lnative={native}",
+                   *(flag.replace("{native}", str(native)) for flag in own)]
+          env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+          subprocess.call(["cargo", "build", "--release", "-p", "quiche", "--target", triple, "--target-dir", "D:/t"],
+                          env={**os.environ, **env})
           P
           python env.py > log.txt 2>&1 || true
-          grep -E "^(CC|CMAKE|BINDGEN)|cargo:rustc-link|CMAKE_|-- |Linking|error" log.txt | cut -c1-600 | tail -90
-          find /d/t -name "*.a" -o -name "*.lib" | grep -v "/deps/" | head -20
-          find /d/t -path "*boring-sys*out/build*" -maxdepth 9 | head -40
+          tail -25 log.txt | cut -c1-9000
+          D=$(ls -d /d/t/x86_64-unknown-linux-gnu/release/build/boring-sys/*/out/build | head -1); ls -la $D | head -40
+          L=$(ls ~/.rustup/toolchains/1.100.0*/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe)
+          W=$(cygpath -w "$D")
+          for form in "$W" "$W\\" "$(cygpath -m "$D")"; do
+            echo "== $form"; "$L" -flavor gnu -shared -Bstatic -lssl -L "$form" -o /tmp/x.so 2>&1 | head -3
+            printf '%s\n' -shared -Bstatic -lssl -L "$form" -o x.so > args; "$L" -flavor gnu @args 2>&1 | head -3
+          done
