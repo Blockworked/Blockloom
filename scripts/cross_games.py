@@ -67,6 +67,10 @@ def write_plugin(folder):
 
 
 def build(packages, output, shell, plugin, here):
+    engines = list(packages.glob(f"blockloom-export-engine-*-on-{hub.host_target()}.zip"))
+    if plugin and not engines:
+        print("no engines for this desktop, so no plugin game")
+        return
     with tempfile.TemporaryDirectory(prefix="blockloom-cross-") as temporary:
         work = Path(temporary).resolve()
         env = {**os.environ, "BLOCKLOOM_DATA_DIR": str(work / "data"), "BLOCKLOOM_HUB_DIR": str(work / "hub"),
@@ -80,9 +84,8 @@ def build(packages, output, shell, plugin, here):
                     session.run(f"add-export-platform file={json.dumps(str(archive.resolve()))}")
                     added += 1
             check(added, f"no export platforms for another desktop in {packages}")
-            for engine in packages.glob("blockloom-export-engine-*.zip"):
-                if engine.name.endswith(f"-on-{hub.host_target()}.zip"):
-                    session.run(f"add-export-platform file={json.dumps(str(engine.resolve()))}")
+            for engine in engines:
+                session.run(f"add-export-platform file={json.dumps(str(engine.resolve()))}")
             made_on = hub.host_target().split("-")[2].replace("darwin", "macos")
             name = ("Cross plugin " if plugin else "Cross ") + made_on
             session.run(f'create-project name="{name}" location={json.dumps(str(work))} mode=TwoD')
@@ -100,8 +103,11 @@ def build(packages, output, shell, plugin, here):
                 session.run(f"plugin-seal path={json.dumps(str(work / 'plugin'))}")
                 source = json.dumps("path:" + str(work / "plugin"))
                 session.run(f"plugin-install id={PLUGIN['id']} source={source}")
+            made, unready = 0, []
             for target in session.run("list-build-targets")["result"]:
                 platform = target["triple"]
+                if not target["ready"]:
+                    unready.append(f"{platform}: {target['note']}")
                 if target["host"] > here or not target["ready"] or "wasm" in platform or "android" in platform:
                     continue
                 check(target["fast_ready"], f"{platform}: {target['fast_note']}")
@@ -113,6 +119,8 @@ def build(packages, output, shell, plugin, here):
                     raise Failed(f"{platform}: {built['error']}\n" + "\n".join(line["text"] for line in logged))
                 check(built["result"]["compiled"], f"{platform}: the blocks weren't compiled")
                 print(f"built {built['result']['dir']}")
+                made += 1
+            check(made, "no other desktop is ready to build for:\n" + "\n".join(unready))
         finally:
             session.close()
 

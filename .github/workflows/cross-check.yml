@@ -1,45 +1,48 @@
-name: Cross check BoringSSL on Windows
+name: Cross check
 on:
   push:
     branches: [cross-platform-export-check]
 permissions:
   contents: read
   actions: read
-defaults:
-  run:
-    shell: bash
 jobs:
-  boring:
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 40
+  run:
+    name: Games run on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025-vs2026, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/package-setup
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: A display and a software GPU
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2t64 libudev1 libwayland-client0 \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 mesa-vulkan-drivers libvulkan1 xvfb
       - uses: actions/download-artifact@v7
-        with: {name: export-ubuntu-24.04, path: packages, run-id: '52245385281', github-token: '${{ github.token }}'}
-      - run: |
-          rustup target add x86_64-unknown-linux-gnu
-          python -m pip install ziglang==0.17.1 ninja
-          python scripts/run-bash.py scripts/prepare-patched-deps.sh
-          python -m zipfile -e packages/blockloom-export-*.zip pack
-          cat > env.py <<'P'
-          import sys, os, subprocess, json
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          import cross_tools, ziglang
-          zig = Path(ziglang.__file__).parent / "zig.exe"
-          triple = "x86_64-unknown-linux-gnu"
-          env = cross_tools.environment(triple, zig, Path("D:/xt"))
-          native = Path("D:/native")
-          own = cross_tools.native_libraries(triple, zig, native, Path("D:/xt"))
-          held = Path.cwd() / "pack/sysroot/lib/rustlib" / triple / "lib/self-contained"
-          flags = ["-Clinker-flavor=ld.lld", "-Cstrip=symbols", f"-Lnative={held}", f"-Lnative={native}",
-                   *(flag.replace("{native}", str(native)) for flag in own)]
-          env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
-          subprocess.call(["cargo", "build", "--release", "-p", "quiche", "--target", triple, "--target-dir", "D:/t"],
-                          env={**os.environ, **env})
-          P
-          python env.py > log.txt 2>&1 || true
-          tail -12 log.txt | cut -c1-600
-          grep -q "Finished" log.txt
-          ls -la /d/t/x86_64-unknown-linux-gnu/release/build/quiche/*/out/
+        with:
+          pattern: games-from-*
+          path: games
+          merge-multiple: true
+          run-id: '52298228955'
+          github-token: ${{ github.token }}
+      - name: The current DirectX shader compiler
+        if: runner.os == 'Windows'
+        run: |
+          compiler=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/dxcompiler.dll | tail -1)
+          cygpath -w "$(dirname "$compiler")" >> "$GITHUB_PATH"
+          echo WGPU_DX12_COMPILER=dxc >> "$GITHUB_ENV"
+      - name: Run the games the other desktops built
+        run: |
+          find games -name '*.zip'
+          if [ "$RUNNER_OS" = Linux ]; then start="xvfb-run -a"; fi
+          $start python scripts/cross_games.py run games
