@@ -47,6 +47,8 @@ pub const COMPONENTS: &[&str] = &[
     "PlayerCamera",
     "Joint",
     "Brain",
+    "JobSpot",
+    "Passage",
     "Camera",
     "Script",
     "Parent",
@@ -87,6 +89,8 @@ fn label(name: &str) -> &str {
         "Hazard" => "Hurt volume",
         "SoundZone" => "Sound zone",
         "EncounterZone" => "Encounter zone",
+        "JobSpot" => "Job spot",
+        "Passage" => "Narrow passage",
         other => other,
     }
 }
@@ -112,6 +116,8 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "PlayerCamera" => "player_camera",
         "Joint" => "joint",
         "Brain" => "brain",
+        "JobSpot" => "job_spot",
+        "Passage" => "passage",
         "Camera" => "camera",
         "Material" => "material",
         "Fracture" => "fracture",
@@ -184,6 +190,7 @@ pub fn default_component(name: &str, mode: Mode) -> Option<ActorComponent> {
             "cells": 16, "seed": 1, "interior": {}, "impulse_threshold": 8, "lifetime": 20,
             "sleep_seconds": 2, "pool_cap": 256, "bounce_sound": ""
         }})),
+        "Passage" if !three => tag(json!({"passage": {"across": 80, "through": 240}})),
         "Water" if !three => tag(json!({"water": {
             "size": [800, 300], "depth": 300,
             "waves": {"amplitude": 6, "wavelength": 220, "direction": 90, "spread": 20},

@@ -703,6 +703,13 @@ impl Scene {
             {
                 buoyancy.normalize();
             }
+            if let Some(ActorComponent::JobSpot { job_spot }) = actor.components.get_mut("JobSpot")
+            {
+                job_spot.normalize();
+            }
+            if let Some(ActorComponent::Passage { passage }) = actor.components.get_mut("Passage") {
+                passage.normalize();
+            }
             if let Some(ActorComponent::Grabbable { grabbable }) =
                 actor.components.get_mut("Grabbable")
             {

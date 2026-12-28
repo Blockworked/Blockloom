@@ -59,6 +59,15 @@ Android room opt-in in project loads. Rebuild the editor, player and any
 project runtime together. Older projects keep the headset's default rate
 and leave room access off. Performance readings stay on the local player.
 
+Editor protocol 46 carries what each character is up to while a game plays,
+and project loads with Job spots, narrow passages, a Brain's memory and pick,
+and a walker radius. Rebuild the editor, player and any project runtime
+together. Older projects open with the defaults: a Brain remembers for 10
+seconds, but its tree does nothing with that until it has a step that does.
+Three things move differently: an actor with a Character controller now walks
+its routes through it, triggers no longer block a route, and a top-down motor
+brakes when its steering stops.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

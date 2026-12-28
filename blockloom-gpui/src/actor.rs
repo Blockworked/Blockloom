@@ -215,7 +215,7 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
     for spec in verbs::VERBS {
         let name = crate::palette::verb_name(spec);
         match spec.shape {
-            verbs::Shape::Statement => {
+            verbs::Shape::Statement | verbs::Shape::Waits { .. } => {
                 if let Some(row) = verb_row(spec) {
                     registry.rows.insert(name, row);
                 }

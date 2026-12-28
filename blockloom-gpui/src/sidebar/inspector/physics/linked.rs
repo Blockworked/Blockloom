@@ -127,6 +127,12 @@ pub(in crate::sidebar::inspector) fn parts(
         .collect()
 }
 
+/// Which actor of the target's name a Brain goes for.
+const PICKS: [(&str, &str); 2] = [
+    ("Named", "That actor"),
+    ("NearestVisible", "Nearest one in sight"),
+];
+
 impl Linked {
     pub(super) fn label(&self, index: usize) -> String {
         if self.kind == LinkKind::Constraint {
@@ -147,7 +153,7 @@ impl Linked {
             }
             LinkKind::Joint => "For separate motors and limits, add a constraint to a Rigidbody.",
             LinkKind::Brain => {
-                "A selector stops at the first success. A sequence needs every step to succeed. Remove child steps before changing a branch to an action."
+                "A selector stops at the first success. A sequence needs every step to succeed. Go to last seen needs a Sees target step. Remove child steps before changing a branch to an action."
             }
         }
     }
@@ -220,10 +226,19 @@ impl Linked {
         }
         self.picker(rows);
         if self.kind == LinkKind::Brain {
+            let picks = PICKS.map(|(_, label)| label);
+            let pick = PICKS.iter().find(|(kind, _)| s["pick"] == *kind);
+            rows.choice(
+                "pick",
+                "Go for",
+                &json!(pick.map_or(picks[0], |(_, label)| label)),
+                &picks,
+            );
             for (key, label) in [
                 ("speed", "Speed"),
                 ("sight", "Sight"),
                 ("fov", "View angle"),
+                ("memory", "Remember for"),
                 ("separation", "Separation"),
             ] {
                 rows.number(key, label, &s[key], Some(0.));
@@ -391,6 +406,7 @@ impl Linked {
                 };
                 s[key] = target.into();
             }
+            "pick" => s[key] = PICKS.iter().find(|(_, label)| value == *label)?.0.into(),
             path if self.kind == LinkKind::Brain && path.starts_with("/tree/") => {
                 brain::edit(s, path, value)?;
             }

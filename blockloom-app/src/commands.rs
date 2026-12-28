@@ -2772,6 +2772,12 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Buoyancy { buoyancy } = &mut component {
         buoyancy.normalize();
     }
+    if let ActorComponent::JobSpot { job_spot } = &mut component {
+        job_spot.normalize();
+    }
+    if let ActorComponent::Passage { passage } = &mut component {
+        passage.normalize();
+    }
     if let ActorComponent::Grabbable { grabbable } = &mut component {
         grabbable.normalize();
     }

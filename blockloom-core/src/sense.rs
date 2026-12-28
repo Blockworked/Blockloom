@@ -321,6 +321,9 @@ pub struct Sensors {
     pub water: crate::water::WaterSense,
     /// How wet each Moisture body is, sampled on the fixed tick.
     pub moisture: crate::material_flow::MoistureSense,
+    /// What each Brain knows, who is walking up to what and who has which job.
+    #[serde(skip)]
+    pub npcs: crate::ai::NpcSense,
     /// The 2D lit look: what `light level at` and `is night?` read.
     pub light2d: crate::light2d::Light2dSense,
     /// The 2D camera: what `camera zoom` and `is camera at bounds?` read.
@@ -1006,6 +1009,12 @@ pub fn publish_water(water: crate::water::WaterSense) {
 /// Every Moisture body's reading, published after the fixed tick moves water.
 pub fn publish_moisture(moisture: crate::material_flow::MoistureSense) {
     SENSORS.with(|slot| slot.borrow_mut().moisture = moisture);
+}
+
+/// Updates what the characters know in place, so a tick where little changed
+/// copies little.
+pub fn update_npcs<R>(f: impl FnOnce(&mut crate::ai::NpcSense) -> R) -> R {
+    SENSORS.with(|slot| f(&mut slot.borrow_mut().npcs))
 }
 
 /// The live tilemaps and rooms, published each frame after the rest.

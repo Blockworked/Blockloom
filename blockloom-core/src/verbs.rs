@@ -68,6 +68,12 @@ pub type ReadFn = fn(me: &str, args: &[Evaluated]) -> Result<Evaluated, String>;
 pub enum Shape {
     /// A statement: queues `Effect::Verb`, which a runtime system acts on.
     Statement,
+    /// A statement its strand waits on: from the next tick until the reporter
+    /// verb `until`, which takes no arguments, reads true. Scripts don't
+    /// wait: they ask `until` themselves.
+    Waits {
+        until: &'static str,
+    },
     Reporter {
         returns: Returns,
         read: ReadFn,
@@ -115,6 +121,12 @@ const SCREEN: VerbArg = VerbArg {
     name: "screen",
     ty: ArgType::Text,
     default: "pause",
+};
+
+const SPOT: VerbArg = VerbArg {
+    name: "target",
+    ty: ArgType::Actor,
+    default: "Player",
 };
 
 const AXIS: VerbArg = VerbArg {
@@ -955,6 +967,250 @@ pub static VERBS: &[VerbSpec] = &[
             read: read_hosting_lan,
         },
     },
+    VerbSpec {
+        name: "approach",
+        label: "approach {target} at speed {speed} until within {within}, for up to {seconds} seconds",
+        category: "motion",
+        section: "Approaching",
+        purpose: "Walks me up to an actor along a path and waits until I am really there or it is clear I won't be: ask have I arrived at, or how my approach went, next. Counts where physics left me, so pushing at a closed door or standing on the floor above isn't arriving. It ends early when nowhere near enough can be walked to. My Brain's own moves wait meanwhile, unless its tree has a Go on with approach step.",
+        icon: "footprints",
+        args: &[
+            SPOT,
+            number("speed", "4"),
+            number("within", "1"),
+            number("seconds", "10"),
+        ],
+        shape: Shape::Waits {
+            until: "approach_over",
+        },
+    },
+    VerbSpec {
+        name: "stop_approach",
+        label: "stop my approach",
+        category: "motion",
+        section: "Approaching",
+        purpose: "Calls off the walk an approach block started. It can no longer arrive.",
+        icon: "square",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "arrived_at",
+        label: "have I arrived at {target}?",
+        category: "motion",
+        section: "Approaching",
+        purpose: "Whether my latest approach was to that actor and I got there.",
+        icon: "map-pin",
+        args: &[SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_arrived_at,
+        },
+    },
+    VerbSpec {
+        name: "approach_result",
+        label: "how my approach went",
+        category: "motion",
+        section: "Approaching",
+        purpose: "My latest approach: walking, arrived, no route (nowhere near enough can be walked to), timed out, target gone or stopped. Empty before the first.",
+        icon: "map-pin",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_approach_result,
+        },
+    },
+    VerbSpec {
+        name: "approach_over",
+        label: "is my approach over?",
+        category: "motion",
+        section: "Approaching",
+        purpose: "Whether I am not walking an approach right now, however the last one went.",
+        icon: "map-pin",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_approach_over,
+        },
+    },
+    VerbSpec {
+        name: "brain_target",
+        label: "who the Brain of {actor} is after",
+        category: "actors",
+        section: "Characters",
+        purpose: "The id of the actor a Brain is after, or empty for nobody. A Brain that picks the nearest one it can see is after nobody while none is in sight.",
+        icon: "eye",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_brain_target,
+        },
+    },
+    VerbSpec {
+        name: "brain_sees",
+        label: "does the Brain of {actor} see its target?",
+        category: "actors",
+        section: "Characters",
+        purpose: "Whether a Brain had its target in sight on the last tick: in range, in its field of view and with nothing solid between. Its tree needs a sight step.",
+        icon: "eye",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_brain_sees,
+        },
+    },
+    VerbSpec {
+        name: "last_seen",
+        label: "{reading} of the last sighting by {actor}",
+        category: "actors",
+        section: "Characters",
+        purpose: "Where a Brain last saw its target, or how many seconds ago that was: -1 seconds with nothing remembered. It stays the place it was seen, wherever the target went since. The Brain's memory setting says how long it lasts.",
+        icon: "eye",
+        args: &[
+            VerbArg {
+                name: "reading",
+                ty: ArgType::Choice(&["x", "y", "z", "seconds"]),
+                default: "seconds",
+            },
+            ACTOR,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_last_seen,
+        },
+    },
+    VerbSpec {
+        name: "forget_last_seen",
+        label: "make {actor} forget its last sighting",
+        category: "actors",
+        section: "Characters",
+        purpose: "Clears where a Brain last saw its target, so it gives up the search. It remembers again as soon as it sees one.",
+        icon: "eye-off",
+        args: &[ACTOR],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "claim_job",
+        label: "ask for a {job} job with priority {priority}, waiting up to {seconds} seconds",
+        category: "actors",
+        section: "Jobs",
+        purpose: "Asks for a free Job spot with this job and waits until I have one or time is up: job spot of myself is then its id, or empty. Only one actor has a spot at a time. The highest priority goes first, then whoever asked first; nobody is pushed off a spot. I let go of any other job I have.",
+        icon: "clipboard-list",
+        args: &[
+            VerbArg {
+                name: "job",
+                ty: ArgType::Text,
+                default: "work",
+            },
+            number("priority", "0"),
+            number("seconds", "10"),
+        ],
+        shape: Shape::Waits {
+            until: "job_answered",
+        },
+    },
+    VerbSpec {
+        name: "release_job",
+        label: "make {actor} let go of its job",
+        category: "actors",
+        section: "Jobs",
+        purpose: "Gives up an actor's Job spot, or its place in the queue, without finishing. A finish that comes later from that turn doesn't count.",
+        icon: "clipboard-x",
+        args: &[ACTOR],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "finish_job",
+        label: "finish my job under claim {claim}",
+        category: "actors",
+        section: "Jobs",
+        purpose: "Finishes the job I have and frees its spot, once: ask did my last finish count next. It counts only while the claim is still mine. Keep my claim in a variable when you start and give it here if something could take the job away meanwhile; empty is whatever claim I have now.",
+        icon: "clipboard-check",
+        args: &[VerbArg {
+            name: "claim",
+            ty: ArgType::Text,
+            default: "",
+        }],
+        shape: Shape::Waits {
+            until: "job_answered",
+        },
+    },
+    VerbSpec {
+        name: "job_finished",
+        label: "did my last finish count?",
+        category: "actors",
+        section: "Jobs",
+        purpose: "Whether my latest finish my job was accepted. Give the reward only when it was.",
+        icon: "clipboard-check",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_job_finished,
+        },
+    },
+    VerbSpec {
+        name: "job_answered",
+        label: "is my job request answered?",
+        category: "actors",
+        section: "Jobs",
+        purpose: "Whether I am not waiting for a Job spot right now.",
+        icon: "clipboard-list",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_job_answered,
+        },
+    },
+    VerbSpec {
+        name: "job_spot",
+        label: "job spot of {actor}",
+        category: "actors",
+        section: "Jobs",
+        purpose: "The id of the Job spot an actor has right now, or empty. Approach it, or read where it is.",
+        icon: "map-pin",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_job_spot,
+        },
+    },
+    VerbSpec {
+        name: "my_claim",
+        label: "my job claim",
+        category: "actors",
+        section: "Jobs",
+        purpose: "The claim I have my Job spot under, or empty. Each turn at a spot has its own.",
+        icon: "ticket",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_my_claim,
+        },
+    },
+    VerbSpec {
+        name: "job_worker",
+        label: "actor {role} at {spot}",
+        category: "actors",
+        section: "Jobs",
+        purpose: "The id of the actor that has a Job spot now, or that last finished a job there, or empty.",
+        icon: "user",
+        args: &[
+            VerbArg {
+                name: "role",
+                ty: ArgType::Choice(&["working", "who last finished"]),
+                default: "working",
+            },
+            VerbArg {
+                name: "spot",
+                ty: ArgType::Actor,
+                default: "myself",
+            },
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_job_worker,
+        },
+    },
 ];
 
 /// The verb called `name`.
@@ -1259,6 +1515,124 @@ fn read_hosting_lan(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
 }
 
 // ─── Generated surfaces ─────────────────────────────────────────────────────
+/// `f` of the asking actor's latest approach, if it ever made one.
+fn my_approach<R>(me: &str, f: impl FnOnce(&crate::ai::approach::ApproachSense) -> R) -> Option<R> {
+    sense::read(|s| s.npcs.approaches.get(me).map(f))
+}
+
+fn read_arrived_at(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let target = args[0].as_text();
+    Ok(Evaluated::Bool(
+        my_approach(me, |a| {
+            a.state == crate::ai::approach::Arrival::Arrived && a.target == target
+        })
+        .unwrap_or(false),
+    ))
+}
+
+fn read_approach_result(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    let word = my_approach(me, |a| a.state.name()).unwrap_or_default();
+    Ok(Evaluated::Text(word.to_string()))
+}
+
+fn read_approach_over(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    let walking = my_approach(me, |a| a.state == crate::ai::approach::Arrival::Walking);
+    Ok(Evaluated::Bool(!walking.unwrap_or(false)))
+}
+
+/// `f` of what an actor's Brain knows. Refuses an actor that has none.
+fn mind_of<R>(
+    actor: &Evaluated,
+    f: impl FnOnce(Option<&crate::ai::MindSense>) -> R,
+) -> Result<R, String> {
+    let actor = actor.as_text();
+    sense::read(|s| {
+        if let Some(mind) = s.npcs.minds.get(&actor) {
+            return Ok(f(Some(mind)));
+        }
+        let here = s.actors.get(&actor);
+        if here.is_some_and(|a| !a.attached.contains("Brain")) {
+            return Err(format!(
+                "{} has no Brain: add one to the actor",
+                here.map_or(actor.as_str(), |a| &a.name)
+            ));
+        }
+        // It hasn't had its first tick yet.
+        Ok(f(None))
+    })
+}
+
+fn read_brain_target(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    mind_of(&args[0], |mind| {
+        Evaluated::Text(mind.map(|m| m.target.clone()).unwrap_or_default())
+    })
+}
+
+fn read_brain_sees(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    mind_of(&args[0], |mind| {
+        Evaluated::Bool(mind.is_some_and(|m| m.sees))
+    })
+}
+
+fn read_last_seen(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let reading = args[0].as_text();
+    mind_of(&args[1], |mind| {
+        let seen = mind.and_then(|m| m.seen.as_ref());
+        Evaluated::Number(match (reading.as_str(), seen) {
+            ("seconds", None) => -1.0,
+            ("seconds", Some(seen)) => f64::from(seen.ago),
+            (axis, Some(seen)) => {
+                f64::from(seen.at[["x", "y", "z"].iter().position(|a| *a == axis).unwrap_or(0)])
+            }
+            (_, None) => 0.0,
+        })
+    })
+}
+
+/// `f` of the asking actor's place on the job board, if it was ever on it.
+fn my_job<R>(me: &str, f: impl FnOnce(&crate::ai::jobs::WorkerSense) -> R) -> Option<R> {
+    sense::read(|s| s.npcs.jobs.workers.get(me).map(f))
+}
+
+fn read_job_finished(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(my_job(me, |w| w.finished).unwrap_or(false)))
+}
+
+fn read_job_answered(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(!my_job(me, |w| w.waiting).unwrap_or(false)))
+}
+
+fn read_job_spot(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let spot = my_job(&args[0].as_text(), |w| w.spot.clone());
+    Ok(Evaluated::Text(spot.unwrap_or_default()))
+}
+
+fn read_my_claim(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    let claim = my_job(me, |w| w.claim.clone());
+    Ok(Evaluated::Text(claim.unwrap_or_default()))
+}
+
+fn read_job_worker(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let (role, spot) = (args[0].as_text(), args[1].as_text());
+    sense::read(|s| {
+        let Some(found) = s.npcs.jobs.spots.get(&spot) else {
+            let here = s.actors.get(&spot);
+            if here.is_some_and(|a| !a.attached.contains("JobSpot")) {
+                return Err(format!(
+                    "{} is not a Job spot: add the component to the actor",
+                    here.map_or(spot.as_str(), |a| &a.name)
+                ));
+            }
+            return Ok(Evaluated::Text(String::new()));
+        };
+        let who = if role == "working" {
+            &found.worker
+        } else {
+            &found.last
+        };
+        Ok(Evaluated::Text(who.clone()))
+    })
+}
 
 /// The verbs as the shell, MCP and the palette read them: plugin block
 /// schemas' shape, so the palette draws both with the same code.
@@ -1371,7 +1745,7 @@ pub fn render_prelude() -> String {
         let params = params.join(", ");
         let comma = if params.is_empty() { "" } else { ", " };
         match verb.shape {
-            Shape::Statement => out.push_str(&format!(
+            Shape::Statement | Shape::Waits { .. } => out.push_str(&format!(
                 "    pub fn {}(&self{comma}{params}) {{\n        self.verb(\"{}\", {call});\n    }}\n",
                 verb.name, verb.name
             )),
@@ -1413,6 +1787,10 @@ mod tests {
                 "{} must be a snake_case name scripts can call",
                 verb.name
             );
+            if let Shape::Waits { until } = verb.shape {
+                let until = find(until).expect("a verb to wait on");
+                assert!(until.is_reporter() && until.args.is_empty());
+            }
             for arg in verb.args {
                 assert!(
                     verb.label.contains(&format!("{{{}}}", arg.name)),

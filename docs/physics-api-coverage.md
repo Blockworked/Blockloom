@@ -25,7 +25,7 @@ compiled), **Scr** (script ABI), **CLI** (shell and MCP), **UI** (inspector).
 | Model streaming | - | no | - | - | - | - | - | collision is not loaded independently of visual LOD |
 | Fracture and debris | yes | yes | - | - | - | - | runtime tests | shards inherit filters, surface and mass; inertia comes from each shard's shape |
 | Buoyancy | yes | yes | - | - | - | card | runtime tests | sized from colliders, falls back to the Look |
-| AI and navigation | - | partial | - | - | - | - | - | does not feed CharacterMotor |
+| AI and navigation | yes | yes | blocks, reporters | yes | - | card | core and runtime tests | see `docs/characters.md` |
 | Animation and root motion | - | partial | - | - | - | - | - | no ragdoll handoff |
 | Particles and VFX collision | - | yes | - | - | - | - | runtime tests | approximate; documented in `AGENTS.md` |
 | Cloning and runtime attach | yes | yes | clone, attach | - | - | - | runtime test | clones skip mesh colliders and controllers |

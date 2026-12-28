@@ -395,6 +395,8 @@ impl Panel {
                 "CharacterMotor" => "gravity platformer walk move player jump sprint crouch",
                 "Conveyor" => "move walkway platform",
                 "Brain" => "ai enemy patrol",
+                "Passage" => "npc door doorway crowd queue bottleneck",
+                "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
                 "SoundZone" => "audio reverb",
@@ -627,6 +629,10 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "CharacterMotor" => "Give a character walking, running and jumping.",
         "PlayerCamera" => "Make the camera follow player movement smoothly.",
         "EncounterZone" => "Start encounters when players enter an area.",
+        "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
+        "Passage" => {
+            "Mark a doorway or gap that characters walk through one at a time. Its X runs across the opening."
+        }
         "Persist" => "Keep this actor and its state when changing scenes.",
         "Light2d" | "Light" => "Light up nearby objects.",
         "Volume" => "Change the environment when the camera enters an area.",
@@ -675,6 +681,7 @@ impl Panel {
                 "Emitter" => "sparkles",
                 "Water" | "Moisture" | "Buoyancy" => "droplets",
                 "Hazard" => "triangle-alert",
+                "JobSpot" => "user",
                 _ => "box",
             };
             let toggle = inspector

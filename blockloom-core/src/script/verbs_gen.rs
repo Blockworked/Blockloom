@@ -281,4 +281,89 @@ impl Actor {
     pub fn hosting_lan(&self) -> Option<bool> {
         self.verb_number("hosting_lan", &[]).map(|n| n != 0.0)
     }
+
+    /// Walks me up to an actor along a path and waits until I am really there or it is clear I won't be: ask have I arrived at, or how my approach went, next. Counts where physics left me, so pushing at a closed door or standing on the floor above isn't arriving. It ends early when nowhere near enough can be walked to. My Brain's own moves wait meanwhile, unless its tree has a Go on with approach step.
+    pub fn approach(&self, target: &str, speed: f64, within: f64, seconds: f64) {
+        self.verb("approach", &[PluginArg::from(target), PluginArg::from(speed), PluginArg::from(within), PluginArg::from(seconds)]);
+    }
+
+    /// Calls off the walk an approach block started. It can no longer arrive.
+    pub fn stop_approach(&self) {
+        self.verb("stop_approach", &[]);
+    }
+
+    /// Whether my latest approach was to that actor and I got there.
+    pub fn arrived_at(&self, target: &str) -> Option<bool> {
+        self.verb_number("arrived_at", &[PluginArg::from(target)]).map(|n| n != 0.0)
+    }
+
+    /// My latest approach: walking, arrived, no route (nowhere near enough can be walked to), timed out, target gone or stopped. Empty before the first.
+    pub fn approach_result(&self) -> Option<String> {
+        self.verb_text("approach_result", &[])
+    }
+
+    /// Whether I am not walking an approach right now, however the last one went.
+    pub fn approach_over(&self) -> Option<bool> {
+        self.verb_number("approach_over", &[]).map(|n| n != 0.0)
+    }
+
+    /// The id of the actor a Brain is after, or empty for nobody. A Brain that picks the nearest one it can see is after nobody while none is in sight.
+    pub fn brain_target(&self, actor: &str) -> Option<String> {
+        self.verb_text("brain_target", &[PluginArg::from(actor)])
+    }
+
+    /// Whether a Brain had its target in sight on the last tick: in range, in its field of view and with nothing solid between. Its tree needs a sight step.
+    pub fn brain_sees(&self, actor: &str) -> Option<bool> {
+        self.verb_number("brain_sees", &[PluginArg::from(actor)]).map(|n| n != 0.0)
+    }
+
+    /// Where a Brain last saw its target, or how many seconds ago that was: -1 seconds with nothing remembered. It stays the place it was seen, wherever the target went since. The Brain's memory setting says how long it lasts.
+    pub fn last_seen(&self, reading: &str, actor: &str) -> Option<f64> {
+        self.verb_number("last_seen", &[PluginArg::from(reading), PluginArg::from(actor)])
+    }
+
+    /// Clears where a Brain last saw its target, so it gives up the search. It remembers again as soon as it sees one.
+    pub fn forget_last_seen(&self, actor: &str) {
+        self.verb("forget_last_seen", &[PluginArg::from(actor)]);
+    }
+
+    /// Asks for a free Job spot with this job and waits until I have one or time is up: job spot of myself is then its id, or empty. Only one actor has a spot at a time. The highest priority goes first, then whoever asked first; nobody is pushed off a spot. I let go of any other job I have.
+    pub fn claim_job(&self, job: &str, priority: f64, seconds: f64) {
+        self.verb("claim_job", &[PluginArg::from(job), PluginArg::from(priority), PluginArg::from(seconds)]);
+    }
+
+    /// Gives up an actor's Job spot, or its place in the queue, without finishing. A finish that comes later from that turn doesn't count.
+    pub fn release_job(&self, actor: &str) {
+        self.verb("release_job", &[PluginArg::from(actor)]);
+    }
+
+    /// Finishes the job I have and frees its spot, once: ask did my last finish count next. It counts only while the claim is still mine. Keep my claim in a variable when you start and give it here if something could take the job away meanwhile; empty is whatever claim I have now.
+    pub fn finish_job(&self, claim: &str) {
+        self.verb("finish_job", &[PluginArg::from(claim)]);
+    }
+
+    /// Whether my latest finish my job was accepted. Give the reward only when it was.
+    pub fn job_finished(&self) -> Option<bool> {
+        self.verb_number("job_finished", &[]).map(|n| n != 0.0)
+    }
+
+    /// Whether I am not waiting for a Job spot right now.
+    pub fn job_answered(&self) -> Option<bool> {
+        self.verb_number("job_answered", &[]).map(|n| n != 0.0)
+    }
+
+    /// The id of the Job spot an actor has right now, or empty. Approach it, or read where it is.
+    pub fn job_spot(&self, actor: &str) -> Option<String> {
+        self.verb_text("job_spot", &[PluginArg::from(actor)])
+    }
+
+    /// The claim I have my Job spot under, or empty. Each turn at a spot has its own.
+    pub fn my_claim(&self) -> Option<String> {
+        self.verb_text("my_claim", &[])
+    }
+
+    /// The id of the actor that has a Job spot now, or that last finished a job there, or empty.
+    pub fn job_worker(&self, role: &str, spot: &str) -> Option<String> {
+        self.verb_text("job_worker", &[PluginArg::from(role), PluginArg::from(spot)])
+    }
 }

@@ -50,6 +50,8 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "PlayerCamera",
     "Joint",
     "Brain",
+    "JobSpot",
+    "Passage",
     "Camera",
     "Script",
     "Parent",
@@ -406,6 +408,14 @@ pub enum ActorComponent {
     Joint { joint: JointSpec },
     /// A behavior tree with a target, sight cone and crowd spacing.
     Brain { brain: BrainSpec },
+    /// Somewhere one character at a time can work, sit or stand guard.
+    JobSpot {
+        job_spot: crate::ai::jobs::JobSpotSpec,
+    },
+    /// A doorway or gap that characters walk through one at a time.
+    Passage {
+        passage: crate::ai::passage::PassageSpec,
+    },
     /// Puts the world camera on this actor.
     Camera { camera: CameraAttach },
     /// A Rust file under the project's `assets/scripts`, compiled to a shared
@@ -549,6 +559,8 @@ impl ActorComponent {
             ActorComponent::PlayerCamera { .. } => "PlayerCamera",
             ActorComponent::Joint { .. } => "Joint",
             ActorComponent::Brain { .. } => "Brain",
+            ActorComponent::JobSpot { .. } => "JobSpot",
+            ActorComponent::Passage { .. } => "Passage",
             ActorComponent::Camera { .. } => "Camera",
             ActorComponent::Script { .. } => "Script",
             ActorComponent::Parent { .. } => "Parent",
@@ -989,6 +1001,22 @@ impl Components {
     pub fn brain(&self) -> Option<&BrainSpec> {
         match first!(self, Brain) {
             Some(ActorComponent::Brain { brain }) => Some(brain),
+            _ => None,
+        }
+    }
+
+    /// The job one character at a time can do at the actor, if there is one.
+    pub fn job_spot(&self) -> Option<&crate::ai::jobs::JobSpotSpec> {
+        match first!(self, JobSpot) {
+            Some(ActorComponent::JobSpot { job_spot }) => Some(job_spot),
+            _ => None,
+        }
+    }
+
+    /// The one-at-a-time opening the actor marks, if it does.
+    pub fn passage(&self) -> Option<&crate::ai::passage::PassageSpec> {
+        match first!(self, Passage) {
+            Some(ActorComponent::Passage { passage }) => Some(passage),
             _ => None,
         }
     }

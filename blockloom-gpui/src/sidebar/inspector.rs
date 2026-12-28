@@ -3,6 +3,7 @@
 mod appearance;
 #[cfg(not(target_arch = "wasm32"))]
 mod components;
+pub(crate) mod live;
 #[cfg(not(target_arch = "wasm32"))]
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
@@ -210,6 +211,7 @@ pub struct Inspector {
     appearance: Option<appearance::Panel>,
     #[cfg(not(target_arch = "wasm32"))]
     components: Option<components::Panel>,
+    live: Value,
     #[cfg(not(target_arch = "wasm32"))]
     prefab: Option<prefab::Panel>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -321,6 +323,7 @@ impl Inspector {
             appearance: None,
             #[cfg(not(target_arch = "wasm32"))]
             components: None,
+            live: Value::Null,
             #[cfg(not(target_arch = "wasm32"))]
             prefab: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -463,6 +466,7 @@ impl Inspector {
             self.sync_screen(state, cx);
             self.sync_appearance(state, cx);
         }
+        self.sync_live(state, cx);
         let next = Selection::read(state);
         if next == self.selected {
             return;
@@ -715,6 +719,7 @@ impl Render for Inspector {
         let body = self.tilemap_controls(body, window, cx);
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.prefab_controls(body, cx);
+        let body = self.live_lines(body);
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.physics_controls(body, cx);
         #[cfg(not(target_arch = "wasm32"))]

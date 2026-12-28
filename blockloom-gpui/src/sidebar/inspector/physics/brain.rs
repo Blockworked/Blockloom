@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 // Match the recursion guard in blockloom-runtime's behavior evaluator.
 const MAX_DEPTH: usize = 32;
-const TYPES: [(&str, &str); 9] = [
+const TYPES: [(&str, &str); 11] = [
     ("Selector", "Selector"),
     ("Sequence", "Sequence"),
     ("CanSeeTarget", "Sees target"),
@@ -15,6 +15,8 @@ const TYPES: [(&str, &str); 9] = [
     ("TargetNear", "Target near"),
     ("NavigateToTarget", "Navigate"),
     ("NavigateToSound", "Go toward sound"),
+    ("GoToLastSeen", "Go to last seen"),
+    ("Approach", "Go on with approach"),
     ("FleeTarget", "Flee"),
     ("Idle", "Idle"),
 ];

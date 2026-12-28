@@ -15,6 +15,8 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [PlayerCamera](#playercamera)
 - [Joint](#joint)
 - [Brain](#brain)
+- [Job spot](#jobspot)
+- [Narrow passage](#passage)
 - [Camera](#camera)
 - [Script](#script)
 - [Parent](#parent)
@@ -343,16 +345,39 @@ A 2D world starts it with its own defaults.
 |---|---|---|---|
 | `brain` | record |  |  |
 | `brain.target` | text |  | Actor id or name to sense and follow. |
+| `brain.pick` | one of `Named`, `NearestVisible` | `Named` | Which actor of that name it goes for. |
 | `brain.speed` | number | `4.0` |  |
 | `brain.sight` | number | `12.0` |  |
 | `brain.fov` | number | `120.0` | Full field of view in degrees; 360 sees in every direction. |
+| `brain.memory` | number from 0 (s) | `10.0` | How long it remembers where it last saw its target; 0 forgets at once. |
 | `brain.separation` | number | `1.0` | Radius for avoiding other moving actors. |
 | `brain.layer` | whole number from 0 | `1` | Bit mask used by navigation areas and links. |
-| `brain.tree` | one of `Selector`, `Sequence`, `CanSeeTarget`, `CanHearTarget`, `TargetNear`, `NavigateToTarget`, `NavigateToSound`, `FleeTarget`, `Idle` |  |  |
+| `brain.tree` | one of `Selector`, `Sequence`, `CanSeeTarget`, `CanHearTarget`, `TargetNear`, `NavigateToTarget`, `NavigateToSound`, `GoToLastSeen`, `Approach`, `FleeTarget`, `Idle` |  |  |
 | `brain.tree (Selector).children` | list of JSON |  |  |
 | `brain.tree (Sequence).children` | list of JSON |  |  |
 | `brain.tree (CanHearTarget).loudness` | number |  |  |
 | `brain.tree (TargetNear).distance` | number |  |  |
+
+## JobSpot
+
+Add component calls it "Job spot".
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `job_spot` | record |  |  |
+| `job_spot.job` | text |  | What characters ask for. Spots with the same job stand in for each other. Empty uses the actor's name. |
+| `job_spot.closed` | switch | `false` | Takes nobody new while on. Whoever has it keeps it. |
+| `job_spot.finished` | text |  | **Message when finished** Sent to this actor each time a job here is finished, exactly once for each. Empty sends nothing. |
+
+## Passage
+
+Add component calls it "Narrow passage". A 2D world starts it with its own defaults.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `passage` | record |  |  |
+| `passage.across` | number from 0.01 | `1.5` | How wide the opening is. |
+| `passage.through` | number from 0.01 | `4.0` | How far the way through runs, with room on both sides to walk out into. Nobody else goes in while someone is there. |
 
 ## Camera
 

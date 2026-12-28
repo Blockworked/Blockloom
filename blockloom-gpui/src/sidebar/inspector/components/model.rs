@@ -14,6 +14,10 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Characters",
+        &[("JobSpot", "Job spot"), ("Passage", "Narrow passage")],
+    ),
+    (
         "Lighting and sound",
         &[
             ("Light2d", "2D light"),
@@ -192,6 +196,8 @@ fn label_field(field: &mut Value, tag: &str, three: bool) {
         ("Room", "camera") => ("Limit camera", ""),
         ("Room", "stream") => ("Stream tiles", ""),
         ("Room", "blend") => ("Camera blend", "s"),
+        ("Passage", "across") => ("Opening width", unit),
+        ("Passage", "through") => ("Kept clear", unit),
         ("Parallax", "scroll") => ("Scroll rate", ""),
         ("Parallax", "wrap") => ("Repeat every", ""),
         ("Conveyor", "speed") => ("Belt speed", "px/s"),
@@ -321,6 +327,8 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Hazard { hazard } => hazard.normalize(),
         Water { water } => water.normalize(),
         Buoyancy { buoyancy } => buoyancy.normalize(),
+        JobSpot { job_spot } => job_spot.normalize(),
+        Passage { passage } => passage.normalize(),
         Grabbable { grabbable } => grabbable.normalize(),
         VrPlayer { vr_player } => vr_player.normalize(),
         VrSticks { vr_sticks } => vr_sticks.normalize(),
