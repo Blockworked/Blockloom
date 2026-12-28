@@ -1,0 +1,139 @@
+# A shorter check of building games across desktops, on this scratch branch only.
+name: Cross check
+on:
+  push:
+    branches: [cross-platform-export-check]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  RUN: '52245385281'
+defaults:
+  run:
+    shell: bash
+jobs:
+  shell:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package-setup
+      - run: python scripts/run-bash.py scripts/prepare-patched-deps.sh
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p blockloom-app --bin blockloom-shell
+      - uses: actions/upload-artifact@v6
+        with: {name: shell, path: target/release/blockloom-shell.exe, retention-days: 1}
+
+  windows-kit:
+    needs: shell
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package-setup
+      - uses: actions/download-artifact@v7
+        with: {name: shell, path: target/release}
+      - run: |
+          cat > kit.py <<'P'
+          import importlib.util, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          spec = importlib.util.spec_from_file_location("package", "scripts/package-release.py")
+          package = importlib.util.module_from_spec(spec); spec.loader.exec_module(package)
+          Path("kit").mkdir(); package.build_engine_kit(Path("kit"))
+          print(package.archive(Path("kit"), Path("kit.zip")))
+          P
+          python kit.py
+
+  linux-engine-on-windows:
+    needs: shell
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package-setup
+      - uses: actions/download-artifact@v7
+        with: {name: export-ubuntu-24.04, path: packages, run-id: '${{ env.RUN }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v7
+        with: {name: shell, path: target/release}
+      - run: |
+          rustup target add x86_64-unknown-linux-gnu
+          python -m pip install ziglang==0.17.1 ninja
+          python scripts/cross_games.py build packages games
+          python scripts/run-bash.py scripts/prepare-patched-deps.sh
+          python scripts/export-platform.py --output packages engine packages/blockloom-export-[0-9]*.zip
+          python scripts/cross_games.py build --plugin packages games
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with: {name: games-from-windows, path: 'games/*/*.zip', retention-days: 1}
+
+  windows-pack:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package-setup
+      - uses: actions/download-artifact@v7
+        with: {pattern: 'build-windows-2025-vs2026-*', path: outputs, run-id: '${{ env.RUN }}', github-token: '${{ github.token }}'}
+      - run: |
+          for file in outputs/*/build-output.tar; do tar -xf "$file"; done
+          rustup target add x86_64-pc-windows-gnullvm
+          python scripts/export-platform.py pack
+      - uses: actions/upload-artifact@v6
+        with: {name: export-windows, path: 'artifacts/*.zip', retention-days: 1}
+
+  windows-engine-on-linux:
+    needs: windows-pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package-setup
+      - uses: actions/download-artifact@v7
+        with: {name: export-windows, path: packages}
+      - uses: actions/download-artifact@v7
+        with: {name: build-ubuntu-24.04-editor, path: outputs, run-id: '${{ env.RUN }}', github-token: '${{ github.token }}'}
+      - run: |
+          tar -xf outputs/build-output.tar
+          rustup target add x86_64-pc-windows-gnullvm
+          python -m pip install ziglang==0.17.1 ninja
+          python scripts/cross_games.py build packages games
+      - uses: actions/upload-artifact@v6
+        with: {name: plain-from-linux, path: 'games/*/*.zip', retention-days: 1}
+      - run: |
+          python scripts/run-bash.py scripts/prepare-patched-deps.sh
+          python scripts/export-platform.py --output packages engine packages/blockloom-export-[0-9]*.zip
+          python scripts/cross_games.py build --plugin packages plugin-games
+      - uses: actions/upload-artifact@v6
+        with: {name: plugin-from-linux, path: 'plugin-games/*/*.zip', retention-days: 1}
+
+  run-on-windows:
+    needs: windows-engine-on-linux
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v7
+        with: {pattern: '*-from-linux', path: games, merge-multiple: true}
+      - run: python scripts/cross_games.py run games
+
+  run-on-linux:
+    needs: linux-engine-on-windows
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2t64 libudev1 libwayland-client0 \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 mesa-vulkan-drivers libvulkan1 xvfb
+      - uses: actions/download-artifact@v7
+        with: {name: games-from-windows, path: games}
+      - run: xvfb-run -a python scripts/cross_games.py run games
