@@ -52,15 +52,22 @@ fn replace(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp);
         return Err(format!("{}: {e}", path.display()));
     }
-    #[cfg(unix)]
-    if durable
-        && let Some(parent) = parent
-        && let Ok(dir) = std::fs::File::open(parent)
-    {
+    if durable && let Some(parent) = parent {
         // Makes the rename itself durable; failing here loses nothing.
-        let _ = dir.sync_all();
+        sync_dir(parent);
     }
     Ok(())
+}
+
+/// Makes names just added to or taken from `dir` durable, where the platform
+/// allows it.
+pub fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Removes temp files a crashed write left directly inside `dir`: not this
