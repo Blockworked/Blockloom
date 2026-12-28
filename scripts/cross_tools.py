@@ -30,7 +30,7 @@ WINDOWS_LIBRARIES = ("advapi32 avrt bcrypt cfgmgr32 credui crypt32 d3d11 d3d12 d
                      "iphlpapi ncrypt ole32 oleaut32 opengl32 pdh powrprof propsys psapi secur32 setupapi shell32 "
                      "shlwapi uxtheme version winmm").split()
 LINUX_LOADER = "/lib64/ld-linux-x86-64.so.2"
-TOOLS = ("cc", "c++", "ar", "ranlib", "rc", "pkg-config")
+TOOLS = ("cc", "c++", "ar", "ranlib", "rc", "pkg-config", "rust-lld")
 
 
 def compile_arguments(arguments):
@@ -45,6 +45,8 @@ def run_tool(tool, zig, target, arguments):
                    *compile_arguments(arguments)]
     elif tool == "pkg-config":
         return pkg_config(arguments)
+    elif tool == "rust-lld":
+        return link(arguments)
     else:
         command = [zig, tool, *arguments]
     return subprocess.call(command)
@@ -60,6 +62,23 @@ def pkg_config(arguments):
     elif "--libs" in arguments:
         print(f"-l{PACKAGES[names[0]]}")
     return 0
+
+
+def without_closing_backslashes(arguments):
+    """The lines of an argument file with no backslash before a closing quote."""
+    return re.sub(rb'\\+"(?=\r?$)', b'"', arguments, flags=re.MULTILINE)
+
+
+def link(arguments):
+    """Runs rustc's own linker. On Windows rustc writes its arguments into a
+    file and quotes each as it is, so a folder ending in a backslash, as
+    BoringSSL's does, would hide everything after it."""
+    if os.name == "nt":
+        for file in (Path(word[1:]) for word in arguments if word.startswith("@")):
+            file.write_bytes(without_closing_backslashes(file.read_bytes()))
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    suffix = ".exe" if os.name == "nt" else ""
+    return subprocess.call([sysroot / "lib/rustlib" / host_target() / f"bin/rust-lld{suffix}", *arguments])
 
 
 # A program and not a script, since Windows runs those through a shell that
@@ -145,7 +164,9 @@ def environment(rust_target, zig, folder):
         f"CXXSTDLIB_{key}": "c++",
         f"CMAKE_TOOLCHAIN_FILE_{key}": str(toolchain),
         f"BINDGEN_EXTRA_CLANG_ARGS_{key}": " ".join(
-            [f"--target={clang}", "-nostdinc", *(f'-isystem "{path.as_posix()}"' for path in headers(folder, zig, target))]),
+            [f"--target={clang}", "-nostdinc",
+             *(f'-isystem "{path.as_posix()}"' for path in headers(folder, zig, target))]),
+        f"CARGO_TARGET_{key.upper()}_LINKER": str(tools["rust-lld"]),
         "CMAKE_GENERATOR": "Ninja",
         f"PKG_CONFIG_{key}": str(tools["pkg-config"]),
         "PKG_CONFIG_ALLOW_CROSS": "1",
