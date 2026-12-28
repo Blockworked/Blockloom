@@ -455,7 +455,10 @@ mod tests {
         assert_eq!(&std::fs::read(&destination).unwrap()[..2], b"PK");
         // Read it back with an independent reader, not the system `tar`.
         let mut zip = zip::ZipArchive::new(File::open(&destination).unwrap()).unwrap();
-        let mut names: Vec<_> = zip.file_names().map(str::to_owned).collect();
+        let mut names: Vec<_> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
         names.sort();
         assert_eq!(
             names,

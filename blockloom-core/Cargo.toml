@@ -29,7 +29,7 @@ hound = "3.5"
 rustc-hash = "2"
 sha2.workspace = true
 # Unzipping the Android cmdline-tools bootstrap: pure Rust, fine on wasm.
-zip = { version = "7.2", default-features = false, features = ["deflate"] }
+zip.workspace = true
 
 # SDK downloads over HTTPS. This only ever runs on desktop (the
 # Settings/headless install flow), never in a browser page, so ureq stays

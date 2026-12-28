@@ -3215,7 +3215,9 @@ fn import_zip_project(
         let entry = archive
             .by_index(index)
             .map_err(|e| format!("{}: {e}", source.display()))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid archive path ({e}): zip the project folder again"))?;
         let parts = zip_entry_parts(&name)?;
         if entry.encrypted() {
             return Err(format!(
@@ -5122,7 +5124,10 @@ mod tests {
         let zip_path = temp.0.join("out/Pond.zip");
         export_project_zip(&source, &zip_path).unwrap();
         let archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
-        let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
         assert!(
             names.contains(&"project.blockloom".to_string()),
             "{names:?}"

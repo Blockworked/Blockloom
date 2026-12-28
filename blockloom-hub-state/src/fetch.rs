@@ -736,7 +736,7 @@ impl Extractor {
             let mut entry = bundle.by_index(index)?;
             let mode = entry.unix_mode().unwrap_or(0);
             let kind = mode & 0o170000;
-            let name = entry.name().to_string();
+            let name = entry.name()?;
             if kind == 0o120000 {
                 if !self.options.allow_links {
                     return Err(Error::new(

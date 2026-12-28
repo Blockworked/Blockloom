@@ -175,7 +175,7 @@ fn make_module(proto: &Path, base: &Path) -> Result<(), String> {
     let mut out = zip::ZipWriter::new(fs::File::create(base).map_err(|e| e.to_string())?);
     for i in 0..input.len() {
         let file = input.by_index(i).map_err(|e| e.to_string())?;
-        if file.name() == "AndroidManifest.xml" {
+        if file.name().map_err(|e| e.to_string())? == "AndroidManifest.xml" {
             out.raw_copy_file_rename(file, "manifest/AndroidManifest.xml")
         } else {
             out.raw_copy_file(file)
@@ -424,10 +424,12 @@ pub(super) fn bundle_id(bundle: &Path) -> Result<String, String> {
 fn check_xr_device(bundle: &Path, adb: &Path, serial: &str) -> Result<(), String> {
     let file = fs::File::open(bundle).map_err(|e| e.to_string())?;
     let archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    if archive
-        .file_names()
-        .any(|name| name.starts_with("base/lib/") && name.ends_with("/libopenxr_loader.so"))
-    {
+    let mut has_loader = false;
+    for name in archive.file_names() {
+        let name = name.map_err(|e| e.to_string())?;
+        has_loader |= name.starts_with("base/lib/") && name.ends_with("/libopenxr_loader.so");
+    }
+    if has_loader {
         let list = tool_result(
             adb,
             crate::process::background_command(adb)
@@ -528,7 +530,7 @@ fn delivery(
     for i in 0..archive.len() {
         crate::build_control::check()?;
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        if !entry.name().ends_with(".apk") {
+        if !entry.name().map_err(|e| e.to_string())?.ends_with(".apk") {
             continue;
         }
         std::io::copy(
@@ -540,7 +542,7 @@ fn delivery(
         let split = zip::ZipArchive::new(fs::File::open(&apk).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         for entry in split.file_names() {
-            needed.remove(entry);
+            needed.remove::<str>(entry.map_err(|e| e.to_string())?.as_ref());
         }
         count += 1;
     }

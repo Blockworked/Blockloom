@@ -30,9 +30,6 @@ struct Item {
 type Inventory = BTreeMap<String, Item>;
 
 fn is_link(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -40,7 +37,7 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
             return true;
         }
     }
-    false
+    meta.file_type().is_symlink()
 }
 
 fn inode(meta: &std::fs::Metadata) -> u64 {
@@ -68,11 +65,11 @@ fn inventory(project: &Path) -> Result<Inventory> {
                 .to_str()
                 .ok_or_else(|| Error::new("Project backup requires UTF-8 file names"))?;
             #[cfg(windows)]
-            let relative = relative.replace('\\', "/");
-            if excluded(&relative) {
+            let relative: &str = &relative.replace('\\', "/");
+            if excluded(relative) {
                 continue;
             }
-            if !safe_name(&relative) {
+            if !safe_name(relative) {
                 return Err(Error::new(format!(
                     "Project backup cannot include this path: {relative}"
                 )));
@@ -297,7 +294,8 @@ fn restore(project: &Path, archive: &Path, idle: &dyn Fn() -> Result<()>) -> Res
         for index in 0..snapshot.len() {
             checkpoint()?;
             let mut entry = snapshot.by_index(index)?;
-            let name = entry.name().trim_end_matches('/');
+            let name = entry.name()?;
+            let name = name.trim_end_matches('/');
             if !safe_name(name) || excluded(name) || entry.is_symlink() {
                 return Err(Error::new(format!(
                     "Backup holds an unsupported path: {name}"
