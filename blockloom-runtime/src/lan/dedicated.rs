@@ -174,9 +174,7 @@ impl DedicatedServer {
             .unwrap_or(dir)
             .canonicalize()
             .map_err(|e| format!("Cannot locate the game ({e}): check --game"))?;
-        fs::create_dir_all(&self.data)
-            .map_err(|e| format!("Cannot create the save folder ({e}): check --data"))?;
-        check_private_paths(&export, &self.data, &self.invite)?;
+        prepare_private_paths(&export, &self.data, &self.invite)?;
         let _lock = lock_world(&self.data)?;
         let mut invite_file = PrivateInvite::new(&self.invite)?;
         project.active_scene = project.boot_scene_id();
@@ -337,12 +335,13 @@ fn console() -> Result<mpsc::Receiver<String>, String> {
     Ok(rx)
 }
 
-fn check_private_paths(export: &Path, data: &Path, invite: &Path) -> Result<(), String> {
-    let parent = invite
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    for (option, path) in [("--data", data), ("--invite-file", parent)] {
+fn prepare_private_paths(export: &Path, data: &Path, invite: &Path) -> Result<(), String> {
+    fn parent(path: &Path) -> &Path {
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+    let check = |option: &str, path: &Path| -> Result<(), String> {
         let folder = path.canonicalize().map_err(|e| {
             format!("Cannot access {option} ({e}): choose a private writable directory")
         })?;
@@ -351,6 +350,20 @@ fn check_private_paths(export: &Path, data: &Path, invite: &Path) -> Result<(), 
                 "{option} would ship with the game: choose a private location outside the export"
             ));
         }
+        Ok(())
+    };
+    let folders = [("--data", data), ("--invite-file", parent(invite))];
+    // Check the existing ancestors before creating anything, including through symlinks.
+    for (option, mut path) in folders {
+        while path.file_name().is_some() && !path.exists() {
+            path = parent(path);
+        }
+        check(option, path)?;
+    }
+    fs::create_dir_all(data)
+        .map_err(|e| format!("Cannot create the save folder ({e}): check --data"))?;
+    for (option, path) in folders {
+        check(option, path)?;
     }
     Ok(())
 }
@@ -475,9 +488,24 @@ mod tests {
         let export = path.join("export");
         fs::create_dir(&export).unwrap();
         let export = export.canonicalize().unwrap();
-        assert!(check_private_paths(&export, &path, &path.join("join.txt")).is_ok());
-        assert!(check_private_paths(&export, &export, &path.join("join.txt")).is_err());
-        assert!(check_private_paths(&export, &path, &export.join("join.txt")).is_err());
+        let nested = export.join("saves/world");
+        let world = path.join("saves/world");
+        assert!(prepare_private_paths(&export, &export, &path.join("join.txt")).is_err());
+        assert!(prepare_private_paths(&export, &nested, &nested.join("join.txt")).is_err());
+        assert!(!export.join("saves").exists());
+        assert!(prepare_private_paths(&export, &world, &export.join("join.txt")).is_err());
+        assert!(!path.join("saves").exists());
+        #[cfg(unix)]
+        {
+            let link = path.join("other");
+            std::os::unix::fs::symlink(&export, &link).unwrap();
+            assert!(
+                prepare_private_paths(&export, &link.join("data"), &path.join("join.txt")).is_err()
+            );
+            assert!(!export.join("data").exists());
+        }
+        prepare_private_paths(&export, &world, &world.join("join.txt")).unwrap();
+        assert!(world.is_dir());
         let first = lock_world(&path).unwrap();
         assert!(lock_world(&path).is_err());
         drop(first);

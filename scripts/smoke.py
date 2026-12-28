@@ -375,6 +375,16 @@ blockloom::export!(event = event);
             check(invite.read_bytes().startswith(prefix), "wrong type of game invite")
             if os.name != "nt":
                 check(not invite.stat().st_mode & 0o077, "invite is readable by other accounts")
+            if not relay:
+                before = invite.read_bytes()
+                invalid = exe.parent / "private world"
+                for data, reason in [(world, b"World already in use"), (invalid, b"would ship with the game")]:
+                    refused = subprocess.run(
+                        [str(exe), "--game", ".", "--data", str(data), "--bind", "127.0.0.1:0"],
+                        cwd=exe.parent, env=headless, input=b"stop\n", capture_output=True, timeout=args.timeout)
+                    check(refused.returncode and reason in refused.stderr, "unsafe server save folder accepted")
+                check(not invalid.exists(), "server created a folder inside the game")
+                check(invite.read_bytes() == before, "second server replaced the private invite")
             guest = subprocess.Popen(
                 [client["binary"], "--join-file", str(invite)], stdout=player, stderr=subprocess.STDOUT, env=env)
             live = wait_for(lambda s: len(s["guests"]) == 1 and s["guests"][0]["lastInput"] > 0,
