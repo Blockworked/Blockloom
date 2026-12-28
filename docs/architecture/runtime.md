@@ -525,9 +525,21 @@ seeded gradient noise and decays; letterbox bars (z 45) and a black/white
 fade wash (z 47) ease in over the interface but under the scene veil.
 Blocks are `play cutscene`, `skip cutscene`, `shake camera by`,
 `set time scale to`, `hitstop`, `set letterbox to` and `fade screen to`,
-with `is cutscene playing?` and `cutscene time` reporters. Reels are
-authored as JSON through `set-scene-component`; there is no visual
-timeline editor.
+with `is cutscene playing?` and `cutscene time` reporters.
+
+The reel edits a timeline makes (trim, split, reorder, with every marker
+riding along with its shot) are in `blockloom-core/src/cinematic/edit.rs`,
+with no editor in them. The editor's Cutscenes panel shows its open reel
+through `EditorMessage::Cutscene` (`PROTOCOL_VERSION` 46), which
+`blockloom-runtime/src/edit/reel.rs` plays on the idle world. While
+`CutsceneView.follow` is on, `SceneEditor`'s own camera is put aside and its
+`Fly` stands where the shot does, roll and angle of view included, so picking
+and the gizmo work through it; `VolumeRun` holds the reel's weights. Steering
+the view turns `follow` off in place. Once the camera is still the world sends
+`SceneCamera`, in a path key's terms, which is what the panel keys a shot
+with. It is only sent while a reel is open. Off, the camera moves are drawn
+as gizmos. A patch that changes nothing but a scene's cutscenes doesn't
+rebuild the idle world (`lifetimes::only_cutscenes`).
 
 ## Opt-in Workbench and Encounter Zones
 

@@ -9,6 +9,7 @@ mod assets;
 mod backend;
 mod build_game;
 mod commands;
+mod cutscenes;
 mod devices;
 mod dialogs;
 mod first_script;
@@ -84,6 +85,7 @@ struct Editor {
     plugin_views: std::collections::HashMap<plugins::PanelKey, Entity<plugins::Plugins>>,
     run_log: Option<Entity<run_log::RunLog>>,
     profiler: Option<Entity<profiler::Profiler>>,
+    cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -321,6 +323,7 @@ impl Editor {
                             this.plugin_views.clear();
                             this.run_log = None;
                             this.profiler = None;
+                            this.cutscenes = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -329,6 +332,7 @@ impl Editor {
                             this.focus.focus(window, cx);
                         }
                         this.refresh_plugin_views(cx);
+                        this.sync_cutscenes(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -386,6 +390,7 @@ impl Editor {
             plugin_views: Default::default(),
             run_log: None,
             profiler: None,
+            cutscenes: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -965,6 +970,9 @@ impl Render for Editor {
             if let Some(profiler) = &self.profiler {
                 profiler.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
             }
+            if let Some(cutscenes) = &self.cutscenes {
+                cutscenes.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(problems) = &self.problems {
                 problems.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
             }
@@ -1095,6 +1103,7 @@ impl Render for Editor {
             &|panel| self.panel_available(panel),
         );
         self.sync_resolved_dock(&layout.dock, window, cx);
+        self.show_cutscenes(cx);
         let watch =
             self.panel_visible_anywhere(&workspace::PanelId::Profiler) || self.inspecting_blend();
         if self.watching_metrics != watch {

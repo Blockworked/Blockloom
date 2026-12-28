@@ -1374,8 +1374,11 @@ Phased by dependency and value per cost. Each phase unblocks the next.
         `fade screen to`, `is cutscene playing?` and `cutscene time`
         (ABI 35, LOGIC_ABI 33), with parity cases in `tests/codegen.rs`
         (`cutscene-director`, `cutscene-arrives`) and `tests/vm.rs`.
-        Reels are authored as JSON through `set-scene-component` (shell/MCP).
-        Not covered: no visual timeline editor (reels are JSON); volume keys
+        The editor's Cutscenes panel lays reels out on a timeline and
+        previews them in the scene view (`docs/cinematics.md`); the shell
+        and MCP write them with `set-cutscene`.
+        Not covered: the Qt editor and the web Studio have no timeline, and
+        a game published to Loom plays no reels; volume keys
         name actors carrying a `Volume`, and a reel never moves the sun or
         weather tracks; 2D shots frame position only, never FOV; the fade
         wash has no wipe/iris shapes.

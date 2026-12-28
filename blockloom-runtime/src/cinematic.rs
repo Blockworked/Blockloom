@@ -10,7 +10,7 @@
 use crate::engine::{ActorId, Dimension, Engine, PendingEffects};
 use crate::volumes::VolumeRun;
 use bevy::prelude::*;
-use blockloom_core::cinematic::{normalize_fade, sample_path};
+use blockloom_core::cinematic::{CameraPose, Shot, normalize_fade, sample_path};
 use blockloom_core::vm::{Effect, Event};
 use std::collections::HashMap;
 
@@ -30,6 +30,16 @@ pub fn register(app: &mut App) {
             drive_cinematic
                 .after(crate::tiles::confine_camera)
                 .before(crate::edit::apply_view),
+        )
+        .add_systems(
+            Update,
+            (
+                crate::edit::reel::follow
+                    .after(crate::edit::interact)
+                    .before(crate::edit::apply_view),
+                crate::edit::reel::settle.after(crate::edit::apply_view),
+            )
+                .run_if(crate::ui_design::inactive),
         );
 }
 
@@ -136,7 +146,7 @@ impl CinePlayer {
 
 /// Which actors a volume name means: every actor carrying a `Volume` under
 /// that name, in id order so a reel replays the same.
-fn volume_targets(engine: &Engine, wanted: &str) -> Vec<String> {
+pub(crate) fn volume_targets(engine: &Engine, wanted: &str) -> Vec<String> {
     let wanted = wanted.trim();
     if wanted.is_empty() {
         return Vec::new();
@@ -583,31 +593,46 @@ pub fn drive_cinematic(
     }
 }
 
+/// How a shot frames the world `local` seconds in: from its camera actor,
+/// or along its path, which needs none. `stands` answers where an actor is,
+/// and `fallback` turns a path key that looks at its own feet.
+pub(crate) fn shot_pose(
+    engine: &Engine,
+    shot: &Shot,
+    local: f32,
+    stands: &dyn Fn(Entity) -> Option<Transform>,
+    fallback: Option<&Transform>,
+) -> Option<CameraPose> {
+    let actor = camera_target(engine, &shot.camera)
+        .and_then(|id| engine.entities.get(&id))
+        .and_then(|entity| stands(*entity));
+    let stand = match actor {
+        Some(actor) => actor,
+        None if shot.path.is_empty() => return None,
+        None => fallback.copied().unwrap_or_default(),
+    };
+    Some(sample_path(
+        shot,
+        local,
+        stand.translation.to_array(),
+        stand.rotation.to_array(),
+    ))
+}
+
 fn drive_shot(
     engine: &Engine,
     dimension: &Res<Dimension>,
     camera: &mut Transform,
     projection: Option<Mut<Projection>>,
-    shot: &blockloom_core::cinematic::Shot,
+    shot: &Shot,
     local: f32,
     actors: &Query<(&ActorId, &Transform), Without<crate::world::WorldCamera>>,
 ) -> bool {
-    let actor_pose = camera_target(engine, &shot.camera).and_then(|id| {
-        engine
-            .entities
-            .get(&id)
-            .and_then(|entity| actors.get(*entity).ok())
-            .map(|(_, transform)| (transform.translation, transform.rotation))
-    });
-    let Some((actor_pos, actor_rot)) = actor_pose.or(if shot.path.is_empty() {
-        None
-    } else {
-        // A pathed shot needs no actor: the path is absolute.
-        Some((camera.translation, camera.rotation))
-    }) else {
+    let stands = |entity| actors.get(entity).ok().map(|(_, at)| *at);
+    let Some(pose) = shot_pose(engine, shot, local, &stands, Some(camera)) else {
         return false;
     };
-    let (pos, rot, fov) = sample_path(shot, local, actor_pos.to_array(), actor_rot.to_array());
+    let (pos, rot, fov) = (pose.position, pose.rotation, pose.fov);
     let pos = Vec3::from_array(pos);
     let rot = Quat::from_array(rot);
     if dimension.0 == blockloom_core::scene::Mode::TwoD {
@@ -669,7 +694,7 @@ mod tests {
     fn reel() -> Cutscene {
         Cutscene {
             name: "Opener".to_string(),
-            shots: vec![blockloom_core::cinematic::Shot {
+            shots: vec![Shot {
                 dur: 1.0,
                 ..Default::default()
             }],

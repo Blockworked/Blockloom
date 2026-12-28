@@ -507,6 +507,19 @@ pub(crate) fn alone(actor: &Actor) -> bool {
         })
 }
 
+/// Whether a scene's settings changed in its cutscenes alone, which nothing
+/// in an idle world is built from.
+fn only_cutscenes(
+    settings: &blockloom_core::change::Swap<Option<Box<blockloom_core::project::Scene>>>,
+) -> bool {
+    let (Some(before), Some(after)) = (&settings.before, &settings.after) else {
+        return false;
+    };
+    let mut before = before.clone();
+    before.world.cutscenes.clone_from(&after.world.cutscenes);
+    before == *after
+}
+
 /// The actors a patch replaced, when each can be respawned on its own: only
 /// actors of the open scene changed, and none of them reaches anything a
 /// rebuild has to redo.
@@ -523,7 +536,8 @@ pub(crate) fn respawnable(
         if scene.id != active.id {
             continue;
         }
-        if scene.settings.is_some() || scene.all_actors.is_some() {
+        let stands = scene.settings.as_ref().is_none_or(only_cutscenes);
+        if !stands || scene.all_actors.is_some() {
             return None;
         }
         for actor in &scene.actors {

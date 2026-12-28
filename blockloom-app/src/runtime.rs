@@ -419,6 +419,9 @@ impl Backend {
             RuntimeMessage::ScreenPlaced { screen, space } => {
                 crate::commands::screens::place_from_view(&mut s, &screen, space);
             }
+            RuntimeMessage::SceneCamera(camera) => {
+                s.scene_camera = Some(camera);
+            }
             RuntimeMessage::Placed {
                 actor,
                 placement,
@@ -580,6 +583,7 @@ impl Backend {
         s.preview_port = None;
         s.pointer_locked = false;
         s.ray_tracing = None;
+        s.scene_camera = None;
         s.headset = None;
         self.app.send(Event::RuntimeClosed);
         self.app.publish(&mut s);

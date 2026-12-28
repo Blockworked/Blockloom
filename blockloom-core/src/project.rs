@@ -604,7 +604,8 @@ impl Scene {
     }
 
     /// Renames an actor, keeping names unique. Blocks refer to actors by
-    /// name, so every `point towards`/`when I touch` mention follows along.
+    /// name, so every `point towards`/`when I touch` mention follows along,
+    /// as do the shots and volume keys of the scene's cutscenes.
     pub fn rename_actor(&mut self, id: &str, name: &str) -> Result<String, String> {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
@@ -642,11 +643,84 @@ impl Scene {
                     _ => {}
                 });
         }
+        crate::cinematic::rename_actor(&mut self.world.cutscenes, &old, &trimmed);
         self.actor_mut(id)
             .expect("looked up above")
             .name
             .clone_from(&trimmed);
         Ok(trimmed)
+    }
+
+    /// Adds a cutscene, or puts `reel` in place of the one called `name`.
+    /// Under a new name, this scene's `play cutscene` blocks follow it.
+    /// Answers the name it is kept under.
+    pub fn set_cutscene(
+        &mut self,
+        name: Option<&str>,
+        mut reel: crate::cinematic::Cutscene,
+    ) -> Result<String, String> {
+        reel.normalize();
+        let kept = reel.name.clone();
+        let at = match name {
+            Some(name) => Some(self.cutscene_index(name)?),
+            None => None,
+        };
+        let taken = self
+            .world
+            .cutscenes
+            .iter()
+            .enumerate()
+            .any(|(i, c)| Some(i) != at && c.name.eq_ignore_ascii_case(&kept));
+        if taken {
+            return Err(format!(
+                "A cutscene named \"{kept}\" already exists: pick another name"
+            ));
+        }
+        let Some(at) = at else {
+            if self.world.cutscenes.len() >= crate::cinematic::MAX_CUTSCENES {
+                return Err(format!(
+                    "A scene holds {} cutscenes: remove one first",
+                    crate::cinematic::MAX_CUTSCENES
+                ));
+            }
+            self.world.cutscenes.push(reel);
+            return Ok(kept);
+        };
+        let old = std::mem::replace(&mut self.world.cutscenes[at], reel).name;
+        if old != kept {
+            for actor in &mut self.actors {
+                actor.graph.walk_instructions_mut(&mut |ins| {
+                    if let InstructionKind::PlayCutscene {
+                        cutscene: crate::value::Value::Text { value },
+                    } = &mut ins.kind
+                        && value.trim().eq_ignore_ascii_case(&old)
+                    {
+                        value.clone_from(&kept);
+                    }
+                });
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Removes a cutscene. Blocks that play it say so when they run.
+    pub fn remove_cutscene(&mut self, name: &str) -> Result<(), String> {
+        let at = self.cutscene_index(name)?;
+        self.world.cutscenes.remove(at);
+        Ok(())
+    }
+
+    fn cutscene_index(&self, name: &str) -> Result<usize, String> {
+        let wanted = name.trim();
+        self.world
+            .cutscenes
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(wanted))
+            .ok_or_else(|| {
+                format!(
+                    "There's no cutscene called \"{wanted}\" in this scene: pick one from its list"
+                )
+            })
     }
 
     /// The actor the camera is attached to, if any.
@@ -2304,9 +2378,7 @@ impl Project {
             for cutscene in &mut world.cutscenes {
                 cutscene.normalize();
             }
-            if world.cutscenes.len() > 32 {
-                world.cutscenes.truncate(32);
-            }
+            world.cutscenes.truncate(crate::cinematic::MAX_CUTSCENES);
             world.surface.normalize();
             world.vfx.normalize();
         }
@@ -4682,6 +4754,47 @@ mod tests {
         assert_eq!(read_of(&project.actors[0]), "slot");
         assert_eq!(target_of(&project.actors[1]), "save");
         assert_eq!(read_of(&project.actors[1]), "save");
+    }
+
+    #[test]
+    fn cutscenes_keep_their_names_apart_and_play_blocks_follow_a_rename() {
+        let reel = |name: &str| crate::cinematic::Cutscene {
+            name: name.to_string(),
+            ..Default::default()
+        };
+        let mut project = Project::starter("p", Mode::TwoD);
+        assert_eq!(
+            project.set_cutscene(None, reel(" Opener ")).unwrap(),
+            "Opener"
+        );
+        assert!(project.set_cutscene(None, reel("opener")).is_err());
+        project.set_cutscene(None, reel("Finale")).unwrap();
+        project.actors[0]
+            .graph
+            .push_strand(crate::blocks::Strand::with_instructions(
+                0,
+                0,
+                vec![Instruction::new(InstructionKind::PlayCutscene {
+                    cutscene: crate::value::Value::text("opener"),
+                })],
+            ));
+        assert!(
+            project
+                .set_cutscene(Some("Opener"), reel("Finale"))
+                .is_err()
+        );
+        project
+            .set_cutscene(Some("opener"), reel("Prologue"))
+            .unwrap();
+        let InstructionKind::PlayCutscene { cutscene } =
+            &project.actors[0].graph.strands[0].instructions[0].kind
+        else {
+            panic!("expected a PlayCutscene");
+        };
+        assert_eq!(*cutscene, crate::value::Value::text("Prologue"));
+        project.remove_cutscene("finale").unwrap();
+        assert!(project.remove_cutscene("Finale").is_err());
+        assert_eq!(project.world.cutscenes.len(), 1);
     }
 
     #[test]

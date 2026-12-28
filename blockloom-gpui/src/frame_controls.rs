@@ -23,6 +23,7 @@ pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
     #[cfg(not(target_arch = "wasm32"))]
     kit.icons.add([
         ("pentagon".into(), r#"<path d="M10.83 2.38a2 2 0 0 1 2.34 0l8 5.74a2 2 0 0 1 .73 2.25l-3.04 9.26a2 2 0 0 1-1.9 1.37H7.04a2 2 0 0 1-1.9-1.37L2.1 10.37a2 2 0 0 1 .73-2.25z"/>"#.into()),
+        ("skip-back".into(), r#"<path d="M19 20 9 12l10-8z"/><path d="M5 19V5"/>"#.into()),
         ("spline".into(), r#"<circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M5 17A12 12 0 0 1 17 5"/>"#.into()),
     ]);
     Rc::new(kit)

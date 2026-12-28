@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -269,6 +269,12 @@ pub enum EditorMessage {
     },
     /// Points the scene view's camera at the selected actor.
     FrameSelected,
+    /// The cutscene open in the editor, shown in the scene view; `None` puts
+    /// the view back to its own camera.
+    Cutscene {
+        #[serde(default)]
+        view: Option<CutsceneView>,
+    },
     /// Saves the world camera's next frame, linear and before tonemapping,
     /// as an OpenEXR file at `path`. Answered with a `say` or an `error`.
     CaptureExr {
@@ -466,6 +472,8 @@ pub enum RuntimeMessage {
         screen: String,
         space: blockloom_core::ui_space::UiSpace,
     },
+    /// Where the scene view's camera came to rest, while a cutscene is open.
+    SceneCamera(SceneCamera),
     /// A scene view drag ended: where the actor now stands. `offset` is set
     /// for a child placed in its parent's frame, whose `Place` position the
     /// world ignores. `volume` is set when a volume's handles resized it.
@@ -555,6 +563,37 @@ pub struct RayTracingStatus {
     pub seconds: f32,
     /// The path tracer met its sample or time budget.
     pub converged: bool,
+}
+
+/// The cutscene the editor has open, and how the scene view shows it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CutsceneView {
+    pub name: String,
+    /// Seconds into the reel.
+    pub time: f32,
+    /// The world runs on from `time` by itself, to the end of the reel.
+    pub playing: bool,
+    /// Look through the reel's camera, with its volume weights. Off, the
+    /// view stays the editor's own and draws the camera moves.
+    pub follow: bool,
+    /// The shot and the camera key to point out.
+    pub shot: Option<usize>,
+    pub key: Option<usize>,
+}
+
+/// How the scene view's camera stands, in the terms of a cutscene's camera
+/// key. In 2D only the position counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneCamera {
+    pub position: [f32; 3],
+    pub look: [f32; 3],
+    /// Degrees.
+    pub roll: f32,
+    pub fov: f32,
+    /// Whether the open cutscene has the camera. Moving the view takes it back.
+    pub following: bool,
 }
 
 /// A volume's size as its scene view handles left it, before the actor's
@@ -1033,6 +1072,18 @@ mod tests {
             ..SceneView::default()
         });
         assert_eq!(decode::<EditorMessage>(&encode(&view)), Some(Ok(view)));
+        let cutscene = EditorMessage::Cutscene {
+            view: Some(CutsceneView {
+                name: "Opener".to_string(),
+                time: 1.5,
+                shot: Some(1),
+                ..CutsceneView::default()
+            }),
+        };
+        assert_eq!(
+            decode::<EditorMessage>(&encode(&cutscene)),
+            Some(Ok(cutscene))
+        );
         let placed = RuntimeMessage::Placed {
             actor: "a1".to_string(),
             placement: Placement::default(),

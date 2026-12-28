@@ -699,6 +699,8 @@ const EDIT_COMMANDS: &[&str] = &[
     "set-default-scene",
     "set-scene-component",
     "remove-scene-component",
+    "set-cutscene",
+    "remove-cutscene",
     "set-background",
     "set-gravity",
     "set-fixed-rate",

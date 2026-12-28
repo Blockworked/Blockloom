@@ -980,6 +980,46 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "set-cutscene",
+        cmd: "set_cutscene",
+        aliases: &["set_cutscene"],
+        summary: "Add a cutscene to the open scene, or replace the one called `name` (`play cutscene` blocks follow a new name). Answers the name it is kept under. See docs/cinematics.md for the shots, keys and markers.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "cutscene",
+                ty: "object {\"name\", \"shots\", \"signals\", \"slowmo\", \"volumes\"}",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-cutscene",
+        cmd: "remove_cutscene",
+        aliases: &["remove_cutscene"],
+        summary: "Remove a cutscene from the open scene.",
+        args: &[ArgSpec {
+            name: "name",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "show-cutscene",
+        cmd: "show_cutscene",
+        aliases: &["show_cutscene"],
+        summary: "Show a cutscene in the scene view while nothing runs: {name, time, playing, follow, shot, key}. No view puts the scene view back.",
+        args: &[ArgSpec {
+            name: "view",
+            ty: "object {\"name\", \"time\", \"playing\", \"follow\"}",
+            required: false,
+        }],
+    },
+    CommandSpec {
         name: "import-scene",
         cmd: "import_scene",
         aliases: &["import_scene"],

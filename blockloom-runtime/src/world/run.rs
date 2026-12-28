@@ -352,6 +352,11 @@ pub fn pump_editor(
                     scene.selected = actor;
                 }
             }
+            EditorMessage::Cutscene { view } => {
+                if let Some(scene) = scene.as_mut() {
+                    scene.show_reel(view);
+                }
+            }
             EditorMessage::FrameSelected => {
                 if let Some(scene) = scene.as_mut() {
                     scene.frame = true;
