@@ -1,7 +1,7 @@
 //! Bounded HTTPS downloads, release catalogs and safe archive extraction.
 
 use crate::run::copy_file;
-use crate::{Error, Result, checkpoint};
+use crate::{Error, Result, checkpoint, say};
 use serde_json::Value;
 use sha2::Digest;
 use std::collections::HashSet;
@@ -500,12 +500,12 @@ fn fetch_once(
         hash.update(&buffer[..n]);
         if last.elapsed() >= Duration::from_secs(1) {
             match size {
-                Some(s) => eprintln!(
+                Some(s) => say(&format!(
                     "Downloading: {:.1} MiB / {:.1} MiB",
                     amount as f64 / MIB,
                     s as f64 / MIB
-                ),
-                None => eprintln!("Downloading: {:.1} MiB", amount as f64 / MIB),
+                )),
+                None => say(&format!("Downloading: {:.1} MiB", amount as f64 / MIB)),
             }
             last = Instant::now();
         }

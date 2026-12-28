@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -299,6 +300,10 @@ def main():
         notarize(args.output / name)
         split_editor(args.output, entry)
         hub.write_json(args.output / f"catalog-{target}.json", {"schema": 1, "releases": [entry]})
+        # What the other desktops need to build games for this one.
+        export = importlib.import_module("export-platform")
+        export.pack(args.output, version, args.repo, Path("target/release") / ("blockloom-shell" + export.SUFFIX),
+                    export.player_in(directory))
         launcher = Path(temporary) / "hub"
         launcher.mkdir()
         suffix = ".exe" if os.name == "nt" else ""

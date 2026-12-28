@@ -44,16 +44,20 @@ class PackageTests(unittest.TestCase):
             self.assertFalse(root.exists())
 
     def test_packaging_prepares_patches_before_invoking_the_engine_kit(self):
+        def build(command, **_):
+            if command[-1].startswith("engine-kit "):
+                Path(json.loads(command[-1].split(" ", 1)[1])["out"]).mkdir()
+
         with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(packaging.subprocess, "check_call") as run, \
+                patch.object(packaging.subprocess, "check_call", side_effect=build) as run, \
                 patch.dict(os.environ, {"BLOCKLOOM_PATCHED_DEPS_DIR": "another-build"}):
             packaging.build_engine_kit(Path(temporary))
             prepare, kit = run.call_args_list
             self.assertIn("scripts/prepare-patched-deps.sh", prepare.args[0])
             self.assertNotIn("BLOCKLOOM_PATCHED_DEPS_DIR", prepare.kwargs["env"])
             self.assertTrue(kit.args[0][-1].startswith("engine-kit "))
-            self.assertEqual(json.loads(kit.args[0][-1].split(" ", 1)[1]),
-                             {"out": str(Path(temporary) / "engine"), "source": str(Path.cwd())})
+            self.assertEqual(json.loads(kit.args[0][-1].split(" ", 1)[1])["source"], str(Path.cwd()))
+            self.assertTrue((Path(temporary) / "engine").is_dir())
             run.reset_mock()
             run.side_effect = packaging.subprocess.CalledProcessError(1, "prepare")
             with self.assertRaises(packaging.subprocess.CalledProcessError):
@@ -294,20 +298,31 @@ class PackageTests(unittest.TestCase):
                     for variant, features in android.VARIANTS.items():
                         path = f"{triple}/{variant}/{android.LIBRARY}"
                         self.assertEqual(bundle.read(path).decode(), f"{triple} {features}")
-            for target in ("windows", "linux", "macos"):
-                name = target + ".zip"
-                entry = {**packaging.archive(content, root / name), "version": "0.1.0", "target": target,
-                         "asset": name, "url": "https://example.org/" + name}
-                if target == "windows":
-                    with patch.object(hub_download, "MAX_ASSET", entry["size"] // 2 + 1):
+
+            def write(name, kind, limit=hub_download.MAX_ASSET, **extra):
+                entry = {**packaging.archive(content, root / f"{name}.zip"), "version": "0.1.0",
+                         "asset": f"{name}.zip", "url": f"https://example.org/{name}.zip", **extra}
+                if kind == "releases":
+                    with patch.object(hub_download, "MAX_ASSET", limit or entry["size"] // 2 + 1):
                         packaging.split_editor(root, entry)
-                    self.assertEqual(len(entry["parts"]), 2)
-                else:
-                    packaging.split_editor(root, entry)
-                    self.assertNotIn("parts", entry)
-                (root / ("catalog-" + target + ".json")).write_text(json.dumps({"schema": 1, "releases": [entry]}))
+                listed = {"schema": 1, "releases": [], "platforms": []}
+                listed[kind].append(entry)
+                (root / f"catalog-{name}.json").write_text(json.dumps(listed))
+                return entry
+
+            linux = "x86_64-unknown-linux-gnu"
+            for target in catalogs.DESKTOPS:
+                split = "windows" in target
+                entry = write(target, "releases", None if split else hub_download.MAX_ASSET, target=target)
+                self.assertEqual(len(entry.get("parts", [])), 2 if split else 0)
+                write(f"export-{target}", "platforms", target=target)
+            with self.assertRaisesRegex(ValueError, "Missing export platforms: .* on "):
+                catalogs.combine(root)
+            for target, host in catalogs.ENGINES:
+                write(f"engine-{target}-on-{host}", "platforms", target=target, host=host)
             catalogs.combine(root)
-            self.assertEqual(len(json.loads((root / "blockloom-catalog.json").read_bytes())["releases"]), 3)
+            merged = json.loads((root / "blockloom-catalog.json").read_bytes())
+            self.assertEqual((len(merged["releases"]), len(merged["platforms"])), (3, 7))
             wrong = index["players"].copy()
             wrong[path] = "0" * 64
             with self.assertRaisesRegex(ValueError, "Wrong checksum"):
@@ -315,15 +330,13 @@ class PackageTests(unittest.TestCase):
             wrong["unknown.so"] = wrong.pop(path)
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 catalogs.verify_players(players, {**index, "players": wrong})
-            data = players.read_bytes()
-            players.write_bytes(b"bad archive")
-            with self.assertRaisesRegex(ValueError, "size"):
-                catalogs.combine(root)
-            players.write_bytes(data)
-            (root / "linux.zip").write_bytes(b"tampered")
-            with self.assertRaisesRegex(ValueError, "size"):
-                catalogs.combine(root)
-            (root / "catalog-linux.json").unlink()
+            for damaged in (players, root / f"{linux}.zip", root / f"export-{linux}.zip"):
+                data = damaged.read_bytes()
+                damaged.write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "size"):
+                    catalogs.combine(root)
+                damaged.write_bytes(data)
+            (root / f"catalog-{linux}.json").unlink()
             with self.assertRaisesRegex(ValueError, "each desktop platform"):
                 catalogs.combine(root)
 

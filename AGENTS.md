@@ -414,10 +414,11 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
   template stands now. What `attach`/`detach` did to the template since Play
   doesn't carry over - re-attaching a component has always meant the authored
   one.
-- Building for another platform needs its player staged by hand, and a scripted
-  project also needs that target's `std` and a linker for it. The web player
-  is staged with `just web-player`, and web builds need the wasm target's
-  `std` for scripts (rust-lld ships with it).
+- A project with engine plugins builds for macOS only on a Mac, and a Mac game
+  built elsewhere is signed ad hoc, not notarized (see "Building for another
+  desktop" in `docs/architecture/shipping.md`).
+- The web player is staged with `just web-player`, and web builds need the wasm
+  target's `std` for scripts (rust-lld ships with it).
 - The default single-file web build loads whole before it starts. Hosted
   builds can stream scene media (see `docs/architecture/shipping.md`). Blocks
   run on the VM there, and `scene luminance`, GPU readbacks and the profiler
