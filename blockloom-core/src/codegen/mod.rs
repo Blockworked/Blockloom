@@ -250,9 +250,7 @@ pub fn compile_for_with_linker(
 ) -> Result<PathBuf, String> {
     let source = compile(project).map_err(|error| error.to_string())?;
     let toolchain = crate::script::toolchain_version()?;
-    if let Some(triple) = target {
-        crate::script::target_installed(triple)?;
-    }
+    let sysroot = target.map(crate::script::target_sysroot).transpose()?;
     let build = crate::script::build_dir_for(project_dir, target);
     std::fs::create_dir_all(&build).map_err(|error| format!("{}: {error}", build.display()))?;
     let source_path = build.join(format!("{LOGIC_STEM}.rs"));
@@ -262,6 +260,7 @@ pub fn compile_for_with_linker(
     source.hash(&mut hasher);
     if target.is_some_and(crate::android::is_android) {
         crate::android::NATIVE_LINK_ARGS.hash(&mut hasher);
+        crate::script::REMAP_STAMP.hash(&mut hasher);
     }
     if let Some(linker) = linker {
         linker.display().to_string().hash(&mut hasher);
@@ -278,7 +277,10 @@ pub fn compile_for_with_linker(
     std::fs::write(&source_path, source)
         .map_err(|error| format!("{}: {error}", source_path.display()))?;
     let mut command = crate::script::rustc_command();
-    if target.is_some_and(crate::android::is_android) {
+    if target.is_some_and(crate::android::is_android)
+        && let Some(root) = &sysroot
+    {
+        crate::script::remap_paths(&mut command, root, project_dir);
         command.args(crate::android::NATIVE_LINK_ARGS);
     }
     if let Some(triple) = target {
