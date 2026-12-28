@@ -23,7 +23,7 @@ pub struct VrPlayerSpec {
     pub enabled: bool,
     /// Which player's headset plays it (0 is the first), when it has no
     /// character motor to say so.
-    #[schema(min = 0, max = 7)]
+    #[schema(min = 0, max = 16)]
     pub player: u8,
     /// Play from a chair: the eyes start at the eye height instead of the
     /// player's own height over their floor.

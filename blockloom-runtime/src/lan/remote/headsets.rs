@@ -210,7 +210,7 @@ fn a_guest_at_a_desk_sees_the_host_in_a_headset() {
     let start = project.actors.iter().find(|a| a.name == "Player").unwrap();
     let [x, _, z] = start.components.placement().position;
     let hand = [-1.6 - x, 0.3, -1.4 - z];
-    let (_host, target) = host_playing(&project, wearing([x, z], 0.0, hand, 1.0));
+    let (_host, target) = host_playing(&project, Some(wearing([x, z], 0.0, hand, 1.0)));
     let mut guest = join(project, &target);
     until(&mut guest, "the host", &|_| Sensors::default(), &|guest| {
         let held = &guest.world().resource::<HeldNow>().0;
@@ -220,6 +220,47 @@ fn a_guest_at_a_desk_sees_the_host_in_a_headset() {
     let everybody = &guest.world().resource::<Everybody>().0;
     assert_eq!(everybody.len(), 1);
     assert_eq!(everybody[0].seat, 0);
+}
+
+#[test]
+fn the_first_dedicated_guest_can_wear_a_headset_and_grab() {
+    let project =
+        blockloom_core::physics::sample::build("vr-co-op", "Co-op", Mode::ThreeD).unwrap();
+    let crate_id = project
+        .actors
+        .iter()
+        .find(|a| a.name == "Crate")
+        .unwrap()
+        .id
+        .clone();
+    let start = project.actors.iter().find(|a| a.name == "Player").unwrap();
+    let [x, _, z] = start.components.placement().position;
+    let hand = [-1.6 - x, 0.3, -1.4 - z];
+    let (_host, target) = host_playing(&project, None);
+    let mut guest = join(project, &target);
+    until(
+        &mut guest,
+        "first guest holding the crate",
+        &|_| wearing([x, z], 0.0, hand, 1.0),
+        &|guest| {
+            let seen = &guest.world().resource::<Everybody>().0;
+            let held = &guest.world().resource::<HeldNow>().0;
+            seen.len() == 1
+                && seen[0].seat == 0
+                && held
+                    .iter()
+                    .any(|h| h.actor == crate_id && h.hands[0].0 == (0, Hand::Right))
+        },
+    );
+    until(
+        &mut guest,
+        "removing the headset",
+        &|_| Sensors::default(),
+        &|guest| {
+            guest.world().resource::<Everybody>().0.is_empty()
+                && guest.world().resource::<HeldNow>().0.is_empty()
+        },
+    );
 }
 
 #[test]

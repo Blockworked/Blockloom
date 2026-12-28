@@ -637,16 +637,21 @@ mod tests {
         project: &blockloom_core::project::Project,
         impairment: blockloom_net::Impairment,
     ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
+        open_host_mode(project, impairment, false)
+    }
+
+    fn open_host_mode(
+        project: &blockloom_core::project::Project,
+        impairment: blockloom_net::Impairment,
+        dedicated: bool,
+    ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
         use crate::engine::Engine;
         use std::time::{Duration, Instant};
         blockloom_core::value::register_blockloom_operators();
         let (editor, incoming) = std::sync::mpsc::channel();
-        let mut host = crate::simulation::headless_server(
-            Engine::new(incoming, project.world.mode),
-            project.world.mode,
-            60.0,
-            |_| {},
-        );
+        let mut engine = Engine::new(incoming, project.world.mode);
+        engine.lan.dedicated = dedicated.then_some(false);
+        let mut host = crate::simulation::headless_server(engine, project.world.mode, 60.0, |_| {});
         editor
             .send(EditorMessage::Load {
                 project: Box::new(project.clone()),
@@ -699,20 +704,22 @@ mod tests {
     pub(super) fn host_thread(
         project: &blockloom_core::project::Project,
     ) -> (HostThread, JoinTarget) {
-        host_playing(project, Default::default())
+        host_playing(project, Some(Default::default()))
     }
 
-    /// [`host_thread`] with what the host's own player does.
+    /// No local input device means a dedicated host with seat zero free.
     pub(super) fn host_playing(
         project: &blockloom_core::project::Project,
-        sensors: blockloom_core::sense::Sensors,
+        sensors: Option<blockloom_core::sense::Sensors>,
     ) -> (HostThread, JoinTarget) {
         let project = project.clone();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let running = stop.clone();
         let thread = std::thread::spawn(move || {
-            let (mut host, _editor, target) = open_host(&project);
+            let (mut host, _editor, target) =
+                open_host_mode(&project, Default::default(), sensors.is_none());
+            let sensors = sensors.unwrap_or_default();
             tx.send(target).unwrap();
             while !running.load(std::sync::atomic::Ordering::Relaxed) {
                 blockloom_core::sense::publish(sensors.clone());

@@ -368,6 +368,7 @@ pub fn close(e: &mut Engine) {
         lobby.error = None;
     }
     if let Some(mut host) = e.lan.host.take() {
+        publish_headsets(e.lan.is_dedicated(), Vec::new());
         if e.running {
             for (_, seat) in host.seats() {
                 e.fire(blockloom_core::vm::Event::PlayerLeft(seat + 1));
@@ -475,6 +476,19 @@ pub fn register(app: &mut App) {
     );
 }
 
+fn publish_headsets(dedicated: bool, mut headsets: Vec<(u8, blockloom_core::sense::VrSense)>) {
+    // Seat zero is stored separately. Only a dedicated server lends it to a guest.
+    if dedicated {
+        let first = headsets
+            .iter()
+            .position(|(seat, _)| *seat == 0)
+            .map(|index| headsets.remove(index).1)
+            .unwrap_or_default();
+        blockloom_core::sense::publish_vr(0, first);
+    }
+    blockloom_core::sense::publish_vr_seats(headsets);
+}
+
 /// Seated guests' actions as their players' copies, with edges, once a
 /// tick on the server, so blocks and motors read them like a local pad.
 fn apply_seat_input(
@@ -486,7 +500,9 @@ fn apply_seat_input(
     let mut headsets = Vec::new();
     let dedicated = e.lan.is_dedicated();
     if !e.running || e.lan.host.is_none() || e.lan.scene != e.project.active_scene().name {
-        blockloom_core::sense::publish_vr_seats(Vec::new());
+        if e.lan.host.is_some() {
+            publish_headsets(dedicated, Vec::new());
+        }
         if e.running && e.lan.settings.enabled {
             // Preserve connected seats in the new scene without replaying
             // the old scene's actions or leaving input held after close.
@@ -536,7 +552,7 @@ fn apply_seat_input(
             stepped.insert(seat, samples);
         }
     }
-    blockloom_core::sense::publish_vr_seats(headsets);
+    publish_headsets(dedicated, headsets);
     if let Some(host) = &e.lan.host {
         views.0.retain(|seat, _| !dedicated && *seat == 0);
         for (_, seat) in host.seats() {
@@ -1085,6 +1101,33 @@ mod tests {
         let fingerprint = host.invite().fingerprint.0;
         e.lan.host = Some(host);
         (fingerprint, Instant::now() + Duration::from_secs(60))
+    }
+
+    #[test]
+    fn dedicated_headsets_include_the_first_guest_and_drop_disconnected_players() {
+        use blockloom_core::sense::{VrSense, vr, vr_seats};
+        let headset = |height| VrSense {
+            on: true,
+            height,
+            ..default()
+        };
+        publish_headsets(true, vec![(0, headset(1.5)), (16, headset(1.8))]);
+        assert_eq!(vr_seats(), [0, 16]);
+        assert_eq!(vr(0).height, 1.5);
+        assert_eq!(vr(16).height, 1.8);
+        publish_headsets(true, vec![(16, headset(1.8))]);
+        assert!(!vr(0).on);
+        assert!(vr(16).on);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut e = Engine::new(rx, blockloom_core::scene::Mode::ThreeD);
+        host_for_copy(&mut e);
+        blockloom_core::sense::publish_vr(0, headset(1.6));
+        close(&mut e);
+        assert!(vr(0).on);
+        assert!(!vr(16).on);
+        assert_eq!(vr_seats(), [0]);
+        publish_headsets(true, vec![]);
+        assert!(!vr(0).on);
     }
 
     #[test]

@@ -273,7 +273,7 @@ A 2D world starts it with its own defaults.
 | `motor` | record |  |  |
 | `motor.enabled` | switch | `true` |  |
 | `motor.owner` | one of `Player`, `Ai`, `Script` | `Player` | **Driven by** |
-| `motor.player` | whole number 0 to 7 | `0` | Used when `owner` is `Player`. Which local player's actions drive it (0 is the first), when owned by the player. |
+| `motor.player` | whole number 0 to 16 | `0` | Used when `owner` is `Player`. Which local player's actions drive it (0 is the first), when owned by the player. |
 | `motor.space` | one of `World`, `Actor`, `Camera` | `Camera` | **Move space** 3D only. |
 | `motor.top_down` | switch | `false` | 2D only. Move across the whole plane with no up, gravity or jump. |
 | `motor.walk_speed` | number from 0 | `5.0` |  |
@@ -306,7 +306,7 @@ A 2D world starts it with its own defaults.
 |---|---|---|---|
 | `player_camera` | record |  |  |
 | `player_camera.enabled` | switch | `true` |  |
-| `player_camera.player` | whole number 0 to 7 | `0` | Which local player's Look actions turn it (0 is the first). |
+| `player_camera.player` | whole number 0 to 16 | `0` | Which local player's Look actions turn it (0 is the first). |
 | `player_camera.look` | switch | `true` | **Look input** 3D only. Look input turns the view. Off keeps the Camera component's fixed framing. |
 | `player_camera.sensitivity` | number from 0 | `0.11999999731779099` | Used when `look` is set. 3D only. Degrees a mouse count turns the view. |
 | `player_camera.stick_speed` | number from 0 (°/s) | `180.0` | Used when `look` is set. 3D only. Degrees a second at full stick deflection. |
@@ -1326,7 +1326,7 @@ A 2D world starts it with its own defaults.
 |---|---|---|---|
 | `vr_player` | record |  |  |
 | `vr_player.enabled` | switch | `true` |  |
-| `vr_player.player` | whole number 0 to 7 | `0` | Which player's headset plays it (0 is the first), when it has no character motor to say so. |
+| `vr_player.player` | whole number 0 to 16 | `0` | Which player's headset plays it (0 is the first), when it has no character motor to say so. |
 | `vr_player.seated` | switch | `false` | Play from a chair: the eyes start at the eye height instead of the player's own height over their floor. |
 | `vr_player.eye_height` | number 0.2 to 3 (m) | `1.600000023841858` | Used when `seated` is set. How far over the actor's feet a seated player's eyes are. |
 | `vr_player.vignette` | number 0 to 100 (%) | `50.0` | Darkens the edges of the view while the game moves the player, however it does, which helps against motion sickness. 0 never does. |
@@ -1356,7 +1356,7 @@ A 2D world starts it with its own defaults.
 |---|---|---|---|
 | `vr_worn` | record |  |  |
 | `vr_worn.enabled` | switch | `true` | Whether they wear it right now. |
-| `vr_worn.player` | whole number 0 to 7 | `0` | Which player wears it (0 is the first). |
+| `vr_worn.player` | whole number 0 to 16 | `0` | Which player wears it (0 is the first). |
 | `vr_worn.part` | one of `Head`, `LeftHand`, `RightHand` | `RightHand` | **Worn on** |
 | `vr_worn.position` | x y z (m) | `[0.0,0.0,0.0]` | **Sits at** Where it sits: from the middle of the closed fist, with -Z out of its front, or from between the eyes, with -Z ahead. |
 | `vr_worn.rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Turned** How it turns there. |

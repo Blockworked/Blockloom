@@ -221,7 +221,7 @@ pub struct VrWornSpec {
     /// Whether they wear it right now.
     pub enabled: bool,
     /// Which player wears it (0 is the first).
-    #[schema(min = 0, max = 7)]
+    #[schema(min = 0, max = 16)]
     pub player: u8,
     #[schema(label = "Worn on")]
     pub part: VrPart,
