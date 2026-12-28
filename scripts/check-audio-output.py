@@ -306,7 +306,7 @@ if __name__ == "__main__":
     binary = args.binary.resolve(strict=True)
     if project := args.pumps or args.compiled_pumps or args.mix:
         if not (project / "assets/sounds/hum.wav").is_file():
-            raise ValueError("Missing test project: pass the Pumps folder made by loom_worker_and_preview")
+            raise ValueError("Missing test project: pass the Pumps folder made by loom_source_round_trip")
         if args.mix:
             import audio_mix
 

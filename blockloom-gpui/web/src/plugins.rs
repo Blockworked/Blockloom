@@ -43,38 +43,3 @@ pub fn import_palette(text: &str) -> Result<String, JsValue> {
         .map_err(|why| format!("Invalid palette: {why}"))?;
     Ok(listing.to_string())
 }
-
-// Shapes in the scene use actor-centred coordinates. Rapier cells start at
-// their lower corner, so a mirrored cell's coordinate is -index - 1.
-pub(crate) fn voxel_collider(
-    actor: &blockloom_core::project::Actor,
-    scale: [f32; 3],
-    meshes: &serde_json::Value,
-) -> Option<rapier3d::prelude::ColliderBuilder> {
-    use blockloom_core::scene::Visual;
-    use rapier3d::prelude::{ColliderBuilder, IVector, Vector};
-    let Visual::Model {
-        path, scale: size, ..
-    } = actor.visual()?
-    else {
-        return None;
-    };
-    let recipe: Recipe = serde_json::from_value(meshes.get(path)?.get("voxel")?.clone()).ok()?;
-    let cells = recipe.occupied().ok()?;
-    if cells.is_empty() {
-        return None;
-    }
-    let n = recipe.side;
-    let cell: [f32; 3] =
-        std::array::from_fn(|i| ((scale[i] * size[i]).abs() / n as f32).clamp(0.0001, 1e4));
-    let voxels: Vec<_> = cells
-        .into_iter()
-        .map(|p| {
-            IVector::from_array(std::array::from_fn(|i| {
-                let index = p[i] - n / 2;
-                if scale[i] < 0. { -index - 1 } else { index }
-            }))
-        })
-        .collect();
-    Some(ColliderBuilder::voxels(Vector::from_array(cell), &voxels))
-}

@@ -367,22 +367,6 @@ it matches on five of six entries; playground-3d's stacked crates land about
 2 cm apart, most likely because the drawing world's interpolated transforms,
 put back by `restore_poses`, read to Rapier as moved bodies there.
 
-### Multiplayer input in the browser preview
-
-The browser preview runs the project's VM on the host. Each simulation
-tick samples local keys for player 1 and one control set for each connected
-guest from player 2 through 8. Each seat change queues `PlayerJoined(n)` or
-`PlayerLeft(n)` once. Simultaneous events targeting the same hat restart it
-under the usual VM rules. Only the host can trigger ordinary key hats. Both the web VM and
-the native runtime publish `Sensors::guest_players` for the player count
-and connection reporters.
-
-`PlayerKeyDown` checks the selected seat on the current snapshot. Browser
-guest keys stay local to the VM and are skipped during serialization.
-Native LAN uses its existing seat actions, mapping the directions to the
-signed axes of `Move P2` and Space to `Jump P2`, and likewise for later seats.
-Native projects need those player action copies for guest controls.
-
 ## Per-frame cost
 
 On a headset, `xr/display.rs` samples optional native timing counters once
@@ -419,7 +403,7 @@ the 0-100 block scale both ways (`user_to_gain`/`gain_to_user`). Blocks are
 and `set bus volume`. Bevy pans each positional source. A retune or stop
 at a particular actor matches both its ID and the bound entity.
 `SoundMixer::output_gain` applies Master once, including to voices
-sent straight to Master. The browser VM uses the same gain rule.
+sent straight to Master.
 
 `blockloom-runtime/src/sound.rs` owns one entity per admitted voice.
 It caches handles by path, with up to eight voices of one file and 128
@@ -465,8 +449,7 @@ The per-voice envelopes, controls and playback cursors remain independent.
 query budget for listener messages and captions. It never waits for a device
 or reads volume back from a mixer.
 
-[Sound in Loom](../audio-browser.md) describes the browser mixer, wall
-queries, caption controls and phase recovery after Web Audio suspension.
+[Sound in Loom](../audio-browser.md) describes the Web player audio checks.
 
 ## Cinematics
 
