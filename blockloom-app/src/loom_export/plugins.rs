@@ -1,5 +1,4 @@
-//! The plugins Loom's player links into itself, and what of theirs a game
-//! may carry: their records, blocks and the asset files their records read.
+//! Portable plugin records, blocks and files for editable projects.
 //! A plugin's code never travels with a game.
 use super::{Images, Path, Value, json, read_asset, sounds::fnv, sounds::hex};
 use std::sync::OnceLock;
@@ -136,7 +135,7 @@ pub(super) fn records(
 
 impl Images {
     /// Packs a file a plugin reads, or `bytes` standing in for it, as a
-    /// Library item. Returns its id; the player serves it at `assets/<id>`.
+    /// Library item. Returns its id; the project refers to it at `assets/<id>`.
     pub(super) fn embed_file(
         &mut self,
         path: &str,
@@ -189,7 +188,7 @@ impl Images {
     }
 
     /// Packs a `.blockset` and each `.blockdef` it lists, with the set's
-    /// paths turned into the paths the player serves them at.
+    /// paths relative to the asset directory.
     fn embed_block_set(&mut self, path: &str, root: Option<&Path>) -> Result<String, String> {
         let bytes = read_asset(
             root.ok_or("Save the project before exporting its plugin files")?,

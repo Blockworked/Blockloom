@@ -32,8 +32,7 @@ transforms and interface edits go through the same in-memory Session and
 undo history. A standalone Code host remains at `/code` for regression tests.
 Account drafts stay in the studio until the user saves them.
 
-[Sound in Loom](../../docs/audio-browser.md) covers spatial voice limits,
-the versioned Web Audio snapshot and how to test both ends together.
+[Sound in Loom](../../docs/audio-browser.md) covers the Web player audio checks.
 
 ## Co-editing module
 
@@ -87,39 +86,10 @@ LOOM_TEST_WEB_DIR="$bundle" node --test test-browser/agents.test.js
   different Blockstitch commits. Keep `document-core` at the root project's
   pin. Only the selected actor and shared collections cross that boundary
   as wire JSON. Saves still include the entire project.
-- `src/preview.rs` hosts the real block VM with keyboard events, motion,
-  dialogue and 2D platform physics at a fixed 60 Hz. For 3D,
-  `src/physics.rs` steps Rapier with metre-scale primitives, collision
-  filters, triggers and block-driven forces. The website renders either
-  scene type with WebGPU or WebGL2. Stop discards simulation state.
-- `src/flipbook.rs` runs sprite sheets through the native animation cursor
-  and state machine. Frames carry clip and frame indices, plus the outgoing
-  indices and opacity during crossfades. The host retains image pixels,
-  sheet metadata and thumbnails.
-- `src/scenes.rs` applies scene edits through the project session. Up to
-  16 scenes share one dimension. The browser player boots the default
-  scene. The host keeps static grids and embedded geometry between frames.
-- `src/tilemap.rs` uses native brushes, autotile rules and tile sensors for
-  2D maps. Each scene supports 4,096 cells across its maps and up to 1,024
-  tiles per sheet. **Paint tile** changes the running copy. **Tile at**
-  reads the new cell next tick, including on rotated and scaled maps.
-  The browser sweeps dynamic actors' axis-aligned boxes against merged
-  solid tiles, skipping passable cells. Spawn, checkpoint, kill, water and
-  ladder regions use the same priority and inset bounds as desktop.
-- `src/terrain.rs` uses the shared sculpt operations and stores 129 by 129
-  grids inline. Desktop reads them through the core terrain store. Terrain
-  collisions use the same heights and holes as the web renderer.
-- `src/surface.rs` applies camera, lighting, material, exposure and fog
-  blocks. The site validates embedded mesh data and bounded shader graphs.
-  Ray tracing and GI blocks update scene lighting. The host reports the
-  current WebGPU tracing capability to each VM independently.
-- `src/controller.rs` uses the core character controller and motor services.
-  `src/joints.rs` applies native constraint plans to Rapier bodies. Each
-  preview owns its own controller, motor and joint state.
-- `src/plugins.rs` calls the Voxel and Palette crates through their
-  `embedded` features. Include the sibling SDK and workspace plugin
-  sources when building. Dynamic plugin libraries, external assets and
-  streaming voxel worlds remain desktop features.
+- Studio uses the registered WebGPU engine for playback. The site builds
+  a local opening pack from a copy of the editable project. Stop discards
+  that copy. Cloud, terrain and tile brushes, rig poses, model states and
+  Director presets remain editor tools in this module.
 - Standalone [GPUI at 531fd5d](https://github.com/zed-industries/gpui/blob/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9/crates/gpui_platform/src/gpui_platform.rs)
   exposes `web_init` and `single_threaded_web`. Disable the default
   multithreaded feature throughout the dependency graph for stable Rust.
@@ -147,27 +117,7 @@ The reporters read the active clip, its one-based frame and whether it plays.
 
 The web editor supports 16 clips and 16 states per actor, 16 transitions
 per state and 128 frames per clip. Rig animation, blend spaces and skeletal
-layers remain desktop features. After building, run
-`node --test test/animations-vm.test.js test/assets.test.js` from
-`blockworked.com/apps/loom` to check the VM against saved project data.
-
-## Multiplayer
-
-Under Events, find Multiplayer. To move a second actor, make a WHEN STARTED
-stack with a forever loop. Inside it, put an if with **player [2] [right
-arrow] down?** as its condition and change X by 4 in its body. Change the
-player number to 1 to use the host's keys. Use WHEN PLAYER [2] JOINS and
-WHEN PLAYER [2] LEAVES to show and hide the guest actor.
-
-`Preview.stepRoom(seconds, keysJson, seatsJson)` requires multiplayer
-enabled. The host is player 1. Each entry in the guest array stands for
-one player from 2 through 8. An empty array means connected with no keys,
-and null means disconnected. Keep gaps when a player leaves. Keys can be
-ArrowLeft, ArrowRight, ArrowUp, ArrowDown and Space. Older projects with
-the native default of eight guests have one web guest. New web projects
-store the chosen number of guests from one to seven.
-The older `stepOnline` method accepts a single guest. The regular `step`
-method runs solo. The preview never opens a socket.
+layers remain desktop features.
 
 ## Canvas performance
 
@@ -197,10 +147,7 @@ to compare callbacks and buffer writes at the same viewport and device scale.
    and snapshot history with IndexedDB revisions, transactional conflict
    checks and asset storage before accepting large or multiple projects.
    The current stale-tab check cannot serialize simultaneous writers.
-3. Compare the browser VM against desktop behavior. Extend physics,
-   scene transitions and rendering through the full runtime's in-memory
-   GamePack path. Preserve isolation of reviewed community projects.
-   The desktop runtime's sockets, Vulkan imports and MJPEG are native only.
+3. Exercise Game, Devices and sharing against the same registered engine.
 4. Test on additional browsers, input methods, touch and narrow screens.
    This first pass targets a desktop-sized Chromium viewport. Profile cold
    startup and high-DPI presentation on more devices before release.

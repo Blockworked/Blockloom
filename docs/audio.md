@@ -42,7 +42,7 @@ per seat can double the volume. There is one output perspective.
 | Match heel strikes through walk and run blends | [Footsteps](audio-gait.md) |
 | Keep adjacent rooms and machines in sync | [Loop phase](audio-phase.md) |
 | Check whether a cue survives one-ear listening | [Mono checks](audio-mono.md) |
-| Check wall response, mute and resume in Studio or Loom | [Browser playback](audio-browser.md) |
+| Check Web player output | [Browser playback](audio-browser.md) |
 
 The desktop editor authors these settings. Loom uses Web Audio and a
 separate mixer. Its exporter reports unsupported features, including
@@ -138,16 +138,14 @@ two modes and editor Play. It needs xdotool on the private display.
 
 ### Follow the same two machines across players
 
-Build the [browser VM](audio-browser.md) in the matching site's
-`apps/loom` directory. Use `LOOM_TEST_DIR` to point to a staged copy.
+Use the sibling Loom site's installed dependencies and generated image codec.
 The export test can leave the native project and its web copy in a new
 directory. The editor check uses xdotool on a private display.
 
 ```sh
 export LOOM_TEST_DIR="$PWD/../blockworked.com/apps/loom"
 export LOOM_TEST_PUMPS="$(mktemp -d)/fixture"
-cargo test --locked -p blockloom-app --test loom_export -- --ignored --exact loom_worker_and_preview
-node --test blockloom-app/tests/loom_audio.mjs
+cargo test --locked -p blockloom-app --test loom_export -- --ignored --exact loom_source_round_trip
 cargo build --release --locked -p blockloom --bin blockloom
 python3 scripts/check-audio-output.py --pumps "$LOOM_TEST_PUMPS/Pumps" target/release/blockloom
 python3 scripts/check-audio-output.py --compiled-pumps "$LOOM_TEST_PUMPS/Pumps" target/release/blockloom-shell
@@ -155,8 +153,7 @@ python3 scripts/check-audio-output.py --mix "$LOOM_TEST_PUMPS/Pumps" target/rele
 ```
 
 Both machines start at 440 Hz. Only the left one rises to 880 Hz,
-drops to half volume and stops. Studio reads each voice after its
-gain stage. The Linux tests separate the machines from the stereo
+drops to half volume and stops. The Linux tests separate the machines from the stereo
 mix and check that the right machine keeps its phase until both stop.
 The mix test uses a temporary copy for the [one-ear checks](audio-mono.md)
 and two banks of four looping voices.

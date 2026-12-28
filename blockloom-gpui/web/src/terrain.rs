@@ -2,16 +2,8 @@
 //! path in an uploaded terrain is ever resolved against a filesystem.
 use blockloom_core::terrain::{
     Shape, TerrainLayer, TerrainSpec,
-    mesh::collider_heights,
     sculpt::{BrushTarget, Editable, Stroke, settle_level},
     store::{Grid, GridKind, INLINE_SIDE as SIDE},
-};
-use rapier3d::{
-    parry::{
-        shape::{HeightField, HeightFieldCellStatus, SharedShape},
-        utils::Array2,
-    },
-    prelude::{ColliderBuilder, Vector},
 };
 use wasm_bindgen::prelude::*;
 
@@ -126,32 +118,4 @@ impl TerrainBrush {
             _ => return Err(ERROR.into()),
         })
     }
-}
-
-pub(super) fn collider(spec: &TerrainSpec, [x, y, z]: [f32; 3]) -> Option<ColliderBuilder> {
-    if !spec.collision || spec.resolution != SIDE {
-        return None;
-    }
-    let side = SIDE as usize;
-    let heights = grid(&spec.heights, GridKind::Height16)?.to_heights()?;
-    let mut shape = spec.shape();
-    shape.height *= y;
-    let samples = Array2::new(side, side, collider_heights(&heights, &shape));
-    let size = Vector::new(
-        (shape.size[0] * x).max(0.001),
-        1.,
-        (shape.size[1] * z).max(0.001),
-    );
-    let mut field = HeightField::new(samples, size);
-    if !spec.holes.is_empty() {
-        let holes = grid(&spec.holes, GridKind::Mask8)?;
-        for j in 0..side - 1 {
-            for i in 0..side - 1 {
-                if holes.bytes[j * side + i] > 127 {
-                    field.set_cell_status(j, i, HeightFieldCellStatus::CELL_REMOVED);
-                }
-            }
-        }
-    }
-    Some(ColliderBuilder::new(SharedShape::new(field)))
 }
