@@ -1,0 +1,10 @@
+{
+  "name": "ore",
+  "id": 50,
+  "tags": ["mineral", "hard"],
+  "properties": {"grade": ["low", "high"]},
+  "color": "#6B8EA8",
+  "variants": [
+    {"when": {"grade": "high"}, "color": "#EE8036"}
+  ]
+}

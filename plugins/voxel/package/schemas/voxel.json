@@ -1,4 +1,9 @@
 {
+  "preflight": ["world"],
+  "editor_queries": [
+    "capture_selection", "plan_stamp",
+    "preview_worldgen", "worldgen_catalog", "outline_worldgen", "set_worldgen_value", "expose_worldgen_value"
+  ],
   "resources": [
     {
       "type_id": "world",
@@ -111,7 +116,7 @@
           },
           "max_len": 4096,
           "default": [],
-          "description": "Edits laid over the terrain in order: `set X Y Z material`, `fill X1 Y1 Z1 X2 Y2 Z2 material`, `sphere X Y Z radius material`."
+          "description": "Terrain edits in order. Use set, fill, sphere and shape. Stamp placements use override X Y Z material [shape] to preserve explicit clears."
         },
         {
           "name": "world_file",
@@ -272,7 +277,31 @@
           "min": 32,
           "max": 2048,
           "default": 256,
-          "description": "Near render distance in blocks; steps by 32, one chunk. The infinite preset streams this far."
+          "description": "Near distance in blocks, in steps of 32. The infinite preset uses this when simulation chunks is -1."
+        },
+        {
+          "name": "simulation_chunks",
+          "type": "int",
+          "min": -1,
+          "max": 64,
+          "default": -1,
+          "description": "Horizontal simulation radius in 32-cell chunks. Use -1 to follow the preset. Movement can request extra pages within the page budget."
+        },
+        {
+          "name": "detail_chunks",
+          "type": "int",
+          "min": 0,
+          "max": 64,
+          "default": 0,
+          "description": "Full detail around the camera in streamed cube worlds. Zero uses projected size. Uses the visual budget only."
+        },
+        {
+          "name": "member_pixels",
+          "type": "int",
+          "min": 0,
+          "max": 256,
+          "default": 12,
+          "description": "Hide distant assemblies and fragments below this diameter in pixels. Zero keeps distance culling only. Nearby and occupied bodies stay visible."
         },
         {
           "name": "distant_chunks",
@@ -602,7 +631,31 @@
           "min": 32,
           "max": 2048,
           "default": 256,
-          "description": "Near render distance in blocks; steps by 32, one chunk. The infinite preset streams this far."
+          "description": "Near distance in blocks, in steps of 32. The infinite preset uses this when simulation chunks is -1."
+        },
+        {
+          "name": "simulation_chunks",
+          "type": "int",
+          "min": -1,
+          "max": 64,
+          "default": -1,
+          "description": "Horizontal simulation radius in 32-cell chunks. Use -1 to follow the preset. Movement can request extra pages within the page budget."
+        },
+        {
+          "name": "detail_chunks",
+          "type": "int",
+          "min": 0,
+          "max": 64,
+          "default": 0,
+          "description": "Full detail around the camera in streamed cube worlds. Zero uses projected size. Uses the visual budget only."
+        },
+        {
+          "name": "member_pixels",
+          "type": "int",
+          "min": 0,
+          "max": 256,
+          "default": 12,
+          "description": "Hide distant assemblies and fragments below this diameter in pixels. Zero keeps distance culling only. Nearby and occupied bodies stay visible."
         },
         {
           "name": "distant_chunks",
@@ -855,6 +908,22 @@
         "resource": "world",
         "field": "render_distance"
       }
+    },
+    {
+      "name": "set_simulation_chunks",
+      "summary": "Set the simulation radius for streamed worlds. Use -1 to keep the preset's radius.",
+      "args": [
+        {"name": "value", "type": "int", "min": -1, "max": 64, "default": -1}
+      ],
+      "action": {"do": "set_resource_field", "resource": "world", "field": "simulation_chunks"}
+    },
+    {
+      "name": "set_detail_chunks",
+      "summary": "Set the full detail radius for streamed cubes. Zero uses projected size.",
+      "args": [
+        {"name": "value", "type": "int", "min": 0, "max": 64, "default": 0}
+      ],
+      "action": {"do": "set_resource_field", "resource": "world", "field": "detail_chunks"}
     },
     {
       "name": "set_distant_chunks",
@@ -1320,7 +1389,7 @@
     },
     {
       "name": "preview_worldgen",
-      "summary": "Answer an overhead map or a vertical slice of a .blockgen draft, generated exactly as Play would, with its generator id.",
+      "summary": "Sample a saved graph or pasted text. Leave File and Text empty to use the world's graph.",
       "args": [
         {
           "name": "file",
@@ -1375,7 +1444,7 @@
     },
     {
       "name": "outline_worldgen",
-      "summary": "Answer a .blockgen draft as cards: every object with its fields and the cards wired into it, by JSON pointer, plus its generator id or what stops it from generating.",
+      "summary": "Open a saved graph to edit its cards. Pasted text opens for inspection.",
       "args": [
         {
           "name": "file",
@@ -1475,6 +1544,201 @@
         "do": "module",
         "op": "worldgen.expose"
       }
+    },
+    {
+      "name": "voxel_surface",
+      "summary": "Pick the first occupied cubic surface. Return its cell, material, point, normal, optional placement cell and revision as JSON.",
+      "args": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false},
+        {"name": "collision", "type": "bool", "default": false}
+      ],
+      "action": {"do": "module", "op": "surface_pick"}
+    },
+    {
+      "name": "voxel_display_surface",
+      "summary": "Pick only after physics and the renderer confirm the same surface revision.",
+      "args": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false}
+      ],
+      "action": {"do": "module", "op": "display_surface_pick"}
+    },
+    {
+      "name": "voxel_surface_info",
+      "summary": "Read a stored surface pick without querying the world again.",
+      "args": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384}
+      ],
+      "action": {"do": "module", "op": "surface_info"}
+    },
+    {
+      "name": "voxel_surface_edit",
+      "summary": "Edit a picked surface after checking that it still matches the ray and revision.",
+      "args": [
+        {"name": "action", "type": "choice", "default": "remove", "options": ["remove", "chip", "place", "source", "drain"]},
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "material", "type": "text", "default": "stone"},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "surface_edit"}
+    },
+    {
+      "name": "voxel_surface_rule",
+      "summary": "Check a picked terrain block against a project rule and apply all cell changes together.",
+      "args": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "rule", "type": "text", "default": "{\"version\":1,\"when\":{\"type\":\"stone\"},\"action\":\"chip\"}", "max_len": 8192},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "surface_edit"}
+    },
+    {
+      "name": "voxel_member_stroke",
+      "summary": "Edit the picked assembly in its own coordinates after checking the hit and pose.",
+      "args": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "ops", "type": "text", "default": "[]", "max_len": 524288},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "member_edit"}
+    },
+    {
+      "name": "voxel_assembly_id",
+      "summary": "Find the unique assembly with this label. Zero means the label is missing or ambiguous.",
+      "args": [{"name": "label", "type": "text", "default": "deck", "max_len": 64}],
+      "action": {"do": "module", "op": "assembly_id"}
+    },
+    {
+      "name": "voxel_joint_id",
+      "summary": "Find a joint by its unique name. Zero means it is absent.",
+      "args": [{"name": "name", "type": "text", "default": "lift", "max_len": 128}],
+      "action": {"do": "module", "op": "assembly_joint_id"}
+    },
+    {
+      "name": "voxel_stroke",
+      "summary": "Apply a JSON list of voxel operations as one undoable edit.",
+      "args": [
+        {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "edit_batch"}
+    },
+    {
+      "name": "capture_selection",
+      "summary": "Choose inclusive corners and a pivot. Mark an empty box to clear the opening or leave empty cells untouched.",
+      "args": [
+        {"name": "name", "type": "text", "max_len": 64, "default": "selection"},
+        {"name": "from", "type": "vec3", "default": [0, 0, 0]},
+        {"name": "to", "type": "vec3", "default": [2, 2, 0]},
+        {"name": "pivot", "type": "vec3", "default": [1, 0, 0]},
+        {"name": "opening", "type": "bool", "default": false},
+        {"name": "opening_from", "type": "vec3", "default": [1, 0, 0]},
+        {"name": "opening_to", "type": "vec3", "default": [1, 1, 0]},
+        {"name": "leave", "type": "list", "item": {"type": "vec3"}, "max_len": 1024, "default": []}
+      ],
+      "editor_output": {"kind": "create_text", "folder": "stamps", "extension": "blockstamp"},
+      "action": {"do": "module", "op": "editor.capture_stamp"}
+    },
+    {
+      "name": "plan_stamp",
+      "summary": "Pick a stamp and its destination pivot. A minus clears a cell. A cross blocks placement. A slash marks a replacement.",
+      "args": [
+        {"name": "file", "type": "asset", "kind": "blockstamp", "default": "assets/stamps/selection.blockstamp"},
+        {"name": "pivot", "type": "vec3", "default": [0, 0, 0]},
+        {"name": "turns", "type": "int", "min": 0, "max": 3, "default": 0},
+        {"name": "mode", "type": "choice", "options": ["strict", "replace"], "default": "strict"}
+      ],
+      "editor_output": {"kind": "append_lines", "resource": "world", "field": "edits"},
+      "action": {"do": "module", "op": "editor.preview_stamp"}
+    },
+    {
+      "name": "voxel_capture_stamp",
+      "summary": "Capture a box of loaded blocks with an integer pivot and explicit openings.",
+      "args": [
+        {"name": "selection", "type": "text", "default": "{\"from\": [0,0,0],\"to\": [2,2,0],\"pivot\": [1,0,0],\"clear\": [[1,0,0]]}", "max_len": 131072}
+      ],
+      "action": {"do": "module", "op": "capture_stamp"}
+    },
+    {
+      "name": "voxel_preview_stamp",
+      "summary": "Check targets, turned states and replacement counts without changing terrain.",
+      "args": [
+        {"name": "stamp", "type": "text", "default": "", "max_len": 131072},
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "turns", "type": "number", "default": 0, "min": 0, "max": 3},
+        {"name": "mode", "type": "choice", "default": "strict", "options": ["strict", "replace"]}
+      ],
+      "action": {"do": "module", "op": "preview_stamp"}
+    },
+    {
+      "name": "voxel_stamp_info",
+      "summary": "Recheck a saved preview and read its status, counts and cells.",
+      "args": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "stamp_info"}
+    },
+    {
+      "name": "voxel_show_stamp",
+      "summary": "Outline the proposed cells or hide the active outline with empty text.",
+      "args": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "show_stamp"}
+    },
+    {
+      "name": "voxel_place_stamp",
+      "summary": "Apply a matching preview as one undoable terrain edit.",
+      "args": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "place_stamp"}
+    },
+    {
+      "name": "voxel_history",
+      "summary": "Undo or redo the latest voxel edit if its cells are unchanged.",
+      "args": [
+        {"name": "direction", "type": "choice", "default": "undo", "options": ["undo", "redo"]},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "edit_history"}
+    },
+    {
+      "name": "voxel_edit_info",
+      "summary": "Read a recent edit attempt by this actor, including a refusal.",
+      "args": [
+        {"name": "back", "type": "int", "min": 0, "max": 31, "default": 0},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {"do": "module", "op": "edit_info"}
+    },
+    {
+      "name": "voxel_edit_receipt",
+      "summary": "Read the status, change count, bounds and revision of the last voxel edit as JSON.",
+      "args": [],
+      "action": {"do": "module", "op": "last_edit"}
+    },
+    {
+      "name": "voxel_regions",
+      "summary": "Read recent local terrain changes by sequence, including signed bounds and collision status.",
+      "args": [{"name":"after","type":"int","default":0,"min":0}],
+      "action": {"do": "module", "op": "regions"}
     },
     {
       "name": "voxel_distance",
@@ -2698,6 +2962,20 @@
       }
     },
     {
+      "name": "travel_voxel_assembly",
+      "summary": "Move and turn a kinematic assembly over a set time. Optionally make the reverse trip.",
+      "args": [
+        {"name": "id", "type": "int", "default": 1, "min": 1},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": 0},
+        {"name": "dz", "type": "number", "default": 2},
+        {"name": "turn", "type": "number", "default": 0},
+        {"name": "seconds", "type": "number", "default": 2, "min": 0.05, "max": 3600},
+        {"name": "return_home", "type": "bool", "default": false}
+      ],
+      "action": {"do": "module", "op": "assembly_trip"}
+    },
+    {
       "name": "move_voxel_assembly",
       "summary": "Set an assembly's velocity in m/s and turn rate in degrees/s about up.",
       "args": [
@@ -2944,6 +3222,7 @@
       "name": "add_voxel_assembly_socket",
       "summary": "Mark a labeled attachment socket on a solid assembly cell.",
       "args": [
+        {"name":"face","type":"choice","options":["center","west","east","bottom","top","north","south"],"default":"center"},
         {
           "name": "id",
           "type": "int",
@@ -2993,7 +3272,7 @@
     },
         {
       "name": "join_voxel_assembly",
-      "summary": "Join two assembly sockets with a native hinge or fixed joint.",
+      "summary": "Join two sockets. Use degrees for a hinge or world units for a slider. Fixed joints lock both members.",
       "args": [
         {
           "name": "a",
@@ -3024,7 +3303,8 @@
         },
         {
           "name": "kind",
-          "type": "text",
+          "type": "choice",
+          "options": ["hinge", "slider", "fixed"],
           "default": "hinge"
         },
         {
@@ -3124,7 +3404,7 @@
     },
     {
       "name": "set_voxel_assembly_seat",
-      "summary": "Bind a named pilot seat to a solid assembly cell and hinge joint.",
+      "summary": "Bind a named pilot seat to a solid bearing and a hinge or slider.",
       "args": [
         {"name": "id", "type": "int", "min": 1, "default": 1},
         {"name": "name", "type": "text", "default": "seat"},
@@ -3156,6 +3436,43 @@
         "do": "module",
         "op": "assembly_seat_remove"
       }
+    },
+    {
+      "name": "voxel_joint_state",
+      "summary": "Read a solved joint and the strongest upward support of one slider end.",
+      "args": [
+        {"name": "name", "type": "text", "default": "lift", "max_len": 128},
+        {"name": "end", "type": "choice", "options": ["a", "b"], "default": "a"}
+      ],
+      "action": {"do": "module", "op": "assembly_joint_state"}
+    },
+    {
+      "name": "add_voxel_group_seat",
+      "summary": "Bind a seat to a connected tree of two to eight limited linear drives.",
+      "args": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "joint", "type": "int", "min": 1, "default": 1},
+        {"name": "links", "type": "text", "default": "[\"lift\"]", "max_len": 2048},
+        {"name": "ex", "type": "number", "default": 0},
+        {"name": "ey", "type": "number", "default": 0},
+        {"name": "ez", "type": "number", "default": 0}
+      ],
+      "action": {"do": "module", "op": "assembly_seat"}
+    },
+    {
+      "name": "drive_voxel_pilot_group",
+      "summary": "Set all slider positions together for the seated actor.",
+      "args": [
+        {"name": "targets", "type": "text", "default": "[0,0]", "max_len": 2048},
+        {"name": "actor", "type": "actor"},
+        {"name": "lease", "type": "int", "min": 0, "default": 0},
+        {"name": "seq", "type": "int", "min": 0, "default": 0}
+      ],
+      "action": {"do": "module", "op": "assembly_pilot_input"}
     },
     {
       "name": "mount_voxel_pilot",
@@ -3236,6 +3553,24 @@
         "do": "module",
         "op": "count"
       }
+    },
+    {
+      "name": "set_voxel_ranges",
+      "summary": "Set the simulation, full detail and distant radii together in chunks.",
+      "args": [
+        {"name": "simulation", "type": "number", "min": -1, "max": 64, "default": -1},
+        {"name": "detail", "type": "number", "min": 0, "max": 64, "default": 0},
+        {"name": "distant", "type": "number", "min": 0, "max": 256, "default": 128}
+      ],
+      "action": {"do": "module", "op": "ranges"}
+    },
+    {
+      "name": "voxel_stream_stat",
+      "summary": "Read a current voxel stream measurement.",
+      "args": [
+        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached", "hidden bodies"]}
+      ],
+      "action": {"do": "module", "op": "stream_stat"}
     },
     {
       "name": "set_render",
@@ -3493,6 +3828,16 @@
       }
     },
     {
+      "name": "inspect_block_entity",
+      "summary": "Read data and slots without creating a saved record. Choose a terrain block with an entity.",
+      "args": [
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0}
+      ],
+      "action": {"do": "module", "op": "inspect_block_entity"}
+    },
+    {
       "name": "block_entity",
       "summary": "Answer a block entity's kind, data and slots.",
       "args": [
@@ -3570,10 +3915,24 @@
     {
       "name": "worldgen",
       "title": "World generation",
-      "description": "Preview the world's .blockgen graph, or a draft of it, as Play would build it: an overhead map or a vertical slice. Graph shows it as a node board: pick a card to set its values, then save the draft or discard it. Preview shows the unsaved draft.",
+      "description": "Preview a map or a vertical slice. Use Preview this draft on the graph to sample unsaved changes.",
       "items": [
-        {"kind": "command", "command": "preview_worldgen", "label": "Preview"},
+        {"kind": "command", "command": "preview_worldgen", "label": "Preview", "preview_of": "outline_worldgen"},
         {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
+      ]
+    },
+    {
+      "name": "solids",
+      "title": "Block shapes",
+      "items": [{"kind": "asset", "resource": "world", "field": "block_set"}]
+    },
+    {
+      "name": "stamps",
+      "title": "Voxel stamps",
+      "description": "Work on the project terrain. Player saves are separate. Green cells place blocks, blue cells clear them and gray cells stay untouched.",
+      "items": [
+        {"kind": "command", "command": "capture_selection", "label": "Capture a selection"},
+        {"kind": "command", "command": "plan_stamp", "label": "Place a stamp"}
       ]
     }
   ],
@@ -3582,7 +3941,7 @@
       "name": "paint",
       "title": "Voxel paint",
       "description": "Click a surface to save a cube of the chosen material against it.",
-      "cast": "cast",
+      "cast": "tool_place",
       "outline": "before_box",
       "drag": true,
       "reach": 200,
@@ -3616,7 +3975,7 @@
       "name": "erase",
       "title": "Voxel erase",
       "description": "Click a cube to save it as air.",
-      "cast": "cast",
+      "cast": "tool_cell",
       "outline": "cell_box",
       "drag": true,
       "reach": 200,
@@ -3632,7 +3991,7 @@
       "name": "ball",
       "title": "Voxel ball",
       "description": "Click a surface to save a ball of the chosen material centred on the cell against it.",
-      "cast": "cast",
+      "cast": "tool_place",
       "outline": "before_box",
       "drag": false,
       "reach": 200,
@@ -3674,7 +4033,7 @@
       "name": "shape",
       "title": "Voxel shape",
       "description": "Click a cube to save it as a slab, stair, ramp or other shape.",
-      "cast": "cast",
+      "cast": "tool_cell",
       "outline": "cell_box",
       "drag": true,
       "reach": 200,
@@ -4086,6 +4445,289 @@
       "help": "Builds in the empty cell in front of the first solid cube the ray meets."
     },
     {
+      "type_id": "voxel_surface",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "pick surface from x {x} y {y} z {z} toward x {dx} y {dy} z {dz} within {reach} include water {fluids} require collision {collision}",
+      "slots": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false},
+        {"name": "collision", "type": "bool", "default": false}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_surface",
+      "help": "Use the result for a surface edit. An empty or unloaded ray cannot edit. A collision check needs native streamed terrain."
+    },
+    {
+      "type_id": "voxel_display_surface",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "pick published surface from x {x} y {y} z {z} toward x {dx} y {dy} z {dz} within {reach} include water {fluids}",
+      "slots": [
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": -1},
+        {"name": "dz", "type": "number", "default": 0},
+        {"name": "reach", "type": "number", "default": 8, "min": 0.001, "max": 100000},
+        {"name": "fluids", "type": "bool", "default": false}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_display_surface",
+      "help": "Run each frame on native solid CPU terrain. Wait for a hit before editing. The pick checks physics and mesh uploads along the ray."
+    },
+    {
+      "type_id": "voxel_surface_info",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "surface details of {pick}",
+      "slots": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384}
+      ],
+      "returns": {"type": "struct", "fields": [
+        {"name": "status", "type": "text"},
+        {"name": "hit", "type": "bool"},
+        {"name": "block", "type": "text"},
+        {"name": "kind", "type": "text"},
+        {"name": "shape", "type": "text"},
+        {"name": "space", "type": "text"},
+        {"name": "assembly", "type": "text"},
+        {"name": "x", "type": "int"},
+        {"name": "y", "type": "int"},
+        {"name": "z", "type": "int"},
+        {"name": "placement", "type": "bool"},
+        {"name": "place_x", "type": "int"},
+        {"name": "place_y", "type": "int"},
+        {"name": "place_z", "type": "int"},
+        {"name": "distance", "type": "number"},
+        {"name": "fixed", "type": "bool"},
+        {"name": "display", "type": "text"},
+        {"name": "revision", "type": "text"}
+      ]},
+      "command": "voxel_surface_info",
+      "help": "Read status and hit first. Check placement before reading place_x, place_y and place_z. Pass the original pick to edit."
+    },
+    {
+      "type_id": "voxel_surface_edit",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "{action} on surface {pick} with {material}",
+      "slots": [
+        {"name": "action", "type": "choice", "default": "remove", "options": ["remove", "chip", "place", "source", "drain"]},
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "material", "type": "choice", "source": "blocks", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"], "default": "stone"}
+      ],
+      "command": "voxel_surface_edit",
+      "help": "Use a pick surface block. Place and source use the empty cell across a boundary. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_surface_rule",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "edit surface {pick} with rule {rule}",
+      "slots": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "rule", "type": "text", "default": "{\"version\":1,\"when\":{\"type\":\"stone\"},\"action\":\"chip\"}", "max_len": 8192}
+      ],
+      "command": "voxel_surface_rule",
+      "help": "Check a terrain block's type, tags and state. A rule can use and place other cells in the same undo step. Check the last voxel edit receipt."
+    },
+    {
+      "type_id": "voxel_member_stroke",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "edit assembly at surface {pick} with {ops}",
+      "slots": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "ops", "type": "text", "default": "[]", "max_len": 524288}
+      ],
+      "command": "voxel_member_stroke",
+      "help": "Pass a pick surface result and a list of edits in assembly coordinates. The whole stroke needs a current pose and revision. Check the last voxel edit receipt."
+    },
+    {
+      "type_id": "voxel_assembly_id",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "assembly ID named {label}",
+      "slots": [{"name": "label", "type": "text", "default": "deck", "max_len": 64}],
+      "returns": {"type": "number"},
+      "command": "voxel_assembly_id",
+      "help": "Returns zero when no assembly has this name or more than one matches."
+    },
+    {
+      "type_id": "voxel_joint_id",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "joint ID named {name}",
+      "slots": [{"name": "name", "type": "text", "default": "lift", "max_len": 128}],
+      "returns": {"type": "number"},
+      "command": "voxel_joint_id",
+      "help": "Returns zero when the joint does not exist."
+    },
+    {
+      "type_id": "voxel_stroke",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "apply voxel edits {ops}",
+      "slots": [
+        {"name": "ops", "type": "text", "default": "[{\"op\":\"place\",\"cell\":[0,1,0],\"material\":\"stone\"}]", "max_len": 524288}
+      ],
+      "command": "voxel_stroke",
+      "help": "Use a list of operations on loaded cells. A failed operation cancels the entire list. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_capture_stamp",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "capture voxel stamp {selection}",
+      "slots": [
+        {"name": "selection", "type": "text", "default": "{\"from\": [0,0,0],\"to\": [2,2,0],\"pivot\": [1,0,0],\"clear\": [[1,0,0]]}", "max_len": 131072}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_capture_stamp",
+      "help": "Empty cells leave the destination alone unless marked to clear. The result is stamp JSON or a refusal with a reason."
+    },
+    {
+      "type_id": "voxel_preview_stamp",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "preview stamp {stamp} at {x} {y} {z} turns {turns} {mode}",
+      "slots": [
+        {"name": "stamp", "type": "text", "default": "", "max_len": 131072},
+        {"name": "x", "type": "number", "default": 0},
+        {"name": "y", "type": "number", "default": 0},
+        {"name": "z", "type": "number", "default": 0},
+        {"name": "turns", "type": "number", "default": 0, "min": 0, "max": 3},
+        {"name": "mode", "type": "choice", "default": "strict", "options": ["strict", "replace"]}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_preview_stamp",
+      "help": "Choose a captured stamp or an assets path ending in .blockstamp. Turns are positive quarter turns around the pivot. Strict mode protects occupied cells. Save the result before placing."
+    },
+    {
+      "type_id": "voxel_stamp_info",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "stamp details {preview}",
+      "slots": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "command": "voxel_stamp_info",
+      "returns": {"type": "struct", "fields": [
+        {"name": "status", "type": "text"},
+        {"name": "reason", "type": "text"},
+        {"name": "summary", "type": "text"},
+        {"name": "place", "type": "int"},
+        {"name": "clear", "type": "int"},
+        {"name": "leave", "type": "int"},
+        {"name": "changed", "type": "int"},
+        {"name": "destructive", "type": "int"},
+        {"name": "conflicts", "type": "int"},
+        {"name": "writes", "type": "list", "max_len": 1024, "item": {
+          "type": "struct", "fields": [
+            {"name": "x", "type": "int"},
+            {"name": "y", "type": "int"},
+            {"name": "z", "type": "int"},
+            {"name": "action", "type": "text"},
+            {"name": "state", "type": "text"},
+            {"name": "shape", "type": "text"},
+            {"name": "changed", "type": "bool"},
+            {"name": "destructive", "type": "bool"},
+            {"name": "conflict", "type": "bool"}
+          ]
+        }}
+      ]},
+      "help": "Read the summary, counts, reason or list of writes with record fields. Each write gives the target coordinates, state and shape override. A stale preview must be made again."
+    },
+    {
+      "type_id": "voxel_show_stamp",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "outline stamp {preview}",
+      "slots": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "command": "voxel_show_stamp",
+      "help": "A minus clears a cell. A slash marks replacement and a cross marks a conflict. Pass empty text to hide the outline. It has no collision."
+    },
+    {
+      "type_id": "voxel_place_stamp",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "place previewed stamp {preview}",
+      "slots": [
+        {"name": "preview", "type": "text", "default": "", "max_len": 524288}
+      ],
+      "command": "voxel_place_stamp",
+      "help": "Pass the saved preview result and read the last voxel edit receipt. A changed stamp, unloaded section or stale world cancels the placement."
+    },
+    {
+      "type_id": "voxel_history",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "{direction} voxel edit",
+      "slots": [
+        {"name": "direction", "type": "choice", "default": "undo", "options": ["undo", "redo"]}
+      ],
+      "command": "voxel_history",
+      "help": "History belongs to this run. If another action changed a cell, the edit is refused."
+    },
+    {
+      "type_id": "voxel_edit_info",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "my voxel edit result {back}",
+      "slots": [
+        {"name": "back", "type": "int", "min": 0, "max": 31, "default": 0}
+      ],
+      "returns": {"type": "struct", "fields": [
+        {"name": "status", "type": "text"},
+        {"name": "reason", "type": "text"},
+        {"name": "changed", "type": "int"},
+        {"name": "revision", "type": "text"},
+        {"name": "edit", "type": "text"},
+        {"name": "undo", "type": "text"},
+        {"name": "redo", "type": "text"}
+      ]},
+      "command": "voxel_edit_info",
+      "help": "Wait one tick after editing. Use 0 for this actor's latest attempt or 1 for the previous one. Missing results have status none."
+    },
+    {
+      "type_id": "voxel_edit_receipt",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "last voxel edit receipt",
+      "slots": [],
+      "returns": {"type": "text"},
+      "command": "voxel_edit_receipt",
+      "help": "Wait one tick to read the latest result across all actors. Use my voxel edit result for this actor's attempts."
+    },
+    {
+      "type_id": "when_voxel_regions",
+      "kind": "hat",
+      "category": "Voxels",
+      "label": "WHEN VOXEL REGIONS CHANGE",
+      "slots": [],
+      "event": "voxel_regions"
+    },
+    {
+      "type_id": "voxel_regions",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "voxel changes after {after}",
+      "slots": [{"name":"after","type":"int","default":0,"min":0}],
+      "returns": {"type":"text"},
+      "command": "voxel_regions",
+      "help": "Read up to 16 batches as JSON. Start at zero. Keep the returned sequence for the next call."
+    },
+    {
       "type_id": "voxel_distance",
       "kind": "reporter",
       "category": "Voxels",
@@ -4431,6 +5073,23 @@
       ]
     },
     {
+      "type_id": "travel_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "move assembly {id} by x {dx} y {dy} z {dz} turn {turn} degrees in {seconds} seconds return {return_home}",
+      "slots": [
+        {"name": "id", "type": "int", "default": 1, "min": 1},
+        {"name": "dx", "type": "number", "default": 0},
+        {"name": "dy", "type": "number", "default": 0},
+        {"name": "dz", "type": "number", "default": 2},
+        {"name": "turn", "type": "number", "default": 0},
+        {"name": "seconds", "type": "number", "default": 2, "min": 0.05, "max": 3600},
+        {"name": "return_home", "type": "bool", "default": false}
+      ],
+      "command": "travel_voxel_assembly",
+      "help": "The trip resumes from a save. Return takes the same time again. A velocity or placement command cancels it."
+    },
+    {
       "type_id": "move_voxel_assembly",
       "kind": "statement",
       "category": "Voxels",
@@ -4711,6 +5370,25 @@
       ]
     },
         {
+      "type_id": "voxel_face_socket",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "mark assembly {id} socket {name} on {face} of {x} {y} {z} axis {ax} {ay} {az}",
+      "command": "add_voxel_assembly_socket",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "pin"},
+        {"name": "face", "type": "choice", "options": ["center","west","east","bottom","top","north","south"], "default": "east"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "ax", "type": "number", "default": 0},
+        {"name": "ay", "type": "number", "default": 0},
+        {"name": "az", "type": "number", "default": 1}
+      ],
+      "help": "Join opposite faces of neighboring cells at their shared center. Use the same local axis on both sides."
+    },
+    {
       "type_id": "join_voxel_assembly",
       "kind": "statement",
       "category": "Voxels",
@@ -4746,7 +5424,8 @@
         },
         {
           "name": "kind",
-          "type": "text",
+          "type": "choice",
+          "options": ["hinge", "slider", "fixed"],
           "default": "hinge"
         },
         {
@@ -4861,6 +5540,69 @@
       ]
     },
     {
+      "type_id": "voxel_joint_state",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "joint {name} end {end}",
+      "command": "voxel_joint_state",
+      "slots": [
+        {"name": "name", "type": "text", "default": "lift", "max_len": 128},
+        {"name": "end", "type": "choice", "options": ["a", "b"], "default": "a"}
+      ],
+      "returns": {"type": "struct", "fields": [
+        {"name": "ready", "type": "bool"},
+        {"name": "tick", "type": "int"},
+        {"name": "position", "type": "number"},
+        {"name": "speed", "type": "number"},
+        {"name": "force", "type": "number"},
+        {"name": "torque", "type": "number"},
+        {"name": "support", "type": "text"},
+        {"name": "body", "type": "text"},
+        {"name": "impulse", "type": "number"},
+        {"name": "x", "type": "number"},
+        {"name": "y", "type": "number"},
+        {"name": "z", "type": "number"},
+        {"name": "local_x", "type": "number"},
+        {"name": "local_y", "type": "number"},
+        {"name": "local_z", "type": "number"},
+        {"name": "nx", "type": "number"},
+        {"name": "ny", "type": "number"},
+        {"name": "nz", "type": "number"}
+      ]},
+      "help": "Check ready first. Position is linear for sliders and angular for hinges. An empty support means no current load. Its key changes with the supporting collider. The local coordinates are relative to that body."
+    },
+    {
+      "type_id": "add_voxel_group_seat",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "seat {name} on {id} at {x} {y} {z} slider {joint} with {links} exit {ex} {ey} {ez}",
+      "command": "add_voxel_group_seat",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "joint", "type": "int", "min": 1, "default": 1},
+        {"name": "links", "type": "text", "default": "[\"lift\"]", "max_len": 2048},
+        {"name": "ex", "type": "number", "default": 0},
+        {"name": "ey", "type": "number", "default": 0},
+        {"name": "ez", "type": "number", "default": 0}
+      ],
+      "help": "Give the first slider ID and a JSON list of additional joint names in order from the seat out. Set positive force limits on every slider before mounting."
+    },
+    {
+      "type_id": "drive_voxel_pilot_group",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "drive sliders to {targets}",
+      "command": "drive_voxel_pilot_group",
+      "slots": [
+        {"name": "targets", "type": "text", "default": "[0,0]", "max_len": 2048}
+      ],
+      "help": "Give a JSON list of positions in world units. Start with the primary slider. Repeat while held. A missing drive or invalid position rejects every target."
+    },
+    {
       "type_id": "mount_voxel_pilot",
       "kind": "statement",
       "category": "Voxels",
@@ -4882,7 +5624,7 @@
         {"name": "mode", "type": "choice", "options": ["off", "velocity", "position"], "default": "velocity"},
         {"name": "target", "type": "number", "default": 0}
       ],
-      "help": "Velocity targets are clamped to the seat speed; input stops driving after twelve idle fixed ticks."
+      "help": "Velocity uses the seat speed limit. Off stops the entire group. Drivers stop after twelve idle fixed ticks."
     },
     {
       "type_id": "dismount_voxel_pilot",
@@ -4938,6 +5680,31 @@
       ]
     },
     {
+      "type_id": "set_voxel_ranges",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "set voxel chunks simulation {simulation} detail {detail} distant {distant}",
+      "slots": [
+        {"name": "simulation", "type": "number", "min": -1, "max": 64, "default": -1},
+        {"name": "detail", "type": "number", "min": 0, "max": 64, "default": 0},
+        {"name": "distant", "type": "number", "min": 0, "max": 256, "default": 128}
+      ],
+      "command": "set_voxel_ranges",
+      "help": "Simulation uses -1 for the preset. Detail uses 0 for automatic detail. The larger visual radius sets the search limit. Both use the same visual budget."
+    },
+    {
+      "type_id": "voxel_stream_stat",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "voxel stream {stat}",
+      "slots": [
+        {"name": "stat", "type": "choice", "default": "loaded pages", "options": ["simulation chunks", "detail chunks", "visual chunks", "loaded pages", "pending pages", "full detail sections", "reduced sections", "pending visuals", "visual bytes", "budget reached", "hidden bodies"]}
+      ],
+      "command": "voxel_stream_stat",
+      "returns": {"type": "number"},
+      "help": "Read current simulation pages and visual work. Budget reached is 1 when the current view has hit a visual limit."
+    },
+    {
       "type_id": "set_render",
       "kind": "statement",
       "category": "Voxels",
@@ -4952,7 +5719,7 @@
         }
       ],
       "command": "set_render",
-      "help": "Streams nearer or farther chunks while the game runs; steps by 32 blocks, one chunk."
+      "help": "Change the infinite preset's near distance in steps of 32 blocks. An explicit simulation radius takes precedence."
     },
     {
       "type_id": "set_distant",
@@ -5160,6 +5927,33 @@
         }
       ],
       "command": "set_block_data"
+    },
+    {
+      "type_id": "inspect_block_entity",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "inspect block entity at x {x} y {y} z {z}",
+      "slots": [
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0}
+      ],
+      "command": "inspect_block_entity",
+      "returns": {
+        "type": "struct",
+        "fields": [
+          {"name": "kind", "type": "text"},
+          {"name": "data", "type": "map", "value": {"type": "opaque"}},
+          {"name": "contents", "type": "text"},
+          {"name": "items", "type": "list", "max_len": 256, "item": {
+            "type": "optional", "inner": {"type": "struct", "fields": [
+              {"name": "item", "type": "text"},
+              {"name": "count", "type": "int", "min": 1}
+            ]}
+          }}
+        ]
+      },
+      "help": "Read kind, data, contents and items with record fields. An untouched block has empty slots. Inspecting it leaves the save and break events alone. Use this on the host."
     },
     {
       "type_id": "block_data",

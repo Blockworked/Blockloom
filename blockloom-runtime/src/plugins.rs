@@ -41,6 +41,14 @@ use blockloom_plugin_host::world::{Effect, Outcome, WorldPlugins};
 #[cfg(feature = "plugins")]
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+#[cfg(all(
+    feature = "plugins",
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+pub(crate) mod replica;
+
 /// Plugin-scoped tile descriptors shared with render extraction.
 #[derive(Resource, Default)]
 pub struct LodBridge(pub std::sync::Mutex<LodState>);
@@ -86,6 +94,10 @@ impl LodBridge {
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 #[allow(clippy::large_enum_variant)]
 pub enum MeshOp {
+    Handoff {
+        plugin: String,
+        change: blockloom_plugin_api::lod::MeshHandoff,
+    },
     LodTiles {
         plugin: String,
         set: blockloom_plugin_api::lod::TileSet,
@@ -154,6 +166,8 @@ pub enum PilotOp {
 #[derive(Default)]
 pub struct PluginHost {
     pub loadout: Loadout,
+    /// Local start failures also need to reach players who have no run log.
+    pub(crate) start_error: Option<String>,
     pub meshes: Vec<MeshOp>,
     pub joints: Vec<JointOp>,
     pub pilots: Vec<PilotOp>,
@@ -184,6 +198,9 @@ pub struct PluginHost {
     pub diagnostics: Arc<blockloom_plugin_host::diagnostics::Diagnostics>,
     #[cfg(feature = "plugins")]
     world: Option<Rc<RefCell<WorldPlugins>>>,
+    /// A LAN guest can draw replicated meshes and stream the local camera's surroundings.
+    #[cfg(feature = "plugins")]
+    replica: bool,
     #[cfg(feature = "plugins")]
     ticks: u64,
     /// What the scene-view preview was started from, when the open modules
@@ -212,6 +229,10 @@ impl PluginHost {
 #[cfg(feature = "plugins")]
 #[allow(clippy::large_enum_variant)]
 enum Applied {
+    Handoff {
+        plugin: String,
+        change: blockloom_plugin_api::lod::MeshHandoff,
+    },
     Log(String),
     Error(String),
     Say(String),
@@ -275,6 +296,49 @@ enum Applied {
 }
 
 #[cfg(feature = "plugins")]
+fn start_error(outcomes: &[Outcome]) -> Option<String> {
+    outcomes.iter().enumerate().find_map(|(index, outcome)| {
+        let Outcome::Error { plugin, message } = outcome else {
+            return None;
+        };
+        let label = if plugin.is_empty() {
+            "Plugin"
+        } else {
+            plugin.as_str()
+        };
+        // The SDK logs the explanation just before returning the ABI status.
+        let detail = match outcomes[..index].last() {
+            Some(Outcome::Log {
+                plugin: owner,
+                level,
+                text,
+            }) if owner == plugin
+                && *level == blockloom_plugin_api::abi::LOG_ERROR
+                && !text.trim().is_empty()
+                && matches!(
+                    message.as_str(),
+                    "world.start: Error"
+                        | "world.start: BadArgument"
+                        | "world.start: Panicked"
+                        | "world.start: VersionMismatch"
+                ) =>
+            {
+                text
+            }
+            _ => message,
+        };
+        let line = format!("{label}\n{detail}");
+        if line.chars().count() <= 480 {
+            return Some(line);
+        }
+        // Keep the explanation at the front and the suggested fix at the end.
+        let head = line.char_indices().nth(300)?.0;
+        let tail = line.char_indices().rev().nth(175)?.0;
+        Some(format!("{} … {}", &line[..head], &line[tail..]))
+    })
+}
+
+#[cfg(feature = "plugins")]
 fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
     outcomes
         .into_iter()
@@ -300,6 +364,7 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                     args: args.iter().map(event_arg).collect(),
                 },
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
+                Effect::MeshHandoff(change) => Applied::Handoff { plugin, change },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
                 Effect::MeshJoint(joint) => Applied::MeshJoint { plugin, joint },
@@ -330,7 +395,24 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
 
 #[cfg(feature = "plugins")]
 fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
-    for outcome in outcomes {
+    for mut outcome in outcomes {
+        if engine.plugins.replica {
+            match &mut outcome {
+                Applied::Broadcast(_)
+                | Applied::Event { .. }
+                | Applied::MeshJoint { .. }
+                | Applied::RemoveMeshJoint { .. }
+                | Applied::Pilot { .. }
+                | Applied::NavDirty => continue,
+                Applied::Mesh { mesh, .. } => {
+                    // The host solves dynamic bodies. Guests follow the resulting poses.
+                    if let Some(body) = &mut mesh.data.body {
+                        body.kinematic = true;
+                    }
+                }
+                _ => {}
+            }
+        }
         match outcome {
             Applied::Log(text) | Applied::Say(text) => bridge::send(&RuntimeMessage::Say {
                 actor: String::new(),
@@ -353,6 +435,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 actor,
             }),
             Applied::Mesh { .. }
+            | Applied::Handoff { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
             | Applied::MeshPose { .. }
@@ -371,6 +454,10 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::Mesh { plugin, mesh } => {
                 engine.plugins.meshes.push(MeshOp::Put { plugin, mesh })
             }
+            Applied::Handoff { plugin, change } => engine
+                .plugins
+                .meshes
+                .push(MeshOp::Handoff { plugin, change }),
             Applied::MeshVisibility {
                 plugin,
                 name,
@@ -430,7 +517,11 @@ fn event_arg(value: &Value) -> String {
 /// A plugin's share of the project: its records on actors and its resources.
 #[cfg(feature = "plugins")]
 fn records_for(engine: &Engine, plugin: &str, preview: bool) -> Value {
-    records_of(&engine.project, plugin, preview)
+    let mut records = records_of(&engine.project, plugin, preview);
+    if engine.lan.dedicated() {
+        records["dedicated"] = Value::Bool(true);
+    }
+    records
 }
 
 /// A plugin's part of `project`, as `world.start` takes it.
@@ -530,6 +621,11 @@ pub fn publish_nav(nav: &crate::world::NavMesh) {
 /// data, the player's saves and the run's diagnostics.
 #[cfg(feature = "plugins")]
 fn host_services(engine: &Engine) -> blockloom_plugin_host::services::HostServices {
+    services(engine, false)
+}
+
+#[cfg(feature = "plugins")]
+fn services(engine: &Engine, read_only: bool) -> blockloom_plugin_host::services::HostServices {
     use blockloom_plugin_api::data::DATA_DIR;
     use blockloom_plugin_host::storage::{BlobStore, DiskStore, PackStore};
     let mut host = blockloom_plugin_host::services::HostServices::new(env!("CARGO_PKG_VERSION"))
@@ -541,11 +637,16 @@ fn host_services(engine: &Engine) -> blockloom_plugin_host::services::HostServic
         let store: Arc<dyn BlobStore> = if blockloom_core::pack::pack_path(dir).is_file() {
             Arc::new(PackStore::open(data))
         } else {
-            Arc::new(DiskStore::new(data, false))
+            Arc::new(DiskStore::new(data, read_only))
         };
         host = host
             .with_project_store(store)
             .with_assets(dir.to_path_buf());
+    }
+    if read_only {
+        return host.with_save_store(Arc::new(
+            blockloom_plugin_host::storage::MemoryStore::read_only(Default::default()),
+        ));
     }
     // The browser keeps plugin saves in localStorage beside the variable saves.
     #[cfg(target_arch = "wasm32")]
@@ -611,6 +712,11 @@ pub fn begin(engine: &mut Engine) {
 /// Rebuild plugin-owned geometry and actor records when the scene changes.
 pub fn scene_changed(engine: &mut Engine) {
     #[cfg(feature = "plugins")]
+    if engine.plugins.replica {
+        end(engine);
+        return;
+    }
+    #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.clone() {
         let recovering = engine
             .plugins
@@ -622,9 +728,11 @@ pub fn scene_changed(engine: &mut Engine) {
             begin(engine);
             return;
         }
+        crate::mesh_installation::begin();
         let outcomes = world
             .borrow_mut()
             .restart_scene(&|plugin| records_for(engine, plugin, false));
+        engine.plugins.start_error = start_error(&outcomes);
         engine.plugins.meshes.push(MeshOp::Clear);
         engine.plugins.joints.push(JointOp::Clear);
         engine.plugins.pilots.push(PilotOp::Clear);
@@ -742,6 +850,9 @@ pub(crate) fn call_workbench_op(
 ) -> Result<Value, String> {
     #[cfg(feature = "plugins")]
     {
+        if engine.plugins.replica {
+            return Err("A guest cannot change a shared world: make the edit on its host".into());
+        }
         let Some(world) = engine.plugins.world.clone() else {
             return Err(format!(
                 "Plugin \"{plugin}\" is not loaded in this run: press Play with the plugin enabled"
@@ -758,10 +869,65 @@ pub(crate) fn call_workbench_op(
     }
 }
 
+#[cfg(feature = "plugins")]
+fn check_server(engine: &Engine, modules: &mut WorldPlugins) -> Result<(), String> {
+    if let Some(why) = start_error(&modules.drain()) {
+        return Err(format!(
+            "{why}: install the matching server-capable package and rebuild"
+        ));
+    }
+    for plugin in &engine.plugins.loadout.plugins {
+        let id = &plugin.id;
+        let caps = modules.query(id, "server.capabilities", &json!({}))
+            .map_err(|why| format!("{id} cannot run on a dedicated host ({why}): install a server-capable package and rebuild"))?;
+        if caps["version"] != 1 || caps["sections"] != "atomic" || caps["cpu"] != true {
+            return Err(format!(
+                "{id} lacks CPU simulation or atomic section sync: choose a server-compatible module"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Pump authoritative streaming separately from camera and render hooks.
+#[cfg(all(
+    feature = "plugins",
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+pub(crate) fn server_step(engine: &mut Engine, dt: f64) -> Result<(), String> {
+    let Some(world) = engine.plugins.world.clone() else {
+        return Ok(());
+    };
+    world.borrow_mut().forget_reads();
+    let input = json!({"tick":engine.plugins.ticks, "dt":dt});
+    let ids: Vec<_> = world.borrow().plugins().map(str::to_string).collect();
+    for plugin in ids {
+        let (_, outcomes) = world
+            .borrow_mut()
+            .act_with_answer(&plugin, "server.step", &input)?;
+        let effects = applied(outcomes);
+        if let Some(why) = effect_error(&effects) {
+            return Err(why.to_owned());
+        }
+        apply(engine, effects);
+    }
+    Ok(())
+}
+
 /// Starts the opened modules and hosts them for the run.
 #[cfg(feature = "plugins")]
 pub(crate) fn install(engine: &mut Engine, mut world: WorldPlugins) {
+    crate::mesh_installation::begin();
+    if engine.lan.dedicated()
+        && let Err(why) = check_server(engine, &mut world)
+    {
+        engine.plugins.start_error = Some(why);
+        return;
+    }
     let started = world.start(&|plugin| records_for(engine, plugin, false));
+    engine.plugins.start_error = start_error(&started);
     let world = Rc::new(RefCell::new(world));
     let reader = Rc::clone(&world);
     let guards_collision = engine.plugins.loadout.plugins.iter().any(|plugin| {
@@ -798,7 +964,10 @@ pub fn reload(engine: &mut Engine, old: &Loadout) {
         let Some(world) = engine.plugins.world.clone() else {
             return;
         };
-        if !engine.running || old.plugins == engine.plugins.loadout.plugins {
+        if !engine.running
+            || engine.plugins.replica
+            || old.plugins == engine.plugins.loadout.plugins
+        {
             return;
         }
         let records = |plugin: &str| records_for(engine, plugin, false);
@@ -808,6 +977,7 @@ pub fn reload(engine: &mut Engine, old: &Loadout) {
             };
             world.reload(old, &engine.plugins.loadout, &records)
         };
+        engine.plugins.start_error = start_error(&outcomes);
         apply(engine, applied(outcomes));
         let mut lines = Vec::new();
         for id in &report.reloaded {
@@ -956,17 +1126,43 @@ fn choice_messages(world: &mut WorldPlugins, plugins: &[&str]) -> Vec<RuntimeMes
         .collect()
 }
 
+/// A player closing its window can bypass the editor's Stop command.
+#[cfg(feature = "plugins")]
+pub(crate) fn end_on_exit(mut exit: MessageReader<AppExit>, mut engine: NonSendMut<Engine>) {
+    if exit.read().next().is_some() {
+        end(&mut engine);
+    }
+}
+
+#[cfg(feature = "plugins")]
+fn effect_error(effects: &[Applied]) -> Option<&str> {
+    effects.iter().find_map(|effect| match effect {
+        Applied::Error(message) => Some(message.as_str()),
+        _ => None,
+    })
+}
+
 /// The run ends: tell the modules, then unload them.
 pub fn end(engine: &mut Engine) {
+    engine.plugins.start_error = None;
     #[cfg(feature = "plugins")]
     if let Some(world) = engine.plugins.world.take() {
         // Reporters stop answering before the modules are told to stop.
-        sense::set_plugin_reader(None);
+        if !engine.plugins.replica {
+            sense::set_plugin_reader(None);
+        }
         let stopped = world.borrow_mut().stop();
         drop(world);
         engine.plugins.ticks = 0;
         engine.plugins.previewing = None;
-        apply(engine, applied(stopped));
+        let stopped = applied(stopped);
+        if engine.lan.dedicated()
+            && let Some(why) = effect_error(&stopped)
+        {
+            engine.lan.stop_error(why.to_owned());
+        }
+        apply(engine, stopped);
+        engine.plugins.replica = false;
         engine.plugins.meshes.push(MeshOp::Clear);
         engine.plugins.joints.push(JointOp::Clear);
         engine.plugins.pilots.push(PilotOp::Clear);
@@ -1068,8 +1264,8 @@ fn read(
 }
 
 /// Where `actor` walks next on voxel ground toward `target`: the feet of
-/// its next standing cell. `None` when no voxel world is hosted or the actor
-/// stands off it.
+/// its next standing cell, or its current position while blocked.
+/// `None` leaves navigation to the level.
 pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3]) -> Option<Vec3> {
     #[cfg(feature = "plugins")]
     {
@@ -1093,6 +1289,9 @@ pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3
             .ok()?
             .query(VOXEL, "walk_step", &input)
             .ok()?;
+        if answer["blocked"] == true {
+            return Some(from);
+        }
         if answer["route"].as_bool() != Some(true) {
             return None;
         }
@@ -1235,7 +1434,7 @@ pub fn run_block(
 ) -> bool {
     #[cfg(feature = "plugins")]
     {
-        if engine.plugins.previewing.is_some() {
+        if engine.plugins.previewing.is_some() || engine.plugins.replica {
             return false;
         }
         let Some(world) = engine.plugins.world.clone() else {
@@ -1326,7 +1525,10 @@ pub fn stage(
                 }
                 return;
             }
-            if !engine.plugins.active() || !engine.running {
+            if !engine.plugins.active()
+                || !engine.running
+                || (engine.plugins.replica && stage != Stage::Presentation)
+            {
                 return;
             }
             let frame_stage = matches!(stage, Stage::RenderExtraction | Stage::Presentation);
@@ -1556,11 +1758,106 @@ mod tests {
         // A plugin the runtime doesn't link says so instead of loading.
         assert_eq!(world.plugins().collect::<Vec<_>>(), vec![ID]);
         install(&mut engine, world);
+        assert!(
+            engine
+                .plugins
+                .start_error
+                .as_deref()
+                .unwrap()
+                .contains("com.example.not-linked")
+        );
         let ops = &engine.plugins.meshes;
         let puts = ops.iter().filter(|op| matches!(op, MeshOp::Put { .. }));
         assert_eq!(puts.count(), 4);
         // The cave masks for those tiles ride along.
         assert!(ops.iter().any(|op| matches!(op, MeshOp::CullCells { .. })));
+        end(&mut engine);
+        assert!(engine.plugins.start_error.is_none());
+
+        let loadout = Loadout {
+            plugins: vec![linked(ID)],
+            ..Loadout::default()
+        };
+        engine.project.plugin_resources[0] = PluginRecord::new(
+            ID,
+            "world",
+            1,
+            json!({"preset":"flat","size":[32, 16, 32],"save_slot":"../bad"}),
+        );
+        install(&mut engine, WorldPlugins::load(&loadout, "0.0.1"));
+        let error = engine.plugins.start_error.as_deref().unwrap();
+        assert!(error.contains("slot"), "{error}");
+        end(&mut engine);
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn start_failure_reaches_the_local_view_without_an_editor_and_clears_on_retry() {
+        let mut app = App::new();
+        let (_, rx) = std::sync::mpsc::channel();
+        app.insert_non_send(Engine::new(rx, Mode::ThreeD))
+            .init_resource::<Assets<Font>>()
+            .add_systems(Update, crate::overlay::update_status);
+        let messages = |app: &mut App| {
+            app.update();
+            let w = app.world_mut();
+            w.query_filtered::<&Text, With<crate::overlay::OverlayText>>()
+                .iter(w)
+                .map(|t| t.0.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(messages(&mut app).is_empty());
+        let log = Outcome::Log {
+            plugin: "demo".into(),
+            level: blockloom_plugin_api::abi::LOG_ERROR,
+            text: "The plugin logged an error".into(),
+        };
+        assert!(start_error(std::slice::from_ref(&log)).is_none());
+        for owner in ["demo", "other"] {
+            let status = Outcome::Error {
+                plugin: owner.into(),
+                message: "world.start: Error".into(),
+            };
+            let outcomes = [
+                Outcome::Log {
+                    plugin: "demo".into(),
+                    level: blockloom_plugin_api::abi::LOG_ERROR,
+                    text: "Bad save: restore the old recipe".into(),
+                },
+                status,
+            ];
+            assert_eq!(
+                start_error(&outcomes).unwrap(),
+                if owner == "demo" {
+                    "demo\nBad save: restore the old recipe"
+                } else {
+                    "other\nworld.start: Error"
+                }
+            );
+        }
+        let fail = |app: &mut App, message| {
+            app.world_mut().non_send_mut::<Engine>().plugins.start_error =
+                start_error(&[Outcome::Error {
+                    plugin: "demo".into(),
+                    message,
+                }]);
+        };
+        fail(&mut app, "Save incompatible: choose another slot".into());
+        assert_eq!(
+            messages(&mut app),
+            ["demo\nSave incompatible: choose another slot"]
+        );
+        fail(
+            &mut app,
+            format!("Bad preset {}: restore the preset", "ñ".repeat(800)),
+        );
+        let shown = messages(&mut app);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].chars().count() <= 480);
+        assert!(shown[0].starts_with("demo\nBad preset "));
+        assert!(shown[0].ends_with(": restore the preset"));
+        end(&mut app.world_mut().non_send_mut::<Engine>());
+        assert!(messages(&mut app).is_empty());
     }
 
     /// A mob told to navigate on VOXEL ground walks round a wall the baked
@@ -2229,3 +2526,6 @@ mod tests {
         assert!(!engine.plugins.active());
     }
 }
+
+#[cfg(all(test, feature = "plugins"))]
+mod voxel_tests;

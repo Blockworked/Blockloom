@@ -52,6 +52,10 @@ impl Levels {
     }
 
     /// Whether a block is one of the fluids' states.
+    pub(crate) fn source(&self, block: Block) -> bool {
+        self.of.get(&block).is_some_and(|&(_, level, _)| level == 0)
+    }
+
     pub fn is_fluid(&self, block: Block) -> bool {
         self.of.contains_key(&block)
     }

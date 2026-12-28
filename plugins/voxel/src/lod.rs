@@ -51,7 +51,7 @@ impl Sample {
                 Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 128,
                 Shape::Post => 64,
                 Shape::Stair(_) => 192,
-                Shape::Carved => (grid.filled_fraction(cell) * 255.0) as u8,
+                Shape::Carved | Shape::Defined(_) => (grid.filled_fraction(cell) * 255.0) as u8,
             }
         };
         let density = grid.density(cell);

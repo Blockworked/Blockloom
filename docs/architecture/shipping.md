@@ -4,6 +4,34 @@ Desktop builds, the web player, on-screen touch controls and Android devices. Sp
 
 ## Building a game
 
+An adapter can request a [project asset check](plugins.md) at build
+admission. Blockloom runs it in the matching trusted native player before
+writing an export. For a cross-build the check receives the destination
+triple. Execution and rendering on that destination still need separate
+verification.
+
+Desktop projects with engine plugins build on the destination OS and
+architecture. To ship VOXEL on Windows x64, open the same project with
+its lockfile in the matching Windows x64 editor and build there. A
+different desktop target fails before packaging. The generic player
+lacks the native modules declared by the project.
+
+The optional Windows VOXEL check in Build artifacts stages a sealed
+adapter and player on a native x64 runner. It runs
+[`desktop_smoke.py`](../../plugins/voxel/samples/signed-dock/desktop_smoke.py)
+twice. The first pass uses two loopback hosts in sequence. The second
+uses the shell's Play command with a software graphics adapter, then
+the exported host. Both check the saved bodies, joints, floor, seat,
+changed stop and new lease in a separate process. The script keeps
+the compiler and engine checkout out of the project build. The check
+does not publish a package.
+
+An Android project with engine plugins needs the matching source tree
+for the native library. Set `BLOCKLOOM_ENGINE_SOURCE` to the checkout
+before opening a packaged editor. The desktop kit alone cannot produce
+the library. Build checks for source before creating a signing key or
+an APK. The native host still validates the adapter's assets.
+
 Build is not Export. Export writes a `.blockloom` file for somebody else's
 editor; Build makes a runnable folder and a ZIP somebody can share without
 Blockloom at all. Windows keeps the player and `game/` together. Linux adds a
@@ -117,6 +145,14 @@ Before creating the engine kit, `package-release.py` prepares the pinned
 patches in that checkout so Cargo can vendor the staged engine sources.
 The packager clamps file timestamps to the ZIP date range so bundled tools
 with dates before 1980 can ship without changing the source files.
+
+The kit also links the release's VOXEL package into one host player.
+`project_runtime::stock` stages the package, license and engine source
+with the same seal as `just voxel-plugin`. It puts the player and
+`player.json` in `engine/stock/<set>/`. After native deployment and
+signing, `finish_players` records the final executable digest before
+archiving. The catalog hash covers the receipt and executable together.
+The release should publish exactly the matching sealed adapter.
 On Windows the editor and Hub each link their own icon and version directly
 into the executable. The shared GPUI library carries neither resource.
 

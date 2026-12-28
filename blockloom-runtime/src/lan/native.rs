@@ -1,3 +1,8 @@
+pub(crate) mod dedicated;
+mod regions;
+#[cfg(feature = "plugins")]
+pub(crate) use regions::sync_apply_calls;
+
 use super::*;
 use crate::engine::{ActorId, Dimension, PhysicsPose};
 use bevy::prelude::*;
@@ -7,8 +12,23 @@ use blockloom_net::game::{ActorState, LanHost, Region, SeatChange, Snapshot, bui
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+type Assignments = [u64; blockloom_net::game::MAX_SEAT as usize + 1];
+
+#[cfg(feature = "plugins")]
+thread_local! {
+    static ASSIGNMENTS: std::cell::Cell<Option<Assignments>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "plugins")]
+pub(crate) fn guest_epoch(player: u8) -> Option<u64> {
+    let seats = ASSIGNMENTS.get()?;
+    (player > 0).then(|| seats.get(usize::from(player)).copied().unwrap_or_default())
+}
+
 #[derive(Default)]
 pub struct Session {
+    dedicated: bool,
+    failure: Option<String>,
     settings: blockloom_core::multiplayer::MultiplayerSettings,
     pub(super) host: Option<LanHost>,
     draining: Vec<(LanHost, Instant)>,
@@ -31,7 +51,10 @@ pub struct Session {
     /// This tick's effects, for guests that follow the host as clients.
     effects: Vec<blockloom_core::vm::Effect>,
     /// Seat actions held last tick, for their pressed and released edges.
-    seat_held: BTreeMap<String, bool>,
+    seat_held: BTreeMap<String, (u64, bool)>,
+    // Each assignment gets a new generation, even if a seat is reused between ticks.
+    assignments: Assignments,
+    last_assignment: u64,
     /// This run's content hash: what a host's invite carries and a guest
     /// must match.
     build: [u8; 32],
@@ -45,6 +68,18 @@ pub struct Session {
 struct LastReset(u64);
 
 impl Session {
+    #[cfg(feature = "plugins")]
+    pub(crate) fn dedicated(&self) -> bool {
+        self.dedicated
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn stop_error(&mut self, reason: String) {
+        if self.dedicated {
+            self.failure.get_or_insert(reason);
+        }
+    }
+
     pub fn reset_pose(&self, commands: &mut Commands, entity: Entity) {
         if self.host.is_some() {
             commands.entity(entity).remove::<LastReset>();
@@ -61,10 +96,43 @@ fn gather_regions(e: &mut Engine) {
     let answers = crate::plugins::sync_sections(e, &e.lan.synced, &mut unsynced);
     let lan = &mut e.lan;
     lan.unsynced = unsynced;
+    if lan.dedicated
+        && let Some(plugin) = lan.unsynced.first()
+    {
+        lan.failure = Some(format!(
+            "{plugin} stopped syncing: use a package with working section replication"
+        ));
+        return;
+    }
     for (plugin, answer) in answers {
+        if lan.dedicated && !dedicated::valid_batch(&answer, lan.synced.get(&plugin).copied()) {
+            lan.failure = Some(format!(
+                "{plugin} returned an invalid update: send atomic sections with a current generation and revision"
+            ));
+            return;
+        }
         let generation = answer["generation"].as_u64().unwrap_or(0);
         let revision = answer["revision"].as_u64().unwrap_or(0);
-        if lan.synced.get(&plugin).map(|s| s.0) != Some(generation) {
+        let reset = lan.synced.get(&plugin).map(|s| s.0) != Some(generation);
+        if answer["atomic"] == true {
+            if !reset && lan.synced.get(&plugin) == Some(&(generation, revision)) {
+                continue;
+            }
+            match regions::publish(&mut lan.regions, &plugin, &answer, reset) {
+                Ok(()) => {
+                    lan.synced.insert(plugin, (generation, revision));
+                }
+                Err(why) if lan.dedicated => {
+                    lan.failure = Some(format!("{plugin}: {why}"));
+                    return;
+                }
+                Err(why) => {
+                    warn!("{plugin}: {why}");
+                }
+            }
+            continue;
+        }
+        if reset {
             let prefix = format!("{plugin}/");
             lan.regions.retain(|k, _| !k.starts_with(&prefix));
         }
@@ -179,14 +247,13 @@ pub fn own_build(e: &Engine) -> String {
 }
 
 pub fn begin(e: &mut Engine) {
+    #[cfg(feature = "plugins")]
+    ASSIGNMENTS.set(None);
     e.lan.settings = e.project.multiplayer.clone();
     e.lan.build = content_hash(&e.project);
     e.lan.heard.clear();
     // Listening is quiet when the port can't be shared: no games are found.
-    e.lan.listener = e
-        .lan
-        .settings
-        .enabled
+    e.lan.listener = (e.lan.settings.enabled && !e.lan.dedicated)
         .then(|| Listener::new(e.lan.build).ok())
         .flatten();
     e.lan.regions.clear();
@@ -231,6 +298,10 @@ pub fn close(e: &mut Engine) {
     e.lan.announcer = None;
     if let Some(mut host) = e.lan.host.take() {
         host.close();
+        apply_joins(e, host.take_seat_changes());
+        e.lan.assignments.fill(0);
+        #[cfg(feature = "plugins")]
+        ASSIGNMENTS.set(None);
         // Keep close retransmission bounded even under repeated toggles.
         if e.lan.draining.len() == 4 {
             e.lan.draining.remove(0);
@@ -297,7 +368,11 @@ fn apply_seat_input(
     let mut headsets = Vec::new();
     if !e.running || e.lan.host.is_none() {
         if !e.lan.seat_held.is_empty() {
-            e.lan.seat_held.clear();
+            let cleared = std::mem::take(&mut e.lan.seat_held)
+                .into_keys()
+                .map(|name| (name, Default::default()))
+                .collect();
+            blockloom_core::sense::publish_seats(Vec::new(), cleared);
         }
         views.0.retain(|seat, _| *seat == 0);
         return;
@@ -365,10 +440,13 @@ fn apply_seat_input(
         .collect();
     for (name, player) in defs {
         let Some(samples) = stepped.get(&player) else {
-            e.lan.seat_held.remove(&name);
+            if e.lan.seat_held.remove(&name).is_some() {
+                actions.push((name, Default::default()));
+            }
             continue;
         };
-        let mut was = e.lan.seat_held.get(&name).copied().unwrap_or(false);
+        let generation = e.lan.assignments[usize::from(player)];
+        let mut was = e.lan.seat_held.get(&name) == Some(&(generation, true));
         let (mut pressed, mut released) = (false, false);
         let mut r = super::RemoteAction::default();
         // A tap between two host ticks still presses and lets go.
@@ -378,7 +456,7 @@ fn apply_seat_input(
             released |= !r.held && was;
             was = r.held;
         }
-        e.lan.seat_held.insert(name.clone(), r.held);
+        e.lan.seat_held.insert(name.clone(), (generation, r.held));
         if pressed {
             fired.push(name.to_lowercase());
         }
@@ -412,6 +490,23 @@ fn keep_effects(mut e: NonSendMut<Engine>, effects: Res<crate::engine::PendingEf
     }
 }
 
+fn apply_joins(e: &mut Engine, changes: Vec<SeatChange>) {
+    use blockloom_core::vm::Event;
+    for change in changes {
+        match change {
+            SeatChange::Joined(seat) => {
+                e.lan.last_assignment = e.lan.last_assignment.wrapping_add(1).max(1);
+                e.lan.assignments[usize::from(seat)] = e.lan.last_assignment;
+                e.fire(Event::PlayerJoined(seat + 1));
+            }
+            SeatChange::Left(seat) => {
+                e.lan.assignments[usize::from(seat)] = 0;
+                e.fire(Event::PlayerLeft(seat + 1));
+            }
+        }
+    }
+}
+
 fn poll(mut e: NonSendMut<Engine>) {
     for (h, _) in &mut e.lan.draining {
         h.poll();
@@ -422,19 +517,14 @@ fn poll(mut e: NonSendMut<Engine>) {
     if let Some(h) = &mut e.lan.host {
         h.poll();
         let changes = h.take_seat_changes();
-        for change in changes {
-            e.fire(match change {
-                SeatChange::Joined(seat) => blockloom_core::vm::Event::PlayerJoined(seat + 1),
-                SeatChange::Left(seat) => blockloom_core::vm::Event::PlayerLeft(seat + 1),
-            });
-        }
+        apply_joins(&mut e, changes);
         let Some(h) = &mut e.lan.host else { return };
         let guests = h.guests();
         if guests != e.lan.last_guests {
             e.lan.last_guests = guests;
             super::report(&e, None);
         }
-        if e.lan.settings.announce && e.lan.announcer.is_none() {
+        if !e.lan.dedicated && e.lan.settings.announce && e.lan.announcer.is_none() {
             let invite = e.lan.host.as_ref().expect("checked above").invite().clone();
             let name = format!("{} on {}", e.project.name, invite.address.ip());
             e.lan.announcer = Announcer::new(&name, &invite).ok();
@@ -480,7 +570,7 @@ fn resolve_join(e: &Engine, target: &str) -> Result<String, String> {
 /// `open game to LAN`, `close LAN game`, and `join LAN game` turned into an
 /// invite, where the blocks run. Joining itself is the playing world's.
 fn lan_verbs(mut e: NonSendMut<Engine>, mut effects: ResMut<crate::engine::PendingEffects>) {
-    if !e.authority {
+    if !e.authority || e.lan.dedicated {
         return;
     }
     let mut errors = Vec::new();
@@ -526,6 +616,8 @@ fn publish_lan(e: NonSend<Engine>) {
     }
     let games = e.lan.heard.iter().map(|h| h.name.clone()).collect();
     let hosting = e.lan.host.is_some() || e.lan.requested.is_some();
+    #[cfg(feature = "plugins")]
+    ASSIGNMENTS.set(hosting.then_some(e.lan.assignments));
     blockloom_core::sense::publish_lan(games, hosting);
 }
 
@@ -569,6 +661,10 @@ fn capture(
     e.lan.tick += 1;
     if e.lan.requested.is_some() || e.lan.tick.is_multiple_of(SYNC_EVERY) {
         gather_regions(&mut e);
+        if e.lan.failure.is_some() {
+            close(&mut e);
+            return;
+        }
     }
     let mut state = Snapshot {
         epoch: e.lan.epoch,
@@ -675,7 +771,7 @@ fn capture(
                 e.lan.host = Some(host);
                 super::report(&e, None);
             }
-            Err(error) => super::report(&e, Some(error)),
+            Err(error) => report_failure(&mut e, error),
         }
     } else if e.lan.host.is_some() {
         #[cfg(test)]
@@ -693,39 +789,16 @@ fn capture(
         }
         if let Err(error) = result {
             close(&mut e);
-            super::report(&e, Some(error));
+            report_failure(&mut e, error);
         }
     }
 }
 
-/// What a guest's own copy of each plugin applies, as `sync.apply` args per
-/// plugin: the records that differ from `old` (all of them without one),
-/// with the plugin's world identity always first.
-pub fn sync_apply_calls(
-    old: Option<&BTreeMap<String, Region>>,
-    regions: &BTreeMap<String, Region>,
-) -> Vec<(String, serde_json::Value)> {
-    let mut calls = BTreeMap::<String, serde_json::Value>::new();
-    for (key, region) in regions {
-        let Some((plugin, rest)) = key.split_once('/') else {
-            continue;
-        };
-        let Ok(data) = serde_json::from_slice::<serde_json::Value>(&region.data) else {
-            continue;
-        };
-        let call = calls
-            .entry(plugin.to_string())
-            .or_insert_with(|| serde_json::json!({"identity":null,"sections":[]}));
-        if rest == "identity" {
-            call["identity"] = data;
-        } else if old.is_none_or(|o| o.get(key) != Some(region)) {
-            call["sections"]
-                .as_array_mut()
-                .unwrap()
-                .push(serde_json::json!({"key":rest,"data":data}));
-        }
+fn report_failure(e: &mut Engine, error: String) {
+    if e.lan.dedicated {
+        e.lan.failure = Some(error.clone());
     }
-    calls.into_iter().collect()
+    super::report(e, Some(error));
 }
 
 #[cfg(test)]

@@ -122,7 +122,49 @@ reads a wider halo than the page it stands for, so it sits about even.
 The presentation hook now draws a distant section as soon as it is ready.
 The simulation stream keeps its own near meshes and colliders. The camera
 can see a build outside the resident window without loading a physics page.
-The distance in chunks scales with voxel size. Zero removes the far meshes.
+The distance in chunks scales with voxel size. Setting both visual
+radii to zero removes distant meshes.
+
+### Set the three distances
+
+One chunk spans 32 cells. Enable streaming and use ordinary cube meshes
+to control all three radii. The defaults keep the existing world settings.
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `simulation_chunks` | -1 or 0 to 64 | Horizontal radius around each viewer. At -1 the infinite preset follows `render_distance` in cells and other presets follow `stream_radius`. |
+| `detail_chunks` | 0 to 64 | Request full resolution within this distance of the camera. Zero leaves selection to projected size. |
+| `distant_chunks` | 0 to 256 | Search for visual terrain out to this distance or the detail radius, whichever is larger. |
+
+For example, use `set_voxel_ranges` with 1, 3 and 6 to simulate one
+chunk out, request full resolution through three and draw reduced
+terrain through six. Full resolution uses the same cell geometry as
+nearby terrain. The distant lighting approximation still applies.
+The vertical simulation radius stays independent. A movement sweep
+can temporarily request adjacent pages within the page budget.
+
+Use the voxel stream reporter to check loaded simulation pages, pending
+work, visual bytes, full and reduced sections outside the simulation
+window and whether the current selection has hit a budget. A requested
+distance is a search limit. At capacity, a resolution upgrade that
+cannot fit keeps the current valid geometry. An edit invalidates that
+geometry and takes priority over generated terrain.
+
+### Keep moving bodies in range
+
+Assemblies and fragments have separate draws. In a streamed world,
+`member_pixels` sets a minimum projected diameter in logical pixels.
+It defaults to 12. Use 0 to disable the size test or up to 256 to
+hide small bodies earlier. The visual radius still applies.
+
+The estimate uses the rotated grid bounds, the camera's vertical
+field of view and the distance to the near edge of a bounding sphere.
+A hidden body returns at 90% of the radius and 125% of the pixel limit.
+Overlap with the simulation window, a nearby viewer or a pilot keeps a
+body visible. Joined members stay together. Check **hidden bodies** in
+the stream reporter. A hidden draw still has its body and collider.
+
+### Keep builds and excavations
 
 As in Architect, saved and live edits take priority over terrain generation.
 The grid counts block and shape overrides by signed 32³ section, including
@@ -150,6 +192,15 @@ faces before the greedy mesher runs. Lit distant cubes approximate contact
 shadows from the face halo and follow daylight. Glowing blocks retain emission.
 The full light flood and colored sun stay near the player.
 
+Native streamed CPU cubes use a temporary render-only copy when a
+visible section moves between near and distant draws. The group is
+`section/x/y/z`, named with the signed section address. Every material
+in its replacement must be ready before the copy goes away. A second
+edit changes which handles must be ready. Turning away, clearing a
+world or replacing a section with air releases the old copy. See the
+[upload limits](architecture/rendering.md#replacing-plugin-geometry).
+This does not extend collision, actor simulation or fluid ticks.
+
 ### Reproducing the checks
 
 Run `cargo test -p blockloom-voxel --lib lod_far` and
@@ -159,6 +210,14 @@ For seed 7 over 64 generated sections, the reference mesher and the full-detail
 row masks each emitted 68,470 triangles. Two-cell and four-cell samples
 emitted 31,244 and 16,746. These counts exclude the renderer and collision.
 The test prints CPU timings for local profiling. Use a release build for timing.
+
+The [signed dock survey](../plugins/voxel/samples/signed-dock/README.md#check-the-distant-view)
+checks the actual player at a near radius of one section. The Vulkan
+readback test adds a five-update delay before the replacement is submitted.
+
+```sh
+WGPU_BACKEND=vulkan cargo test -p blockloom-runtime --lib readback_has_no_empty_frame -- --ignored
+```
 
 ## Distant tiles in the browser
 

@@ -367,6 +367,18 @@ fn engine_plan_always_offers_a_build_action_or_a_specific_reason() {
             _ => unreachable!(),
         }
     }
+    let player = json!({"status":"ready","kind":"prelinked","version":"0.9.0"});
+    let plan = engine_plan(&engine("current", player.clone(), false), false, "");
+    assert_eq!(plan.action, EngineAction::UpToDate);
+    assert_eq!(
+        plan.kit_summary.as_deref(),
+        Some("Installed player / Blockloom 0.9.0")
+    );
+    let untrusted = engine_plan(&engine("missing", player, true), false, "");
+    assert!(
+        matches!(untrusted.action,EngineAction::Blocked { ref reason,.. } if reason.contains("Trust"))
+    );
+    assert!(!untrusted.warning.unwrap().contains("Build"));
     let source = json!({
         "runtime": "missing",
         "kit": {"status": "ready", "kind": "source"},

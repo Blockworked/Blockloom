@@ -418,6 +418,7 @@ fn water_in_a_carved_channel_splits_and_joins_without_loss() {
     assert_eq!(volume(&m), [(48, 24)]);
 
     // Writing over the cell, or filling the channel, would spill it.
+    let saved = call(&m, "world.save", json!({}));
     assert!(refused(&m, "set", at(json!({"material":"air"}))));
     assert!(refused(&m, "uncarve", at(json!({}))));
     assert!(refused(
@@ -425,6 +426,21 @@ fn water_in_a_carved_channel_splits_and_joins_without_loss() {
         "fill",
         json!({"x1":3,"y1":3,"z1":3,"x2":5,"y2":5,"z2":5,"material":"stone"})
     ));
+    // The sphere guard protects the entire bounding box, including corners.
+    assert!(refused(
+        &m,
+        "sphere",
+        json!({"x":3,"y":3,"z":3,"radius":1,"material":"air"})
+    ));
+    assert!(refused(
+        &m,
+        "break",
+        json!({"x":4.25,"y":6,"z":4.25,"dx":0,"dy":-1,"dz":0,"reach":3})
+    ));
+    assert_eq!(call(&m, "world.save", json!({})), saved);
+    let neighbor = call(&m, "set", json!({"x":4,"y":4,"z":5,"material":"stone"}));
+    assert_eq!(neighbor["changed"], 1);
+    assert_eq!(volume(&m), [(48, 24)]);
     // Draining it first lets the edit through.
     let drained = call(&m, "drain", at(json!({"sx":2,"sy":1,"sz":3})));
     assert_eq!(drained["volume"], 24);
@@ -497,13 +513,46 @@ fn water_flows_between_carved_cells_and_out_into_the_world() {
         "carve",
         in_cell(5, json!({"x0":7,"y0":1,"z0":3,"x1":8,"y1":5,"z1":5})),
     );
-    let mut ran = false;
+    let store = Arc::new(MemoryStore::new());
+    let resumed = module(store);
+    start(&resumed);
+    let save = |m: &NativeModule| call(m, "world.save", json!({}))["state"].clone();
     for _ in 0..40 {
         tick(&m, 1);
-        ran |= call(&m, "get", json!({"x":6,"y":4,"z":4}))["material"] != 0;
+        if call(&m, "get", json!({"x":6,"y":4,"z":4}))["material"] != 0 {
+            break;
+        }
     }
-    assert!(ran, "a stream starts beside the opening");
+    let spill = save(&m);
+    assert_eq!(spill["version"], 8);
+    let outlet = spill["ticks"]["spouts"][0].clone();
+    assert_eq!(outlet[0], json!([6, 4, 4]));
+    assert_eq!(outlet[1][0], 40);
+    let mut bad = spill.clone();
+    for wrong in [
+        json!([]),
+        json!([outlet, outlet]),
+        json!([[[6, 4, 4], [1, 1]]]),
+        json!([[[6, 4, 4], [40, u64::MAX]]]),
+    ] {
+        bad["ticks"]["spouts"] = wrong;
+        assert!(refused(&m, "world.restore", json!({"state":bad})));
+        assert_eq!(save(&m), spill);
+    }
+    let mut wrong_fluid = spill.clone();
+    wrong_fluid["grid"]["carved"][0]["water"][0] = json!(1);
+    assert!(refused(&m, "world.restore", json!({"state":wrong_fluid})));
+    call(&resumed, "world.restore", json!({"state":spill}));
+    assert_eq!(save(&resumed), spill);
+    for _ in 0..40 {
+        tick(&m, 1);
+        tick(&resumed, 1);
+        assert_eq!(save(&m), save(&resumed));
+    }
     tick(&m, 600);
+    tick(&resumed, 600);
+    assert_eq!(save(&m), save(&resumed));
+    assert_eq!(save(&m)["version"], 3);
     assert_eq!(water(&m, 4) + water(&m, 5), 0, "the channels empty");
     assert_eq!(
         call(&m, "ticks", json!({}))["queued"],

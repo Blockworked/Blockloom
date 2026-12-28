@@ -1,0 +1,21 @@
+{
+  "Floor": {
+    "version": 1,
+    "when": {"tags": ["floor_socket"]},
+    "action": "place",
+    "material": "board",
+    "inputs": [{"cell": [-3, 1, 1], "material": "wood"}]
+  },
+  "Roof": {
+    "version": 1,
+    "when": {"tags": ["roof_socket"]},
+    "action": "place",
+    "material": "awning[facing=west]",
+    "inputs": [{"cell": [2, 1, 1], "material": "wood"}]
+  },
+  "Chisel": {
+    "version": 1,
+    "when": {"type": "board", "tags": ["carvable"]},
+    "action": "chip"
+  }
+}

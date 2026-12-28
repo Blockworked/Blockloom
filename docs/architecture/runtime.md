@@ -2,6 +2,15 @@
 
 The Game and scene views, simulation registration, per-frame cost, sound and cinematics. Split out of `CLAUDE.md`; the index there lists every page.
 
+## Project data checks
+
+The native player accepts `--test --check-adapter` for a read-only check
+before Play or Build. It registers only the engine modules linked at build
+time, reads one bounded JSON request on stdin and writes the result to
+stdout. It accepts no library or module paths. The host supplies project
+assets without a project or save store. This runs before world or renderer
+startup. See [Adapter checks](plugins.md).
+
 ## Game view
 
 `Backend::start_embedded` takes an `EmbeddedRuntime` host, and
@@ -113,6 +122,24 @@ anyway.
 
 `BLOCKLOOM_RUNTIME=process` forces the child process and MJPEG preview on
 Linux and Windows too. macOS has no embedded world yet.
+
+A normal player exit runs `plugins::end_on_exit` in Bevy's
+`OnAppExitSystems` after presentation and profiling. Closing the last
+window or ending a timed run calls `world.stop` on any remaining modules.
+This gives persistent worlds their final poses even between autosaves.
+An editor Stop that already unloaded them leaves no second run to save.
+
+The local runtime keeps the first plugin host error during startup,
+scene restart or module reload. `overlay::update_status` shows it in the
+game view and standalone window, including the suggested fix at the end
+of long messages. If a failed start returns an ABI code, its own
+immediately preceding SDK error provides the detail.
+Ordinary log entries and gameplay effects stay out of
+this overlay. Successful startup or stopping clears it. The headless
+runtime still uses the log.
+
+For a frame-by-frame comparison of the camera, character and streamed
+meshes, use the [optional mesh trace](rendering.md#gpu-measurement).
 
 ## Scene view
 
@@ -268,6 +295,33 @@ before it, so it takes no `Engine` at all.
 default), a named actor or a point, so a world with no camera blends the same
 atmosphere for `sample_atmosphere`.
 
+### Walking on voxel ground
+
+In `world/effects.rs`, `NavigateTo` uses the optional VOXEL
+`walk_step` query. A route gives the next standing position. A blocked
+answer holds position, including under crowd separation, until a safe
+step is available. A missing provider or an actor off voxel ground
+keeps level navigation and its direct fallback. Goals and steering
+remain in the runtime.
+VOXEL sends scoped changes through its plugin event. The generic
+`nav_dirty` request remains available to plugins that need a full
+rebake of the level's static actors.
+
+## Dedicated native host
+
+`lan/native/dedicated.rs` loads a local game with the exported player's
+`--dedicated` entry point. It uses the boot scene, the fixed-step server
+app and the existing LAN protocol. The host starts with no window, audio
+output or render device. The CPU mesh system still supplies Rapier bodies
+and fixed installation receipts. Plugin streaming runs in Last with
+physics queries in scope. A bind, plugin, section or shutdown error
+reaches the server process. See [LAN hosting](../multiplayer-lan.md#host-an-exported-game-without-a-window).
+
+The host assigns a new generation on each guest admission. Input edges
+belong to that assignment. At a disconnect the next sample clears held
+actions and the plugin can revoke seats even if the player number was
+reassigned before the next fixed step.
+
 ## Integrated server
 
 `blockloom-runtime/src/server.rs`. Plan 2's Phase M moves every game onto
@@ -370,6 +424,16 @@ uses slerp and scale blends linearly. Late samples allow up to six ticks of
 linear and angular extrapolation. The link leaves the reliable poses intact
 for the predicted player's rewind. Only snapshots set visibility and the
 roster. Changing scene epoch or losing the link drops the histories.
+
+Plugin regions take a separate path in a playable guest. After scene
+changes, `take_ticks` asks the link for the current plugin update before
+prediction. `plugins/replica.rs` waits for complete records and opens
+only the matching local modules in preview mode. Their project and
+save stores are read-only. The runtime keeps presentation hooks, meshes
+and pose changes. It suppresses simulation hooks, jobs, actor events,
+joints and pilot effects. Dynamic meshes follow the host as kinematic
+bodies. Region updates currently arrive every six host ticks. They do
+not populate actor pose histories.
 
 For a moving floor the host derives missing velocities from the last
 published pose. The guest records the supporting actor's playback interval

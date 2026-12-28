@@ -1,5 +1,5 @@
 //! Host declared text, resource forms and command buttons without loading plugin UI code.
-use super::{Page, Plugins, Request, frame, records, rows, text, view::heading};
+use super::{Page, Plugins, Request, frame, preview, records, rows, text, view::heading};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
@@ -14,6 +14,7 @@ const MAX_PICTURE_EDGE: u64 = 1024;
 
 /// A picture a command answered with, drawn under its Run button.
 pub(super) struct Picture {
+    pub(super) caption: Option<String>,
     image: Arc<RenderImage>,
     width: u32,
     height: u32,
@@ -27,11 +28,27 @@ pub(super) fn picture(answer: &Value) -> Result<Option<Picture>, String> {
     };
     let bad = "The command answered with a picture the editor can't draw.";
     let frame = image::RgbaImage::from_raw(width, height, bgra).ok_or(bad)?;
+    let frame = if answer["picture"]["sampling"] == "nearest" {
+        cell_image(frame)
+    } else {
+        frame
+    };
     Ok(Some(Picture {
+        caption: None,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(frame)])),
         width,
         height,
     }))
+}
+
+// GPUI filters enlarged images. Repeat each cell at an integer scale before fitting the panel.
+fn cell_image(frame: image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = frame.dimensions();
+    let scale = MAX_PICTURE_EDGE as u32 / w.max(h);
+    if scale < 2 {
+        return frame;
+    }
+    image::imageops::resize(&frame, w * scale, h * scale, image::imageops::Nearest)
 }
 
 /// A picture's size and its pixels as GPUI takes them, in BGRA.
@@ -92,13 +109,22 @@ fn command_form(state: &Value, panel: &Value, index: usize) -> Option<PropertyFo
     Some(PropertyForm::new(fields, args))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Restore {
+    Undo,
+    Discard,
+}
+
 #[derive(Debug)]
 pub(super) struct Call {
     panel: Value,
     index: usize,
     args: Value,
+    pub(super) apply: Option<Value>,
     /// Another command of the same plugin, run for this item's board.
     command: Option<String>,
+    scope: Option<Box<preview::Scope>>,
+    pub(super) restore: Option<Restore>,
 }
 
 impl Call {
@@ -107,7 +133,10 @@ impl Call {
             panel: panel.clone(),
             index,
             args,
+            apply: None,
             command: None,
+            scope: None,
+            restore: None,
         }
     }
 
@@ -125,6 +154,26 @@ impl Call {
         self.command.is_some()
     }
 
+    pub(super) fn inherits_draft(&self) -> bool {
+        !self.is_edit() && !preview::paired(&self.panel, self.index)
+    }
+
+    pub(super) fn board_preview(&self) -> Option<usize> {
+        preview::preview_for(&self.panel, self.index)
+    }
+
+    pub(super) fn source<'a>(&self, value: &'a Value) -> Result<Option<&'a str>, String> {
+        preview::source(&self.args, value)
+    }
+
+    pub(super) fn caption(&self, token: u64, answer: &Value) -> Result<Option<String>, String> {
+        if preview::board_for(&self.panel, self.index).is_none() {
+            return Ok(None);
+        }
+        let revision = self.scope.as_ref().and_then(|s| s.draft.as_ref());
+        preview::caption(token, &self.args, answer, revision).map(Some)
+    }
+
     pub(super) fn origin(&self) -> (Value, usize) {
         (self.panel.clone(), self.index)
     }
@@ -139,6 +188,10 @@ impl Call {
 
     pub(super) fn current(&self, state: &Value) -> bool {
         state["running"] != true
+            && self
+                .scope
+                .as_ref()
+                .is_none_or(|s| s.project == std::path::Path::new(text(&state["project_path"])))
             && state["paused"] != true
             && rows(&state["plugins"]["panels"]).contains(&self.panel)
             && command_form(state, &self.panel, self.index).is_some()
@@ -149,11 +202,44 @@ impl Call {
             Some(command) => format!("{}/{command}", text(&self.panel["plugin"])),
             None => self.name(),
         };
+        if let Some(expected) = &self.apply {
+            return (
+                "plugin_apply_output",
+                json!({"command":name,"args":self.args,"expected":expected}),
+            );
+        }
         ("plugin_call", json!({"command": name, "args": self.args}))
     }
 }
 
+struct Offer {
+    summary: String,
+    review: Value,
+    picture: Option<Picture>,
+}
+
+// Keep the confirmation beside the picture when the form can fit both.
+fn review_size(available: f32, width: u32, height: u32) -> (bool, f32, f32) {
+    let paired = available >= 400.;
+    let max = if paired { available * 0.4 } else { available };
+    let edge = max.min((width.max(height) as f32 * 2.).clamp(144., 240.));
+    let scale = edge / width.max(height) as f32;
+    (
+        paired,
+        (width as f32 * scale).max(1.),
+        (height as f32 * scale).max(1.),
+    )
+}
+
+fn output(panel: &Value, j: usize) -> bool {
+    let command = text(&panel["panel"]["items"][j]["command"]);
+    panel["commands"][command]["editor_output"].is_object()
+}
+
 struct Draft {
+    version: u64,
+    latest: u64,
+    offer: Option<Offer>,
     view: Entity<StitchPropertyForm>,
     _edits: Subscription,
 }
@@ -166,18 +252,92 @@ pub(super) struct Panels {
     pub(super) definitions: Vec<Value>,
     pub(super) playing: bool,
     /// The last picture each `plugin/command` answered with.
-    pub(super) pictures: HashMap<String, Picture>,
+    pictures: HashMap<String, Picture>,
     /// The last node board each `plugin/command` answered with.
     pub(super) boards: HashMap<String, super::board::BoardState>,
     pub(super) graphs: super::graphs::Graphs,
+    pub(super) solids: HashMap<(usize, usize), super::solids::Slot>,
 }
 
 impl Panels {
+    pub(super) fn scroll_scale(&self) -> f64 {
+        // A pending preview or review can collapse the list mid-glide. Scroll these forms directly.
+        if self.definitions.get(self.selected).is_some_and(|panel| {
+            (0..items(panel).len())
+                .any(|i| output(panel, i) || preview::board_for(panel, i).is_some())
+        }) {
+            0.
+        } else {
+            1.
+        }
+    }
+
+    pub(super) fn answered(
+        &mut self,
+        call: &Call,
+        token: u64,
+        answer: &Value,
+    ) -> Result<(), String> {
+        let mut picture = picture(answer)?;
+        if let Some(image) = &mut picture {
+            image.caption = call.caption(token, answer)?;
+        }
+        if output(&call.panel, call.index) {
+            // Repeated controls must each show the picture that belongs to their own review.
+            if let Some(scope) = &call.scope
+                && let Some(form) = self.drafts.get_mut(&(scope.panel, call.index))
+            {
+                form.offer = Some(Offer {
+                    summary: text(&answer["summary"]).to_owned(),
+                    review: answer["review"].clone(),
+                    picture,
+                });
+            }
+        } else if let Some(image) = picture {
+            self.pictures.insert(call.name(), image);
+        } else {
+            self.pictures.remove(&call.name());
+        }
+        Ok(())
+    }
+
+    pub(super) fn submitted(&mut self, call: &Call, token: u64) {
+        if let Some(scope) = &call.scope
+            && let Some(draft) = self.drafts.get_mut(&(scope.panel, call.index))
+        {
+            draft.latest = token;
+            draft.offer = None;
+            self.pictures.remove(&call.name());
+        }
+    }
+
+    pub(super) fn accepts(&self, call: &Call, token: u64, folder: &std::path::Path) -> bool {
+        let Some(scope) = &call.scope else {
+            return true;
+        };
+        let Some(form) = self.drafts.get(&(scope.panel, call.index)) else {
+            return false;
+        };
+        !self.playing
+            && self.selected == scope.panel
+            && self.definitions.get(scope.panel) == Some(&call.panel)
+            && scope.matches(folder, form.version, form.latest, token, |rev| {
+                self.boards
+                    .get(&rev.board)
+                    .is_some_and(|board| board.matches(rev))
+            })
+    }
+
     pub(super) fn views(&self) -> impl Iterator<Item = &Entity<StitchPropertyForm>> {
         self.drafts
             .values()
             .map(|draft| &draft.view)
             .chain(self.boards.values().flat_map(|b| b.values()))
+            .chain(self.graphs.values().filter_map(|slot| match slot {
+                super::graphs::Slot::Ready(graph) => graph.params.as_ref(),
+                super::graphs::Slot::Broken(_) => None,
+            }))
+            .chain(self.solids.values().filter_map(super::solids::Slot::form))
     }
 
     /// An unsaved draft on a board of `plugin` other than `own`'s, which a
@@ -237,8 +397,22 @@ impl Plugins {
                         self.records.width - 28.,
                     )
                 });
-                let edits = cx.subscribe(&view, |_, source, event: &PropertyEvent, cx| {
+                let edits = cx.subscribe(&view, |this, source, event: &PropertyEvent, cx| {
                     let PropertyEvent::Changed(after) = event;
+                    // Leaving a vector field can commit an unchanged coordinate.
+                    if source.read(cx).form.value == *after {
+                        return;
+                    }
+                    if let Some(form) = this
+                        .panels
+                        .drafts
+                        .values_mut()
+                        .find(|form| form.view == source)
+                    {
+                        form.version = preview::next_version();
+                        form.offer = None;
+                        cx.notify();
+                    }
                     source.update(cx, |view, cx| {
                         view.form.value = after.clone();
                         cx.notify();
@@ -247,6 +421,9 @@ impl Plugins {
                 panels.drafts.insert(
                     (i, j),
                     Draft {
+                        version: preview::next_version(),
+                        latest: 0,
+                        offer: None,
                         view,
                         _edits: edits,
                     },
@@ -260,10 +437,36 @@ impl Plugins {
             .unwrap_or(0);
         panels.definitions = definitions.to_vec();
         self.load_graphs(cx);
+        self.load_solids(state, cx);
         cx.notify();
     }
 
     fn run_panel(&mut self, i: usize, j: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_form(i, j, None, None, window, cx);
+    }
+
+    pub(super) fn preview_draft(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.panels.boards.get(key) else {
+            return;
+        };
+        let i = self.panels.selected;
+        let Some(panel) = self.panels.definitions.get(i) else {
+            return;
+        };
+        if let Some((j, rev)) = board.preview(key, panel) {
+            self.run_form(i, j, Some(rev), None, window, cx);
+        }
+    }
+
+    fn run_form(
+        &mut self,
+        i: usize,
+        j: usize,
+        revision: Option<preview::Revision>,
+        apply: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.flush_graphs(cx);
         let Some(draft) = self.panels.drafts.get(&(i, j)) else {
             return;
@@ -293,23 +496,104 @@ impl Plugins {
                     cx.notify();
                     return;
                 }
-                let mut args = form.read(cx).form.value.clone();
-                let own = format!(
-                    "{}/{}",
-                    text(&panel["plugin"]),
-                    text(&items(panel)[j]["command"])
-                );
-                // An empty draft box runs on the board's unsaved draft.
-                if args["text"] == ""
-                    && let Some(draft) = this.panels.draft_of(text(&panel["plugin"]), &own)
-                {
-                    args["text"] = draft.into();
+                let mut call = Call::new(panel, j, form.read(cx).form.value.clone());
+                if let Some(expected) = apply {
+                    let offer = panels.drafts[&(i, j)].offer.as_ref();
+                    if !offer.is_some_and(|o| o.review == expected) {
+                        this.message.clear();
+                        this.error = "Inputs changed: preview again before applying.".into();
+                        cx.notify();
+                        return;
+                    }
+                    call.apply = Some(expected);
                 }
-                let call = Call::new(panel, j, args);
+                if call.board_preview().is_some()
+                    && let Some(board) = panels.boards.get(&call.name())
+                    && let Some(file) = board.unsaved_file()
+                {
+                    this.message.clear();
+                    this.error = format!(
+                        "Unsaved changes to {file}: save or discard the draft before opening a graph."
+                    );
+                    cx.notify();
+                    return;
+                }
+                if let Some(rev) = &revision {
+                    let Some(board) = panels.boards.get(&rev.board).filter(|board| board.matches(rev))
+                    else {
+                        return;
+                    };
+                    call.args["file"] = rev.file.clone().into();
+                    call.args["text"] = board.draft.clone().into();
+                } else if call.inherits_draft()
+                    && call.args["text"] == ""
+                    && let Some(draft) = panels.draft_of(text(&panel["plugin"]), &call.name())
+                {
+                    call.args["text"] = draft.into();
+                }
+                if preview::paired(panel, j) || output(panel, j) {
+                    call.scope = Some(Box::new(preview::Scope {
+                        project: this.folder.clone(),
+                        panel: i,
+                        form: panels.drafts[&(i, j)].version,
+                        draft: revision,
+                    }));
+                }
                 this.start(Request::Panel(call), cx);
             });
         });
         cx.notify();
+    }
+
+    fn review_view(
+        &self,
+        offer: &Offer,
+        create: bool,
+        i: usize,
+        j: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut row = div().flex().flex_none().gap_2();
+        let mut info = div().flex().flex_col().flex_1().min_w_0().gap_1();
+        if let Some(picture) = &offer.picture {
+            let (paired, width, height) = review_size(
+                (self.records.width - 28.).max(64.) as f32,
+                picture.width,
+                picture.height,
+            );
+            row = row.when(!paired, |r| r.flex_col()).child(
+                img(picture.image.clone())
+                    .object_fit(ObjectFit::Contain)
+                    .flex_none()
+                    .w(px(width))
+                    .h(px(height)),
+            );
+            info = info.when_some(picture.caption.clone(), |r, label| {
+                r.child(self.note(label, false))
+            });
+        }
+        info = info.child(self.note(offer.summary.clone(), false));
+        if offer.review.is_object() {
+            let review = offer.review.clone();
+            let target = text(&review["target"]);
+            let (caption, button) = if create {
+                (target.to_owned(), "Create file")
+            } else {
+                (format!("{} to {target}", text(&review["label"])), "Apply")
+            };
+            info = info
+                .child(self.note(caption, false))
+                .child(
+                    div()
+                        .flex()
+                        .child(frame::button(&self.kit, button, true).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.run_form(i, j, None, Some(review.clone()), window, cx);
+                            },
+                        ))),
+                );
+        }
+        row.child(info)
     }
 
     pub(super) fn panels_view(
@@ -497,11 +781,14 @@ impl Plugins {
                                 ))
                             }
                         }
+                        "asset" => row.w_full().child(self.solid_view((i, j), cx)),
                         "graph" => row
                             .when(column.is_none(), |row| row.w_full())
                             .child(self.graph_view((i, j), text(&item["resource"]).to_owned(), cx)),
                         "command" if panels.drafts.contains_key(&(i, j)) => {
                             let form = &panels.drafts[&(i, j)].view;
+                            let proposal = output(panel, j);
+                            let offer = panels.drafts[&(i, j)].offer.as_ref();
                             let name = text(&item["command"]);
                             let label = item["label"]
                                 .as_str()
@@ -528,11 +815,18 @@ impl Plugins {
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(frame::button(kit, "Run", true).on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.run_panel(i, j, window, cx)
-                                            }),
-                                        ))
+                                        .child(
+                                            frame::button(
+                                                kit,
+                                                if proposal { "Preview" } else { "Run" },
+                                                true,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.run_panel(i, j, window, cx)
+                                                }),
+                                            ),
+                                        )
                                         .child(
                                             div()
                                                 .flex_1()
@@ -541,13 +835,20 @@ impl Plugins {
                                         ),
                                 )
                                 .when_some(
-                                    panels.pictures.get(&format!("{owner}/{name}")),
+                                    if proposal {
+                                        None
+                                    } else {
+                                        panels.pictures.get(&format!("{owner}/{name}"))
+                                    },
                                     |row, picture| {
                                         // As wide as the form, and never taller than wide.
                                         let width = (self.records.width - 28.).max(64.) as f32;
                                         let height =
                                             width * picture.height as f32 / picture.width as f32;
-                                        row.child(
+                                        row.when_some(picture.caption.clone(), |row, label| {
+                                            row.child(self.note(label, false))
+                                        })
+                                        .child(
                                             img(picture.image.clone())
                                                 .object_fit(ObjectFit::Contain)
                                                 .w(px(width))
@@ -555,6 +856,11 @@ impl Plugins {
                                         )
                                     },
                                 )
+                                .when_some(offer, |row, offer| {
+                                    let create = panel["commands"][name]["editor_output"]["kind"]
+                                        == "create_text";
+                                    row.child(self.review_view(offer, create, i, j, cx))
+                                })
                                 .when_some(
                                     self.board_view(format!("{owner}/{name}"), cx),
                                     |row, board| row.child(board),
@@ -575,8 +881,23 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, bgra, command_form};
+    use super::{Call, bgra, cell_image, command_form};
     use serde_json::json;
+
+    #[test]
+    fn a_cell_picture_keeps_crisp_boundaries_at_an_integer_scale() {
+        let mut input = image::RgbaImage::new(3, 2);
+        for (x, y, pixel) in input.enumerate_pixels_mut() {
+            *pixel = image::Rgba([x as u8, y as u8, 0, 255]);
+        }
+        let frame = cell_image(input);
+        assert_eq!(frame.dimensions(), (1023, 682));
+        for (x, y, pixel) in frame.enumerate_pixels() {
+            assert_eq!(pixel.0, [(x / 341) as u8, (y / 341) as u8, 0, 255]);
+        }
+        let tall = image::RgbaImage::new(1, 513);
+        assert_eq!(cell_image(tall).dimensions(), (1, 513));
+    }
 
     #[test]
     fn a_command_answer_can_carry_a_picture_to_draw() {
@@ -596,6 +917,70 @@ mod tests {
         ] {
             assert!(bgra(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_graph_answer_can_resize_the_form_without_resuming_a_stale_scroll() {
+        let panel = json!({"panel":{"items":[
+            {"command":"sample","preview_of":"graph"}, {"command":"graph"}
+        ]}});
+        let mut forms = super::Panels {
+            definitions: vec![panel, json!({"panel":{"items":[{"command":"other"}]}})],
+            ..Default::default()
+        };
+        assert_eq!(forms.scroll_scale(), 0.);
+        forms.selected = 1;
+        assert_eq!(forms.scroll_scale(), 1.);
+    }
+
+    #[test]
+    fn applying_a_review_sends_only_the_original_arguments_and_receipt() {
+        let panel = json!({"plugin":"org.example.tools","panel":{"items":[
+            {"kind":"command","command":"sketch"},{"kind":"command","command":"read"}
+        ]},"commands":{"sketch":{"args":[{"type":"text","name":"name","default":"gate"}],
+            "editor_output":{"kind":"create_text","folder":"stamps","extension":"blockstamp"}},
+            "read":{"args":[]}}});
+        assert!(super::output(&panel, 0));
+        assert!(!super::output(&panel, 1));
+        let mut forms = super::Panels {
+            definitions: vec![panel.clone(), json!({"panel":{"items":[]}})],
+            ..Default::default()
+        };
+        assert_eq!(forms.scroll_scale(), 0.);
+        forms.selected = 1;
+        assert_eq!(forms.scroll_scale(), 1.);
+        let mut state = json!({"project_path":"/project","plugins":{"panels":[panel]}});
+        let mut call = Call::new(&panel, 0, json!({"name":"gate"}));
+        assert_eq!(call.command().0, "plugin_call");
+        let review = json!({"target":"assets/stamps/gate.blockstamp","revision":"a1"});
+        call.apply = Some(review.clone());
+        call.scope = Some(Box::new(super::preview::Scope {
+            project: "/project".into(),
+            panel: 0,
+            form: 1,
+            draft: None,
+        }));
+        assert_eq!(
+            call.command(),
+            (
+                "plugin_apply_output",
+                json!({"command":"org.example.tools/sketch","args":{"name":"gate"},"expected":review})
+            )
+        );
+        assert!(call.current(&state));
+        state["project_path"] = json!("/another");
+        assert!(!call.current(&state));
+        state["project_path"] = json!("/project");
+        state["running"] = json!(true);
+        assert!(!call.current(&state));
+    }
+
+    #[test]
+    fn a_review_keeps_a_readable_picture_and_room_for_confirmation() {
+        assert_eq!(super::review_size(596., 80, 80), (true, 160., 160.));
+        assert_eq!(super::review_size(240., 4, 1024), (false, 1., 240.));
+        assert_eq!(super::review_size(400., 512, 256), (true, 160., 80.));
+        assert_eq!(super::review_size(110., 32, 32), (false, 110., 110.));
     }
 
     #[test]

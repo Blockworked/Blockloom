@@ -81,7 +81,14 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     #[cfg(feature = "plugins")]
     app.init_resource::<crate::plugin_meshes::PluginMeshes>()
         .init_resource::<crate::plugin_joints::PluginJoints>()
-        .init_resource::<crate::pilot::PluginPilots>();
+        .init_resource::<crate::pilot::PluginPilots>()
+        .add_systems(
+            Last,
+            plugins::end_on_exit
+                .in_set(bevy::app::OnAppExitSystems)
+                .after(crate::performance::publish_update_split)
+                .after(crate::profile::sample),
+        );
     crate::module::register(app);
     crate::workbench::register_simulation(app);
     crate::encounters::register_simulation(app);
@@ -998,11 +1005,30 @@ mod tests {
         }])
         .unwrap();
         crate::plugins::install(&mut app.world_mut().non_send_mut::<Engine>(), world);
-        let edit = |app: &App, op: &str, args: serde_json::Value| {
-            crate::plugins::query_for_test(app.world().non_send::<Engine>(), ID, op, &args);
+        let edit = |app: &mut App, op: &str, args: serde_json::Value| {
+            use blockloom_plugin_host::world::{Effect, Outcome};
+            let outcomes = crate::plugins::act_for_test(
+                &mut app.world_mut().non_send_mut::<Engine>(),
+                ID,
+                op,
+                args,
+            );
+            for event in outcomes {
+                assert!(
+                    !matches!(
+                        event,
+                        Outcome::Error { .. }
+                            | Outcome::Effect {
+                                effect: Effect::Error { .. },
+                                ..
+                            }
+                    ),
+                    "{op}: {event:?}"
+                );
+            }
         };
         edit(
-            &app,
+            &mut app,
             "sphere",
             json!({"x":30,"y":12,"z":30,"radius":6,"material":"air"}),
         );
@@ -1071,7 +1097,7 @@ mod tests {
         assert!(names(&view).iter().any(|n| n.starts_with("chunk/")));
         // So does an edit made while the guest watches, glowing faces included.
         edit(
-            &app,
+            &mut app,
             "fill",
             json!({"x1":0,"y1":22,"z1":0,"x2":63,"y2":22,"z2":63,"material":"glow"}),
         );

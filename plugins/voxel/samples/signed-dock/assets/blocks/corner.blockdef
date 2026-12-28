@@ -1,0 +1,17 @@
+{
+  "name": "corner",
+  "id": 40,
+  "color": "#ce8550",
+  "properties": { "facing": ["south", "west", "north", "east"] },
+  "model": {
+    "kind": "solid_v1",
+    "id": "dock:corner",
+    "revision": 1,
+    "facing_property": "facing",
+    "boxes": [
+      [[0, 0, 0], [1, 0.25, 1]],
+      [[0, 0.25, 0.75], [1, 1, 1]],
+      [[0, 0.25, 0], [0.25, 1, 0.75]]
+    ]
+  }
+}

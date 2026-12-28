@@ -13,8 +13,12 @@
 //! into that list by the editor, so the portable module only ever parses
 //! the inline text.
 
+pub use crate::block_names::BlockType;
+use crate::block_names::{self, plain_word};
 use blockloom_plugin_sdk::Value;
 use std::collections::BTreeMap;
+mod variation;
+pub use variation::Variation;
 
 /// A custom model for one block.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +27,7 @@ pub enum BlockModel {
     Cube,
     /// One of the shaped cells (`slab`, `stair north`, ...).
     Shape(crate::grid::Shape),
+    Solid(crate::solid::Binding),
     /// Raw triangles in a unit cell (0..1 per axis), with normals and
     /// optional uvs (one per vertex; planar x/y when absent).
     Mesh {
@@ -66,6 +71,10 @@ pub struct BlockDef {
     pub entity: Option<EntityDef>,
     /// Face textures picked by which neighbours join each face.
     pub appearance: Option<Appearance>,
+    /// Independent, isotropic art chosen at each cell from the world seed.
+    pub texture_variation: Option<Variation>,
+    /// Measure slanted solid faces along the surface instead of the grid axes.
+    pub surface_uv: bool,
     /// Linear color a see-through block tints sunlight with; light levels
     /// stay as they are, so this is only a look.
     pub transmit: Option<[f32; 3]>,
@@ -112,11 +121,22 @@ pub struct Looks {
     /// top, 2 bottom, 4 side).
     by_id: BTreeMap<crate::grid::Block, (Connect, u32, u8)>,
     types: BTreeMap<crate::grid::Block, u32>,
+    seed: u32,
+    varied: BTreeMap<crate::grid::Block, variation::Rule>,
 }
 
 impl Looks {
     pub fn is_empty(&self) -> bool {
-        self.by_id.is_empty()
+        self.by_id.is_empty() && self.varied.is_empty()
+    }
+
+    pub(crate) fn variation(
+        &self,
+        id: crate::grid::Block,
+        cell: [i32; 3],
+        face: &str,
+    ) -> Option<u8> {
+        Some(self.varied.get(&id)?.key(self.seed, cell, face))
     }
 
     /// The rule for one block's face, if it has a look there.
@@ -222,55 +242,6 @@ impl Layer {
     }
 }
 
-/// A block type's states: its first id, properties and default state.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BlockType {
-    pub name: String,
-    pub base: crate::grid::Block,
-    pub properties: Vec<(String, Vec<String>)>,
-    pub default: crate::grid::Block,
-}
-
-impl BlockType {
-    pub fn states(&self) -> usize {
-        self.properties.iter().map(|(_, v)| v.len()).product()
-    }
-
-    /// The id for a state: given values, the default's for the rest.
-    pub fn id_for(&self, values: &[(String, String)]) -> Result<crate::grid::Block, String> {
-        let mut index = 0usize;
-        let defaults = self.values_of(self.default);
-        for (k, (prop, options)) in self.properties.iter().enumerate() {
-            let value = match values.iter().find(|(p, _)| p == prop) {
-                Some((_, v)) => v.as_str(),
-                None => defaults[k].1.as_str(),
-            };
-            let at = options
-                .iter()
-                .position(|o| o == value)
-                .ok_or_else(|| format!("{} has no {prop}={value}", self.name))?;
-            index = index * options.len() + at;
-        }
-        if let Some((p, _)) = values
-            .iter()
-            .find(|(p, _)| !self.properties.iter().any(|(q, _)| q == p))
-        {
-            return Err(format!("{} has no property {p}", self.name));
-        }
-        Ok(self.base + index as crate::grid::Block)
-    }
-
-    pub fn values_of(&self, id: crate::grid::Block) -> Vec<(String, String)> {
-        let mut index = usize::from(id - self.base);
-        let mut out = vec![(String::new(), String::new()); self.properties.len()];
-        for (k, (prop, options)) in self.properties.iter().enumerate().rev() {
-            out[k] = (prop.clone(), options[index % options.len()].clone());
-            index /= options.len();
-        }
-        out
-    }
-}
-
 /// `name[a=b,c=d]` for a state, the bare name for no properties.
 pub fn state_name(name: &str, values: &[(String, String)]) -> String {
     if values.is_empty() {
@@ -315,22 +286,42 @@ pub struct Registry {
     pub pack: crate::pack::Pack,
     by_id: BTreeMap<crate::grid::Block, BlockDef>,
     types: BTreeMap<String, BlockType>,
+    inventory_limits: BTreeMap<String, BTreeMap<usize, u32>>,
 }
 
 impl Registry {
+    // Check the meaning of saved numeric states while allowing visual changes.
+    pub(crate) fn check_bindings(&self, saved: &Self) -> Result<(), String> {
+        for old in saved.defs() {
+            if !self.get(old.id).is_some_and(|new| {
+                new.type_name == old.type_name
+                    && new.state == old.state
+                    && new.fluid.is_some() == old.fluid.is_some()
+                    && new.entity == old.entity
+                    && new.model == old.model
+            }) {
+                return Err(format!(
+                    "Block {} ({}) has changed: restore its saved ID, state, model and inventory",
+                    old.name, old.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn local_textures(&mut self, host: &crate::Host) {
         self.pack = crate::pack::Pack::load(host);
         for def in self.by_id.values_mut() {
             if let Some(textures) = self.pack.textures(&def.name) {
                 def.textures = textures;
+                def.texture_variation = None;
             }
         }
     }
 
     /// Built-in blocks, matching the palette order.
     pub fn built_ins() -> Vec<BlockDef> {
-        let names = ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"];
-        names
+        block_names::BUILT_INS
             .iter()
             .enumerate()
             .map(|(i, name)| BlockDef {
@@ -353,6 +344,8 @@ impl Registry {
                 random: Vec::new(),
                 entity: None,
                 appearance: None,
+                texture_variation: None,
+                surface_uv: false,
                 transmit: None,
                 embed: None,
             })
@@ -366,8 +359,10 @@ impl Registry {
             reg.by_id.insert(def.id, def);
         }
         let mut defined = std::collections::BTreeSet::new();
+        let mut catalog = crate::solid::Catalog::default();
         for (n, line) in defs.iter().enumerate() {
-            let (states, ty) = parse_one(line).map_err(|why| format!("block {}: {why}", n + 1))?;
+            let (states, ty) =
+                parse_one(line, &mut catalog).map_err(|why| format!("block {}: {why}", n + 1))?;
             if reg.types.contains_key(&states[0].type_name) {
                 return Err(format!(
                     "block {}: name {} is taken",
@@ -388,7 +383,13 @@ impl Registry {
                     states[0].type_name
                 ));
             }
-            for def in states {
+            for mut def in states {
+                if let Some(rule) = &def.texture_variation {
+                    rule.check(&def)
+                        .map_err(|why| format!("block {}: {why}", n + 1))?;
+                }
+                crate::solid::Binding::resolve(&mut def)
+                    .map_err(|why| format!("block {}: {why}", n + 1))?;
                 if def.id == 0 {
                     return Err(format!("block {}: id 0 is air", n + 1));
                 }
@@ -402,11 +403,41 @@ impl Registry {
                 reg.types.insert(ty.name.clone(), ty);
             }
         }
+        for def in reg.by_id.values().filter_map(|b| b.entity.as_ref()) {
+            let n = reg
+                .inventory_limits
+                .entry(def.kind.clone())
+                .or_default()
+                .entry(def.slots)
+                .or_default();
+            *n = (*n).max(def.stack);
+        }
         Ok(reg)
+    }
+
+    // Same-kind replacements retain their original slot count.
+    pub(crate) fn inventory_limit(&self, kind: &str, slots: usize) -> Option<u32> {
+        self.inventory_limits.get(kind)?.get(&slots).copied()
     }
 
     pub fn get(&self, id: crate::grid::Block) -> Option<&BlockDef> {
         self.by_id.get(&id)
+    }
+
+    /// One entry per final definition, using the default state ID for families.
+    pub fn name_warnings(&self) -> Vec<String> {
+        block_names::warnings(
+            self.by_id
+                .values()
+                .filter(|b| b.name == b.type_name)
+                .map(|b| {
+                    (
+                        b.type_name.as_str(),
+                        b.id,
+                        self.types.contains_key(&b.type_name),
+                    )
+                }),
+        )
     }
 
     /// A block's id by name, or a state's by `name[prop=value,...]`.
@@ -461,6 +492,7 @@ impl Registry {
                 d.textures
                     .values()
                     .chain(d.appearance.iter().flat_map(|a| &a.tiles))
+                    .chain(d.texture_variation.iter().flat_map(|a| &a.tiles))
             })
             .collect();
         set.into_iter().cloned().collect()
@@ -477,7 +509,14 @@ impl Registry {
 
     /// The blocks with an appearance, for the mesher.
     pub fn looks(&self) -> Looks {
-        let mut looks = Looks::default();
+        self.looks_at(0)
+    }
+
+    pub(crate) fn looks_at(&self, seed: i64) -> Looks {
+        let mut looks = Looks {
+            seed: crate::worldgen::seed32(seed),
+            ..Default::default()
+        };
         let kinds: BTreeMap<&str, u32> = self
             .types
             .keys()
@@ -488,6 +527,9 @@ impl Registry {
             .zip(0..)
             .collect();
         for def in self.by_id.values() {
+            if let Some(rule) = &def.texture_variation {
+                looks.varied.insert(def.id, rule.rule());
+            }
             let Some(look) = &def.appearance else {
                 continue;
             };
@@ -531,26 +573,12 @@ impl Registry {
     }
 }
 
-const MAX_PROPERTIES: usize = 8;
-const MAX_VALUES: usize = 32;
-const MAX_STATES: usize = 4096;
-
-fn plain_word(text: &str, what: &str) -> Result<String, String> {
-    if text.is_empty()
-        || text.len() > 32
-        || !text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err(format!(
-            "{what} {text:?} needs 1 to 32 letters, digits, _ or -"
-        ));
-    }
-    Ok(text.to_string())
-}
-
 /// What a definition (or a variant over it) says about looks.
-fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
+fn parse_look(
+    v: &Value,
+    def: &mut BlockDef,
+    catalog: &mut crate::solid::Catalog,
+) -> Result<(), String> {
     if let Some(color) = v.get("color").and_then(Value::as_str) {
         if !color.is_empty() {
             crate::palette::linear(color)?;
@@ -582,8 +610,21 @@ fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
     if let Some(look) = v.get("appearance").filter(|a| !a.is_null()) {
         def.appearance = Some(parse_appearance(look)?);
     }
+    if let Some(projection) = v.get("texture_projection") {
+        def.surface_uv = match projection.as_str() {
+            Some("axis") => false,
+            Some("surface") => true,
+            _ => return Err("Invalid texture_projection: choose axis or surface".into()),
+        };
+    }
+    if let Some(rule) = v.get("texture_variation") {
+        def.texture_variation = blockloom_plugin_sdk::serde_json::from_value(rule.clone())
+            .map_err(|why| {
+                format!("Invalid texture_variation ({why}): use faces, turns and tiles")
+            })?;
+    }
     if v.get("model").is_some_and(|m| !m.is_null()) {
-        def.model = parse_model(v)?;
+        def.model = parse_model(v, catalog)?;
     }
     if let Some(light) = v.get("light").filter(|l| !l.is_null()) {
         match light.as_u64() {
@@ -768,29 +809,12 @@ fn parse_rule(rule: &Value) -> Result<RandomRule, String> {
     })
 }
 
-fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
+fn parse_one(
+    line: &str,
+    catalog: &mut crate::solid::Catalog,
+) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
     let v: Value = blockloom_plugin_sdk::serde_json::from_str(line).map_err(|e| e.to_string())?;
-    let name = v["name"]
-        .as_str()
-        .ok_or("a block needs a name")?
-        .to_string();
-    if name.is_empty() || name.len() > 64 || name.contains(['[', ']', '=', ',']) {
-        return Err("a block name needs 1 to 64 characters and no [ ] = ,".into());
-    }
-    let id = if let Some(id) = v.get("id").filter(|v| !v.is_null()) {
-        id.as_u64()
-            .filter(|id| (1..=u64::from(crate::grid::MAX_BLOCK)).contains(id))
-            .map(|id| id as crate::grid::Block)
-            .ok_or("a block id is 1 to 65534")?
-    } else if let Some(id) = Registry::built_ins()
-        .iter()
-        .find(|b| b.name == name)
-        .map(|b| b.id)
-    {
-        id
-    } else {
-        return Err(format!("new block {name} needs an id from 1 to 65534"));
-    };
+    let (name, id) = block_names::identity(&v)?;
     let tags = match v.get("tags").filter(|t| !t.is_null()) {
         None => Vec::new(),
         Some(t) => t
@@ -830,76 +854,17 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
         random: Vec::new(),
         entity: None,
         appearance: None,
+        texture_variation: None,
+        surface_uv: false,
         transmit: None,
         embed: None,
     };
-    parse_look(&v, &mut base)?;
+    parse_look(&v, &mut base, catalog)?;
     parse_behaviour(&v, &mut base)?;
-    // A fluid without its own properties gets a `level` per spread step.
-    let synthetic = match (&base.fluid, v.get("properties").filter(|p| !p.is_null())) {
-        (Some(fluid), None) => Some(blockloom_plugin_sdk::json!({
-            "level": (0..=fluid.spread).map(|l| l.to_string()).collect::<Vec<_>>()
-        })),
-        _ => None,
-    };
-    let Some(props) = v
-        .get("properties")
-        .filter(|p| !p.is_null())
-        .or(synthetic.as_ref())
-    else {
+    let Some(ty) = block_names::properties(&v, &name, id)? else {
         return Ok((vec![base], None));
     };
-    let props = props
-        .as_object()
-        .ok_or("properties maps a name to its values")?;
-    if props.is_empty() || props.len() > MAX_PROPERTIES {
-        return Err(format!("a block type has 1 to {MAX_PROPERTIES} properties"));
-    }
-    let mut properties = Vec::new();
-    for (prop, values) in props {
-        let prop = plain_word(prop, "a property")?;
-        let values = values
-            .as_array()
-            .ok_or_else(|| format!("property {prop} lists its values"))?
-            .iter()
-            .map(|v| match v {
-                Value::Bool(b) => Ok(b.to_string()),
-                Value::Number(n) => Ok(n.to_string()),
-                other => plain_word(other.as_str().unwrap_or(""), "a value"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let unique: std::collections::BTreeSet<_> = values.iter().collect();
-        if values.is_empty() || values.len() > MAX_VALUES || unique.len() != values.len() {
-            return Err(format!(
-                "property {prop} needs 1 to {MAX_VALUES} different values"
-            ));
-        }
-        properties.push((prop, values));
-    }
-    let mut ty = BlockType {
-        name: name.clone(),
-        base: id,
-        properties,
-        default: id,
-    };
     let states = ty.states();
-    if states > MAX_STATES || usize::from(id) + states - 1 > usize::from(crate::grid::MAX_BLOCK) {
-        return Err(format!(
-            "{name} has {states} states from id {id}: at most {MAX_STATES}, ending by 65534"
-        ));
-    }
-    if let Some(default) = v.get("default").filter(|d| !d.is_null()) {
-        let values = default
-            .as_object()
-            .ok_or("default maps properties to values")?
-            .iter()
-            .map(|(k, v)| {
-                let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
-                (k.clone(), v)
-            })
-            .collect::<Vec<_>>();
-        ty.default = ty.id_for(&values)?;
-    }
     let variants = match v.get("variants").filter(|v| !v.is_null()) {
         None => Vec::new(),
         Some(list) => list.as_array().ok_or("variants is a list")?.clone(),
@@ -947,7 +912,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
                     values.iter().any(|(p, v)| p == prop && *v == value)
                 });
             if matches {
-                parse_look(variant, &mut def)?;
+                parse_look(variant, &mut def, catalog)?;
             }
         }
         def.state = values;
@@ -956,7 +921,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
     Ok((out, Some(ty)))
 }
 
-fn parse_model(v: &Value) -> Result<BlockModel, String> {
+fn parse_model(v: &Value, catalog: &mut crate::solid::Catalog) -> Result<BlockModel, String> {
     let m = v.get("model").unwrap_or(&Value::Null);
     if m.is_null() {
         return Ok(BlockModel::Cube);
@@ -967,11 +932,28 @@ fn parse_model(v: &Value) -> Result<BlockModel, String> {
         }
         return Ok(BlockModel::Shape(crate::grid::Shape::from_name(name)?));
     }
-    let kind = m["kind"].as_str().unwrap_or("cube");
+    if !m.is_object() {
+        return Err("Invalid block model: supply a shape name or a model object".into());
+    }
+    let kind = match m.get("kind") {
+        Some(kind) => kind.as_str().ok_or("Invalid model kind: supply its name")?,
+        None if m.as_object().is_some_and(|m| m.is_empty()) => "cube",
+        None => return Err("Missing model kind: choose cube, shape, solid_v1 or mesh".into()),
+    };
+    if kind != "solid_v1"
+        && ["boxes", "wedge", "extrusion", "facing_property"]
+            .iter()
+            .any(|key| m.get(key).is_some())
+    {
+        return Err("Solid fields on a different model: set kind to solid_v1".into());
+    }
     match kind {
         "cube" => Ok(BlockModel::Cube),
+        "solid_v1" => catalog.parse(m).map(BlockModel::Solid),
         "shape" => {
-            let shape = m["shape"].as_str().unwrap_or("slab");
+            let shape = m["shape"]
+                .as_str()
+                .ok_or("Missing shape name: supply a stock shape")?;
             Ok(BlockModel::Shape(crate::grid::Shape::from_name(shape)?))
         }
         "mesh" => {
@@ -1091,6 +1073,86 @@ mod tests {
         let reg = Registry::parse(&[]).unwrap();
         assert_eq!(reg.len(), 7);
         assert_eq!(reg.id_of("Grass"), Some(3));
+    }
+
+    #[test]
+    fn name_warnings_only_cover_competing_final_definitions() {
+        let cases: &[(&[&str], u16, usize)] = &[
+            (&[r#"{"name":"STONE","id":9}"#], 1, 1),
+            (&[r#"{"name":"STONE","id":1}"#], 1, 0),
+            (
+                &[r#"{"name":"STONE","id":9}"#, r#"{"name":"iron","id":1}"#],
+                9,
+                0,
+            ),
+            (&[r#"{"name":"STONE","id":9}"#, r#"{"name":"stone"}"#], 1, 1),
+            (
+                &[r#"{"name":"stone","id":1,"properties":{"facing":["n","w"]}}"#],
+                1,
+                0,
+            ),
+            (
+                &[
+                    r#"{"name":"STONE","id":9,"properties":{"facing":["n","w"]},"default":{"facing":"w"}}"#,
+                ],
+                10,
+                1,
+            ),
+            (&[r#"{"name":"STONE","id":9,"fluid":{"spread":3}}"#], 9, 1),
+        ];
+        for &(lines, expected, count) in cases {
+            let mut defs: Vec<_> = lines.iter().map(|s| (*s).to_owned()).collect();
+            for _ in 0..2 {
+                let reg = Registry::parse(&defs).unwrap();
+                let warnings = reg.name_warnings();
+                assert_eq!(warnings.len(), count, "{lines:?}");
+                for spelling in ["STONE", "stone", "StOnE", "sTone"] {
+                    assert_eq!(reg.state_id(spelling), Ok(expected));
+                }
+                if count != 0 {
+                    let message = &warnings[0];
+                    assert!(message.contains("STONE") && message.contains("stone"));
+                    assert!(message.contains(&format!("(ID {expected}).")));
+                }
+                defs.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn typed_name_priority_keeps_defaults_property_errors_and_unicode() {
+        let mut defs = [
+            r#"{"name":"gate","id":23,"properties":{"side":["n","s"]}}"#.to_string(),
+            r#"{"name":"Gate","id":39,"properties":{"swing":["l","r"]},"default":{"swing":"r"}}"#
+                .to_string(),
+            r#"{"name":"GATE","id":8}"#.to_string(),
+            r#"{"name":"É","id":52}"#.to_string(),
+            r#"{"name":"é","id":53}"#.to_string(),
+        ];
+        for _ in 0..2 {
+            let reg = Registry::parse(&defs).unwrap();
+            let warnings = reg.name_warnings();
+            assert_eq!(warnings.len(), 2);
+            assert!(
+                warnings
+                    .iter()
+                    .all(|w| w.contains("selects \"Gate\" (ID 40)"))
+            );
+            assert_eq!(reg.state_id("gate"), Ok(40));
+            assert_eq!(reg.state_id("GATE[swing=l]"), Ok(39));
+            for (input, why) in [
+                ("gate[side=n]", "Gate has no property side"),
+                ("gate[swing=n]", "Gate has no swing=n"),
+                ("gate[side=n", "a block state ends with ]"),
+                ("stone[side=n]", "stone has no properties"),
+                ("missing", "no block called missing"),
+            ] {
+                assert_eq!(reg.state_id(input), Err(why.into()));
+            }
+            assert_eq!(reg.state_id("é"), Ok(53));
+            assert_eq!(reg.state_id("É"), Ok(52));
+            defs.reverse();
+        }
     }
 
     #[test]

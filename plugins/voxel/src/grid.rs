@@ -5,6 +5,13 @@
 //! world reaches down there) for `size` cells, and anything outside it reads
 //! as air and ignores writes.
 
+pub(crate) mod patch;
+mod save_runs;
+mod sync;
+#[cfg(test)]
+mod wet;
+pub(crate) use sync::GridClock;
+
 pub use crate::shape::Shape;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,6 +104,20 @@ impl Contents {
             .iter()
             .find(|part| part.mask.get(x, y, z))
             .map(|part| Some(part.id))
+    }
+
+    pub(crate) fn blocking(&self, grid: &Grid, material: Block) -> Mask {
+        let mut occupied = if grid.block_stops(material) {
+            self.host
+        } else {
+            Mask::EMPTY
+        };
+        for part in &self.parts {
+            if grid.block_stops(part.block) {
+                occupied = occupied.or(part.mask);
+            }
+        }
+        occupied
     }
 
     /// Everything solid in the cell.
@@ -197,7 +218,6 @@ impl Contents {
         out
     }
 
-    #[cfg(test)]
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|part| part.id == id)
     }
@@ -247,12 +267,17 @@ pub struct Grid {
     /// Carved cells' host subcells and parts (their shape is `Carved`).
     contents: BTreeMap<[i32; 3], Contents>,
     next_part: PartId,
+    sources: BTreeMap<[i32; 3], u64>,
+    next_source: u64,
+    /// Only cells in undo history watch for out-of-band edits.
+    watched_edits: BTreeMap<[i32; 3], u64>,
     /// Parts whose host went away, each listed once, for the world to drop.
     dropped: Vec<([i32; 3], Part)>,
     /// Water whose carved cell was written over, for the world to report.
     spilled: Vec<([i32; 3], Pool)>,
     /// The shape a block's model gives every cell of it (a stair state).
     block_shapes: std::sync::Arc<BTreeMap<Block, Shape>>,
+    solids: std::sync::Arc<BTreeMap<Block, crate::solid::Binding>>,
     /// Blocks rays pass through (fluids and other non-colliding blocks).
     passable: std::sync::Arc<std::collections::BTreeSet<Block>>,
     /// Signed density at cell centres, quantized to 1/256 cell.
@@ -264,6 +289,8 @@ pub struct Grid {
     /// reached (bit `(z * 2 + y) * 2 + x`). A section dirty for any other
     /// reason has all eight bits set.
     dirty_tiles: BTreeMap<[i32; 3], u8>,
+    dirty_bounds: Option<([i32; 3], [i32; 3])>,
+    dirty_sites: Option<Vec<[i32; 3]>>,
     /// Non-destructive cosmetic tint overrides (quantized sRGB) per solid cube
     /// cell, separate from block ids, shapes, densities and colliders.
     paint_tints: BTreeMap<[i32; 3], [u8; 3]>,
@@ -282,9 +309,26 @@ pub struct Grid {
     /// Walk clusters written to since mobs last asked; `None` until they
     /// ask, and again once their walk graphs must start over.
     walk_edits: Option<BTreeSet<[i32; 3]>>,
+    walk_pages: BTreeSet<SectionAddress>,
     lod: crate::lod::Cache,
     revision: u64,
     lod_changes: Option<([i32; 3], [i32; 3])>,
+}
+
+pub(crate) fn override_name(shape: Shape) -> String {
+    if shape == Shape::Cube {
+        "force_cube".into()
+    } else {
+        shape.name()
+    }
+}
+
+pub(crate) fn parse_override(name: &str) -> Result<Option<Shape>, String> {
+    match name {
+        "force_cube" => Ok(Some(Shape::Cube)),
+        "default" => Ok(None),
+        _ => Shape::from_name(name).map(|shape| (shape != Shape::Cube).then_some(shape)),
+    }
 }
 
 fn decoded_cell(section: SectionAddress, index: usize, width: i32) -> [i32; 3] {
@@ -328,19 +372,26 @@ impl Grid {
             shapes: BTreeMap::new(),
             contents: BTreeMap::new(),
             next_part: 1,
+            sources: BTreeMap::new(),
+            next_source: 1,
+            watched_edits: BTreeMap::new(),
             dropped: Vec::new(),
             spilled: Vec::new(),
             block_shapes: Default::default(),
+            solids: Default::default(),
             passable: Default::default(),
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
             dirty_tiles: BTreeMap::new(),
+            dirty_bounds: None,
+            dirty_sites: Some(Vec::new()),
             paint_tints: BTreeMap::new(),
             paint_versions: BTreeMap::new(),
             paint_watched: BTreeSet::new(),
             paint_dirty_tiles: BTreeMap::new(),
             edited: BTreeSet::new(),
             walk_edits: None,
+            walk_pages: BTreeSet::new(),
             lod: crate::lod::Cache::default(),
             revision: 0,
             lod_changes: None,
@@ -377,6 +428,14 @@ impl Grid {
         } else {
             (self.min, self.max())
         }
+    }
+
+    /// Intersect an ordered, inclusive cell box with the playable world.
+    pub(crate) fn clip_box(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<([i32; 3], [i32; 3])> {
+        let (min, max) = self.play_bounds();
+        let lo = [0, 1, 2].map(|a| lo[a].max(min[a]));
+        let hi = [0, 1, 2].map(|a| hi[a].min(max[a] - 1));
+        (0..3).all(|a| lo[a] <= hi[a]).then_some((lo, hi))
     }
 
     /// The first section on each axis and one past the last.
@@ -559,7 +618,7 @@ impl Grid {
                         Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 128,
                         Shape::Post => 64,
                         Shape::Stair(_) => 192,
-                        Shape::Carved => {
+                        Shape::Carved | Shape::Defined(_) => {
                             let cell = [0, 1, 2].map(|a| world_lo[a] + c[a]);
                             (self.filled_fraction(cell) * 255.0) as u8
                         }
@@ -928,10 +987,73 @@ impl Grid {
         self.block_shapes.get(&id).copied().unwrap_or_default()
     }
 
+    pub(crate) fn geometry(&self, block: Block, shape: Shape) -> Option<&crate::shape::Geometry> {
+        match shape {
+            Shape::Defined(facing) => self
+                .solids
+                .get(&block)
+                .map(|model| model.solid.geometry(facing)),
+            _ => shape.geometry(),
+        }
+    }
+
+    pub fn shape_name(&self, cell: [i32; 3]) -> String {
+        match self.shape_at(cell) {
+            Shape::Defined(facing) => format!(
+                "{} {}",
+                self.solids[&self.get(cell)].recipe().id,
+                facing.name()
+            ),
+            shape => shape.name(),
+        }
+    }
+
+    pub fn shape_override(&self, cell: [i32; 3]) -> Option<String> {
+        self.shapes.get(&cell).copied().map(override_name)
+    }
+
+    pub(crate) fn has_forced_cubes(&self) -> bool {
+        self.shapes.values().any(|s| *s == Shape::Cube)
+    }
+
+    pub(crate) fn set_models(
+        &mut self,
+        shapes: BTreeMap<Block, Shape>,
+        solids: BTreeMap<Block, crate::solid::Binding>,
+    ) {
+        if *self.solids != solids || *self.block_shapes != shapes {
+            self.solids = std::sync::Arc::new(solids);
+            self.block_shapes = std::sync::Arc::new(shapes);
+            self.invalidate_models();
+        }
+    }
+
     /// Which blocks draw as a shape by their model.
     pub fn set_block_shapes(&mut self, shapes: std::sync::Arc<BTreeMap<Block, Shape>>) {
-        self.block_shapes = shapes;
-        self.mark_all_dirty();
+        let mut shapes = shapes;
+        if shapes
+            .values()
+            .any(|s| matches!(s, Shape::Defined(_) | Shape::Carved))
+        {
+            std::sync::Arc::make_mut(&mut shapes)
+                .retain(|_, s| !matches!(s, Shape::Defined(_) | Shape::Carved));
+        }
+        if self.block_shapes != shapes || !self.solids.is_empty() {
+            self.block_shapes = shapes;
+            self.solids = Default::default();
+            self.invalidate_models();
+        }
+    }
+
+    fn invalidate_models(&mut self) {
+        self.walk_edits = None;
+        self.dirty_sites = None;
+        // Only resident sections can have an installed mesh.
+        self.dirty.extend(self.sections.keys().copied());
+        self.dirty.extend(self.resident.iter().copied());
+        for page in &self.dirty {
+            self.dirty_tiles.insert(*page, ALL_TILES);
+        }
     }
 
     pub fn set_passable(&mut self, passable: std::sync::Arc<std::collections::BTreeSet<Block>>) {
@@ -941,7 +1063,10 @@ impl Grid {
 
     /// Whether a ray stops at this cell's block.
     pub fn stops(&self, cell: [i32; 3]) -> bool {
-        let block = self.get(cell);
+        self.block_stops(self.get(cell))
+    }
+
+    pub(crate) fn block_stops(&self, block: Block) -> bool {
         block != 0 && !self.passable.contains(&block)
     }
 
@@ -952,8 +1077,15 @@ impl Grid {
 
     /// The shaped cells inside one section.
     pub fn shaped_in(&self, chunk: [i32; 3]) -> Vec<([i32; 3], Shape)> {
-        let lo = chunk.map(|c| c * SECTION);
-        let hi = lo.map(|c| c + SECTION);
+        self.shaped_region(chunk.map(|c| c * SECTION), [SECTION; 3])
+    }
+
+    /// Read only the dirty tile when a section is published in pieces.
+    pub(crate) fn shaped_region(&self, lo: [i32; 3], extent: [i32; 3]) -> Vec<([i32; 3], Shape)> {
+        if extent.iter().any(|&n| n <= 0) {
+            return Vec::new();
+        }
+        let hi = [0, 1, 2].map(|i| lo[i] + extent[i]);
         let mut out: BTreeMap<[i32; 3], Shape> = self
             .shapes
             .range(lo..hi)
@@ -961,16 +1093,23 @@ impl Grid {
             .map(|(&cell, &shape)| (cell, shape))
             .collect();
         if !self.block_shapes.is_empty() {
-            for i in 0..SECTION_CELLS {
-                let cell = decoded_cell(chunk, i, SECTION);
-                if !out.contains_key(&cell)
-                    && let Some(&shape) = self.block_shapes.get(&self.get(cell))
+            let [x, y, _] = extent.map(|n| n as usize);
+            for (i, id) in self.gather(lo, extent).into_iter().enumerate() {
+                if id != 0
+                    && let Some(&shape) = self.block_shapes.get(&id)
                 {
-                    out.insert(cell, shape);
+                    let cell = [
+                        lo[0] + (i % x) as i32,
+                        lo[1] + (i / x % y) as i32,
+                        lo[2] + (i / x / y) as i32,
+                    ];
+                    out.entry(cell).or_insert(shape);
                 }
             }
         }
-        out.into_iter().collect()
+        out.into_iter()
+            .filter(|(_, shape)| *shape != Shape::Cube)
+            .collect()
     }
 
     /// Negative is solid. Shaped cells are drawn separately from the field.
@@ -1015,9 +1154,16 @@ impl Grid {
     /// Include the density-gradient halo and diagonal neighbours.
     fn dirty_sample(&mut self, cell: [i32; 3]) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(observed) = self.watched_edits.get_mut(&cell) {
+            *observed = observed.wrapping_add(1);
+        }
+        self.sources.remove(&cell);
         self.edited.insert(cell.map(|v| v.div_euclid(SECTION)));
         if let Some(walks) = &mut self.walk_edits {
             walks.insert(cell.map(|v| v.div_euclid(crate::walk::CLUSTER)));
+            if walks.len() > 4096 {
+                self.walk_edits = None;
+            }
         }
         // The LOD tree counts from the lowest corner.
         let at = [0, 1, 2].map(|a| cell[a] - self.min[a]);
@@ -1027,6 +1173,28 @@ impl Grid {
             lo[a] = lo[a].min(at[a]);
             hi[a] = hi[a].max(at[a]);
         }
+        if let Some(sites) = &mut self.dirty_sites {
+            if sites.len() < 2048 {
+                sites.push(cell);
+            } else {
+                self.dirty_sites = None;
+            }
+        }
+        let (lo, hi) = self.dirty_bounds.get_or_insert((cell, cell));
+        for a in 0..3 {
+            lo[a] = lo[a].min(cell[a]);
+            hi[a] = hi[a].max(cell[a]);
+        }
+        Self::mesh_tiles(cell, |chunk, bit| {
+            if self.slot(chunk).is_some() {
+                self.dirty.insert(chunk);
+                *self.dirty_tiles.entry(chunk).or_default() |= bit;
+            }
+        });
+    }
+
+    /// One halo for admission and publication, including signed page corners.
+    pub(crate) fn mesh_tiles(cell: [i32; 3], mut visit: impl FnMut([i32; 3], u8)) {
         let lo = cell.map(|v| (v - 2).div_euclid(TILE));
         let hi = cell.map(|v| (v + 1).div_euclid(TILE));
         for z in lo[2]..=hi[2] {
@@ -1034,12 +1202,8 @@ impl Grid {
                 for x in lo[0]..=hi[0] {
                     let tile = [x, y, z];
                     let chunk = tile.map(|t| t.div_euclid(SECTION / TILE));
-                    if self.slot(chunk).is_some() {
-                        self.dirty.insert(chunk);
-                        let [bx, by, bz] = tile.map(|t| t.rem_euclid(SECTION / TILE));
-                        *self.dirty_tiles.entry(chunk).or_default() |=
-                            1 << ((bz * 2 + by) * 2 + bx);
-                    }
+                    let [bx, by, bz] = tile.map(|t| t.rem_euclid(SECTION / TILE));
+                    visit(chunk, 1 << ((bz * 2 + by) * 2 + bx));
                 }
             }
         }
@@ -1048,6 +1212,30 @@ impl Grid {
     /// Writes a whole cube; true when that changed the cell.
     pub fn set(&mut self, cell: [i32; 3], material: Block) -> bool {
         self.set_shaped(cell, material, Shape::Cube)
+    }
+
+    // An authored clear must survive even when the current generator also returns air.
+    pub(crate) fn set_authored(
+        &mut self,
+        cell: [i32; 3],
+        material: Block,
+        shape: Option<Shape>,
+    ) -> bool {
+        if !self.contains(cell) {
+            return false;
+        }
+        let prior = self.edits.get(&cell).copied();
+        let changed = self.write_cell(cell, material, shape);
+        if self.generator.is_none() {
+            return changed;
+        }
+        if self.edits.insert(cell, material).is_none() {
+            self.override_count(cell, false, true);
+        }
+        if !changed && prior != Some(material) {
+            self.dirty_sample(cell);
+        }
+        changed || prior != Some(material)
     }
 
     /// Changes the shape of a solid cell; true when that changed it.
@@ -1060,10 +1248,35 @@ impl Grid {
 
     /// Writes a cell and its shape; true when that changed it.
     pub fn set_shaped(&mut self, cell: [i32; 3], material: Block, shape: Shape) -> bool {
+        let explicit = match shape {
+            Shape::Cube | Shape::Carved => None,
+            Shape::Defined(_) if self.block_shapes.get(&material) == Some(&shape) => None,
+            Shape::Defined(_) => return false,
+            stock => Some(stock),
+        };
+        self.write_cell(cell, material, explicit)
+    }
+
+    /// Legacy "cube" clears an override. "force_cube" keeps a full cube over a shaped model.
+    pub fn reshape_named(&mut self, cell: [i32; 3], name: &str) -> Result<bool, String> {
+        let shape = parse_override(name)?;
+        let block = self.get(cell);
+        if block == 0 {
+            return Ok(false);
+        }
+        if let Some(contents) = self.contents(cell)
+            && (!contents.parts.is_empty() || contents.water.is_some())
+        {
+            return Err("This shape holds parts or water: remove them before reshaping".into());
+        }
+        Ok(self.write_cell(cell, block, shape))
+    }
+
+    fn write_cell(&mut self, cell: [i32; 3], material: Block, shape: Option<Shape>) -> bool {
         if !self.contains(cell) {
             return false;
         }
-        let shape = if material == 0 { Shape::Cube } else { shape };
+        let shape = if material == 0 { None } else { shape };
         let chunk = cell.map(|c| c.div_euclid(SECTION));
         let before = self.get(cell);
         let density_changed = self.densities.remove(&cell).is_some();
@@ -1073,7 +1286,7 @@ impl Grid {
         if material == 0 && before == 0 && !self.shapes.contains_key(&cell) {
             return density_changed;
         }
-        if before == material && self.shapes.get(&cell).copied().unwrap_or_default() == shape {
+        if before == material && self.shapes.get(&cell).copied() == shape {
             return density_changed;
         }
         // Writing over a carved cell replaces the host, so its parts lose
@@ -1086,12 +1299,13 @@ impl Grid {
             self.dropped
                 .extend(contents.parts.into_iter().map(|part| (cell, part)));
         }
-        let shape = if shape == Shape::Carved {
-            Shape::Cube
-        } else {
-            shape
-        };
-        if self.generator.is_some() {
+        if self.generator.is_none() {
+            self.sections
+                .entry(chunk)
+                .or_insert_with(|| Box::new(Cells::filled(0)))
+                .set(local(cell), material);
+        } else if before != material {
+            // A shape-only edit keeps the material's inherited or explicit binding.
             if self.base(cell) == material {
                 let old = self.edits.remove(&cell);
                 self.override_count(cell, old.is_some(), false);
@@ -1099,21 +1313,18 @@ impl Grid {
                 let old = self.edits.insert(cell, material);
                 self.override_count(cell, old.is_some(), true);
             }
-        } else {
+        }
+        // A resident page without a buffer was entirely air before this write.
+        if material != 0 && self.resident.contains(&chunk) {
             self.sections
                 .entry(chunk)
-                .or_insert_with(|| Box::new(Cells::filled(0)))
-                .set(local(cell), material);
-        }
-        if material != 0 && self.resident.contains(&chunk) && !self.sections.contains_key(&chunk) {
-            self.resident.remove(&chunk);
-            self.load_page(chunk);
+                .or_insert_with(|| Box::new(Cells::filled(0)));
         }
         if let Some(cells) = self.sections.get_mut(&chunk) {
             cells.set(local(cell), material);
         }
         self.invalidate_paint_cell(cell);
-        self.write_shape(cell, (shape != Shape::Cube).then_some(shape));
+        self.write_shape(cell, shape);
         self.dirty_sample(cell);
         true
     }
@@ -1208,6 +1419,9 @@ impl Grid {
             }
         }
         self.paint_versions.insert(cell, next_ver);
+        if let Some(observed) = self.watched_edits.get_mut(&cell) {
+            *observed = observed.wrapping_add(1);
+        }
         let chunk = cell.map(|c| c.div_euclid(SECTION));
         let tile = cell.map(|c| c.rem_euclid(SECTION) / TILE);
         let bit = 1u8 << ((tile[2] * 2 + tile[1]) * 2 + tile[0]);
@@ -1261,11 +1475,23 @@ impl Grid {
 
     /// How much of the cell is solid, host and parts, 0 to 1.
     pub fn filled_fraction(&self, cell: [i32; 3]) -> f32 {
-        match self.contents.get(&cell) {
-            Some(contents) => contents.filled().fraction(),
-            None if self.get(cell) == 0 => 0.0,
-            None => Mask::of_shape(self.shape_at(cell)).map_or(0.5, |mask| mask.fraction()),
+        let block = self.get(cell);
+        if block == 0 {
+            return 0.0;
         }
+        self.solid_fraction(cell, block)
+    }
+
+    pub(crate) fn solid_fraction(&self, cell: [i32; 3], block: Block) -> f32 {
+        let shape = self.shape_of(cell, block);
+        if let Shape::Defined(_) = shape {
+            return self.geometry(block, shape).expect("resolved model").volume;
+        }
+        shape.volume().unwrap_or_else(|| {
+            self.contents
+                .get(&cell)
+                .map_or(0.0, |contents| contents.filled().fraction())
+        })
     }
 
     /// The subcells of a solid cell its block fills, carving included.
@@ -1276,7 +1502,16 @@ impl Grid {
         if let Some(contents) = self.contents.get(&cell) {
             return Ok(contents.host);
         }
-        Mask::of_shape(self.shape_at(cell))
+        let shape = self.shape_at(cell);
+        if matches!(shape, Shape::Defined(_)) {
+            return self
+                .geometry(self.get(cell), shape)
+                .and_then(|g| g.mask)
+                .ok_or_else(|| {
+                    "This analytic shape has no exact eighth-cell mask: choose a box shape before carving".into()
+                });
+        }
+        Mask::of_shape(shape)
             .ok_or_else(|| "a ramp's slope can't be carved; reshape it first".into())
     }
 
@@ -1322,6 +1557,16 @@ impl Grid {
     fn store_contents_at(&mut self, cell: [i32; 3], mut contents: Contents, bump: bool) {
         self.invalidate_paint_cell(cell);
         self.dirty_sample(cell);
+        let block = self.get(cell);
+        if contents.parts.is_empty()
+            && contents.water.is_none()
+            && let Some(model) = self.solids.get(&block)
+            && model.solid.geometry(model.facing).mask == Some(contents.host)
+        {
+            self.contents.remove(&cell);
+            self.write_shape(cell, None);
+            return;
+        }
         if contents.parts.is_empty()
             && contents.water.is_none()
             && (!contents.refill_cube || contents.host.is_full())
@@ -1385,6 +1630,10 @@ impl Grid {
         if !self.contains(saved.cell) || self.get(saved.cell) == 0 {
             return Err("its cell isn't solid".into());
         }
+        Self::decode_contents(saved, palette_len)
+    }
+
+    fn decode_contents(saved: &SavedContents, palette_len: Block) -> Result<Contents, String> {
         if saved.parts.len() > MAX_PARTS {
             return Err(format!("more than {MAX_PARTS} parts"));
         }
@@ -1540,6 +1789,9 @@ impl Grid {
         });
         contents.settle(before)?;
         let id = self.next_part;
+        if id >= 9_007_199_254_740_991 {
+            return Err("No part IDs left: use a new world".into());
+        }
         self.next_part += 1;
         self.store_contents(cell, contents);
         Ok(id)
@@ -1649,11 +1901,21 @@ impl Grid {
 
     /// The first carved cell from `lo` to `hi` (inclusive) that holds water.
     pub fn wet_in(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<[i32; 3]> {
+        let inside = |cell: &[i32; 3]| (0..3).all(|a| (lo[a]..=hi[a]).contains(&cell[a]));
+        let (&first, contents) = self.contents.first_key_value()?;
+        if contents.water.is_some() && inside(&first) {
+            return Some(first);
+        }
+        if lo == hi {
+            return self.contents.get(&lo)?.water.map(|_| lo);
+        }
+        if (0..3).any(|a| lo[a] > hi[a]) {
+            return None;
+        }
+        // Lexicographic bounds skip distant keys but still include other y and z rows.
         self.contents
-            .iter()
-            .find(|(cell, contents)| {
-                contents.water.is_some() && (0..3).all(|a| (lo[a]..=hi[a]).contains(&cell[a]))
-            })
+            .range(lo..=hi)
+            .find(|(cell, contents)| contents.water.is_some() && inside(cell))
             .map(|(&cell, _)| cell)
     }
 
@@ -1803,6 +2065,10 @@ impl Grid {
         self.columns.get_mut().unwrap().clear();
     }
 
+    pub(crate) fn active_preset(&self) -> Option<&str> {
+        self.generator.as_ref().map(|(preset, _)| preset.as_str())
+    }
+
     /// The seed a streamed world generates with.
     pub fn seed(&self) -> Option<i64> {
         self.generator.as_ref().map(|(_, seed)| *seed)
@@ -1829,6 +2095,15 @@ impl Grid {
     pub fn stream(&mut self, preset: &str, seed: i64) {
         self.clear();
         self.generator = Some((preset.to_string(), seed));
+    }
+
+    /// A query may read finite data or a fully loaded page, never its generator.
+    pub fn resident_at(&self, cell: [i32; 3]) -> bool {
+        self.generator.is_none() || self.resident.contains(&cell.map(|c| c.div_euclid(SECTION)))
+    }
+
+    pub(crate) fn loaded_pages(&self) -> impl Iterator<Item = SectionAddress> + '_ {
+        self.resident.iter().copied()
     }
 
     pub fn resident_pages(&self) -> usize {
@@ -1888,6 +2163,13 @@ impl Grid {
             }
         }
         self.resident.insert(chunk);
+        if self.walk_edits.is_some() {
+            self.walk_pages.insert(chunk);
+            if self.walk_pages.len() > 512 {
+                self.walk_edits = None;
+                self.walk_pages.clear();
+            }
+        }
         if cells.iter().any(|m| *m != 0) {
             self.sections
                 .insert(chunk, Box::new(Cells::from_cells(&cells)));
@@ -1911,6 +2193,9 @@ impl Grid {
             return;
         }
         self.sections.retain(|c, _| pages.contains(c));
+        if self.walk_edits.is_some() {
+            self.walk_pages.extend(self.resident.difference(pages));
+        }
         self.resident.retain(|c| pages.contains(c));
         // Evict by location before the ordered map fills and churns its west edge.
         let columns = self.columns.get_mut().unwrap();
@@ -1933,44 +2218,28 @@ impl Grid {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let mut pages = BTreeMap::<[i32; 3], Box<[u16; SECTION_CELLS]>>::new();
-        if self.generator.is_some() {
-            for (&cell, &material) in &self.edits {
-                pages
-                    .entry(cell.map(|c| c.div_euclid(SECTION)))
-                    .or_insert_with(|| Box::new([KEEP; SECTION_CELLS]))[local(cell)] = material;
-            }
+        let pages = if self.generator.is_some() {
+            save_runs::streamed(self)
         } else {
-            for (&chunk, data) in &self.sections {
-                pages.insert(chunk, data.unpack().into_boxed_slice().try_into().unwrap());
-            }
-        }
+            self.sections
+                .iter()
+                .map(|(&chunk, data)| Page {
+                    chunk,
+                    runs: save_runs::dense(&data.unpack()),
+                })
+                .collect()
+        };
         Snapshot {
             page_size: SECTION,
             min: self.min,
             size: self.size,
             generator: self.generator.clone(),
-            pages: pages
-                .into_iter()
-                .map(|(chunk, data)| {
-                    let mut runs = Vec::<(u16, u16)>::new();
-                    for &m in data.iter() {
-                        if let Some((count, value)) = runs.last_mut()
-                            && *value == m
-                        {
-                            *count += 1;
-                        } else {
-                            runs.push((1, m));
-                        }
-                    }
-                    Page { chunk, runs }
-                })
-                .collect(),
+            pages,
             shapes: self
                 .shapes
                 .iter()
                 .filter(|(_, s)| **s != Shape::Carved)
-                .map(|(&c, s)| (c, s.name()))
+                .map(|(&c, s)| (c, override_name(*s)))
                 .collect(),
             densities: self.densities.iter().map(|(&c, &d)| (c, d)).collect(),
             carved: self
@@ -1979,6 +2248,8 @@ impl Grid {
                 .map(|(&cell, contents)| SavedContents::of(cell, contents))
                 .collect(),
             next_part: self.next_part,
+            sources: self.sources.iter().map(|(&c, &id)| (c, id)).collect(),
+            next_source: self.next_source,
             paint_tints: self
                 .paint_tints
                 .iter()
@@ -1993,6 +2264,29 @@ impl Grid {
     }
 
     pub fn restore(snapshot: Snapshot, palette_len: Block) -> Result<Self, String> {
+        Self::restore_inner(snapshot, palette_len, None, None)
+    }
+
+    pub(crate) fn restore_for(snapshot: Snapshot, world: &crate::World) -> Result<Self, String> {
+        Self::restore_generated(snapshot, world, None)
+    }
+
+    pub(crate) fn restore_generated(
+        snapshot: Snapshot,
+        world: &crate::World,
+        graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
+    ) -> Result<Self, String> {
+        let grid = Self::restore_inner(snapshot, world.palette.len(), Some(&world.grid), graph)?;
+        grid.check_source_bindings(&crate::water::Levels::new(&world.registry))?;
+        Ok(grid)
+    }
+
+    fn restore_inner(
+        snapshot: Snapshot,
+        palette_len: Block,
+        source: Option<&Grid>,
+        graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
+    ) -> Result<Self, String> {
         if snapshot.page_size != SECTION {
             return Err("unsupported voxel checkpoint page size".into());
         }
@@ -2001,7 +2295,7 @@ impl Grid {
             || snapshot
                 .min
                 .iter()
-                .any(|m| m.rem_euclid(SECTION) != 0 || m.abs() > MAX_MIN)
+                .any(|m| m.rem_euclid(SECTION) != 0 || m.unsigned_abs() > MAX_MIN as u32)
             || snapshot.pages.len() > 262144
             || snapshot.densities.len() > 4194304
         {
@@ -2013,6 +2307,14 @@ impl Grid {
                 return Err("unknown checkpoint generator".into());
             }
             grid.stream(&preset, seed);
+        }
+        if let Some(source) = source {
+            grid.block_shapes = source.block_shapes.clone();
+            grid.solids = source.solids.clone();
+            grid.passable = source.passable.clone();
+            grid.graph = graph.or_else(|| source.graph.clone());
+            grid.worldgen = source.worldgen.clone();
+            grid.block_ids = source.block_ids.clone();
         }
         let keep = KEEP;
         let mut written = 0usize;
@@ -2064,15 +2366,19 @@ impl Grid {
                 return Err("incomplete checkpoint page".into());
             }
         }
+        seen.clear();
         for (cell, shape) in snapshot.shapes {
-            let shape = Shape::from_name(&shape)?;
-            if !grid.contains(cell) || grid.get(cell) == 0 {
+            let shape = parse_override(&shape)?;
+            if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
                 return Err("invalid checkpoint shape".into());
             }
-            grid.reshape(cell, shape);
+            // Material overrides were restored from the page runs, including values equal to base.
+            grid.write_shape(cell, shape);
+            grid.dirty_sample(cell);
         }
         for (cell, density) in snapshot.densities {
-            if !grid.contains(cell)
+            if !seen.insert(cell)
+                || !grid.contains(cell)
                 || density == 0
                 || density.unsigned_abs() > 256
                 || grid.shape_at(cell) != Shape::Cube
@@ -2089,6 +2395,9 @@ impl Grid {
         }
         let mut ids = BTreeSet::new();
         for saved in &snapshot.carved {
+            if !seen.insert(saved.cell) {
+                return Err("Conflicting checkpoint shapes: restore a valid checkpoint".into());
+            }
             let contents = grid
                 .check_saved(saved, palette_len)
                 .map_err(|why| format!("invalid checkpoint carving: {why}"))?;
@@ -2099,17 +2408,47 @@ impl Grid {
             }
             grid.store_contents(saved.cell, contents);
         }
-        grid.next_part = snapshot.next_part.max(1);
+        if !(1..=9_007_199_254_740_991).contains(&snapshot.next_part) {
+            return Err("Invalid part counter: restore a valid checkpoint".into());
+        }
+        grid.next_part = snapshot.next_part;
+        grid.next_source = snapshot.next_source;
+        if !(1..=9_007_199_254_740_991).contains(&grid.next_source) {
+            return Err("Invalid source counter: restore a valid checkpoint".into());
+        }
+        let mut source_ids = BTreeSet::new();
+        for (cell, id) in snapshot.sources {
+            if !grid.contains(cell)
+                || id == 0
+                || id >= grid.next_source
+                || !source_ids.insert(id)
+                || (grid.generator.is_some() && !grid.edits.contains_key(&cell))
+                || grid.sources.insert(cell, id).is_some()
+            {
+                return Err("Invalid source ID or cell: restore a valid checkpoint".into());
+            }
+        }
+        seen.clear();
         for (cell, rgb) in snapshot.paint_tints {
-            if !grid.contains(cell) || grid.get(cell) == 0 {
-                return Err("invalid checkpoint paint tint".into());
+            if !seen.insert(cell)
+                || !grid.contains(cell)
+                || grid.get(cell) == 0
+                || grid.shape_at(cell) != Shape::Cube
+            {
+                return Err("Invalid checkpoint tint: paint an occupied plain cube once".into());
             }
             grid.paint_tints.insert(cell, rgb);
             grid.paint_versions.entry(cell).or_insert(1);
         }
+        seen.clear();
         for (cell, ver) in snapshot.paint_versions {
-            if !grid.contains(cell) {
-                return Err("invalid checkpoint paint version".into());
+            if !seen.insert(cell)
+                || !grid.contains(cell)
+                || !(1..=9_007_199_254_740_991).contains(&ver)
+            {
+                return Err(
+                    "Invalid checkpoint paint version: restore a valid cell revision".into(),
+                );
             }
             let entry = grid.paint_versions.entry(cell).or_insert(0);
             *entry = (*entry).max(ver);
@@ -2142,7 +2481,9 @@ impl Grid {
                     continue;
                 }
                 let now = self.get(cell);
-                if now != base.get(cell) {
+                if now != base.get(cell)
+                    || (self.edits.contains_key(&cell) && !base.edits.contains_key(&cell))
+                {
                     *slot = now;
                     changed = true;
                 }
@@ -2161,9 +2502,11 @@ impl Grid {
             .copied()
             .collect();
         for cell in shaped {
-            let now = self.shapes.get(&cell).copied().unwrap_or_default();
-            if Some(&now) != base.shapes.get(&cell) && self.get(cell) != 0 {
-                regions.shapes.push((cell, now.name()));
+            let now = self.shapes.get(&cell).copied();
+            if now.as_ref() != base.shapes.get(&cell) && self.get(cell) != 0 {
+                regions
+                    .shapes
+                    .push((cell, now.map_or_else(|| "cube".into(), override_name)));
             }
         }
         for (&cell, &density) in &self.densities {
@@ -2181,46 +2524,117 @@ impl Grid {
         regions: &crate::blockworld::Regions,
         palette_len: Block,
     ) -> Result<usize, String> {
+        // Check the final host of each shape and density before any mutation.
+        let mut hosts = BTreeMap::new();
+        let mut shapes = Vec::with_capacity(regions.shapes.len());
+        for (cell, name) in &regions.shapes {
+            if !self.contains(*cell) || hosts.insert(*cell, None).is_some() {
+                return Err(
+                    "Invalid or duplicate shape cell: check the world bounds and records".into(),
+                );
+            }
+            shapes.push((*cell, parse_override(name)?));
+        }
+        for &(cell, density) in &regions.densities {
+            if !self.contains(cell)
+                || density == 0
+                || density.unsigned_abs() > 256
+                || hosts.insert(cell, None).is_some()
+            {
+                return Err(
+                    "Invalid or conflicting density: check the world bounds and records".into(),
+                );
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for page in &regions.pages {
+            if self.slot(page.chunk).is_none() || !seen.insert(page.chunk) {
+                return Err(
+                    "Invalid or duplicate section: check the world bounds and records".into(),
+                );
+            }
+            let mut offset = 0;
+            for &(count, material) in &page.runs {
+                let end = offset + usize::from(count);
+                if count == 0 || end > SECTION_CELLS {
+                    return Err("Invalid section run: rebuild the .blockworld".into());
+                }
+                if material != KEEP {
+                    if material > palette_len {
+                        return Err(format!(
+                            "material {material} is not in the palette: load the matching block set"
+                        ));
+                    }
+                    for i in offset..end {
+                        let cell = decoded_cell(page.chunk, i, SECTION);
+                        if !self.contains(cell) {
+                            return Err(
+                                "Edit outside the world: restore the matching bounds".into()
+                            );
+                        }
+                        if let Some(host) = hosts.get_mut(&cell) {
+                            *host = Some(material);
+                        }
+                    }
+                }
+                offset = end;
+            }
+            if offset != SECTION_CELLS {
+                return Err("Incomplete section: rebuild the .blockworld".into());
+            }
+        }
+        let material = |c| hosts[&c].unwrap_or_else(|| self.get(c));
+        if shapes.iter().any(|&(c, _)| material(c) == 0)
+            || regions
+                .densities
+                .iter()
+                .any(|&(c, d)| (material(c) != 0) != (d < 0))
+        {
+            return Err("Shape or density disagrees with its host: rebuild the .blockworld".into());
+        }
         let mut written = 0usize;
         for page in &regions.pages {
             let mut offset = 0usize;
             for &(count, material) in &page.runs {
                 let count = usize::from(count);
                 if material != KEEP {
-                    if material > palette_len {
-                        return Err(format!("material {material} is not in the palette"));
-                    }
                     for i in offset..offset + count {
                         let cell = decoded_cell(page.chunk, i, SECTION);
-                        if self.contains(cell) {
-                            self.set(cell, material);
-                            written += 1;
-                        }
+                        self.set_authored(cell, material, None);
+                        written += 1;
                     }
                 }
                 offset += count;
             }
         }
-        for (cell, name) in &regions.shapes {
-            if self.contains(*cell) && self.get(*cell) != 0 {
-                self.reshape(*cell, Shape::from_name(name)?);
-            }
+        for (cell, shape) in shapes {
+            self.write_cell(cell, self.get(cell), shape);
         }
         for &(cell, density) in &regions.densities {
-            if self.contains(cell) && density != 0 && density.unsigned_abs() <= 256 {
-                self.set_density(cell, density, self.get(cell));
-            }
+            self.set_density(cell, density, self.get(cell));
         }
         Ok(written)
     }
 
     pub fn take_dirty(&mut self) -> Vec<[i32; 3]> {
         self.dirty_tiles.clear();
+        self.dirty_bounds = None;
+        self.dirty_sites = Some(Vec::new());
         std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    pub(crate) fn take_dirty_sites(&mut self) -> Option<Vec<[i32; 3]>> {
+        self.dirty_sites.take()
+    }
+
+    pub(crate) fn dirty_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
+        self.dirty_bounds
     }
 
     /// The dirty sections, each with the mesh tiles that need redrawing.
     pub fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+        self.dirty_bounds = None;
+        self.dirty_sites = Some(Vec::new());
         let mut tiles = std::mem::take(&mut self.dirty_tiles);
         std::mem::take(&mut self.dirty)
             .into_iter()
@@ -2229,6 +2643,8 @@ impl Grid {
     }
 
     pub fn mark_all_dirty(&mut self) {
+        self.dirty_sites = None;
+        self.dirty_bounds = Some((self.min, self.max().map(|c| c - 1)));
         let all: Vec<_> = self.section_addresses().collect();
         for chunk in &all {
             self.dirty_tiles.insert(*chunk, ALL_TILES);
@@ -2255,15 +2671,25 @@ impl Grid {
         self.shapes.clear();
         self.contents.clear();
         self.dropped.clear();
+        self.spilled.clear();
+        self.sources.clear();
+        self.watched_edits.clear();
         self.densities.clear();
         self.dirty.clear();
         self.dirty_tiles.clear();
+        self.dirty_bounds = None;
+        self.dirty_sites = Some(Vec::new());
         self.paint_tints.clear();
         self.paint_versions.clear();
         self.paint_watched.clear();
         self.paint_dirty_tiles.clear();
         self.edited.clear();
         self.walk_edits = None;
+        self.walk_pages.clear();
+    }
+
+    pub(crate) fn take_walk_pages(&mut self) -> BTreeSet<SectionAddress> {
+        std::mem::take(&mut self.walk_pages)
     }
 
     /// The walk clusters written to since the last call, or `None` when
@@ -2306,7 +2732,7 @@ impl Grid {
                 .shapes
                 .range(span.clone())
                 .filter(|(c, s)| inside(c) && **s != Shape::Carved)
-                .map(|(&c, s)| (c, s.name()))
+                .map(|(&c, s)| (c, override_name(*s)))
                 .collect(),
             densities: self
                 .densities
@@ -2320,6 +2746,24 @@ impl Grid {
                 .filter(|(c, _)| inside(c))
                 .map(|(&c, contents)| SavedContents::of(c, contents))
                 .collect(),
+            content_versions: self
+                .contents
+                .range(span.clone())
+                .filter(|(c, _)| inside(c))
+                .map(|(_, contents)| contents.revision)
+                .collect(),
+            sources: self
+                .sources
+                .range(span.clone())
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, &id)| (c, id))
+                .collect(),
+            paint_versions: self
+                .paint_versions
+                .range(span.clone())
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, &version)| (c, version))
+                .collect(),
             paint_tints: self
                 .paint_tints
                 .range(span)
@@ -2327,112 +2771,6 @@ impl Grid {
                 .map(|(&c, &rgb)| (c, rgb))
                 .collect(),
         }
-    }
-
-    /// Lays a [`Grid::section_record`] over this grid; the section ends up
-    /// exactly as the record says.
-    pub fn apply_section(
-        &mut self,
-        record: &SectionRecord,
-        palette_len: Block,
-    ) -> Result<(), String> {
-        let chunk = record.chunk;
-        if self.slot(chunk).is_none() {
-            return Err("a synced section is outside the world".into());
-        }
-        let streamed = self.generator.is_some();
-        // The record says what is carved here; nothing already carved in
-        // this copy drops, since the host dropped it already if it went.
-        let lo = chunk.map(|c| c * SECTION);
-        let mine: Vec<_> = self
-            .contents
-            .range(lo..[lo[0] + SECTION, 0, 0])
-            .map(|(&c, _)| c)
-            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
-            .collect();
-        for cell in mine {
-            self.contents.remove(&cell);
-        }
-        let mut shapes = BTreeMap::new();
-        for (cell, name) in &record.shapes {
-            if cell.map(|v| v.div_euclid(SECTION)) != chunk {
-                return Err("a synced shape is outside its section".into());
-            }
-            shapes.insert(*cell, Shape::from_name(name)?);
-        }
-        let mut offset = 0usize;
-        for &(count, material) in &record.runs {
-            let count = count as usize;
-            if count == 0
-                || offset + count > SECTION_CELLS
-                || (material != KEEP && material > palette_len)
-                || (material == KEEP && !streamed)
-            {
-                return Err("invalid synced section run".into());
-            }
-            for i in offset..offset + count {
-                let cell = decoded_cell(chunk, i, SECTION);
-                if !self.contains(cell) {
-                    continue;
-                }
-                let m = if material == KEEP {
-                    self.base(cell)
-                } else {
-                    material
-                };
-                let shape = shapes.get(&cell).copied().unwrap_or(Shape::Cube);
-                self.set_shaped(cell, m, shape);
-            }
-            offset += count;
-        }
-        if offset != SECTION_CELLS {
-            return Err("incomplete synced section".into());
-        }
-        for &(cell, density) in &record.densities {
-            if cell.map(|v| v.div_euclid(SECTION)) != chunk
-                || density == 0
-                || density.unsigned_abs() > 256
-            {
-                return Err("invalid synced density".into());
-            }
-            self.set_density(cell, density, self.get(cell));
-        }
-        if record.carved.len() > SECTION_CELLS {
-            return Err("invalid synced carving".into());
-        }
-        for saved in &record.carved {
-            if saved.cell.map(|v| v.div_euclid(SECTION)) != chunk {
-                return Err("a synced carved cell is outside its section".into());
-            }
-            let contents = self
-                .check_saved(saved, palette_len)
-                .map_err(|why| format!("invalid synced carving: {why}"))?;
-            if let Some(last) = contents.parts.iter().map(|p| p.id).max() {
-                self.next_part = self.next_part.max(last + 1);
-            }
-            self.store_contents(saved.cell, contents);
-        }
-        // Apply synced cosmetic paint tints for this section.
-        let stale_tints: Vec<_> = self
-            .paint_tints
-            .range(lo..[lo[0] + SECTION, 0, 0])
-            .map(|(&c, _)| c)
-            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
-            .collect();
-        for cell in stale_tints {
-            self.paint_tints.remove(&cell);
-        }
-        for &(cell, rgb) in &record.paint_tints {
-            if cell.map(|v| v.div_euclid(SECTION)) != chunk || !self.contains(cell) {
-                return Err("a synced paint tint is outside its section".into());
-            }
-            if self.get(cell) != 0 {
-                self.paint_tints.insert(cell, rgb);
-                let v = self.paint_versions.entry(cell).or_insert(0);
-                *v = v.saturating_add(1);
-            }
-        }
-        Ok(())
     }
 
     pub fn solid_count(&self) -> u64 {
@@ -2686,12 +3024,20 @@ pub struct Snapshot {
     /// The next part id, so ids stay unique across a reload.
     #[serde(default = "first_part")]
     pub next_part: PartId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<([i32; 3], u64)>,
+    #[serde(default = "first_part", skip_serializing_if = "first_source")]
+    pub next_source: u64,
     /// Non-destructive cosmetic tint overrides per cell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paint_tints: Vec<([i32; 3], [u8; 3])>,
     /// Monotonic per-cell paint versions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paint_versions: Vec<([i32; 3], u64)>,
+}
+
+fn first_source(v: &u64) -> bool {
+    *v == 1
 }
 
 fn first_part() -> PartId {
@@ -2741,6 +3087,13 @@ pub struct SectionRecord {
     pub carved: Vec<SavedContents>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paint_tints: Vec<([i32; 3], [u8; 3])>,
+    /// The host revision for each entry of `carved`, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_versions: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<([i32; 3], u64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paint_versions: Vec<([i32; 3], u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2829,6 +3182,53 @@ mod tests {
                     i += 1;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn authored_air_and_shaped_base_material_survive_world_regions_and_eviction() {
+        for (preset, cell, id, shape) in [
+            ("empty", [3, 1, 2], 0, None),
+            ("flat", [2, 4, 3], 3, Some(Shape::Slab)),
+        ] {
+            let make = || {
+                let mut grid = Grid::new([32, 16, 32]);
+                grid.stream(preset, 7);
+                grid
+            };
+            let base = make();
+            assert_eq!(base.get(cell), id);
+            let mut edited = make();
+            assert!(edited.set_authored(cell, id, shape));
+            assert!(!edited.set_authored(cell, id, shape));
+            assert_eq!(edited.edits.get(&cell), Some(&id));
+            if id != 0 {
+                assert!(edited.reshape_named(cell, "post").unwrap());
+                assert!(edited.reshape(cell, shape.unwrap()));
+                assert_eq!(edited.edits.get(&cell), Some(&id));
+            }
+            let regions = edited.edit_regions(&base);
+            assert_eq!(regions.pages.len(), 1);
+            let mut imported = make();
+            assert_eq!(imported.apply_regions(&regions, 8).unwrap(), 1);
+            assert_eq!(imported.edits, edited.edits);
+            assert_eq!(imported.shapes, edited.shapes);
+            assert_eq!(imported.authored, edited.authored);
+            for _ in 0..2 {
+                imported.load_page([0; 3]);
+                assert_eq!(imported.get(cell), id);
+                assert!(imported.capture(cell).authored);
+                assert_eq!(imported.capture(cell).shape, shape);
+                imported.retain_pages(&BTreeSet::new());
+            }
+            let restored = Grid::restore(imported.snapshot(), 8).unwrap();
+            assert_eq!(restored.edits, edited.edits);
+            assert_eq!(restored.authored, edited.authored);
+            assert_eq!(restored.shapes, edited.shapes);
+            let mut ordinary = make();
+            assert!(ordinary.set(cell, if id == 0 { 1 } else { 0 }));
+            assert!(ordinary.set(cell, id));
+            assert!(!ordinary.authored([0; 3]));
         }
     }
 

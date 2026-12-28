@@ -1,0 +1,8 @@
+{
+  "blocks": [
+    "assets/blocks/joist.blockdef",
+    "assets/blocks/board.blockdef",
+    "assets/blocks/beam.blockdef",
+    "assets/blocks/awning.blockdef"
+  ]
+}

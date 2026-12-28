@@ -1,0 +1,11 @@
+{
+  "name": "bar",
+  "id": 53,
+  "color": "#FFBF38",
+  "model": {
+    "kind": "solid_v1",
+    "id": "mine:bar",
+    "revision": 1,
+    "boxes": [[[0.125, 0, 0.25], [0.875, 0.375, 0.75]]]
+  }
+}

@@ -1,6 +1,5 @@
 //! The voxel plugin through the real boundary: the C entry point in this
-//! process, the world host that applies its effects, and the sealed package
-//! with its WebAssembly module.
+//! process, the world host, the sealed engine package and a test wasm build.
 //!
 //! The wasm tests build the crate with the toolchain running them. A missing
 //! `wasm32-unknown-unknown` target skips them unless `BLOCKLOOM_REQUIRE_WASM`
@@ -17,9 +16,17 @@ use blockloom_plugin_host::world::{Effect, Outcome, Preloaded, WorldPlugins};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 const ID: &str = "com.blockworked.voxel";
 mod common;
+#[path = "voxel/drive_groups.rs"]
+mod drive_groups;
+#[path = "voxel/inspection.rs"]
+mod inspection;
 use common::build_wasm;
 
 fn package_dir() -> PathBuf {
@@ -48,7 +55,7 @@ fn blocks() -> Vec<LoadoutBlock> {
                 type_id: b.type_id.clone(),
                 op: op.clone(),
                 slots: b.slots.clone(),
-                wants_actor: false,
+                wants_actor: command.args.iter().any(|a| a.name == "actor"),
                 returns: b.returns.clone(),
             }
         })
@@ -115,9 +122,13 @@ impl Scene {
                 } => self.said.push(text),
                 Outcome::Log { .. } => {}
                 Outcome::Effect {
-                    effect: Effect::NavDirty { .. } | Effect::CullCells(_),
+                    effect: Effect::CullCells(_),
                     ..
                 } => {}
+                Outcome::Effect {
+                    effect: Effect::Event { name, .. },
+                    ..
+                } if name == "voxel_regions" => {}
                 other => panic!("unexpected outcome {other:?}"),
             }
         }
@@ -138,7 +149,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 48);
+    assert_eq!(blocks().len(), 74);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -149,18 +160,40 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "get",
         "height",
         "cast",
+        "surface_pick",
+        "display_surface_pick",
+        "surface_info",
+        "surface_edit",
+        "member_edit",
+        "assembly_id",
+        "assembly_joint_id",
+        "assembly_joint_state",
+        "edit_batch",
+        "capture_stamp",
+        "preview_stamp",
+        "stamp_info",
+        "show_stamp",
+        "place_stamp",
+        "edit_history",
+        "last_edit",
+        "edit_info",
+        "regions",
         "break",
         "place",
         "render",
+        "ranges",
+        "stream_stat",
         "distant",
         "add_items",
         "take_items",
         "item_count",
+        "inspect_block_entity",
         "set_block_data",
         "block_data",
         "last_broken_entity",
         "daylight",
         "assemble",
+        "assembly_trip",
         "assembly_motion",
         "assembly_place",
         "assembly_set",
@@ -244,13 +277,26 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
             .count(),
         1
     );
-    assert!(outcomes.iter().any(|o| matches!(
-        o,
-        Outcome::Effect {
-            effect: Effect::NavDirty { .. },
-            ..
-        }
-    )));
+    let event = outcomes
+        .iter()
+        .find_map(|o| match o {
+            Outcome::Effect {
+                effect: Effect::Event { name, args, .. },
+                ..
+            } if name == "voxel_regions" => Some(&args[2]),
+            _ => None,
+        })
+        .expect("the local terrain change");
+    let record = world
+        .read(ID, "voxel_regions", &[json!(0.0)], "me")
+        .unwrap();
+    let changes: Value = serde_json::from_str(record.as_str().unwrap()).unwrap();
+    assert_eq!(&changes["batches"][0], event);
+    let edit = &event["regions"][0];
+    assert_eq!(edit["bounds"], json!([[2, 5, 2], [3, 8, 3]]));
+    assert_eq!(edit["min"], json!([11., 2.5, -3.]));
+    assert_eq!(edit["max"], json!([12., 4.5, -2.]));
+    assert!(edit["installed"].is_null());
     scene.apply(outcomes);
     assert_eq!(scene.meshes.len(), 4);
     assert_ne!(scene.meshes["chunk/0/0/0"], before["chunk/0/0/0"]);
@@ -328,6 +374,153 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
 }
 
 #[test]
+fn captured_stamp_blocks_share_admission_and_history_in_the_game_host() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let selection = json!({"from":[0,4,0],"to":[2,4,0],"pivot":[1,4,0]});
+    let doc = world
+        .read(
+            ID,
+            "voxel_capture_stamp",
+            &[json!(selection.to_string())],
+            "me",
+        )
+        .unwrap();
+    let slots = [doc, json!(8), json!(6), json!(8), json!(1), json!("strict")];
+    let preview = world.read(ID, "voxel_preview_stamp", &slots, "me").unwrap();
+    let result: Value = serde_json::from_str(preview.as_str().unwrap()).unwrap();
+    assert_eq!(result["status"], "ready", "{result}");
+    assert_eq!(result["counts"]["place"], 3);
+    let details = world
+        .read(ID, "voxel_stamp_info", std::slice::from_ref(&preview), "me")
+        .unwrap();
+    assert_eq!(details["place"], 3);
+    assert_eq!(details["writes"].as_array().unwrap().len(), 3);
+    assert_eq!(details["writes"][0]["action"], "place");
+    assert_eq!(details["writes"][0]["changed"], true);
+    let outline = world.run_block(ID, "voxel_show_stamp", std::slice::from_ref(&preview), "me");
+    assert_eq!(outline.len(), 1, "{outline:?}");
+    let status = |w: &mut WorldPlugins| {
+        let receipt = w.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
+        serde_json::from_str::<Value>(receipt.as_str().unwrap()).unwrap()["status"].clone()
+    };
+    let lookup = |w: &mut WorldPlugins| {
+        w.read(ID, "voxel_at", &[json!(8), json!(6), json!(7)], "me")
+            .unwrap()
+    };
+    assert_eq!(lookup(&mut world), 0);
+    let actions = world.run_block(
+        ID,
+        "voxel_place_stamp",
+        std::slice::from_ref(&preview),
+        "me",
+    );
+    assert_eq!(status(&mut world), "accepted", "{actions:?}");
+    assert_eq!(actions.iter().filter(|a| matches!(a,Outcome::Effect{effect:Effect::Event{name,..},..} if name=="voxel_edit")).count(),1);
+    assert_eq!(lookup(&mut world), 3);
+    world.run_block(ID, "voxel_place_stamp", &[preview], "me");
+    assert_eq!(status(&mut world), "stale");
+    world.run_block(ID, "voxel_history", &[json!("undo")], "me");
+    assert_eq!(lookup(&mut world), 0);
+}
+
+#[test]
+fn a_surface_reporter_drives_a_guarded_edit_and_one_event_per_history_step() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let mut ray = vec![
+        json!(12.2),
+        json!(6),
+        json!(0.2),
+        json!(0),
+        json!(-1),
+        json!(0),
+        json!(10),
+    ];
+    ray.extend([json!(false), json!(false)]);
+    let waiting = world
+        .read(ID, "voxel_display_surface", &ray[..8], "me")
+        .unwrap();
+    let unavailable: Value = serde_json::from_str(waiting.as_str().unwrap()).unwrap();
+    assert_eq!(unavailable["status"], "not_ready");
+    assert_eq!(unavailable["display"]["status"], "unavailable");
+    let mut details = |v| world.read(ID, "voxel_surface_info", &[v], "me").unwrap();
+    assert_eq!(details(waiting.clone())["display"], "unavailable");
+    assert_eq!(details(json!("{}"))["status"], "invalid");
+    let pick = world.read(ID, "voxel_surface", &ray, "me").unwrap();
+    let info = world
+        .read(ID, "voxel_surface_info", std::slice::from_ref(&pick), "me")
+        .unwrap();
+    assert_eq!(info["status"], "hit");
+    assert_eq!(info["x"], 4);
+    assert_eq!(info["place_y"], 5);
+    assert_eq!(info["placement"], true);
+    assert_eq!(
+        world
+            .read(ID, "voxel_edit_info", &[json!(0)], "me")
+            .unwrap()["status"],
+        "none"
+    );
+    let edit = [json!("remove"), pick, json!("stone")];
+    let mut run = |name: &str, args: &[Value], status: &str| {
+        let outcomes = world.run_block(ID, name, args, "me");
+        let events=outcomes.iter().filter(|o|matches!(o,Outcome::Effect{effect:Effect::Event{name,..},..} if name=="voxel_edit")).count();
+        let receipt = world.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
+        let reply: Value = serde_json::from_str(receipt.as_str().unwrap()).unwrap();
+        assert_eq!(reply["status"], status, "{reply} {outcomes:?}");
+        let info = world
+            .read(ID, "voxel_edit_info", &[json!(0)], "me")
+            .unwrap();
+        assert_eq!(info["status"], status);
+        assert_eq!(info["changed"], reply["changed"]);
+        if status == "accepted" {
+            assert_eq!(info["edit"], reply["edit"].to_string());
+        } else {
+            assert_eq!(info["reason"], reply["reason"]);
+        }
+        assert_eq!(events, usize::from(status == "accepted"), "{outcomes:?}");
+        assert!(reply.get("effects").is_none() && reply.get("changes").is_none());
+        reply
+    };
+    run(
+        "voxel_surface_edit",
+        &[json!("remove"), waiting, json!("stone")],
+        "not_ready",
+    );
+    let first = run("voxel_surface_edit", &edit, "accepted");
+    assert_eq!(first["bounds"], json!([[4, 4, 8], [4, 4, 8]]));
+    run("voxel_surface_edit", &edit, "stale");
+    assert_eq!(
+        run("voxel_history", &[json!("undo")], "accepted")["redo"],
+        first["edit"]
+    );
+    run("voxel_history", &[json!("redo")], "accepted");
+    let ops = json!([{"op":"place","cell":[4,4,8],"material":"wood"}]);
+    run("voxel_stroke", &[json!(ops.to_string())], "accepted");
+    run("voxel_stroke", &[json!(ops.to_string())], "occupied");
+    world.run_block(ID, "voxel_history", &[json!("undo")], "other");
+    let mut result = |actor, back| world.read(ID, "voxel_edit_info", &[back], actor).unwrap();
+    assert_eq!(result("other", json!(0))["status"], "accepted");
+    assert_eq!(result("other", json!(1))["status"], "none");
+    assert_eq!(result("me", json!(0.0))["status"], "occupied");
+    assert_eq!(result("me", json!(1.0))["status"], "accepted");
+    assert_eq!(result("me", json!(4))["status"], "stale");
+    assert_eq!(result("me", json!(5))["edit"], first["edit"].to_string());
+    for back in [json!(0.1), json!(-1), json!(true), json!("0"), json!(7)] {
+        assert_eq!(result("me", back)["status"], "none");
+    }
+    for _ in 0..32 {
+        world.run_block(ID, "voxel_history", &[json!("undo")], "other");
+    }
+    assert_eq!(
+        world
+            .read(ID, "voxel_edit_info", &[json!(0)], "me")
+            .unwrap()["status"],
+        "none"
+    );
+}
+
+#[test]
 fn rays_measure_break_and_build_in_world_units() {
     let mut world = hosted(CodeModule::Native(module()));
     let mut scene = Scene::default();
@@ -350,6 +543,12 @@ fn rays_measure_break_and_build_in_world_units() {
         .as_f64()
         .unwrap();
     assert!((distance - 3.5).abs() < 0.01, "{distance}");
+    let mut surface = ray(10.).to_vec();
+    surface.extend([json!(false), json!(false)]);
+    let answer = world.read(ID, "voxel_surface", &surface, "me").unwrap();
+    let hit: Value = serde_json::from_str(answer.as_str().unwrap()).unwrap();
+    assert_eq!(hit["cell"], json!([4, 4, 8]));
+    assert_eq!(hit["placement_cell"], json!([4, 5, 8]));
     let short = world.read(ID, "voxel_distance", &ray(2.0), "me").unwrap();
     assert_eq!(short.as_f64().unwrap(), -1.0);
 
@@ -468,7 +667,12 @@ fn a_scene_tool_casts_a_ray_and_its_command_saves_an_edit() {
     scene.apply(world.start(&resources(small_flat())));
     // Straight down onto the floor's top cell (4, 4, 8).
     let ray = json!({"x": 12.25, "y": 6.0, "z": 0.25, "dx": 0, "dy": -1, "dz": 0, "reach": 200});
-    let hit = world.query(ID, "cast", &ray).unwrap();
+    let tool = contributions
+        .tools
+        .iter()
+        .find(|tool| tool.name == "paint")
+        .unwrap();
+    let hit = world.query(ID, &tool.cast, &ray).unwrap();
     assert_eq!(hit["cell"], json!([4, 4, 8]));
     assert_eq!(hit["before"], json!([4, 5, 8]));
     // A ray into the sky is a miss, and an op the module lacks an error.
@@ -622,10 +826,131 @@ fn the_sealed_package_is_an_engine_plugin() {
     package::seal(&root).unwrap();
     let package = Package::load(&root).unwrap();
     assert_eq!(package.manifest.id, ID);
-    assert_eq!(package.contributions.blocks.len(), 49);
+    assert_eq!(
+        package.contributions.blocks.len(),
+        contributions().blocks.len()
+    );
+    assert!(
+        package
+            .contributions
+            .blocks
+            .iter()
+            .any(|b| b.type_id == "voxel_surface")
+    );
     assert!(package.manifest.runtime.portable.is_none());
     let adapter = package.manifest.runtime.adapter.clone().unwrap();
     assert!(root.join(&adapter.crate_dir).join("Cargo.toml").is_file());
+}
+
+#[test]
+fn stamps_match_through_native_and_portable_calls() {
+    let Some(wasm) = build_wasm() else {
+        return;
+    };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut portable = portable(&wasm, &entry);
+    let native = module();
+    let mut both = |op: &str, args: Value| {
+        let answer = native.call_json(op, &args).unwrap();
+        assert_eq!(portable.call_json(op, &args).unwrap(), answer, "{op}");
+        answer
+    };
+    both(
+        "world.start",
+        json!({"resources":[{"type_id":"world","payload":{
+            "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],"solid":true,
+            "edits":["set -1 2 4 stone","set 1 2 4 wood","shape -1 2 4 stair north"]
+        }}]}),
+    );
+    let doc = both(
+        "capture_stamp",
+        json!({"selection":{"from":[-1,2,4],"to":[1,2,4],"pivot":[0,2,4],"clear":[[0,2,4]]}}),
+    );
+    assert_eq!(doc["status"], "captured", "{doc}");
+    let ready = both(
+        "preview_stamp",
+        json!({"stamp":doc["value"],"x":0,"y":1,"z":7,"turns":2}),
+    );
+    assert_eq!(ready["status"], "ready", "{ready}");
+    let apply = json!({"preview":ready["value"]});
+    let details = both("stamp_info", apply.clone());
+    assert_eq!(details["value"]["clear"], 1);
+    let outline = both("show_stamp", apply.clone());
+    assert_eq!(outline["effects"][0]["name"], "tools/stamp");
+    assert_eq!(outline["effects"][0]["collider"], false);
+    assert_eq!(both("place_stamp", apply.clone())["status"], "accepted");
+    assert_eq!(
+        both("get", json!({"x":1,"y":1,"z":7}))["shape"],
+        "stair south"
+    );
+    assert_eq!(both("place_stamp", apply)["status"], "stale");
+    assert_eq!(
+        both("edit_history", json!({"direction":"undo"}))["status"],
+        "accepted"
+    );
+}
+
+#[test]
+fn local_bridge_reports_match_native_and_portable_execution() {
+    let Some(wasm) = build_wasm() else {
+        return;
+    };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut portable = portable(&wasm, &entry);
+    let native = module();
+    let start = json!({"resources":[{"type_id":"world","payload":{
+        "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],"solid":true,
+        "edits":["fill -8 0 4 6 0 4 wood"]
+    }}]});
+    let step = json!({"actor":"walker","x":-0.5,"y":1.5,"z":4.5,"tx":5.5,"ty":1.5,"tz":4.5});
+    let mut after = 0;
+    let mut cut = false;
+    for (op, args) in [
+        ("world.start", start),
+        ("walk_step", step.clone()),
+        (
+            "edit_batch",
+            json!({"ops":[{"op":"remove","cell":[0,0,4]}]}),
+        ),
+        ("walk_step", step.clone()),
+        ("regions", json!({"after":0})),
+        ("edit_history", json!({"direction":"undo"})),
+        ("regions", json!({"after":1})),
+        ("walk_step", step),
+    ] {
+        let result = native.call_json(op, &args).unwrap();
+        assert_eq!(result, portable.call_json(op, &args).unwrap(), "{op}");
+        if op == "regions" {
+            after += 1;
+            assert_eq!(result["sequence"], after);
+            let batches = result["batches"].as_array().unwrap();
+            assert_eq!(batches.len(), 1);
+            assert_eq!(
+                batches[0]["regions"][0]["bounds"],
+                json!([[0, 0, 4], [0, 0, 4]])
+            );
+            assert!(batches[0]["regions"][0]["installed"].is_null());
+        } else if op == "edit_batch" || op == "edit_history" {
+            assert_eq!(result["status"], "accepted");
+            cut = op == "edit_batch";
+        } else if op == "walk_step" {
+            assert_eq!(result["blocked"], cut);
+            assert_eq!(result["route"], !cut);
+            if cut {
+                assert_eq!(result["reason"], "unreachable");
+            } else {
+                assert_eq!(result["cell"], json!([0, 1, 4]));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1005,4 +1330,301 @@ fn water_is_drawn_picked_and_waded_at_one_surface() {
     let mut bad = wade.clone();
     bad["sy"] = json!(0);
     assert!(native.call_json("submerged", &bad).is_err());
+}
+
+#[test]
+fn assembly_reporter_and_local_stroke_bind_the_named_moving_deck() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let make = |world: &mut WorldPlugins, x: i32| {
+        world.run_block(
+            ID,
+            "assemble_voxels",
+            &[
+                json!(x),
+                json!(4),
+                json!(8),
+                json!(x + 1),
+                json!(4),
+                json!(8),
+                json!("deck"),
+                json!("kinematic"),
+            ],
+            "me",
+        )
+    };
+    let find = |world: &mut WorldPlugins| {
+        world
+            .read(ID, "voxel_assembly_id", &[json!("deck")], "me")
+            .unwrap()
+    };
+    assert_eq!(find(&mut world), 0);
+    make(&mut world, 4);
+    assert_eq!(find(&mut world), 1);
+    let ray = [
+        json!(12.2),
+        json!(6),
+        json!(0.2),
+        json!(0),
+        json!(-1),
+        json!(0),
+        json!(10),
+        json!(false),
+        json!(false),
+    ];
+    let pick = world.read(ID, "voxel_surface", &ray, "me").unwrap();
+    let ops = json!([{"op":"place","cell":[0,1,0],"material":"wood"}]);
+    for expected in ["accepted", "stale"] {
+        let answer = world.run_block(
+            ID,
+            "voxel_member_stroke",
+            &[pick.clone(), json!(ops.to_string())],
+            "me",
+        );
+        let receipt = world.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
+        let reply: Value = serde_json::from_str(receipt.as_str().unwrap()).unwrap();
+        assert_eq!(reply["status"], expected, "{reply} {answer:?}");
+        if expected == "accepted" {
+            assert_eq!(reply["assembly"], 1);
+            assert_eq!(reply["revision"], 2);
+        }
+    }
+    make(&mut world, 7);
+    assert_eq!(find(&mut world), 0);
+    world.run_block(ID, "dock_voxel_assembly", &[json!(1)], "me");
+    assert_eq!(find(&mut world), 2);
+}
+
+fn pilot_service(epoch: &Arc<AtomicU64>) -> Box<blockloom_plugin_host::native::ServiceFn> {
+    let epoch = epoch.clone();
+    let fallback = default_services("0.0.1".into());
+    Box::new(move |name, input| {
+        if name != "world.actor" {
+            return fallback(name, input);
+        }
+        let query: Value = serde_json::from_slice(input).unwrap();
+        Ok(serde_json::to_vec(&json!({"found":query["actor"]=="player",
+            "position":[5.5,4.,3.5], "controller":{"enabled":true,"radius":0.35,"height":1.8},
+            "guest_epoch":epoch.load(Ordering::Relaxed)}))
+        .unwrap())
+    })
+}
+
+fn reassigned_pilot(w: &mut WorldPlugins, epoch: &AtomicU64) -> Value {
+    let mount = json!({"actor":"player","id":2,"seat":"driver"});
+    let input = |lease, seq| json!({"actor":"player","lease":lease,"seq":seq,"mode":"velocity","target":31});
+    assert!(w.act_with_answer(ID, "assembly_mount", &mount).is_err());
+    epoch.store(1, Ordering::Relaxed);
+    let first = w.act_with_answer(ID, "assembly_mount", &mount).unwrap().0;
+    let old = first["lease"].as_u64().unwrap();
+    w.act_with_answer(ID, "assembly_pilot_input", &input(old, 1))
+        .unwrap();
+    // A new guest can take the same actor between successive host ticks.
+    epoch.store(2, Ordering::Relaxed);
+    assert!(
+        w.act_with_answer(ID, "assembly_pilot_input", &input(old, 2))
+            .is_err()
+    );
+    assert!(
+        w.act_with_answer(
+            ID,
+            "assembly_dismount",
+            &json!({"actor":"player","lease":old})
+        )
+        .is_err()
+    );
+    let (_, tick) = w
+        .act_with_answer(ID, "hook.tick", &json!({"dt":1./60.}))
+        .unwrap();
+    assert!(
+        tick.iter().any(|o| matches!(
+            o,
+            Outcome::Effect {
+                effect: Effect::Pilot(_),
+                ..
+            }
+        )),
+        "{tick:?}"
+    );
+    assert_eq!(
+        w.query(ID, "pilot_status", &json!({})).unwrap()["seated"],
+        false
+    );
+    let next = w.act_with_answer(ID, "assembly_mount", &mount).unwrap().0;
+    assert_ne!(next["lease"], old);
+    assert!(
+        w.act_with_answer(ID, "assembly_pilot_input", &input(old, 2))
+            .is_err()
+    );
+    epoch.store(0, Ordering::Relaxed);
+    w.act_with_answer(ID, "hook.tick", &json!({"dt":1./60.}))
+        .unwrap();
+    let state = w.query(ID, "world.save", &json!({})).unwrap();
+    assert_eq!(state["state"]["joints"][0]["motor"]["mode"], "off");
+    assert_eq!(state["state"]["next_lease"], 3);
+    state
+}
+
+fn powered_lift(module: CodeModule, epoch: &AtomicU64) -> Value {
+    let mut world = hosted(module);
+    let settings = json!({"preset":"empty","size":[16,16,16],"lighting":false,"ticks":false,
+        "edits":["fill 0 2 0 3 2 3 stone", "fill 4 2 0 7 2 3 wood"]});
+    world.start(&resources(settings));
+    let run = |w: &mut WorldPlugins, block: &str, args: Value| {
+        let result = w.run_block(ID, block, args.as_array().unwrap(), "player");
+        assert!(
+            !result
+                .iter()
+                .any(|event| matches!(event, Outcome::Error { .. })),
+            "{block} {result:?}"
+        );
+        result
+    };
+    let joint = |w: &mut WorldPlugins| {
+        w.read(ID, "voxel_joint_id", &[json!("lift")], "player")
+            .unwrap()
+    };
+    assert_eq!(joint(&mut world), 0);
+    run(
+        &mut world,
+        "assemble_voxels",
+        json!([0, 2, 0, 3, 2, 3, "chassis", "kinematic"]),
+    );
+    run(
+        &mut world,
+        "assemble_voxels",
+        json!([4, 2, 0, 7, 2, 3, "deck", "kinematic"]),
+    );
+    run(
+        &mut world,
+        "set_voxel_assembly_authority",
+        json!([2.0, "dynamic"]),
+    );
+    run(
+        &mut world,
+        "voxel_face_socket",
+        json!([1.0, "base", "east", 3, 0, 2, 0, 0, 1]),
+    );
+    run(
+        &mut world,
+        "voxel_face_socket",
+        json!([2.0, "pin", "west", 0, 0, 2, 0, 0, 1]),
+    );
+    let joined = run(
+        &mut world,
+        "join_voxel_assembly",
+        json!([2.0, "pin", 1.0, "base", "lift", "hinge", 0, 45]),
+    );
+    assert!(joined.iter().any(|o| matches!(
+        o,
+        Outcome::Effect {
+            effect: Effect::MeshJoint(_),
+            ..
+        }
+    )));
+    assert_eq!(joint(&mut world), 1);
+    run(
+        &mut world,
+        "drive_voxel_joint",
+        json!([1.0, "velocity", 36, 2000000, 100, 1000000, true]),
+    );
+    run(
+        &mut world,
+        "add_voxel_assembly_seat",
+        json!([2.0, "driver", 1, 0, 3, 1.0, 36, 0, 0.1, 2.5]),
+    );
+    run(
+        &mut world,
+        "edit_voxel_assembly",
+        json!([2, 0, 0, 0, "stone"]),
+    );
+    let saved = world.query(ID, "world.save", &json!({})).unwrap();
+    let bodies = &saved["state"]["assemblies"];
+    for (i, dx) in [(0, 2.), (1, -2.)] {
+        let anchor = &bodies[i]["sockets"][0]["anchor"];
+        assert_eq!(anchor, &json!([dx, 0.5, 0.5]));
+        assert_eq!(bodies[i]["position"][0].as_f64().unwrap() + dx, 4.);
+    }
+    assert_eq!(bodies[1]["seats"][0]["joint"], 1);
+    assert_eq!(saved["state"]["joints"][0]["motor"]["target"], 36.);
+    let retired = reassigned_pilot(&mut world, epoch);
+    run(&mut world, "remove_voxel_joint", json!([1.0]));
+    assert_eq!(joint(&mut world), 0);
+    let after = world.query(ID, "world.save", &json!({})).unwrap();
+    assert_eq!(after["state"]["assemblies"][1]["seats"][0]["joint"], 0);
+    json!([saved, retired, after])
+}
+
+#[test]
+fn powered_lift_blocks_bind_the_same_face_in_native_and_portable_hosts() {
+    let epoch = Arc::new(AtomicU64::new(0));
+    let module = unsafe {
+        NativeModule::from_entry(
+            blockloom_voxel::blockloom_plugin_entry_v1,
+            BTreeSet::new(),
+            pilot_service(&epoch),
+        )
+    }
+    .unwrap();
+    let native = powered_lift(CodeModule::Native(module), &epoch);
+    let Some(path) = build_wasm() else { return };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let module = PortableModule::load(
+        &std::fs::read(path).unwrap(),
+        &entry,
+        BTreeSet::new(),
+        pilot_service(&epoch),
+    )
+    .unwrap();
+    let other = powered_lift(CodeModule::Portable(Box::new(module)), &epoch);
+    assert_eq!(native, other);
+}
+
+#[test]
+fn surface_rules_match_through_native_and_portable_calls() {
+    let Some(wasm) = build_wasm() else {
+        return;
+    };
+    let entry = PortableEntry {
+        module: "portable/voxel.wasm".into(),
+        memory_limit_mib: 256,
+        call_limit_ms: 10000,
+    };
+    let mut portable = portable(&wasm, &entry);
+    let native = module();
+    let mut both = |op: &str, args: Value| {
+        let result = native.call_json(op, &args).unwrap();
+        assert_eq!(portable.call_json(op, &args).unwrap(), result, "{op}");
+        result
+    };
+    both(
+        "world.start",
+        json!({"resources":[{"type_id":"world","payload":{
+            "preset":"empty","size":[64,16,16],"min_cell":[-32,0,0],"solid":true,
+            "blocks":[r#"{"name":"ore","id":60,"tags":["mineral"],"properties":{"grade":["low","high"]}}"#],
+            "edits":["set -1 1 2 ore[grade=high]","set 1 1 2 wood"]
+        }}]}),
+    );
+    let initial = both("world.save", json!({}));
+    let pick = both(
+        "surface_pick",
+        json!({"x":-0.5,"y":3.5,"z":2.5,"dx":0,"dy":-1,"dz":0,"reach":5}),
+    )["value"]
+        .take();
+    let info = both("surface_info", json!({"pick":pick}));
+    assert_eq!(info["value"]["x"], -1);
+    assert_eq!(info["value"]["hit"], true);
+    let rule = json!({"version":1,"when":{"tags":["mineral"],"state":{"grade":"high"}},"action":"remove",
+        "inputs":[{"cell":[1,1,2],"material":"wood"}],"outputs":[{"cell":[1,1,3],"material":"glow"}]});
+    let edit = json!({"pick":pick,"rule":rule.to_string()});
+    assert_eq!(both("surface_edit", edit.clone())["status"], "accepted");
+    assert_eq!(both("edit_info", json!({}))["value"]["changed"], 3);
+    assert_eq!(both("surface_edit", edit)["status"], "stale");
+    assert_eq!(both("edit_info", json!({}))["value"]["status"], "stale");
+    both("edit_history", json!({"direction":"undo"}));
+    assert_eq!(both("world.save", json!({})), initial);
 }

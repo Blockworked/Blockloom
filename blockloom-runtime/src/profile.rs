@@ -19,9 +19,11 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use web_time::Instant;
+pub(crate) mod meshes;
 
 #[derive(Resource)]
 pub struct Profiler {
+    trace: Option<meshes::Writer>,
     warmup: f64,
     seconds: f64,
     /// Off with `BLOCKLOOM_PROFILE_VSYNC=1`.
@@ -63,6 +65,7 @@ impl Profiler {
             .unwrap_or(3.0);
         let uncapped = std::env::var("BLOCKLOOM_PROFILE_VSYNC").map_or(true, |v| v == "0");
         Some(Self {
+            trace: meshes::Writer::open(),
             warmup,
             uncapped,
             seconds,
@@ -123,6 +126,7 @@ pub fn sample(
     adapter: Option<Res<RenderAdapter>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     cameras: Query<&Msaa, With<crate::world::WorldCamera>>,
+    scene: meshes::Scene,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(mut p) = profiler else { return };
@@ -138,6 +142,18 @@ pub fn sample(
     }
     let began = *p.began.get_or_insert(now);
     let last = p.last.replace(now);
+    if let Some(trace) = p.trace.as_mut()
+        && let Err(why) = trace.write(
+            &engine,
+            &scene,
+            now.duration_since(began).as_secs_f64(),
+            last.map(|then| now.duration_since(then).as_secs_f64() * 1000.),
+            sim.as_ref().map(|sim| sim.frame_fixed_ms),
+        )
+    {
+        error!("Could not write mesh trace ({why}): check free space and the output path");
+        p.trace = None;
+    }
     if now.duration_since(began).as_secs_f64() < p.warmup {
         return;
     }

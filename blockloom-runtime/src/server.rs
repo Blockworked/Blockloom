@@ -170,6 +170,9 @@ mod transform_wire {
 pub trait ServerLink: Send {
     /// Every tick that finished since the last call, oldest first.
     fn ticks(&mut self) -> Vec<ServerTick>;
+    /// Apply a complete snapshot after any scene change and before local prediction.
+    #[cfg(feature = "plugins")]
+    fn sync_plugins(&mut self, _engine: &mut Engine) {}
     fn send(&mut self, input: ClientInput);
     /// This world's input for one of its fixed ticks, for a host that
     /// applies a guest's input tick by tick. Its own server takes `send`.
@@ -486,14 +489,18 @@ fn run(
     let step = Duration::from_secs_f64(1.0 / tick_rate(rate));
     let mut next = Instant::now();
     while server.step() {
-        next += step;
-        let now = Instant::now();
-        if next > now {
-            std::thread::sleep(next - now);
-        } else if now - next > step * 10 {
-            // Far behind (a debugger, a stall): drop the debt rather than race.
-            next = now;
-        }
+        pace(&mut next, step);
+    }
+}
+
+pub(crate) fn pace(next: &mut Instant, step: Duration) {
+    *next += step;
+    let now = Instant::now();
+    if *next > now {
+        std::thread::sleep(*next - now);
+    } else if now - *next > step * 10 {
+        // Drop the debt after a long stall.
+        *next = now;
     }
 }
 
@@ -1015,11 +1022,15 @@ fn switch_link(world: &mut World) {
                 actor: String::new(),
                 message: why,
             });
-            if integrated() && !world.non_send::<Engine>().plugins_here {
+            let home_has_plugins = crate::plugins::hosts_world(world.non_send::<Engine>());
+            crate::plugins::end(&mut world.non_send_mut::<Engine>());
+            if integrated() && !home_has_plugins {
                 serve_again(world);
             } else {
                 world.remove_resource::<Following>();
-                world.non_send_mut::<Engine>().authority = true;
+                let mut engine = world.non_send_mut::<Engine>();
+                engine.authority = true;
+                engine.plugins_here = integrated() && home_has_plugins;
             }
             world.insert_resource(crate::vr_player::OwnSeat(0));
             world.insert_resource(crate::vr_seen::Everybody::default());
@@ -1103,6 +1114,7 @@ fn join(world: &mut World, invite: String) {
         Ok(remote) => {
             // This world stops hosting; its own server, if any, stops when dropped.
             crate::lan::close(&mut engine);
+            crate::plugins::end(&mut engine);
             engine.authority = false;
             engine.restart = true;
             world.remove_resource::<crate::record::Recorder>();
@@ -1229,6 +1241,12 @@ fn take_ticks(
             catch_up(&engine, &roster, &mut effects.0);
         }
     }
+    #[cfg(feature = "plugins")]
+    following
+        .server
+        .lock()
+        .expect("server link")
+        .sync_plugins(&mut engine);
 }
 
 /// What a late guest missed: clones made before it joined, and authored

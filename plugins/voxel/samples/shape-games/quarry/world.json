@@ -1,0 +1,10 @@
+{
+  "block_set": "assets/blocks/mine.blockset",
+  "preset": "graph",
+  "worldgen_file": "assets/worlds/columns.blockgen",
+  "edits": [
+    "set -3 1 1 bit",
+    "fill 1 0 1 2 0 1 basalt",
+    "set 2 1 1 wood"
+  ]
+}

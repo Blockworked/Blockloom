@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod output;
+pub use output::EditorOutput;
+
 /// The type of one field, and the bounds a value must be inside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1143,6 +1146,9 @@ pub struct CommandSchema {
     #[serde(default)]
     pub args: Vec<FieldSchema>,
     pub action: CommandAction,
+    /// Propose a reviewed project change from an isolated editor query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_output: Option<EditorOutput>,
 }
 
 impl CommandSchema {
@@ -1303,6 +1309,12 @@ impl BuildHookSchema {
 /// Everything one package contributes, as read from its `schemas/` files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Contributions {
+    /// Resources whose presence requests a read-only project check by this adapter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preflight: Vec<String>,
+    /// Module commands an adapter can answer from an isolated editor process.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editor_queries: Vec<String>,
     #[serde(default)]
     pub hooks: Vec<HookSchema>,
     #[serde(default)]
@@ -1508,15 +1520,52 @@ pub enum PanelItem {
     /// A node canvas over a resource field holding a `GraphDef`, with the
     /// package's `nodes` as its catalogue.
     Graph { resource: String, field: String },
+    /// A project asset edited with the host widget for its declared kind.
+    Asset { resource: String, field: String },
     /// A form for a command's arguments with a button that runs it.
     Command {
         command: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         label: String,
+        /// Pair this preview with one board command on the same panel.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        preview_of: String,
     },
 }
 
 impl PanelSchema {
+    fn check_preview(&self, all: &Contributions, preview: &str, board: &str) -> Result<(), String> {
+        let pair = [preview, board].map(|name| {
+            let command = all.command(name)?;
+            let mut items = self
+                .items
+                .iter()
+                .filter(|item| matches!(item, PanelItem::Command {command,..} if command == name));
+            let PanelItem::Command { preview_of, .. } = items.next()? else {
+                return None;
+            };
+            if items.next().is_some()
+                || (name == board && !preview_of.is_empty())
+                || !matches!(command.action, CommandAction::Module { .. })
+                || !command
+                    .args
+                    .iter()
+                    .any(|arg| arg.name == "text" && matches!(arg.ty, FieldType::Text { .. }))
+            {
+                return None;
+            }
+            command.args.iter().find_map(|arg| match &arg.ty {
+                FieldType::Asset { kind } if arg.name == "file" => Some(kind),
+                _ => None,
+            })
+        });
+        if pair[0].is_none() || pair[0] != pair[1] || self.items.iter().filter(|item|
+            matches!(item, PanelItem::Command {preview_of,..} if preview_of == board)).count()!=1 {
+            return Err(format!("Invalid preview {preview} on {}: pair two unique module commands with matching file and text fields",self.name));
+        }
+        Ok(())
+    }
+
     fn check_definition(&self, all: &Contributions) -> Result<(), String> {
         validate_type_id(&self.name)?;
         if self.title.trim().is_empty() {
@@ -1537,6 +1586,26 @@ impl PanelSchema {
                 }
                 PanelItem::Command { command, .. } if all.command(command).is_none() => {
                     return Err(format!("panel {}: unknown command {command}", self.name));
+                }
+                PanelItem::Command {
+                    command,
+                    preview_of,
+                    ..
+                } if !preview_of.is_empty() => {
+                    self.check_preview(all, command, preview_of)?;
+                }
+                PanelItem::Asset { resource, field } => {
+                    let ty = all
+                        .resource(resource)
+                        .and_then(|r| r.fields.iter().find(|f| f.name == *field))
+                        .map(|f| &f.ty);
+                    if !matches!(ty,Some(FieldType::Asset{kind}) if kind!="any" && !kind.is_empty())
+                    {
+                        return Err(format!(
+                            "Invalid panel {}: choose a typed asset field for {resource}.{field}",
+                            self.name
+                        ));
+                    }
                 }
                 PanelItem::Graph { resource, field } => {
                     let Some(schema) = all.resource(resource) else {
@@ -1574,6 +1643,8 @@ impl PanelSchema {
 impl Contributions {
     /// Folds another schema file into this one.
     pub fn merge(&mut self, other: Contributions) {
+        self.preflight.extend(other.preflight);
+        self.editor_queries.extend(other.editor_queries);
         self.components.extend(other.components);
         self.resources.extend(other.resources);
         self.blocks.extend(other.blocks);
@@ -1614,6 +1685,31 @@ impl Contributions {
             schema.check_definition()?;
             if !records.insert(schema.type_id.as_str()) {
                 return Err(format!("two record types named {}", schema.type_id));
+            }
+        }
+        let mut checked = BTreeSet::new();
+        for name in &self.preflight {
+            if self.resource(name).is_none() || !checked.insert(name) {
+                return Err(format!(
+                    "Invalid preflight resource {name}: list each declared resource at most once"
+                ));
+            }
+        }
+        let mut queries = BTreeSet::new();
+        for name in &self.editor_queries {
+            if !queries.insert(name)
+                || !self
+                    .command(name)
+                    .is_some_and(|c| matches!(c.action, CommandAction::Module { .. }))
+            {
+                return Err(format!(
+                    "Invalid editor query {name}: list each declared module command at most once"
+                ));
+            }
+        }
+        for command in &self.commands {
+            if let Some(output) = &command.editor_output {
+                output.check(command, self)?;
             }
         }
         let mut names = BTreeSet::new();
@@ -2450,5 +2546,108 @@ pub mod __private {
     /// A `show_if = "field=value"` value: JSON when it parses, else text.
     pub fn parse_value(text: &str) -> serde_json::Value {
         serde_json::from_str(text).unwrap_or_else(|_| serde_json::Value::String(text.to_string()))
+    }
+}
+
+#[test]
+fn editor_queries_opt_in_by_declared_module_command() {
+    use serde_json::json;
+    let mut base: Contributions = serde_json::from_value(json!({
+        "commands":[
+            {"name":"map","summary":"View","action":{"do":"module","op":"map.preview"}},
+            {"name":"add","summary":"Add","action":{"do":"set_resource","resource":"world"}}
+        ],
+        "resources":[{"type_id":"world","display_name":"World","fields":[]}]
+    }))
+    .unwrap();
+    assert!(
+        serde_json::to_value(&base)
+            .unwrap()
+            .get("editor_queries")
+            .is_none()
+    );
+    base.merge(serde_json::from_value(json!({"editor_queries":["map"]})).unwrap());
+    base.check_definition().unwrap();
+    for name in ["map", "missing", "add", "map.preview"] {
+        base.editor_queries.push(name.into());
+        assert!(
+            base.check_definition()
+                .unwrap_err()
+                .contains("editor query")
+        );
+        base.editor_queries.pop();
+    }
+}
+
+#[test]
+fn preview_pairs_belong_to_one_board_and_one_form() {
+    use serde_json::json;
+    let command = |name: &str| {
+        json!({"name":name,"summary":"Query","args":[
+        {"name":"file","type":"asset","kind":"blockgen"},{"name":"text","type":"text"}
+    ],"action":{"do":"module","op":name}})
+    };
+    let doc = json!({"commands":[command("map"),command("graph"),command("other")],
+        "panels":[{"name":"tools","title":"Tools","items":[
+            {"kind":"command","command":"map","preview_of":"graph"},
+            {"kind":"command","command":"graph"}]}]});
+    let check = |input| {
+        serde_json::from_value::<Contributions>(input)
+            .unwrap()
+            .check_definition()
+    };
+    check(doc.clone()).unwrap();
+    for (pointer, bad) in [
+        ("/panels/0/items/0/preview_of", json!("other")),
+        ("/panels/0/items/0/preview_of", json!("map")),
+        ("/panels/0/items/1/command", json!("map")),
+        ("/commands/0/args/0/kind", json!("png")),
+        ("/commands/1/args/1/name", json!("draft")),
+    ] {
+        let mut data = doc.clone();
+        *data.pointer_mut(pointer).unwrap() = bad;
+        assert!(check(data).unwrap_err().contains("Invalid preview"));
+    }
+    let mut data = doc;
+    data["panels"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"command","command":"other","preview_of":"graph"}));
+    assert!(check(data).unwrap_err().contains("Invalid preview"));
+}
+
+#[test]
+fn preflight_and_asset_panels_require_declared_resources() {
+    use serde_json::json;
+    let mut base: Contributions = serde_json::from_value(json!({
+        "resources":[{"type_id":"map","display_name":"World","fields":[
+            {"name":"set","type":"asset","kind":"blockset"},
+            {"name":"title","type":"text"}
+        ]}]
+    }))
+    .unwrap();
+    assert!(
+        serde_json::to_value(&base)
+            .unwrap()
+            .get("preflight")
+            .is_none()
+    );
+    let extra = serde_json::from_value(json!({
+        "preflight":["map"],
+        "panels":[{"name":"models","title":"Models","items":[{"kind":"asset","resource":"map","field":"set"}]}]
+    })).unwrap();
+    base.merge(extra);
+    base.check_definition().unwrap();
+    for name in ["missing", "map"] {
+        base.preflight.push(name.into());
+        assert!(base.check_definition().unwrap_err().contains("preflight"));
+        base.preflight.pop();
+    }
+    for name in ["missing", "title"] {
+        base.panels[0].items[0] = PanelItem::Asset {
+            resource: "map".into(),
+            field: name.into(),
+        };
+        assert!(base.check_definition().unwrap_err().contains("typed asset"));
     }
 }

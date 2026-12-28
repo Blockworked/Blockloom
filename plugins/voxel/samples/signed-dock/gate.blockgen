@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "transition": 0,
+  "climate": {"temperature": 0, "moisture": 0},
+  "biomes": [{
+    "name": "Meadow",
+    "terrain": {"type": "less", "inputs": [{"type": "y"}, 1]},
+    "materials": {"type": "solidity", "solid": "grass"}
+  }],
+  "structures": [
+    {
+      "name": "Gate",
+      "points": [[-1, -4]],
+      "y": [1, 1],
+      "priority": 1,
+      "pieces": [
+        {"type": "prefab", "file": "assets/stamps/gate.blockstamp", "turns": 1}
+      ]
+    },
+    {
+      "name": "Wall",
+      "points": [[-1, -4], [5, -4]],
+      "y": [1, 1],
+      "pieces": [
+        {"type": "box", "from": [-2, 0, 0], "to": [2, 3, 0], "material": "dirt"},
+        {"type": "box", "from": [-2, 4, 0], "to": [2, 4, 0], "material": "glow"}
+      ]
+    }
+  ]
+}

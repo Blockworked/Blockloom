@@ -1,9 +1,10 @@
 //! Engine-tier (adapter) plugins: a project whose plugins carry engine
 //! crates gets its own runtime, the stock one with those crates linked in,
 //! built into `.blockloom/runtime/` and started as the editor's child.
-//! From a source tree it builds with Cargo; an install links its engine kit's
-//! prebuilt crates with rustc instead (`engine_kit`). Either way only the
-//! plugin crates and the link are new.
+//! Exact installed adapter sets can use a prelinked player. Other projects
+//! build with Cargo from source or link their adapters against the engine kit.
+
+pub(crate) mod stock;
 
 use crate::engine_kit;
 use blockloom_core::build_control;
@@ -152,7 +153,7 @@ pub fn engine_status() -> Result<Engine, EngineIssue> {
             rustc: None,
         });
     }
-    let kit = kit_dir().ok_or_else(|| EngineIssue {
+    let kit = engine_dir_with(Path::new(engine_kit::KIT_FILE)).ok_or_else(|| EngineIssue {
         kind: "missing",
         message: "No engine kit was found beside the editor: reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE to a Blockloom source checkout.".into(),
     })?;
@@ -228,16 +229,16 @@ fn short_hash(bytes: &[u8]) -> String {
 }
 
 /// `engine/` beside the editor (or one level up, as `tools/rust` is found).
-fn kit_dir() -> Option<PathBuf> {
+fn engine_dir_with(file: &Path) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("BLOCKLOOM_ENGINE_KIT").map(PathBuf::from) {
-        return dir.join(engine_kit::KIT_FILE).is_file().then_some(dir);
+        return dir.join(file).exists().then_some(dir);
     }
     let exe = std::env::current_exe().ok()?;
     exe.parent()?
         .ancestors()
         .take(2)
         .map(|dir| dir.join("engine"))
-        .find(|dir| dir.join(engine_kit::KIT_FILE).is_file())
+        .find(|dir| dir.join(file).exists())
 }
 
 pub(crate) fn copy_keeping_times(from: &Path, to: &Path) -> Result<(), String> {
@@ -328,7 +329,9 @@ pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
     let linked = engine_kit::link(out, &check, &[]).map(|binary| binary.exists());
     let _ = std::fs::remove_dir_all(&check);
     let linked = linked?;
+    let player = stock::package_voxel(out)?;
     Ok(serde_json::json!({
+        "player": player,
         "kit": out.to_string_lossy(),
         "files": files,
         "rustc": kit.rustc,
@@ -714,6 +717,10 @@ pub struct PreparedRuntime {
 /// longer build can be checked against the project's current state before it
 /// is published.
 pub fn prepare(crates: &[EngineCrate]) -> Result<PreparedRuntime, String> {
+    if let Some(player) = stock::find(crates)? {
+        build_control::step("Verifying the installed player")?;
+        return player.verify();
+    }
     let engine = engine()?;
     build_control::step("Compiling the project runtime")?;
     let binary = compile(&engine, crates)?;
@@ -723,6 +730,13 @@ pub fn prepare(crates: &[EngineCrate]) -> Result<PreparedRuntime, String> {
     })
 }
 
+pub(crate) fn runtime_identity(crates: &[EngineCrate]) -> Result<String, String> {
+    match stock::find(crates)? {
+        Some(player) => Ok(player.identity),
+        None => engine().map(|engine| engine.identity),
+    }
+}
+
 /// Copies a compiled runtime into `.blockloom/runtime/bin/` and stamps what
 /// it was built from.
 pub fn publish(
@@ -730,6 +744,14 @@ pub fn publish(
     crates: &[EngineCrate],
     prepared: &PreparedRuntime,
 ) -> Result<PathBuf, String> {
+    if let Some(player) = stock::find(crates)? {
+        if player.identity != prepared.identity || player.path != prepared.binary {
+            return Err(
+                "The installed player changed: reopen the project to use its new player".into(),
+            );
+        }
+        return Ok(player.verify()?.binary);
+    }
     build_control::step("Publishing the project runtime")?;
     let out = binary(project);
     std::fs::create_dir_all(out.parent().unwrap_or(project)).map_err(|e| e.to_string())?;

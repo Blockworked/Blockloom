@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VOXEL surface rule",
+  "description": "One rule, up to 8192 UTF-8 bytes. The game must supply a fresh surface pick. The host checks residency, materials, unique cells and the combined 16-slot limit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "when", "action"],
+  "properties": {
+    "version": {"const": 1},
+    "when": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {"required": ["type"]},
+        {"required": ["tags"], "properties": {"tags": {"minItems": 1}}}
+      ],
+      "properties": {
+        "type": {"$ref": "#/$defs/name"},
+        "tags": {"type": "array", "items": {"$ref": "#/$defs/name"}},
+        "state": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"type": "string"}
+        }
+      }
+    },
+    "action": {"enum": ["place", "chip", "remove"]},
+    "material": {"$ref": "#/$defs/name"},
+    "inputs": {"$ref": "#/$defs/slots"},
+    "outputs": {"$ref": "#/$defs/slots"}
+  },
+  "if": {"properties": {"action": {"const": "place"}}},
+  "then": {"required": ["material"]},
+  "else": {"not": {"required": ["material"]}},
+  "$defs": {
+    "name": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "slots": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cell", "material"],
+        "properties": {
+          "cell": {
+            "type": "array", "minItems": 3, "maxItems": 3,
+            "items": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+          },
+          "material": {"$ref": "#/$defs/name"}
+        }
+      }
+    }
+  }
+}
