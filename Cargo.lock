@@ -2869,6 +2869,7 @@ dependencies = [
  "blockloom-script-host",
  "blockstitch-core",
  "dirs 7.0.0",
+ "dunce",
  "flate2",
  "glam 0.32.1",
  "gltf",

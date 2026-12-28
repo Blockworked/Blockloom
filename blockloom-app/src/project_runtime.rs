@@ -85,7 +85,7 @@ pub fn engine_source() -> Option<PathBuf> {
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
     dir.join("blockloom-engine/Cargo.toml")
         .exists()
-        .then(|| dir.canonicalize().unwrap_or(dir))
+        .then(|| dunce::canonicalize(&dir).unwrap_or(dir))
 }
 
 /// Why the engine plugins cannot be built on this machine yet.
@@ -269,6 +269,8 @@ pub(crate) fn copy_keeping_times(from: &Path, to: &Path) -> Result<(), String> {
 /// tracked sources, every crate they use vendored, and the engine's compiled
 /// crates with the flags that link them (`engine_kit::capture`).
 pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
+    let source = dunce::simplified(source);
+    let out = dunce::simplified(out);
     let src = out.join("src");
     std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
     let listed = Command::new("git")
@@ -644,8 +646,8 @@ pub fn main_source(crates: &[EngineCrate]) -> String {
 
 /// `to` as seen from `from`: relative when the two share a root, else `to`.
 fn relative(from: &Path, to: &Path) -> PathBuf {
-    let from = from.canonicalize().unwrap_or_else(|_| from.to_path_buf());
-    let to = to.canonicalize().unwrap_or_else(|_| to.to_path_buf());
+    let from = dunce::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
+    let to = dunce::canonicalize(to).unwrap_or_else(|_| to.to_path_buf());
     let common = from
         .components()
         .zip(to.components())

@@ -47,9 +47,11 @@ pub fn read(root: &Path) -> Result<Kit, String> {
 /// down to the artifacts.
 pub fn capture(root: &Path) -> Result<Kit, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let src = root.join("src");
-    let build = root.join("build");
-    let target = root.join("target");
+    // MSBuild runs cmd.exe from Cargo's OUT_DIR. Use a regular drive path when possible.
+    let native = dunce::simplified(&root);
+    let src = native.join("src");
+    let build = native.join("build");
+    let target = native.join("target");
     let profile = profile_dir();
     let dir = project_runtime::generate(&build, &src, &[])?;
     // Only units that compile print their command, so these two always do.
@@ -180,7 +182,8 @@ fn plugin_args(kit: &Kit) -> Vec<String> {
 /// `build` (writable, one build at a time). Returns the binary.
 pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf, String> {
     let kit = read(root)?;
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
+    let build = dunce::simplified(build);
     let deps = build.join("deps");
     std::fs::create_dir_all(&deps).map_err(|e| e.to_string())?;
     let lock = std::fs::File::create(build.join(".lock")).map_err(|e| e.to_string())?;
@@ -502,7 +505,11 @@ fn hide_root(text: &str, root: &Path) -> String {
     let root = root.to_string_lossy();
     let text = text.replace(&*root, ROOT);
     if let Some(drive) = root.strip_prefix(r"\\?\") {
-        return text.replace(drive, ROOT);
+        // A native build script can print a CMake search path with forward slashes.
+        return text
+            .replace(&root.replace('\\', "/"), ROOT)
+            .replace(drive, ROOT)
+            .replace(&drive.replace('\\', "/"), ROOT);
     }
     text
 }
@@ -909,6 +916,16 @@ mod tests {
         let engine = root.join("src/blockloom-engine");
         std::fs::create_dir_all(engine.join("src")).unwrap();
         std::fs::write(
+            engine.join("build.rs"),
+            r#"fn main() {
+                for key in ["OUT_DIR", "CARGO_MANIFEST_DIR"] {
+                    let path = std::env::var(key).unwrap();
+                    assert!(!path.starts_with(r"\\?\"), "{key} must work with MSBuild: {path}");
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
             root.join("src/Cargo.toml"),
             "[workspace]\nmembers = [\"blockloom-engine\"]\n",
         )
@@ -1057,6 +1074,10 @@ dormant = []
     #[test]
     fn msvc_kit_paths_move_without_the_build_machines_linker() {
         let root = Path::new(r"\\?\D:\a\_temp\bABCDEFGH\e\engine");
+        for prefix in ["D:/a/_temp", "//?/D:/a/_temp"] {
+            let search = format!("native={prefix}/bABCDEFGH/e/engine/target/out");
+            assert_eq!(hide_root(&search, root), "native={kit}/target/out");
+        }
         let command = r"rustc.exe --crate-name blockloom_runtime -C 'linker=C:\Program Files\Microsoft Visual Studio\bin\link.exe' -L 'dependency=\\?\D:\a\_temp\bABCDEFGH\e\engine\target\out' --extern 'ab=D:\a\_temp\bABCDEFGH\e\engine\target\out\libab.rlib'";
         let words = split_words(command);
         assert_eq!(value_of(&words, "--crate-name"), Some("blockloom_runtime"));
