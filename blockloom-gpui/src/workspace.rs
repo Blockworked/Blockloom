@@ -75,6 +75,10 @@ impl Workspace {
     pub fn game_shown(&self) -> bool {
         self.tab == Tab::Game || (self.tab == Tab::Code && self.split)
     }
+    /// Puts the Game view back to the editor's camera. Whether it wasn't.
+    pub(super) fn leave_game_camera(&mut self) -> bool {
+        std::mem::take(&mut self.scene.camera)
+    }
     pub fn code_shown(&self) -> bool {
         self.tab == Tab::Code || (self.tab == Tab::Game && self.split)
     }
@@ -977,6 +981,7 @@ impl Editor {
             ),
             ("editor.profiler", PanelId::Profiler, "Profiler", "gauge"),
             ("editor.versionControl", PanelId::Git, "Git", "git-branch"),
+            ("editor.cutscenes", PanelId::Cutscenes, "Cutscenes", "video"),
         ] {
             let active = self.panel_visible_anywhere(&panel);
             let tone = if active { "accent" } else { "textDim" };
@@ -995,7 +1000,7 @@ impl Editor {
             row = row.child(btn);
         }
         let declared = PanelKey::declared(&self.state);
-        let quick_art = width >= if declared.is_empty() { 660. } else { 930. };
+        let quick_art = width >= if declared.is_empty() { 770. } else { 1040. };
         if declared.is_empty() {
             row = row.child(div().flex_1());
         } else {

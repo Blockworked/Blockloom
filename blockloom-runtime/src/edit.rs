@@ -8,6 +8,8 @@
 //! taken in order before the game's own input systems see them, so a press
 //! and its release inside one frame still make a click.
 
+pub mod reel;
+
 use crate::engine::{ActorId, Dimension, Engine, PhysicsPose, PrevPose};
 use crate::world::{WorldCamera, half_extents, half_extents3};
 use bevy::math::Vec3Swizzles;
@@ -52,13 +54,16 @@ struct Fly {
     position: Vec3,
     yaw: f32,
     pitch: f32,
+    /// Only a cutscene's camera rolls or changes its angle of view (degrees).
+    roll: f32,
+    fov: f32,
     focus: f32,
     speed: f32,
 }
 
 impl Fly {
     fn rotation(&self) -> Quat {
-        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0)
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, self.roll)
     }
 
     fn forward(&self) -> Vec3 {
@@ -205,6 +210,8 @@ pub struct SceneEditor {
     overlay_shapes: Vec<blockloom_plugin_api::surfaces::Shape>,
     overlay_asked: Option<(bevy::platform::time::Instant, u64, Vec<PluginOverlayView>)>,
     overlay_error: Option<String>,
+    /// The cutscene open in the editor.
+    reel: reel::Reel,
 }
 
 /// The casts a plugin tool has made since the button went down.
@@ -238,6 +245,8 @@ impl Default for SceneEditor {
                 position: Vec3::new(0.0, 6.0, 14.0),
                 yaw: 0.0,
                 pitch: -0.4,
+                roll: 0.0,
+                fov: FOV,
                 focus: 15.0,
                 speed: 8.0,
             },
@@ -261,6 +270,7 @@ impl Default for SceneEditor {
             overlay_shapes: Vec::new(),
             overlay_asked: None,
             overlay_error: None,
+            reel: Default::default(),
         }
     }
 }
@@ -534,6 +544,7 @@ pub fn interact(
     // are the motion.
     let motion = if raw != Vec2::ZERO { raw } else { moved };
     let dt = time.delta_secs().min(0.1);
+    editor.steer_away(motion, notches);
     match mode {
         Mode::ThreeD => steer_3d(editor, space, px_scale, motion, notches, dt),
         Mode::TwoD => steer_2d(editor, space, px_scale, motion, notches),
@@ -901,7 +912,7 @@ fn steer_3d(
             // As far as the pivot moves under the pointer.
             let height = size.y / px_scale;
             let per_px =
-                2.0 * fly.focus * (FOV.to_radians() / 2.0).tan() / height.max(1.0) / px_scale;
+                2.0 * fly.focus * (fly.fov.to_radians() / 2.0).tan() / height.max(1.0) / px_scale;
             let rotation = fly.rotation();
             fly.position +=
                 (rotation * Vec3::NEG_X * motion.x + rotation * Vec3::Y * motion.y) * per_px;
@@ -1202,6 +1213,9 @@ fn hovered(
     px_scale: f32,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
 ) -> Option<Handle> {
+    if editor.reel_playing() {
+        return None;
+    }
     // A grip is a small target that can sit on a gizmo arrow, so it wins.
     let grab = GRAB_PX * px_scale;
     volume_grips(engine, editor, lens, posed)
@@ -1870,10 +1884,10 @@ pub fn apply_view(
                 next.translation = editor.fly.position;
                 next.rotation = editor.fly.rotation();
                 if let Projection::Perspective(perspective) = projection.as_ref()
-                    && perspective.fov != FOV.to_radians()
+                    && perspective.fov != editor.fly.fov.to_radians()
                     && let Projection::Perspective(perspective) = projection.as_mut()
                 {
-                    perspective.fov = FOV.to_radians();
+                    perspective.fov = editor.fly.fov.to_radians();
                 }
             }
             Mode::TwoD => {
@@ -1912,7 +1926,8 @@ pub fn draw(
     mut lines: Gizmos,
     mut handles: Gizmos<HandleGizmos>,
 ) {
-    if !editing(&engine, &editor) {
+    // A playing cutscene has the view to itself.
+    if !editing(&engine, &editor) || (editor.following() && editor.reel_playing()) {
         return;
     }
     let Ok(camera) = cameras.single() else {
@@ -1928,7 +1943,9 @@ pub fn draw(
     let mode = dimension.0;
     let lens = lens(&editor, mode, camera, size, px_scale);
 
-    if editor.view.show_grid {
+    let stand = |entity| posed.get(entity).ok().map(|(_, pose, _)| pose.0);
+    reel::draw(&mut lines, &mut handles, &engine, &editor, mode, &stand);
+    if editor.view.show_grid && !editor.following() {
         let background = environment.background;
         match mode {
             Mode::ThreeD => draw_grid_3d(&mut lines, &editor, grid_ink(background)),
@@ -2475,25 +2492,9 @@ fn draw_game_camera(lines: &mut Gizmos, camera: &blockloom_core::scene::Camera) 
         .looking_to(forward, Vec3::Y)
         .rotation;
     let color = Color::srgba(0.8, 0.85, 1.0, 0.7);
-    let depth = 0.8;
-    let (w, h) = (0.5, 0.375);
-    let corners = [
-        Vec3::new(-w, -h, -depth),
-        Vec3::new(w, -h, -depth),
-        Vec3::new(w, h, -depth),
-        Vec3::new(-w, h, -depth),
-    ]
-    .map(|corner| from + rotation * corner);
-    for corner in corners {
-        lines.line(from, corner, color);
-    }
-    lines.linestrip(
-        [corners[0], corners[1], corners[2], corners[3], corners[0]],
-        color,
-    );
-    // Which way is up, as a tick on the top edge.
-    let top = (corners[2] + corners[3]) / 2.0;
-    lines.line(top, top + rotation * Vec3::Y * 0.2, color);
+    reel::frustum(from, rotation, FOV, 0.8, |a, b| {
+        lines.line(a, b, color);
+    });
 }
 
 /// Handles draw over what's in front of them. The grid only edges ahead,

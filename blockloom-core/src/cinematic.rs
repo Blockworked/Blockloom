@@ -13,6 +13,8 @@ use blockloom_schema_derive::Schema;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
+pub mod edit;
+
 fn finite(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
@@ -25,6 +27,12 @@ fn finite3(value: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// A name as a reel keeps it: trimmed, and 64 bytes at most.
+fn short_name(name: &str) -> String {
+    let name = name.trim();
+    name[..name.floor_char_boundary(64)].trim_end().to_string()
+}
+
 /// Smootherstep: eases between path keys without the corner a plain lerp
 /// would cut, so a dolly arrives instead of stopping.
 fn ease(u: f32) -> f32 {
@@ -33,7 +41,9 @@ fn ease(u: f32) -> f32 {
 }
 
 /// One dolly key: where the camera stands at `at` seconds into its shot,
-/// where it looks, how far it rolls and an optional FOV.
+/// where it looks, how far it rolls and an optional FOV. A key before the
+/// cut in or past the cut out still eases the part of the move that shows,
+/// which is what trimming a shot leaves behind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(default)]
 pub struct PathKey {
@@ -58,7 +68,7 @@ impl Default for PathKey {
 
 impl PathKey {
     fn normalize(&mut self) {
-        self.at = finite(self.at, 0.0).max(0.0);
+        self.at = finite(self.at, 0.0).clamp(-MAX_SECONDS, MAX_SECONDS);
         self.pos = finite3(self.pos, [0.0; 3]);
         self.look = finite3(self.look, [0.0; 3]);
         self.roll = finite(self.roll, 0.0).clamp(-180.0, 180.0);
@@ -94,7 +104,7 @@ impl Default for Shot {
 impl Shot {
     fn normalize(&mut self) {
         self.camera = self.camera.trim().to_string();
-        self.dur = finite(self.dur, 3.0).clamp(0.1, 3600.0);
+        self.dur = finite(self.dur, 3.0).clamp(MIN_SHOT, MAX_SECONDS);
         if let Some(fov) = self.fov {
             self.fov = Some(finite(fov, 75.0).clamp(30.0, 110.0));
         }
@@ -120,10 +130,7 @@ pub struct SignalKey {
 impl SignalKey {
     fn normalize(&mut self) {
         self.at = finite(self.at, 0.0).max(0.0);
-        self.name = self.name.trim().to_string();
-        if self.name.len() > 64 {
-            self.name.truncate(64);
-        }
+        self.name = short_name(&self.name);
     }
 }
 
@@ -157,10 +164,7 @@ pub struct VolumeKey {
 impl VolumeKey {
     fn normalize(&mut self) {
         self.at = finite(self.at, 0.0).max(0.0);
-        self.volume = self.volume.trim().to_string();
-        if self.volume.len() > 64 {
-            self.volume.truncate(64);
-        }
+        self.volume = short_name(&self.volume);
         self.weight = finite(self.weight, 1.0).clamp(0.0, 1.0);
     }
 }
@@ -191,21 +195,22 @@ impl Default for Cutscene {
     }
 }
 
-/// At most this many shots, keys and markers per reel: a timeline is data,
-/// not a place to hide a novel.
+/// At most this many reels a scene, and shots, keys and markers per reel: a
+/// timeline is data, not a place to hide a novel.
+pub const MAX_CUTSCENES: usize = 32;
 pub const MAX_SHOTS: usize = 32;
 pub const MAX_KEYS: usize = 64;
+/// The shortest shot, and the longest reel, in seconds.
+pub const MIN_SHOT: f32 = 0.1;
+pub const MAX_SECONDS: f32 = 3600.0;
 
 impl Cutscene {
     pub fn normalize(&mut self) {
-        self.name = self.name.trim().to_string();
+        self.name = short_name(&self.name);
         if self.name.is_empty() {
             self.name = "Cutscene".to_string();
         }
-        if self.name.len() > 64 {
-            self.name.truncate(64);
-        }
-        self.duration = finite(self.duration, 10.0).clamp(0.1, 3600.0);
+        self.duration = finite(self.duration, 10.0).clamp(MIN_SHOT, MAX_SECONDS);
         for shot in &mut self.shots {
             shot.normalize();
         }
@@ -259,23 +264,48 @@ impl Cutscene {
     }
 }
 
-/// Where a shot's path is at `t` seconds into the shot: a world position, a
-/// world look-at, a roll in degrees and an FOV. An empty path holds the
-/// camera actor's own pose. Falls back to the actor when a key looks at its
+/// Points every shot and volume key at an actor's new name.
+pub fn rename_actor(cutscenes: &mut [Cutscene], old: &str, new: &str) {
+    for reel in cutscenes {
+        let cameras = reel.shots.iter_mut().map(|shot| &mut shot.camera);
+        let volumes = reel.volumes.iter_mut().map(|key| &mut key.volume);
+        for name in cameras.chain(volumes) {
+            if name.eq_ignore_ascii_case(old) {
+                *name = new.to_string();
+            }
+        }
+    }
+}
+
+/// How a shot frames the world at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraPose {
+    pub position: [f32; 3],
+    /// A quaternion, x y z w.
+    pub rotation: [f32; 4],
+    /// The point a path key faces. None for a pose an actor lends.
+    pub look: Option<[f32; 3]>,
+    /// Degrees of roll already in `rotation`.
+    pub roll: f32,
+    pub fov: Option<f32>,
+}
+
+/// Where a shot's path is at `t` seconds into the shot. An empty path holds
+/// the camera actor's own pose. Falls back to the actor when a key looks at its
 /// own feet, so a degenerate key holds rather than NaNs.
 ///
 /// Poses cross as arrays: the runtime's glam and core's are different
 /// versions of the crate, so the boundary speaks plain numbers.
-pub fn sample_path(
-    shot: &Shot,
-    t: f32,
-    actor_pos: [f32; 3],
-    actor_rot: [f32; 4],
-) -> ([f32; 3], [f32; 4], Option<f32>) {
-    let actor_pos = Vec3::from_array(actor_pos);
+pub fn sample_path(shot: &Shot, t: f32, actor_pos: [f32; 3], actor_rot: [f32; 4]) -> CameraPose {
     let actor_rot = Quat::from_array(actor_rot);
     if shot.path.is_empty() {
-        return (actor_pos.to_array(), actor_rot.to_array(), shot.fov);
+        return CameraPose {
+            position: actor_pos,
+            rotation: actor_rot.to_array(),
+            look: None,
+            roll: 0.0,
+            fov: shot.fov,
+        };
     }
     let keys = &shot.path;
     let (a, b, u) = if t <= keys[0].at {
@@ -295,17 +325,19 @@ pub fn sample_path(
     let u = ease(u);
     let pos = Vec3::from_array(a.pos).lerp(Vec3::from_array(b.pos), u);
     let look = Vec3::from_array(a.look).lerp(Vec3::from_array(b.look), u);
-    let roll = (a.roll + (b.roll - a.roll) * u).to_radians();
+    let roll = a.roll + (b.roll - a.roll) * u;
     let fov = match (a.fov, b.fov) {
         (Some(x), Some(y)) => Some(x + (y - x) * u),
         (Some(x), None) | (None, Some(x)) => Some(x),
         (None, None) => shot.fov,
     };
-    (
-        pos.to_array(),
-        look_rotation(pos, look, roll, actor_rot).to_array(),
+    CameraPose {
+        position: pos.to_array(),
+        rotation: look_rotation(pos, look, roll.to_radians(), actor_rot).to_array(),
+        look: Some(look.to_array()),
+        roll,
         fov,
-    )
+    }
 }
 
 /// A look-at rotation with roll about the view axis, or the fallback when
@@ -392,11 +424,17 @@ mod tests {
             ..Shot::default()
         };
         let id = Quat::IDENTITY.to_array();
-        let (start, _, _) = sample_path(&reel, 0.0, [0.0; 3], id);
+        let start = sample_path(&reel, 0.0, [0.0; 3], id).position;
         assert!(Vec3::from_array(start).length() < 1e-6);
-        let (end, _, _) = sample_path(&reel, 9.0, [0.0; 3], id);
+        let end = sample_path(&reel, 9.0, [0.0; 3], id).position;
         assert!((Vec3::from_array(end) - Vec3::new(8.0, 0.0, 0.0)).length() < 1e-6);
-        let (mid, rot, _) = sample_path(&reel, 2.0, [0.0; 3], id);
+        let CameraPose {
+            position: mid,
+            rotation: rot,
+            look,
+            ..
+        } = sample_path(&reel, 2.0, [0.0; 3], id);
+        assert_eq!(look, Some([4.0, 0.0, -10.0]));
         assert!((Vec3::from_array(mid) - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-4);
         let rot = Quat::from_array(rot);
         assert!(rot.is_normalized());
@@ -416,7 +454,11 @@ mod tests {
             ..Shot::default()
         };
         let actor = Quat::from_rotation_y(1.0);
-        let (pos, rot, _) = sample_path(&reel, 1.0, Vec3::X.to_array(), actor.to_array());
+        let CameraPose {
+            position: pos,
+            rotation: rot,
+            ..
+        } = sample_path(&reel, 1.0, Vec3::X.to_array(), actor.to_array());
         // The key holds its pose; only the uncomputable look direction
         // falls back to the actor, never NaNs.
         assert!((Vec3::from_array(pos) - Vec3::new(3.0, 1.0, 2.0)).length() < 1e-6);
@@ -478,6 +520,46 @@ mod tests {
         assert_eq!(reel.volumes[0].weight, 0.0);
         let old: Cutscene = serde_json::from_str("{}").unwrap();
         assert_eq!(old, Cutscene::default());
+    }
+
+    #[test]
+    fn long_names_cut_between_characters() {
+        let mut reel = Cutscene {
+            name: "\u{1F3AC}".repeat(20) + "x",
+            signals: vec![SignalKey {
+                at: 0.0,
+                name: "a".repeat(63) + "\u{e9}",
+            }],
+            ..Cutscene::default()
+        };
+        reel.normalize();
+        assert_eq!(reel.name, "\u{1F3AC}".repeat(16));
+        assert_eq!(reel.signals[0].name, "a".repeat(63));
+    }
+
+    #[test]
+    fn renaming_an_actor_reaches_its_shots_and_volume_keys() {
+        let mut reels = vec![Cutscene {
+            shots: vec![
+                Shot {
+                    camera: "cama".into(),
+                    ..shot(1.0)
+                },
+                Shot {
+                    camera: "CamB".into(),
+                    ..shot(1.0)
+                },
+            ],
+            volumes: vec![VolumeKey {
+                volume: "CamA".into(),
+                ..VolumeKey::default()
+            }],
+            ..Cutscene::default()
+        }];
+        rename_actor(&mut reels, "CamA", "Crane");
+        assert_eq!(reels[0].shots[0].camera, "Crane");
+        assert_eq!(reels[0].shots[1].camera, "CamB");
+        assert_eq!(reels[0].volumes[0].volume, "Crane");
     }
 
     #[test]

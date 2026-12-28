@@ -46,6 +46,8 @@ pub(crate) struct OpenProject {
     pub(crate) tracker: crate::history::Tracker,
     /// When the pending edits are saved, and when the first of them landed.
     pub(crate) save_due: Option<(std::time::Instant, std::time::Instant)>,
+    /// The reel the scene view is showing, re-sent to every world that comes up.
+    pub(crate) cutscene_view: Option<blockloom_protocol::CutsceneView>,
 }
 
 impl OpenProject {
@@ -72,6 +74,7 @@ impl OpenProject {
             script_statuses: Default::default(),
             tracker,
             save_due: None,
+            cutscene_view: None,
         }
     }
 
@@ -155,6 +158,8 @@ pub(crate) struct AppState {
     pub(crate) scene_view: blockloom_protocol::SceneView,
     /// What the Tiles tool's pick last read, for the tile palette to take up.
     pub(crate) picked_tile: Option<PickedTile>,
+    /// Where the scene view's camera last came to rest with a cutscene open.
+    pub(crate) scene_camera: Option<blockloom_protocol::SceneCamera>,
     /// What the window was last sent, so the next message is a patch.
     pub(crate) publisher: crate::stream::Publisher,
     /// How long edits wait for a quiet spell before they are saved. None
@@ -444,6 +449,8 @@ pub(crate) struct StateDto {
     pub(crate) sync: SyncDto,
     /// The Tiles tool's last pick.
     pub(crate) picked_tile: Option<PickedTile>,
+    /// Where the scene view's camera stands, while a cutscene is open.
+    pub(crate) scene_camera: Option<blockloom_protocol::SceneCamera>,
     /// Installed plugins, the ones that failed to load and the records that
     /// need attention. Null for a project that has never used a plugin.
     pub(crate) plugins: serde_json::Value,
@@ -596,6 +603,7 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
             .map(|c| c.status()),
         sync: sync_dto(s),
         picked_tile: s.picked_tile.clone(),
+        scene_camera: s.runtime.as_ref().and(s.scene_camera),
         plugins: crate::commands::plugins::summary(s),
     }
 }

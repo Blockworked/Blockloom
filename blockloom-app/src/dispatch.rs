@@ -415,6 +415,21 @@ impl Backend {
                 arg(&args, "sceneId").ok(),
                 arg(&args, "component")?,
             )?),
+            "set_cutscene" => to_json(commands::cutscenes::set_cutscene(
+                state,
+                app,
+                arg(&args, "name")?,
+                arg(&args, "cutscene")?,
+            )?),
+            "remove_cutscene" => to_json(commands::cutscenes::remove_cutscene(
+                state,
+                app,
+                arg(&args, "name")?,
+            )?),
+            "show_cutscene" => to_json(commands::cutscenes::show_cutscene(
+                state,
+                arg(&args, "view")?,
+            )?),
             "remove_scene_component" => to_json(commands::remove_scene_component(
                 state,
                 app,

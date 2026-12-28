@@ -193,7 +193,7 @@ Choose **Project > Export this project** or press Ctrl+O to import a
 `.blockloom` archive.
 
 The bottom tab strip keeps **Assets**, **Run log**, **Problems**, **Profiler**, **Git**,
-and one toggle for each declared plugin panel in view. Click a tab to open or
+**Cutscenes** and one toggle for each declared plugin panel in view. Click a tab to open or
 focus that panel, and click again to hide it. Multiple bottom, side and plugin
 panels can stay open together as tabs or splits. Ctrl+Shift+A also toggles Assets.
 Double-click a folder or scene to open it. Search looks through the
@@ -612,7 +612,11 @@ problem to read the details, copy them or reveal the associated script
 when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate
 and timing groups during playback. Filter by name and pause sampling
 to inspect the latest, average and peak values over up to 30 samples.
-Assets, Run log, Problems, Profiler and Git share the bottom panel.
+Assets, Run log, Problems, Profiler, Git and Cutscenes share the bottom panel.
+
+Cutscenes lays out camera shots, moves, signals, slow motion and volume
+weights on a timeline and plays them in the scene view. See
+[The Cutscenes panel](../docs/cinematics.md#the-cutscenes-panel).
 
 On Wayland the compositor scales the picture. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling

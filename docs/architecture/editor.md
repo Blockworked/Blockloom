@@ -124,8 +124,8 @@ The desktop editor keeps the bottom tab strip visible even when the bottom
 dock is closed. `src/workspace/dock_tree.rs` stores a normalized binary split
 and tab tree for each peripheral edge (Left, Right and Bottom) around the
 protected Code, Game, Interface and Devices center workspace. `PanelId` treats
-all seven built-in panels (Actors, Inspector, Assets, Run log, Problems,
-Profiler and Git) and every declared plugin panel (`PanelKey`) uniformly so
+all eight built-in panels (Actors, Inspector, Assets, Run log, Problems,
+Profiler, Git and Cutscenes) and every declared plugin panel (`PanelKey`) uniformly so
 any panel can tab, split, resize, hide or detach independently. `normalize()`
 enforces single-mount ownership across all dock edges, detached windows and
 hidden homes, and `resolve()` folds cramped docks or splits per frame without
@@ -251,7 +251,7 @@ the tool opens. After the file is saved, `use_asset.rs` checks that target
 on the command worker before assigning it. Undo restores the actor's old
 look and leaves the saved file in Assets.
 
-Assets, Run log, Problems, Profiler and Git each open as independent dockable
+Assets, Run log, Problems, Profiler, Git and Cutscenes each open as independent dockable
 panels, defaulting to the bottom dock and movable to any dock edge, split or
 separate window. `src/backend.rs` tags diagnostic and version-control replies
 with `ProblemsSource::{Checks, Git}` so Problems auto-refresh and threaded Git
@@ -269,6 +269,15 @@ same drag payload. Asset fields in `src/plugins/picker.rs` check the
 source listing, project and requested file type, then check that the
 file still exists before submitting a project-relative path to the form.
 Saving follows the same validation and undo path as a picker selection.
+
+`src/cutscenes.rs` is the [Cutscenes](../cinematics.md) timeline.
+`cutscenes/model.rs` says what a press, drag or added mark does and
+`cutscenes/fields.rs` what the fields read and write, both without GPUI, over
+the reel edits in `blockloom-core`. A drag is worked out from the reel as it
+was at the press and saved on release with one `set_cutscene`. The panel
+tells the world what to show with `show_cutscene`; a playing preview runs on
+the world's clock and the panel's own, so it is sent once and not per frame.
+Hiding the panel gives the scene view back.
 
 `src/problems.rs` debounces checks and discards superseded replies.
 `src/profiler.rs` samples runtime status while visible and keeps a

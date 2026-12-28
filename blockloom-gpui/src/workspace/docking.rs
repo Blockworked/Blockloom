@@ -221,6 +221,9 @@ impl Editor {
                 let profiler = self.ensure_profiler(window, cx);
                 profiler.update(cx, |p, cx| p.sync(&self.state, cx));
             }
+            PanelId::Cutscenes => {
+                self.ensure_cutscenes(cx);
+            }
             PanelId::Problems => {
                 let existed = self.problems.is_some();
                 self.ensure_problems(window, cx);
@@ -252,6 +255,7 @@ impl Editor {
             PanelId::Problems => self.problems.clone().map(Into::into),
             PanelId::Profiler => self.profiler.clone().map(Into::into),
             PanelId::Git => self.git.clone().map(Into::into),
+            PanelId::Cutscenes => self.cutscenes.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -286,6 +290,11 @@ impl Editor {
             PanelId::Git => {
                 if let Some(view) = &self.git {
                     view.update(cx, |g, cx| g.set_width(width, cx));
+                }
+            }
+            PanelId::Cutscenes => {
+                if let Some(view) = &self.cutscenes {
+                    view.update(cx, |c, cx| c.set_width(width, cx));
                 }
             }
             PanelId::Profiler => {}
@@ -327,6 +336,10 @@ impl Editor {
                 .git
                 .as_ref()
                 .is_some_and(|g| g.read(cx).editing(window, cx)),
+            PanelId::Cutscenes => self
+                .cutscenes
+                .as_ref()
+                .is_some_and(|c| c.read(cx).editing(window, cx)),
             PanelId::Plugin { key } => self
                 .plugin_views
                 .get(key)

@@ -152,6 +152,7 @@ impl Backend {
             embedded,
             scene_view: Default::default(),
             picked_tile: None,
+            scene_camera: None,
             publisher: Default::default(),
             save_delay: None,
         };

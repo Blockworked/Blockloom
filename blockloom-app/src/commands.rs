@@ -50,6 +50,7 @@ use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 pub(crate) mod coedit;
+pub(crate) mod cutscenes;
 pub(crate) mod environments;
 pub(crate) mod materials;
 pub(crate) mod physics;
@@ -6058,10 +6059,11 @@ fn greet(s: &mut AppState) -> bool {
     let select = blockloom_protocol::EditorMessage::Select {
         actor: selection(s),
     };
-    match s.runtime.as_mut() {
+    let sent = match s.runtime.as_mut() {
         Some(runtime) => runtime.send(&view) && runtime.send(&select),
-        None => true,
-    }
+        None => return true,
+    };
+    sent && cutscenes::send_view(s)
 }
 
 // ─── Canvas: instructions ──────────────────────────────────────────────────

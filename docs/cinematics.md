@@ -4,10 +4,77 @@ A cutscene is a named camera reel that plays on the wall clock: cuts, dolly
 moves, signal markers, slow motion and volume grades. It keeps playing while
 `pause game` freezes world strands, the way interface strands do.
 
-Reels live on the scene (`World.cutscenes`, up to 32) and are authored as
-JSON through the `set-scene-component` shell/MCP command with
-`{"component": "Cutscenes", "cutscenes": [...]}`. There is no visual
-timeline editor. A reel looks like this:
+Reels live on the scene (`World.cutscenes`, up to 32). Make them in the
+editor's Cutscenes panel, or write them as data (see below).
+
+## The Cutscenes panel
+
+Open **Cutscenes** from the bottom tab strip or the command palette. **New
+cutscene** starts one with a shot of what the scene view shows. Pick another
+from the list at the left of the toolbar. With nothing picked on the
+timeline, the fields rename the cutscene, and the buttons under them
+duplicate or delete it. Renaming follows through to the scene's `play
+cutscene` blocks, and renaming an actor follows through to the shots and
+volume keys that name it.
+
+Each row has a **+** that adds at the playhead. Double-click an empty spot on
+a row to add there instead.
+
+- **Shots** play back to back. Drag a shot by its middle to reorder it and by
+  either edge to trim it. Trimming the front starts later into the same
+  camera move. Everything after a shot moves with it, and the marks on the
+  other rows stay with the shot they sit in. Removing a shot removes its
+  marks too.
+- **Camera** holds the keys of each shot's camera move. The camera eases from
+  one to the next, and one key alone is a fixed camera. A key lies inside its
+  shot. Trimming or splitting a shot keeps keys past its edges, out of sight,
+  so the part that shows still moves the same way.
+- **Signals**, **Slow motion** and **Volumes** are described below.
+
+A shot's **Camera** field says what it frames with: its own keys, or an actor
+whose position and facing it takes. Choosing an actor clears the keys.
+
+### Framing a shot
+
+1. Move the scene view to the frame you want.
+2. Put the playhead where the camera should be there.
+3. Press **+** on the Camera row, or K.
+
+To change a key, pick it, move the view and press **Take the view**. The key
+keeps its time. Turn on **Look through the camera** (the eye) to see the shot
+at the playhead. Steering the view from there takes the camera over where it
+stands and at its angle of view, so you can nudge a frame and key it again.
+With the eye off, the scene view draws the camera moves instead: the picked
+shot's keys as small cameras, and a yellow one at the playhead.
+
+**Play** runs the cutscene in the scene view with its volume weights. Nothing
+else in the world runs: signals show by name beside the clock and slow motion
+as a speed. Stop the game first, since the scene view needs the idle world.
+
+Drags catch on cuts, marks and the playhead; hold Alt for none. The wheel
+zooms about the pointer, Shift with the wheel pans, and **Fit the timeline**
+shows it all again.
+
+| Key | Does |
+| --- | --- |
+| Space | Play or pause |
+| Left, Right | Move the playhead 0.1 s, or 1 s with Shift |
+| Home, End | Go to the start or the end |
+| K | Key the camera at the playhead |
+| S | Split the shot at the playhead |
+| Delete | Remove what is picked |
+| Escape | Cancel a drag, or pick nothing |
+
+Every finished drag, field or button is one undo step.
+
+## Cutscenes as data
+
+`set-cutscene cutscene={...}` adds a reel to the open scene and `set-cutscene
+name=Opener cutscene={...}` replaces one, under a new name if it has one.
+`remove-cutscene name=Opener` takes it out. `set-scene-component` with
+`{"component": "Cutscenes", "cutscenes": [...]}` writes all of a scene's reels
+at once. `show-cutscene view={...}` shows one in the scene view the way the
+panel does. A reel looks like this:
 
 ```json
 {
@@ -34,7 +101,9 @@ timeline editor. A reel looks like this:
 Shots play back to back. A shot frames its camera actor's pose, or travels
 its dolly path when one is given (positions are absolute; an empty path is a
 hard cut). `look` is the world point the camera faces, `roll` the Dutch
-angle in degrees, `fov` optional per key. A shot naming no actor holds the
+angle in degrees, `fov` optional per key. A key's `at` is seconds into its
+shot; one before 0 or past `dur` still eases the part that shows. `duration`
+only counts for a reel with no shots. A shot naming no actor holds the
 last frame and reports itself once in the run log. 2D shots frame position
 only, never FOV.
 
