@@ -732,7 +732,12 @@ pub mod d2 {
             let start = self.1.unwrap_or(transform.translation).truncate()
                 + planar(r.pending)
                 + turn.truncate();
-            let controller = configured(spec, up);
+            let mut controller = configured(spec, up);
+            if self.gravity() == [0.0; 3] {
+                // Seen from above everything is a wall. In pixels the usual
+                // nudge is lost to rounding, and one it grazes would hold it.
+                controller.normal_nudge_factor = (spec.skin_width * 0.05).max(1.0e-4);
+            }
             let dt = r.dt.max(1.0e-4);
 
             let filter = sweep_filter(r.actor);

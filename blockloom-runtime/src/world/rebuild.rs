@@ -365,7 +365,7 @@ pub fn rebuild_world(
     // every other static solid as a hole. A bake that finds nothing to stand
     // on leaves `None`, and navigation steps straight at its target.
     if let Some(nav) = navmesh.as_deref_mut() {
-        nav.mesh = nav::build_mesh(&project, nav::DEFAULT_AGENT_RADIUS)
+        nav.mesh = nav::build_mesh(&project)
             .map_err(|error| tracing::warn!("navmesh bake failed: {error}"))
             .ok()
             .map(Arc::new);

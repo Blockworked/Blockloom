@@ -643,7 +643,8 @@ impl MotorState {
         self.desired_speed = target_speed;
 
         let (mut vertical, horizontal) = self.split(self.velocity, up, top_down);
-        let rate = if self.grounded {
+        // Seen from above there is always ground to push on.
+        let rate = if self.grounded || top_down {
             if clamped > 1e-3 {
                 spec.ground_acceleration
             } else {
@@ -769,7 +770,11 @@ impl MotorState {
         for hit in &result.hits {
             // The normal points at the controller: moving into the surface
             // is a negative dot, which is the part to cancel.
-            let surface = CollisionFlags::classify(hit.normal, up, env.slope_limit);
+            let surface = match CollisionFlags::classify(hit.normal, up, env.slope_limit) {
+                // Seen from above, what it touches stands beside it.
+                _ if top_down => Surface::Wall,
+                surface => surface,
+            };
             // A floor only stops the fall (below); walking up a slope keeps
             // its speed, since the controller already slid along it.
             if surface != Surface::Floor {
@@ -788,11 +793,11 @@ impl MotorState {
                     }
                 }
                 Surface::Wall => {
-                    if dot(hit.normal, up).abs() <= 0.05 {
+                    let tilt = dot(hit.normal, up);
+                    if top_down || tilt.abs() <= 0.05 {
                         self.wall = Some(hit.normal);
                     }
-                    let tilt = dot(hit.normal, up);
-                    if tilt > 0.05 {
+                    if !top_down && tilt > 0.05 {
                         self.steep = Some(hit.normal);
                     }
                 }
@@ -811,7 +816,7 @@ impl MotorState {
             }
             self.jumping = false;
         }
-        let grounded = result.grounded && !self.jumping;
+        let grounded = result.grounded && !self.jumping && !top_down;
         match floor {
             Some((hit, cosine)) => {
                 self.slope = cosine.acos().to_degrees();
@@ -894,6 +899,8 @@ struct Tracked {
     stature: Option<Stature>,
     /// The capsule was last fitted to a real body's height.
     fitted: bool,
+    /// The velocity a route asks for on the next tick, in place of the intent.
+    walk: Option<[f32; 3]>,
 }
 
 /// How tall the player's own body is right now, when a headset tells: the
@@ -935,9 +942,23 @@ pub fn register(actor: &str, spec: CharacterMotorSpec) {
                 standing_height: None,
                 stature: None,
                 fitted: false,
+                walk: None,
             },
         );
     });
+}
+
+/// Steers `actor`'s motor along a route for its next tick, at a world
+/// velocity up to its own top speed. Says whether it has a motor.
+pub fn walk(actor: &str, velocity: [f32; 3]) -> bool {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor) else {
+            return false;
+        };
+        t.walk = Some(velocity);
+        true
+    })
 }
 
 pub fn has(actor: &str) -> bool {
@@ -1298,6 +1319,7 @@ pub fn drive(
     let Some(mut t) = REGISTRY.with(|registry| registry.borrow_mut().motors.remove(actor)) else {
         return Err("this actor has no CharacterMotor".to_string());
     };
+    let walk = t.walk.take();
     let outcome = (|| {
         if !t.spec.enabled || !controller_spec.enabled {
             t.intent.jump_pressed = false;
@@ -1317,13 +1339,24 @@ pub fn drive(
             up,
             gravity,
             dt,
-            yaw,
+            yaw: if walk.is_some() { 0.0 } else { yaw },
             carry,
             support_sample,
             headroom,
             slope_limit: controller_spec.slope_limit,
         };
         let mut intent = t.intent;
+        if let Some(velocity) = walk {
+            let top = if t.state.crouching {
+                t.spec.crouch_speed
+            } else if intent.sprint {
+                t.spec.sprint_speed
+            } else {
+                t.spec.walk_speed
+            };
+            let wanted = length(velocity);
+            intent.direction = scale(velocity, 1.0 / top.max(wanted).max(1e-6));
+        }
         // Pressing crouch while ducked is still the button's crouch.
         let pressed = intent.crouch;
         intent.crouch |= t.stature.is_some_and(|s| s.crouched);
@@ -2176,6 +2209,20 @@ mod tests {
             &e,
         );
         assert!(m.velocity[1] > 0.0, "{:?}", m.velocity);
+        // Letting go brakes it, though it stands on nothing.
+        for _ in 0..30 {
+            m.plan(&s, &MovementIntent::default(), &e);
+        }
+        assert_eq!(m.velocity, [0.0; 3]);
+        // Someone it touches below it on the page is not a lift to ride.
+        let touched = MoveResult {
+            grounded: true,
+            hits: vec![hit([0.0, 1.0, 0.0])],
+            ..MoveResult::default()
+        };
+        m.settle(&s, &touched, &e, e.dt);
+        assert_eq!((m.grounded, m.support.as_deref()), (false, None));
+        assert_eq!(m.wall, Some([0.0, 1.0, 0.0]));
     }
 
     #[test]

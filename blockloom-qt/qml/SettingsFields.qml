@@ -93,7 +93,7 @@ Item {
     function writeQuality(next) { invoke("set_quality", { quality: Object.assign(qualityOf(), next) }); }
     function postOf() { return Object.assign({ exposure_ev: 9.7, tonemapping: "TonyMcMapface", bloom_enabled: false, bloom_threshold: 1, bloom_intensity: 0.15, bloom_knee: 0.5, bloom_scatter: 0.7, bloom_dirt: "", bloom_dirt_intensity: 0, vignette_strength: 0, chromatic_aberration: 0, sharpen: 0 }, world && world.post ? world.post : {}); }
     function soundOf() { return Object.assign({ master_volume: 1, music_volume: 1, sfx_volume: 1 }, project && project.settings ? project.settings.sound || {} : {}); }
-    function navigationOf() { return Object.assign({ areas: [], links: [] }, world && world.navigation ? world.navigation : {}); }
+    function navigationOf() { return Object.assign({ agent_radius: 0.4, areas: [], links: [] }, world && world.navigation ? world.navigation : {}); }
     function writeNavigation(next) { invoke("set_navigation", { navigation: Object.assign(navigationOf(), next) }); }
     function writeCamera(next) { invoke("set_camera", { camera: Object.assign(JSON.parse(JSON.stringify(world.camera)), next) }); }
     function shadowsOf() {
@@ -471,6 +471,9 @@ Item {
             Section {
                 heading: "Navigation"; available: !!root.world
                 Note { text: root.is3d ? "Coordinates use X and Z. Areas add travel cost; links cross gaps or join separate surfaces. A zero layer mask applies to every agent." : "Coordinates use X and Y. Areas add travel cost; links cross gaps or join separate surfaces. A zero layer mask applies to every agent." }
+                InspectorRow { label: "Walker radius"; labelWidth: 110; Layout.fillWidth: true
+                    NumberField { value: root.navigationOf().agent_radius; fallback: 0.4; onCommitted: n => root.writeNavigation({ agent_radius: Math.max(0, n) }) } }
+                Note { text: "How far routes keep from walls: about half the width of what walks them. In 2D that is pixels." }
                 Note { text: "Cost areas: center, size, cost, layers. Higher cost discourages travel through an area." }
                 TextField { Layout.fillWidth: true; text: JSON.stringify(root.navigationOf().areas); placeholderText: "Cost areas JSON"
                     onEditingFinished: {

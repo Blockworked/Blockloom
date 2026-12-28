@@ -83,6 +83,8 @@ pub struct NavMesh {
     pub mesh: Option<Arc<polyanya::Mesh>>,
     pub mode: Mode,
     pub settings: nav::NavSettings,
+    /// Moves with every bake, so a route judged on an older one is judged again.
+    pub bakes: u64,
     signature: Vec<(String, [f32; 3], Visual)>,
     /// The static bodies as last looked over, and the cast they were read
     /// from. `None` looks again.
@@ -166,11 +168,12 @@ pub fn sync_navmesh(
         .collect();
     let mut project = engine.project.clone();
     project.actors = actors;
-    navmesh.mesh = nav::build_mesh(&project, nav::DEFAULT_AGENT_RADIUS)
+    navmesh.mesh = nav::build_mesh(&project)
         .map_err(|error| tracing::warn!("navmesh rebake failed: {error}"))
         .ok()
         .map(Arc::new);
     navmesh.looked = looked;
+    navmesh.bakes += 1;
     navmesh.mode = project.world.mode;
     navmesh.settings = project.world.navigation.clone();
     crate::plugins::publish_nav(&navmesh);

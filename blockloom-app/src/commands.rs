@@ -1667,6 +1667,9 @@ fn validate_navigation(navigation: &NavSettings) -> Result<(), String> {
     if navigation.links.len() > 16 || navigation.areas.len() > 8 {
         return Err("Too many navigation links or areas".into());
     }
+    if !(0.0..=1e6).contains(&navigation.agent_radius) {
+        return Err("The walker radius must be a number from 0 up".into());
+    }
     let valid_point = |point: [f32; 2]| point.into_iter().all(f32::is_finite);
     if navigation.areas.iter().any(|a| {
         !valid_point(a.center) || !valid_point(a.size) || !a.cost.is_finite() || a.cost < 0.0

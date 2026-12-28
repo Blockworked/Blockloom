@@ -14,8 +14,15 @@ use serde::{Deserialize, Serialize};
 use crate::project::Project;
 use crate::scene::{BodyKind, Mode, Visual};
 
-/// Agent radius the baked mesh keeps off walls when none is given.
-pub const DEFAULT_AGENT_RADIUS: f32 = 0.4;
+const DEFAULT_AGENT_RADIUS: f32 = 0.4;
+
+fn agent_radius() -> f32 {
+    DEFAULT_AGENT_RADIUS
+}
+
+fn usual_radius(radius: &f32) -> bool {
+    *radius == DEFAULT_AGENT_RADIUS
+}
 
 /// A cost region on the navigation plane. A mask of zero applies to every layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
@@ -41,12 +48,27 @@ pub struct NavLink {
     pub layers: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct NavSettings {
+    /// How far routes keep from walls, in world units: about half the width
+    /// of what walks them. In 2D that is pixels.
+    #[serde(default = "agent_radius", skip_serializing_if = "usual_radius")]
+    #[schema(label = "Walker radius", min = 0)]
+    pub agent_radius: f32,
     #[serde(default)]
     pub areas: Vec<NavArea>,
     #[serde(default)]
     pub links: Vec<NavLink>,
+}
+
+impl Default for NavSettings {
+    fn default() -> Self {
+        Self {
+            agent_radius: DEFAULT_AGENT_RADIUS,
+            areas: Vec::new(),
+            links: Vec::new(),
+        }
+    }
 }
 
 fn unit_cost() -> f32 {
@@ -82,6 +104,10 @@ impl Footprint {
         (self.half[0] * 2.0).max(0.0) * (self.half[1] * 2.0).max(0.0)
     }
 
+    fn same(&self, other: &Footprint) -> bool {
+        self.center == other.center && self.half == other.half
+    }
+
     /// The overlap with `bounds`, or `None` when fully outside or degenerate.
     fn clamped(&self, bounds: &Footprint) -> Option<Footprint> {
         let lo = [
@@ -114,11 +140,11 @@ impl Footprint {
     }
 }
 
-/// The footprints an actor blocks in its project's plane: a static body
+/// The footprints an actor blocks in its project's plane: a solid static body
 /// whose visual has extent in that plane. Most are one box; a solid tilemap
 /// is one per merged run of tiles, the same rects it collides with.
 fn obstacles_of(mode: Mode, actor: &crate::project::Actor) -> Vec<Footprint> {
-    if actor.physics().body != BodyKind::Static {
+    if actor.physics().body != BodyKind::Static || actor.physics().trigger {
         return Vec::new();
     }
     let Some(visual) = actor.visual() else {
@@ -160,10 +186,16 @@ fn obstacle_of(mode: Mode, visual: &Visual, pos: [f32; 3]) -> Option<Footprint> 
     Some(Footprint { center, half })
 }
 
-/// The walkable boundary: the largest static ground slab, or a fallback.
-/// A 3D ground is a `Plane`; a 2D one a wide `Rect`.
+/// The walkable boundary: the largest static ground slab, or a fallback that
+/// holds every solid. A 3D ground is a `Plane`; a 2D one a `Rect` that at
+/// least half the other solids stand on, or else it is one more wall.
 fn boundary_of(project: &Project) -> Footprint {
     let mode = project.world.mode;
+    let solids: Vec<Footprint> = project
+        .actors
+        .iter()
+        .flat_map(|actor| obstacles_of(mode, actor))
+        .collect();
     let mut best: Option<Footprint> = None;
     for actor in &project.actors {
         if actor.physics().body != BodyKind::Static {
@@ -187,6 +219,13 @@ fn boundary_of(project: &Project) -> Footprint {
         if best.as_ref().is_some_and(|b| b.area() >= footprint.area()) {
             continue;
         }
+        if !mode.is_3d() && !actor.physics().trigger {
+            let others = solids.iter().filter(|s| !s.same(&footprint));
+            let (on, off): (Vec<_>, Vec<_>) = others.partition(|s| s.clamped(&footprint).is_some());
+            if on.is_empty() || on.len() < off.len() {
+                continue;
+            }
+        }
         best = Some(footprint);
     }
     best.unwrap_or_else(|| {
@@ -195,29 +234,38 @@ fn boundary_of(project: &Project) -> Footprint {
         } else {
             FALLBACK_2D
         };
+        // Room to walk round the outermost of them.
+        let pad = project.world.navigation.agent_radius.max(0.0) * 4.0;
+        let (mut lo, mut hi) = ([-half[0], -half[1]], half);
+        for solid in &solids {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(solid.center[axis] - solid.half[axis] - pad);
+                hi[axis] = hi[axis].max(solid.center[axis] + solid.half[axis] + pad);
+            }
+        }
         Footprint {
-            center: [0.0, 0.0],
-            half,
+            center: [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0],
+            half: [(hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0],
         }
     })
 }
 
 /// Bakes a navmesh from the project's static geometry. The ground slab is
 /// the walkable area (never an obstacle); every other static solid is a
-/// hole, inflated by `agent_radius`. Degenerate or out-of-bounds solids are
+/// hole, inflated by the project's `agent_radius`. Degenerate or out-of-bounds solids are
 /// skipped rather than failing the bake.
-pub fn build_mesh(project: &Project, agent_radius: f32) -> Result<Mesh, String> {
+pub fn build_mesh(project: &Project) -> Result<Mesh, String> {
     let mode = project.world.mode;
     let bounds = boundary_of(project);
     let mut tri = Triangulation::from_outer_edges(&bounds.corners());
-    tri.set_agent_radius(agent_radius.max(0.0));
+    tri.set_agent_radius(project.world.navigation.agent_radius.max(0.0));
     for print in project
         .actors
         .iter()
         .flat_map(|actor| obstacles_of(mode, actor))
     {
         // The ground slab itself is walkable, not a hole.
-        if print.center == bounds.center && print.half == bounds.half {
+        if print.same(&bounds) {
             continue;
         }
         let Some(clipped) = print.clamped(&bounds) else {
@@ -236,16 +284,69 @@ pub fn build_mesh(project: &Project, agent_radius: f32) -> Result<Mesh, String> 
 /// ending exactly at `to`. Endpoints off the mesh (inside an inflated wall,
 /// outside the grounds) fall back to their closest on-mesh points. `None`
 /// means no route exists even then, e.g. a sealed room.
-pub fn find_path(mesh: &Mesh, from: [f32; 2], to: [f32; 2]) -> Option<Vec<[f32; 2]>> {
+fn find_path(mesh: &Mesh, from: [f32; 2], to: [f32; 2], radius: f32) -> Option<Vec<[f32; 2]>> {
     let f = Vec2::new(from[0], from[1]);
     let t = Vec2::new(to[0], to[1]);
     if let Some(path) = mesh.path(f, t) {
         return Some(normalize(&path.path, from, to));
     }
-    let fc = mesh.get_closest_point(f)?.position();
-    let tc = mesh.get_closest_point(t)?.position();
-    let path = mesh.path(fc, tc)?;
+    let path = mesh.path(onto(mesh, f, radius)?, onto(mesh, t, radius)?)?;
     Some(normalize(&path.path, from, to))
+}
+
+/// `at`, or the nearest walkable place to it. The mesh keeps an agent's
+/// radius off every wall, so anyone narrower who stands against one is off
+/// it; look a little further than that before giving up.
+fn onto(mesh: &Mesh, at: Vec2, radius: f32) -> Option<Vec2> {
+    if let Some(found) = mesh.get_closest_point(at) {
+        return Some(found.position());
+    }
+    (2..=5).find_map(|step| {
+        around(at, radius * 0.5 * step as f32).find(|spot| mesh.point_in_mesh(*spot))
+    })
+}
+
+/// Points on a circle, the same ones every time.
+fn around(at: Vec2, radius: f32) -> impl Iterator<Item = Vec2> {
+    (0..16).map(move |i| {
+        let angle = i as f32 * std::f32::consts::TAU / 16.0;
+        at + Vec2::from_angle(angle) * radius
+    })
+}
+
+/// Whether someone at `at` stands on the baked floor, or against a wall of it.
+pub fn on_floor(mesh: &Mesh, at: [f32; 2], settings: &NavSettings) -> bool {
+    onto(mesh, at.into(), settings.agent_radius).is_some()
+}
+
+/// Where to stand to be within `reach` of `to`, and that can be walked to
+/// from `from`: `to` itself when it is on open floor, else the place closest
+/// to it, on `from`'s side when several are. `None` when there is nowhere,
+/// which is what "no route" means for something solid like a counter.
+pub fn stand_near(
+    mesh: &Mesh,
+    from: [f32; 2],
+    to: [f32; 2],
+    reach: f32,
+    settings: &NavSettings,
+    layer: u32,
+) -> Option<[f32; 2]> {
+    let start = Vec2::from(from);
+    let goal = Vec2::from(to);
+    let open = |spot: Vec2| {
+        mesh.point_in_mesh(spot)
+            && find_route(mesh, from, spot.to_array(), settings, layer).is_some()
+    };
+    if open(goal) {
+        return Some(to);
+    }
+    let reach = reach.max(0.0);
+    (1..=8).find_map(|step| {
+        // Just short of the edge, so standing there counts as within reach.
+        let mut spots: Vec<Vec2> = around(goal, reach * 0.98 * step as f32 / 8.0).collect();
+        spots.sort_by(|a, b| a.distance(start).total_cmp(&b.distance(start)));
+        spots.into_iter().find(|spot| open(*spot)).map(Vec2::into)
+    })
 }
 
 /// Choose a route through the mesh and any enabled off-mesh links. Cost
@@ -288,7 +389,7 @@ pub fn find_route(
         .take(8)
         .collect();
     if links.is_empty() && areas.is_empty() {
-        return find_path(mesh, from, to);
+        return find_path(mesh, from, to, settings.agent_radius);
     }
     let mut nodes = vec![from, to];
     for link in &links {
@@ -328,7 +429,7 @@ pub fn find_route(
             if i == j || visited[j] {
                 continue;
             }
-            if let Some(path) = find_path(mesh, nodes[i], nodes[j]) {
+            if let Some(path) = find_path(mesh, nodes[i], nodes[j], settings.agent_radius) {
                 let mut previous = nodes[i];
                 let mut weight = 0.0;
                 for point in &path {
@@ -516,8 +617,8 @@ mod tests {
     #[test]
     fn an_empty_room_is_a_straight_line() {
         let project = Project::starter("nav", Mode::ThreeD);
-        let mesh = build_mesh(&project, 0.4).unwrap();
-        let path = find_path(&mesh, [0.0, 10.0], [0.0, 0.0]).unwrap();
+        let mesh = build_mesh(&project).unwrap();
+        let path = find_path(&mesh, [0.0, 10.0], [0.0, 0.0], 0.4).unwrap();
         assert_eq!(*path.last().unwrap(), [0.0, 0.0]);
         assert!(path.len() <= 2);
     }
@@ -525,8 +626,8 @@ mod tests {
     #[test]
     fn a_wall_forces_a_detour_around_its_end() {
         let project = walled();
-        let mesh = build_mesh(&project, 0.4).unwrap();
-        let path = find_path(&mesh, [0.0, 10.0], [0.0, 0.0]).unwrap();
+        let mesh = build_mesh(&project).unwrap();
+        let path = find_path(&mesh, [0.0, 10.0], [0.0, 0.0], 0.4).unwrap();
         // Longer than straight, ends on the goal, and rounds the wall's end.
         assert!(path.len() > 2);
         assert_eq!(*path.last().unwrap(), [0.0, 0.0]);
@@ -556,8 +657,8 @@ mod tests {
         project.actors.push(cuboid("S", [10.0, -1.5], [3.0, 1.0]));
         project.actors.push(cuboid("W", [8.0, 0.0], [1.0, 4.0]));
         project.actors.push(cuboid("E", [12.0, 0.0], [1.0, 4.0]));
-        let mesh = build_mesh(&project, 0.4).unwrap();
-        assert!(find_path(&mesh, [0.0, 0.0], [10.0, 0.0]).is_none());
+        let mesh = build_mesh(&project).unwrap();
+        assert!(find_path(&mesh, [0.0, 0.0], [10.0, 0.0], 0.4).is_none());
     }
 
     #[test]
@@ -575,8 +676,9 @@ mod tests {
         project.actors.push(cuboid("S", [10.0, -1.5], [3.0, 1.0]));
         project.actors.push(cuboid("W", [8.0, 0.0], [1.0, 4.0]));
         project.actors.push(cuboid("E", [12.0, 0.0], [1.0, 4.0]));
-        let mesh = build_mesh(&project, 0.4).unwrap();
+        let mesh = build_mesh(&project).unwrap();
         let settings = NavSettings {
+            agent_radius: 0.4,
             links: vec![NavLink {
                 from: [5.0, 0.0],
                 to: [10.0, 0.0],
@@ -617,8 +719,9 @@ mod tests {
     #[test]
     fn a_cost_area_makes_a_route_go_around_it() {
         let project = Project::starter("nav", Mode::ThreeD);
-        let mesh = build_mesh(&project, 0.4).unwrap();
+        let mesh = build_mesh(&project).unwrap();
         let settings = NavSettings {
+            agent_radius: 0.4,
             areas: vec![NavArea {
                 center: [5.0, 0.0],
                 size: [4.0, 4.0],
@@ -658,13 +761,115 @@ mod tests {
             },
             [0.0, 0.0, 0.0],
         ));
-        let mesh = build_mesh(&project, 5.0).unwrap();
-        let path = find_path(&mesh, [0.0, 100.0], [0.0, -100.0]).unwrap();
+        project.world.navigation.agent_radius = 5.0;
+        let mesh = build_mesh(&project).unwrap();
+        let path = find_path(&mesh, [0.0, 100.0], [0.0, -100.0], 0.4).unwrap();
         // Straight through the gap, which a whole-slab wall would have shut.
         assert!(path.len() <= 2, "{path:?}");
         // A tile itself is still a wall.
-        let around = find_path(&mesh, [-60.0, 100.0], [-60.0, -100.0]).unwrap();
+        let around = find_path(&mesh, [-60.0, 100.0], [-60.0, -100.0], 0.4).unwrap();
         assert!(around.len() > 2, "{around:?}");
+    }
+
+    #[test]
+    fn a_target_against_a_wall_is_still_walked_to() {
+        // Hard against the wall is inside the room the mesh keeps from it.
+        let mesh = build_mesh(&walled()).unwrap();
+        let path = find_path(&mesh, [10.0, 0.0], [10.0, 6.7], 0.4).unwrap();
+        assert_eq!(path.last(), Some(&[10.0, 6.7]));
+        // A place with no floor for metres around is not.
+        assert!(find_path(&mesh, [10.0, 0.0], [10.0, 90.0], 0.4).is_none());
+    }
+
+    #[test]
+    fn standing_near_picks_open_floor_within_reach() {
+        let mut project = Project::starter("nav", Mode::ThreeD);
+        project.actors.clear();
+        project.actors.push(solid(
+            "Ground",
+            Visual::Plane {
+                color: "#000".to_string(),
+                size: [40.0, 30.0],
+            },
+            [0.0, 0.0, 0.0],
+        ));
+        project
+            .actors
+            .push(cuboid("Counter", [5.0, 0.0], [4.0, 4.0]));
+        let mesh = build_mesh(&project).unwrap();
+        let settings = NavSettings::default();
+        let near = |to, reach| stand_near(&mesh, [-5.0, 0.0], to, reach, &settings, 1);
+        assert_eq!(near([-9.0, 0.0], 1.0), Some([-9.0, 0.0]), "open floor");
+        // The middle of the counter: beside it, on the side it comes from.
+        let spot = near([5.0, 0.0], 3.0).unwrap();
+        assert!(
+            spot[0] < 2.61 && (spot[0] - 5.0).hypot(spot[1]) <= 3.0,
+            "{spot:?}"
+        );
+        assert_eq!(near([5.0, 0.0], 1.0), None, "nowhere that close");
+        // A sealed room has a floor and no way in.
+        for (at, size) in [
+            ([-10.0, 9.0], [6.0, 0.5]),
+            ([-10.0, 13.0], [6.0, 0.5]),
+            ([-13.0, 11.0], [0.5, 5.0]),
+            ([-7.0, 11.0], [0.5, 5.0]),
+        ] {
+            project.actors.push(cuboid("Side", at, size));
+        }
+        let mesh = build_mesh(&project).unwrap();
+        assert_eq!(
+            stand_near(&mesh, [-5.0, 0.0], [-10.0, 11.0], 1.0, &settings, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn a_2d_level_of_walls_is_walked_between_them() {
+        let wall = |name, center: [f32; 2], size| {
+            solid(
+                name,
+                Visual::Rect {
+                    color: "#FFF".to_string(),
+                    size,
+                },
+                [center[0], center[1], 0.0],
+            )
+        };
+        let mut project = Project::starter("nav", Mode::TwoD);
+        project.actors = vec![
+            wall("Top", [0.0, 290.0], [780.0, 20.0]),
+            wall("Bottom", [0.0, -290.0], [780.0, 20.0]),
+            wall("Middle", [0.0, 0.0], [300.0, 20.0]),
+            wall("Far", [1500.0, 0.0], [20.0, 200.0]),
+        ];
+        let mesh = build_mesh(&project).unwrap();
+        let settings = &project.world.navigation;
+        let path = find_path(&mesh, [0.0, 100.0], [0.0, -100.0], 0.4).unwrap();
+        assert!(path.len() > 1, "round the middle wall: {path:?}");
+        assert!(
+            on_floor(&mesh, [1505.0, 101.0], settings),
+            "past the last one"
+        );
+        assert!(!on_floor(&mesh, [0.0, 0.0], settings), "inside a wall");
+    }
+
+    #[test]
+    fn a_trigger_blocks_nobody() {
+        let mut project = walled();
+        for actor in &mut project.actors {
+            if matches!(actor.visual(), Some(Visual::Cuboid { .. })) {
+                let mut physics = actor.physics();
+                physics.trigger = true;
+                actor.components.set_physics(physics);
+            }
+        }
+        let mesh = build_mesh(&project).unwrap();
+        assert_eq!(
+            find_path(&mesh, [0.0, 10.0], [0.0, 0.0], 0.4)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -309,6 +309,11 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   moving the rider or raising hits. A rider with known support can move flat.
   On a LAN host the deck carries a seated player even while input is late.
   Catch-up steps share the point velocity and only the first gets the deck delta.
+- **Routes**: `motor::walk` steers a motor for its next tick at a world velocity, in
+  place of its intent. `world::walk_controllers` calls it for `navigate to`, Brains and
+  approaches just before `drive_motors` (see Walking in `characters.md`).
+- **Top-down**: a `top_down` motor always has ground to push and brake on, and what it
+  touches is a wall whichever way it faces, never a floor to stand on or ride.
 - **Blocks**: `MotorAct` (steer, jump, let go of jump, sprint/crouch on and off, push,
   stop) and `SetMotor` ride the controller op channel (`"motor <op>"` through
   `controller::run_op`, so no ABI change); `MotorNumber`/`MotorText` read the motor
@@ -433,8 +438,7 @@ joints, axes; `PROTOCOL_VERSION` 30) switches Rapier's own debug renderer
 `physics/{bodies,active_bodies,sleeping_bodies,colliders,joints,step_ms}`.
 The scene view has a box button that opens the panel (`PreviewPanel.qml`).
 
-Open: no joint gizmo editing, no ragdoll handoff from animation, AI/navigation
-still drives its own movement rather than the motor, collision streaming is not
+Open: no joint gizmo editing, no ragdoll handoff from animation, collision streaming is not
 separate from visual LOD, no single-step or fixture replay, no pair/contact
 counts in the profiler, QML and GPU paths not run here.
 

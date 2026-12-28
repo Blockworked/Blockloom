@@ -121,8 +121,6 @@ what is stale).
 
 - Joints are not part of vehicles or ragdoll rigs; those are built from joints
   by hand. Animation does not hand a ragdoll its pose yet.
-- AI and navigation steer through their own movement; they do not drive a
-  CharacterMotor yet.
 - Collision data is as far away as visuals are: collision streaming does not yet
   load on its own distance.
 - A clone made while playing gets its body, colliders and constraints, but not

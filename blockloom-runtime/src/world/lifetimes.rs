@@ -573,7 +573,7 @@ pub fn respawn_actors(
     }
     // Static solids are the navmesh's ground and holes.
     if let Some(nav) = navmesh.as_deref_mut() {
-        nav.mesh = nav::build_mesh(&engine.project, nav::DEFAULT_AGENT_RADIUS)
+        nav.mesh = nav::build_mesh(&engine.project)
             .map_err(|error| tracing::warn!("navmesh bake failed: {error}"))
             .ok()
             .map(Arc::new);

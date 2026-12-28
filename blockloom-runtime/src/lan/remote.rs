@@ -940,11 +940,13 @@ mod tests {
                 .map(|(_, t, v)| (t.translation.x, *v != Visibility::Hidden))
         }
 
-        /// Presses `trials` times, right then left in turn. `frame` holds
+        /// Presses `trials` times, `first` way and back in turn, away from the
+        /// other player. `frame` holds
         /// `Move` along x, runs one display frame and answers where the
         /// actor is drawn; `paced` keeps frames 1/60 s apart in real time.
         pub fn measure(
             trials: usize,
+            first: f32,
             paced: bool,
             timing: Timing,
             mut frame: impl FnMut(f32) -> Option<(f32, bool)>,
@@ -969,7 +971,7 @@ mod tests {
             let mut frames = Vec::new();
             let mut redraws = 0u32;
             for trial in 0..trials {
-                let way = if trial % 2 == 0 { 1.0 } else { -1.0 };
+                let way = if trial % 2 == 0 { first } else { -first };
                 // Let go until the actor shows and has stood still a while.
                 let mut still = 0;
                 let mut last = f32::NAN;
@@ -1039,7 +1041,7 @@ mod tests {
             if let Some(server) = server {
                 crate::server::follow(&mut world, server);
             }
-            measure(trials, integrated, timing, |x| {
+            measure(trials, -1.0, integrated, timing, |x| {
                 hold(x);
                 world.update();
                 drawn(&mut world, &id)
@@ -1067,7 +1069,7 @@ mod tests {
             engine.project = project;
             let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
             crate::server::follow(&mut world, remote);
-            measure(trials, true, WALK, |x| {
+            measure(trials, 1.0, true, WALK, |x| {
                 hold(x);
                 world.update();
                 drawn(&mut world, &id)
@@ -1108,7 +1110,7 @@ mod tests {
         let mut world =
             crate::simulation::headless(engine, blockloom_core::scene::Mode::TwoD, true);
         crate::server::follow(&mut world, remote);
-        let got = hop::measure(3, true, hop::WALK, |x| {
+        let got = hop::measure(3, 1.0, true, hop::WALK, |x| {
             hop::hold(x);
             world.update();
             hop::drawn(&mut world, &id)

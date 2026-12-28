@@ -218,6 +218,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             (
                 crate::pilot::apply_ops.run_if(is_authority),
                 motor::latch_tick_input.run_if(is_authority),
+                world::walk_controllers.run_if(is_authority),
                 motor::drive_motors.run_if(is_authority),
                 controller::apply_motion.run_if(is_authority),
                 world::apply_common,
