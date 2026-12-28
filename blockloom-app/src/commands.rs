@@ -4079,7 +4079,7 @@ pub(crate) fn run_build_game(
         let linker = script_target
             .filter(|triple| android::is_android(triple))
             .and_then(android::ndk_linker_for);
-        let mut failed = false;
+        let mut first_error = None;
         // Packaging collects scripts from every scene, including inactive ones.
         for actor in project.scenes.iter().flat_map(|scene| &scene.actors) {
             for path in actor.components.scripts() {
@@ -4105,21 +4105,17 @@ pub(crate) fn run_build_game(
                 };
                 if let Err(error) = built {
                     blockloom_core::build_control::check()?;
-                    failed = true;
+                    let message = format!("{path} didn't compile:\n{error}");
+                    // A headless export has no run log to open after the shell exits.
+                    first_error.get_or_insert_with(|| message.clone());
                     let mut s = lock(state)?;
-                    s.push_log(LogLine::script_error(
-                        actor.name.clone(),
-                        path,
-                        format!("{path} didn't compile:\n{error}"),
-                    ));
+                    s.push_log(LogLine::script_error(actor.name.clone(), path, message));
                     emit(app, &mut s);
                 }
             }
         }
-        if failed {
-            return Err(
-                "A script didn't compile, so the game wasn't built - see the log".to_string(),
-            );
+        if let Some(error) = first_error {
+            return Err(error);
         }
         // Both Android ABIs share one set of sandbox modules.
         if index == 0 {

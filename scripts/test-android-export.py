@@ -499,7 +499,7 @@ def check(shell, players, root, serial=None, tally=None, peer=None, c_script=Fal
     invoke(shell, [("android-create-keystore", {"path": str(key), "alias": "test-upload"})], env)
     if os.name != "nt":
         assert key.stat().st_mode & 0o077 == 0
-    projects = root / "projects"
+    projects = root / "projects, with spaces"
     output = root / "builds, with spaces"
     for network in (False, True):
         name = "Co-op" if network else "Solo"
@@ -523,6 +523,9 @@ def check(shell, players, root, serial=None, tally=None, peer=None, c_script=Fal
             invoke(shell, [reopen, ("create-variable", {"name": "Visited", "scope": "global"})], env)
             actor = invoke(shell, [reopen, ("add-actor", {"shape": "Rect", "name": "Observer"})], env)
             path = invoke(shell, [reopen, ("create-script", {"actorId": actor})], env)
+            broken = ("write-text-asset", {"path": path, "text": 'compile_error!("invalid observer");'})
+            diagnostic = invoke(shell, [reopen, broken, ("build-game", build)], env, fail=True)
+            assert path in diagnostic and "invalid observer" in diagnostic, diagnostic
             script = """
 use blockloom::*;
 const WITH_TALLY: bool = __WITH_TALLY__;

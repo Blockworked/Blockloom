@@ -523,10 +523,11 @@ pub fn compile_for_with_linker(
             .arg(format!("blockloom={}", rlib.display()))
             .arg("-C")
             .arg("opt-level=2")
+            // rustc treats every comma in --emit as a separator, even in a path.
             .arg("--emit")
-            .arg(format!("dep-info={},link", dep_info.display()))
-            .arg("-o")
-            .arg(&library)
+            .arg("dep-info,link")
+            .arg("--out-dir")
+            .arg(&build)
             .arg(&source_path),
     )
     .map_err(|e| format!("couldn't run rustc: {e}"))?;
@@ -923,7 +924,7 @@ mod tests {
             return;
         }
         let dir =
-            std::env::temp_dir().join(format!("blockloom-module-stamp-{}", std::process::id()));
+            std::env::temp_dir().join(format!("blockloom, module stamp {}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let relative = "assets/scripts/systems/director.rs";
         let module = dir.join("assets/scripts/systems/director/pace.rs");
