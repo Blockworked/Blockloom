@@ -27,6 +27,9 @@ impl BuildControl {
     pub fn progress(&self) -> (String, String) {
         self.progress.lock().unwrap().clone()
     }
+    pub fn detail(&self, text: &str) {
+        self.progress.lock().unwrap().1 = text.to_string();
+    }
     pub fn run<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         struct Scope(Option<BuildControl>);
         impl Drop for Scope {
@@ -42,7 +45,8 @@ impl BuildControl {
     }
 }
 
-pub(crate) fn current() -> Option<BuildControl> {
+/// The build this thread is working for, to report from another thread.
+pub fn current() -> Option<BuildControl> {
     ACTIVE.with(|active| active.borrow().clone())
 }
 
@@ -67,6 +71,13 @@ pub fn step(text: &str) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// Says how far the current step is.
+pub fn detail(text: &str) {
+    if let Some(control) = current() {
+        control.detail(text);
+    }
 }
 
 /// Drains both pipes while waiting, so long compiler output cannot block Cancel.

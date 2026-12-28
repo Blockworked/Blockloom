@@ -471,6 +471,7 @@ impl Launcher {
                 }
                 view = view.child(row);
             }
+            view = view.children(self.hub_platforms(id, &data["export_platforms"], cx));
             let languages = &data["script_languages"];
             if languages["supported"].as_bool() == Some(true) {
                 view = view.child(div().pt_5().child(heading("Script languages")));
@@ -499,6 +500,52 @@ impl Launcher {
             }
         }
         view
+    }
+
+    /// The other desktops this editor's version can build games for.
+    fn hub_platforms(&self, id: &str, data: &Value, cx: &Context<Self>) -> Option<Div> {
+        let platforms = rows(&data["platforms"]);
+        if platforms.is_empty() {
+            return None;
+        }
+        let mut view = div()
+            .child(div().pt_5().child(heading("Export platforms")))
+            .child(div().py_2().text_color(self.kit.c("textDim")).child(
+                "Build games for another desktop from this one. A project with engine plugins also needs the platform's engine.",
+            ));
+        for platform in platforms {
+            let key = text(&platform["id"]);
+            let label = text(&platform["label"]);
+            let size = format!("About {} MiB", platform["approx_mib"]);
+            let mut row = self.hub_row(key, label, &size);
+            if platform["installed"] == true {
+                if platform["engine"] == false
+                    && let Some(engine) = platform["engine_mib"].as_u64()
+                {
+                    row = row.child(self.confirm_hub(
+                        "Add engine",
+                        format!("Download the engine for {label}? About {engine} MiB."),
+                        Job::AddPlatform(id.into(), key.into(), true),
+                        cx,
+                    ));
+                }
+                row = row.child(self.confirm_hub(
+                    "Remove",
+                    format!("Remove the files for building {label} games?"),
+                    Job::RemovePlatform(id.into(), key.into()),
+                    cx,
+                ));
+            } else {
+                row = row.child(self.confirm_hub(
+                    "Add platform",
+                    format!("Download what building games for {label} needs? {size}."),
+                    Job::AddPlatform(id.into(), key.into(), false),
+                    cx,
+                ));
+            }
+            view = view.child(row);
+        }
+        Some(view)
     }
 
     fn hub_releases(&self, cx: &Context<Self>) -> Div {

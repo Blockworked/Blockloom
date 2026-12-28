@@ -4,8 +4,12 @@
 //! hold absolute paths), so a kit keeps only the artifacts plus the rustc
 //! flags Cargo used for them, and a project's plugin crates and the final
 //! link are plain rustc runs over those. The kit itself is never written.
+//!
+//! An export platform's engine is the same kit built for another desktop on
+//! this kind of computer: only the artifacts, since the sources are here.
 
 use crate::project_runtime::{self, EngineCrate};
+use blockloom_core::export::{Platform, player_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
@@ -16,10 +20,17 @@ use std::sync::{Mutex, OnceLock};
 pub const KIT_FILE: &str = "kit.json";
 /// Stands for the kit's root in recorded flags.
 const ROOT: &str = "{kit}";
+/// The system libraries an export platform's engine links beside its own.
+const NATIVE_DIR: &str = "native";
+/// The rustc flags those need, beside them (`scripts/export-platform.py`).
+const NATIVE_FLAGS: &str = "flags.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Kit {
     pub engine_build: String,
+    /// The desktop it links a player for, when that isn't the one it runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     /// `rustc --version` of the compiler that built it; only that one links it.
     pub rustc: String,
     pub profile: String,
@@ -44,26 +55,30 @@ pub fn read(root: &Path) -> Result<Kit, String> {
 
 /// Builds a runtime with no plugins in `root` (sources in `src`, vendored
 /// crates set up) and records what a later link needs. Prunes the target
-/// down to the artifacts.
-pub fn capture(root: &Path) -> Result<Kit, String> {
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
+/// down to the artifacts. With a `platform` it builds for that desktop.
+pub fn capture(root: &Path, platform: Option<&Platform>) -> Result<Kit, String> {
+    let full = root.canonicalize().map_err(|e| e.to_string())?;
     // MSBuild runs cmd.exe from Cargo's OUT_DIR. Use a regular drive path when possible.
-    let native = dunce::simplified(&root);
-    let src = native.join("src");
-    let build = native.join("build");
-    let target = native.join("target");
+    let root = dunce::simplified(&full);
+    let src = root.join("src");
+    let build = root.join("build");
+    let target = root.join("target");
     let profile = profile_dir();
     let dir = project_runtime::generate(&build, &src, &[])?;
+    let compiled = match platform {
+        Some(platform) => target.join(&platform.manifest.rust_target).join(profile),
+        None => target.join(profile),
+    };
     // Only units that compile print their command, so these two always do.
     for name in ["blockloom-engine", "blockloom-project-runtime"] {
-        let units = target.join(profile).join("build").join(name);
+        let units = compiled.join("build").join(name);
         if let Ok(entries) = std::fs::read_dir(units) {
             for entry in entries.flatten() {
                 let _ = std::fs::remove_dir_all(entry.path().join("fingerprint"));
             }
         }
     }
-    if let Ok(entries) = std::fs::read_dir(target.join(profile).join(".fingerprint")) {
+    if let Ok(entries) = std::fs::read_dir(compiled.join(".fingerprint")) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("blockloom-engine-")
@@ -87,6 +102,20 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
         .env("CARGO_INCREMENTAL", "0");
     if profile == "release" {
         cargo.arg("--release");
+    }
+    if let Some(platform) = platform {
+        let triple = &platform.manifest.rust_target;
+        let native = root.join(NATIVE_DIR);
+        let mut flags = platform.link_args();
+        flags.push(format!("-Lnative={}", native.display()));
+        if let Ok(bytes) = std::fs::read(native.join(NATIVE_FLAGS)) {
+            let own: Vec<String> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let native = native.to_string_lossy();
+            flags.extend(own.iter().map(|flag| flag.replace("{native}", &native)));
+        }
+        cargo
+            .args(["--target", triple])
+            .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
     }
     let output = cargo
         .output()
@@ -119,7 +148,10 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
             bin = Some(words.clone());
         }
         // Host-side builds (build scripts, proc macros' own deps) aren't linked.
-        if kind == "proc-macro" || name.starts_with("build_script_") {
+        if kind == "proc-macro"
+            || name.starts_with("build_script_")
+            || platform.is_some() && value_of(&words, "--target").is_none()
+        {
             continue;
         }
         let mut words = words.iter();
@@ -133,7 +165,7 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
             let file = link_artifact(file);
             let entry = Extern {
                 version: versions.get(&file).cloned().unwrap_or_default(),
-                file: hide_root(&file, &root),
+                file: hide_root(&file, &full),
             };
             let list = externs.entry(crate_name.to_string()).or_default();
             if !list.contains(&entry) {
@@ -148,21 +180,49 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
             "blockloom_engine".into(),
             vec![Extern {
                 version: env!("CARGO_PKG_VERSION").into(),
-                file: hide_root(&file, &root),
+                file: hide_root(&file, &full),
             }],
         );
     }
-    let kit = Kit {
+    let mut kit = Kit {
         engine_build: env!("CARGO_PKG_VERSION").into(),
+        target: platform.map(|platform| platform.manifest.target.clone()),
         rustc: rustc_version(Command::new("rustc").current_dir(&src))?,
         profile: profile.into(),
-        lib_args: clean(&lib, false, &root),
-        bin_args: clean(&bin, true, &root),
+        lib_args: clean(&own_args(lib, platform), false, &full),
+        bin_args: clean(&own_args(bin, platform), true, &full),
         externs,
     };
-    prune(&target, profile)?;
+    if platform.is_some() {
+        kit.lib_args = gather_native(kit.lib_args, root)?;
+        kit.bin_args = gather_native(kit.bin_args, root)?;
+    }
+    prune(
+        &target,
+        profile,
+        platform.map(|platform| platform.manifest.rust_target.as_str()),
+    )?;
     let _ = std::fs::remove_dir_all(&build);
     Ok(kit)
+}
+
+/// A recorded command without what [`Platform::apply`] adds again wherever
+/// the platform is by then.
+fn own_args(words: Vec<String>, platform: Option<&Platform>) -> Vec<String> {
+    let Some(platform) = platform else {
+        return words;
+    };
+    let added = platform.link_args();
+    let mut kept = Vec::new();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        if word == "--target" {
+            words.next();
+        } else if !added.contains(&word) {
+            kept.push(word);
+        }
+    }
+    kept
 }
 
 // Cargo 1.100 gives each crate its own directory. The engine's direct
@@ -179,8 +239,14 @@ fn plugin_args(kit: &Kit) -> Vec<String> {
 }
 
 /// Compiles each plugin crate against the kit and links the runtime, in
-/// `build` (writable, one build at a time). Returns the binary.
-pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf, String> {
+/// `build` (writable, one build at a time). Returns the binary. `platform`
+/// is the one the kit is in, when it is an export platform's engine.
+pub fn link(
+    root: &Path,
+    build: &Path,
+    crates: &[EngineCrate],
+    platform: Option<&Platform>,
+) -> Result<PathBuf, String> {
     let kit = read(root)?;
     let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
     let build = dunce::simplified(build);
@@ -188,7 +254,13 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     std::fs::create_dir_all(&deps).map_err(|e| e.to_string())?;
     let lock = std::fs::File::create(build.join(".lock")).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
-    let rustc = rustc_for(&root, &kit)?;
+    let rustc = match platform {
+        Some(platform) => {
+            platform.accepts(&kit.rustc)?;
+            installed_rustc(&kit)?
+        }
+        None => rustc_for(&root, &kit)?,
+    };
     let expand = |args: &[String]| -> Vec<String> {
         args.iter()
             .map(|a| a.replace(ROOT, &root.to_string_lossy()))
@@ -199,7 +271,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     for (engine_crate, manifest) in in_build_order(crates)? {
         blockloom_core::build_control::step(&format!("Compiling {}", engine_crate.plugin))?;
         let tag = &engine_crate.hash[..engine_crate.hash.len().min(16)];
-        let (mut command, _flags) = kit_compiler(&rustc, build, &lib_args)?;
+        let (mut command, _flags) = kit_compiler(&rustc, build, &lib_args, platform)?;
         command
             .current_dir(&engine_crate.dir)
             .arg("--crate-name")
@@ -251,8 +323,11 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     let main = build.join("main.rs");
     blockloom_core::files::write_atomic(&main, project_runtime::main_source(crates).as_bytes())
         .map_err(|e| e.to_string())?;
-    let binary = build.join(blockloom_protocol::RUNTIME_BINARY);
-    let (mut command, _flags) = kit_compiler(&rustc, build, &expand(&kit.bin_args))?;
+    let binary = build.join(match platform {
+        Some(platform) => player_name(&platform.manifest.target),
+        None => blockloom_protocol::RUNTIME_BINARY,
+    });
+    let (mut command, _flags) = kit_compiler(&rustc, build, &expand(&kit.bin_args), platform)?;
     command
         .current_dir(build)
         .args(["--crate-name", "blockloom_runtime", "--edition=2024"])
@@ -279,9 +354,12 @@ fn kit_compiler(
     rustc: &Path,
     build: &Path,
     args: &[String],
+    platform: Option<&Platform>,
 ) -> Result<(Command, tempfile::TempPath), String> {
     let mut command = blockloom_core::process::background_command(rustc);
-    if cfg!(all(target_env = "msvc", target_arch = "x86_64"))
+    if let Some(platform) = platform {
+        platform.apply(&mut command);
+    } else if cfg!(all(target_env = "msvc", target_arch = "x86_64"))
         && let Some(linker) = std::env::var_os("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
     {
         command
@@ -417,6 +495,25 @@ fn rustc_for(root: &Path, kit: &Kit) -> Result<PathBuf, String> {
         Some(channel) => Ok(which_toolchain(&program, &channel).unwrap_or(program)),
         None => Ok(program),
     }
+}
+
+/// The rustc scripts build with, held to the version that built the kit.
+fn installed_rustc(kit: &Kit) -> Result<PathBuf, String> {
+    let found = rustc_version(&mut blockloom_core::script::rustc_command())?;
+    if found != kit.rustc {
+        return Err(format!(
+            "This platform's engine was built with {}, but the compiler here is {found}: use the Rust toolchain Blockloom ships",
+            kit.rustc
+        ));
+    }
+    let output = blockloom_core::script::rustc_command()
+        .args(["--print", "sysroot"])
+        .output()
+        .map_err(|e| format!("Couldn't run rustc: {e}"))?;
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    Ok(sysroot
+        .join("bin")
+        .join(if cfg!(windows) { "rustc.exe" } else { "rustc" }))
 }
 
 /// The real rustc rustup would run for `channel`, so later runs need no env.
@@ -643,100 +740,131 @@ fn split_words(line: &str) -> Vec<String> {
     words
 }
 
-fn prune(target: &Path, profile: &str) -> Result<(), String> {
-    let dir = target.join(profile);
-    for name in [".fingerprint", "incremental", "examples", ".cargo-lock"] {
-        let path = dir.join(name);
-        let _ = std::fs::remove_dir_all(&path);
-        let _ = std::fs::remove_file(&path);
-    }
-    for entry in std::fs::read_dir(&dir)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        if entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-    if dir.join("deps").is_dir() {
-        prune_legacy_outputs(&dir)?;
-    } else {
-        // Cargo 1.100 keeps both library artifacts and generated native
-        // libraries in build/<package>/<unit>/out. Keep those paths intact
-        // because they are embedded in rustc's --extern and -L arguments.
-        for package in std::fs::read_dir(dir.join("build"))
-            .map_err(|e| e.to_string())?
-            .flatten()
-        {
-            for unit in std::fs::read_dir(package.path())
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let _ = std::fs::remove_dir_all(unit.path().join("fingerprint"));
-                let _ = std::fs::remove_dir_all(unit.path().join("run"));
-                prune_artifacts(&unit.path().join("out"))?;
+/// Copies the libraries some crates carry in their sources into the kit's
+/// own folder, since an export platform's engine ships without sources.
+fn gather_native(args: Vec<String>, root: &Path) -> Result<Vec<String>, String> {
+    let vendored = format!("native={ROOT}/vendor");
+    let native = root.join(NATIVE_DIR);
+    let mut kept = Vec::new();
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        let Some(path) = args
+            .next_if(|value| arg == "-L" && value.replace('\\', "/").starts_with(&vendored))
+            .and_then(|value| Some(value.strip_prefix("native=")?.to_string()))
+        else {
+            kept.push(arg);
+            continue;
+        };
+        let folder = path.replace(ROOT, &root.to_string_lossy());
+        std::fs::create_dir_all(&native).map_err(|e| e.to_string())?;
+        for file in files_in(Path::new(&folder)) {
+            if let Some(name) = file.file_name().filter(|_| is_library(&file)) {
+                std::fs::copy(&file, native.join(name))
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
             }
         }
+    }
+    Ok(kept)
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+fn has_extension(path: &Path, wanted: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|found| wanted.iter().any(|wanted| found == *wanted))
+}
+
+/// What a link reads: compiled crates, compiler plugins and system libraries.
+fn is_library(path: &Path) -> bool {
+    has_extension(path, &["rlib", "rmeta", "a", "lib", "so", "dll", "dylib"])
+}
+
+/// Cuts a target down to what a link reads. A cross build's `rust_target`
+/// has its own folder, and of the host's half only compiler plugins count.
+fn prune(target: &Path, profile: &str, rust_target: Option<&str>) -> Result<(), String> {
+    let mut kept = vec![target.join(profile)];
+    prune_profile(&kept[0], rust_target.is_some())?;
+    if let Some(rust_target) = rust_target {
+        let folder = target.join(rust_target);
+        prune_profile(&folder.join(profile), false)?;
+        remove_others(&folder, &[folder.join(profile)])?;
+        kept.push(folder);
     }
     // Any other profile was left by someone else.
-    for entry in std::fs::read_dir(target)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        if entry.file_name() != profile {
-            let path = entry.path();
-            let _ = std::fs::remove_dir_all(&path);
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-    Ok(())
+    remove_others(target, &kept)
 }
 
-fn prune_artifacts(dir: &Path) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
+fn remove_others(dir: &Path, kept: &[PathBuf]) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".d")
-            || (name.ends_with(".rmeta") && entry.path().with_extension("rlib").is_file())
-            || name.starts_with("blockloom_runtime-")
-            || matches!(
-                name.as_str(),
-                "build_script_build" | "build_script_build.exe"
-            )
-        {
-            let _ = std::fs::remove_file(entry.path());
+        if !kept.contains(&entry.path()) {
+            remove(&entry.path());
         }
     }
     Ok(())
 }
 
-fn prune_legacy_outputs(dir: &Path) -> Result<(), String> {
-    prune_artifacts(&dir.join("deps"))?;
-    // A build script's `out` may hold native libraries the link searches.
-    for entry in std::fs::read_dir(dir.join("build"))
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        for inner in std::fs::read_dir(entry.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if inner.file_name() == "out" {
-                continue;
-            }
-            let path = inner.path();
-            if inner.file_type().is_ok_and(|t| t.is_dir()) {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
+fn remove(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
+    let _ = std::fs::remove_file(path);
+}
+
+fn prune_profile(dir: &Path, only_plugins: bool) -> Result<(), String> {
+    for name in [".fingerprint", "incremental", "examples", ".cargo-lock"] {
+        remove(&dir.join(name));
+    }
+    for file in files_in(dir) {
+        remove(&file);
+    }
+    // Cargo 1.100 keeps crates and generated native libraries alike in
+    // build/<package>/<unit>/out, and older ones keep crates in deps. Kept
+    // files stay where they are, because recorded flags name their paths.
+    prune_outputs(&dir.join("deps"), only_plugins);
+    for package in folders_in(&dir.join("build")) {
+        let new_layout = folders_in(&package)
+            .iter()
+            .any(|unit| unit.join("out").is_dir());
+        let units = if new_layout {
+            folders_in(&package)
+        } else {
+            vec![package]
+        };
+        for unit in units {
+            remove_others(&unit, &[unit.join("out")])?;
+            prune_outputs(&unit.join("out"), only_plugins);
         }
     }
     Ok(())
+}
+
+/// Leaves only libraries in an output folder. A crate's metadata is in its
+/// library too, so the copy beside it goes.
+fn prune_outputs(dir: &Path, only_plugins: bool) {
+    for file in files_in(dir) {
+        let metadata = has_extension(&file, &["rmeta"]) && file.with_extension("rlib").is_file();
+        let host = only_plugins && !has_extension(&file, &["so", "dll", "dylib"]);
+        if !is_library(&file) || metadata || host {
+            remove(&file);
+        }
+    }
+    for folder in folders_in(dir) {
+        prune_outputs(&folder, only_plugins);
+        // Empty ones go, a folder something is left in fails to.
+        let _ = std::fs::remove_dir(&folder);
+    }
 }
 
 /// The parts of a plugin crate's manifest a direct rustc run needs.
@@ -902,7 +1030,7 @@ mod tests {
         ];
         let args = clean(&words, true, path);
         assert!(args[1].ends_with("liba.rlib"));
-        prune_artifacts(path).unwrap();
+        prune_outputs(path, false);
         assert!(!path.join("liba.rmeta").exists());
         for name in ["liba.rlib", "libb.rmeta", "native.lib"] {
             assert!(path.join(name).is_file());
@@ -948,11 +1076,11 @@ portable = []
                pub fn add_engine_module(marker: u32) { assert_eq!(marker, 42); }"#,
         )
         .unwrap();
-        let kit = capture(&root).unwrap();
+        let kit = capture(&root, None).unwrap();
         std::fs::write(root.join(KIT_FILE), serde_json::to_vec(&kit).unwrap()).unwrap();
         let moved = temp.path().join("installed kit");
         std::fs::rename(root, &moved).unwrap();
-        let runtime = link(&moved, &temp.path().join("check"), &[]).unwrap();
+        let runtime = link(&moved, &temp.path().join("check"), &[], None).unwrap();
         assert!(Command::new(runtime).status().unwrap().success());
         let dir = temp.path().join("local plugin");
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -991,6 +1119,7 @@ dormant = []
             &moved,
             &temp.path().join("with plugin"),
             std::slice::from_ref(&plugin),
+            None,
         )
         .unwrap();
         assert!(Command::new(runtime).status().unwrap().success());
@@ -1017,7 +1146,7 @@ dormant = []
             local: true,
         };
         let both = [dependent, plugin];
-        let runtime = link(&moved, &temp.path().join("with both"), &both).unwrap();
+        let runtime = link(&moved, &temp.path().join("with both"), &both, None).unwrap();
         assert!(Command::new(runtime).status().unwrap().success());
         std::fs::write(dir.join("Cargo.toml"), manifest("dependent")).unwrap();
         assert!(
@@ -1046,8 +1175,54 @@ dormant = []
             hash: "1234abcd".into(),
             local: true,
         };
-        let binary = link(&root, &temp.path().join("runtime"), &[plugin]).unwrap();
+        let binary = link(&root, &temp.path().join("runtime"), &[plugin], None).unwrap();
         assert!(binary.is_file());
+    }
+
+    #[test]
+    fn a_platforms_engine_keeps_only_what_a_link_there_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let file = |path: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        };
+        let theirs = "target/x86_64-pc-windows-gnullvm/release/build";
+        let ours = "target/release/build";
+        let kept = [
+            format!("{theirs}/serde/1/out/libserde-1.rlib"),
+            format!("{theirs}/glue/1/out/build/lib/libglue.a"),
+            format!("{ours}/derive/1/out/libderive-1.so"),
+        ];
+        let dropped = [
+            format!("{theirs}/serde/1/out/libserde-1.rmeta"),
+            format!("{theirs}/serde/1/fingerprint/dep"),
+            format!("{theirs}/glue/1/out/build/CMakeCache.txt"),
+            // The compiler plugin has these linked in.
+            format!("{ours}/syn/1/out/libsyn-1.rlib"),
+            "target/debug/leftover".into(),
+        ];
+        kept.iter().chain(&dropped).for_each(|path| file(path));
+        prune(
+            &root.join("target"),
+            "release",
+            Some("x86_64-pc-windows-gnullvm"),
+        )
+        .unwrap();
+        assert!(kept.iter().all(|path| root.join(path).is_file()));
+        assert!(dropped.iter().all(|path| !root.join(path).exists()));
+        // An engine ships without sources, so libraries in them move.
+        file("vendor/windows-1/lib/libwindows.a");
+        let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let args = words(
+            "-L native={kit}/vendor/windows-1/lib -L native={kit}/target/glue -C opt-level=3",
+        );
+        assert_eq!(
+            gather_native(args, root).unwrap(),
+            words("-L native={kit}/target/glue -C opt-level=3")
+        );
+        assert!(root.join("native/libwindows.a").is_file());
     }
 
     #[test]
@@ -1116,7 +1291,7 @@ dormant = []
             args.extend(["-L".into(), format!("dependency=path with spaces/{i}/out")]);
         }
         assert!(args.join(" ").len() > 32767);
-        let (mut command, flags) = kit_compiler(Path::new("rustc"), &build, &args).unwrap();
+        let (mut command, flags) = kit_compiler(Path::new("rustc"), &build, &args, None).unwrap();
         let src = temp.path().join("lib.rs");
         std::fs::write(
             &src,
@@ -1134,7 +1309,7 @@ dormant = []
         let file = flags.to_path_buf();
         drop(flags);
         assert!(!file.exists());
-        assert!(kit_compiler(Path::new("rustc"), &build, &["bad\noption".into()]).is_err());
+        assert!(kit_compiler(Path::new("rustc"), &build, &["bad\noption".into()], None).is_err());
     }
 
     #[test]
@@ -1246,6 +1421,7 @@ unused = ["dep:extra"]
     fn plugins_see_the_engines_dependencies_without_inheriting_binary_externs() {
         let kit = Kit {
             engine_build: String::new(),
+            target: None,
             rustc: String::new(),
             profile: "debug".into(),
             lib_args: ["-L", "dependency=shared"].map(String::from).to_vec(),
@@ -1273,6 +1449,7 @@ unused = ["dep:extra"]
     fn a_dependency_picks_the_build_its_version_names() {
         let kit = Kit {
             engine_build: String::new(),
+            target: None,
             rustc: String::new(),
             profile: "debug".into(),
             lib_args: Vec::new(),

@@ -7,16 +7,17 @@
 //!
 //! Which platforms an install can build for is a question about what it has
 //! beside it. The player is a native binary that nothing here can produce, so
-//! one per platform is staged under `players/<triple>/` next to the editor
-//! (`just player`), and the machine doing the building always has its own.
-//! Scripts are the other half: they are native too, so a project with one can
-//! only be built for a platform this machine's rustc can compile for.
-//! [`targets`] answers both questions at once, which is what the Build dialog
-//! shows.
+//! another desktop's comes with its export platform ([`crate::export`]), or
+//! is staged by hand under `players/<triple>/` next to the editor
+//! (`just player`). The machine doing the building always has its own.
+//! Scripts are the other half: they are native too, and an export platform
+//! carries what linking them needs. [`targets`] answers both questions at
+//! once, which is what the Build dialog shows.
 
 use crate::android;
 use crate::codegen;
 use crate::distribution;
+use crate::export;
 use crate::pack::{self, GamePack};
 use crate::project::{self, Project};
 use crate::script;
@@ -184,6 +185,10 @@ pub struct TargetStatus {
     pub hdr_note: String,
     /// What a 2D game keeps on this target: lights, shadows, sprite sheet.
     pub look2d_note: String,
+    /// The MiB to download to build for it, when an export platform for it
+    /// would make it available.
+    #[serde(default)]
+    pub download_mib: Option<u64>,
 }
 
 /// The sprite sheet size a target bakes.
@@ -264,6 +269,22 @@ fn android_status(
         hdr: target.hdr_default().0,
         hdr_note: target.hdr_default().1.to_string(),
         look2d_note: look2d_note(target),
+        download_mib: None,
+    }
+}
+
+/// Why there is no player for `target`, and how to get one.
+pub fn missing_player(target: &Target) -> String {
+    match export::find(target.triple) {
+        Some(Err(error)) => error,
+        _ if export::published(target.triple).is_some() => format!(
+            "{} isn't set up on this computer: download it here or under Export platforms in Blockloom Hub.",
+            target.label
+        ),
+        _ => format!(
+            "No player for this platform. Stage one in players/{}/ beside Blockloom.",
+            target.triple
+        ),
     }
 }
 
@@ -280,14 +301,12 @@ fn status(
         let (ready, note) = android::readiness_for(target.triple);
         return android_status(target, host, ready, note, fast_source);
     }
-    let (ready, note) = match player_for(target, fallback_player) {
-        None => (
-            false,
-            format!(
-                "No player for this platform. Stage one in players/{}/ beside Blockloom.",
-                target.triple
-            ),
-        ),
+    let player = player_for(target, fallback_player);
+    let download_mib = export::published(target.triple)
+        .filter(|_| player.is_none() && !host)
+        .map(|platform| platform.approx_mib);
+    let (ready, note) = match player {
+        None => (false, missing_player(target)),
         Some(_) if target.is_web() && !has_scripts => (
             true,
             "One .html file with the whole game inside; opens in any browser with WebGPU."
@@ -298,7 +317,7 @@ fn status(
             if host {
                 "This machine.".to_string()
             } else {
-                "Using the staged player.".to_string()
+                "Ready to build from this computer.".to_string()
             },
         ),
         // A script is native code like the player is, so it has to be built
@@ -323,7 +342,12 @@ fn status(
         None => script::toolchain_version().map(|_| ()),
         Some(triple) => script::target_installed(triple),
     };
-    let (fast_ready, fast_note) = if !ready {
+    let (fast_ready, fast_note) = if download_mib.is_some() {
+        (
+            false,
+            "Blocks will be compiled for speed once the platform is downloaded.".to_string(),
+        )
+    } else if !ready {
         (
             false,
             "The platform is not available for a build.".to_string(),
@@ -351,12 +375,14 @@ fn status(
         hdr: target.hdr_default().0,
         hdr_note: target.hdr_default().1.to_string(),
         look2d_note: look2d_note(target),
+        download_mib,
     }
 }
 
 /// The player to copy into a build for `target`: the payload staged for it,
-/// or, for this machine, the newer of that payload and the editor's runtime.
-/// `fallback` names the runtime the editor itself plays with.
+/// or its export platform's, or, for this machine, the newer of the staged
+/// payload and the editor's runtime. `fallback` names the runtime the editor
+/// itself plays with.
 pub fn player_for(target: &Target, fallback: &Path) -> Option<PathBuf> {
     if let Some(staged) = staged_player(target, fallback) {
         return Some(select_player(target, staged, fallback));
@@ -364,7 +390,9 @@ pub fn player_for(target: &Target, fallback: &Path) -> Option<PathBuf> {
     if is_host(target) && fallback.is_file() {
         return Some(fallback.to_path_buf());
     }
-    None
+    // A platform for another Blockloom can't run this one's games.
+    let platform = export::find(target.triple)?.ok()?;
+    Some(platform.player()).filter(|player| player.is_file())
 }
 
 fn select_player(target: &Target, staged: PathBuf, fallback: &Path) -> PathBuf {
@@ -3673,15 +3701,21 @@ mod tests {
         // editor plays with is a player.
         assert!(host.host);
         assert!(host.ready);
-        // Nothing is staged in this test's folder, so no other desktop
-        // platform is. Android rows never mention a staged player: they
-        // report the toolchain instead (checked below).
-        for status in statuses
-            .iter()
-            .filter(|status| !status.host && !android::is_android(&status.triple))
-        {
+        assert_eq!(host.download_mib, None);
+        // Nothing is staged in this test's folder, so no other platform is
+        // ready, unless this machine's Hub has it. Android rows never mention
+        // a staged player: they report the toolchain instead (checked below).
+        for status in statuses.iter().filter(|status| {
+            !status.host
+                && !android::is_android(&status.triple)
+                && export::find(&status.triple).is_none()
+        }) {
             assert!(!status.ready, "{status:?}");
-            assert!(status.note.contains("players/"), "{status:?}");
+            // One a release publishes files for is a download away.
+            let published = export::published(&status.triple);
+            assert_eq!(status.download_mib, published.map(|p| p.approx_mib));
+            let fix = published.map_or("players/", |_| "Export platforms");
+            assert!(status.note.contains(fix), "{status:?}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

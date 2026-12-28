@@ -392,8 +392,10 @@ package changes. From an install this takes seconds: the engine is already
 compiled. From a source checkout the first build compiles the engine and takes
 minutes. A package installed from anywhere but a `path:` folder
 must be trusted first, at its exact content: it runs with the editor's own
-access. A desktop game ships that runtime as its player. Build on the
-desktop platform you intend to ship. The engine API can change between
+access. A game build for the computer you build on ships that runtime as its
+player. A build for the other of Windows and Linux links your crate against
+that desktop's engine, which the Build dialog downloads the first time. A
+macOS build with engine plugins needs a Mac. The engine API can change between
 builds, so use the same engine version for every player.
 
 An [Android export](android-play.md#build-a-custom-player) compiles the
