@@ -1068,3 +1068,37 @@ fn guest_press_into_a_wall_cannot_preview_through_it() {
         assert_eq!(drawn(&guest, &id), before.position);
     }
 }
+
+#[test]
+fn guest_interpolates_from_its_last_step_across_delayed_snapshots() {
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        let (project, id) = course(mode, 1);
+        let (mut authority, mut host, mut guest, mut pace) = paired(project, 50, 0.);
+        guest.add_systems(Update, crate::world::interpolate_poses);
+        let mut rewinds = 0;
+        for i in 0..42 {
+            pace();
+            let before = pose(&guest, &id).position.x;
+            Keys {
+                x: -1.,
+                ..Default::default()
+            }
+            .play(&mut guest);
+            let after = pose(&guest, &id).position.x;
+            let shown = drawn(&guest, &id).x;
+            let p = prediction(&guest);
+            if i >= 6 && p.correction.is_some() {
+                rewinds += 1;
+            }
+            // At zero overstep the display starts at the last locally settled pose.
+            assert!(after < before);
+            assert!(
+                (shown - before).abs() < mode.units_per_metre() * 1e-4,
+                "{mode:?} step {i}: drew {shown} instead of {before}, settled {after}, correction {:?}",
+                p.correction
+            );
+            authority.scope(|| Keys::default().play(&mut host));
+        }
+        assert!(rewinds > 0, "no delayed snapshot received while walking");
+    }
+}

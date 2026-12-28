@@ -1410,7 +1410,6 @@ type PoseParts<'a> = (
 /// Settles this world where the server left it: everyone it hasn't posed yet,
 /// and everyone this world's own step moved.
 fn pose_from_server(
-    frame: Res<Time<Virtual>>,
     mut following: ResMut<Following>,
     engine: NonSend<Engine>,
     fixed: Res<Time<Fixed>>,
@@ -1466,13 +1465,10 @@ fn pose_from_server(
         // This world moves its own player: the host only turns and sizes it.
         let mut pose_transform = pose.transform;
         if own == Some(pose.id.as_str()) {
-            // Recorders have already advanced. Blend only this tick's new input.
-            if let Some(mut previous) = previous {
-                if following.prediction.snapped {
-                    previous.0 = pose.transform;
-                } else if frame.delta() < fixed.timestep() {
-                    previous.0.translation = following.prediction.previous;
-                }
+            if following.prediction.snapped
+                && let Some(mut previous) = previous
+            {
+                previous.0 = pose.transform;
             }
             pose_transform.translation = transform.translation;
         } else if let Some(remote) = link.remote_pose(&pose.id, dt) {

@@ -744,16 +744,22 @@ after decoding and queueing the ACK, and first changed drawing transform.
 All timestamps use one process's monotonic clock. The drawing measurement
 ends after the headless update, before GPU presentation.
 
-On Linux, direct, native solo and all three LAN runs changed the transform
-on frame one at both median and p95. The nominal delay includes neither
-jitter nor the time spent waiting for the next transport poll. On this
-machine the nominal 50 ms case was closest to a measured 100 ms round trip.
+The guest publishes fresh input after the fixed step, as in the player.
+The next tick samples it and sends it to the host. In native solo the
+test carries an unchanged position across partial server replies.
+
+On Linux on 2026-12-28, direct movement began on the input tick for all
+400 presses. At half a tick of interpolation the change appeared on
+frame one. Exactly at a fixed boundary the renderer showed the preceding
+pose and the change appeared on frame two. Native solo and all three LAN
+runs showed movement on frame one at both median and p95. Nominal delay
+excludes jitter and the wait for the next transport poll.
 
 | Nominal RTT | Measured RTT p50/p95 | Input to authority pose p50/p95 | Input to snapshot receipt p50/p95 | Distinct pose ticks/s | Blocked p50/p95 |
 |---|---|---|---|---|---|
-| 0 ms | 17/17 ms | 55/55 ms | 84/85 ms | 46.5 | 34/35 ms |
-| 50 ms | 99/104 ms | 105/106 ms | 235/302 ms | 39.4 | 118/135 ms |
-| 100 ms | 152/156 ms | 138/139 ms | 319/402 ms | 38.5 | 168/185 ms |
+| 0 ms | 17/17 ms | 71/72 ms | 134/135 ms | 49.8 | 34/35 ms |
+| 50 ms | 99/104 ms | 122/122 ms | 251/318 ms | 45.1 | 118/135 ms |
+| 100 ms | 152/156 ms | 155/156 ms | 335/419 ms | 44.5 | 168/186 ms |
 
 Blocked time starts when a newer pose waits behind an outstanding reliable
 snapshot and ends on the next send. Pose counts include datagrams and
@@ -934,10 +940,16 @@ of the first step. This leaves room for the next fixed update. Faster
 redraws reuse the same motor state and the first sampled step blends
 from the fraction already shown.
 
-The fixed tick still sends and records held actions once. A tap released
-entirely between ticks can briefly show a preview and then disappear.
-The preview does not drive the motor, change the capsule, fire events or
-add to the replay history. It clears on a prediction reset.
+The fixed tick sends and records each held action once. If a tap starts
+and ends between ticks, the guest saves the press for the next input tick.
+The preview changes only the drawn transform and clears on a prediction
+reset. The motor and the host both consume the saved press once.
+
+When a delayed snapshot arrives, the guest replays unacknowledged inputs
+before applying the new step. Interpolation starts at that replayed
+position, even when the display and fixed tick both run at 60 Hz.
+`guest_interpolates_from_its_last_step_across_delayed_snapshots`
+checks every frame while walking in both 2D and 3D.
 
 In the release tests, `guest_redraws_preview_only_one_step_without_advancing_the_motor`
 checks three redraws before the next tick. `guest_press_into_a_wall_cannot_preview_through_it`
