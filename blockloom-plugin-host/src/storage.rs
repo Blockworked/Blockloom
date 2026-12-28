@@ -153,8 +153,14 @@ impl BlobStore for DiskStore {
                         std::fs::create_dir_all(parent).map_err(|e| format!("{key}: {e}"))?;
                     }
                     let tmp = PathBuf::from(format!("{}{TMP}", target.display()));
-                    std::fs::write(&tmp, data).map_err(|e| format!("{key}: {e}"))?;
+                    let mut file =
+                        std::fs::File::create(&tmp).map_err(|e| format!("{key}: {e}"))?;
                     staged.push((tmp, target));
+                    std::io::Write::write_all(&mut file, data)
+                        .map_err(|e| format!("{key}: {e}"))?;
+                    // Flush the new bytes before Android can persist the rename alone.
+                    #[cfg(target_os = "android")]
+                    file.sync_data().map_err(|e| format!("{key}: {e}"))?;
                 }
             }
             Ok(())
@@ -164,6 +170,16 @@ impl BlobStore for DiskStore {
                 let _ = std::fs::remove_file(tmp);
             }
             return Err(e);
+        }
+        // A single Android save can replace the old file without a gap.
+        #[cfg(target_os = "android")]
+        if let [(tmp, target)] = staged.as_slice()
+            && ops.len() == 1
+        {
+            return std::fs::rename(tmp, target).map_err(|e| {
+                let _ = std::fs::remove_file(tmp);
+                format!("{}: {e}", target.display())
+            });
         }
         // Move originals aside, then the new files in. `undo` holds what to put back.
         let mut undo: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();

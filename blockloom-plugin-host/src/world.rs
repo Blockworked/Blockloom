@@ -65,6 +65,8 @@ pub enum Effect {
     },
     /// Draws a mesh, replacing the plugin's mesh of the same name.
     Mesh(MeshSubmission),
+    /// Coordinate a visual replacement independently of collider lifetime.
+    MeshHandoff(blockloom_plugin_api::lod::MeshHandoff),
     /// Replaces a bounded set of visual tile jobs for GPU visibility priorities.
     LodTiles(blockloom_plugin_api::lod::TileSet),
     /// Which faces air joins in tiles of the plugin's world, for cave culling.
@@ -1128,6 +1130,10 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     plugin: plugin.to_string(),
                     message: format!("{op}: GPU meshes need the gpu-compute capability"),
                 },
+                Ok(Effect::MeshHandoff(change)) if change.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_owned(),
+                    message: format!("{op}: {}", change.check().unwrap_err()),
+                },
                 Ok(Effect::MeshPose(pose)) if pose.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", pose.check().unwrap_err()),
@@ -1483,6 +1489,25 @@ mod tests {
             )),
             [format!("a: view {view}"), format!("b: view {view}")]
         );
+    }
+
+    #[test]
+    fn only_bounded_static_handoff_requests_reach_the_runtime() {
+        let hold = json!({"effect":"mesh_handoff", "phase":"hold","group":"a","names":["old"]});
+        let show = json!({"effect":"mesh_handoff", "phase":"show","group":"a","names":["new"]});
+        let mut invalid = hold.clone();
+        invalid["names"] = json!(["tile", "tile"]);
+        let outcomes = effects_of("a", "hook", &json!({"effects":[hold,show,invalid]}), false);
+        for outcome in &outcomes[..2] {
+            assert!(matches!(
+                outcome,
+                Outcome::Effect {
+                    effect: Effect::MeshHandoff(_),
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(&outcomes[2], Outcome::Error { .. }));
     }
 
     #[test]

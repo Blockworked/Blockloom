@@ -1,0 +1,8 @@
+{
+  "blocks": [
+    "assets/blocks/ore.blockdef",
+    "assets/blocks/bit.blockdef",
+    "assets/blocks/bar.blockdef",
+    "assets/blocks/basalt.blockdef"
+  ]
+}

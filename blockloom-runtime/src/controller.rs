@@ -111,7 +111,8 @@ fn streamed_collision_ready(
 ) -> bool {
     use blockloom_core::{sense, value::Evaluated};
     // Enclose the whole tilted capsule and its sweep, including floor contact.
-    let extent = Vec3::splat(spec.height * 0.5 + spec.skin_width + 0.1);
+    let up = Vec3::from(spec.up_unit(Mode::ThreeD));
+    let extent = Vec3::splat(spec.radius + spec.skin_width + 0.1) + up.abs() * spec.half_segment();
     let lo = start.min(start + delta) - extent;
     let hi = start.max(start + delta) + extent;
     let mut args = vec![Evaluated::Text(actor.into())];
@@ -441,6 +442,59 @@ pub mod d3 {
         }
     }
 
+    /// A grazing capsule cast can nudge a walker up on a flat triangle.
+    /// Only recover the skin distance on the same verified horizontal plane.
+    fn level_step(
+        queries: &bevy_rapier3d::rapier::pipeline::QueryPipeline<'_>,
+        spec: &CharacterControllerSpec,
+        pose: Pose,
+        up: Vec3,
+        moved: Vec3,
+        hits: &[bevy_rapier3d::rapier::control::CharacterCollision],
+    ) -> Option<Vec3> {
+        use bevy_rapier3d::rapier::parry::query::Ray;
+        let rise = moved.dot(up);
+        let limit = spec.skin_width.min(spec.radius) * 0.5;
+        if !(0.0002..=limit).contains(&rise) {
+            return None;
+        }
+        let handle = hits.first()?.handle;
+        if hits
+            .iter()
+            .any(|h| h.handle != handle || h.hit.normal1.dot(up) < 0.99)
+        {
+            return None;
+        }
+        let raw = queries.colliders.get(handle)?;
+        if !queries.bodies.get(raw.parent()?)?.is_fixed() || raw.shape().as_trimesh().is_none() {
+            return None;
+        }
+        let offset = spec.half_segment() + spec.radius + spec.skin_width;
+        let height = |at| {
+            let (id, hit) =
+                queries.cast_ray_and_get_normal(&Ray::new(at, -up), offset + limit, true)?;
+            (id == handle && (hit.normal - up).length_squared() < 1e-10)
+                .then_some(hit.time_of_impact)
+        };
+        let from = height(pose.translation)?;
+        if (from - offset).abs() > 0.001 {
+            return None;
+        }
+        let to = height(pose.translation + moved)?;
+        let excess = to - (offset + 1.0e-4);
+        if !(0.0..=limit).contains(&excess) || (to - from - rise).abs() > 1.0e-5 {
+            return None;
+        }
+        let resolved = moved - up * excess;
+        let end = Pose::from_parts(pose.translation + resolved, pose.rotation);
+        let padded = Capsule::new_y(spec.half_segment(), spec.radius + spec.skin_width);
+        queries
+            .intersect_shape(end, &padded)
+            .next()
+            .is_none()
+            .then_some(resolved)
+    }
+
     impl ControllerService for View3<'_, '_, '_> {
         fn step(&self, r: &StepRequest) -> Result<StepOutcome, String> {
             let world = self.0;
@@ -528,7 +582,23 @@ pub mod d3 {
                         controller.move_shape(dt, queries, &shape, &pose, displacement, |c| {
                             collisions.push(c)
                         });
-                    outcome.effective = moved.translation.to_array();
+                    let mut effective = moved.translation;
+                    if moved.grounded
+                        && recovered == Vec3::ZERO
+                        && displacement.dot(up) < 0.
+                        && displacement.cross(up).length_squared() > 1e-10
+                        && let Some(level) = level_step(
+                            &pipeline.query_pipeline,
+                            spec,
+                            pose,
+                            up,
+                            effective,
+                            &collisions,
+                        )
+                    {
+                        effective = level;
+                    }
+                    outcome.effective = effective.to_array();
                     outcome.grounded = moved.grounded;
                 } else if !spec.overlap_recovery {
                     let probe =
@@ -560,6 +630,96 @@ pub mod d3 {
                 }
                 outcome
             }))
+        }
+
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        fn ground_snap(&self, r: &StepRequest) -> blockloom_core::physics::controller::GroundSnap {
+            use bevy_rapier3d::rapier::parry::query::{ShapeCastOptions, contact};
+            use blockloom_core::physics::controller::GroundSnap;
+
+            let world = self.0;
+            let Some(&entity) = world
+                .entities
+                .as_ref()
+                .and_then(|map| map.actors.get(r.actor))
+            else {
+                return GroundSnap::Unavailable;
+            };
+            let (Ok(transform), Ok(context)) = (world.poses.get(entity), world.context.single())
+            else {
+                return GroundSnap::Unavailable;
+            };
+            let spec = r.spec;
+            let up = Vec3::from(spec.up_unit(Mode::ThreeD));
+            let start = self.1.unwrap_or(transform.translation)
+                + Vec3::from(r.pending)
+                + transform.rotation * Vec3::from(spec.center);
+            let delta = Vec3::from(r.displacement);
+            if !streamed_collision_ready(r.actor, start, delta, spec) {
+                return GroundSnap::Unavailable;
+            }
+            let filter = sweep_filter(r.actor);
+            let admits = |entity, raw: &bevy_rapier3d::rapier::geometry::Collider| {
+                raw.is_enabled()
+                    && !raw.is_sensor()
+                    && world.lookups.admits(
+                        &world.lookups.ident(entity, false, raw.parent().is_some()),
+                        true,
+                        &filter,
+                    )
+            };
+            context.with_query_pipeline(rp::QueryFilter::default().predicate(&admits), |pipeline| {
+                let shape = Capsule::new_y(spec.half_segment(), spec.radius);
+                let tilt = Quat::from_rotation_arc(Vec3::Y, up);
+                let options = ShapeCastOptions {
+                    target_distance: spec.skin_width,
+                    max_time_of_impact: delta.length(),
+                    stop_at_penetration: false,
+                    ..Default::default()
+                };
+                let Some((handle, hit)) = pipeline.query_pipeline.cast_shape(
+                    &Pose::from_parts(start, tilt),
+                    -up,
+                    &shape,
+                    options,
+                ) else {
+                    return GroundSnap::NoFloor;
+                };
+                // Resolve the same generational handle at the final capsule pose.
+                let Some(collider) = context.colliders.colliders.get(handle) else {
+                    return GroundSnap::Unavailable;
+                };
+                let Some(entity) = context.colliders.collider_entity(handle) else {
+                    return GroundSnap::Unavailable;
+                };
+                let distance = hit.time_of_impact;
+                let end = Pose::from_parts(start - up * distance, tilt);
+                let tolerance = 1e-4;
+                let Ok(Some(floor)) = contact(
+                    collider.position(),
+                    collider.shape(),
+                    &end,
+                    &shape,
+                    spec.skin_width + tolerance,
+                ) else {
+                    return GroundSnap::NoFloor;
+                };
+                if !floor.dist.is_finite()
+                    || floor.dist < -tolerance
+                    || floor.dist > spec.skin_width + tolerance
+                {
+                    return GroundSnap::NoFloor;
+                }
+                let owner = world
+                    .lookups
+                    .ident(entity, false, collider.parent().is_some())
+                    .actor;
+                GroundSnap::Floor {
+                    distance,
+                    actor: (!owner.is_empty()).then_some(owner),
+                    normal: floor.normal1.to_array(),
+                }
+            })
         }
 
         fn gravity(&self) -> [f32; 3] {

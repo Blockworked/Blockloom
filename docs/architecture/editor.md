@@ -158,6 +158,41 @@ siblings in deterministic key order, dirty record forms edited elsewhere keep
 their local draft behind an explicit Overwrite or Revert conflict prompt, and
 absent plugins with unsaved drafts stay dormant without losing edits.
 
+For a command with `editor_output`, the panel keeps the preview picture,
+summary and host review together on that form. A review shares a row
+with its picture where space permits. These forms scroll directly so
+the wheel still works when the list shrinks after a review. Changing a
+value clears the review. Leaving a field unchanged keeps it.
+Apply flushes the focused field and submits the host review
+only if it still belongs to the active form. The player repeats the
+query before the editor writes anything. [Voxel stamps](../voxel-stamps.md)
+use these controls to create documents and append terrain edits.
+
+The Block shapes panel (`src/plugins/solids.rs`) mounts for a declared
+`asset` item bound to a blockset field. It edits one local draft at a
+time. Save checks the resource payload, then submits one change to the
+inline list or one atomic asset write. The optional `expected` map on
+`write_text_asset` checks the index and referenced definitions under the
+project lock. A changed source leaves the draft available. Reload reads
+from disk and Discard replaces a dirty draft. Undo and Redo stay local
+to the open block. Save an undo to apply it to the game.
+
+The panel compiles the selected solid with the same pure Rust format and
+geometry modules as VOXEL. Surface projects the exposed polygons. Collision
+shows the terrain triangles. Pick casts against their clipping planes. These
+previews inspect the recipe. Play uses the selected native player to
+validate the whole block registry and install the physical terrain.
+The Hex post preset edits the source polygon in vertex order. Surface
+marks its selected top corner after the state's quarter turns. Bevel
+replaces a point with two points snapped to 1/4096. The draft validates
+every point and height edit before adding it to local undo history.
+The texture projection choice changes only the material.
+
+The panel also reads `block_names.rs` from VOXEL. It shows which name
+and default ID win when two spellings differ only in ASCII case. Warnings
+cover inline definitions and files together. New block skips occupied
+IDs, including the implicit level states of fluids.
+
 `src/workspace/layout.rs` saves workspace choices, peripheral dock trees,
 region sizes, split ratios and detached window bounds under `layouts/v2` in
 the local data directory, keyed by a hash of the project path, with read-only
@@ -266,6 +301,9 @@ commands coexist without dropping each other's responses.
 waits for 180 ms of idle time and uses the backend's project-wide
 file search. The list renders visible rows only. The plugin manager
 in `src/plugins.rs` previews package changes before submitting them.
+Its engine panel distinguishes an installed player from a build kit.
+An exact match can play after package review. A missing or mismatched
+package takes the ordinary runtime build path.
 Both views match command replies by request ID so closing and reopening
 a view cannot apply an older result to the new view.
 
@@ -284,6 +322,12 @@ was at the press and saved on release with one `set_cutscene`. The panel
 tells the world what to show with `show_cutscene`; a playing preview runs on
 the world's clock and the panel's own, so it is sent once and not per frame.
 Hiding the panel gives the scene view back.
+
+Graph previews can add a bounded placement report under the source and
+generator in `src/plugins/preview.rs`. Invalid or missing optional counts
+leave the picture and its provenance intact. Paired graph forms and write
+reviews use direct scrolling. Replacing their contents while a request is
+pending can clamp the scroll position while a wheel animation is running.
 
 `src/problems.rs` debounces checks and discards superseded replies.
 `src/profiler.rs` samples runtime status while visible and keeps a

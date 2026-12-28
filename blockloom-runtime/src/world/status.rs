@@ -10,6 +10,7 @@ pub fn report_status(
     target_bytes: Option<Res<crate::performance::GameViewTargetBytes>>,
     pace: Option<Res<crate::performance::LoopPace>>,
     sim: Option<Res<crate::performance::SimSplit>>,
+    physics: Res<crate::physics_debug::Stats>,
     update: Option<Res<crate::performance::UpdateSplit>>,
     (batches, culling, clouds, volumes, terrain): (
         Option<Res<crate::batching::Batches>>,
@@ -144,7 +145,7 @@ pub fn report_status(
             });
         }
     }
-    for (name, value) in crate::physics_debug::metrics() {
+    for (name, value) in crate::physics_debug::metrics(&physics) {
         render_metrics.push(RenderMetric {
             name: name.into(),
             value,
@@ -605,8 +606,9 @@ pub fn apply_cursor_lock(
     headset: Option<Res<crate::xr::Headset>>,
     mut targets: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    // The headset owns the view. Leave the mirror window's pointer free.
-    let fenced = headset.is_some()
+    // Android has no winit cursor grab. Headsets own the view on desktop too.
+    let fenced = cfg!(target_os = "android")
+        || headset.is_some()
         || controls.is_some_and(|c| c.menu_open)
         || workbench.is_some_and(|w| w.is_fenced());
     let wanted = engine.wants_cursor_locked && !fenced;

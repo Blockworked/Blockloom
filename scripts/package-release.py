@@ -177,6 +177,25 @@ def deploy(directory):
     windows_sign(directory)
 
 
+def finish_players(directory):
+    """Record the shipped bytes after rpath changes and code signing."""
+    players = directory / "engine/stock"
+    receipts = sorted(players.glob("*/player.json"))
+    if not receipts:
+        raise ValueError("Missing installed player: rebuild the engine kit")
+    name = "blockloom-runtime" + (".exe" if _is_windows() else "")
+    for receipt in receipts:
+        binary = receipt.parent / name
+        record = json.loads(receipt.read_text(encoding="utf-8"))
+        with binary.open("rb") as stream:
+            digest = hashlib.sha256()
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        if digest.hexdigest() != record["sha256"]:
+            record["sha256"] = digest.hexdigest()
+            hub.write_json(receipt, record)
+
+
 def archive(directory, destination, *, editor=False):
     size = 0
     # Bundled tools can carry a reproducible timestamp older than ZIP supports.
@@ -273,6 +292,7 @@ def main():
         hub.validate_tools(directory, manifest["tools"])
         hub.write_json(directory / hub.MANIFEST, manifest)
         deploy(directory)
+        finish_players(directory)
         name = f"blockloom-{version}-{target}.zip"
         entry = {**archive(directory, args.output / name, editor=True), **manifest, "asset": name,
                  "url": f"https://github.com/{args.repo}/releases/download/{quote(tag, safe='')}/{name}"}

@@ -1,12 +1,13 @@
-//! Prefabs: `.blockworld` files a graph places as props or structures, so a
-//! building is made by hand instead of described by nodes.
+//! Hand-built worlds and selection stamps placed as props or structures.
 
 use super::{Builder, num, unit};
-use crate::blockworld;
 use crate::grid::{Block, KEEP, SECTION};
+use crate::{assembly::turn_cell, blockworld};
 use blockloom_plugin_sdk::serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+pub(crate) mod pins;
 
 /// Prefabs by asset path, read before the graph that names them.
 pub type Prefabs = BTreeMap<String, Arc<Prefab>>;
@@ -14,13 +15,23 @@ pub type Prefabs = BTreeMap<String, Arc<Prefab>>;
 /// The most cells a prefab spans on one side.
 const MAX_SIDE: i32 = super::structures::MAX_SIZE as i32;
 
-/// Authored cells, measured from the bottom centre of the box they fill.
-/// A cell cleared by hand is kept as air; an untouched one is left out.
+type Cells = Vec<([i32; 3], Block)>;
+type Turns = [Result<Cells, String>; 3];
+
+struct Stamp {
+    path: String,
+    text: String,
+    turns: Turns,
+}
+
+/// Worlds anchor at bottom centre. Stamps keep the author's pivot and bounds.
+/// Cleared cells contain air. Untouched cells are absent.
 pub struct Prefab {
-    pub cells: Vec<([i32; 3], Block)>,
+    pub cells: Cells,
     pub lo: [i32; 3],
     pub hi: [i32; 3],
     hash: u64,
+    stamp: Option<Box<Stamp>>,
 }
 
 impl std::fmt::Debug for Prefab {
@@ -32,7 +43,12 @@ impl std::fmt::Debug for Prefab {
 impl Prefab {
     /// Reads the bytes of a `.blockworld`.
     pub fn read(bytes: &[u8]) -> Result<Prefab, String> {
-        let (_, regions) = blockworld::decode(bytes)?;
+        let (header, regions) = blockworld::decode(bytes)?;
+        if header.get("registry").is_some() {
+            return Err(
+                "A named-state world cannot be a prefab yet: use it as the world file".into(),
+            );
+        }
         if !regions.shapes.is_empty() || !regions.densities.is_empty() {
             return Err("a prefab holds whole blocks: remove its shaped or smooth cells".into());
         }
@@ -88,7 +104,48 @@ impl Prefab {
             hi: [0, 1, 2].map(|a| hi[a] - from[a]),
             cells,
             hash,
+            stamp: None,
         })
+    }
+
+    pub(crate) fn stamp(
+        path: &str,
+        text: String,
+        lo: [i32; 3],
+        hi: [i32; 3],
+        cells: Cells,
+        rotations: Turns,
+        palette: &crate::solid::Dictionary,
+    ) -> Result<Self, String> {
+        // Pin resolved geometry and bindings, independent of JSON formatting and slot order.
+        let variants = rotations.each_ref().map(|r| r.as_ref().ok());
+        let data = blockloom_plugin_sdk::serde_json::to_vec(&(lo, hi, &cells, palette, variants))
+            .map_err(|e| format!("Cannot read stamp states ({e}): check the block set"))?;
+        let hash = data.into_iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(v)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        Ok(Self {
+            lo,
+            hi,
+            cells,
+            hash,
+            stamp: Some(Box::new(Stamp {
+                path: path.into(),
+                text,
+                turns: rotations,
+            })),
+        })
+    }
+
+    fn oriented(&self, turns: u8) -> Result<(&Cells, i32), String> {
+        match (&self.stamp, turns) {
+            (_, 0) => Ok((&self.cells, 0)),
+            (None, n) => Ok((&self.cells, i32::from(n))),
+            (Some(source), n) => source.turns[usize::from(n - 1)]
+                .as_ref()
+                .map(|cells| (cells, 0))
+                .map_err(Clone::clone),
+        }
     }
 
     /// The highest block id it holds.
@@ -100,33 +157,100 @@ impl Prefab {
 /// One prefab out of a weighted list.
 #[derive(Debug, Clone)]
 pub(super) struct Pick {
-    options: Vec<(f64, Arc<Prefab>)>,
+    options: Vec<OptionFile>,
+    turns: u8,
+}
+
+#[derive(Debug, Clone)]
+struct OptionFile {
+    key: String,
+    weight: f64,
+    prefab: Arc<Prefab>,
 }
 
 impl Pick {
-    pub fn choose(&self, roll: u32) -> &Prefab {
-        let total: f64 = self.options.iter().map(|(w, _)| w).sum();
-        let mut roll = unit(roll.wrapping_mul(0x9e37_79b1)) * total;
-        for (w, p) in &self.options {
-            if roll < *w {
-                return p;
-            }
-            roll -= w;
-        }
-        &self.options[self.options.len() - 1].1
-    }
-
-    /// The box every option fits in.
-    pub fn bounds(&self) -> ([i32; 3], [i32; 3]) {
-        let first = &self.options[0].1;
+    pub(super) fn stamp_size(&self) -> u64 {
         self.options
             .iter()
-            .fold((first.lo, first.hi), |(lo, hi), (_, p)| {
+            .filter(|opt| opt.prefab.stamp.is_some())
+            .map(|opt| opt.prefab.cells.len() as u64)
+            .max()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn check_prop(&self) -> Result<(), String> {
+        for OptionFile { prefab, .. } in &self.options {
+            if let Some(stamp) = &prefab.stamp
+                && prefab.cells.iter().any(|(_, block)| *block == 0)
+            {
+                return Err(format!(
+                    "{} clears cells: put the stamp in a structure so the opening is reserved",
+                    stamp.path
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn source(&self, roll: u32, plan_turn: u8) -> Value {
+        let selected = self.choose(roll);
+        let key = &selected.key;
+        let choice = &selected.prefab;
+        let file = choice.stamp.as_ref().map_or(key, |s| &s.path);
+        blockloom_plugin_sdk::serde_json::json!({
+            "key":key,
+            "file":file, "hash":format!("{:016x}",choice.hash),
+            "turns":self.yaw(plan_turn), "cells":choice.cells.len(),
+            "from":choice.lo, "to":choice.hi,
+        })
+    }
+
+    fn yaw(&self, plan_turn: u8) -> u8 {
+        // Structure plans turn clockwise. Stamps use positive yaw.
+        (self.turns + 4 - plan_turn) % 4
+    }
+
+    fn choose(&self, roll: u32) -> &OptionFile {
+        let total: f64 = self.options.iter().map(|f| f.weight).sum();
+        let mut roll = unit(roll.wrapping_mul(0x9e37_79b1)) * total;
+        for entry in &self.options {
+            if roll < entry.weight {
+                return entry;
+            }
+            roll -= entry.weight;
+        }
+        &self.options[self.options.len() - 1]
+    }
+
+    pub fn cells(&self, roll: u32, plan_turn: u8) -> impl Iterator<Item = ([i32; 3], Block)> {
+        let turns = self.yaw(plan_turn);
+        let (cells, yaw) = self
+            .choose(roll)
+            .prefab
+            .oriented(turns)
+            .expect("validated prefab turn");
+        cells.iter().map(move |&(at, id)| (turn_cell(at, yaw), id))
+    }
+
+    /// The box every option fits in, before the plan's rotation.
+    pub fn bounds(&self) -> ([i32; 3], [i32; 3]) {
+        let first = &self.options[0].prefab;
+        let (lo, hi) = self
+            .options
+            .iter()
+            .fold((first.lo, first.hi), |(lo, hi), entry| {
+                let p = &entry.prefab;
                 (
                     [0, 1, 2].map(|a| lo[a].min(p.lo[a])),
                     [0, 1, 2].map(|a| hi[a].max(p.hi[a])),
                 )
-            })
+            });
+        let a = turn_cell(lo, self.turns.into());
+        let b = turn_cell(hi, self.turns.into());
+        (
+            [0, 1, 2].map(|i| a[i].min(b[i])),
+            [0, 1, 2].map(|i| a[i].max(b[i])),
+        )
     }
 }
 
@@ -161,7 +285,15 @@ pub fn paths(text: &str) -> Vec<String> {
 
 impl Builder<'_> {
     /// `{"file": path}`, or `{"files": [{"file", "weight"}]}` to pick one.
-    pub(super) fn prefab(&mut self, v: &Value) -> Result<Pick, String> {
+    pub(super) fn prefab(&mut self, v: &Value, rotate: bool) -> Result<Pick, String> {
+        let turns = match v.get("turns") {
+            None => 0,
+            Some(x) => {
+                x.as_u64()
+                    .filter(|&n| n < 4)
+                    .ok_or("Invalid prefab turns: use 0 to 3 quarter turns")? as u8
+            }
+        };
         let list = match (v.get("file"), v["files"].as_array()) {
             (Some(Value::String(_)), None) => vec![v.clone()],
             (None, Some(list)) if !list.is_empty() => list.clone(),
@@ -171,12 +303,17 @@ impl Builder<'_> {
         for f in &list {
             let path = f["file"]
                 .as_str()
-                .ok_or("a prefab file is a .blockworld path")?;
+                .ok_or("Missing prefab file: choose a .blockworld or .blockstamp asset")?;
             let prefab = self
                 .prefabs
                 .get(path)
                 .cloned()
                 .ok_or_else(|| format!("prefab {path} isn't loaded: check the path"))?;
+            for turn in 0..if rotate { 4 } else { 1 } {
+                prefab
+                    .oriented((turns + turn) % 4)
+                    .map_err(|why| format!("prefab {path}: {why}"))?;
+            }
             // The id must follow the cells, so the file's hash goes in with
             // the block names, a quarter at a time.
             for i in 0..4 {
@@ -184,9 +321,13 @@ impl Builder<'_> {
                     .borrow_mut()
                     .insert(format!("{path}#{i}"), (prefab.hash >> (16 * i)) as Block);
             }
-            options.push((num(f, "weight", 1.0)?.max(0.0), prefab));
+            options.push(OptionFile {
+                key: path.into(),
+                weight: num(f, "weight", 1.0)?.max(0.0),
+                prefab,
+            });
         }
-        Ok(Pick { options })
+        Ok(Pick { options, turns })
     }
 }
 

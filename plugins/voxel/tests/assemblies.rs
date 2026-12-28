@@ -1,5 +1,8 @@
 //! Moving assemblies through the native plugin boundary: lift, sail, edit,
 //! save, and dock back without losing a block, a chest or its contents.
+#[path = "assemblies/lift.rs"]
+mod lift;
+
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{
     native::NativeModule,
@@ -93,6 +96,70 @@ fn deck(m: &NativeModule) -> u64 {
     );
     assert_eq!(made["cells"], 33);
     made["id"].as_u64().unwrap()
+}
+
+#[test]
+fn a_distant_deck_keeps_sailing_and_preserves_collision_and_cargo_on_return() {
+    let mut world = settings();
+    world["streamed"] = json!(true);
+    world["stream_radius"] = json!(0);
+    world["vertical_radius"] = json!(0);
+    world["distant_chunks"] = json!(0);
+    let a = start_with(Arc::new(MemoryStore::new()), world);
+    let id = deck(&a);
+    let view = json!({"view":{"position":[8,5,6],"forward":[0,0,-1],"up":[0,1,0],
+        "viewport_width":960,"viewport_height":720,"fov_y":70}});
+    let visibility = || {
+        let answer = call(&a, "hook.stream", view.clone());
+        answer["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == format!("assembly/{id}"))
+            .map(|e| {
+                assert_eq!(e["effect"], "mesh_visibility");
+                e["visible"].as_bool().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let place = |y| {
+        call(
+            &a,
+            "assembly_place",
+            json!({"id":id,"x":8.,"y":y,"z":6.,"yaw":0.}),
+        )
+    };
+    place(110.);
+    assert_eq!(visibility(), [false]);
+    assert!(visibility().is_empty());
+    assert_eq!(
+        call(&a, "stream_stat", json!({"stat":"hidden bodies"}))["value"],
+        1
+    );
+    call(
+        &a,
+        "assembly_motion",
+        json!({"id":id,"vx":2.0,"vy":0.0,"vz":0.0}),
+    );
+    assert_eq!(ticks(&a, 30, 1.0 / 60.0).len(), 30);
+    assert!(visibility().is_empty());
+    let hit = call(
+        &a,
+        "assembly_cast",
+        json!({"id":id,"x":12.5,"y":119.0,"z":5.5,"dx":0,"dy":-1,"dz":0,"reach":20}),
+    );
+    assert_eq!(hit["hit"], true);
+    call(&a, "assembly_motion", json!({"id":id,"vx":0,"vy":0,"vz":0}));
+    place(3.);
+    assert_eq!(visibility(), [true]);
+    assert!(visibility().is_empty());
+    call(&a, "dock", json!({"id":id}));
+    assert_eq!(
+        call(&a, "item_count", json!({"x":5,"y":4,"z":5,"item":"apple"}))["value"],
+        5
+    );
+    assert!(visibility().is_empty());
+    assert_eq!(call(&a, "count", json!({}))["ranges"]["hidden_bodies"], 0);
 }
 
 #[test]
@@ -396,7 +463,7 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
         .find(|e| e["effect"] == "mesh")
         .unwrap();
     assert_eq!(mesh["member"]["incarnation"], 2);
-    assert_eq!(mesh["member"]["shape_revision"], 2);
+    assert_eq!(mesh["member"]["shape_revision"], 3);
     let bearing = a.call_json(
         "assembly_set",
         &json!({"id":deck_id,"x":0,"y":0,"z":2,"material":"air"}),
@@ -431,17 +498,31 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
         .find(|a| a["id"] == deck_id)
         .unwrap();
     assert_eq!(deck["incarnation"], 2);
-    assert_eq!(deck["shape_revision"], 2);
-    let joint = call(&b, "assembly_joints", json!({}));
-    assert_eq!(joint["joints"][0]["name"], "lift");
-    assert_eq!(joint["joints"][0]["motor"]["target"], 30.0);
+    assert_eq!(deck["shape_revision"], 3);
+    let joints = call(&b, "assembly_joints", json!({}));
+    assert_eq!(joints["joints"][0]["name"], "lift");
+    assert_eq!(joints["joints"][0]["motor"]["target"], 30.0);
 
     // Removing the joint allows removing the socket and docking.
     call(
         &b,
         "assembly_joint_remove",
-        json!({"id":joint["joints"][0]["id"]}),
+        json!({"id":joints["joints"][0]["id"]}),
     );
+    let unjoined = call(&b, "world.save", json!({}))["state"].clone();
+    assert_eq!(unjoined["next_ids"]["joint"], joint + 1);
+    call(&b, "world.restore", json!({"state":unjoined}));
+    let rejoined = call(
+        &b,
+        "assembly_join",
+        json!({"a":deck_id,"socket_a":"bearing","b":chassis,"socket_b":"base","name":"lift","kind":"hinge","min":-45.0,"max":90.0}),
+    );
+    assert_eq!(rejoined["id"], joint + 1);
+    assert!(
+        b.call_json("assembly_joint_remove", &json!({"id":joint}))
+            .is_err()
+    );
+    call(&b, "assembly_joint_remove", json!({"id":rejoined["id"]}));
     call(
         &b,
         "assembly_socket_remove",
@@ -966,14 +1047,22 @@ fn split_carries_rich_payload_sockets_and_invalidates_joints() {
 
     // Ticks on both sides of the split plane travel with their cells.
     let mut before = call(&a, "world.save", json!({}))["state"].clone();
-    before["ticks"]["queue"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!([7, chest_cell]));
-    before["ticks"]["queue"]
+    let original = before.clone();
+    let mut duplicate = original.clone();
+    duplicate["ticks"]["queue"]
         .as_array_mut()
         .unwrap()
         .push(json!([9, rich_cell]));
+    assert!(
+        a.call_json("world.restore", &json!({"state":duplicate}))
+            .is_err()
+    );
+    assert_eq!(call(&a, "world.save", json!({}))["state"], original);
+    let queue = before["ticks"]["queue"].as_array_mut().unwrap();
+    queue.push(json!([7, chest_cell]));
+    let pocket = queue.iter_mut().find(|t| t[1] == json!(rich_cell)).unwrap();
+    assert_eq!(pocket[0], 1);
+    pocket[0] = json!(9);
     call(&a, "world.restore", json!({"state": before}));
 
     let made = call(
@@ -1060,7 +1149,7 @@ fn split_carries_rich_payload_sockets_and_invalidates_joints() {
         .find(|e| e["effect"] == "mesh" && e["name"] == format!("assembly/{new_id}"))
         .unwrap();
     assert_eq!(low_mesh["member"]["incarnation"], 2);
-    assert_eq!(low_mesh["member"]["shape_revision"], 2);
+    assert_eq!(low_mesh["member"]["shape_revision"], 4);
     assert!(low_mesh["member"]["sockets"].get("hinge").is_some());
     assert!(low_mesh["member"]["sockets"].get("tip").is_none());
     assert_eq!(high_mesh["member"]["incarnation"], 1);
@@ -1430,4 +1519,402 @@ fn seats_keep_their_bearing_cell_through_growth_saves_and_checkpoint_checks() {
         )["changed"],
         1
     );
+}
+
+#[test]
+fn stock_shapes_turn_with_a_saved_assembly() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let a = start(store.clone());
+    let shapes = [
+        ("full", "cube"),
+        ("slab", "slab"),
+        ("top_slab", "top slab"),
+        ("post", "post"),
+        ("stairs", "stair east"),
+        ("stair west", "stair south"),
+        ("stair north", "stair west"),
+        ("stair east", "stair north"),
+        ("ramp", "ramp east"),
+        ("ramp west", "ramp south"),
+        ("ramp north", "ramp west"),
+        ("ramp east", "ramp north"),
+    ];
+    for (i, (name, _)) in shapes.iter().enumerate() {
+        let x = 8 + i;
+        call(&a, "set", json!({"x":x,"y":3,"z":16,"material":"stone"}));
+        call(&a, "shape", json!({"x":x,"y":3,"z":16,"shape":name}));
+    }
+    let made = call(
+        &a,
+        "assemble",
+        json!({"x1":8,"y1":3,"z1":16,"x2":19,"y2":3,"z2":16}),
+    );
+    let id = &made["id"];
+    call(
+        &a,
+        "assembly_motion",
+        json!({"id":id,"vx":0,"vy":0,"vz":0,"turn":180.0}),
+    );
+    ticks(&a, 30, 1.0 / 60.0);
+    let state = call(&a, "world.save", json!({}))["state"].clone();
+    drop(a);
+    let b = start(store);
+    call(&b, "world.restore", json!({"state":state}));
+    let docked = call(&b, "dock", json!({"id":id}));
+    assert_eq!(docked["docked"], shapes.len());
+    let x = &docked["min"][0];
+    let z = docked["max"][2].as_i64().unwrap();
+    for (i, (_, expected)) in shapes.iter().enumerate() {
+        let cell = call(&b, "get", json!({"x":x,"y":3,"z":z-i as i64}));
+        assert_eq!(cell["shape"], *expected, "cell {i} in {docked}");
+    }
+}
+
+#[test]
+fn bounded_trip_resumes_on_both_legs_and_parks_at_exact_origin() {
+    for hz in [30, 60, 120] {
+        let mut player = start(Arc::new(MemoryStore::default()));
+        let id = deck(&player);
+        let snapshot = |p: &NativeModule| call(p, "world.save", json!({}))["state"].clone();
+        let home = snapshot(&player);
+        let trip = json!({"id":id,"dx":0,"dy":0,"dz":2,"turn":36,"seconds":2,"return_home":true});
+        let begun = call(&player, "assembly_trip", trip.clone());
+        assert_eq!(begun["duration"], 4.0);
+        let dt = 1. / hz as f32;
+        for second in 1..=4 {
+            let poses = ticks(&player, hz, dt);
+            assert_eq!(poses.len(), hz);
+            let saved = snapshot(&player);
+            let deck = &saved["assemblies"][0];
+            let dz = if second <= 2 { second } else { 4 - second };
+            let z = home["assemblies"][0]["position"][2].as_f64().unwrap() + dz as f64;
+            assert!(
+                (deck["position"][2].as_f64().unwrap() - z).abs() < 1e-5,
+                "{deck}"
+            );
+            if second == 4 {
+                assert_eq!(saved, home);
+                break;
+            }
+            assert_eq!(saved["version"], 7);
+            assert!(player.call_json("assembly_trip", &trip).is_err());
+            assert!(player.call_json("dock", &json!({"id":id})).is_err());
+            assert_eq!(snapshot(&player), saved);
+            drop(player);
+            player = start(Arc::new(MemoryStore::default()));
+            call(&player, "world.restore", json!({"state":saved}));
+        }
+        assert!(ticks(&player, 60, dt).is_empty());
+        call(&player, "dock", json!({"id":id}));
+        assert_eq!(block(&player, [5, 4, 5]), 40);
+    }
+}
+
+#[test]
+fn bounded_trip_rejects_bad_clocks_and_stops_when_another_action_takes_over() {
+    let player = start(Arc::new(MemoryStore::default()));
+    let id = deck(&player);
+    let snapshot = || call(&player, "world.save", json!({}))["state"].clone();
+    let home = snapshot();
+    let trip = json!({"id":id,"dx":1,"dy":2,"dz":3,"turn":90,"seconds":1,"return_home":false});
+    for (key, value) in [
+        ("seconds", json!(0)),
+        ("seconds", json!(3601)),
+        ("turn", json!(1500)),
+        ("dx", json!(300)),
+        ("return_home", json!(1)),
+    ] {
+        let mut bad = trip.clone();
+        bad[key] = value;
+        assert!(player.call_json("assembly_trip", &bad).is_err());
+        assert_eq!(snapshot(), home);
+    }
+    call(&player, "assembly_trip", trip.clone());
+    ticks(&player, 2, 0.15);
+    let active = snapshot();
+    for (path, value) in [
+        ("/assemblies/0/trip/elapsed", json!(-1)),
+        ("/assemblies/0/trip/elapsed", json!(0.51)),
+        ("/assemblies/0/trip/return_home", json!("sure")),
+        ("/assemblies/0/trip/seconds", json!(0.1)),
+        ("/assemblies/0/velocity/1", json!(-1)),
+        ("/assemblies/0/position/2", json!(-1)),
+        ("/assemblies/0/trip", Value::Null),
+        ("/grid/next_source", Value::Null),
+        ("/version", json!(5)),
+    ] {
+        let mut bad = active.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(
+            player
+                .call_json("world.restore", &json!({"state":bad}))
+                .is_err(),
+            "{path}"
+        );
+        assert_eq!(snapshot(), active);
+    }
+    let mut missing = active.clone();
+    missing["grid"]
+        .as_object_mut()
+        .unwrap()
+        .remove("next_source");
+    assert!(
+        player
+            .call_json("world.restore", &json!({"state":missing}))
+            .is_err()
+    );
+    assert_eq!(snapshot(), active);
+    call(
+        &player,
+        "assembly_motion",
+        json!({"id":id,"vx":0,"vy":0,"vz":0}),
+    );
+    let parked = snapshot();
+    assert!(parked["assemblies"][0].get("trip").is_none());
+    ticks(&player, 50, 0.1);
+    assert_eq!(snapshot(), parked);
+    call(&player, "assembly_trip", trip.clone());
+    call(
+        &player,
+        "assembly_place",
+        json!({"id":id,"x":1,"y":3,"z":5,"yaw":0}),
+    );
+    ticks(&player, 20, 0.1);
+    assert_eq!(snapshot()["assemblies"][0]["position"], json!([1., 3., 5.]));
+    call(&player, "assembly_trip", trip);
+    ticks(&player, 7, 0.17);
+    let state = snapshot();
+    assert_eq!(state["assemblies"][0]["position"], json!([2., 5., 8.]));
+    assert_eq!(state["assemblies"][0]["velocity"], json!([0., 0., 0.]));
+    assert!(ticks(&player, 4, 0.17).is_empty());
+}
+
+#[test]
+fn malformed_inventory_and_member_payloads_never_replace_live_cells() {
+    let m = start(Arc::new(MemoryStore::new()));
+    deck(&m);
+    call(&m, "set", json!({"x":20,"y":3,"z":4,"material":"chest"}));
+    call(
+        &m,
+        "add_items",
+        json!({"x":20,"y":3,"z":4,"item":"oar","count":3}),
+    );
+    let save = || call(&m, "world.save", json!({}))["state"].clone();
+    let before = save();
+    let mut seed = before.clone();
+    let on_board = seed["assemblies"][0]["entities"][0].clone();
+    let ashore = seed["entities"]["by_cell"][0].clone();
+    let at = on_board[0].clone();
+    seed["entities"]["by_cell"][0][1]["items"][0]["count"] = json!(2);
+    seed["grid"]["paint_versions"] = json!([]);
+    for (path, wrong) in [
+        ("/grid/paint_versions", json!([[[20, 3, 4], u64::MAX]])),
+        ("/entities/by_cell", json!([ashore, ashore])),
+        ("/entities/by_cell/0/0", json!([-1, 3, 4])),
+        ("/entities/by_cell/0/1/kind", json!("boat")),
+        ("/entities/by_cell/0/1/items", json!([])),
+        ("/entities/by_cell/0/1/items/0/count", json!(0)),
+        ("/entities/by_cell/0/1/items/0/item", json!("")),
+        ("/entities/by_cell/0/1/data", json!({"":"bad"})),
+        ("/assemblies/0/entities", json!([on_board, on_board])),
+        ("/assemblies/0/entities/0/0", json!([0, 0, 0])),
+        ("/assemblies/0/entities/0/1/items/0/count", json!(65)),
+        (
+            "/assemblies/0/entities/0/1/data",
+            json!({"text":"a".repeat(4096)}),
+        ),
+        ("/assemblies/0/ticks", json!([[at, 2], [at, 3]])),
+        ("/assemblies/0/ticks", json!([[[1, 100, 0], 2]])),
+        ("/assemblies/0/ticks", json!([[at, 1u64 << 32]])),
+        ("/assemblies/0/id", json!(u64::MAX)),
+        ("/assemblies/0/shape_revision", json!(u64::MAX)),
+        ("/assemblies/0/rotation", json!([0, 0, 0, 0])),
+        ("/assemblies/0/grid/min", json!([-32, 0, 0])),
+        ("/grid/next_part", json!(u64::MAX)),
+        ("/settings/blocks/0", json!(CHEST.replace("chest", "trunk"))),
+        ("/active_seed", json!("7")),
+    ] {
+        let mut broken = seed.clone();
+        *broken
+            .pointer_mut(path)
+            .unwrap_or_else(|| panic!("fixture lacks {path}")) = wrong;
+        assert!(
+            m.call_json("world.restore", &json!({"state":broken}))
+                .is_err(),
+            "{path}"
+        );
+        assert_eq!(save(), before, "{path}");
+    }
+    seed["settings"]["blocks"][0] =
+        json!(CHEST.replace(r#""id":40"#, r##""id":40,"color":"#778899""##));
+    call(&m, "world.restore", json!({"state":seed}));
+    assert_eq!(save()["entities"]["by_cell"][0][1]["items"][0]["count"], 2);
+}
+
+#[test]
+fn guarded_dock_rejects_old_member_shape_pose_and_world_versions() {
+    let m = start(Arc::new(MemoryStore::new()));
+    let id = deck(&m);
+    let member = || call(&m, "assemblies", json!({}))["assemblies"][0].clone();
+    let initial = member();
+    let edit = |expected: &Value| json!({"id":id,"expected":expected,"x":2,"y":2,"z":2,"material":"stone"});
+    let placed = call(&m, "assembly_set", edit(&initial["version"]));
+    assert_eq!(placed["version"]["revision"], 2);
+    let now = member();
+    call(
+        &m,
+        "assembly_place",
+        json!({"id":id,"x":8,"y":4,"z":8,"yaw":0}),
+    );
+    let snapshot = || call(&m, "world.save", json!({}))["state"].clone();
+    let before = snapshot();
+    for (op, args) in [
+        ("assembly_set", edit(&initial["version"])),
+        (
+            "assembly_split",
+            json!({"id":id,"expected":initial["version"],"axis":"x","plane":2}),
+        ),
+        ("dock", json!({"id":id,"expected":initial["version"]})),
+        (
+            "dock",
+            json!({"id":id,"expected":now["version"],"expected_pose":now["pose"]}),
+        ),
+        ("dock", json!({"id":id,"expected_pose":member()["pose"]})),
+    ] {
+        assert!(m.call_json(op, &args).is_err(), "{op}");
+        assert_eq!(snapshot(), before);
+    }
+    let last = member();
+    call(&m, "world.restore", json!({"state":before}));
+    assert!(
+        m.call_json("dock", &json!({"id":id,"expected":last["version"]}))
+            .is_err()
+    );
+    let live = member();
+    let docked = call(
+        &m,
+        "dock",
+        json!({"id":id,"expected":live["version"],"expected_pose":live["pose"]}),
+    );
+    assert_eq!(docked["docked"], 34);
+}
+
+#[test]
+fn retired_deck_identity_survives_all_three_restore_paths() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let mut cfg = settings();
+    cfg["persistent"] = json!(true);
+    let a = start_with(store.clone(), cfg.clone());
+    let old = deck(&a);
+    let old_version = call(&a, "assemblies", json!({}))["assemblies"][0]["version"].clone();
+    call(&a, "dock", json!({"id":old}));
+    let save = |m: &NativeModule| call(m, "world.save", json!({}))["state"].clone();
+    let snapshot = save(&a);
+    assert_eq!(snapshot["version"], 9);
+    assert_eq!(snapshot["payload_version"], 3);
+    assert_eq!(
+        snapshot["next_ids"],
+        json!({"assembly":old+1,"joint":1,"fragment":1})
+    );
+    call(&a, "save", json!({}));
+    drop(a);
+    for route in ["world.restore", "load", "auto"] {
+        let m = if route == "auto" {
+            start_with(store.clone(), cfg.clone())
+        } else {
+            let m = start(store.clone());
+            if route == "load" {
+                call(&m, "load", json!({}));
+            } else {
+                call(&m, "world.restore", json!({"state":snapshot}));
+            }
+            m
+        };
+        let mut expected = snapshot.clone();
+        expected["settings"]["persistent"] = json!(route == "auto");
+        assert_eq!(save(&m), expected, "{route}");
+        let new = call(
+            &m,
+            "assemble",
+            json!({"x1":4,"y1":3,"z1":4,"x2":11,"y2":4,"z2":7,"label":"ferry"}),
+        );
+        assert_eq!(new["id"], old + 1);
+        let live = save(&m);
+        assert!(live.get("next_ids").is_none());
+        assert_eq!(live["version"], 3);
+        assert!(m.call_json("dock", &json!({"id":old})).is_err());
+        assert!(
+            m.call_json("dock", &json!({"id":new["id"],"expected":old_version}))
+                .is_err()
+        );
+        assert_eq!(save(&m), live);
+        for field in ["payload_version", "next_ids"] {
+            let mut broken = snapshot.clone();
+            broken.as_object_mut().unwrap().remove(field);
+            assert!(
+                m.call_json("world.restore", &json!({"state":broken}))
+                    .is_err()
+            );
+            assert_eq!(save(&m), live);
+        }
+        for (field, bad) in [
+            ("assembly", json!(null)),
+            ("assembly", json!(old)),
+            ("joint", json!(0)),
+            ("assembly", json!(1u64 << 53)),
+            ("joint", json!(-1)),
+            ("fragment", json!(1_000_000_001)),
+            ("future", json!(1)),
+        ] {
+            let mut broken = snapshot.clone();
+            broken["next_ids"][field] = bad;
+            assert!(
+                m.call_json("world.restore", &json!({"state":broken}))
+                    .is_err(),
+                "{field}"
+            );
+            assert_eq!(save(&m), live);
+        }
+    }
+}
+
+#[test]
+fn broken_fragments_leave_their_ids_reserved_after_reload() {
+    let a = start(Arc::new(MemoryStore::new()));
+    let float = |m: &NativeModule| {
+        call(m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+        call(
+            m,
+            "fracture",
+            json!({"x1":0,"y1":0,"z1":0,"x2":15,"y2":15,"z2":15}),
+        )
+    };
+    assert_eq!(float(&a)["detached_cells"], 1);
+    call(
+        &a,
+        "fragment_set",
+        json!({"id":1,"x":0,"y":0,"z":0,"material":"air"}),
+    );
+    let save = call(&a, "world.save", json!({}));
+    assert_eq!(save["state"]["next_ids"]["fragment"], 2);
+    let b = start(Arc::new(MemoryStore::new()));
+    call(&b, "world.restore", save.clone());
+    assert_eq!(float(&b)["detached_cells"], 1);
+    assert_eq!(
+        call(&b, "world.save", json!({}))["state"]["fragments"][0]["id"],
+        2
+    );
+    let mut exhausted = save;
+    exhausted["state"]["next_ids"]["fragment"] = json!(1_000_000_000);
+    call(&b, "world.restore", exhausted);
+    call(&b, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    let before = call(&b, "world.save", json!({}));
+    assert!(
+        b.call_json(
+            "fracture",
+            &json!({"x1":0,"y1":0,"z1":0,"x2":15,"y2":15,"z2":15})
+        )
+        .is_err()
+    );
+    assert_eq!(call(&b, "world.save", json!({})), before);
 }

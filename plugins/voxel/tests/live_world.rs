@@ -1,31 +1,38 @@
 //! Checkpoints and streamed edits through the actual native plugin boundary.
+#[path = "live_world/session.rs"]
+mod session;
+
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_host::{
     native::NativeModule,
     services::HostServices,
-    storage::{BlobOp, BlobStore, MemoryStore},
+    storage::{BlobOp, BlobStore, DiskStore, MemoryStore, StoreLimits},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 const ID: &str = "com.blockworked.voxel";
 fn module(store: Arc<dyn BlobStore>) -> NativeModule {
+    limited_module(store, StoreLimits::default())
+}
+fn limited_module(store: Arc<dyn BlobStore>, limits: StoreLimits) -> NativeModule {
     unsafe {
         NativeModule::from_entry(
             blockloom_voxel::blockloom_plugin_entry_v1,
             BTreeSet::from([Capability::ProjectStorage, Capability::GpuCompute]),
             HostServices::new("0.0.1")
                 .with_save_store(store)
+                .with_limits(limits)
                 .for_plugin(ID),
         )
     }
     .unwrap()
 }
+fn resources(payload: Value) -> Value {
+    json!({"resources":[{"type_id":"world","payload":payload}]})
+}
 fn start(module: &NativeModule, payload: Value) -> Value {
     module
-        .call_json(
-            "world.start",
-            &json!({"resources":[{"type_id":"world","payload":payload}]}),
-        )
+        .call_json("world.start", &resources(payload))
         .unwrap()
 }
 fn material(module: &NativeModule, cell: [i32; 3]) -> Value {
@@ -33,6 +40,68 @@ fn material(module: &NativeModule, cell: [i32; 3]) -> Value {
         .call_json("get", &json!({"x":cell[0],"y":cell[1],"z":cell[2]}))
         .unwrap()
 }
+#[test]
+fn streamed_save_at_the_blob_limit_keeps_the_last_valid_slot() {
+    let settings = json!({"preset":"empty","min_cell":[-32,0,0],"size":[64,32,32],"streamed":true,
+        "blocks":[r#"{"name":"marker","id":52}"#],"stream_center":[-1,0,0],"persistent":true,"lighting":false,"ticks":false});
+    let slot = format!("{ID}/voxel/world.json");
+    let edit = |m: &NativeModule, id: u16| {
+        m.call_json("set", &json!({"x":-1,"y":0,"z":0,"material":id}))
+            .unwrap_or_else(|err| panic!("Material {id}: {err}"))
+    };
+    let control = Arc::new(MemoryStore::new());
+    let reference = module(control.clone());
+    let init = start(&reference, settings.clone());
+    assert!(
+        !init["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["effect"] == "error"),
+        "startup: {}",
+        init["effects"][0]
+    );
+    edit(&reference, 1);
+    let bytes = control.read(&slot).unwrap().unwrap();
+    edit(&reference, 52);
+    let larger = control.read(&slot).unwrap().unwrap();
+    assert_eq!(larger.len(), bytes.len() + 1);
+
+    let store = Arc::new(MemoryStore::new());
+    let max_blob_bytes = bytes.len();
+    let live = limited_module(
+        store.clone(),
+        StoreLimits {
+            max_blob_bytes,
+            ..StoreLimits::default()
+        },
+    );
+    start(&live, settings.clone());
+    edit(&live, 1);
+    assert_eq!(live.call_json("save", &json!({})).unwrap()["saved"], true);
+    assert_eq!(store.read(&slot).unwrap().unwrap(), bytes);
+    let result = edit(&live, 52);
+    let error = result["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["effect"] == "error")
+        .unwrap();
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("{max_blob_bytes} byte limit")),
+        "{message}"
+    );
+    assert_eq!(material(&live, [-1, 0, 0])["material"], 52);
+    assert!(live.call_json("save", &json!({})).is_err());
+    assert_eq!(store.read(&slot).unwrap().unwrap(), bytes);
+    live.call_json("load", &json!({})).unwrap();
+    assert_eq!(material(&live, [-1, 0, 0])["material"], 1);
+    let reopened = module(store);
+    start(&reopened, settings);
+    assert_eq!(material(&reopened, [-1, 0, 0])["material"], 1);
+}
+
 #[test]
 fn runtime_saves_survive_a_new_player_and_preview_cannot_touch_them() {
     let store = Arc::new(MemoryStore::new());
@@ -106,6 +175,90 @@ fn damaged_or_incompatible_checkpoints_leave_live_terrain_unchanged() {
     start(&a, json!({"size":[16,16,16],"preset":"flat"}));
     assert!(a.call_json("load", &json!({"slot":"mine"})).is_err());
 }
+#[test]
+fn a_rejected_disk_save_survives_start_reload_edits_and_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DiskStore::new(dir.path(), false));
+    let key = format!("{ID}/voxel/world.json");
+    let settings = json!({"size":[16,16,16],"preset":"empty","persistent":true});
+    let args = resources(settings.clone());
+    let write = |data: &[u8]| {
+        store
+            .commit(&[BlobOp::Write {
+                key: key.clone(),
+                data: data.to_vec(),
+            }])
+            .unwrap()
+    };
+    let read = || store.read(&key).unwrap().unwrap();
+    let world = module(store.clone());
+    start(&world, settings.clone());
+    world
+        .call_json("set", &json!({"x":1,"y":1,"z":1,"material":"wood"}))
+        .unwrap();
+    world.call_json("world.stop", &json!({})).unwrap();
+    let valid = read();
+    let mut foreign: Value = serde_json::from_slice(&valid).unwrap();
+    foreign["settings"]["seed"] = json!(123456);
+    for bytes in [
+        b"{".to_vec(),
+        br#"{"version":999}"#.to_vec(),
+        foreign.to_string().into_bytes(),
+    ] {
+        write(&bytes);
+        let fresh = module(store.clone());
+        fresh.call_json("world.start", &args).unwrap_err();
+        let reason = fresh.take_logs();
+        assert!(
+            format!("{reason:?}").contains("select another save slot"),
+            "{reason:?}"
+        );
+        assert!(fresh.call_json("get", &json!({"x":1,"y":1,"z":1})).is_err());
+        fresh.call_json("world.stop", &json!({})).unwrap();
+        assert_eq!(read(), bytes);
+        write(&valid);
+        let running = module(store.clone());
+        start(&running, settings.clone());
+        write(&bytes);
+        assert!(running.call_json("load", &json!({})).is_err());
+        assert_eq!(material(&running, [1; 3])["material"], 5);
+        running
+            .call_json("set", &json!({"x":1,"y":1,"z":1,"material":"air"}))
+            .unwrap();
+        running.call_json("save", &json!({"slot":"copy"})).unwrap();
+        assert!(
+            store
+                .read(&format!("{ID}/voxel/copy.json"))
+                .unwrap()
+                .is_some()
+        );
+        running.call_json("world.stop", &json!({})).unwrap();
+        assert_eq!(read(), bytes);
+    }
+    write(&valid);
+    let recovered = module(store);
+    start(&recovered, settings);
+    assert_eq!(material(&recovered, [1; 3])["material"], 5);
+}
+
+#[test]
+fn persistent_projects_never_save_a_partial_edit_list() {
+    let store = Arc::new(MemoryStore::new());
+    let world = module(store.clone());
+    let input = resources(json!({"size":[16,16,16],"preset":"empty","persistent":true,
+        "edits":["set 1 1 1 wood","set 1 2 3 missing"]}));
+    world.call_json("world.start", &input).unwrap_err();
+    let reason = world.take_logs();
+    assert!(format!("{reason:?}").contains("edit 2"));
+    world.call_json("world.stop", &json!({})).unwrap();
+    assert!(
+        store
+            .read(&format!("{ID}/voxel/world.json"))
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[test]
 fn streamed_pages_stay_bounded_and_unloaded_edits_survive_teleports_and_saves() {
     let store = Arc::new(MemoryStore::new());
@@ -1052,12 +1205,14 @@ fn converted_edit_lines_load_from_a_blockworld_as_they_applied() {
             )
         }
         .unwrap();
-        let answer = start(&m, payload);
+        let answer = m.call_json("world.start", &resources(payload));
         (m, answer)
     };
-    let (a, _) = load(lines.clone());
-    let mut file = json!({"preset":"flat","seed":3,"size":[64,16,40],"world_file":"assets/worlds/w.blockworld"});
+    let (a, result) = load(lines.clone());
+    result.unwrap();
+    let file = json!({"preset":"flat","seed":3,"size":[64,16,40],"world_file":"assets/worlds/w.blockworld"});
     let (b, answer) = load(file.clone());
+    let answer = answer.unwrap();
     assert!(!answer.to_string().contains("\"error\""), "{answer}");
     for x in 0..64 {
         for y in 0..16 {
@@ -1071,9 +1226,19 @@ fn converted_edit_lines_load_from_a_blockworld_as_they_applied() {
         }
     }
     // Another seed is refused rather than laid over the wrong terrain.
-    file["seed"] = json!(4);
-    let (_, answer) = load(file);
-    assert!(answer.to_string().contains("not this world's"), "{answer}");
+    for (field, value, reason) in [
+        ("seed", json!(4), "not this world's"),
+        ("size", json!([32, 16, 40]), "bounds"),
+        ("min_cell", json!([-32, 0, 0]), "min_cell"),
+    ] {
+        let mut changed = file.clone();
+        changed[field] = value;
+        let (m, result) = load(changed);
+        result.unwrap_err();
+        let error = m.take_logs();
+        assert!(format!("{error:?}").contains(reason), "{error:?}");
+        assert!(m.call_json("get", &json!({"x":0,"y":0,"z":0})).is_err());
+    }
 }
 
 #[test]
@@ -1184,4 +1349,32 @@ fn distant_build_on_negative_page_survives_a_new_player_and_turning_around() {
         .call_json("set", &json!({"x":-3,"y":16,"z":-3010,"material":"air"}))
         .unwrap();
     assert_eq!(draw(&second, -1.)[0]["effect"], "remove_mesh");
+}
+
+#[test]
+fn a_streamed_checkpoint_binds_the_active_generator_to_the_saved_seed() {
+    let a = module(Arc::new(MemoryStore::new()));
+    let b = module(Arc::new(MemoryStore::new()));
+    for m in [&a, &b] {
+        start(
+            m,
+            json!({"size":[64,32,64],"preset":"empty","streamed":true,"seed":4}),
+        );
+    }
+    a.call_json("generate", &json!({"preset":"flat","seed":17}))
+        .unwrap();
+    let save = |m: &NativeModule| m.call_json("world.save", &json!({})).unwrap()["state"].clone();
+    let live = save(&b);
+    let saved = save(&a);
+    assert_eq!(saved["grid"]["generator"], json!(["flat", 17]));
+    let mut bad = saved.clone();
+    bad["grid"]["generator"][1] = json!(4);
+    assert!(b.call_json("world.restore", &json!({"state":bad})).is_err());
+    assert_eq!(save(&b), live);
+    b.call_json("world.restore", &json!({"state":saved}))
+        .unwrap();
+    let host = b.call_json("sync.sections", &json!({})).unwrap();
+    assert_eq!(host["identity"]["preset"], "flat");
+    assert_eq!(host["identity"]["seed"], 17);
+    assert_eq!(save(&b), saved);
 }

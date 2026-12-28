@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+#[path = "edit_latency/checkpoint.rs"]
+mod checkpoint;
+
 const SECTION: i32 = 32;
 
 fn module() -> NativeModule {

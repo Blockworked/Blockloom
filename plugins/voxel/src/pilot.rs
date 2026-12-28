@@ -11,6 +11,8 @@ use crate::fracture::rotate;
 use blockloom_plugin_sdk::{Error, Host, Value, json};
 use serde::{Deserialize, Serialize};
 
+mod groups;
+
 /// Fixed ticks without input before the driven motor switches off.
 pub const PILOT_TIMEOUT_TICKS: u64 = 12;
 /// How far in metres a player may stand from a seat and still mount.
@@ -31,7 +33,10 @@ pub struct Seat {
     /// Joint this seat drives; zero after a split until the seat is redefined.
     #[serde(default)]
     pub joint: u64,
-    /// Largest commanded hinge speed, degrees a second.
+    /// Additional sliders in command order. A group must form a tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<u64>,
+    /// Maximum velocity in degrees or metres per second.
     #[serde(default = "default_speed")]
     pub speed: f32,
 }
@@ -43,11 +48,13 @@ fn default_speed() -> f32 {
 #[derive(Clone, Debug)]
 pub struct ActivePilot {
     pub actor: String,
+    pub guest_epoch: Option<u64>,
     pub assembly: u64,
     pub seat: String,
     pub lease: u64,
     pub incarnation: u64,
     pub joint: u64,
+    pub links: Vec<u64>,
     pub anchor: [f32; 3],
     pub exit: [f32; 3],
     pub last_seq: u64,
@@ -76,7 +83,7 @@ fn assembly_of(world: &World, id: u64) -> Result<&Assembly, Error> {
         .ok_or_else(|| Error::bad_argument("No assembly has that id: list them with assemblies"))
 }
 
-fn check_name(name: &str, what: &str) -> Result<(), Error> {
+pub(super) fn check_name(name: &str, what: &str) -> Result<(), Error> {
     if name.is_empty() || name.len() > 64 {
         return Err(Error::bad_argument(format!(
             "A {what} name is 1 to 64 characters: give it a short name"
@@ -126,7 +133,7 @@ fn set_joint_motor(
         .unwrap_or_default()
 }
 
-/// Defines or redefines a seat on a solid bearing cell, bound to a hinge.
+/// Define a seat on a solid bearing cell and bind its drives.
 #[allow(clippy::too_many_arguments)]
 pub fn define_seat(
     world: &mut World,
@@ -137,6 +144,7 @@ pub fn define_seat(
     exit: [f32; 3],
     joint_id: u64,
     speed: f32,
+    links: Option<&Value>,
 ) -> Result<Value, Error> {
     check_name(name, "seat")?;
     if offset.iter().chain(&exit).any(|v| !v.is_finite()) || !speed.is_finite() {
@@ -146,12 +154,12 @@ pub fn define_seat(
     }
     if speed <= 0.0 || speed > 720.0 {
         return Err(Error::bad_argument(
-            "Seat speed must be 1 to 720 degrees a second: slow it down or speed it up",
+            "Invalid seat speed: use a positive value up to 720 units per second",
         ));
     }
     let assembly = assembly_of(world, id)?.clone();
     let grid = assembly.restore(world)?;
-    if !grid.contains(cell) || grid.get(cell) == 0 {
+    if !grid.contains(cell) || !grid.stops(cell) {
         return Err(Error::bad_argument(format!(
             "Seat {name} needs a solid bearing cell at {} {} {}: pick a solid block",
             cell[0], cell[1], cell[2]
@@ -171,9 +179,9 @@ pub fn define_seat(
             "Seat {name} binds joint {joint_id}, which does not exist: join the assembly first"
         ))
     })?;
-    if joint.kind != assembly::JointKind::Hinge || (joint.a != id && joint.b != id) {
+    if joint.kind == assembly::JointKind::Fixed || (joint.a != id && joint.b != id) {
         return Err(Error::bad_argument(format!(
-            "Seat {name} needs a hinge joint on assembly {id}: bind a hinge joined to it"
+            "Seat {name} has no drive on assembly {id}: bind a hinge or slider joined to it"
         )));
     }
     let v = world.voxel;
@@ -183,14 +191,25 @@ pub fn define_seat(
         cell[2] as f32 + offset[2],
     ];
     let anchor = [0, 1, 2].map(|a| point[a] * v - assembly.pivot[a]);
+    if anchor.iter().any(|v| !v.is_finite()) {
+        return Err(Error::bad_argument(
+            "Seat anchor out of range: move it closer to the assembly",
+        ));
+    }
     let seat = Seat {
         name: name.to_string(),
         cell,
         anchor,
         exit,
         joint: joint_id,
+        links: groups::links(world, links)?,
         speed,
     };
+    if !seat.connected(id, &world.joints) {
+        return Err(Error::bad_argument(
+            "Disconnected or repeated drives: list up to seven more limited sliders from the seat outwards without loops",
+        ));
+    }
     {
         let assembly = world.assemblies.get_mut(&id).unwrap();
         if let Some(existing) = assembly.seats.iter_mut().find(|s| s.name == name) {
@@ -236,6 +255,27 @@ pub fn remove_seat(world: &mut World, id: u64, name: &str) -> Result<Value, Erro
 fn actor_info(host: &Host, actor: &str) -> Result<Value, Error> {
     host.call_json("world.actor", &json!({"actor": actor}))
         .map_err(|why| Error::new(format!("Pilot actor {actor} could not be read: {why}")))
+}
+
+fn check_owner(host: &Host, active: &ActivePilot) -> Result<(), Error> {
+    let info = actor_info(host, &active.actor)?;
+    if info["found"] != true || info["guest_epoch"].as_u64() != active.guest_epoch {
+        return Err(Error::bad_argument(
+            "Pilot assignment expired: join the game and mount again",
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_assignment(world: &mut World, host: &Host) -> Vec<Value> {
+    if world
+        .pilot
+        .as_ref()
+        .is_some_and(|active| check_owner(host, active).is_err())
+    {
+        return revoke(world);
+    }
+    Vec::new()
 }
 
 fn actor_position(info: &Value) -> Option<[f32; 3]> {
@@ -286,26 +326,35 @@ pub fn mount(
         })?;
     if seat.joint == 0 {
         return Err(Error::bad_argument(format!(
-            "Seat {seat_name} on assembly {id} is unbound: bind it to a hinge with assembly_seat"
+            "Seat {seat_name} on assembly {id} is unbound: bind a drive with assembly_seat"
         )));
     }
-    let joint = world.joints.get(&seat.joint).ok_or_else(|| {
-        Error::bad_argument(format!(
-            "Seat {seat_name} drives joint {}, which is gone: bind the seat again",
-            seat.joint
-        ))
-    })?;
-    if joint.kind != assembly::JointKind::Hinge || (joint.a != id && joint.b != id) {
+    if !seat.connected(id, &world.joints) {
         return Err(Error::bad_argument(format!(
-            "Seat {seat_name} drives joint {}, which is not a hinge on assembly {id}: bind the seat again",
-            seat.joint
+            "Seat {seat_name} is disconnected: bind the seat again"
         )));
+    }
+    if !seat.links.is_empty()
+        && std::iter::once(&seat.joint).chain(&seat.links).any(|axis| {
+            let joint = &world.joints[axis];
+            !joint.enabled || joint.motor.max_force <= 0.
+        })
+    {
+        return Err(Error::bad_argument(
+            "Inactive drive group: enable each slider and set a positive force limit",
+        ));
     }
     let info = actor_info(host, actor)?;
     if info["found"] != true {
         return Err(Error::bad_argument(format!(
             "Pilot actor {actor} is not in this world: spawn it before seating them"
         )));
+    }
+    let guest_epoch = info["guest_epoch"].as_u64();
+    if guest_epoch == Some(0) {
+        return Err(Error::bad_argument(
+            "Empty guest seat: join the game before mounting",
+        ));
     }
     if info["clone"] == true {
         return Err(Error::bad_argument(format!(
@@ -329,17 +378,21 @@ pub fn mount(
             "Pilot actor {actor} is {distance:.1} m from seat {seat_name}: move within {MOUNT_REACH:.0} m and mount again"
         )));
     }
-    let lease = world.next_lease.max(1);
-    world.next_lease = lease.saturating_add(1);
+    let lease = world.next_lease;
+    if !(1..assembly::MAX_ID).contains(&lease) {
+        return Err(Error::new("Pilot leases are exhausted: use a new world"));
+    }
+    world.next_lease += 1;
     let incarnation = assembly.incarnation;
-    let mut effects = set_joint_motor(world, seat.joint, JointMotorMode::Off, 0.0);
     let active = ActivePilot {
         actor: actor.to_string(),
+        guest_epoch,
         assembly: id,
         seat: seat_name.to_string(),
         lease,
         incarnation,
         joint: seat.joint,
+        links: seat.links,
         anchor: seat.anchor,
         exit: seat.exit,
         last_seq: 0,
@@ -352,6 +405,7 @@ pub fn mount(
         reason: String::new(),
         timed_out: false,
     };
+    let mut effects = active.stop(world);
     effects.push(pilot_effect(&active, "mount"));
     let answer = json!({
         "id": id,
@@ -369,14 +423,17 @@ pub fn mount(
     Ok(answer)
 }
 
-/// Accepts sequenced input for the seated actor's lease and drives its hinge.
+/// Accept one command per sequence for the entire drive group.
+#[allow(clippy::too_many_arguments)]
 pub fn input(
     world: &mut World,
+    host: &Host,
     actor: &str,
     lease: Option<u64>,
     seq: Option<u64>,
     mode: Option<JointMotorMode>,
     target: Option<f32>,
+    targets: Option<&Value>,
 ) -> Result<Value, Error> {
     let active = world
         .pilot
@@ -388,6 +445,12 @@ pub fn input(
             active.assembly, active.seat
         )));
     }
+    check_owner(host, &active)?;
+    if lease.unwrap_or(0) == 0 && seq.unwrap_or(0) != 0 {
+        return Err(Error::bad_argument(
+            "Pilot input has no lease: send the current lease with its sequence",
+        ));
+    }
     if let Some(lease) = lease
         && lease != 0
         && lease != active.lease
@@ -398,7 +461,12 @@ pub fn input(
         )));
     }
     let next_seq = match seq {
-        Some(0) | None => active.last_seq.saturating_add(1),
+        Some(0) | None if active.last_seq < assembly::MAX_ID => active.last_seq + 1,
+        Some(0) | None => {
+            return Err(Error::bad_argument(
+                "Pilot sequence exhausted: dismount and mount to start another lease",
+            ));
+        }
         Some(seq) if seq <= active.last_seq => {
             return Err(Error::bad_argument(format!(
                 "Stale pilot input sequence {seq} after {}: send increasing sequences",
@@ -407,6 +475,11 @@ pub fn input(
         }
         Some(seq) => seq,
     };
+    if targets.is_some() && (mode.is_some() || target.is_some()) {
+        return Err(Error::bad_argument(
+            "Conflicting drive inputs: send either a group or a single command",
+        ));
+    }
     let target = target.unwrap_or(0.0);
     if !target.is_finite() {
         return Err(Error::bad_argument(
@@ -433,30 +506,50 @@ pub fn input(
             active.seat, active.joint
         ))
     })?;
-    let mode = mode.unwrap_or(JointMotorMode::Velocity);
-    let target = match mode {
-        JointMotorMode::Off => 0.0,
-        JointMotorMode::Velocity => target.clamp(-seat.speed, seat.speed),
-        JointMotorMode::Position => {
-            if joint.limit_enabled {
-                target.clamp(joint.limit_min, joint.limit_max)
-            } else {
-                target
-            }
+    let (mode, target, effects) = if let Some(targets) = targets {
+        let (first, effects) = groups::drive(world, &active, targets)?;
+        (JointMotorMode::Position, first, effects)
+    } else {
+        let mode = mode.unwrap_or(JointMotorMode::Velocity);
+        if !active.links.is_empty() && mode != JointMotorMode::Off {
+            return Err(Error::bad_argument(
+                "Multiple drives are bound: send every position together or switch all drives off",
+            ));
         }
+        let target = match mode {
+            JointMotorMode::Off => 0.0,
+            JointMotorMode::Velocity => target.clamp(-seat.speed, seat.speed),
+            JointMotorMode::Position => {
+                if joint.limit_enabled {
+                    target.clamp(joint.limit_min, joint.limit_max)
+                } else {
+                    target
+                }
+            }
+        };
+        let effects = if active.mode == mode && active.target == target {
+            Vec::new()
+        } else if mode == JointMotorMode::Off {
+            active.stop(world)
+        } else {
+            set_joint_motor(world, active.joint, mode, target)
+        };
+        (mode, target, effects)
     };
-    let mut effects = set_joint_motor(world, active.joint, mode, target);
+    let changed = !effects.is_empty();
     let active = world.pilot.as_mut().unwrap();
     active.last_seq = next_seq;
     active.last_input_tick = world.pilot_tick;
     active.drive_active = mode != JointMotorMode::Off;
     active.mode = mode;
     active.target = target;
-    active.stall_ticks = 0;
-    active.blocked = false;
-    active.reason.clear();
+    // Holding a control can refresh the lease every tick, even against a dead stop.
+    if changed {
+        active.stall_ticks = 0;
+        active.blocked = false;
+        active.reason.clear();
+    }
     active.timed_out = false;
-    effects.extend(Vec::new());
     Ok(json!({
         "id": active.assembly,
         "seat": active.seat,
@@ -467,8 +560,8 @@ pub fn input(
         "mode": mode.name(),
         "target": target,
         "speed_limit": seat.speed,
-        "blocked": false,
-        "reason": "",
+        "blocked": active.blocked,
+        "reason": active.reason,
         "effects": effects,
     }))
 }
@@ -576,8 +669,9 @@ pub fn dismount(
             active.lease
         )));
     }
+    check_owner(host, &active)?;
     exit_clear(world, host, &active)?;
-    let mut effects = set_joint_motor(world, active.joint, JointMotorMode::Off, 0.0);
+    let mut effects = active.stop(world);
     effects.push(pilot_effect(&active, "dismount"));
     let answer = json!({
         "id": active.assembly,
@@ -597,7 +691,7 @@ pub fn revoke(world: &mut World) -> Vec<Value> {
     let Some(active) = world.pilot.take() else {
         return Vec::new();
     };
-    let mut effects = set_joint_motor(world, active.joint, JointMotorMode::Off, 0.0);
+    let mut effects = active.stop(world);
     effects.push(pilot_effect(&active, "eject"));
     effects
 }
@@ -626,11 +720,15 @@ pub fn tick(world: &mut World) -> Vec<Value> {
         .is_some_and(|assembly| {
             assembly.incarnation == active.incarnation
                 && assembly.seats.iter().any(|seat| {
-                    seat.name == active.seat && seat.joint == active.joint && seat.joint != 0
+                    seat.name == active.seat
+                        && seat.joint == active.joint
+                        && seat.joint != 0
+                        && seat.links == active.links
                 })
         })
+        && active.links.iter().all(|id| world.joints.contains_key(id))
         && world.joints.get(&active.joint).is_some_and(|joint| {
-            joint.kind == assembly::JointKind::Hinge
+            joint.kind != assembly::JointKind::Fixed
                 && (joint.a == active.assembly || joint.b == active.assembly)
         });
     if !valid {
@@ -639,7 +737,7 @@ pub fn tick(world: &mut World) -> Vec<Value> {
     if active.drive_active
         && world.pilot_tick.saturating_sub(active.last_input_tick) >= PILOT_TIMEOUT_TICKS
     {
-        let mut effects = set_joint_motor(world, active.joint, JointMotorMode::Off, 0.0);
+        let effects = active.stop(world);
         if let Some(active) = world.pilot.as_mut() {
             active.drive_active = false;
             active.mode = JointMotorMode::Off;
@@ -649,7 +747,6 @@ pub fn tick(world: &mut World) -> Vec<Value> {
             active.reason.clear();
             active.timed_out = true;
         }
-        effects.extend(Vec::new());
         return effects;
     }
     Vec::new()
@@ -666,9 +763,31 @@ pub fn observe(world: &mut World) {
         active.reason.clear();
         return;
     }
-    let Some(status) = world.joint_status.get(&active.joint) else {
-        return;
-    };
+    let blocked = active.axes().find(|id| {
+        world
+            .joints
+            .get(id)
+            .zip(world.joint_status.get(id))
+            .is_some_and(|(joint, status)| stalled(joint, status))
+    });
+    if let Some(id) = blocked {
+        active.stall_ticks = active.stall_ticks.saturating_add(1);
+        if active.stall_ticks >= BLOCKED_TICKS {
+            active.blocked = true;
+            active.reason = format!(
+                "{} motor stalled: clear the obstruction or reverse",
+                world.joints[&id].name
+            );
+        }
+    } else {
+        active.stall_ticks = 0;
+        active.blocked = false;
+        active.reason.clear();
+    }
+}
+
+fn stalled(joint: &assembly::AssemblyJoint, status: &Value) -> bool {
+    let target = joint.motor.target;
     let enabled = status["enabled"].as_bool().unwrap_or(false);
     let speed = status["speed"].as_f64().unwrap_or(0.0) as f32;
     let position = status["position"].as_f64().unwrap_or(0.0) as f32;
@@ -677,40 +796,30 @@ pub fn observe(world: &mut World) {
         .unwrap_or(0.0)
         .abs()
         .max(status["force"].as_f64().unwrap_or(0.0).abs()) as f32;
-    let limit_push = world.joints.get(&active.joint).is_some_and(|joint| {
-        joint.limit_enabled
-            && ((active.target > 0.0 && position >= joint.limit_max - 1.0)
-                || (active.target < 0.0 && position <= joint.limit_min + 1.0))
-    });
-    let stalled = if !enabled {
-        false
-    } else {
-        match active.mode {
-            JointMotorMode::Off => false,
-            JointMotorMode::Velocity => {
-                let wanted = active.target.abs();
-                if wanted <= 0.05 {
-                    false
-                } else {
-                    let progress = speed * active.target.signum();
-                    progress < wanted * 0.2 + 0.15 && (load > 0.001 || limit_push)
-                }
-            }
-            JointMotorMode::Position => {
-                (active.target - position).abs() > 2.0 && speed.abs() < 1.0 && load > 0.001
+    let linear = joint.kind == assembly::JointKind::Slider;
+    let tolerance = if linear { 0.01 } else { 1. };
+    let limit_push = joint.limit_enabled
+        && ((target > 0.0 && position >= joint.limit_max - tolerance)
+            || (target < 0.0 && position <= joint.limit_min + tolerance));
+    if !enabled {
+        return false;
+    }
+    match joint.motor.mode {
+        JointMotorMode::Off => false,
+        JointMotorMode::Velocity => {
+            let wanted = target.abs();
+            if wanted <= 0.05 * tolerance {
+                false
+            } else {
+                let progress = speed * target.signum();
+                progress < wanted * 0.2 + 0.15 * tolerance && (load > 0.001 || limit_push)
             }
         }
-    };
-    if stalled {
-        active.stall_ticks = active.stall_ticks.saturating_add(1);
-        if active.stall_ticks >= BLOCKED_TICKS {
-            active.blocked = true;
-            active.reason = "motor stalled: obstruction or joint limit".to_string();
+        JointMotorMode::Position => {
+            (target - position).abs() > 2.0 * tolerance
+                && speed.abs() < tolerance
+                && (linear || load > 0.001)
         }
-    } else {
-        active.stall_ticks = 0;
-        active.blocked = false;
-        active.reason.clear();
     }
 }
 
@@ -759,6 +868,7 @@ pub fn status(world: &World, actor: Option<&str>) -> Value {
         "lease": active.lease,
         "incarnation": active.incarnation,
         "joint": active.joint,
+        "links": active.links,
         "mode": active.mode.name(),
         "target": active.target,
         "blocked": active.blocked,

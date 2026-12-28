@@ -12,6 +12,7 @@ use blockloom_plugin_sdk::{Value, json};
 
 pub const MAGIC: &[u8; 8] = b"BLKWORLD";
 pub const VERSION: u32 = 1;
+const NAMED_STATES: u32 = 2;
 const MAX_PAGES: usize = 262_144;
 const MAX_LIST: usize = 4_194_304;
 
@@ -31,7 +32,12 @@ pub fn header(min: [i32; 3], size: [i32; 3], preset: &str, seed: i64) -> Value {
 pub fn encode(regions: &Regions, header: &Value) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
+    let version = if header.get("registry").is_some() {
+        NAMED_STATES
+    } else {
+        VERSION
+    };
+    out.extend_from_slice(&version.to_le_bytes());
     let head = header.to_string().into_bytes();
     out.extend_from_slice(&(head.len() as u32).to_le_bytes());
     out.extend_from_slice(&head);
@@ -64,7 +70,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Value, Regions), String> {
         return Err("not a .blockworld file".into());
     }
     let version = r.u32()?;
-    if version > VERSION {
+    if version > NAMED_STATES {
         return Err(format!(
             "this .blockworld was saved by a newer voxel plugin (format {version})"
         ));
@@ -72,6 +78,9 @@ pub fn decode(bytes: &[u8]) -> Result<(Value, Regions), String> {
     let head_len = r.u32()? as usize;
     let header: Value = blockloom_plugin_sdk::serde_json::from_slice(r.take(head_len)?)
         .map_err(|e| format!("the .blockworld header: {e}"))?;
+    if (version == NAMED_STATES) != header.get("registry").is_some() {
+        return Err("Incompatible state dictionary: restore the original .blockworld".into());
+    }
     if header["page_size"].as_i64() != Some(i64::from(SECTION)) {
         return Err("unsupported .blockworld page size".into());
     }
@@ -226,5 +235,59 @@ mod tests {
     fn base64_decodes_what_the_host_encodes() {
         assert_eq!(base64("aGk=").unwrap(), b"hi");
         assert_eq!(base64("AAEC/w==").unwrap(), [0, 1, 2, 255]);
+    }
+
+    #[test]
+    fn late_shape_or_palette_error_leaves_the_grid_untouched() {
+        use crate::grid::{Grid, Shape};
+        let mut grid = Grid::new([32; 3]);
+        grid.set_shaped([0; 3], 1, Shape::Post);
+        grid.take_dirty();
+        let before = grid.revision();
+        let mut cells = vec![KEEP; SECTION_CELLS];
+        cells[0] = 2;
+        cells[1] = 3;
+        let mut regions = Regions {
+            pages: vec![Page {
+                chunk: [0; 3],
+                runs: runs(&cells),
+            }],
+            shapes: vec![
+                ([0; 3], "stairs-west".into()),
+                ([1, 0, 0], "missing".into()),
+            ],
+            densities: vec![],
+        };
+        let head = header([0; 3], [32; 3], "empty", 0);
+        let bytes = encode(&regions, &head);
+        let (_, decoded) = decode(&bytes).unwrap();
+        for limit in [3, 2] {
+            assert!(grid.apply_regions(&decoded, limit).is_err());
+            assert_eq!(grid.revision(), before);
+            assert!(grid.take_dirty().is_empty());
+            assert_eq!(grid.get([0; 3]), 1);
+            assert_eq!(grid.shape_at([0; 3]), Shape::Post);
+            assert_eq!(grid.get([1, 0, 0]), 0);
+        }
+        regions.shapes[1].1 = "Top_Slab".into();
+        let mut invalid = vec![regions.clone(); 9];
+        invalid[0].pages.push(regions.pages[0].clone());
+        invalid[1].pages[0].chunk = [i32::MIN; 3];
+        invalid[2].shapes.push(([1, 0, 0], "post".into()));
+        invalid[3].densities.push(([0; 3], 1));
+        invalid[4].shapes.push(([32, 0, 0], "post".into()));
+        invalid[5].densities.push(([4, 0, 0], 0));
+        invalid[6].densities.push(([4, 0, 0], -5));
+        invalid[7].pages[0].runs.push((1, 1));
+        invalid[8].pages[0].runs.pop();
+        for bad in invalid {
+            assert!(grid.apply_regions(&bad, 3).is_err());
+            assert_eq!(grid.revision(), before);
+            assert!(grid.take_dirty().is_empty());
+            assert_eq!(grid.shape_at([0; 3]), Shape::Post);
+        }
+        assert_eq!(grid.apply_regions(&regions, 3).unwrap(), 2);
+        assert_eq!(grid.shape_at([0; 3]).name(), "stair west");
+        assert_eq!(grid.shape_at([1, 0, 0]), Shape::TopSlab);
     }
 }

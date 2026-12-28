@@ -170,6 +170,77 @@ fn live_render_and_distant_changes_apply() {
 }
 
 #[test]
+fn explicit_ranges_replace_only_the_selected_distances_and_reject_partial_changes() {
+    let m = module(Arc::new(MemoryStore::new()));
+    let mut settings = infinite_payload();
+    settings["vertical_radius"] = json!(0);
+    settings["stream_center"] = json!([0, 16, 0]);
+    start(&m, settings);
+    let status = || m.call_json("count", &json!({})).unwrap()["ranges"].clone();
+    let stat = |name| m.call_json("stream_stat", &json!({"stat":name})).unwrap()["value"].clone();
+    assert_eq!(stat("simulation chunks"), 8);
+    let next = m
+        .call_json("ranges", &json!({"simulation":0,"detail":5,"distant":32}))
+        .unwrap();
+    assert_eq!(next["ranges"], status());
+    assert_eq!(stat("loaded pages"), 1);
+    assert_eq!(stat("pending pages"), 0);
+    assert_eq!(stat("visual chunks"), 32);
+    assert_eq!(stat("detail chunks"), 5);
+    let previous = status();
+    for bad in [
+        json!({"simulation":3,"detail":-1,"distant":16}),
+        json!({"simulation":3,"detail":6,"distant":257}),
+        json!({"simulation":0.9,"detail":6,"distant":16}),
+        json!({"simulation":65,"detail":6,"distant":16}),
+        json!({"simulation":3,"detail":6}),
+    ] {
+        assert!(m.call_json("ranges", &bad).is_err(), "{bad}");
+        assert_eq!(status(), previous);
+    }
+    m.call_json("render", &json!({"distance":64})).unwrap();
+    assert_eq!(stat("simulation chunks"), 0);
+    m.call_json("distant", &json!({"chunks":0})).unwrap();
+    assert_eq!(stat("visual chunks"), 5);
+    assert_eq!(stat("loaded pages"), 1);
+    m.call_json("ranges", &json!({"simulation":-1,"detail":0,"distant":0}))
+        .unwrap();
+    assert_eq!(stat("simulation chunks"), 2);
+    assert_eq!(stat("visual chunks"), 0);
+    assert!(stat("loaded pages").as_u64().unwrap() > 1);
+    assert!(m.call_json("stream_stat", &json!({"stat":"mass"})).is_err());
+}
+
+#[test]
+fn an_impossible_sweep_reports_the_budget_without_displacing_the_players_floor() {
+    let m = module(Arc::new(MemoryStore::new()));
+    let settings = json!({"streamed":true,"preset":"flat","size":[96,32,32],"solid":true,
+        "simulation_chunks":0,"max_pages":1,"vertical_radius":0,"distant_chunks":0});
+    let args = json!({"resources":[{"type_id":"world","payload":settings}],
+        "records":[{"type_id":"viewer","actor":"pilot","position":[2,10,2],"payload":{}}]});
+    m.call_json("world.start", &args).unwrap();
+    let check = |x1| {
+        m.call_json(
+            "collision_ready",
+            &json!({"actor":"pilot","x0":2,"x1":x1,"y0":8,"y1":10,"z0":1,"z1":2}),
+        )
+        .unwrap()
+    };
+    for _ in 0..3 {
+        m.call_json("hook.stream", &json!({})).unwrap();
+    }
+    assert_eq!(check(3)["value"], true);
+    let refused = check(65);
+    assert_eq!(refused["value"], false);
+    assert!(refused["reason"].as_str().unwrap().contains("max_pages"));
+    let counts = m.call_json("count", &json!({})).unwrap();
+    assert_eq!(counts["ranges"]["movement_limit"], refused["reason"]);
+    assert_eq!(counts["ranges"]["simulation_pages"], 1);
+    assert_eq!(counts["pending"], 0);
+    assert_eq!(check(3)["value"], true);
+}
+
+#[test]
 fn textured_faces_reach_their_meshes_with_uvs() {
     let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
     let m = module(store);

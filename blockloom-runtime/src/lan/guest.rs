@@ -26,11 +26,14 @@ struct Appearance {
 pub(crate) struct GuestPlugins {
     world: blockloom_plugin_host::world::WorldPlugins,
     pending: Vec<blockloom_plugin_host::world::Outcome>,
+    materials: crate::plugin_meshes::draw::Materials,
     dir: Option<std::path::PathBuf>,
     applied: Option<BTreeMap<String, blockloom_net::game::Region>>,
     meshes: BTreeMap<(String, String), Entity>,
     bounds: Option<(Vec3, Vec3)>,
     framed: bool,
+    preview: std::collections::BTreeSet<String>,
+    attempted: Option<BTreeMap<String, blockloom_net::game::Region>>,
 }
 
 #[cfg(feature = "plugins")]
@@ -63,15 +66,22 @@ impl GuestPlugins {
         mut world: blockloom_plugin_host::world::WorldPlugins,
         project: &blockloom_core::project::Project,
     ) -> Self {
-        let pending = world.start(&|plugin| crate::plugins::records_of(project, plugin, true));
+        let pending = world.start(&|plugin| {
+            let mut records = crate::plugins::records_of(project, plugin, true);
+            records["replica"] = true.into();
+            records
+        });
         GuestPlugins {
             world,
             pending,
+            materials: default(),
             dir: None,
             applied: None,
             meshes: BTreeMap::new(),
             bounds: None,
             framed: false,
+            preview: default(),
+            attempted: None,
         }
     }
 }
@@ -135,13 +145,7 @@ fn supported(visual: Option<&Visual>, dimension: u8) -> Result<(), String> {
     Ok(())
 }
 #[cfg(feature = "plugins")]
-#[derive(bevy::ecs::system::SystemParam)]
-struct GuestTextures<'w> {
-    server: Option<Res<'w, AssetServer>>,
-    arrays: ResMut<'w, crate::plugin_arrays::TextureArrays>,
-    images: ResMut<'w, Assets<Image>>,
-    materials: ResMut<'w, Assets<crate::plugin_arrays::ArrayMaterial>>,
-}
+use crate::plugin_meshes::draw::{self, Textures as GuestTextures};
 
 fn receive(
     mut client: NonSendMut<LanClient>,
@@ -162,12 +166,27 @@ fn receive(
             return;
         }
     };
-    if !changed {
-        return;
-    }
     let Some(state) = client.state() else {
         return;
     };
+    if !changed {
+        #[cfg(feature = "plugins")]
+        if let Some(guest) = guest.as_mut()
+            && !guest.preview.is_empty()
+        {
+            sync_plugins(
+                guest,
+                &state.regions,
+                state.dimension,
+                view.camera,
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                &mut textures,
+            );
+        }
+        return;
+    }
     let mut appearances = BTreeMap::new();
     for a in state.actors.values() {
         let appearance: Appearance = match serde_json::from_slice(&a.appearance) {
@@ -223,6 +242,9 @@ fn receive(
         #[cfg(feature = "plugins")]
         if let Some(guest) = guest.as_mut() {
             guest.applied = None;
+            guest.attempted = None;
+            guest.preview.clear();
+            guest.bounds = None;
             guest.framed = false;
         }
     }
@@ -332,10 +354,11 @@ fn regions_moved(
 ) -> bool {
     old.is_none_or(|old| {
         old.len() != new.len()
-            || old
-                .iter()
-                .zip(new)
-                .any(|((a, x), (b, y))| a != b || x.revision != y.revision)
+            || old.iter().zip(new).any(|((a, x), (b, y))| {
+                a != b
+                    || x.revision != y.revision
+                    || (!std::sync::Arc::ptr_eq(&x.data, &y.data) && x.data != y.data)
+            })
     })
 }
 
@@ -354,12 +377,70 @@ fn sync_plugins(
 ) {
     use blockloom_plugin_host::world::{Effect, Outcome};
     let mut out = std::mem::take(&mut guest.pending);
-    if regions_moved(guest.applied.as_ref(), regions) {
-        for (plugin, args) in super::sync_apply_calls(guest.applied.as_ref(), regions) {
-            out.extend(guest.world.act(&plugin, "sync.apply", &args));
+    let mut refreshed = std::collections::BTreeSet::new();
+    if regions_moved(guest.attempted.as_ref().or(guest.applied.as_ref()), regions) {
+        let mut accepted = false;
+        match super::sync_apply_calls(guest.applied.as_ref(), regions) {
+            Ok(Some(calls)) => {
+                accepted = true;
+                for (plugin, args) in calls {
+                    match guest.world.act_with_answer(&plugin, "sync.apply", &args) {
+                        Ok((answer, events)) => {
+                            if events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    Outcome::Error { .. }
+                                        | Outcome::Effect {
+                                            effect: Effect::Error { .. },
+                                            ..
+                                        }
+                                )
+                            }) {
+                                accepted = false;
+                            }
+                            guest.preview.remove(&plugin);
+                            if answer["preview_pending"] == true {
+                                guest.preview.insert(plugin.clone());
+                                refreshed.insert(plugin);
+                            }
+                            out.extend(events);
+                        }
+                        Err(why) => {
+                            accepted = false;
+                            warn!("{plugin}: {why}");
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(why) => warn!("{why}"),
         }
-        guest.applied = Some(regions.clone());
+        if accepted {
+            guest.applied = Some(regions.clone());
+            guest.attempted = None;
+        } else {
+            guest.attempted = Some(regions.clone());
+        }
     }
+    // Continue budgeted geometry while the authority and its actors stand still.
+    guest.preview.retain(|plugin| {
+        if refreshed.contains(plugin) {
+            return true;
+        }
+        match guest
+            .world
+            .act_with_answer(plugin, "world.preview", &serde_json::json!({}))
+        {
+            Ok((answer, events)) => {
+                out.extend(events);
+                answer["preview_pending"] == true
+            }
+            Err(why) => {
+                warn!("{plugin}: {why}");
+                false
+            }
+        }
+    });
     out.extend(guest.world.drain());
     for outcome in out {
         let (plugin, effect) = match outcome {
@@ -384,54 +465,40 @@ fn sync_plugins(
                 if let Some(old) = guest.meshes.remove(&key) {
                     commands.entity(old).despawn();
                 }
-                let origin = Vec3::from_array(mesh.origin);
+                let at = Transform {
+                    translation: Vec3::from_array(mesh.origin),
+                    rotation: mesh
+                        .body
+                        .as_ref()
+                        .map_or(Quat::IDENTITY, |b| Quat::from_array(b.rotation).normalize()),
+                    ..default()
+                };
                 for p in mesh.positions.as_chunks::<3>().0 {
-                    let p = origin + Vec3::from_array(*p);
+                    let p = at.transform_point(Vec3::from_array(*p));
                     let (lo, hi) = guest.bounds.get_or_insert((p, p));
                     *lo = lo.min(p);
                     *hi = hi.max(p);
                 }
-                let emission = mesh.emission.unwrap_or([0.; 3]);
-                let dir = guest.dir.as_deref();
-                let server = textures.server.as_deref();
-                let base = StandardMaterial {
-                    base_color_texture: mesh.texture.as_deref().zip(server).map(
-                        |(path, server)| {
-                            let source = server.load(crate::world::asset_path(dir, path));
-                            if mesh.tile_texture {
-                                textures.arrays.tile(source, &textures.images)
-                            } else {
-                                source
-                            }
-                        },
-                    ),
-                    perceptual_roughness: mesh.roughness.clamp(0.05, 1.),
-                    emissive: LinearRgba::rgb(emission[0], emission[1], emission[2]),
-                    alpha_mode: crate::plugin_meshes::alpha_mode(mesh.blend),
-                    ..Default::default()
-                };
-                let mut entity = commands.spawn((
-                    Mesh3d(meshes.add(crate::plugin_meshes::bevy_mesh(&mesh))),
-                    Transform::from_translation(origin),
-                ));
-                if mesh.texture_layers.is_empty() || server.is_none() {
-                    entity.insert(MeshMaterial3d(materials.add(base)));
-                } else {
-                    let array = textures.arrays.array(
-                        &mesh.texture_layers,
-                        dir,
-                        server,
-                        &mut textures.images,
-                    );
-                    entity.insert(MeshMaterial3d(textures.materials.add(
-                        crate::plugin_arrays::ArrayMaterial {
-                            base,
-                            extension: crate::plugin_arrays::ArraySurface { array },
-                        },
-                    )));
+                let entity = commands.spawn((at, Visibility::Inherited)).id();
+                for (i, draw) in draw::draws(&mesh).enumerate() {
+                    let surface = draw::Surface {
+                        mesh: meshes.add(draw.geometry()),
+                        material: draw.material(
+                            guest.dir.as_deref(),
+                            &mut guest.materials,
+                            materials,
+                            textures,
+                        ),
+                    };
+                    if i == 0 {
+                        surface.insert(&mut commands.entity(entity));
+                    } else {
+                        surface.attach(commands, entity);
+                    }
                 }
-                guest.meshes.insert(key, entity.id());
+                guest.meshes.insert(key, entity);
             }
+            Effect::Error { message } => warn!("{plugin}: {message}"),
             Effect::MeshPose(pose) => {
                 if let Some(entity) = guest.meshes.get(&(plugin, pose.name.clone())) {
                     commands.entity(*entity).insert(Transform {

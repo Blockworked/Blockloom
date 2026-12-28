@@ -63,8 +63,8 @@ before a release.
   core modules. From a checkout install `wasm32-unknown-unknown` for Rust
   systems. Install Clang with `wasm-ld` for C. Use the editor's guest kit
   for prebuilt modules. WebAssembly components require a different target.
-- Use portable plugins for the stock Android player. Engine plugins need a
-  compatible custom player and native build tools.
+- Use portable plugins for the stock Android player. For an engine plugin
+  such as VOXEL, see [Build a custom player](#build-a-custom-player).
 - For network play, enable **LAN multiplayer** under **Multiplayer** before
   building. The offline player requests no network permission. A multiplayer
   build includes the native QUIC transport and declares INTERNET. Leave
@@ -90,6 +90,24 @@ and the terms for each plugin and asset. Android builds include a copy of
 the engine license in `assets/Blockloom-LICENSE.txt`. Keep the matching
 source and build instructions and review the source distribution terms
 for your release. The export does not publish source code for you.
+
+## Build a custom player
+
+An engine plugin adds native code to your game. Review its source and
+approve the exact package in the Plugin Manager if prompted. A modified
+package requires another review. Install the Android tools above. For a
+multiplayer build also install CMake 3.22 or newer and the libclang
+development files. On Ubuntu use `sudo apt install cmake libclang-dev`.
+
+Build the APK or App Bundle as usual. Blockloom compiles the plugin into
+the player for each selected ABI. The installed editor uses its bundled
+Rust tools, engine sources and vendored dependencies offline. Use a
+matching source checkout if your plugin needs dependencies outside the
+kit. Allow extra time and disk space for each ABI on the first build.
+
+Rebuild every player from the same project after changing the plugin or
+multiplayer settings. Host co-op from one of the players when using engine
+plugins. The stock dedicated server cannot load them.
 
 ## Sign and export
 
@@ -161,6 +179,13 @@ same version. Keep copies of all versions you submit.
 ## Test before upload
 
 Start an emulator or connect a USB-debugging device and authorize it.
+For a quick APK test, open **Devices**, select the phone or emulator
+and choose **Build and run**. Check the selected serial, ABI and page
+size. Choose **Show screen** if the preview is paused. Click and drag
+inside it for touch input. Use **Home** and **Recent apps** to test
+backgrounding and resuming the game. **Pause screen** stops the preview
+while the device keeps running.
+
 After either build choose **Find test devices**, then **Install and run**
 beside the desired serial. Match the ABI if you built an APK. For an AAB
 Blockloom uses [bundletool](https://developer.android.com/tools/bundletool)
@@ -345,9 +370,8 @@ with and without multiplayer, plus the arm64 headset plugin. Use
 Both commands take an optional NDK 27 directory argument. If omitted,
 they look for the Hub's NDK, then `ANDROID_NDK_HOME`, then App settings.
 
-To compile the multiplayer player from source, install CMake 3.22 or
-newer and the libclang development files on the build machine. On Ubuntu
-use `sudo apt install cmake libclang-dev`. Leave the compiler choice to
+To compile the multiplayer player from source, install the
+[native build dependencies](#build-a-custom-player). Leave the compiler choice to
 Blockloom. It uses [NDK Clang with an explicit target](https://developer.android.com/ndk/guides/other_build_systems)
 for C and C++ and the matching Android linker for Rust. The prebuilt
 player archive lets game developers skip this native compilation.

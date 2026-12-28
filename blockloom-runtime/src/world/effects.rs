@@ -27,7 +27,8 @@ impl Walkers {
     /// Where one step at `speed` units a second along the baked mesh leads,
     /// and whether it crosses a link. No route, or no mesh at all, steps
     /// straight at the target, so the actor never idles where `go to` would
-    /// have moved.
+    /// have moved. A blocked voxel route holds its ground, including at a cut
+    /// bridge.
     #[allow(clippy::too_many_arguments)]
     fn step(
         &self,
@@ -65,6 +66,7 @@ impl Walkers {
             (None, None) => (nav::next_step(&[to], from, max_step), false),
         };
         if !linked
+            && voxel != Some(from3)
             && let Some(radius) = brain
                 .map(|brain| brain.separation)
                 .filter(|radius| *radius > 0.0)

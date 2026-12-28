@@ -36,33 +36,43 @@ pub(crate) struct SpeechBubbleText {
     actor: String,
 }
 
-pub fn spawn(mut commands: Commands) {
+pub fn update_status(
+    mut commands: Commands,
+    engine: NonSend<Engine>,
+    mut fonts: ResMut<Assets<Font>>,
+    mut overlay: Query<(Entity, &mut Text), With<OverlayText>>,
+) {
+    let Some(message) = engine.plugins.start_error.as_deref() else {
+        if let Ok((entity, _)) = overlay.single_mut() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    if let Ok((_, mut text)) = overlay.single_mut() {
+        if text.0 != message {
+            text.0 = message.into();
+        }
+        return;
+    }
+    let face = include_bytes!("../../res/fonts/AtkinsonHyperlegibleNext-SemiBold.ttf");
+    let font = fonts.add(Font::from_bytes(face.to_vec()));
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
             top: Val::Px(10.0),
             left: Val::Px(12.0),
-            max_width: Val::Percent(60.0),
+            max_width: Val::Percent(85.0),
+            padding: UiRect::axes(Val::Px(12.), Val::Px(8.)),
+            border_radius: BorderRadius::all(Val::Px(6.)),
             ..default()
         },
-        Text::new(""),
-        TextFont {
-            font_size: FontSize::Px(14.0),
-            ..default()
-        },
-        TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
+        BackgroundColor(Color::srgba(0.09, 0.12, 0.16, 0.97)),
+        GlobalZIndex(9100),
+        Text::new(message),
+        TextFont::from_font_size(FontSize::Px(16.)).with_font(font),
+        TextColor(Color::WHITE),
         OverlayText,
     ));
-}
-
-pub fn update_status(_engine: NonSend<Engine>, mut overlay: Query<&mut Text, With<OverlayText>>) {
-    let Ok(mut text) = overlay.single_mut() else {
-        return;
-    };
-    let next = String::new();
-    if text.0 != next {
-        text.0 = next;
-    }
 }
 
 // Project the mesh box onto world Y, including rotation and nonuniform scale.

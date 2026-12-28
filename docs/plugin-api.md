@@ -28,7 +28,7 @@ engine plugin (see Engine plugins below).
 | `declarative` | schemas only | everywhere, no code |
 | `portable` | a `.wasm` module | sandboxed (wasmi) on every platform, web and Android included |
 | `native` | a library per target | desktop only, needs the `native-execution` capability |
-| `adapter` | a Rust crate against `blockloom-engine` | compiled into the project's own runtime, desktop only |
+| `adapter` | a Rust crate against `blockloom-engine` | compiled into a custom player for this computer, Android or the web |
 
 One SDK source builds as a native `cdylib` or a portable module. A package
 with both uses the library where there is one for the target and the module
@@ -392,13 +392,20 @@ package changes. From an install this takes seconds: the engine is already
 compiled. From a source checkout the first build compiles the engine and takes
 minutes. A package installed from anywhere but a `path:` folder
 must be trusted first, at its exact content: it runs with the editor's own
-access. A game build for the computer you build on ships that runtime as its
-player; builds for other platforms, the web and Android don't take engine
-plugins yet. The engine API is not stable, so a crate is built for one engine
-build.
+access. A desktop game ships that runtime as its player. Build on the
+desktop platform you intend to ship. The engine API can change between
+builds, so use the same engine version for every player.
 
-An installed Blockloom builds engine plugins from the engine kit it carries
-(`engine/` beside the editor): no source checkout, no network and no Cargo.
+An [Android export](android-play.md#build-a-custom-player) compiles the
+project's engine plugins for each selected ABI. The installed editor
+runs its bundled Cargo offline using the kit's sources and dependencies.
+Enable multiplayer in the project before exporting to include the network
+transport. The stock dedicated server rejects engine plugins. A web build
+with engine plugins requires a matching Blockloom source checkout and
+`wasm-bindgen`.
+
+For desktop builds the installed editor links plugins directly against
+its engine kit (`engine/` beside the editor).
 Each crate is compiled with rustc against the engine's own compiled crates, so
 a plugin crate can depend only on the project's other engine plugins and on
 crates the engine itself uses (Bevy, serde, glam and the rest of the engine's

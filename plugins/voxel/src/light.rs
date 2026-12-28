@@ -3,7 +3,39 @@
 //! all a region's faces can see: the result is exact, not an estimate.
 
 use crate::grid::{Block, Grid, SECTION, Shape};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
+use std::time::Instant;
+
+mod sky;
+mod sun;
+pub use sun::{SUN_REACH, SunTint};
+#[cfg(test)]
+mod trials;
+
+#[derive(Default)]
+pub(crate) struct Timings {
+    pub fields: usize,
+    pub proof: f64,
+    pub gather: f64,
+    pub init: f64,
+    pub seed: f64,
+    pub sky: f64,
+    pub block: f64,
+    pub queue: usize,
+    #[cfg(test)]
+    pub all_direct: bool,
+    #[cfg(test)]
+    pub rays: sun::Trial,
+}
+
+fn lap(clock: &mut Option<Instant>) -> f64 {
+    clock.as_mut().map_or(0., |at| {
+        let now = Instant::now();
+        let elapsed = now.duration_since(*at).as_secs_f64() * 1000.;
+        *at = now;
+        elapsed
+    })
+}
 
 pub const MAX: u8 = 15;
 /// Cells around a region that can still light the cells beside its faces.
@@ -194,7 +226,33 @@ pub struct LightField {
 }
 
 impl LightField {
+    #[cfg(test)]
     pub fn compute(grid: &Grid, rules: &LightRules, base: [i32; 3], extent: [i32; 3]) -> Self {
+        Self::profiled(grid, rules, base, extent, None)
+    }
+
+    pub fn profiled(
+        grid: &Grid,
+        rules: &LightRules,
+        base: [i32; 3],
+        extent: [i32; 3],
+        timings: Option<&mut Timings>,
+    ) -> Self {
+        #[cfg(test)]
+        if timings.as_ref().is_some_and(|t| t.all_direct) {
+            return Self::calculate::<false>(grid, rules, base, extent, timings);
+        }
+        Self::calculate::<true>(grid, rules, base, extent, timings)
+    }
+
+    fn calculate<const EDGES: bool>(
+        grid: &Grid,
+        rules: &LightRules,
+        base: [i32; 3],
+        extent: [i32; 3],
+        timings: Option<&mut Timings>,
+    ) -> Self {
+        let mut clock = timings.as_ref().map(|_| Instant::now());
         let lo = base.map(|b| b - MARGIN);
         let dims = extent.map(|e| e + 2 * MARGIN);
         let total = (dims[0] * dims[1] * dims[2]) as usize;
@@ -208,34 +266,63 @@ impl LightField {
         let mut queue = VecDeque::new();
         let top_y = lo[1] + dims[1] - 1;
         let sky = Sky::new(grid, lo, dims, top_y + 1);
+        let proof = lap(&mut clock);
         // One read of the whole box: cell by cell, unloaded neighbours
         // would be generated again for every cell.
         let ids = grid.gather(lo, dims);
+        let gather = lap(&mut clock);
+        let mut columns = EDGES.then(|| sky::Columns::new(dims));
         for z in 0..dims[2] {
             for x in 0..dims[0] {
                 let (wx, wz) = (lo[0] + x, lo[2] + z);
                 // Shade the field's top when anything opaque stands above it.
                 let mut lit = sky.open(grid, rules, wx, wz);
+                let mut bottom = if lit { 0 } else { dims[1] };
                 for y in (0..dims[1]).rev() {
                     let cell = [wx, lo[1] + y, wz];
                     let i = field.index([x, y, z]);
                     let id = ids[i];
                     if rules.blocks(grid, cell, id) {
                         solid[i] = true;
+                        if lit {
+                            bottom = y + 1;
+                        }
                         lit = false;
                     } else if lit {
                         field.sky[i] = MAX;
-                        queue.push_back(i);
+                        if !EDGES {
+                            queue.push_back(i);
+                        }
                     }
                     if let Some(level) = rules.emits(grid, cell, id) {
                         field.block[i] = level;
                     }
                 }
+                if let Some(columns) = &mut columns {
+                    columns.set(x, z, bottom);
+                }
             }
         }
+        let init = lap(&mut clock);
+        if let Some(columns) = columns {
+            columns.seed(&mut field, &solid, &mut queue);
+        }
+        let count = queue.len();
+        let seed = lap(&mut clock);
         field.spread(&solid, queue, true);
+        let sky = lap(&mut clock);
         let emitters = (0..total).filter(|&i| field.block[i] > 0).collect();
         field.spread(&solid, emitters, false);
+        if let Some(t) = timings {
+            t.fields += 1;
+            t.proof += proof;
+            t.gather += gather;
+            t.init += init;
+            t.queue += count;
+            t.seed += seed;
+            t.sky += sky;
+            t.block += lap(&mut clock);
+        }
         field
     }
 
@@ -307,152 +394,6 @@ impl LightField {
         let i = self.index(at);
         let sky = (f32::from(self.sky[i]) * daylight.clamp(0.0, 1.0)).round() as u8;
         sky.max(self.block[i])
-    }
-}
-
-/// How far a sun ray looks for tinting blocks, in cells.
-pub const SUN_REACH: f32 = 64.0;
-
-/// Colored sunlight for presentation only (study 035): each clear cell's sun
-/// ray, filtered by the see-through blocks it crosses, blended by how much
-/// of the cell's light is sky. Light levels and gameplay never read it.
-#[derive(Debug)]
-pub struct SunTint {
-    lo: [i32; 3],
-    dims: [i32; 3],
-    index: Vec<u8>,
-    /// Color multipliers by index; 0 is white.
-    pub tints: Vec<[f32; 3]>,
-}
-
-impl SunTint {
-    /// Tints for a region and a one-cell halo, where its faces sample.
-    /// `sun` points from the sun toward the ground.
-    #[allow(clippy::too_many_arguments)]
-    pub fn compute(
-        grid: &Grid,
-        rules: &LightRules,
-        filters: &BTreeMap<Block, [f32; 3]>,
-        field: &LightField,
-        daylight: f32,
-        sun: [f32; 3],
-        base: [i32; 3],
-        extent: [i32; 3],
-    ) -> Self {
-        let lo = base.map(|b| b - 1);
-        let dims = extent.map(|e| e + 2);
-        let mut tint = SunTint {
-            lo,
-            dims,
-            index: vec![0; (dims[0] * dims[1] * dims[2]) as usize],
-            tints: vec![[1.0; 3]],
-        };
-        let len = sun.iter().map(|c| c * c).sum::<f32>().sqrt();
-        if filters.is_empty() || daylight <= 0.0 || !len.is_finite() || len <= 1e-6 || sun[1] >= 0.0
-        {
-            return tint;
-        }
-        let toward = sun.map(|c| -c / len);
-        let mut known: BTreeMap<[u8; 3], u8> = BTreeMap::new();
-        for z in 0..dims[2] {
-            for y in 0..dims[1] {
-                for x in 0..dims[0] {
-                    let cell = [lo[0] + x, lo[1] + y, lo[2] + z];
-                    if !rules.is_clear(grid.get(cell)) {
-                        continue;
-                    }
-                    // Only cells beside a block show on a face.
-                    let beside = [
-                        [1, 0, 0],
-                        [-1, 0, 0],
-                        [0, 1, 0],
-                        [0, -1, 0],
-                        [0, 0, 1],
-                        [0, 0, -1],
-                    ]
-                    .iter()
-                    .any(|d| {
-                        !rules.is_clear(grid.get([cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]]))
-                    });
-                    if !beside {
-                        continue;
-                    }
-                    let (sky, block) = field.parts(cell, daylight);
-                    if sky <= 0.0 {
-                        continue;
-                    }
-                    let Some(filter) = march(grid, rules, filters, cell, toward) else {
-                        continue;
-                    };
-                    let w = sky / (sky + f32::from(block));
-                    let m = filter.map(|f| 1.0 - w + w * f);
-                    let key = m.map(|c| (c.clamp(0.0, 1.0) * 31.0).round() as u8);
-                    if key == [31; 3] {
-                        continue;
-                    }
-                    // Past 255 tints the rest draw untinted.
-                    let at = match known.get(&key) {
-                        Some(&at) => at,
-                        None if tint.tints.len() < 256 => {
-                            let at = tint.tints.len() as u8;
-                            tint.tints.push(key.map(|k| f32::from(k) / 31.0));
-                            known.insert(key, at);
-                            at
-                        }
-                        None => continue,
-                    };
-                    let i = ((z * dims[1] + y) * dims[0] + x) as usize;
-                    tint.index[i] = at;
-                }
-            }
-        }
-        tint
-    }
-
-    /// The tint index of the cell a face looks into; 0 outside.
-    pub fn at(&self, cell: [i32; 3]) -> u8 {
-        let at = [0, 1, 2].map(|a| cell[a] - self.lo[a]);
-        if (0..3).any(|a| at[a] < 0 || at[a] >= self.dims[a]) {
-            return 0;
-        }
-        self.index[((at[2] * self.dims[1] + at[1]) * self.dims[0] + at[0]) as usize]
-    }
-}
-
-/// The product of the filters a ray from `cell` toward the sun crosses,
-/// stopping at an opaque block or the reach; `None` when it crosses none.
-fn march(
-    grid: &Grid,
-    rules: &LightRules,
-    filters: &BTreeMap<Block, [f32; 3]>,
-    cell: [i32; 3],
-    dir: [f32; 3],
-) -> Option<[f32; 3]> {
-    let mut at = cell;
-    let step = dir.map(|d| if d > 0.0 { 1 } else { -1 });
-    let delta = dir.map(|d| {
-        if d == 0.0 {
-            f32::INFINITY
-        } else {
-            1.0 / d.abs()
-        }
-    });
-    let mut next = delta.map(|d| d * 0.5);
-    let mut product = None::<[f32; 3]>;
-    loop {
-        let a = (0..3).min_by(|&i, &j| next[i].total_cmp(&next[j])).unwrap();
-        if next[a] > SUN_REACH {
-            return product;
-        }
-        at[a] += step[a];
-        next[a] += delta[a];
-        let id = grid.get(at);
-        if let Some(f) = filters.get(&id) {
-            let p = product.unwrap_or([1.0; 3]);
-            product = Some([0, 1, 2].map(|c| p[c] * f[c]));
-        } else if !rules.is_clear(id) {
-            return product;
-        }
     }
 }
 
@@ -545,7 +486,7 @@ mod tests {
       ]
     }"#;
 
-    fn island_world() -> Grid {
+    pub(super) fn island_world() -> Grid {
         let graph = crate::graphgen::parse(ISLAND, 5, &|_| Ok(1)).expect("the island graph parses");
         let mut grid = Grid::with_bounds([-2048, -8192, -2048], [4096, 16384, 4096]);
         grid.stream("graph", 5);

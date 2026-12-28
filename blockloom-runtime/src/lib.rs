@@ -22,6 +22,11 @@
 // Bevy system queries and params are long by nature.
 #![allow(clippy::type_complexity)]
 
+#[cfg(all(
+    feature = "plugins",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+mod adapter_check;
 mod ai;
 #[cfg(target_os = "android")]
 pub mod android;
@@ -92,6 +97,8 @@ mod post2d;
 mod wind;
 // Plumbing the Phase 5 passes build on; nothing reads most of it yet.
 mod floaters;
+#[cfg(feature = "plugins")]
+mod mesh_installation;
 mod onion;
 mod overlay;
 mod panels;
@@ -246,6 +253,23 @@ pub fn run_process() {
     // reporter blocks, which have to be registered to evaluate.
     #[cfg(not(target_os = "android"))]
     {
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::env::args().skip(1).any(|arg| arg == "--dedicated") {
+            #[cfg(feature = "multiplayer")]
+            {
+                blockloom_core::init();
+                if let Err(error) =
+                    lan::plugin_server::run(&std::env::args().skip(1).collect::<Vec<_>>())
+                {
+                    player::fatal(&error);
+                }
+                return;
+            }
+            #[cfg(not(feature = "multiplayer"))]
+            player::fatal(
+                "Dedicated hosting unavailable: rebuild the native player with multiplayer",
+            );
+        }
         #[cfg(all(
             feature = "multiplayer",
             not(target_arch = "wasm32"),
@@ -270,6 +294,13 @@ pub fn run_process() {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let args: Vec<String> = std::env::args().collect();
+            #[cfg(feature = "plugins")]
+            if args.get(1).is_some_and(|a| a == "--test")
+                && args.get(2).is_some_and(|a| a == "--check-adapter")
+            {
+                adapter_check::run();
+                return;
+            }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));
             }
@@ -494,6 +525,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // registers all three, so systems can take their asset stores
     // unconditionally; an unused plugin costs nothing at runtime.
     materials::register(app);
+    plugin_meshes::handoff::register(app);
     light2d::register(app);
     camera2d::register(app);
     post2d::register(app);
@@ -553,11 +585,9 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     edit::configure(app);
     workbench::register_presentation(app);
     api::build_engine_modules(app);
-    // Both of these only exist to talk to an editor, and a built game has
-    // none: no corner status, no handshake.
     app.add_systems(
         Startup,
-        (overlay::spawn, announce_ready, xr::announce).run_if(bridge::editor_attached),
+        (announce_ready, xr::announce).run_if(bridge::editor_attached),
     );
     // Split each frame into fixed-step sim versus the rest, for the profiler.
     app.init_resource::<performance::SimSplit>()
@@ -616,23 +646,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     app.add_plugins(bevy_rapier2d::render::RapierDebugRenderPlugin::default().disabled());
     app.add_plugins(bevy_rapier3d::render::RapierDebugRenderPlugin::default().disabled());
     app.add_systems(Update, physics_debug::sync);
-    app.add_systems(
-        FixedUpdate,
-        (
-            physics_debug::d3::begin
-                .before(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
-                .run_if(is_3d),
-            physics_debug::d3::end
-                .after(bevy_rapier3d::prelude::PhysicsSet::Writeback)
-                .run_if(is_3d),
-            physics_debug::d2::begin
-                .before(bevy_rapier2d::prelude::PhysicsSet::SyncBackend)
-                .run_if(is_2d),
-            physics_debug::d2::end
-                .after(bevy_rapier2d::prelude::PhysicsSet::Writeback)
-                .run_if(is_2d),
-        ),
-    );
+    physics_debug::register_counters(app);
     // The veil and the audio scale follow the live scene, not the launch
     // mode, so they run once outside the gated dimension blocks.
     app.add_systems(Update, transition::drive_veil);
@@ -905,7 +919,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 overlay::update_speech_bubbles,
                 (
                     world::report_status.run_if(bridge::editor_attached),
-                    overlay::update_status.run_if(bridge::editor_attached),
+                    overlay::update_status,
                     ray_tracing::report_ray_tracing
                         .run_if(bridge::editor_attached)
                         .run_if(is_3d),

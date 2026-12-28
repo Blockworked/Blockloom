@@ -1,11 +1,11 @@
 //! Block entities: data that lives in one cell, such as a chest's slots.
 //!
-//! An entity is made the first time its cell is asked about and goes when
-//! the block under it changes, handing back what it held.
+//! Legacy queries and writes create a record. Inspection can read the
+//! declared slots before a record exists.
 
-use crate::grid::Block;
+use crate::grid::{Block, Grid};
 use crate::registry::{EntityDef, Registry};
-use blockloom_plugin_sdk::Value;
+use blockloom_plugin_sdk::{Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -53,9 +53,15 @@ mod cells {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<BTreeMap<[i32; 3], BlockEntity>, D::Error> {
-        Ok(Vec::<([i32; 3], BlockEntity)>::deserialize(d)?
-            .into_iter()
-            .collect())
+        let mut map = BTreeMap::new();
+        for (cell, entity) in Vec::<([i32; 3], BlockEntity)>::deserialize(d)? {
+            if map.insert(cell, entity).is_some() {
+                return Err(serde::de::Error::custom(
+                    "Duplicate block entities: keep one inventory per cell",
+                ));
+            }
+        }
+        Ok(map)
     }
 }
 
@@ -67,6 +73,18 @@ fn item_name(item: &str) -> Result<(), String> {
 }
 
 impl Entities {
+    pub(crate) fn check(&self, registry: &Registry, grid: &Grid) -> Result<(), String> {
+        if self.len() > MAX_ENTITIES {
+            return Err(format!(
+                "Too many block entities: keep at most {MAX_ENTITIES}"
+            ));
+        }
+        for (&cell, entity) in &self.by_cell {
+            entity.check(registry, grid, cell)?;
+        }
+        Ok(())
+    }
+
     pub fn attach(&mut self, registry: &Registry) {
         self.defs = registry
             .defs()
@@ -80,6 +98,29 @@ impl Entities {
     }
     pub fn len(&self) -> usize {
         self.by_cell.len()
+    }
+
+    /// A snapshot must never reserve a row or repair a conflicting one.
+    pub(super) fn inspect(&self, cell: [i32; 3], block: Block) -> Result<Value, String> {
+        let def = self
+            .defs
+            .get(&block)
+            .ok_or("No block entity at this cell: choose a block with an entity definition")?;
+        let empty;
+        let entity = match self.peek(cell) {
+            Some(row) if row.kind == def.kind => row,
+            Some(_) => return Err(
+                "Block entity kind conflicts with the saved record: restore the matching block definition".into()
+            ),
+            None => {
+                empty = BlockEntity::empty(def);
+                &empty
+            }
+        };
+        Ok(
+            json!({"kind":entity.kind, "data":entity.data, "items":entity.items,
+            "contents":entity.contents()}),
+        )
     }
 
     /// The entity at a cell, made fresh when the block there carries one.
@@ -96,15 +137,10 @@ impl Entities {
                 "a world holds at most {MAX_ENTITIES} block entities"
             ));
         }
-        Ok(self.by_cell.entry(cell).or_insert_with(|| BlockEntity {
-            kind: def.kind.clone(),
-            data: BTreeMap::new(),
-            items: vec![None; def.slots],
-        }))
-    }
-
-    pub fn stack_of(&self, block: Block) -> u32 {
-        self.defs.get(&block).map_or(64, |d| d.stack)
+        Ok(self
+            .by_cell
+            .entry(cell)
+            .or_insert_with(|| BlockEntity::empty(def)))
     }
 
     /// Drops entities in the box whose block no longer carries their kind.
@@ -135,6 +171,10 @@ impl Entities {
         self.by_cell.clear();
     }
 
+    pub(crate) fn peek(&self, cell: [i32; 3]) -> Option<&BlockEntity> {
+        self.by_cell.get(&cell)
+    }
+
     /// Lifts the entity at a cell out, to ride elsewhere.
     pub fn take_at(&mut self, cell: [i32; 3]) -> Option<BlockEntity> {
         self.by_cell.remove(&cell)
@@ -147,6 +187,56 @@ impl Entities {
 }
 
 impl BlockEntity {
+    fn empty(def: &EntityDef) -> Self {
+        Self {
+            kind: def.kind.clone(),
+            data: BTreeMap::new(),
+            items: vec![None; def.slots],
+        }
+    }
+
+    fn limit(&self, registry: &Registry, block: Block) -> Option<(u32, u32)> {
+        let def = registry.get(block)?.entity.as_ref()?;
+        let limit = registry.inventory_limit(&self.kind, self.items.len())?;
+        (def.kind == self.kind).then_some((def.stack, limit))
+    }
+
+    pub(crate) fn stack_limit(&self, registry: &Registry, block: Block) -> Result<u32, String> {
+        self.limit(registry, block)
+            .map(|(current, layout)| current.min(layout))
+            .ok_or_else(|| {
+                "Unknown inventory layout: restore the matching block definitions".into()
+            })
+    }
+
+    pub(crate) fn check(
+        &self,
+        registry: &Registry,
+        grid: &Grid,
+        cell: [i32; 3],
+    ) -> Result<(), String> {
+        let Some((_, limit)) = self.limit(registry, grid.get(cell)) else {
+            return Err(format!(
+                "Invalid entity at {cell:?}: restore its block, kind and slots"
+            ));
+        };
+        if self.data.keys().any(|key| key.is_empty() || key.len() > 64)
+            || blockloom_plugin_sdk::json!(self.data).to_string().len() > MAX_DATA
+        {
+            return Err(format!(
+                "Invalid entity data at {cell:?}: use short keys and at most {MAX_DATA} bytes"
+            ));
+        }
+        for stack in self.items.iter().flatten() {
+            if item_name(&stack.item).is_err() || !(1..=limit).contains(&stack.count) {
+                return Err(format!(
+                    "Invalid inventory at {cell:?}: restore named stacks of 1 to {limit} items"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_data(&mut self, key: &str, value: Value) -> Result<(), String> {
         if key.is_empty() || key.len() > 64 {
             return Err("a data key needs 1 to 64 characters".into());
@@ -247,11 +337,50 @@ mod tests {
     }
 
     #[test]
+    fn inspection_at_capacity_can_read_both_stored_and_unclaimed_slots() {
+        let (_, mut e) = chest();
+        for i in 0..MAX_ENTITIES {
+            e.at([(i % 128) as i32, 0, (i / 128) as i32], 40).unwrap();
+        }
+        let next = [128, 0, 0];
+        let empty = e.inspect(next, 40).unwrap();
+        assert_eq!(empty["items"], json!([null, null, null]));
+        assert_eq!(empty["data"], json!({}));
+        assert_eq!(e.len(), MAX_ENTITIES);
+        assert!(e.at(next, 40).is_err());
+        e.at([0; 3], 40).unwrap().add("stick", 7, 10).unwrap();
+        assert_eq!(e.inspect([0; 3], 40).unwrap()["contents"], "stick x7");
+        assert_eq!(e.len(), MAX_ENTITIES);
+    }
+
+    #[test]
+    fn inspection_preserves_saved_slots_and_does_not_repair_or_expose_a_conflict() {
+        let (_, mut e) = chest();
+        let at = [-1, 0, 0];
+        e.at(at, 40)
+            .unwrap()
+            .set_data("label", "private".into())
+            .unwrap();
+        let before = e.peek(at).unwrap().clone();
+        let def = e.defs.get_mut(&40).unwrap();
+        def.slots = 1;
+        assert_eq!(
+            e.inspect(at, 40).unwrap()["items"],
+            json!([null, null, null])
+        );
+        e.defs.get_mut(&40).unwrap().kind = "other".into();
+        let why = e.inspect(at, 40).unwrap_err();
+        assert!(why.contains("conflicts") && !why.contains("private"));
+        assert!(e.inspect(at, 1).is_err());
+        assert_eq!(e.peek(at), Some(&before));
+    }
+
+    #[test]
     fn a_chest_fills_its_stacks_then_its_slots_and_gives_back_what_it_held() {
-        let (_, mut entities) = chest();
+        let (reg, mut entities) = chest();
         assert!(entities.at([1, 1, 1], 1).is_err(), "stone carries nothing");
-        let stack = entities.stack_of(40);
         let chest = entities.at([1, 1, 1], 40).unwrap();
+        let stack = chest.stack_limit(&reg, 40).unwrap();
         assert_eq!(chest.add("apple", 15, stack).unwrap(), 0);
         assert_eq!(
             chest.add("stick", 20, stack).unwrap(),

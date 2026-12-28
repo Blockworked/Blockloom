@@ -17,6 +17,14 @@ pub mod dedicated;
 #[derive(Default)]
 pub struct Session;
 
+#[cfg(all(
+    feature = "plugins",
+    not(all(feature = "multiplayer", not(target_arch = "wasm32")))
+))]
+pub(crate) fn guest_epoch(_: u8) -> Option<u64> {
+    None
+}
+
 /// Treat a jump of more than two metres as a teleport in either dimension.
 pub fn snap_distance(mode: blockloom_core::scene::Mode) -> f32 {
     2. * mode.units_per_metre()
@@ -84,6 +92,14 @@ impl Session {
     pub fn is_dedicated(&self) -> bool {
         false
     }
+    #[cfg(feature = "plugins")]
+    pub(crate) fn is_plugin_server(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn stop_error(&mut self, _: String) {}
+
     pub fn reset_pose(&self, _: &mut bevy::prelude::Commands, _: bevy::prelude::Entity) {}
 }
 

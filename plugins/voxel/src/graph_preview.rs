@@ -48,7 +48,7 @@ fn picture(width: i64, height: i64, pixels: &[[u8; 3]]) -> Value {
     for [r, g, b] in pixels {
         rgb.push_str(&format!("{r:02x}{g:02x}{b:02x}"));
     }
-    json!({"width": width, "height": height, "rgb": rgb})
+    json!({"width": width, "height": height, "rgb": rgb, "sampling": "nearest"})
 }
 
 fn scale(color: [u8; 3], by: f32) -> [u8; 3] {
@@ -78,7 +78,7 @@ pub fn answer(
             .as_i64()
             .ok_or("the preview seed is a whole number, or empty for the world's")?,
     };
-    let graph = world.compile_graph(text, seed, prefabs)?;
+    let mut graph = world.compile_graph(text, seed, prefabs)?;
     let (min, max) = (world.grid.min(), world.grid.max());
     graph
         .page(worldgen::seed32(seed), min.map(|m| m.div_euclid(SECTION)))
@@ -86,11 +86,10 @@ pub fn answer(
     let generator = graph.generator_id();
     let mut grid = Grid::with_bounds(min, world.grid.size());
     grid.stream("graph", seed);
-    grid.set_graph(std::sync::Arc::new(graph));
 
     let view = args["view"].as_str().unwrap_or("map");
     let x0 = int(args, "x0", min[0])?.max(min[0]);
-    let x1 = int(args, "x1", max[0].min(min[0] + 256))?.min(max[0]);
+    let x1 = int(args, "x1", min[0].saturating_add(256))?.min(max[0]);
     let mut answer = json!({
         "generator": format!("{generator:016x}"),
         "token": args["token"].clone(),
@@ -108,13 +107,15 @@ pub fn answer(
     match view {
         "map" => {
             let z0 = int(args, "z0", min[2])?.max(min[2]);
-            let z1 = int(args, "z1", max[2].min(min[2] + 256))?.min(max[2]);
-            let (w, d) = (i64::from(x1 - x0), i64::from(z1 - z0));
+            let z1 = int(args, "z1", min[2].saturating_add(256))?.min(max[2]);
+            let (w, d) = (i64::from(x1) - i64::from(x0), i64::from(z1) - i64::from(z0));
             if w <= 0 || d <= 0 || w * d > MAX_CELLS {
                 return Err(format!(
                     "a map of {w} by {d} columns is empty, outside the world or too big: keep it under {MAX_CELLS} columns"
                 ));
             }
+            graph.inspect_plans([x0, min[1], z0], [x1 - 1, max[1] - 1, z1 - 1]);
+            grid.set_graph(std::sync::Arc::new(graph));
             let mut heights = Vec::with_capacity((w * d) as usize);
             let mut blocks = Vec::with_capacity((w * d) as usize);
             for z in z0..z1 {
@@ -142,6 +143,7 @@ pub fn answer(
                 .collect();
             answer["picture"] = picture(w, d, &pixels);
             answer["origin"] = json!([x0, z0]);
+            answer["bounds"] = format!("X {x0} to {}, Z {z0} to {}", x1 - 1, z1 - 1).into();
             answer["width"] = w.into();
             answer["depth"] = d.into();
             answer["heights"] = json!(heights);
@@ -151,13 +153,15 @@ pub fn answer(
             let z = int(args, "z", min[2])?;
             // The top 256 cells unless asked for others.
             let y1 = int(args, "y1", max[1])?.min(max[1]);
-            let y0 = int(args, "y0", (y1 - 256).max(min[1]))?.max(min[1]);
-            let (w, h) = (i64::from(x1 - x0), i64::from(y1 - y0));
+            let y0 = int(args, "y0", y1.saturating_sub(256))?.max(min[1]);
+            let (w, h) = (i64::from(x1) - i64::from(x0), i64::from(y1) - i64::from(y0));
             if w <= 0 || h <= 0 || w * h > MAX_CELLS || !(min[2]..max[2]).contains(&z) {
                 return Err(format!(
                     "a slice of {w} by {h} cells at z {z} is empty, outside the world or too big: keep it under {MAX_CELLS} cells"
                 ));
             }
+            graph.inspect_plans([x0, y0, z], [x1 - 1, y1 - 1, z]);
+            grid.set_graph(std::sync::Arc::new(graph));
             // Rows top down, as the editor draws them.
             let mut blocks = Vec::with_capacity((w * h) as usize);
             for y in (y0..y1).rev() {
@@ -170,12 +174,14 @@ pub fn answer(
             let pixels: Vec<[u8; 3]> = blocks.iter().map(|b| color(*b)).collect();
             answer["picture"] = picture(w, h, &pixels);
             answer["origin"] = json!([x0, y1 - 1, z]);
+            answer["bounds"] = format!("X {x0} to {}, Y {y0} to {}, Z {z}", x1 - 1, y1 - 1).into();
             answer["width"] = w.into();
             answer["height"] = h.into();
             answer["blocks"] = json!(blocks);
         }
         other => return Err(format!("no preview view called {other} (try map or slice)")),
     }
+    answer["generation"] = grid.graph().unwrap().plan_report();
     let mut colors = Map::new();
     let mut names = Map::new();
     for id in used.into_iter().filter(|id| *id != 0) {

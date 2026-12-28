@@ -1108,6 +1108,13 @@ impl Backend {
                 app,
                 arg(&args, "path").ok(),
             )?),
+            "plugin_apply_output" => to_json(commands::plugins::output::apply(
+                state,
+                app,
+                arg(&args, "command")?,
+                arg(&args, "args")?,
+                arg(&args, "expected")?,
+            )?),
             "plugin_call" => to_json(commands::plugins::plugin_call(
                 state,
                 app,
@@ -1209,6 +1216,7 @@ impl Backend {
                 state,
                 arg(&args, "path")?,
                 arg(&args, "text")?,
+                arg(&args, "expected")?,
             )?),
             "open_asset_location" => {
                 to_json(commands::open_asset_location(state, arg(&args, "path")?)?)

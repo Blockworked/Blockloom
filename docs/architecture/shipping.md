@@ -4,6 +4,39 @@ Desktop builds, the web player, on-screen touch controls and Android devices. Sp
 
 ## Building a game
 
+An adapter can request a [project asset check](plugins.md) at build
+admission. Blockloom runs it in the matching trusted native player before
+writing an export. For a cross-build the check receives the destination
+triple. Execution and rendering on that destination still need separate
+verification.
+
+Desktop projects with engine plugins build on the destination OS and
+architecture. To ship VOXEL on Windows x64, open the same project with
+its lockfile in the matching Windows x64 editor and build there. A
+different desktop target fails before packaging. The generic player
+lacks the native modules declared by the project. The engine generator
+escapes patch paths for TOML so Windows separators survive in both
+the player manifest and the plugin author’s Cargo configuration.
+
+The optional Windows VOXEL check in Build artifacts stages a sealed
+adapter and player on a native x64 runner. It runs
+[`desktop_smoke.py`](../../plugins/voxel/samples/signed-dock/desktop_smoke.py)
+twice. The first pass uses two loopback hosts in sequence. The second
+uses the shell's Play command with a software graphics adapter, then
+the exported host. Both check the saved bodies, joints, floor, seat,
+changed stop and new lease in a separate process. The script keeps
+the compiler and engine checkout out of the project build. The check
+does not publish a package. It verifies the installed player's full digest
+against the receipt. The Windows export carries a different icon, so the
+check compares its entry point and executable sections with the installed
+player and looks for each image from the exported ICO in its resources.
+
+An Android project with engine plugins needs the matching source tree
+for the native library. Set `BLOCKLOOM_ENGINE_SOURCE` to the checkout
+before opening a packaged editor. The desktop kit alone cannot produce
+the library. Build checks for source before creating a signing key or
+an APK. The native host still validates the adapter's assets.
+
 Build is not Export. Export writes a `.blockloom` file for somebody else's
 editor; Build makes a runnable folder and a ZIP somebody can share without
 Blockloom at all. Windows keeps the player and `game/` together. Linux adds a
@@ -115,12 +148,16 @@ all:
   `.dll` outside the bundled toolchain with `signtool`, timestamped.
 
 Component jobs transfer binaries and players to a clean packaging checkout.
+The editor, Android players and packaging tools use the same triggering
+commit, or the requested release tag, even if the branch advances.
 Before creating the engine kit, `package-release.py` prepares the pinned
 patches in that checkout so Cargo can vendor the staged engine sources.
 On Windows, set `RUNNER_TEMP` to a short writable path for local packaging.
 The packaging job uses the runner's short scratch directory to leave space
-for long Rust object names. Installed kits pass dependency paths to rustc in
-a temporary argument file and use the local linker.
+for long Rust object names. Kit builds pass ordinary drive paths to Cargo
+where possible so MSBuild can run commands in the output directory.
+Installed kits pass dependency paths to rustc in a temporary argument
+file and use the local linker.
 The packager clamps file timestamps to the ZIP date range so bundled tools
 with dates before 1980 can ship without changing the source files.
 When the editor ZIP reaches [GitHub's 2 GiB asset limit](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases),
@@ -131,6 +168,14 @@ each part and then the complete ZIP before extracting. For a manual install,
 download every part to one folder, concatenate them in numeric order and
 check the resulting ZIP against the top-level size and SHA-256 for that target.
 Smaller releases still ship as one ZIP.
+
+The kit also links the release's VOXEL package into one host player.
+`project_runtime::stock` stages the package, license and engine source
+with the same seal as `just voxel-plugin`. It puts the player and
+`player.json` in `engine/stock/<set>/`. After native deployment and
+signing, `finish_players` records the final executable digest before
+archiving. The catalog hash covers the receipt and executable together.
+The release should publish exactly the matching sealed adapter.
 On Windows the editor and Hub each link their own icon and version directly
 into the executable. The shared GPUI library carries neither resource.
 
@@ -372,7 +417,9 @@ None of it may choose by game, project or starter. The code is in three parts:
   goes to the second stick. Everything else is a button named after its action or
   key; actions and keys sharing a key share the button, and Escape sits in the top
   corner. Mouse look (a `PlayerCamera`, a mouse delta) makes a drag outside the
-  controls turn the view. Mouse buttons alone get no button unless an action has
+  controls turn the view. On Android this uses touch deltas and leaves the
+  window cursor free because winit cannot grab it there.
+  Mouse buttons alone get no button unless an action has
   them, and actions of player 2 and up read only their gamepad.
 - **How they press**: `follow` runs in `Update` before the interface and the
   sensors. Keys go down on `ButtonInput<KeyCode>`; actions are driven by name in
@@ -440,7 +487,9 @@ release. Both use the same native game pack and aapt2 resources. Only a game
 with multiplayer enabled selects the QUIC player and requests INTERNET.
 `android::players` selects a stock player by target and capability and checks
 its digest against the editor's release index. Engine plugins get a custom
-player through `project_runtime::build_for`.
+player through `project_runtime::build_for`. An installed editor can use
+the same path to build a missing stock player from the kit. A damaged
+download fails the integrity check and requires a reinstall.
 
 The native activity draws its own UI. The manifest uses
 [`allKnown`](https://developer.android.com/guide/topics/manifest/activity-element#config)
@@ -495,7 +544,8 @@ Graphics modes need no extra Android permissions. Only a headset APK with
 `set-android-settings headset=true roomSurfaces=true` declares
 `com.oculus.permission.USE_SCENE` and `com.oculus.permission.USE_ANCHOR_API`.
 The [room plugin](../../plugins/meta-room/README.md) has a separate runtime
-permission check. It needs the engine source tree for Android export.
+permission check. Its engine crate uses the
+[custom player build](../android-play.md#build-a-custom-player).
 Android exports pass `android::NATIVE_LINK_ARGS` to the final link of both
 the stock and project player, compiled blocks and native scripts. These
 include 16 KB ELF load alignment and a build ID for matching crash symbols.
@@ -520,8 +570,8 @@ The GPUI Devices tab (`blockloom-gpui/src/devices`) lists the devices and
 emulators visible to adb. The editor probes OS version, CPU ABIs and page
 size before choosing a player. ADB probes, input, captures, installs and
 launches time out even when a stalled emulator is still listed as online.
-`blockloom-core/src/android.rs`
-holds the adb/AVD plumbing and `android_tuning.rs` what makes a boot fast.
+`blockloom-core/src/android.rs` manages adb and the virtual devices.
+`android_tuning.rs` selects boot settings.
 
 An embedded emulator boot is `-no-window`, and `-gpu auto` falls back to
 software drawing once the window is hidden, so `android::start_emulator`
@@ -538,19 +588,17 @@ The default AVD selects arm64-v8a or x86_64 for the host. An x86_64 host can
 also install the Android 16 Google APIs image with 16 KB pages for delivery
 testing. The ordinary emulator image stays available.
 
-The screen is a push stream, not polled commands. `blockloom-app/src/screen/`
-is one `Session` per watched device, owned by `AppBridge` (`watchScreen`,
-`screenInput`, `screenJson`) rather than `Backend::dispatch`, so a slow command
-on the backend's single worker never delays a tap. A session picks its
-transport on its own thread: the emulator's gRPC service (`grpc.rs`:
-`streamScreenshot` scaled by the emulator, `sendTouch` for real pointers;
-messages are declared by hand with the field numbers of
-`emulator_controller.proto`) when the editor started that emulator and wrote
-its port (`android::emulator_grpc_port`), else one long-lived `screencap -p`
-loop over a single adb pipe (`stream.rs`, PNGs framed by their `IEND`, the
-newest kept and older dropped). Frames leave as JPEG data URLs
-(`frames.rs`). Touch reaches the device through `Routes`: gRPC once its stream
-is up, else one persistent `adb shell` (`shell.rs`) typing `input motionevent
-DOWN/MOVE/UP` (or tap/swipe where the device lacks it), which also takes keys
-and counts finished commands so moves coalesce instead of queueing. The
-`android_mirror_*` commands stay for the shell and MCP, one grab per call.
+The GPUI `Mirror` in `blockloom-gpui/src/devices/mirror.rs` owns a
+`screen::Session` for the selected serial. Frames and input run outside
+the editor command queue. The mirror keeps the newest decoded frame,
+ignores clicks in the margins and releases a touch when the window loses
+focus.
+
+For an emulator with a known `android::emulator_grpc_port`, the session
+uses `streamScreenshot` and `sendTouch` in `blockloom-app/src/screen/grpc.rs`.
+Otherwise it reads PNGs from a persistent `adb shell screencap -p` loop
+(`stream.rs`). Both paths deliver JPEG data URLs through `frames.rs`.
+The adb input channel (`shell.rs`) sends keys and coalesces pointer moves
+while waiting for the device. It uses `input motionevent` or falls back to
+tap and swipe. The shell and MCP still expose the single-frame
+`android_mirror_*` commands.

@@ -1,0 +1,57 @@
+{
+  "version": 2,
+  "transition": 0,
+  "climate": {"temperature": {"type": "x"}, "moisture": 0},
+  "exports": {
+    "ground": {"type": "less", "inputs": [{"type": "y"}, 1]}
+  },
+  "biomes": [
+    {
+      "name": "Grove",
+      "temperature": [-1000, -0.5],
+      "terrain": {"type": "import", "name": "ground"},
+      "materials": {
+        "type": "solidity",
+        "solid": {"type": "queue", "queue": [
+          {"type": "depth", "layers": [
+            {"thickness": 1, "material": "grass"},
+            {"thickness": 3, "material": "dirt"}
+          ]},
+          "stone"
+        ]}
+      },
+      "props": [{
+        "positions": {"type": "list", "points": [[-8, -9], [-6, 0], [-32, 12], [-33, -32]]},
+        "on": ["grass"],
+        "chance": 1,
+        "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": [4, 6]}
+      }]
+    },
+    {
+      "name": "Beach",
+      "temperature": [-0.5, 1000],
+      "terrain": {"type": "import", "name": "ground"},
+      "materials": {
+        "type": "solidity",
+        "solid": {"type": "queue", "queue": [
+          {"type": "depth", "layers": [{"thickness": 3, "material": "sand"}]},
+          "stone"
+        ]}
+      }
+    }
+  ],
+  "structures": [{
+    "name": "Gate",
+    "points": [[0, -7], [32, 64]],
+    "y": [1, 1],
+    "pieces": [
+      {"type": "box", "from": [-2, 0, 0], "to": [-2, 3, 0], "material": "wood"},
+      {"type": "box", "from": [2, 0, 0], "to": [2, 3, 0], "material": "wood"},
+      {"type": "box", "from": [-2, 4, 0], "to": [2, 4, 0], "material": "stone"},
+      {"type": "box", "from": [-2, 5, 0], "to": [-2, 5, 0], "material": "roof[facing=east]"},
+      {"type": "box", "from": [2, 5, 0], "to": [2, 5, 0], "material": "roof[facing=west]"},
+      {"type": "box", "from": [-1, 5, 0], "to": [1, 5, 0], "material": "wood"},
+      {"type": "box", "from": [0, 6, 0], "to": [0, 6, 0], "material": "corner[facing=east]"}
+    ]
+  }]
+}

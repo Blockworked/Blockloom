@@ -585,6 +585,53 @@ range counts whole), so open sky stops at the highest cell a structure
 could reach. Structures come out in cubic pages only, so the v1 `column`
 path and old-style previews don't show them.
 
+### Selection stamps
+
+Use a [selection stamp](voxel-stamps.md) in a structure to give a handmade
+gate the same pivot, opening and facing in generated and player-built
+terrain. For a single choice use `"file": "assets/stamps/gate.blockstamp"`.
+To vary it by plan, put the choices together in one piece.
+
+```json
+{
+  "type": "prefab",
+  "at": [0, 0, 0],
+  "turns": 1,
+  "files": [
+    {"id": "arch", "file": "assets/stamps/gate.blockstamp", "weight": 3},
+    {"id": "lit", "file": "assets/stamps/lit.blockstamp", "weight": 1}
+  ]
+}
+```
+
+`at` places the saved pivot relative to the anchor. `turns` is 0 through
+3 positive quarter turns about Y. One turns (x, z) into (z, -x). The
+structure's optional random turn composes with that rotation. VOXEL
+checks every possible named facing up front. A stamp's declared size
+sets its bounds, even along an empty edge. A placed cell claims its
+state, a clear claims air and an omitted cell stays available to another
+piece. Higher priority plans write first. `replace: false` protects
+occupied terrain even from a clear. Props can use a stamp with no clears.
+Express a shape as a block state before generating it. Per-cell shape
+overrides belong to manual edits.
+
+Each stamp choice uses its path as its key unless you supply an `id` of
+1 to 64 ASCII letters, digits, underscores, dots or hyphens. Keep that
+ID when moving the file. Choices sort by key, so reordering this list
+keeps the same placements. A weight defaults to one. Use positive
+integers with a total up to 4,294,967,295. Give each entry a distinct
+key and keep `.blockworld` choices in separate lists. Their existing
+order and bottom-centre pivot still apply.
+
+Keep within 64 stamp files, 64 keys and 1 MiB of stamp text per graph,
+including the copies needed for distinct keys. The compiler estimates
+stamp work on a 32-cell cube before generating terrain. It allows up to
+4,096 candidates and 262,144 cell visits. The estimate counts list
+entries before filtering and includes the extra search area for turns,
+jitter and clusters. For props it allows for multiple floors. Reduce
+the number of points, the reach or the size of the stamp if it is over
+budget.
+
 ## Preview and identity
 
 Every compiled graph has a generator id: a stable hash of the evaluator
@@ -599,12 +646,29 @@ Members that change no cell stay out of the id too: a note, an unknown
 field, a value equal to its default, an export nobody imports. VOXEL finds
 them by compiling the graph once without each member and comparing, up to
 1024 trial compiles per graph (past that, the rest count). Array order and
-seed spelling still count: `"seed": 1` and `"seed": 1.0` fold differently.
+seed spelling still count outside the normalized stamp choices. For example,
+`"seed": 1` and `"seed": 1.0` fold differently.
 
-A live view takes a fresh request token for every edit, undo or teleport,
-and installs a reply only if its token and generator id are the newest, so
-a slow reply to an older graph never replaces a newer picture, even when
-undo brings the same graph back.
+### Choose what to preview
+
+In the desktop World generation panel, choose a file under **Preview**.
+Leave File empty for the world's saved graph. Run samples that file even
+if **Graph** has unsaved edits. Pasting nonempty Text overrides File.
+Clear Text to go back to the saved file. A graph opened from pasted text
+is read-only because it has no verified save target.
+
+To try an edit, open a saved file under **Graph**, choose a card, change
+its fields and click **Set values**. Choose **Preview this draft** on the
+board. It uses the Preview settings without changing File or Text. Look
+under Preview for the new picture and its caption. The caption records
+the run number, source, actual bounds, seed and generator. The last
+picture can still describe earlier settings. Running Preview again clears
+it, including when the requested asset is missing.
+
+Save or discard edits before opening another graph. Undo belongs to the
+file you opened. If another editor changes or moves that file, Save draft
+leaves the file alone and keeps your draft. Record the changes you need,
+discard the draft and open the current file to reapply them.
 
 `sample_box` and `sample_map` build preview boxes, vertical slices and
 overhead maps from the same cubic pages, so they agree with generation
@@ -618,7 +682,11 @@ height and top block of every column in `x0..x1` by `z0..z1`) or a `slice`
 (the cells of `x0..x1` by `y0..y1` at `z`, rows top down), plus a color and
 name for every block it shows. It samples a fresh grid with the world's
 own bounds, so it works below zero, and never touches the live world or its
-saves. An answer holds at most 65,536 columns or cells. The test
+saves. The answer identifies the actual source in `source.kind` (`file`
+with a resolved `source.file`, or `text`). The inclusive `bounds` label
+describes the clipped region. Editor run numbers are independent of the
+plugin's caller-supplied token. Cell pictures ask for nearest sampling
+when enlarged. An answer holds at most 65,536 columns or cells. The test
 `plugins/voxel/tests/edit_terrain.rs` checks that a draft with taller
 meadow hills previews exactly what Play then builds, that the dunes stay
 put, that undo and a layout-only reformat give back the old generator id,
@@ -641,9 +709,33 @@ it rather than laying old edits over different land. A LAN host sends the id
 in its identity, and a guest with another graph refuses the host's
 sections. Worlds without a graph record no id.
 
-A graph above Highlands land is not pinned in saves: they hold edits alone,
-and a project can add or change its sky without losing them. LAN guests still
-need the same graph.
+For stamps a v11 checkpoint also keeps all choices used by the recipe,
+including variants in unvisited regions. Loading combines those copies
+with the current graph and block set, checks the generator ID, then
+restores the player's edits over that base. New worlds use the edited
+files. Keep the referenced files valid and available. A missing key or
+an incompatible graph, seed or block mapping refuses the load and
+preserves the save. LAN peers still need matching generators.
+
+Above Highlands land, a graph without stamps can change between saves
+because that format stores only edits. A graph with stamps is pinned.
+
+### Inspect a placement
+
+The returned `generation` report counts generated pages, terrain samples
+and density nodes. `stamp_budget` gives the estimate and limits for stamp
+work. Open `plans` to see each rule's priority, anchor, inclusive bounds,
+orientation, placed blocks, clears and blocked attempts in the sampled
+region. Identify a plan by rule, anchor and ID together. Two rules can
+use the same seed at the same anchor. Each source lists its key, file,
+hash, pivot, final turns and local bounds. A blocked clear means another
+claim or protected terrain kept the opening from being cut.
+
+The report draws from the generated pages. Repeat visits count as work
+but only the first visit contributes claims. It keeps up to 32 plans,
+64 source entries and 4,096 distinct pages for claim tracking.
+`truncated` marks a partial report. Request a tighter slice to inspect
+the rest. GPUI shows the first matching prefab and its plan counts.
 
 ## Cards and one-value edits
 

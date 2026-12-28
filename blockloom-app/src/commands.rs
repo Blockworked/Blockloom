@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
+mod adapter_check;
 pub(crate) mod coedit;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
@@ -3111,6 +3112,8 @@ pub(crate) fn run_project(
     }
     // Missing plugin data is a report, not a game that quietly does less.
     plugins::preflight_run(&s)?;
+    let checked_player =
+        adapter_check::validate(&s, build::host().map_or("unknown", |t| t.triple))?;
     physics::preflight(&project, s.project_dir(), "Play")?;
     flush_save(&mut s);
     // Built before the world is handed over, so a script that won't compile
@@ -3136,7 +3139,10 @@ pub(crate) fn run_project(
             project.world.mode,
             backend.clone(),
             s.embedded.clone(),
-            project_runtime_for(&s)?,
+            match checked_player {
+                Some(player) => Some(player),
+                None => project_runtime_for(&s)?,
+            },
             isolate_runtime(&s),
             headset,
         )?);
@@ -3964,6 +3970,11 @@ pub(crate) fn prepare_build_game(
     if params.device.is_some() && !target.is_android() {
         return Err("Deploying to a device requires an Android target".to_string());
     }
+    let checked_player = if params.dedicated {
+        None
+    } else {
+        adapter_check::validate(&s, target.triple)?
+    };
     let engine_player = if params.dedicated {
         build::check_dedicated(&project, target)?;
         if let Some(open) = &s.open
@@ -3978,13 +3989,22 @@ pub(crate) fn prepare_build_game(
         }
         Some(server)
     } else if build::is_host(target) {
-        project_runtime_for(&s)?
+        match checked_player {
+            Some(player) => Some(player),
+            None => project_runtime_for(&s)?,
+        }
     } else if let Some(open) = s.open.as_ref()
         && !crate::project_runtime::engine_crates(&open.plugins)?.is_empty()
     {
         if !target.is_web() && !target.is_android() {
             return Err(format!(
-                "This project's engine plugins build for this computer, the web and Android, so it can't be built for {} yet",
+                "Engine plugins require a matching desktop player: open this project in Blockloom on {} and build it there",
+                target.label
+            ));
+        }
+        if target.is_android() && crate::project_runtime::engine_source().is_none() {
+            return Err(format!(
+                "Engine plugins for {} need the engine source: set BLOCKLOOM_ENGINE_SOURCE to the matching Blockloom checkout and restart the editor",
                 target.label
             ));
         }
@@ -5239,10 +5259,14 @@ pub(crate) fn write_text_asset(
     state: &SharedState,
     path: String,
     text: String,
+    expected: Option<std::collections::BTreeMap<String, String>>,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
     let dir = project_dir(&s)?;
     let file = text_asset_path(&dir, &path)?;
+    if let Some(expected) = expected {
+        check_text_sources(&dir, &path, &expected)?;
+    }
     if text.len() as u64 > MAX_TEXT_ASSET {
         return Err(format!("{path} would be over 4 MiB"));
     }
@@ -5258,6 +5282,66 @@ pub(crate) fn write_text_asset(
     runtime_stale(&mut s);
     sync_runtime(&mut s);
     Ok(path)
+}
+
+/// Guard the file and any index which selected it under the same project lock.
+fn check_text_sources(
+    dir: &Path,
+    target: &str,
+    expected: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !expected.contains_key(target) {
+        return Err(format!(
+            "Missing original text for {target}: reload the asset before saving"
+        ));
+    }
+    let root = dir
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join("assets");
+    for (path, before) in expected {
+        let file = text_asset_path(dir, path)?;
+        let matches = || -> Option<bool> {
+            if !file.canonicalize().ok()?.starts_with(&root)
+                || file.symlink_metadata().ok()?.is_symlink()
+                || before.len() as u64 > MAX_TEXT_ASSET
+                || file.metadata().ok()?.len() != before.len() as u64
+            {
+                return Some(false);
+            }
+            Some(std::fs::read(file).ok()? == before.as_bytes())
+        };
+        if matches() != Some(true) {
+            return Err(format!(
+                "{path} has changed or is unavailable: reload the asset and reapply your edits"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stale_asset_or_index_cannot_replace_a_block_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    std::fs::create_dir(dir.join("assets")).unwrap();
+    let file = "assets/a.blockdef";
+    let index = "assets/a.blockset";
+    let original = std::collections::BTreeMap::from([
+        (file.to_string(), "old".to_string()),
+        (index.to_string(), "one".to_string()),
+    ]);
+    let check = || check_text_sources(dir, file, &original);
+    assert!(check().is_err());
+    std::fs::write(dir.join(file), "old").unwrap();
+    std::fs::write(dir.join(index), "one").unwrap();
+    check().unwrap();
+    std::fs::write(dir.join(index), "two").unwrap();
+    assert!(check().unwrap_err().contains(index));
+    std::fs::write(dir.join(index), "one").unwrap();
+    std::fs::write(dir.join(file), "new").unwrap();
+    assert!(check().unwrap_err().contains(file));
+    assert!(check_text_sources(dir, file, &Default::default()).is_err());
 }
 
 /// A path under `assets/` that names a file the document doesn't own.
@@ -8094,11 +8178,15 @@ fn project_runtime_for(s: &AppState) -> Result<Option<std::path::PathBuf>, Strin
     let Some(open) = s.open.as_ref() else {
         return Ok(None);
     };
-    if crate::project_runtime::engine_crates(&open.plugins)?.is_empty() {
-        return Ok(None);
-    }
     use crate::project_runtime::{Built, built};
     let crates = crate::project_runtime::engine_crates(&open.plugins)?;
+    if crates.is_empty() {
+        return Ok(None);
+    }
+    if let Some(player) = crate::project_runtime::stock::find(&crates)? {
+        require_engine_trust(&crates)?;
+        return Ok(Some(player.verify()?.binary));
+    }
     match built(&open.dir, &crates) {
         Built::Current => Ok(Some(crate::project_runtime::binary(&open.dir))),
         Built::Missing => Err(
@@ -8110,6 +8198,24 @@ fn project_runtime_for(s: &AppState) -> Result<Option<std::path::PathBuf>, Strin
                 .to_string(),
         ),
     }
+}
+
+fn require_engine_trust(crates: &[crate::project_runtime::EngineCrate]) -> Result<(), String> {
+    let ledger = blockloom_plugin_host::trust::TrustLedger::read(
+        &blockloom_plugin_host::trust::default_path(),
+    );
+    let untrusted: Vec<_> = crates
+        .iter()
+        .filter(|c| crate::project_runtime::needs_trust(c, &ledger))
+        .map(|c| c.plugin.as_str())
+        .collect();
+    if !untrusted.is_empty() {
+        return Err(format!(
+            "{} would run in this project's runtime with full access to this computer: trust it in the Plugin Manager first",
+            untrusted.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// Checks the open project can build its runtime, then starts one job.
@@ -8134,21 +8240,8 @@ pub(crate) fn start_project_runtime_build(
             "No active plugin carries an engine crate: install an engine plugin first".to_string(),
         );
     }
-    let ledger = blockloom_plugin_host::trust::TrustLedger::read(
-        &blockloom_plugin_host::trust::default_path(),
-    );
-    let untrusted: Vec<_> = crates
-        .iter()
-        .filter(|c| crate::project_runtime::needs_trust(c, &ledger))
-        .map(|c| c.plugin.as_str())
-        .collect();
-    if !untrusted.is_empty() {
-        return Err(format!(
-            "{} would be compiled into this project's runtime with full access to this computer: trust it in the Plugin Manager first",
-            untrusted.join(", ")
-        ));
-    }
-    crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
+    require_engine_trust(&crates)?;
+    crate::project_runtime::runtime_identity(&crates)?;
     let job_state = state.clone();
     let job_app = app.clone();
     builds.start(&dir, crates, move |project, crates, prepared| {
@@ -8184,8 +8277,8 @@ pub(crate) fn publish_project_runtime(
                 .to_string(),
         );
     }
-    let current_engine = crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
-    if current_engine.identity != prepared.identity {
+    require_engine_trust(crates)?;
+    if crate::project_runtime::runtime_identity(crates)? != prepared.identity {
         return Err(
             "The engine changed while the runtime was building: build the runtime again."
                 .to_string(),
