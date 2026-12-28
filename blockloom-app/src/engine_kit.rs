@@ -124,12 +124,7 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
             let Some((crate_name, file)) = words.next().and_then(|w| w.split_once('=')) else {
                 continue;
             };
-            // A pipelined build names the metadata; the link wants the library.
-            let rlib = Path::new(file).with_extension("rlib");
-            let file = match file.ends_with(".rmeta") && rlib.is_file() {
-                true => rlib.to_string_lossy().into_owned(),
-                false => file.to_string(),
-            };
+            let file = link_artifact(file);
             let entry = Extern {
                 version: versions.get(&file).cloned().unwrap_or_default(),
                 file: hide_root(&file, &root),
@@ -452,6 +447,17 @@ fn value_of<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
     words.get(at + 1).map(String::as_str)
 }
 
+// Pipelined builds can name metadata that's already inside the final library.
+fn link_artifact(file: &str) -> String {
+    if file.ends_with(".rmeta") {
+        let rlib = Path::new(file).with_extension("rlib");
+        if rlib.is_file() {
+            return rlib.to_string_lossy().into_owned();
+        }
+    }
+    file.to_string()
+}
+
 /// A recorded command without its program, crate, source, outputs and
 /// per-build hashes. A library keeps no `--extern`s or `--cfg`s either,
 /// since a plugin names its own.
@@ -474,7 +480,11 @@ fn clean(words: &[String], keep_externs: bool, root: &Path) -> Vec<String> {
             let value = words.next();
             if keep_externs && let Some(value) = value {
                 out.push(word.clone());
-                out.push(hide_root(value, root));
+                let value = match value.split_once('=') {
+                    Some((name, file)) => format!("{name}={}", link_artifact(file)),
+                    None => value.clone(),
+                };
+                out.push(hide_root(&value, root));
             }
             continue;
         }
@@ -614,6 +624,7 @@ fn prune_artifacts(dir: &Path) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".d")
+            || (name.ends_with(".rmeta") && entry.path().with_extension("rlib").is_file())
             || name.starts_with("blockloom_runtime-")
             || matches!(
                 name.as_str(),
@@ -792,6 +803,27 @@ fn pick<'a>(kit: &'a Kit, dep: &Dep) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_prune_metadata_when_the_link_can_use_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        for name in ["liba.rlib", "liba.rmeta", "libb.rmeta", "native.lib"] {
+            std::fs::write(path.join(name), []).unwrap();
+        }
+        let words = vec![
+            "rustc".into(),
+            "--extern".into(),
+            format!("a={}", path.join("liba.rmeta").display()),
+        ];
+        let args = clean(&words, true, path);
+        assert!(args[1].ends_with("liba.rlib"));
+        prune_artifacts(path).unwrap();
+        assert!(!path.join("liba.rmeta").exists());
+        for name in ["liba.rlib", "libb.rmeta", "native.lib"] {
+            assert!(path.join(name).is_file());
+        }
+    }
 
     #[test]
     fn a_pruned_kit_can_link_a_fresh_runtime_after_moving() {

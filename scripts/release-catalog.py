@@ -39,9 +39,7 @@ def combine(directory):
         raise ValueError("All platform packages must share one release version")
     android = None
     for entry in entries:
-        editor = directory / entry["asset"]
-        hub_download.verify_file(editor, entry["sha256"], entry["size"])
-        with zipfile.ZipFile(editor) as archive:
+        with hub_download.editor_archive(directory, entry) as editor, zipfile.ZipFile(editor) as archive:
             index = json.loads(archive.read("players/android-players.json"))
         if index["version"] != entry["version"] or (android is not None and android != index):
             raise ValueError("Android players differ: package the same release index in every editor")

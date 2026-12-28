@@ -37,6 +37,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn("scripts/prepare-patched-deps.sh", prepare.args[0])
             self.assertNotIn("BLOCKLOOM_PATCHED_DEPS_DIR", prepare.kwargs["env"])
             self.assertTrue(kit.args[0][-1].startswith("engine-kit "))
+            self.assertEqual(json.loads(kit.args[0][-1].split(" ", 1)[1]),
+                             {"out": str(Path(temporary) / "engine"), "source": str(Path.cwd())})
             run.reset_mock()
             run.side_effect = packaging.subprocess.CalledProcessError(1, "prepare")
             with self.assertRaises(packaging.subprocess.CalledProcessError):
@@ -61,6 +63,40 @@ class PackageTests(unittest.TestCase):
             with zipfile.ZipFile(archive) as data:
                 self.assertEqual(data.namelist(), ["editor", "players/web.wasm"])
                 self.assertEqual(data.getinfo("players/web.wasm").date_time, (1980, 1, 1, 0, 0, 0))
+
+    def test_split_release_checks_each_part_and_the_joined_archive(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(hub_download, "MAX_ASSET", 1024):
+            root = Path(temporary)
+            source = root / "editor"
+            source.mkdir()
+            original = os.urandom(2100)
+            (source / "game").write_bytes(original)
+            archive = root / "editor.zip"
+            entry = {**packaging.archive(source, archive, editor=True), "asset": archive.name,
+                     "url": "https://example.org/editor.zip", "version": "1.0.0", "target": "linux"}
+            packaging.split_editor(root, entry)
+            self.assertFalse(archive.exists())
+            self.assertEqual([p["asset"] for p in entry["parts"]],
+                             ["editor.zip.001", "editor.zip.002", "editor.zip.003"])
+            self.assertEqual(hub_download.catalog_data({"schema": 1, "releases": [entry]}, "linux"), [entry])
+            with hub_download.editor_archive(root, entry) as package, zipfile.ZipFile(package) as editor:
+                self.assertEqual(editor.read("game"), original)
+            for bad in [{"parts": entry["parts"][::-1]}, {"parts": []}, {"size": entry["size"] - 1},
+                        {"parts": [{**entry["parts"][0], "url": "http://example.org"}, *entry["parts"][1:]]}]:
+                with self.assertRaises(ValueError):
+                    hub_download.check_parts({**entry, **bad})
+            with self.assertRaisesRegex(ValueError, "Joined editor"):
+                with hub_download.editor_archive(root, {**entry, "sha256": "0" * 64}):
+                    self.fail("Accepted the wrong complete archive")
+            part = root / "editor.zip.002"
+            part.write_bytes(b"x" * 1024)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                with hub_download.editor_archive(root, entry):
+                    self.fail("Accepted a corrupt part")
+            part.unlink()
+            with self.assertRaises(FileNotFoundError):
+                with hub_download.editor_archive(root, entry):
+                    self.fail("Accepted a missing part")
 
     def test_deploy_helpers_skip_objects_and_tools(self):
         import struct
@@ -315,6 +351,13 @@ class PackageTests(unittest.TestCase):
                 name = target + ".zip"
                 entry = {**packaging.archive(content, root / name), "version": "0.1.0", "target": target,
                          "asset": name, "url": "https://example.org/" + name}
+                if target == "windows":
+                    with patch.object(hub_download, "MAX_ASSET", entry["size"] // 2 + 1):
+                        packaging.split_editor(root, entry)
+                    self.assertEqual(len(entry["parts"]), 2)
+                else:
+                    packaging.split_editor(root, entry)
+                    self.assertNotIn("parts", entry)
                 (root / ("catalog-" + target + ".json")).write_text(json.dumps({"schema": 1, "releases": [entry]}))
             catalogs.combine(root)
             self.assertEqual(len(json.loads((root / "blockloom-catalog.json").read_bytes())["releases"]), 3)

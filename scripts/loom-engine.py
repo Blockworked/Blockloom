@@ -14,6 +14,8 @@ import tempfile
 from urllib.request import Request, urlopen
 import zipfile
 
+import hub_download
+
 TARGET = "wasm32-unknown-unknown"
 BUCKET = "blockloom-projects-canary"
 SITE = "https://loom.canary.blockworked.com"
@@ -87,7 +89,7 @@ def check_packages(directory, entries):
     if len(releases) != 3:
         raise ValueError("Missing platform: build all three editors")
     for release in releases:
-        with zipfile.ZipFile(directory / release["asset"]) as editor:
+        with hub_download.editor_archive(directory, release) as package, zipfile.ZipFile(package) as editor:
             lib = f"tools/rust/lib/rustlib/{TARGET}/lib/libstd-"
             if not any(name.startswith(lib) and name.endswith(".rlib") for name in editor.namelist()):
                 raise ValueError(f"Missing Web standard library: install {TARGET} before packaging")

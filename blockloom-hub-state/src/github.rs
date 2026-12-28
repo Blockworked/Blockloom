@@ -1,6 +1,6 @@
 //! Private release catalogs and assets through the user's GitHub CLI login.
 
-use crate::fetch::catalog_data;
+use crate::fetch::{catalog_data, release_files};
 use crate::run::run;
 use crate::{Error, Result, checkpoint};
 use serde_json::{Value, json};
@@ -130,6 +130,18 @@ pub fn asset(
     Ok(())
 }
 
+fn check_assets(entry: &Value, assets: &[Value]) -> Result<()> {
+    for file in release_files(entry) {
+        let matching = assets.iter().find(|a| a["name"] == file["asset"]);
+        if matching.is_none_or(|a| a["size"] != file["size"]) {
+            return Err(Error::new(
+                "Catalog asset is missing or has a different size: check the published files",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Every release of `repo` that carries a catalog, with `target`'s entries.
 pub fn catalog(repo: &str, target: &str) -> Result<Vec<Value>> {
     let repo = repository(repo)?;
@@ -160,20 +172,14 @@ pub fn catalog(repo: &str, target: &str) -> Result<Vec<Value>> {
         }
         let selected = catalog_data(&serde_json::from_slice(&std::fs::read(&path)?)?, target)?;
         for mut entry in selected {
-            let name = entry["asset"].as_str().unwrap_or("").to_string();
-            let matching = assets.iter().find(|a| a["name"] == name.as_str());
-            if matching.is_none_or(|a| a["size"] != entry["size"]) {
-                return Err(Error::new(
-                    "Catalog asset is missing or has a different size",
-                ));
-            }
+            check_assets(&entry, &assets)?;
             let version = entry["version"].as_str().unwrap_or("").to_string();
             if !seen.insert(version) {
                 return Err(Error::new(
                     "GitHub releases contain duplicate Blockloom versions",
                 ));
             }
-            entry["github"] = json!({"repo": repo, "tag": tag, "asset": name});
+            entry["github"] = json!({"repo": repo, "tag": tag, "asset": entry["asset"]});
             entries.push(entry);
         }
     }
@@ -183,6 +189,24 @@ pub fn catalog(repo: &str, target: &str) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_must_include_every_listed_part() {
+        let mut entry = json!({"asset":"editor.zip","size":50});
+        let single = json!({"name":"editor.zip","size":50});
+        check_assets(&entry, std::slice::from_ref(&single)).unwrap();
+        entry["parts"] = json!([{"asset":"editor.zip.001","size":31},
+                               {"asset":"editor.zip.002","size":19}]);
+        let mut assets = [
+            json!({"name":"editor.zip.002","size":19}),
+            json!({"name":"editor.zip.001","size":31}),
+        ];
+        check_assets(&entry, &assets).unwrap();
+        assert!(check_assets(&entry, &[single]).is_err());
+        assert!(check_assets(&entry, &assets[..1]).is_err());
+        assets[0]["size"] = json!(18);
+        assert!(check_assets(&entry, &assets).is_err());
+    }
 
     #[test]
     fn arguments_are_plain() {

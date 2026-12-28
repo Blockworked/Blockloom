@@ -62,6 +62,53 @@ fn temp_in(root: &Path, prefix: &str) -> Result<tempfile::TempDir> {
     Ok(tempfile::Builder::new().prefix(prefix).tempdir_in(root)?)
 }
 
+fn download_archive(entry: &Value, archive: &Path) -> Result<()> {
+    let files = fetch::release_files(entry);
+    let part = archive.with_extension("part");
+    for (index, file) in files.iter().enumerate() {
+        if files.len() > 1 {
+            eprintln!("Stage: Downloading part {} of {}", index + 1, files.len());
+        }
+        let destination = if index == 0 { archive } else { &part };
+        let size = file["size"].as_u64().unwrap_or(0);
+        let checksum = file["sha256"].as_str().unwrap_or("");
+        if let Some(gh) = entry.get("github").filter(|g| g.is_object()) {
+            github::asset(
+                gh["repo"].as_str().unwrap_or(""),
+                gh["tag"].as_str().unwrap_or(""),
+                file["asset"].as_str().unwrap_or(""),
+                destination,
+                Some(size),
+            )?;
+            eprintln!("Stage: Verifying the download");
+            fetch::verify_file(destination, checksum, size)?;
+        } else {
+            fetch::download(
+                file["url"].as_str().unwrap_or(""),
+                destination,
+                checksum,
+                Some(size),
+                fetch::MAX_ARCHIVE,
+                fetch::Checksum::Sha256,
+            )?;
+        }
+        if index > 0 {
+            let mut joined = std::fs::File::options().append(true).open(archive)?;
+            crate::run::copy_into(std::fs::File::open(&part)?, &mut joined)?;
+            std::fs::remove_file(&part)?;
+        }
+    }
+    if files.len() > 1 {
+        eprintln!("Stage: Verifying the complete archive");
+        fetch::verify_file(
+            archive,
+            entry["sha256"].as_str().unwrap_or(""),
+            entry["size"].as_u64().unwrap_or(0),
+        )?;
+    }
+    Ok(())
+}
+
 impl Hub {
     pub fn tool_cache_dir(&self) -> PathBuf {
         tools::cache_dir(&self.root)
@@ -496,26 +543,7 @@ impl Hub {
             "Stage: Downloading Blockloom {version} ({:.0} MiB)",
             size as f64 / MIB
         );
-        if let Some(gh) = entry.get("github").filter(|g| g.is_object()) {
-            github::asset(
-                gh["repo"].as_str().unwrap_or(""),
-                gh["tag"].as_str().unwrap_or(""),
-                gh["asset"].as_str().unwrap_or(""),
-                &archive,
-                Some(size),
-            )?;
-            eprintln!("Stage: Verifying the download");
-            fetch::verify_file(&archive, declared, size)?;
-        } else {
-            fetch::download(
-                entry["url"].as_str().unwrap_or(""),
-                &archive,
-                declared,
-                Some(size),
-                fetch::MAX_ARCHIVE,
-                fetch::Checksum::Sha256,
-            )?;
-        }
+        download_archive(&entry, &archive)?;
         let unpacked = entry["unpacked_size"].as_u64().unwrap_or(0);
         eprintln!(
             "Stage: Extracting Blockloom {version} ({:.0} MiB unpacked)",
@@ -850,6 +878,95 @@ mod tests {
             hub,
             bundle,
         }
+    }
+
+    #[test]
+    fn split_editor_installs_only_after_every_checksum_matches() {
+        use std::io::{Cursor, Write};
+        let f = fixture();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut files = vec![
+            MANIFEST.to_string(),
+            exe("blockloom"),
+            exe("blockloom-runtime"),
+            format!("tools/rust/bin/{}", exe("rustc")),
+            format!("tools/rust/bin/{}", exe("cargo")),
+            "players/android-players.json".into(),
+        ];
+        for target in ANDROID_TARGETS.into_iter().chain([host_target()]) {
+            files.push(format!("tools/rust/lib/rustlib/{target}/lib/libstd.rlib"));
+        }
+        for file in files {
+            zip.start_file(&file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            if file == MANIFEST {
+                zip.write_all(&std::fs::read(f.bundle.join(&file)).unwrap())
+                    .unwrap();
+            } else {
+                zip.write_all(b"fixture").unwrap();
+            }
+        }
+        let data = zip.finish().unwrap().into_inner();
+        let hash = |bytes: &[u8]| format!("{:x}", sha2::Sha256::digest(bytes));
+        let url = "https://example.org/editor.zip";
+        let mut entry = json!({"version": "0.1.0", "target": host_target(), "format":"zip",
+            "size": data.len(), "sha256": hash(&data), "unpacked_size": 8192,
+            "asset":"editor.zip", "url":url, "parts":[], "github":{"repo":"ignored"}});
+        let (a, b) = data.split_at(data.len() / 2);
+        for (n, part) in [(1, a), (2, b)] {
+            entry["parts"].as_array_mut().unwrap().push(json!({
+                "asset":format!("editor.zip.{n:03}"), "url":format!("{url}.{n:03}"),
+                "size":part.len(), "sha256":hash(part)
+            }));
+        }
+        let catalog_url = "https://example.org/catalog";
+        f.hub
+            .release_settings(Some("https"), Some(catalog_url), None)
+            .unwrap();
+        let serve = |release: Value| {
+            let catalog = json!({"schema":1,"releases":[release]})
+                .to_string()
+                .into_bytes();
+            let (a, b) = (a.to_vec(), b.to_vec());
+            fetch::fake_network(move |address, _| {
+                let body = match address {
+                    s if s == catalog_url => &catalog,
+                    s if s.ends_with(".001") => &a,
+                    s if s.ends_with(".002") => &b,
+                    _ => panic!("Unexpected download of {address}"),
+                };
+                Ok(fetch::Remote {
+                    status: 200,
+                    content_range: None,
+                    body: Box::new(Cursor::new(body.clone())),
+                })
+            });
+        };
+        let install = || f.hub.download_release("0.1.0", &[], true, None);
+        let slot = f.hub.slot("release-0.1.0").unwrap();
+        for whole in [false, true] {
+            let mut bad = entry.clone();
+            let file = if whole {
+                &mut bad
+            } else {
+                &mut bad["parts"][1]
+            };
+            file["sha256"] = json!("0".repeat(64));
+            serve(bad);
+            let message = install()
+                .unwrap_err()
+                .message
+                .to_lowercase()
+                .replace('-', "");
+            assert!(message.contains("sha256"), "{message}");
+            assert!(!slot.exists());
+        }
+        serve(entry);
+        assert_eq!(install().unwrap()["id"], "release-0.1.0");
+        assert_eq!(
+            std::fs::read(slot.join("players/android-players.json")).unwrap(),
+            b"fixture"
+        );
     }
 
     #[test]

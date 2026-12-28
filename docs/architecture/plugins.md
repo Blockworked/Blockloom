@@ -979,7 +979,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (`package-release.py` runs it; `engine_kit.rs`): tracked sources and
   `cargo vendor`ed crates for an author's own `cargo test`, plus the
   engine's compiled crates from one Cargo build of a runtime with no
-  plugins and the rustc flags Cargo used for them (`kit.json`). Cargo's
+  plugins and the rustc flags Cargo used for them (`kit.json`). When Cargo
+  records a metadata path and also produces its matching `.rlib`, the kit
+  records the library and drops the duplicate `.rmeta` file. Cargo's
   target can't move (its fingerprints hold absolute paths), so an install
   never runs Cargo: each plugin crate is one rustc run against the kit's
   rlibs (its `Cargo.toml` read for name, edition and dependencies, which

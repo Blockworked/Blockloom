@@ -662,7 +662,9 @@ fn engine_tables_from(engine: &Path, root: &Path) -> Result<String, String> {
         .lines()
         .position(|line| line.starts_with("[profile.") || line.starts_with("[patch"))
         .unwrap_or(usize::MAX);
-    let root = root.to_string_lossy();
+    // Insert the prefix inside a TOML basic string, including Windows separators.
+    let quoted = serde_json::to_string(&root.to_string_lossy()).map_err(|e| e.to_string())?;
+    let root = &quoted[1..quoted.len() - 1];
     Ok(text
         .lines()
         .skip(start)
@@ -941,6 +943,28 @@ fn compile(engine: &Engine, crates: &[EngineCrate]) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    fn patched_path(manifest: &str) -> String {
+        let table: toml::Value = toml::from_str(manifest).unwrap();
+        table["patch"]["crates-io"]["foo"]["path"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn engine_patches_escape_windows_separators_and_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[patch.crates-io]\nfoo = { path = \"vendor/foo\" }\n",
+        )
+        .unwrap();
+        for root in [r"..\src", r"C:\Games\Blockloom", r#"games/"example""#] {
+            let manifest = engine_tables_from(dir.path(), Path::new(root)).unwrap();
+            assert_eq!(patched_path(&manifest), format!("{root}/vendor/foo"));
+        }
+    }
+
     #[test]
     fn the_generated_main_adds_every_module() {
         let project = tempfile::tempdir().unwrap();
@@ -972,7 +996,7 @@ mod tests {
         let root = engine.path().to_string_lossy();
         let near = relative(&dir, engine.path());
         let near = near.to_string_lossy();
-        assert!(manifest.contains(&format!("foo = {{ path = \"{near}/vendor/foo\" }}")));
+        assert_eq!(patched_path(&manifest), format!("{near}/vendor/foo"));
         assert!(manifest.contains("[profile.release]\nlto = true"));
         let config = author_config(&Engine {
             src: engine.path().to_path_buf(),
@@ -986,7 +1010,7 @@ mod tests {
             rustc: None,
         })
         .unwrap();
-        assert!(config.contains(&format!("foo = {{ path = \"{root}/vendor/foo\" }}")));
+        assert_eq!(patched_path(&config), format!("{root}/vendor/foo"));
         assert!(!config.contains("[profile"));
     }
 

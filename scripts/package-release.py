@@ -264,7 +264,7 @@ def deploy(directory, qmake=None):
     windows_sign(directory)
 
 
-def archive(directory, destination):
+def archive(directory, destination, *, editor=False):
     size = 0
     # Bundled tools can carry a reproducible timestamp older than ZIP supports.
     with zipfile.ZipFile(
@@ -275,12 +275,43 @@ def archive(directory, destination):
                 size += file.stat().st_size
                 bundle.write(file, file.relative_to(directory).as_posix())
     checksum = hashlib.sha256()
-    if destination.stat().st_size >= 2 * 1024**3:
-        raise ValueError("Release asset exceeds GitHub's 2 GiB per-file limit")
+    limit = hub_download.MAX_ARCHIVE if editor else hub_download.MAX_ASSET
+    if destination.stat().st_size > limit or size > hub_download.MAX_EXTRACTED:
+        raise ValueError("Release exceeds the download limits: reduce the packaged files")
     with destination.open("rb") as stream:
         while chunk := stream.read(1024 * 1024):
             checksum.update(chunk)
     return {"size": destination.stat().st_size, "unpacked_size": size, "sha256": checksum.hexdigest(), "format": "zip"}
+
+
+def split_editor(directory, entry):
+    """Keep the signed ZIP intact until after notarization, then split large assets."""
+    if entry["size"] <= hub_download.MAX_ASSET:
+        return
+    archive_path = directory / entry["asset"]
+    parts = []
+    with archive_path.open("rb") as source:
+        remaining = entry["size"]
+        while remaining:
+            suffix = f".{len(parts) + 1:03d}"
+            asset = entry["asset"] + suffix
+            size = min(remaining, hub_download.MAX_ASSET)
+            digest = hashlib.sha256()
+            with (directory / asset).open("xb") as output:
+                left = size
+                while left:
+                    block = source.read(min(left, 1024 * 1024))
+                    if not block:
+                        raise ValueError("Truncated editor archive: rebuild the package")
+                    digest.update(block)
+                    output.write(block)
+                    left -= len(block)
+            parts.append({"asset": asset, "size": size, "sha256": digest.hexdigest(),
+                          "url": entry["url"] + suffix})
+            remaining -= size
+    entry["parts"] = parts
+    hub_download.check_parts(entry)
+    archive_path.unlink()
 
 
 def build_engine_kit(directory):
@@ -289,8 +320,8 @@ def build_engine_kit(directory):
     env.pop("BLOCKLOOM_PATCHED_DEPS_DIR", None)
     subprocess.check_call([sys.executable, "scripts/run-bash.py", "scripts/prepare-patched-deps.sh"], env=env)
     shell = Path("target/release") / ("blockloom-shell" + (".exe" if os.name == "nt" else ""))
-    subprocess.check_call([str(shell), "--no-state", "--eval",
-                           f'engine-kit out="{directory / "engine"}" source="{Path.cwd()}"'])
+    args = {"out": str(directory / "engine"), "source": str(Path.cwd())}
+    subprocess.check_call([str(shell), "--no-state", "--eval", "engine-kit " + json.dumps(args)])
 
 
 def main():
@@ -324,8 +355,10 @@ def main():
         hub.write_json(directory / hub.MANIFEST, manifest)
         deploy(directory, args.qmake)
         name = f"blockloom-{version}-{target}.zip"
-        entry = {**archive(directory, args.output / name), **manifest, "asset": name,
+        entry = {**archive(directory, args.output / name, editor=True), **manifest, "asset": name,
                  "url": f"https://github.com/{args.repo}/releases/download/{quote(tag, safe='')}/{name}"}
+        notarize(args.output / name)
+        split_editor(args.output, entry)
         hub.write_json(args.output / f"catalog-{target}.json", {"schema": 1, "releases": [entry]})
         launcher = Path(temporary) / "hub"
         launcher.mkdir()
@@ -334,7 +367,6 @@ def main():
         deploy(launcher, args.qmake)
         (launcher / "README.txt").write_text("Private releases use gh auth login.\n")
         archive(launcher, args.output / f"blockloom-hub-{version}-{target}.zip")
-        notarize(args.output / name)
         notarize(args.output / f"blockloom-hub-{version}-{target}.zip")
 
 

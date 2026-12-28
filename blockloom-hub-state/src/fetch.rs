@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const MAX_ARCHIVE: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_ASSET: u64 = 2 * 1024 * 1024 * 1024 - 1;
 pub const MAX_EXTRACTED: u64 = 24 * 1024 * 1024 * 1024;
 const MAX_MEMBERS: u64 = 100_000;
 const ATTEMPTS: u32 = 8;
@@ -156,6 +157,10 @@ fn retrying<T>(
                     "Download stalled ({message}); retrying {}/{ATTEMPTS} in {delay}s...",
                     attempt + 1
                 );
+                #[cfg(test)]
+                if FAKE.with(|f| f.borrow().is_some()) {
+                    continue;
+                }
                 sleep_interruptible(Duration::from_secs(delay))?;
             }
         }
@@ -238,6 +243,47 @@ pub fn catalog(url: &str, target: &str) -> Result<Vec<Value>> {
     catalog_data(&data, target)
 }
 
+/// The files of a validated release, in download order.
+pub fn release_files(entry: &Value) -> &[Value] {
+    entry["parts"]
+        .as_array()
+        .map_or(std::slice::from_ref(entry), Vec::as_slice)
+}
+
+fn check_parts(entry: &Value) -> Result<()> {
+    let Some(parts) = entry.get("parts") else {
+        return Ok(());
+    };
+    let parts = parts
+        .as_array()
+        .filter(|p| (2..=8).contains(&p.len()))
+        .ok_or_else(|| Error::new("Invalid release parts: provide two to eight files"))?;
+    let name = entry["asset"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::new("Missing release asset: name the complete archive"))?;
+    let mut total = 0u64;
+    for (index, part) in parts.iter().enumerate() {
+        if part["asset"] != format!("{name}.{:03}", index + 1) {
+            return Err(Error::new(
+                "Invalid release part name: number files in order from .001",
+            ));
+        }
+        secure_url(part["url"].as_str().unwrap_or(""))?;
+        digest(part["sha256"].as_str().unwrap_or(""))?;
+        total += part["size"]
+            .as_u64()
+            .filter(|n| (1..=MAX_ASSET).contains(n))
+            .ok_or_else(|| Error::new("Invalid release part size: keep each file below 2 GiB"))?;
+    }
+    if entry["size"] != total {
+        return Err(Error::new(
+            "Release part sizes do not match: rebuild the archive",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks every entry of a schema 1 catalog, then keeps `target`'s.
 pub fn catalog_data(data: &Value, target: &str) -> Result<Vec<Value>> {
     let releases = match (data["schema"].as_i64(), data["releases"].as_array()) {
@@ -263,6 +309,7 @@ pub fn catalog_data(data: &Value, target: &str) -> Result<Vec<Value>> {
                 "Release must declare a bounded archive byte count",
             ));
         }
+        check_parts(entry)?;
         if !bounded("unpacked_size", MAX_EXTRACTED) {
             return Err(Error::new(
                 "Release must declare a bounded extraction byte count",
@@ -281,7 +328,12 @@ pub fn catalog_data(data: &Value, target: &str) -> Result<Vec<Value>> {
             ));
         }
         if entry_target == target {
-            entries.push(entry.clone());
+            let mut checked = entry.clone();
+            // Only a catalog fetched through gh can select a private repository.
+            if let Some(object) = checked.as_object_mut() {
+                object.remove("github");
+            }
+            entries.push(checked);
         }
     }
     Ok(entries)
@@ -989,6 +1041,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn split_catalog_rejects_unsafe_missing_and_misordered_parts() {
+        let part = |number: u8| {
+            serde_json::json!({
+                "asset":format!("a.zip.{number:03}"), "url":"https://example.com/part",
+                "size":5, "sha256":"a".repeat(64)
+            })
+        };
+        let entry = serde_json::json!({"asset":"a.zip", "size":10, "parts":[part(1),part(2)]});
+        check_parts(&entry).unwrap();
+        for parts in [
+            vec![],
+            vec![part(1)],
+            vec![part(2), part(1)],
+            vec![part(1), part(2), part(3)],
+        ] {
+            let mut bad = entry.clone();
+            bad["parts"] = serde_json::json!(parts);
+            assert!(check_parts(&bad).is_err());
+        }
+        for (field, value) in [("url", "http://example.com/"), ("sha256", "bad")] {
+            let mut bad = entry.clone();
+            bad["parts"][0][field] = Value::from(value);
+            assert!(check_parts(&bad).is_err());
+        }
     }
 
     #[test]

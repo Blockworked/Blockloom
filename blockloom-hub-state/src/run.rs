@@ -127,8 +127,21 @@ pub fn stop_tree(root: u32) {
 /// Copies one file in bounded chunks, checking for cancellation between
 /// them, and keeps its permissions.
 pub fn copy_file(source: &Path, destination: &Path) -> Result<u64> {
-    let mut reader = std::fs::File::open(source)?;
+    let reader = std::fs::File::open(source)?;
     let mut writer = std::fs::File::create(destination)?;
+    let total = copy_into(reader, &mut writer)?;
+    drop(writer);
+    std::fs::set_permissions(destination, std::fs::metadata(source)?.permissions())?;
+    if let Ok(modified) = std::fs::metadata(source).and_then(|m| m.modified()) {
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(destination)
+            .and_then(|f| f.set_modified(modified));
+    }
+    Ok(total)
+}
+
+pub(crate) fn copy_into(mut reader: std::fs::File, writer: &mut std::fs::File) -> Result<u64> {
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut total = 0;
     loop {
@@ -139,14 +152,6 @@ pub fn copy_file(source: &Path, destination: &Path) -> Result<u64> {
         }
         writer.write_all(&buffer[..n])?;
         total += n as u64;
-    }
-    drop(writer);
-    std::fs::set_permissions(destination, std::fs::metadata(source)?.permissions())?;
-    if let Ok(modified) = std::fs::metadata(source).and_then(|m| m.modified()) {
-        let _ = std::fs::File::options()
-            .write(true)
-            .open(destination)
-            .and_then(|f| f.set_modified(modified));
     }
     Ok(total)
 }

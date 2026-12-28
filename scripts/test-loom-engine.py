@@ -72,7 +72,6 @@ class EngineTests(unittest.TestCase):
 
     def test_all_editors_must_ship_the_same_player_and_web_target(self):
         releases = [{"target": t, "asset": t + ".zip"} for t in ("linux", "windows", "macos")]
-        (self.root / "blockloom-catalog.json").write_text(json.dumps({"releases": releases}))
         entries = loom.player_entries(self.data)
 
         def package(release, glue=b"glue", std=True):
@@ -81,6 +80,9 @@ class EngineTests(unittest.TestCase):
                 editor.writestr(f"players/{loom.TARGET}/blockloom_runtime_bg.wasm", b"\0asm")
                 if std:
                     editor.writestr(f"tools/rust/lib/rustlib/{loom.TARGET}/lib/libstd-abc.rlib", b"std")
+            data = (self.root / release["asset"]).read_bytes()
+            release.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            (self.root / "blockloom-catalog.json").write_text(json.dumps({"releases": releases}))
 
         for release in releases:
             package(release)
