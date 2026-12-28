@@ -1,6 +1,6 @@
 //! A release editor carries the trusted index. The Android libraries are optional.
 use super::*;
-use std::{collections::BTreeMap, fs, io::Read};
+use std::{collections::BTreeMap, fs};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const INDEX: &str = "android-players.json";
@@ -60,7 +60,10 @@ impl Index {
             .join(format!("players-{}", self.sha256))
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn extract(&self, archive: &Path, root: &Path) -> Result<(), String> {
+        use std::io::Read;
+
         if fs::metadata(archive).map_err(|e| e.to_string())?.len() != self.size
             || play::digest(archive)? != self.sha256
         {
@@ -77,10 +80,11 @@ impl Index {
             let file = zip
                 .by_name(entry)
                 .map_err(|e| format!("Missing {entry} ({e}): reinstall the Android players"))?;
-            let mut output = fs::File::create(&path).map_err(|e| e.to_string())?;
-            std::io::copy(&mut file.take(1024 * 1024 * 1024), &mut output)
-                .map_err(|e| e.to_string())?;
-            drop(output);
+            {
+                let mut output = fs::File::create(&path).map_err(|e| e.to_string())?;
+                std::io::copy(&mut file.take(1024 * 1024 * 1024), &mut output)
+                    .map_err(|e| e.to_string())?;
+            }
             if play::digest(&path)? != *hash {
                 return Err(format!("Damaged {entry}: reinstall the Android players"));
             }

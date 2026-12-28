@@ -251,36 +251,35 @@ web-serve dir="web-dist" port="8080":
 web-smoke page *args:
     NODE_PATH="$(npm root -g)" node scripts/web-smoke.cjs "{{page}}" {{args}}
 
+# Only the exporter receives the signing environment.
+_android-shell: prepare-patched-deps
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-players.py --build-shell
+
 # Android toolchain probe (Phase 6.5): SDK/NDK/JDK/Rust targets, no device
 # needed. Same code the App Settings dialog reports.
-android-check: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-check: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py check
 
 # Connected devices known to the configured Android SDK.
-android-devices: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-devices: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py devices
 
-# Build the stock players once for every desktop release. Needs ANDROID_NDK_HOME.
-android-players: prepare-patched-deps
+# Package the same stock players for every desktop release.
+android-players $BLOCKLOOM_ANDROID_PLAYERS_NDK="": prepare-patched-deps
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-players.py
 
 # Verify both player variants and signing in a disposable editor install.
-android-release-test $BLOCKLOOM_TEST_DEVICE="" $BLOCKLOOM_TEST_PEER="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
-    {{if os() == "windows" { "python" } else { "python3" }}} scripts/test-android-export.py --shell {{if os() == "windows" { "target/release/blockloom-shell.exe" } else { '"${CARGO_TARGET_DIR:-target}/release/blockloom-shell"' }}}
+android-release-test $BLOCKLOOM_TEST_DEVICE="" $BLOCKLOOM_TEST_PEER="": _android-shell
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/test-android-export.py
 
 # Show the terms without accepting them.
-android-licenses: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-licenses: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py licenses
 
 # Android SDK install (Phase 6.5): the bootstrap download plus the pinned
 # packages through sdkmanager. Same code the Settings button runs; licenses
 # stay unaccepted until `android-accept-licenses accept=true`.
-android-sdk-install: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-sdk-install: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py sdk-install
 
 # Builds a project folder into a signed APK, exactly what the Build dialog's
@@ -288,130 +287,75 @@ android-sdk-install: prepare-patched-deps
 # game folder stages under the APK's assets, and the debug keystore - or the
 # project's release key with BLOCKLOOM_ANDROID_STORE_PASS - signs it. First
 # run needs the network for the target's crates.
-android-build $project $out="android-dist" $triple="aarch64-linux-android": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-build $project $out="android-dist" $triple="aarch64-linux-android": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py apk
 
 # Download and verify the pinned Google bundletool.
-android-bundletool-install: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-bundletool-install: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py bundletool-install
 
 # Export a signed Play release with optional x86_64 support and install-time media packs.
-android-play $project $out="android-dist" $x64="false" $packs="false": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-play $project $out="android-dist" $x64="false" $packs="false": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py play
 
 # Recreate Play delivery with the local debug key on one selected device.
-android-test-bundle $bundle $device: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-test-bundle $bundle $device: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py test
 
 # Prepare screenshots, text and artwork in a folder shared by releases of one game.
-android-listing $bundle: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-listing $bundle: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py listing
 
-android-capture $bundle $device: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-capture $bundle $device: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py capture
 
-android-check-listing $folder: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-check-listing $folder: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py check-listing
 
 # Read a native stack trace with the matching Play export's symbols.
-android-symbolize $bundle $crash_log: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-symbolize $bundle $crash_log: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py symbolize
 
 # Remove the OS keyring entries for this project's signing key.
-android-forget-passwords $project: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-forget-passwords $project: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py forget
 
 # Add the optional Android 16 image with 16 KB pages.
-android-page-image-install: prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-page-image-install: _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py page-image-install
 
 # Create a virtual device on Android 15 or Android 16 with 16 KB pages.
-android-avd-create $name="" $page16k="false": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-avd-create $name="" $page16k="false": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py avd-create
 
 # Boots an AVD and waits up to waitSecs for adb to see it booted: 5 minutes
 # when unset, 0 to return right after spawning. Empty names the managed
 # default, created on the spot when no AVDs exist at all. headless=true
 # hides the host window for the editor's embedded view.
-android-emulator-start $avd="" $wait="300" $headless="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-emulator-start $avd="" $wait="300" $headless="": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py emulator-start
 
 # Stops the running emulator on serial (empty stops the only running one;
 # a physical serial is refused).
-android-emulator-stop $serial="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-emulator-stop $serial="": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py emulator-stop
 
 # Installs an APK on a connected device or emulator and launches it
 # (`android-device-status` lists the serials when several are attached).
-android-install $apk $app $device="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-install $apk $app $device="": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py install
 
 # Show Blockloom markers and crash reports from the device log.
-android-logcat $device="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-logcat $device="": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py logcat
 
 # Read the device log. A persistent shell remembers its position between polls.
-android-logcat-tail $device="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-logcat-tail $device="": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py logcat-tail
 
-# Typechecks the shipped runtime for both Android triples without linking:
-# new `cfg(target_os = "android")` code has to compile there, not just here.
-# The C build scripts (blake3, ring) need the NDK clang, so this resolves the
-# toolchain the same way a build does: the installed SDK's NDK through
-# `android-status`, or the `ndk` dir handed in (CI downloads one standalone).
-# Needs the Android Rust std (`rustup target add aarch64-linux-android
-# x86_64-linux-android`); the SDK licenses don't matter for a check.
-android-runtime-check ndk="": prepare-patched-deps
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo build --release -p blockloom-app --bin blockloom-shell
-    SHELL_BIN="${CARGO_TARGET_DIR:-target}/release/blockloom-shell"
-    if [ -z "{{ndk}}" ]; then
-      NDK="$("$SHELL_BIN" --eval 'android-status' --no-state \
-        | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['ndk_path'])")"
-    else
-      NDK="$(realpath '{{ndk}}')"
-    fi
-    case "$(uname -s)" in
-      Linux) HOST="linux-x86_64" ;;
-      Darwin) HOST="darwin-x86_64" ;;
-      *) HOST="windows-x86_64" ;;
-    esac
-    export ANDROID_NDK_HOME="$NDK"
-    BIN="$NDK/toolchains/llvm/prebuilt/$HOST/bin"
-    # The API level on the wrapper only sets the default -target; rustc
-    # passes --target itself. 29 is MIN_SDK in blockloom-core/src/android.rs.
-    for triple in aarch64-linux-android x86_64-linux-android; do
-      stem="$(echo "$triple" | tr '-' '_')"
-      upper="$(echo "$triple" | tr '[:lower:]' '[:upper:]' | tr '-' '_')"
-      export "CC_$stem"="$BIN/${triple}29-clang"
-      export "CXX_$stem"="$BIN/${triple}29-clang++"
-      export "AR_$stem"="$BIN/llvm-ar"
-      export "CARGO_TARGET_${upper}_LINKER"="$BIN/${triple}29-clang"
-      export "CARGO_TARGET_${upper}_RUSTFLAGS=-Clink-arg=-Wl,-z,max-page-size=16384"
-      for features in plugins,xr plugins,xr,multiplayer; do
-        cargo check --locked --lib -p blockloom-runtime --no-default-features --features "$features" --target "$triple"
-      done
-      if [[ "$triple" == aarch64-linux-android ]]; then
-        cargo check --locked -p blockloom-meta-room --target "$triple"
-      fi
-    done
+# Typecheck both ABIs and network modes with the packaging toolchain.
+android-runtime-check $BLOCKLOOM_ANDROID_PLAYERS_NDK="": prepare-patched-deps
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-players.py --check
 
 # Build the headless host for a locally installed desktop game.
 server: prepare-patched-deps
@@ -424,8 +368,7 @@ relay: prepare-patched-deps
 # Headless check of an APK or AAB beside `web-smoke`: installs on a connected device
 # or emulator, launches, and watches logcat for the world-built marker and a
 # second frame marker, failing on any Rust panic. An AAB requires the serial.
-android-smoke $apk $app $device="": prepare-patched-deps
-    cargo build --locked --release -p blockloom-app --bin blockloom-shell
+android-smoke $apk $app $device="": _android-shell
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/android-export.py smoke
 
 test: prepare-patched-deps

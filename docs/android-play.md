@@ -312,9 +312,15 @@ build-game path="/builds" target=aarch64-linux-android playBundle=true playX64=t
 ```
 
 For SDK licenses, `android-accept-licenses` shows the terms. After review,
-`android-accept-licenses accept=true` accepts them. For engine maintainers,
-`just android-players` builds the four stock variants with
-`ANDROID_NDK_HOME` set to NDK 27. `just android-release-test` exercises the
+`android-accept-licenses accept=true` accepts them.
+
+For engine maintainers, `just android-runtime-check` checks the two ABIs
+with and without multiplayer, plus the arm64 headset plugin. Use
+`just android-players` to build and package those four stock players.
+Both commands take an optional NDK 27 directory argument. If omitted,
+they look for the Hub's NDK, then `ANDROID_NDK_HOME`, then App settings.
+
+`just android-release-test` exercises the
 installed-player path with a temporary upload key and isolated projects.
 It asks bundletool to select splits for API 29 and 36 for each included
 ABI and compares the game files and libraries with the signed bundle.

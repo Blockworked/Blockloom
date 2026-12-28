@@ -605,7 +605,8 @@ blockloom::export!(start = start, tick = tick, event = event);
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shell", type=Path, required=True)
+    name = "blockloom-shell.exe" if os.name == "nt" else "blockloom-shell"
+    parser.add_argument("--shell", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release" / name)
     parser.add_argument("--players", type=Path, default=Path("android-players"))
     parser.add_argument("--tally", type=Path,
                         help="Include blockloom_example_tally.wasm and check its event on device")

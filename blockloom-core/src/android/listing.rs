@@ -23,13 +23,11 @@ pub struct Listing {
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = fs::File::create_new(path)?;
-    if let Err(error) = file.write_all(bytes) {
-        drop(file);
+    let result = fs::File::create_new(path)?.write_all(bytes);
+    if result.is_err() {
         let _ = fs::remove_file(path);
-        return Err(error);
     }
-    Ok(())
+    result
 }
 
 impl Listing {

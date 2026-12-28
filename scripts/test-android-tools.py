@@ -25,6 +25,58 @@ def load(name):
 play = load("play-internal")
 export = load("android-export")
 release = load("test-android-export")
+players = load("android-players")
+
+
+class PlayerTests(unittest.TestCase):
+    def test_source_recipes_build_the_shell_without_signing_credentials(self):
+        secrets = {release.STORE: "store", release.KEY: "key", "BLOCKLOOM_PLAY_ACCESS_TOKEN": "token"}
+        with (patch.dict(os.environ, secrets), patch.object(players.subprocess, "run") as build,
+              patch.object(players, "editor_ndk", side_effect=AssertionError)):
+            players.main(["--build-shell"])
+        build.assert_called_once()
+        self.assertEqual(build.call_args.args[0][-2:], ["--bin", "blockloom-shell"])
+        self.assertFalse(secrets.keys() & build.call_args.kwargs["env"].keys())
+
+    def test_explicit_ndk_checks_the_shipping_variants_without_building_the_editor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ndk = Path(tmp) / "Developer's NDK 27"
+            toolchain = ndk / "build/cmake/android.toolchain.cmake"
+            toolchain.parent.mkdir(parents=True)
+            toolchain.touch()
+            env = {"BLOCKLOOM_ANDROID_PLAYERS_NDK": str(ndk), "ANDROID_NDK_HOME": "wrong",
+                   release.STORE: "test", release.KEY: "test", "BLOCKLOOM_PLAY_ACCESS_TOKEN": "test"}
+            with (patch.dict(os.environ, env), patch.object(players.subprocess, "run") as run,
+                  patch.object(players, "editor_ndk", side_effect=AssertionError)):
+                players.main(["--check"])
+            expected = [players.player_args(target, features)
+                        for target in players.TRIPLES for features in players.VARIANTS.values()]
+            calls = [c.args[0][2:] for c in run.call_args_list if "blockloom-runtime" in c.args[0]]
+            self.assertEqual(calls, expected)
+            self.assertEqual(len(run.call_args_list), 5)
+            for call in run.call_args_list:
+                cmd, child = call.args[0], call.kwargs["env"]
+                self.assertEqual(cmd[:3], ["cargo", "check", "--locked"])
+                target = cmd[cmd.index("--target") + 1]
+                if "blockloom-meta-room" in cmd:
+                    self.assertEqual(target, "aarch64-linux-android")
+                compiler = child["CC_" + target.replace("-", "_")]
+                self.assertIn(str(ndk.resolve()), compiler)
+                self.assertIn(target + "29-clang", compiler)
+                self.assertFalse({release.STORE, release.KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN"} & child.keys())
+
+    def test_ndk_fallback_uses_the_configured_shell_in_the_cargo_target_directory(self):
+        env = {"CARGO_TARGET_DIR": "build files", release.KEY: "test"}
+        status = json.dumps({"result": {"ndk_path": "sdk/ndk/27"}})
+        with (patch.dict(os.environ, env, clear=True), patch.object(players.subprocess, "run") as build,
+              patch.object(players.subprocess, "check_output", return_value=status) as query,
+              patch.object(players, "check") as check):
+            players.main(["--check"])
+        self.assertIn("blockloom-shell", build.call_args.args[0])
+        self.assertEqual(query.call_args.args[0][0].parent, Path("build files/release"))
+        self.assertNotIn(release.KEY, build.call_args.kwargs["env"])
+        self.assertNotIn(release.KEY, query.call_args.kwargs["env"])
+        check.assert_called_once_with(Path("sdk/ndk/27"))
 
 
 class ExportTests(unittest.TestCase):
