@@ -1217,7 +1217,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   blobs (`.blockloom/plugin-data`, read-only in a built game) and player saves
   (per project, written while a game plays). `BlobStore` is a flat key space
   with atomic multi-key `commit`; `DiskStore` writes through a temp file and a
-  rename, `MemoryStore` serves tests. Content blobs live under
+  rename. Android flushes staged data before replacing a save and uses one
+  rename for single writes. `MemoryStore` serves tests. Content blobs live under
   `blobs/<sha256>` (`put`/`get`) and every write is held to `StoreLimits`
   (16 MiB a blob, 256 MiB and 4096 keys a plugin). `KvStore<B: KvBackend>` keeps
   a plugin's saves in any key-value backend (base64 values under a per-project
