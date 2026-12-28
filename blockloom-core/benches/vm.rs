@@ -2,7 +2,8 @@
 //! canvases. Run with `cargo bench -p blockloom-core --bench vm`.
 //!
 //! No bench framework: each case is timed over a fixed batch of ticks,
-//! repeated, and the median batch is reported as nanoseconds per tick.
+//! repeated, and the median batch is reported as nanoseconds per tick. Each
+//! runs twice: plain, and with the editor watching its blocks.
 
 use blockloom_core::blocks::{
     BlockDef, BlockPiece, BlockShape, Instruction, InstructionKind, ListDef, ListItem, Strand,
@@ -366,15 +367,19 @@ fn world_of(project: &Project, crowd: usize) -> Sensors {
     sensors
 }
 
-fn bench(name: &str, project: Project, crowd: Option<usize>) {
+fn bench(name: &str, project: &Project, crowd: Option<usize>, watched: bool) {
     let mut vm = Vm::new();
-    vm.load(&project);
+    // What an editor showing the first actor's canvas asks for.
+    let actor = project.active_scene().actors[0].id.clone();
+    vm.trace_blocks(watched, Some(&actor));
+    vm.load(project);
     vm.fire(Event::Started);
     let mut out = Vec::new();
     let mut now = 0.0;
+    let mut frame = 0;
     // Cases that read the world get one snapshot, published once: a clone per
     // tick would be measured as the VM's cost.
-    let fixed = crowd.map(|crowd| world_of(&project, crowd));
+    let fixed = crowd.map(|crowd| world_of(project, crowd));
     if let Some(world) = &fixed {
         sense::publish(world.clone());
     }
@@ -388,6 +393,11 @@ fn bench(name: &str, project: Project, crowd: Option<usize>) {
             });
         }
         vm.tick(now, out);
+        frame += 1;
+        // Five reports a second, as the runtime takes them.
+        if watched && frame % 12 == 0 {
+            black_box(vm.take_block_report());
+        }
         out.clear();
     };
     // Warm up: start the strands and settle allocations.
@@ -405,8 +415,13 @@ fn bench(name: &str, project: Project, crowd: Option<usize>) {
     black_box(vm.variables());
     samples.sort_by(f64::total_cmp);
     let median = samples[SAMPLES / 2];
+    let name = if watched {
+        format!("{name} (watched)")
+    } else {
+        name.to_string()
+    };
     println!(
-        "{name:<14} {:>10.0} ns/tick  {:>7.0} ns/actor",
+        "{name:<24} {:>10.0} ns/tick  {:>7.0} ns/actor",
         median,
         median / ACTORS as f64
     );
@@ -427,7 +442,9 @@ fn main() {
     ];
     for (name, make, crowd) in cases {
         if filter.as_deref().is_none_or(|f| name.contains(f)) {
-            bench(name, make(), crowd);
+            let project = make();
+            bench(name, &project, crowd, false);
+            bench(name, &project, crowd, true);
         }
     }
 }

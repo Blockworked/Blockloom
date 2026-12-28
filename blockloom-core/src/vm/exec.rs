@@ -10,6 +10,7 @@ use super::lower::{Expr, Loaded, lower};
 use super::ops;
 use super::program::{Action, LoopKind, Step, Trigger, compile};
 use super::stores;
+use super::trace::{BlockReport, Here, Trace};
 use super::variables::{ScopeId, VarId, VariableSnapshot, Variables};
 use crate::project::Project;
 use crate::sense;
@@ -679,6 +680,8 @@ struct Script {
     /// The actor's program, held so a tick needn't look it up.
     program: Rc<Loaded>,
     pc: usize,
+    /// The step last begun, which is the one a waiting script stands at.
+    at: usize,
     frames: Vec<Frame>,
     status: Status,
     /// Started by a UI event: it keeps ticking while the game is paused, and
@@ -725,6 +728,8 @@ pub struct Vm {
     /// How many actors this run has made, which is where the next one's id
     /// comes from.
     made: usize,
+    /// What the editor's canvas shows of this run, while one asks.
+    trace: Option<Box<Trace>>,
 }
 
 impl Default for Vm {
@@ -762,7 +767,80 @@ impl Vm {
             stopping: false,
             depth: 0,
             made: 0,
+            trace: None,
         }
+    }
+
+    /// Starts or stops following what the blocks do. Failures are followed on
+    /// every actor's canvas, everything else only on `actor`'s. Off costs a
+    /// run nothing.
+    pub fn trace_blocks(&mut self, on: bool, actor: Option<&str>) {
+        if !on {
+            self.trace = None;
+            return;
+        }
+        let trace = self.trace.get_or_insert_default();
+        if trace.actor.as_deref() != actor || trace.actor.is_none() {
+            trace.actor = actor.map(str::to_string);
+            self.watch_program();
+        }
+    }
+
+    /// Points the trace at the watched actor's program, as loaded now.
+    fn watch_program(&mut self) {
+        if let Some(trace) = &mut self.trace {
+            let program = trace.actor.as_ref().and_then(|id| self.programs.get(id));
+            trace.watch(program.cloned());
+        }
+    }
+
+    /// What the blocks did since the last call, or `None` while nothing
+    /// follows them.
+    pub fn take_block_report(&mut self) -> Option<BlockReport> {
+        let trace = self.trace.as_mut()?;
+        let mut waiting = FxHashSet::default();
+        for script in &self.scripts {
+            if !trace.watches(&script.program) {
+                continue;
+            }
+            let waits = match script.status {
+                Status::Done => continue,
+                Status::Sleep(_) => true,
+                // Still at the `wait until` it ran: the condition hasn't held.
+                Status::Run => {
+                    script.pc == script.at
+                        && matches!(
+                            script.program.steps.get(script.at),
+                            Some(Step::WaitUntil(_))
+                        )
+                }
+            };
+            if !waits && (!self.paused || script.ui) {
+                continue;
+            }
+            waiting.insert(script.at);
+            // A block whose body waits is waiting too.
+            waiting.extend(script.frames.iter().filter_map(|frame| match frame {
+                Frame::Call { call_pc, .. } => Some(*call_pc),
+                Frame::Branch { return_pc, .. } => return_pc.checked_sub(1),
+                Frame::Loop { .. } => None,
+            }));
+        }
+        Some(trace.report(&waiting))
+    }
+
+    /// Puts the errors reported since the last look on the running block.
+    #[cold]
+    fn place_failures(&mut self, out: &[Effect]) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        for effect in out.get(trace.placed..).unwrap_or_default() {
+            if let Effect::Error { actor, message } = effect {
+                trace.fail(self.clones.get(actor).unwrap_or(actor), message);
+            }
+        }
+        trace.placed = out.len();
     }
 
     /// Compiles every actor's canvas and takes the project's variables as the
@@ -777,6 +855,9 @@ impl Vm {
         self.stopping = false;
         self.paused = false;
         self.made = 0;
+        if let Some(trace) = &mut self.trace {
+            trace.restart();
+        }
         self.variables.load(project);
         self.lists.load(project);
         self.dicts.load(project);
@@ -798,6 +879,7 @@ impl Vm {
             let program = Loaded::new(compile(&actor.graph), inputs);
             self.programs.insert(actor.id.clone(), Rc::new(program));
         }
+        self.watch_program();
     }
 
     /// Loads another scene mid-run: the new scene's actors compile fresh,
@@ -846,6 +928,7 @@ impl Vm {
             let program = Loaded::new(compile(&actor.graph), inputs);
             self.programs.insert(actor.id.clone(), Rc::new(program));
         }
+        self.watch_program();
     }
 
     /// Queues an event. Its scripts start at the beginning of the next tick.
@@ -948,6 +1031,9 @@ impl Vm {
     pub fn tick_at(&mut self, now: f64, wall: f64, out: &mut Vec<Effect>) {
         self.now = now;
         self.wall = wall;
+        if let Some(trace) = &mut self.trace {
+            trace.placed = out.len();
+        }
         let events = std::mem::take(&mut self.pending);
         self.start_all(events);
 
@@ -1163,12 +1249,16 @@ impl Vm {
 
     /// Starts an entry point, restarting it if it's already running.
     fn start(&mut self, start: Start, ui: bool) {
+        if let Some(trace) = &mut self.trace {
+            trace.enter(&start.program, start.pc);
+        }
         let slot = self.slot_of(&start.actor, &start.strand);
         let fresh = Script {
             actor: start.actor,
             strand: Some(start.strand),
             program: start.program,
             pc: start.pc,
+            at: start.pc,
             frames: Vec::new(),
             status: Status::Run,
             ui,
@@ -1227,12 +1317,42 @@ impl Vm {
             self.scope = self.variables.scope(&script.actor);
         }
         let caller = self.current.replace(Rc::clone(program));
-        let result = self.step(script, program, immediate, out);
+        let result = if self.trace.is_some() {
+            self.step_traced(script, program, immediate, out)
+        } else {
+            self.step::<false>(script, program, immediate, out)
+        };
         self.current = caller;
         result
     }
 
-    fn step(
+    /// [`Self::step`] with its failures put on the blocks that made them. A
+    /// reporter's body runs inside its caller's step, so what failed before
+    /// it is the caller's and what fails after it is again.
+    fn step_traced(
+        &mut self,
+        script: &mut Script,
+        program: &Rc<Loaded>,
+        immediate: bool,
+        out: &mut Vec<Effect>,
+    ) -> Option<Evaluated> {
+        self.place_failures(out);
+        let here = Here {
+            program: Rc::clone(program),
+            pc: script.pc,
+        };
+        let outer = self.trace.as_mut().and_then(|t| t.here.replace(here));
+        let result = self.step::<true>(script, program, immediate, out);
+        self.place_failures(out);
+        if let Some(trace) = &mut self.trace {
+            trace.here = outer;
+        }
+        result
+    }
+
+    /// `TRACED` is whether an editor is watching. It is a parameter so that
+    /// the loop a game runs without one has nothing extra in it.
+    fn step<const TRACED: bool>(
         &mut self,
         script: &mut Script,
         program: &Loaded,
@@ -1257,6 +1377,13 @@ impl Vm {
         let mut budget = StepBudget::new(STEP_BUDGET as u32);
         while budget.start(Deadline::unbounded(), (), false).is_ok() {
             let pc = script.pc;
+            script.at = pc;
+            if TRACED {
+                self.place_failures(out);
+                if let Some(trace) = &mut self.trace {
+                    trace.step(program, pc);
+                }
+            }
             let Some(step) = program.steps.get(pc) else {
                 script.status = Status::Done;
                 return None;
@@ -1548,6 +1675,9 @@ impl Vm {
                         saved_temps: saved,
                         call_pc: pc,
                     });
+                    if TRACED && let Some(trace) = &mut self.trace {
+                        trace.enter(program, start);
+                    }
                     script.pc = start;
                 }
                 Step::Invoke {
@@ -1573,6 +1703,9 @@ impl Vm {
                         saved_temps: saved,
                         call_pc: pc,
                     });
+                    if TRACED && let Some(trace) = &mut self.trace {
+                        trace.enter(program, start);
+                    }
                     script.pc = start;
                 }
                 Step::RunBranch { index, .. } => {
@@ -3173,6 +3306,7 @@ impl Vm {
             strand: None,
             program: Rc::clone(&program),
             pc: start,
+            at: start,
             frames: vec![Frame::Call {
                 return_pc: usize::MAX,
                 params: bound,
@@ -3186,6 +3320,9 @@ impl Vm {
             ui: sense::in_ui_strand(),
             temps: Vec::new(),
         };
+        if let Some(trace) = &mut self.trace {
+            trace.enter(&program, start);
+        }
         self.depth += 1;
         let result = self.run(&mut script, &program, true, out);
         self.depth -= 1;

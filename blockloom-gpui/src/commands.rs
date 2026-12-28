@@ -95,6 +95,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("stop_project", "Stop", "Run", "square"),
     action("editor.pause", "Pause", "Run", "pause"),
     action("editor.multiplayer", "Multiplayer", "Run", "signal"),
+    action("editor.blockRun", "Show running blocks", "Run", "eye"),
     action("step_project", "Advance one tick", "Run", "step-forward"),
     action("run_tests", "Run playmode tests", "Run", "flask-conical"),
     action("close_runtime", "Close game", "Run", "monitor-x"),
@@ -237,6 +238,7 @@ impl Editor {
                 json!({"paused":self.state["paused"] != true}),
                 cx,
             ),
+            "editor.blockRun" => self.toggle_block_run(cx),
             "run_tests" => self.run_tests(window, cx),
             "editor.shareEdit" => self.share_edit(window, cx),
             "editor.joinEdit" => self.open_dialog(crate::dialogs::Action::JoinEdit, window, cx),
@@ -320,6 +322,9 @@ impl Action {
     fn label(self, state: &Value) -> (Text, Text) {
         match self.id {
             "editor.pause" if state["paused"] == true => ("Resume", "play"),
+            "editor.blockRun" if !state["block_run"].is_null() => {
+                ("Hide running blocks", self.icon)
+            }
             "editor.shareEdit" if state["coedit"]["invite"].is_string() => ("Show invite", "radio"),
             _ => (self.title, self.icon),
         }
@@ -334,6 +339,7 @@ impl Action {
             "editor.actors" => "tree hierarchy objects sprites",
             "editor.inspector" => "properties components transform appearance",
             "editor.blocks" => "palette",
+            "editor.blockRun" => "debug highlight waiting failed errors",
             "editor.assets" => "files images models textures sounds",
             "editor.ai" => "mcp server",
             "editor.resetLayout" => "restore workspace windows panels",

@@ -70,6 +70,10 @@ dedicated server from one copy of the project with the same editor.
 Multiplayer stays off for existing single-player projects. Older Android
 settings keep automatic orientation, the system screen timeout and backup.
 
+Editor protocol 47 lets the editor ask which blocks run, wait and fail
+(`WatchBlocks`, `Blocks`). Rebuild the editor and runtime together. Projects
+and built games don't change.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

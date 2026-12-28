@@ -195,7 +195,7 @@ impl Editor {
                     "editor.lighting",
                 ]);
                 group(&["editor.plugins", "editor.ai"]);
-                group(&["run_tests", "close_runtime"]);
+                group(&["editor.blockRun", "run_tests", "close_runtime"]);
                 group(&["editor.shortcuts"]);
             }
             Menu::Window => {

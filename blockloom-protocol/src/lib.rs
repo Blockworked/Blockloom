@@ -296,6 +296,8 @@ pub enum EditorMessage {
         #[serde(default)]
         actor: Option<String>,
     },
+    /// Which canvas the editor shows blocks running on, if any.
+    WatchBlocks(BlockWatch),
     /// Points the scene view's camera at the selected actor.
     FrameSelected,
     /// The cutscene open in the editor, shown in the scene view; `None` puts
@@ -328,6 +330,17 @@ pub enum EditorMessage {
     Workbench(WorkbenchCommand),
     /// Close the window and exit.
     Shutdown,
+}
+
+/// What the editor wants to hear about a run's blocks. Off, the default,
+/// asks for nothing and costs the game nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlockWatch {
+    pub on: bool,
+    /// The authored actor whose canvas is on show. Failures are reported for
+    /// every actor, and without one here nothing else is.
+    pub actor: Option<String>,
 }
 
 /// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
@@ -487,6 +500,9 @@ pub enum RuntimeMessage {
     /// Where everything is, a few times a second - what the editor's actor
     /// inspector and variable watchers display while a project runs.
     Status(Status),
+    /// What the blocks have done since the last one of these, sent when that
+    /// changes and at most five times a second while [`BlockWatch`] is on.
+    Blocks(blockloom_core::vm::BlockReport),
     /// The play session ended through Stop or a `stop all` block.
     Stopped,
     /// The preview sidecar is serving MJPEG on this loopback port. The

@@ -648,6 +648,9 @@ pub struct Engine {
     /// A single fixed tick to run while paused, then re-pause. What the
     /// editor's step button asks for.
     pub pause_after_tick: bool,
+    /// What the editor wants to hear about the blocks, kept for the next
+    /// integrated server this world starts.
+    pub block_watch: blockloom_protocol::BlockWatch,
     /// The scene open in the editor before Play started switching scenes.
     pub play_origin: Option<String>,
     /// A `switch scene to` waiting to unload the current scene and load the
@@ -798,6 +801,7 @@ impl Engine {
             preview_inputs: Vec::new(),
             pause_after_tick: false,
             play_origin: None,
+            block_watch: Default::default(),
             pending_scene: None,
             scene_start_pending: false,
             scene_serial: 0,

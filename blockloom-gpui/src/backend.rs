@@ -142,7 +142,7 @@ pub fn start(
         let metrics = Arc::new(AtomicBool::new(false));
         let subscribed = metrics.clone();
         let handle = AppHandle::new(move |event| {
-            if matches!(event, Event::State(_) | Event::Log(_))
+            if matches!(event, Event::State(_) | Event::Log(_) | Event::Blocks(_))
                 || (matches!(event, Event::Status(_)) && subscribed.load(Ordering::Relaxed))
             {
                 let _ = publish.send(event);
@@ -153,7 +153,9 @@ pub fn start(
         let handle = handle.with_frame_sink(move |socket| _route.offer(socket));
         let backend = Backend::start(handle);
         backend.save_when_idle(Duration::from_millis(1500));
-        let mut error = None;
+        let mut error = backend
+            .dispatch("watch_blocks", json!({"on":crate::block_run::shown()}))
+            .err();
         let mut copied = None;
         let mut can_paste = false;
         let mut device = None;
@@ -209,6 +211,7 @@ pub fn start(
                     Event::State(json) => serde_json::from_str(&json),
                     Event::Status(json) => serde_json::from_str(&json).map(Message::Status),
                     Event::Log(json) => serde_json::from_str(&json).map(Message::Log),
+                    Event::Blocks(json) => serde_json::from_str(&json).map(Message::Blocks),
                     _ => continue,
                 };
                 match decoded {

@@ -17,6 +17,7 @@ mod lower;
 mod ops;
 mod program;
 mod stores;
+mod trace;
 mod variables;
 
 pub use effect::Effect;
@@ -27,4 +28,5 @@ pub use exec::{
 pub use program::{
     Action, Entry, LoopKind, Program, ShowElement, Step, Trigger, compile, temp_index, temp_var,
 };
+pub use trace::{BlockFailure, BlockReport};
 pub use variables::{ActorVariables, VariableSnapshot, VariableValues, Variables};

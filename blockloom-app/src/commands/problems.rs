@@ -2,14 +2,17 @@
 //! somebody later, gathered from the checks that already exist.
 
 use super::{lock, plugins};
-use crate::state::SharedState;
+use crate::state::{BlockRun, SharedState};
 use blockloom_core::pipeline;
+use blockloom_core::project::Project;
 use blockloom_plugin_host::imports::{self, ImportState};
 use serde::Serialize;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct Problem {
-    /// `plugins`, `scripts`, `imports`, `assets`, `project` or `screens`.
+    /// `plugins`, `scripts`, `blocks`, `imports`, `assets`, `project` or
+    /// `screens`.
     pub source: &'static str,
     /// `error` stops Play or Build, `warning` doesn't.
     pub severity: &'static str,
@@ -17,6 +20,15 @@ pub(crate) struct Problem {
     /// A project file the problem is about, for "open" or "reimport".
     pub path: Option<String>,
     pub line: Option<u32>,
+    /// The block it is about, for "show block".
+    pub block: Option<BlockAt>,
+}
+
+/// A block on an actor's canvas.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(crate) struct BlockAt {
+    pub actor: String,
+    pub id: String,
 }
 
 impl Problem {
@@ -27,6 +39,7 @@ impl Problem {
             message,
             path: None,
             line: None,
+            block: None,
         }
     }
     pub(super) fn at(mut self, path: &str, line: Option<u32>) -> Self {
@@ -77,6 +90,7 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             );
         }
     }
+    out.extend(failed_blocks(&s.block_run, project));
     for import in imports::status(&open.dir) {
         let why = match &import.state {
             ImportState::Fresh => continue,
@@ -154,6 +168,35 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
     }
     out.sort_by_key(|p| p.severity != "error");
     Ok(out)
+}
+
+/// Blocks that failed in the last run, in actor order. One that has been
+/// deleted since is no longer a problem.
+fn failed_blocks(run: &BlockRun, project: &Project) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for actor in &project.actors {
+        let Some(failed) = run.failed.get(&actor.id) else {
+            continue;
+        };
+        let program = blockloom_core::vm::compile(&actor.graph);
+        let on_canvas: HashSet<&str> = program.sources.iter().flatten().map(|id| &**id).collect();
+        for (id, message) in failed
+            .iter()
+            .filter(|(id, _)| on_canvas.contains(id.as_str()))
+        {
+            let mut problem = Problem::new(
+                "blocks",
+                "warning",
+                format!("{}: a block failed in the last run: {message}", actor.name),
+            );
+            problem.block = Some(BlockAt {
+                actor: actor.id.clone(),
+                id: id.clone(),
+            });
+            out.push(problem);
+        }
+    }
+    out
 }
 
 fn first_line(text: &str) -> &str {

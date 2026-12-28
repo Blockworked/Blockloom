@@ -11,6 +11,7 @@ pub enum Message {
     Patch(Patch),
     Log(Log),
     Status(Value),
+    Blocks(Value),
 }
 
 #[derive(Deserialize)]
@@ -50,6 +51,7 @@ pub struct Dirty {
     pub game: bool,
     pub log: bool,
     pub status: bool,
+    pub blocks: bool,
 }
 
 impl Dirty {
@@ -62,6 +64,7 @@ impl Dirty {
             game: true,
             log: true,
             status: true,
+            blocks: true,
         }
     }
 
@@ -75,6 +78,11 @@ impl Dirty {
             Message::Status(status) => {
                 state["status"] = status;
                 self.status = true;
+                return;
+            }
+            Message::Blocks(run) => {
+                state["block_run"] = run;
+                self.blocks = true;
                 return;
             }
             Message::Log(log) => {

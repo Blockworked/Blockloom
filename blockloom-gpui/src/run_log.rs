@@ -144,6 +144,15 @@ impl Editor {
         });
     }
 
+    /// Opens the log on what went wrong.
+    pub(super) fn show_errors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_output(window, cx);
+        self.ensure_log(window, cx).update(cx, |log, cx| {
+            log.lines.filter = Filter::Errors;
+            log.refilter(cx);
+        });
+    }
+
     pub(super) fn run_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_output(window, cx);
         self.request("run_tests", serde_json::json!({}), cx);

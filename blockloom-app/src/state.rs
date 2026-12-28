@@ -4,6 +4,7 @@ use blockloom_core::library::ProjectEntry;
 use blockloom_core::project::Project;
 use blockloom_core::sync::LockInfo;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -120,6 +121,11 @@ pub(crate) struct AppState {
     pub(crate) paused: bool,
     /// The last status the runtime reported.
     pub(crate) status: Option<blockloom_protocol::Status>,
+    /// Whether the editor shows what a run's blocks are doing.
+    pub(crate) watch_blocks: bool,
+    pub(crate) block_run: BlockRun,
+    /// What the window was last sent of [`Self::block_view`].
+    pub(crate) block_run_sent: Option<BlockRun>,
     pub(crate) lan_session: Option<blockloom_protocol::LanSessionStatus>,
     pub(crate) workbench_status: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
     pub(crate) workbench_rehearsal: Option<Vec<blockloom_protocol::EncounterTraceEntry>>,
@@ -167,6 +173,31 @@ pub(crate) struct AppState {
     pub(crate) save_delay: Option<std::time::Duration>,
 }
 
+/// What a run's blocks are doing, by authored block id.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub(crate) struct BlockRun {
+    /// The actor whose canvas `running` and `waiting` are about.
+    pub(crate) actor: Option<String>,
+    pub(crate) running: Vec<String>,
+    pub(crate) waiting: Vec<String>,
+    /// Each block that failed since Play and its last message, by actor.
+    pub(crate) failed: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl BlockRun {
+    pub(crate) fn take_report(&mut self, report: blockloom_core::vm::BlockReport) {
+        self.actor = report.actor;
+        self.running = report.running;
+        self.waiting = report.waiting;
+        for failure in report.failed {
+            self.failed
+                .entry(failure.actor)
+                .or_default()
+                .insert(failure.block, failure.message);
+        }
+    }
+}
+
 /// One pick of the Tiles tool. `serial` counts picks, so picking the same
 /// tile twice still reads as news.
 #[derive(Serialize, Clone)]
@@ -177,6 +208,36 @@ pub(crate) struct PickedTile {
 }
 
 impl AppState {
+    /// What the canvas shows of the run, or `None` when it isn't followed.
+    /// Failures outlast a run, to be fixed; where strands stand doesn't.
+    pub(crate) fn block_view(&self) -> Option<BlockRun> {
+        (self.watch_blocks && self.open.is_some()).then(|| match self.running {
+            true => self.block_run.clone(),
+            false => BlockRun {
+                failed: self.block_run.failed.clone(),
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Tells the world which canvas is on show, if that moved since it was
+    /// last told.
+    pub(crate) fn send_block_watch(&mut self) {
+        let watch = blockloom_protocol::BlockWatch {
+            on: self.watch_blocks,
+            actor: self.actor_id().filter(|_| self.watch_blocks),
+        };
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.watching != watch
+        {
+            // A link that is gone is found out by whoever needs an answer.
+            runtime.send(&blockloom_protocol::EditorMessage::WatchBlocks(
+                watch.clone(),
+            ));
+            runtime.watching = watch;
+        }
+    }
+
     pub(crate) fn project(&self) -> Option<&Project> {
         self.open.as_ref().map(|open| &open.project)
     }
@@ -409,6 +470,8 @@ pub(crate) struct StateDto {
     pub(crate) running: bool,
     pub(crate) paused: bool,
     pub(crate) status: Option<blockloom_protocol::Status>,
+    /// What the run's blocks are doing, while the editor shows that.
+    pub(crate) block_run: Option<BlockRun>,
     pub(crate) lan_session: Option<blockloom_protocol::LanSessionStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) workbench_status: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
@@ -571,6 +634,7 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
         running: s.running,
         paused: s.paused,
         status: s.status.clone(),
+        block_run: s.block_view(),
         log: s.log.clone(),
         log_total: s.log_total,
         runtime_available: s.embedded.is_some() || blockloom_protocol::runtime_path().exists(),
