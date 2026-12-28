@@ -758,12 +758,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   revision (`plugins::reload(s, true)`), so an attached copy's live reload
   also reloads its active plugins.
 - **Editor modules**: the package reader retains legacy module declarations for compatibility. GPUI does not execute those modules.
-- **Plugin code on Android**: Android loads only portable (wasmi) modules, like
-  the browser (`loads_native_libraries` is false for both). The runtime `.so` is
-  built with `--features plugins`, the plugin host skips `ureq` there, builds
-  ship plugins in the APK's assets (the same `game/plugins/<id>/` layout) and
-  `android.rs` points the host's file reader at the APK. Compile-checked for
-  `aarch64-linux-android`; never run on a device.
+- **Plugin code on Android**. The stock player loads portable modules
+  through wasmi. The host reads the shipped files from the APK's assets
+  and never loads a plugin's standalone native library. Engine plugins
+  compile into a [custom player](../android-play.md#build-a-custom-player).
+  To test portable calls and events on a device, pass `--tally` and
+  `--device` to `scripts/test-android-export.py`.
 - **Host services** (`blockloom-plugin-host/src/services.rs`): a module's
   `host.call` reaches one `HostServices` hub, named `area.verb`: `host.version`,
   `rng.*` (hashes of `{seed, index}`, so a replay matches), `storage.*`,
@@ -908,15 +908,19 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   embedded world (on Linux drawing into the Game view, see Game view), and refuses Play until it is built and whenever a package or the editor/engine changed since (`bin/plugins.json` stamps each plugin's content hash plus the engine source or kit identity). A package not installed from a `path:` folder must be in the `TrustLedger` at its hash before it builds (`project_runtime::needs_trust`, granted explicitly by the Plugins panel's Engine plugins section; the snapshot's `plugins.engine` also carries the selected kit kind, version, rustc or the missing/incompatible reason). One runtime build job runs at a time (`start_build_project_runtime`, `project_runtime_build_status`, `cancel_build_project_runtime`; `build_project_runtime` waits on it), reports the current step and compiler detail, keeps its first error, and only publishes if the same project, plugin set and engine identity are still current. A desktop build for this machine ships the
   built project runtime as its player (`BuildRequest::engine_player`; an
   adapter package ships only its manifest and schemas, its crate being linked
-  in). A web or Android build compiles the same generated crate's `lib.rs`
-  for that target (`project_runtime::build_for`, `--no-default-features
-  --features portable`, which is the runtime's `plugins` plus `embedder`; the
-  engine has no default features so plugin crates don't unify desktop in):
-  wasm-bindgen output whose `register_engine_modules` the page calls before
-  `start_game`, or a `.so` whose `android_main` adds the modules first. It
-  lands in `.blockloom/runtime/bin/<triple>/`, stamped like the desktop one,
-  and needs the engine source tree (an install's kit links desktop only). The
-  engine is a source tree (`BLOCKLOOM_ENGINE_SOURCE`, else the one the editor
+  in). For web and Android, `project_runtime::build_for` compiles the generated
+  crate's `lib.rs` with `--no-default-features --features portable`. This
+  enables `plugins`, `xr` and `embedder`. Android multiplayer adds
+  `blockloom-engine/multiplayer`. The web page calls `register_engine_modules`
+  before `start_game`. On Android, `android_main` adds the modules first.
+  Both targets write the player and a build stamp to
+  `.blockloom/runtime/bin/<triple>/`. The stamp includes the features,
+  NDK environment and native linker options.
+  Web builds with engine plugins require a source checkout. Android can
+  also build from an installed kit. Cargo runs offline against the kit's
+  vendor directory and caches build files in the user's data folder under
+  `blockloom/engine-build/<version-hash>/android-target/`.
+  The engine is a source tree (`BLOCKLOOM_ENGINE_SOURCE`, else the one the editor
   was built from) or, in an install, the engine kit beside the editor
   (`engine/`, `BLOCKLOOM_ENGINE_KIT`), written by `engine-kit out=...`
   (`package-release.py` runs it; `engine_kit.rs`): tracked sources and
@@ -925,8 +929,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   plugins and the rustc flags Cargo used for them (`kit.json`). When Cargo
   records a metadata path and also produces its matching `.rlib`, the kit
   records the library and drops the duplicate `.rmeta` file. Cargo's
-  target can't move (its fingerprints hold absolute paths), so an install
-  never runs Cargo: each plugin crate is one rustc run against the kit's
+  fingerprints hold absolute paths. For a desktop build from an installed
+  kit, each plugin crate is one rustc run against the kit's
   rlibs (its `Cargo.toml` read for name, edition and dependencies, which
   must be crates the kit has or the project's other plugins, no build script)
   and the runtime one more, in `<data dir>/blockloom/engine-build/`, with the install's `tools/rust`
