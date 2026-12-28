@@ -25,7 +25,8 @@ jobs:
   packages:
     name: Package editor and Hub
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 60
+    # The engine kit compiles a second native runtime before the archives are written.
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash

@@ -8,6 +8,7 @@
 use crate::project_runtime::{self, EngineCrate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -70,7 +71,9 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
             }
         }
     }
-    let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let mut cargo = blockloom_core::process::background_command(
+        std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+    );
     cargo
         .current_dir(&dir)
         .args(["build", "-v", "--offline", "--message-format=json"])
@@ -87,10 +90,11 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
         .output()
         .map_err(|e| format!("Couldn't run cargo: {e}"))?;
     let log = String::from_utf8_lossy(&output.stderr);
+    let messages = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
-        return Err(tail(&log));
+        return Err(cargo_failure(&messages, &log));
     }
-    let versions = versions(&String::from_utf8_lossy(&output.stdout));
+    let versions = versions(&messages);
     let mut lib = None;
     let mut bin = None;
     let mut externs: BTreeMap<String, Vec<Extern>> = BTreeMap::new();
@@ -192,10 +196,9 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     for (engine_crate, manifest) in in_build_order(crates)? {
         blockloom_core::build_control::step(&format!("Compiling {}", engine_crate.plugin))?;
         let tag = &engine_crate.hash[..engine_crate.hash.len().min(16)];
-        let mut command = Command::new(&rustc);
+        let (mut command, _flags) = kit_compiler(&rustc, build, &lib_args)?;
         command
             .current_dir(&engine_crate.dir)
-            .args(&lib_args)
             .arg("--crate-name")
             .arg(&engine_crate.lib)
             .arg(format!("--edition={}", manifest.edition))
@@ -246,10 +249,9 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     blockloom_core::files::write_atomic(&main, project_runtime::main_source(crates).as_bytes())
         .map_err(|e| e.to_string())?;
     let binary = build.join(blockloom_protocol::RUNTIME_BINARY);
-    let mut command = Command::new(&rustc);
+    let (mut command, _flags) = kit_compiler(&rustc, build, &expand(&kit.bin_args))?;
     command
         .current_dir(build)
-        .args(expand(&kit.bin_args))
         .args(["--crate-name", "blockloom_runtime", "--edition=2024"])
         .arg(&main)
         .args(["--crate-type", "bin", "--emit=link", "-o"])
@@ -267,6 +269,38 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     }
     run(&mut command, "the runtime")?;
     Ok(binary)
+}
+
+// Cargo can pass hundreds of dependency paths, well beyond CreateProcess's limit.
+fn kit_compiler(
+    rustc: &Path,
+    build: &Path,
+    args: &[String],
+) -> Result<(Command, tempfile::TempPath), String> {
+    let mut command = blockloom_core::process::background_command(rustc);
+    if cfg!(all(target_env = "msvc", target_arch = "x86_64"))
+        && let Some(linker) = std::env::var_os("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
+    {
+        command
+            .arg("-C")
+            .arg(format!("linker={}", linker.to_string_lossy()));
+    }
+    if args.iter().any(|s| s.contains(['\r', '\n'])) {
+        return Err(
+            "Line break in compiler options: use an engine path without line breaks".into(),
+        );
+    }
+    let mut flags = tempfile::NamedTempFile::new_in(build)
+        .map_err(|e| format!("Cannot create the engine compiler options: {e}"))?;
+    flags
+        .write_all(args.join("\n").as_bytes())
+        .map_err(|e| format!("Cannot write the engine compiler options: {e}"))?;
+    let path = flags.into_temp_path();
+    let absolute = std::path::absolute(&path).map_err(|e| e.to_string())?;
+    let mut argument = std::ffi::OsString::from("@");
+    argument.push(absolute);
+    command.arg(argument);
+    Ok((command, path))
 }
 
 /// Each plugin after the plugins whose crates it uses.
@@ -330,6 +364,32 @@ pub fn check_rustc(root: &Path, kit: &Kit) -> Result<(), String> {
 fn tail(log: &str) -> String {
     let lines: Vec<_> = log.lines().rev().take(40).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
+// Cargo puts rustc's diagnostics on stdout alongside the artifact metadata.
+fn cargo_failure(messages: &str, log: &str) -> String {
+    let mut errors = Vec::new();
+    for line in messages.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let detail = &event["message"];
+        if event["reason"] == "compiler-message"
+            && detail["level"] == "error"
+            && let Some(error) = detail["rendered"]
+                .as_str()
+                .or_else(|| detail["message"].as_str())
+        {
+            errors.push(error.trim_end().to_owned());
+        }
+    }
+    let context = log
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Running `"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    errors.push(tail(&context));
+    errors.join("\n")
 }
 
 /// The install's rustc, else the kit's toolchain through rustup, held to the
@@ -439,7 +499,12 @@ fn lib_file(versions: &HashMap<String, String>, lib: &str) -> Option<String> {
 }
 
 fn hide_root(text: &str, root: &Path) -> String {
-    text.replace(&*root.to_string_lossy(), ROOT)
+    let root = root.to_string_lossy();
+    let text = text.replace(&*root, ROOT);
+    if let Some(drive) = root.strip_prefix(r"\\?\") {
+        return text.replace(drive, ROOT);
+    }
+    text
 }
 
 fn value_of<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
@@ -511,12 +576,16 @@ fn clean(words: &[String], keep_externs: bool, root: &Path) -> Vec<String> {
 }
 
 fn per_build(codegen: &str) -> bool {
+    // The release runner's Visual Studio installation is private to that machine.
+    if codegen.starts_with("linker=") && codegen.ends_with(r"\link.exe") {
+        return true;
+    }
     ["incremental=", "metadata=", "extra-filename="]
         .iter()
         .any(|p| codegen.starts_with(p))
 }
 
-/// Splits a command as Cargo prints it (shell-quoted for this platform).
+/// Cargo uses shell quotes in verbose logs, including for MSVC paths.
 fn split_words(line: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -524,7 +593,7 @@ fn split_words(line: &str) -> Vec<String> {
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\'' if !cfg!(windows) => {
+            '\'' => {
                 started = true;
                 for c in chars.by_ref() {
                     if c == '\'' {
@@ -545,7 +614,7 @@ fn split_words(line: &str) -> Vec<String> {
                     }
                 }
             }
-            '\\' if !cfg!(windows) => {
+            '\\' if !cfg!(windows) || chars.peek() == Some(&'\'') => {
                 started = true;
                 word.extend(chars.next());
             }
@@ -983,6 +1052,68 @@ dormant = []
                 "it's"
             ]
         );
+    }
+
+    #[test]
+    fn msvc_kit_paths_move_without_the_build_machines_linker() {
+        let root = Path::new(r"\\?\D:\a\_temp\bABCDEFGH\e\engine");
+        let command = r"rustc.exe --crate-name blockloom_runtime -C 'linker=C:\Program Files\Microsoft Visual Studio\bin\link.exe' -L 'dependency=\\?\D:\a\_temp\bABCDEFGH\e\engine\target\out' --extern 'ab=D:\a\_temp\bABCDEFGH\e\engine\target\out\libab.rlib'";
+        let words = split_words(command);
+        assert_eq!(value_of(&words, "--crate-name"), Some("blockloom_runtime"));
+        assert_eq!(
+            clean(&words, true, root),
+            [
+                "-L",
+                r"dependency={kit}\target\out",
+                "--extern",
+                r"ab={kit}\target\out\libab.rlib"
+            ]
+        );
+    }
+
+    #[test]
+    fn kit_failure_shows_compiler_and_linker_diagnostics() {
+        let messages = r#"{"reason":"compiler-artifact","message":"noise"}
+{"reason":"compiler-message","message":{"level":"warning","message":"unrelated"}}
+{"reason":"compiler-message","message":{"level":"error","rendered":"error: linking failed\nnote: missing file\n"}}
+{"reason":"compiler-message","message":{"level":"error","message":"output path too long"}}"#;
+        let result = cargo_failure(messages, "   Running `compiler`\nerror: could not compile");
+        assert_eq!(
+            result,
+            "error: linking failed\nnote: missing file\noutput path too long\nerror: could not compile"
+        );
+        assert_eq!(cargo_failure("", "manifest missing"), "manifest missing");
+    }
+
+    #[test]
+    fn rustc_reads_long_dependency_lists_from_a_private_argument_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let build = temp.path().join("with spaces");
+        std::fs::create_dir(&build).unwrap();
+        let mut args = vec!["--cfg".into(), "feature=\"marker\"".into()];
+        for i in 0..1200 {
+            args.extend(["-L".into(), format!("dependency=path with spaces/{i}/out")]);
+        }
+        assert!(args.join(" ").len() > 32767);
+        let (mut command, flags) = kit_compiler(Path::new("rustc"), &build, &args).unwrap();
+        let src = temp.path().join("lib.rs");
+        std::fs::write(
+            &src,
+            r#"#[cfg(not(feature="marker"))] compile_error!("missing option");"#,
+        )
+        .unwrap();
+        let out = build.join("marker.rlib");
+        command
+            .current_dir(temp.path())
+            .arg(src)
+            .args(["--crate-type", "rlib", "-o"])
+            .arg(&out);
+        run(&mut command, "marker").unwrap();
+        assert!(out.is_file());
+        let file = flags.to_path_buf();
+        drop(flags);
+        assert!(!file.exists());
+        assert!(kit_compiler(Path::new("rustc"), &build, &["bad\noption".into()]).is_err());
     }
 
     #[test]

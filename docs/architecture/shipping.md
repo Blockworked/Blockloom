@@ -117,6 +117,10 @@ all:
 Component jobs transfer binaries and players to a clean packaging checkout.
 Before creating the engine kit, `package-release.py` prepares the pinned
 patches in that checkout so Cargo can vendor the staged engine sources.
+On Windows, set `RUNNER_TEMP` to a short writable path for local packaging.
+The packaging job uses the runner's short scratch directory to leave space
+for long Rust object names. Installed kits pass dependency paths to rustc in
+a temporary argument file and use the local linker.
 The packager clamps file timestamps to the ZIP date range so bundled tools
 with dates before 1980 can ship without changing the source files.
 When the editor ZIP reaches [GitHub's 2 GiB asset limit](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases),

@@ -297,7 +297,9 @@ pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
     if patched.is_dir() {
         copy_keeping_times(&patched, &src.join(".patched-deps"))?;
     }
-    let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let mut cargo = blockloom_core::process::background_command(
+        std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+    );
     let vendored = cargo
         .current_dir(&src)
         .args(["vendor", "--versioned-dirs"])
@@ -308,11 +310,10 @@ pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
         return Err(String::from_utf8_lossy(&vendored.stderr).into_owned());
     }
     repair_vendored_libs(&src, &out.join("vendor"))?;
-    // Its printed config names the vendor folder absolutely; the kit moves.
-    let config = String::from_utf8_lossy(&vendored.stdout).replace(
-        &format!("{:?}", out.join("vendor").to_string_lossy()),
-        "\"vendor\"",
-    );
+    let config = vendor_config(
+        &String::from_utf8_lossy(&vendored.stdout),
+        Path::new("vendor"),
+    )?;
     let dot_cargo = out.join(".cargo");
     std::fs::create_dir_all(&dot_cargo).map_err(|e| e.to_string())?;
     std::fs::write(dot_cargo.join("config.toml"), config).map_err(|e| e.to_string())?;
@@ -335,15 +336,30 @@ pub fn make_kit(source: &Path, out: &Path) -> Result<Value, String> {
     }))
 }
 
+// Cargo prints forward slashes on Windows. Rewrite just the TOML field when moving a kit.
+fn vendor_config(config: &str, path: &Path) -> Result<String, String> {
+    let mut config: toml::Table = toml::from_str(config)
+        .map_err(|e| format!("Invalid engine dependency settings ({e}): rebuild the engine kit"))?;
+    let directory = config
+        .get_mut("source")
+        .and_then(|s| s.get_mut("vendored-sources"))
+        .and_then(|s| s.get_mut("directory"))
+        .ok_or("Missing vendor directory in Cargo settings: rebuild the engine kit")?;
+    *directory = toml::Value::String(path.to_string_lossy().into_owned());
+    toml::to_string(&config).map_err(|e| e.to_string())
+}
+
 /// `cargo vendor` keeps only a git crate's own folder, so one whose library
 /// lives elsewhere in its repository (`path = "../../src/lib.rs"`, as Rapier's
 /// do) arrives with no library. Copies that source in and names it again.
 fn repair_vendored_libs(src: &Path, vendor: &Path) -> Result<(), String> {
-    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(src)
-        .args(["metadata", "--format-version", "1"])
-        .output()
-        .map_err(|e| format!("Couldn't run cargo metadata: {e}"))?;
+    let output = blockloom_core::process::background_command(
+        std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+    )
+    .current_dir(src)
+    .args(["metadata", "--format-version", "1"])
+    .output()
+    .map_err(|e| format!("Couldn't run cargo metadata: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
@@ -694,10 +710,10 @@ pub fn author_config(engine: &Engine) -> Result<String, String> {
     if engine.kit.is_some() {
         // The kit's vendored crates, named absolutely from here.
         let root = engine.src.parent().unwrap_or(&engine.src);
-        let kit = std::fs::read_to_string(root.join(".cargo/config.toml")).unwrap_or_default();
-        let vendor = format!("{:?}", root.join("vendor").to_string_lossy());
+        let kit = std::fs::read_to_string(root.join(".cargo/config.toml"))
+            .map_err(|e| format!("Missing engine dependencies ({e}): reinstall the engine kit"))?;
         out.push('\n');
-        out.push_str(&kit.replace("\"vendor\"", &vendor));
+        out.push_str(&vendor_config(&kit, &root.join("vendor"))?);
         out.push_str("\n[net]\noffline = true\n");
     }
     Ok(out)
@@ -806,11 +822,10 @@ pub fn build_for(
     // Web artifacts keep their own target, as `just web-player` does.
     let target = if let Some(kit) = &engine.kit {
         let vendor = kit.join("vendor");
-        let config = std::fs::read_to_string(kit.join(".cargo/config.toml"))
-            .map_err(|e| {
-                format!("Missing Android build dependencies ({e}): reinstall the engine kit")
-            })?
-            .replace("\"vendor\"", &format!("{:?}", vendor.to_string_lossy()));
+        let config = std::fs::read_to_string(kit.join(".cargo/config.toml")).map_err(|e| {
+            format!("Missing Android build dependencies ({e}): reinstall the engine kit")
+        })?;
+        let config = vendor_config(&config, &vendor)?;
         let dot = dir.join(".cargo");
         std::fs::create_dir_all(&dot).map_err(|e| e.to_string())?;
         blockloom_core::files::write_atomic(&dot.join("config.toml"), config.as_bytes())
@@ -942,6 +957,33 @@ fn compile(engine: &Engine, crates: &[EngineCrate]) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_windows_kit_relocates_cargo_sources_for_android() {
+        let config = r#"[source.crates-io]
+replace-with = "vendored-sources"
+[source.vendored-sources]
+directory = "D:/a/_temp/build/engine/vendor"
+[source.other]
+branch = "vendor"
+git = "https://example.org/engine""#;
+        let packed = vendor_config(config, Path::new("vendor")).unwrap();
+        assert!(!packed.contains("_temp"));
+        let directory = r"C:\My Games\Blockloom\engine\vendor";
+        let installed = vendor_config(&packed, Path::new(directory)).unwrap();
+        let parsed: toml::Value = toml::from_str(&installed).unwrap();
+        let source = &parsed["source"];
+        assert_eq!(
+            source["vendored-sources"]["directory"].as_str(),
+            Some(directory)
+        );
+        assert_eq!(source["other"]["branch"].as_str(), Some("vendor"));
+        assert_eq!(
+            source["crates-io"]["replace-with"].as_str(),
+            Some("vendored-sources")
+        );
+        assert!(vendor_config("[source]", Path::new("vendor")).is_err());
+    }
 
     fn patched_path(manifest: &str) -> String {
         let table: toml::Value = toml::from_str(manifest).unwrap();

@@ -28,6 +28,20 @@ android = load("android-players")
 
 
 class PackageTests(unittest.TestCase):
+    def test_windows_staging_keeps_long_rust_object_names_under_max_path(self):
+        with tempfile.TemporaryDirectory() as runner, \
+                patch.object(packaging, "_is_windows", return_value=True), \
+                patch.dict(os.environ, {"RUNNER_TEMP": runner}):
+            with packaging.package_scratch() as scratch:
+                root = Path(scratch)
+                self.assertEqual(root.parent.resolve(), Path(runner).resolve())
+                package = "wasmtime-internal-versioned-export-macros"
+                name = package.replace("-", "_")
+                obj = f"{name}-{'a' * 16}.{name}.{'b' * 16}-cgu.0.rcgu.o"
+                target = Path(r"D:\a\_temp") / root.name / "e/engine/target/release/build"
+                self.assertLess(len(str(target / package / ("a" * 16) / "out" / obj)), 260)
+            self.assertFalse(root.exists())
+
     def test_packaging_prepares_patches_before_invoking_the_engine_kit(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(packaging.subprocess, "check_call") as run, \

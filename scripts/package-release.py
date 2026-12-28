@@ -324,6 +324,13 @@ def build_engine_kit(directory):
     subprocess.check_call([str(shell), "--no-state", "--eval", "engine-kit " + json.dumps(args)])
 
 
+def package_scratch():
+    # MSVC object names repeat the crate name. Leave room under MAX_PATH.
+    if _is_windows():
+        return tempfile.TemporaryDirectory(prefix="b", dir=os.environ.get("RUNNER_TEMP") or None)
+    return tempfile.TemporaryDirectory(prefix="blockloom-package-")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
@@ -338,8 +345,8 @@ def main():
         raise ValueError("Release tag must match the editor package version")
     args.output.mkdir(parents=True, exist_ok=True)
     target = hub.host_target()
-    with tempfile.TemporaryDirectory(prefix="blockloom-package-") as temporary:
-        directory = Path(temporary) / "editor"
+    with package_scratch() as temporary:
+        directory = Path(temporary) / "e"
         hub_install.stage(Path("target/release"), directory, build_output=True)
         for helper in ("play-internal.py", "android-export.py"):
             shutil.copy2(Path("scripts") / helper, directory)
