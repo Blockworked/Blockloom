@@ -125,6 +125,8 @@ strip = "symbols"
 # Generated from pinned release archives and patches/ by
 # `just prepare-patched-deps`. See patches/README.md for the Mali workarounds.
 [patch.crates-io]
+# Resolve gpui-icons against the same GPUI release as Blockstitch.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
 accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", rev = "78d9b15662b648ad8a43a26a16dc161698a96696" }
 # Engine-tier plugins name the facade by version; it is always this tree's.
 blockloom-engine = { path = "blockloom-engine" }

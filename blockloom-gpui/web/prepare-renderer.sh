@@ -2,7 +2,7 @@
 # Patch a private copy of the pinned renderer, never Cargo's shared checkout.
 set -euo pipefail
 cd "$(dirname "$0")"
-rev=$(sed -n 's/^gpui = .*rev = "\([a-f0-9]*\)".*/\1/p' Cargo.toml)
+rev=$(sed -n 's/^gpui = .*rev = "\([a-f0-9]*\)".*/\1/p' Cargo.toml | sort -u)
 [[ ${#rev} == 40 ]]
 url=https://github.com/zed-industries/gpui
 root=.patched-deps
