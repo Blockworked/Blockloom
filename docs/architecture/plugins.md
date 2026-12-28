@@ -1286,6 +1286,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   they changed, and a run's end clears buffers. The SDK's `gpu` module builds the
   effects. Tests: `cargo test -p blockloom-plugin-gpu --features engine --
   --include-ignored` with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
+  The VOXEL mesh kernel builds the four corners from two axis vectors.
+  This keeps indexed component writes out of local arrays on DirectX FXC.
   Not offered: textures, push constants, indirect dispatch, WESL imports.
 - **Reload and isolation**: a changed loadout reaches the running world as
   `WorldPlugins::reload`: a portable module answers `world.save`, is replaced
