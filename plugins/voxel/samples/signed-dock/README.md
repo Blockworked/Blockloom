@@ -29,6 +29,22 @@ Use `--simulation 1 --detail 3 --far 6` to set the three
 explicitly. The dock is only 256 cells wide. Its edited sections always
 keep full geometry, even at the maximum `--far 256`.
 
+## Test an installed desktop kit
+
+Use a folder containing `editor/blockloom-shell`, its runtime and
+plugin worker, `editor/engine/stock` and the sealed `adapter` directory.
+On Windows the three applications have the usual `.exe` extension.
+Run `python3 desktop_smoke.py /path/to/kit` to create a temporary
+five-body walker project and start its export twice on loopback.
+Add `--play` to start the first run with the shell's Play command.
+
+The first run builds the walker and takes its seat. The second must
+see the chassis before adding a wall. The check fails if a process
+misses a lease, a motor is still powered in the checkpoint, or the
+saved cells differ. It verifies the export against the project and
+the packaged binary against the installed player. It needs no keyboard
+input and removes the temporary profile on exit.
+
 ## Check a build against the project
 
 Keep the complete project folder, including the sealed local plugin

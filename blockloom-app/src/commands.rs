@@ -3794,7 +3794,13 @@ pub(crate) fn prepare_build_game(
     {
         if !target.is_web() && !target.is_android() {
             return Err(format!(
-                "This project's engine plugins build for this computer, the web and Android, so it can't be built for {} yet",
+                "Engine plugins require a matching desktop player: open this project in Blockloom on {} and build it there",
+                target.label
+            ));
+        }
+        if target.is_android() && crate::project_runtime::engine_source().is_none() {
+            return Err(format!(
+                "Engine plugins for {} need the engine source: set BLOCKLOOM_ENGINE_SOURCE to the matching Blockloom checkout and restart the editor",
                 target.label
             ));
         }
