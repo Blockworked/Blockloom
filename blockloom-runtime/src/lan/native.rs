@@ -6,6 +6,7 @@ pub(crate) use regions::sync_apply_calls;
 
 use super::*;
 use crate::engine::{ActorId, Dimension, PhysicsPose};
+use crate::server::roster::LiveColor;
 use bevy::prelude::*;
 use blockloom_net::ServerOptions;
 use blockloom_net::announce::{Announcer, Heard, Listener};
@@ -703,7 +704,12 @@ fn apply_seat_input(
     }
 }
 
-fn keep_effects(mut e: NonSendMut<Engine>, effects: Res<crate::engine::PendingEffects>) {
+fn keep_effects(
+    mut commands: Commands,
+    mut e: NonSendMut<Engine>,
+    effects: Res<crate::engine::PendingEffects>,
+) {
+    use blockloom_core::vm::Effect;
     if !e.lan.settings.enabled || !e.running || e.scene_start_pending {
         return;
     }
@@ -711,6 +717,24 @@ fn keep_effects(mut e: NonSendMut<Engine>, effects: Res<crate::engine::PendingEf
     e.lan.interface.scene(&e.project.active_scene);
     for effect in &effects.0 {
         e.lan.interface.remember(effect);
+        if !e.paused {
+            match effect {
+                Effect::SetColor { actor, color } => {
+                    if let Some(&entity) = e.entities.get(actor) {
+                        commands.entity(entity).insert(LiveColor::parse(color));
+                    }
+                }
+                Effect::AttachComponent { actor, component }
+                | Effect::DetachComponent { actor, component }
+                    if matches!(component.as_str(), "Look" | "Material") =>
+                {
+                    if let Some(&entity) = e.entities.get(actor) {
+                        commands.entity(entity).remove::<LiveColor>();
+                    }
+                }
+                _ => {}
+            }
+        }
         if e.lan.host.is_some() && crate::server::for_guests(effect) {
             e.lan.effects.push(effect.clone());
         }
@@ -941,6 +965,7 @@ fn capture(
         &Visibility,
         Option<&bevy_rapier2d::prelude::Velocity>,
         Option<&bevy_rapier3d::prelude::Velocity>,
+        Option<&LiveColor>,
     )>,
 ) {
     if !e.running {
@@ -1023,7 +1048,7 @@ fn capture(
         ..Default::default()
     };
     let dt = time.timestep().as_secs_f32();
-    for (entity, reset, id, t, pose, visible, v2, v3) in &actors {
+    for (entity, reset, id, t, pose, visible, v2, v3, tint) in &actors {
         let Some(actor) = e.actor(&id.0) else {
             continue;
         };
@@ -1064,14 +1089,17 @@ fn capture(
         if e.paused || reset_tick == state.tick {
             data[10..].fill(0.);
         }
-        let appearance = serde_json::to_vec(&serde_json::json!({
+        let mut presentation = serde_json::json!({
             "name": actor.name, "visual": actor.visual(), "parent": e.parents.get(&id.0),
             "created": e.spawned.contains_key(&id.0) && !e.clones.contains_key(&id.0),
             "speech": e.speech.get(&id.0),
             "controller": blockloom_core::physics::controller::spec_of(&id.0).map(|s|s.enabled),
             "parts": crate::server::roster::parts(&e, &id.0),
-        }))
-        .expect("actor presentation serializes");
+        });
+        if let Some(tint) = tint {
+            presentation["tint"] = serde_json::json!(tint);
+        }
+        let appearance = serde_json::to_vec(&presentation).expect("actor presentation serializes");
         state.actors.insert(
             id.0.clone(),
             ActorState {

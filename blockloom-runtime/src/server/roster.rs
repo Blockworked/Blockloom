@@ -1,5 +1,7 @@
 //! Bring a guest's local scene up to the last complete host snapshot.
 use super::{Effect, Engine};
+use bevy::color::{ColorToPacked, Srgba};
+use bevy::prelude::{Component, Entity};
 use blockloom_core::physics::controller::{self, ControllerProperty};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -29,12 +31,28 @@ pub(crate) fn parts(engine: &Engine, actor: &str) -> u16 {
     })
 }
 
+/// Headless worlds have no materials. Keep just the last color on the entity.
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[component(storage = "SparseSet")]
+pub(crate) struct LiveColor([u8; 4]);
+
+impl LiveColor {
+    pub(crate) fn parse(color: &str) -> Self {
+        Self(crate::world::parse_color(color).to_srgba().to_u8_array())
+    }
+
+    pub(crate) fn rgba(self) -> Srgba {
+        Srgba::from_u8_array(self.0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Presentation {
     name: String,
     created: bool,
     parent: Option<String>,
     speech: Option<String>,
+    tint: Option<LiveColor>,
     controller: Option<bool>,
     parts: u16,
 }
@@ -71,6 +89,8 @@ fn structural_change(effect: &Effect) -> Option<&str> {
 struct Changes {
     structure: u64,
     speech: u64,
+    #[serde(default)]
+    tint: u64,
 }
 
 /// Reliable effects can overtake a snapshot waiting for acknowledgement.
@@ -85,10 +105,10 @@ pub(crate) struct RecentEffects {
 impl RecentEffects {
     pub(crate) fn remember(&mut self, tick: u64, effects: &[Effect]) {
         for effect in effects {
-            let (id, speech) = match effect {
-                Effect::Say { actor, .. } => (actor.as_str(), true),
+            let id = match effect {
+                Effect::Say { actor, .. } | Effect::SetColor { actor, .. } => actor.as_str(),
                 _ => match structural_change(effect) {
-                    Some(id) => (id, false),
+                    Some(id) => id,
                     None => continue,
                 },
             };
@@ -101,10 +121,10 @@ impl RecentEffects {
                 continue;
             }
             let changes = self.actors.entry(id.to_owned()).or_default();
-            let last = if speech {
-                &mut changes.speech
-            } else {
-                &mut changes.structure
+            let last = match effect {
+                Effect::Say { .. } => &mut changes.speech,
+                Effect::SetColor { .. } => &mut changes.tint,
+                _ => &mut changes.structure,
             };
             *last = (*last).max(tick);
         }
@@ -121,7 +141,10 @@ impl RecentEffects {
             if c.structure <= state.tick {
                 c.structure = 0;
             }
-            c.speech != 0 || c.structure != 0
+            if c.tint <= state.tick {
+                c.tint = 0;
+            }
+            c.speech != 0 || c.structure != 0 || c.tint != 0
         });
         if state.tick < self.wait_until {
             return Ok(None);
@@ -145,11 +168,25 @@ impl RecentEffects {
 }
 
 impl Roster {
-    pub(super) fn catch_up(&self, engine: &mut Engine, effects: &mut Vec<Effect>) {
+    pub(super) fn catch_up(
+        &self,
+        engine: &mut Engine,
+        effects: &mut Vec<Effect>,
+        color_of: impl Fn(Entity) -> Option<LiveColor>,
+    ) {
         if self.scene != engine.project.active_scene().name {
             return;
         }
         let present: HashSet<_> = self.actors.iter().map(|a| a.id.as_str()).collect();
+        let colors: HashMap<_, _> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::SetColor { actor, color } => {
+                    Some((actor.as_str(), LiveColor::parse(color)))
+                }
+                _ => None,
+            })
+            .collect();
         let mut pending: HashSet<_> = effects.iter().filter_map(structural_change).collect();
         pending.extend(
             self.newer
@@ -186,6 +223,19 @@ impl Roster {
                 && engine.speech.get(id) != live.speech.as_ref()
             {
                 engine.note_say(id, live.speech.as_deref().unwrap_or_default());
+            }
+            if let Some(tint) = live.tint
+                && self.newer.get(id).is_none_or(|c| c.tint == 0)
+                && colors
+                    .get(id.as_str())
+                    .copied()
+                    .or_else(|| color_of(engine.entities[id]))
+                    != Some(tint)
+            {
+                repairs.push(Effect::SetColor {
+                    actor: id.clone(),
+                    color: tint.rgba().to_hex(),
+                });
             }
             // Prediction must also ignore the disabled capsule of an empty seat.
             if let Some(enabled) = live.controller
@@ -245,8 +295,67 @@ impl Roster {
 #[cfg(all(test, feature = "multiplayer", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use bevy::prelude::Entity;
     use blockloom_net::game::{ActorState, Snapshot};
+
+    #[test]
+    fn color_repairs_wait_for_newer_writes_and_skip_unchanged_materials() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(receiver, blockloom_core::scene::Mode::ThreeD);
+        engine.entities.insert("floor".into(), Entity::PLACEHOLDER);
+        let mut state = Snapshot {
+            scene: engine.project.active_scene().name.clone(),
+            tick: 6,
+            ..Default::default()
+        };
+        state.actors.insert(
+            "floor".into(),
+            ActorState {
+                id: "floor".into(),
+                template: "floor".into(),
+                pose: [0.; 16],
+                visible: true,
+                reset_tick: 0,
+                appearance: serde_json::to_vec(&serde_json::json!({
+                    "name": "Floor", "created": false, "parts": 0, "tint": [1, 200, 30, 127]
+                }))
+                .unwrap(),
+            },
+        );
+        let mut recent = RecentEffects::default();
+        recent.remember(
+            7,
+            &[Effect::SetColor {
+                actor: "floor".into(),
+                color: "#0011FF".into(),
+            }],
+        );
+        let mut repairs = Vec::new();
+        recent
+            .read(&state)
+            .unwrap()
+            .unwrap()
+            .catch_up(&mut engine, &mut repairs, |_| None);
+        assert!(
+            repairs.is_empty(),
+            "a delayed snapshot cannot rewind a newer color"
+        );
+        state.tick = 8;
+        let ready = recent.read(&state).unwrap().unwrap();
+        ready.catch_up(&mut engine, &mut repairs, |_| None);
+        assert!(
+            matches!(repairs.as_slice(), [Effect::SetColor { actor, color }] if actor == "floor" && color == "#01C81E7F")
+        );
+        ready.catch_up(&mut engine, &mut repairs, |_| None);
+        assert_eq!(repairs.len(), 1, "a matching write is already queued");
+        repairs.clear();
+        ready.catch_up(&mut engine, &mut repairs, |_| {
+            Some(LiveColor::parse("#01c81e7f"))
+        });
+        assert!(
+            repairs.is_empty(),
+            "unchanged actors must keep their material"
+        );
+    }
 
     #[test]
     fn a_late_snapshot_respects_newer_speech_and_does_not_delete_new_actors() {
@@ -272,6 +381,7 @@ mod tests {
                         created: false,
                         parent: None,
                         speech: Some("Ready".into()),
+                        tint: None,
                         controller: None,
                         parts: 0,
                     })
@@ -303,7 +413,7 @@ mod tests {
                 .read(&state)
                 .unwrap()
                 .unwrap()
-                .catch_up(&mut engine, &mut repairs);
+                .catch_up(&mut engine, &mut repairs, |_| None);
             assert_eq!(engine.speech["Lobby"], "Playing");
             assert_eq!(engine.speech["Guide"], "Ready");
             assert!(repairs.is_empty());
@@ -313,7 +423,7 @@ mod tests {
             .read(&state)
             .unwrap()
             .unwrap()
-            .catch_up(&mut engine, &mut repairs);
+            .catch_up(&mut engine, &mut repairs, |_| None);
         assert_eq!(engine.speech["Lobby"], "Ready");
         assert!(matches!(repairs.as_slice(), [Effect::DeleteActor { actor }] if actor == "Coin"));
         assert!(recent.actors.is_empty());

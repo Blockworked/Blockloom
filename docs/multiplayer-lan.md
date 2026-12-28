@@ -276,7 +276,9 @@ At a settled fixed-step boundary the host captures scene epoch, logical step,
 game time in nanoseconds, pause state, dimension and live actors. Actors carry
 stable ids, clone template ids, settled translation/rotation/scale, linear and
 angular velocity, last reset tick, visibility, authored name/look and live
-parent id. Presentation metadata also records the runtime creation flag,
+parent id. A color set during play travels as four RGBA bytes, so a late
+joiner or spectator sees the current color without replaying earlier changes.
+Presentation metadata also records the runtime creation flag,
 speech, controller availability and a bit set for supported components. It
 travels as inert JSON inside a bounded binary frame.
 The host never sends script graphs, private variables, save data, plugin

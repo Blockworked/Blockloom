@@ -838,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn a_late_guest_recovers_created_actors_clones_parenting_and_speech() {
+    fn a_late_guest_recovers_created_actors_clones_parenting_color_and_speech() {
         use crate::engine::{ActorId, Engine};
         use blockloom_core::blocks::{Instruction, InstructionKind, Strand};
         use blockloom_core::project::{Actor, Project};
@@ -888,6 +888,9 @@ mod tests {
                 }),
                 Instruction::new(InstructionKind::AttachComponent {
                     component: "Emitter".into(),
+                }),
+                Instruction::new(InstructionKind::SetColor {
+                    color: Value::text("#19B46FAA"),
                 }),
                 Instruction::new(InstructionKind::Say {
                     text: Value::text("Ready"),
@@ -948,6 +951,12 @@ mod tests {
         let e = guest.world().non_send::<Engine>();
         assert_eq!(e.speech[&actor_id], "Ready");
         assert_eq!(e.speech[&root_id], "Playing");
+        assert_eq!(
+            guest
+                .world()
+                .get::<crate::server::roster::LiveColor>(e.entities[&actor_id]),
+            Some(&crate::server::roster::LiveColor::parse("#19B46FAA"))
+        );
         assert_eq!(e.parents[&actor_id], root_id);
         assert_eq!(e.spawned[&bonus].name, "Bonus");
         assert_eq!(

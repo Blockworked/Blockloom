@@ -18,6 +18,7 @@ struct View {
 #[derive(serde::Deserialize)]
 struct Appearance {
     visual: Option<Visual>,
+    tint: Option<crate::server::roster::LiveColor>,
 }
 
 /// The local game's plugins, hosted only to apply the host's synced regions.
@@ -285,9 +286,14 @@ fn receive(
         } else {
             let entity = commands.spawn_empty().id();
             let visual = appearances[&a.id].visual.as_ref();
-            let color = visual
-                .and_then(Visual::color)
-                .and_then(|s| Srgba::hex(s).map(Color::from).ok())
+            let color = appearances[&a.id]
+                .tint
+                .map(|tint| Color::from(tint.rgba()))
+                .or_else(|| {
+                    visual
+                        .and_then(Visual::color)
+                        .and_then(|s| Srgba::hex(s).map(Color::from).ok())
+                })
                 .unwrap_or(Color::WHITE);
             match visual {
                 Some(Visual::Rect { size, .. }) => {
@@ -635,7 +641,12 @@ mod tests {
             for phase in 0..3 {
                 if phase == 1 {
                     state.tick += 1;
-                    state.actors.get_mut("actor").unwrap().pose[0] = 15.;
+                    let actor = state.actors.get_mut("actor").unwrap();
+                    actor.pose[0] = 15.;
+                    actor.appearance = serde_json::to_vec(&serde_json::json!({
+                        "visual": visual, "tint": [1, 200, 30, 255]
+                    }))
+                    .unwrap();
                     host.publish(state.clone()).unwrap();
                 }
                 if phase == 2 {
@@ -657,6 +668,27 @@ mod tests {
                 assert_eq!(view.actors.len(), state.actors.len());
                 if phase < 2 {
                     let entity = view.actors["actor"].0;
+                    let color = if dimension == 0 {
+                        app.world().get::<Sprite>(entity).unwrap().color
+                    } else {
+                        let material = app
+                            .world()
+                            .get::<MeshMaterial3d<StandardMaterial>>(entity)
+                            .unwrap();
+                        app.world()
+                            .resource::<Assets<StandardMaterial>>()
+                            .get(&material.0)
+                            .unwrap()
+                            .base_color
+                    };
+                    assert_eq!(
+                        color.to_srgba(),
+                        if phase == 0 {
+                            Srgba::WHITE
+                        } else {
+                            Srgba::rgb_u8(1, 200, 30)
+                        }
+                    );
                     assert_eq!(
                         app.world().get::<Transform>(entity).unwrap().translation.x,
                         if phase == 0 { 0. } else { 15. }
