@@ -420,20 +420,35 @@ all, times the rest), seeking each to the animator's time plus the fixed
 overstep, so the pose is wherever the simulation stands. Without an Animation
 component the look's own animation just loops.
 
+A body's parts are named once, in the component's `ik`: `head`, `left_eye`,
+`right_eye`, `left_hand`, `right_hand`, `hips` and `feet`, each by its bone.
+Everything that acts on a part goes by that name, so a model made by somebody
+else, whose bones are called something else, takes the same blocks, layers and
+ragdolls once its parts are named. `skeleton::Skeleton` (blockloom-core) reads
+a file's bones, rest pose and keys without a renderer. Its `name_parts` guesses
+the empty names from the words in the bones' names and where they sit (a hand
+has two bones above it), and keeps what an author already set. That is **Find
+body parts** in the inspector's Body tab and `name-body-parts` in the shell. A
+name the model has no bone for, or a hand with no arm above it, is a warning in
+the Problems panel (`Skeleton::check`).
+
 An Animation component's `layers` are bone masks for models: each names bones
 that it owns, with everything under them, and a layer named later wins a bone
-two layers share. The `play_layer`, `stop_layer` and `set_layer_weight` verbs
-(blocks and script methods from the one verb row) play a clip on a layer over the
-state machine. `anim_layers::step_layers` keeps each layer's clock, markers and
-end on the tick. A `Once` clip fires `when animation ends` and fades back out.
-It also eases the weight toward its target at the spec's crossfade. `on_ready`
-reads the layers when the model loads and adds each animation once per region
-(the base, then each layer) to the graph. Every target joins its region's mask
-group, and a region's nodes mask out every other group (`region_mask`). In a
-layer's region, `drive_animations` gives the base clips `1 - weight` and the
-layer's clip `weight`, so each bone is blended exactly once. Changing the layers
-mid-run takes effect when the model next loads. Layers don't apply to 2D
-flipbooks or rigs, and at most 32 are kept.
+two layers share. A layer or a ragdoll can name a body part instead (`head`,
+`hips`, `left hand`, `right arm`, an arm starting at its upper arm); a bone that
+really has that name comes first. The `play_layer`, `stop_layer` and
+`set_layer_weight` verbs (blocks and script methods from the one verb row) play
+a clip on a layer over the state machine. `anim_layers::step_layers` keeps each
+layer's clock, markers and end on the tick. A `Once` clip fires `when animation
+ends` and fades back out. It also eases the weight toward its target at the
+spec's crossfade. `on_ready` reads the layers when the model loads and adds each
+animation once per region (the base, then each layer) to the graph. Every target
+joins its region's mask group, and a region's nodes mask out every other group
+(`region_mask`). In a layer's region, `drive_animations` gives the base clips `1
+- weight` and the layer's clip `weight`, so each bone is blended exactly once.
+Changing the layers or a body part they name mid-run masks the loaded model
+again (`model::remask`). Layers don't apply to 2D flipbooks or rigs, and at most
+32 are kept.
 
 The component's `ik` lays IK over a model's animated pose in `ik3d::solve_ik`,
 which runs in PostUpdate after Bevy animates and before transforms propagate.
@@ -462,13 +477,52 @@ counts the ticks run since it last advanced, catching up at most eight. A frame
 drawn between ticks only poses the feet with `FootPlanter::pose`, so a held foot
 still follows its support as it moves but nothing it remembers changes, and the
 contacts come out the same at 30, 60 and 120 fps. Without a fixed clock it
-advances once a frame. The
-`look_at`, `look_at_point` and `stop_looking` verbs set
-`ik3d::LookTarget` on the tick. The head then turns from the body's facing
-(-Z) toward the target, at most `look_limit`, without needing to know the
-bone's own axes. Each fix eases in and out over 0.15 s. The bones are found by
-name once the model loads and again when `ik` changes, and a missing one is
-reported once.
+advances once a frame. A foot's fix eases in and out over 0.15 s. The bones
+are found by name once the model loads and again when `ik` changes, and a
+missing one is reported once.
+
+The `look_at`, `look_at_point` and `stop_looking` verbs set `ik3d::LookTarget`
+on the tick, and `gaze::Gaze` (blockloom-core) turns the eyes and head to it.
+A target with a named head is looked at in the face. The eyes go first: they
+get to a new target in about 0.1 s, the head follows over 0.3 s doing
+`head_share` of the turn, and the eyes turn back in the head as it comes round,
+staying on the target. The head turns further than its share when the eyes
+would pass `eye_limit` off its facing, and never past `look_limit` off the
+body's. A model with no named eyes turns its head the whole way. A target
+beyond the limits is looked toward as far as they allow. Neither bone's own
+axes have to be known: which way each faces is read from the rest pose, and
+which way the rest pose faces from its left and right bones, since a file can
+stand another way than its clips do (the sample human does).
+
+`put_in_hand` has a model's hand carry an actor and `hold_onto` keeps a hand on
+one; `let_go` ends either, and `in_hand` and `hand_gap` read them back. The two
+are opposites: a carried prop goes where the hand goes, and a hand holding on
+goes where the thing goes. Both keep the grip a VR hand would. An actor whose
+Grabbable snaps is held at its grip point and turn, so one set of numbers does
+for a controller, a hand and a model; any other is held by its middle, or
+touched at the nearest place on its look. One hand carries a prop at a time,
+and a VR hand that takes a carried prop has it.
+
+`holds::carry` runs on the authority each tick, after physics writes back. It
+works out where the hand is from the model file's own keys at the animator's
+clock (`Skeleton::arm`, layers included), so a carried prop is somewhere real in
+a headless world, for a guest and in a replay. A dynamic prop is kinematic
+while it is carried, can't push its holder, and leaves with the hand's own
+speed times its Grabbable's `throw`. `ik3d::reach_out` then draws it exactly in
+the drawn hand, and for a hold bends the arm (`limb::two_bone`, the elbow going
+down and out) to put the palm on the grip and turns the hand to it. A hand
+settles onto a new hold in about 0.4 s from wherever it was, and back into the
+animation the same way. After that it stays within a centimetre of a grip that
+moves while the body walks
+(`ik3d::tests::a_hand_stays_on_a_moving_handle_while_the_body_walks`). An arm
+that can't reach straightens toward the hold and `hand_gap` says how far short
+it falls, so the blocks can let go or step closer. Fingers don't close, and a
+hold doesn't pull on the thing held.
+
+A web build is this same runtime, so it does all of the above. A Loom copy is
+drawn from baked clips instead: a look turns only the head, the hand blocks are
+refused by name on export, and a body part that a layer or a ragdoll names is
+written out as the model's own bone.
 
 A model with no clips can still move. `ik.tail` names a tail's bones, root
 first, and `creature_motion::Tail` (blockloom-core, host-independent) sways
@@ -536,7 +590,7 @@ only: the runtime's ground rays, two-bone IK, skinning and drawing are not
 in it.
 
 Every bone the IK names goes back each frame to the pose it had before the
-fixes when nothing animated it since, so the feet, hips, head, tail and
+fixes when nothing animated it since, so the feet, hips, head, arms, tail and
 wings of a model with no clip don't wind further every frame.
 
 Who decides what is split three ways. A game system decides when a pet
@@ -561,20 +615,21 @@ from the pose they lay in back to the animation over `get_up` seconds
 ragdoll. The bone poses it starts from are the last frame's, not the tick's, so
 a ragdoll is the one part of a run a replay doesn't repeat exactly.
 
-`figure::glb` writes a blocky rigged figure from code (11 bones, Idle, Walk,
-Run and Jump), which runtime tests load as a tiny fixture. The `third-person`
-sample (3D only) uses `human::GLB` instead: Quaternius's CC0 Animated Human,
-converted by `scripts/convert-human.py` into `res/models/human.glb` (1.8 m
-tall around its origin, facing +Z like any glTF, license in `res/models/README.md`). It
-ships as `assets/models/human.glb` through `sample::files`, which
-`create-project` writes into the new folder. Its player is the third-person
-preset scaled to the controller's height, with a Locomotion blend over the
-motor, `step` markers counted by a block, IK, a ragdoll, an upper-body layer,
-a head that watches a falling boulder, and `go limp` for two seconds when the
-boulder hits. `simulation::tests::the_third_person_template_walks_jumps_lands_and_runs`
-drives it headless through blocks (forward, a jump, a sprint). It checks
-Locomotion, then Jump, then Locomotion again, walk blending into run, and
-counted footsteps, and that the VM and compiled logic agree on all of them.
+`figure::glb` writes a blocky rigged figure from code (17 bones, eyes and hands
+among them; Idle, Walk, Run and Jump), which runtime tests load as a tiny
+fixture. The `third-person` sample (3D only) uses `human::GLB` instead:
+Quaternius's CC0 Animated Human, converted by `scripts/convert-human.py` into
+`res/models/human.glb` (1.8 m tall around its origin, facing +Z like any glTF,
+license in `res/models/README.md`). It ships as `assets/models/human.glb`
+through `sample::files`, which `create-project` writes into the new folder. Its
+player is the third-person preset scaled to the controller's height, with a
+Locomotion blend over the motor, `step` markers counted by a block, IK, a
+ragdoll, an upper-body layer, a head that watches a falling boulder, and `go
+limp` for two seconds when the boulder hits.
+`simulation::tests::the_third_person_template_walks_jumps_lands_and_runs` drives
+it headless through blocks (forward, a jump, a sprint). It checks Locomotion,
+then Jump, then Locomotion again, walk blending into run, and counted footsteps,
+and that the VM and compiled logic agree on all of them.
 
 A solid tilemap collides per tile, as the merged rects of
 `Tilemap::solid_rects` (minus its `passable` tiles), and nav blocks the same

@@ -249,6 +249,51 @@ impl Fields<'_> {
     }
 }
 
+/// The Body tab: each part picked from the model's bones, or typed when the
+/// file can't be read here.
+pub(super) fn body(source: &Value, bones: &[String]) -> PropertyForm {
+    let mut fields = Fields {
+        source,
+        schema: vec![],
+        values: json!({}),
+    };
+    if !source.is_null() {
+        let key = |field: &str| format!("body/{field}");
+        for (field, label) in super::body::PARTS {
+            let now = super::body::value(source, field);
+            if bones.is_empty() {
+                fields.field(&key(field), label, "string");
+            } else {
+                // A bone the model lost still shows, so it can be changed.
+                let known = |bone: &String| now.as_str().is_some_and(|n| bone == n);
+                let lost = (now != "" && !bones.iter().any(known)).then(|| now.clone());
+                let options = std::iter::once(json!(""))
+                    .chain(lost)
+                    .chain(bones.iter().map(|bone| json!(bone)));
+                fields.choice(&key(field), label, options.collect());
+            }
+            fields.values[key(field)] = now;
+        }
+        fields.field(&key("feet"), "Feet", "string");
+        fields.values[key("feet")] = super::body::value(source, "feet");
+        for (field, label, unit, max) in super::body::NUMBERS {
+            let row = fields.field(&key(field), label, "number");
+            row["min"] = json!(0);
+            row["max"] = json!(max);
+            if !unit.is_empty() {
+                row["ui"]["unit"] = json!(unit);
+            }
+            fields.values[key(field)] = super::body::value(source, field);
+        }
+        let plants = json!(["Follow", "PhaseGated", "Locked"]);
+        fields.choice(&key("plant"), "Feet hold", plants);
+        fields.values[key("plant")] = super::body::value(source, "plant");
+    }
+    let mut form = PropertyForm::new(fields.schema, fields.values);
+    form.label_width = 86.;
+    form
+}
+
 pub(super) fn build(tab: Tab, source: &Value, index: usize, three: bool) -> PropertyForm {
     let mut fields = Fields {
         source,
@@ -260,6 +305,7 @@ pub(super) fn build(tab: Tab, source: &Value, index: usize, three: bool) -> Prop
             Tab::Look => fields.look(three),
             Tab::Sprite => fields.sprite(),
             Tab::Clips | Tab::States => fields.animation(tab, index, three),
+            Tab::Body => return body(source, &[]),
         }
     }
     let mut form = PropertyForm::new(fields.schema, fields.values);

@@ -723,6 +723,12 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.foot_height` | number | `0.0` | The ankle's height above the sole, in metres. |
 | `animation.ik.head` | text |  |  |
 | `animation.ik.look_limit` | number | `70.0` | The most the head turns from the body's facing, in degrees. |
+| `animation.ik.left_eye` | text |  |  |
+| `animation.ik.right_eye` | text |  |  |
+| `animation.ik.eye_limit` | number | `30.0` | The most an eye turns from where the head faces, in degrees. |
+| `animation.ik.head_share` | number | `0.699999988079071` | How much of a look the head does while the eyes do the rest, 0 to 1. The head always turns far enough for the eyes to reach. |
+| `animation.ik.left_hand` | text |  |  |
+| `animation.ik.right_hand` | text |  |  |
 | `animation.ik.plant` | one of `Follow`, `PhaseGated`, `Locked` | `Follow` | What the feet hold to. Follow sets them on the ground under them each frame, PhaseGated only while they are down, and Locked keeps each where it touched down until it lifts, riding whatever it stands on. |
 | `animation.ik.tail` | list of text | `[]` | A tail's bones, root first. They sway with no clip, trail the body's turns and lift when it falls. |
 | `animation.ik.tail_sway` | number | `35.0` | How far the tail's tip swings to each side at a full wag, in degrees. |

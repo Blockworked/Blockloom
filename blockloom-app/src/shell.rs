@@ -2104,6 +2104,13 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[A],
     },
     CommandSpec {
+        name: "name-body-parts",
+        cmd: "name_body_parts",
+        aliases: &["name_body_parts"],
+        summary: "Find a model actor's hips, head, eyes, hands and feet by its bones' names and fill in the ones its Animation component has none for, so it can look at things, hold props and plant its feet. Answers {named, parts, problems}: how many it filled in, every part with its bone, and a line for each bone the model doesn't have.",
+        args: &[A],
+    },
+    CommandSpec {
         name: "set-actor-component",
         cmd: "set_actor_component",
         aliases: &["set_actor_component"],

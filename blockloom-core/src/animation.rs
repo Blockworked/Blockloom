@@ -1107,6 +1107,7 @@ pub struct AnimationSpec {
 
 /// A model's ragdoll: one physics body per named bone, shaped as a capsule
 /// to its first child bone, each jointed to the nearest named bone above it.
+/// Body part names work here as they do in a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct RagdollSpec {
     #[serde(default)]
@@ -1161,9 +1162,11 @@ impl RagdollSpec {
     }
 }
 
-/// A model's inverse kinematics, by bone name. Each foot's leg is the foot
-/// and its two parents (shin, thigh). `hips` drops so the lower foot can
-/// reach the ground; empty leaves it.
+/// Which of a model's bones are its body's parts, named once, and how the
+/// fixes laid over its animation use them. Each foot's leg is the foot and
+/// its two parents (shin, thigh), and each hand's arm the hand and its two
+/// (forearm, upper arm). `hips` drops so the lower foot can reach the
+/// ground; empty leaves it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct ModelIk {
     #[serde(default)]
@@ -1182,6 +1185,27 @@ pub struct ModelIk {
     /// The most the head turns from the body's facing, in degrees.
     #[serde(default = "default_look_limit")]
     pub look_limit: f32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub left_eye: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub right_eye: String,
+    /// The most an eye turns from where the head faces, in degrees.
+    #[serde(
+        default = "default_eye_limit",
+        skip_serializing_if = "is_default_eye_limit"
+    )]
+    pub eye_limit: f32,
+    /// How much of a look the head does while the eyes do the rest, 0 to 1.
+    /// The head always turns far enough for the eyes to reach.
+    #[serde(
+        default = "default_head_share",
+        skip_serializing_if = "is_default_head_share"
+    )]
+    pub head_share: f32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub left_hand: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub right_hand: String,
     /// What the feet hold to. Follow sets them on the ground under them each
     /// frame, PhaseGated only while they are down, and Locked keeps each
     /// where it touched down until it lifts, riding whatever it stands on.
@@ -1349,14 +1373,92 @@ fn default_look_limit() -> f32 {
     70.0
 }
 
+fn default_eye_limit() -> f32 {
+    30.0
+}
+
+fn is_default_eye_limit(value: &f32) -> bool {
+    *value == default_eye_limit()
+}
+
+fn default_head_share() -> f32 {
+    0.7
+}
+
+fn is_default_head_share(value: &f32) -> bool {
+    *value == default_head_share()
+}
+
+/// `serde`'s own defaults, so a fresh one and a loaded one are the same.
+impl Default for ModelIk {
+    fn default() -> Self {
+        serde_json::from_str("{}").expect("every IK field has a default")
+    }
+}
+
 impl ModelIk {
+    /// The bone named as one of the two hands, empty for none.
+    pub fn hand(&self, hand: crate::grab::Hand) -> &str {
+        match hand {
+            crate::grab::Hand::Left => &self.left_hand,
+            crate::grab::Hand::Right => &self.right_hand,
+        }
+    }
+
+    /// What a layer or a ragdoll means by a body part's name (`head`, `hips`,
+    /// `left hand`, `right arm`): the bone that names it here, and how many
+    /// bones above that it starts. An arm starts at its upper arm.
+    pub fn part(&self, word: &str) -> Option<(&str, usize)> {
+        let (bone, up) = match word.trim().to_ascii_lowercase().as_str() {
+            "hips" => (&self.hips, 0),
+            "head" => (&self.head, 0),
+            "left hand" => (&self.left_hand, 0),
+            "right hand" => (&self.right_hand, 0),
+            "left arm" => (&self.left_hand, 2),
+            "right arm" => (&self.right_hand, 2),
+            _ => return None,
+        };
+        (!bone.is_empty()).then_some((bone.as_str(), up))
+    }
+
+    /// Every part that has a bone, as people say it, with the bone's name.
+    pub fn named_parts(&self) -> Vec<(&'static str, &str)> {
+        let mut out = vec![
+            ("hips", self.hips.as_str()),
+            ("head", &self.head),
+            ("left eye", &self.left_eye),
+            ("right eye", &self.right_eye),
+            ("left hand", &self.left_hand),
+            ("right hand", &self.right_hand),
+        ];
+        let lists = [
+            ("foot", &self.feet),
+            ("tail", &self.tail),
+            ("left wing", &self.left_wing),
+            ("right wing", &self.right_wing),
+        ];
+        for (part, bones) in lists {
+            out.extend(bones.iter().map(|bone| (part, bone.as_str())));
+        }
+        out.retain(|(_, bone)| !bone.is_empty());
+        out
+    }
+
     pub fn normalize(&mut self) {
         self.feet.retain_mut(|foot| {
             *foot = foot.trim().to_string();
             !foot.is_empty()
         });
         self.hips = self.hips.trim().to_string();
-        self.head = self.head.trim().to_string();
+        for bone in [
+            &mut self.head,
+            &mut self.left_eye,
+            &mut self.right_eye,
+            &mut self.left_hand,
+            &mut self.right_hand,
+        ] {
+            *bone = bone.trim().to_string();
+        }
         for bones in [&mut self.tail, &mut self.left_wing, &mut self.right_wing] {
             bones.retain_mut(|bone| {
                 *bone = bone.trim().to_string();
@@ -1373,6 +1475,8 @@ impl ModelIk {
         self.foot_reach = clean(self.foot_reach, default_foot_reach(), 5.0);
         self.foot_height = clean(self.foot_height, 0.0, 1.0);
         self.look_limit = clean(self.look_limit, default_look_limit(), 180.0);
+        self.eye_limit = clean(self.eye_limit, default_eye_limit(), 90.0);
+        self.head_share = clean(self.head_share, default_head_share(), 1.0);
         self.tail_sway = clean(self.tail_sway, default_tail_sway(), 180.0);
         self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
         self.lean = clean(self.lean, 0.0, 60.0);
@@ -1390,7 +1494,9 @@ pub const MAX_LAYERS: usize = 32;
 
 /// A layer: the bones it owns (each with everything under it) and how much
 /// of them a clip played on it takes from the base. A bone two layers name
-/// belongs to the later one.
+/// belongs to the later one. A name no bone has can be a body part the IK
+/// names, such as `left arm` (see [`ModelIk::part`]), so the same layer fits
+/// any model whose parts are named.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct AnimationLayer {
     #[serde(default)]

@@ -54,6 +54,9 @@ Three rules cover most of the table:
 | `swap a rig slot`, `tint a rig slot`, `point a rig IK chain` | `me.set_rig_slot(slot, att)`, `me.set_slot_tint(slot, "#FF0000")`, `me.set_ik_target(name, x, y)` |
 | `set a sprite dial` | `me.set_sprite_dial("FlipX", 1.0)` |
 | `current clip`, `current frame`, `is playing?` | `me.current_clip()`, `me.current_frame()`, `me.is_animation_playing()` |
+| `make me look at (Ann)`, `stop looking` | `me.look_at("Ann")`, `me.stop_looking()` |
+| `put (Cup) in my (right hand)`, `hold onto (Rail) with my (left hand)`, `let go with my (both hands)` | `me.put_in_hand("Cup", "right hand")`, `me.hold_onto("Rail", "left hand")`, `me.let_go("both hands")` |
+| `actor in my (hand)`, `how far my (hand) is from its hold` | `me.in_hand("right hand")`, `me.hand_gap("left hand")` |
 | `when an animation ends` / `reaches a marker` | `Event::AnimationEnded(clip)` / `Event::AnimationMarker(marker)` in `event` |
 
 ## Looks and light

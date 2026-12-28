@@ -108,8 +108,18 @@ impl HeldPairs {
     }
 }
 
-pub(crate) fn held_pairs(walkers: Res<Walkers>, held: Res<HeldNow>, mut pairs: ResMut<HeldPairs>) {
+pub(crate) fn held_pairs(
+    walkers: Res<Walkers>,
+    held: Res<HeldNow>,
+    carrying: Option<Res<crate::holds::Carrying>>,
+    mut pairs: ResMut<HeldPairs>,
+) {
     pairs.0.clear();
+    // What a model carries in its own hand is no more in its way.
+    let carried = carrying.iter().flat_map(|carrying| carrying.pairs());
+    pairs
+        .0
+        .extend(carried.map(|(holder, prop)| (holder.to_owned(), prop.to_owned())));
     for item in &held.0 {
         // Both hands on one object always belong to the same seat.
         if let Some(((seat, _), _)) = item.hands.first()

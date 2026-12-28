@@ -129,7 +129,10 @@ const VR_PART: VerbArg = VerbArg {
     default: "right hand",
 };
 
-const VR_HAND: VerbArg = VerbArg {
+const VR_HAND: VerbArg = HAND;
+
+/// Which hand: my model's, or the player's in VR.
+const HAND: VerbArg = VerbArg {
     name: "hand",
     ty: ArgType::Choice(&["left hand", "right hand"]),
     default: "right hand",
@@ -303,10 +306,10 @@ pub static VERBS: &[VerbSpec] = &[
     },
     VerbSpec {
         name: "look_at",
-        label: "make my head look at {target}",
+        label: "make me look at {target}",
         category: "looks",
         section: "Animation",
-        purpose: "Turns my model's head toward another actor every frame, as far as my Animation component's IK look limit allows, until stop looking.",
+        purpose: "Turns my model's eyes and head toward another actor every frame, at its head when its own Animation component names one, as far as my look limits allow, until stop looking. The eyes get there first when my Animation component names them.",
         icon: "eye",
         args: &[VerbArg {
             name: "target",
@@ -317,10 +320,10 @@ pub static VERBS: &[VerbSpec] = &[
     },
     VerbSpec {
         name: "look_at_point",
-        label: "make my head look at x {x} y {y} z {z}",
+        label: "make me look at x {x} y {y} z {z}",
         category: "looks",
         section: "Animation",
-        purpose: "Turns my model's head toward a point in the world, as far as my Animation component's IK look limit allows, until stop looking.",
+        purpose: "Turns my model's eyes and head toward a point in the world, as far as my look limits allow, until stop looking.",
         icon: "eye",
         args: &[
             VerbArg {
@@ -346,10 +349,84 @@ pub static VERBS: &[VerbSpec] = &[
         label: "stop looking",
         category: "looks",
         section: "Animation",
-        purpose: "Hands my model's head back to its animation.",
+        purpose: "Hands my model's head and eyes back to the animation.",
         icon: "square",
         args: &[],
         shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "put_in_hand",
+        label: "put {prop} in my {hand}",
+        category: "looks",
+        section: "Animation",
+        purpose: "Has my model carry an actor in one of the hands my Animation component names, following every move the hand makes. It sits at its Grabbable's grip point when it has one, else at its middle. It leaves whatever else held it.",
+        icon: "hand",
+        args: &[
+            VerbArg {
+                name: "prop",
+                ty: ArgType::Actor,
+                default: "Lantern",
+            },
+            HAND,
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "hold_onto",
+        label: "hold onto {target} with my {hand}",
+        category: "looks",
+        section: "Animation",
+        purpose: "Keeps one of my model's hands on an actor while either of us moves: a railing, a handle, the far end of a rifle in my other hand. It takes its Grabbable's grip point when it has one, else the nearest place on it, sliding along as I pass. It doesn't move me or the actor.",
+        icon: "hand",
+        args: &[
+            VerbArg {
+                name: "target",
+                ty: ArgType::Actor,
+                default: "Railing",
+            },
+            HAND,
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "let_go",
+        label: "let go with my {hand}",
+        category: "looks",
+        section: "Animation",
+        purpose: "Hands one or both of my model's arms back to the animation. A carried actor with a dynamic body falls, keeping the hand's speed.",
+        icon: "hand",
+        args: &[VerbArg {
+            name: "hand",
+            ty: ArgType::Choice(&["left hand", "right hand", "both hands"]),
+            default: "both hands",
+        }],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "in_hand",
+        label: "actor in my {hand}",
+        category: "looks",
+        section: "Animation",
+        purpose: "The id of the actor one of my model's hands carries or holds onto, or empty for none.",
+        icon: "hand",
+        args: &[HAND],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_in_hand,
+        },
+    },
+    VerbSpec {
+        name: "hand_gap",
+        label: "how far my {hand} is from its hold",
+        category: "looks",
+        section: "Animation",
+        purpose: "How far, in metres, my arm falls short of what that hand holds onto: 0 while it reaches or holds nothing. Let go or step closer when it grows.",
+        icon: "ruler",
+        args: &[HAND],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_hand_gap,
+        },
     },
     VerbSpec {
         name: "wag_tail",
@@ -1223,6 +1300,20 @@ fn read_vr_reachable(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> 
 
 fn read_vr_holding(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Text(crate::grab::held(whose(me, &args[0]))))
+}
+
+fn read_in_hand(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let hand = crate::grab::Hand::parse(&args[0].as_text());
+    let held = crate::limb::in_hand(me, hand);
+    Ok(Evaluated::Text(
+        held.map(|held| held.target).unwrap_or_default(),
+    ))
+}
+
+fn read_hand_gap(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let hand = crate::grab::Hand::parse(&args[0].as_text());
+    let gap = crate::limb::in_hand(me, hand).map_or(0.0, |held| held.gap);
+    Ok(Evaluated::Number(f64::from(gap)))
 }
 
 fn read_vr_held(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {

@@ -518,6 +518,10 @@ from anywhere; `make VR [hand] let go` drops it, and that hand picks nothing
 up until its grip opens. What a held thing does (fire, swing, open) is the
 game's: the hand's trigger still reaches it as `righttrigger2`.
 
+A model's own hands take the same grip: `put in my hand` and `hold onto` sit a
+snapping Grabbable at its grip point and turn, with no headset. See the model
+notes in [rendering](rendering.md).
+
 ## The real room
 
 `VrPlayer.real_room` (setting `real room`) shows the player the room they are in

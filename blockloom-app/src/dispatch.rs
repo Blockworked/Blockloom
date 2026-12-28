@@ -729,6 +729,11 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
             )?),
+            "name_body_parts" => to_json(commands::name_body_parts(
+                state,
+                app,
+                arg(&args, "actorId")?,
+            )?),
             "set_actor_component" => {
                 let component: ActorComponent = arg(&args, "component")?;
                 to_json(commands::set_actor_component(
