@@ -74,6 +74,26 @@ class PlayerTests(unittest.TestCase):
                     self.assertIn("-fPIC", child[f"CFLAGS_{row}"])
                 self.assertFalse({release.STORE, release.KEY, "BLOCKLOOM_PLAY_ACCESS_TOKEN"} & child.keys())
 
+    def test_windows_ndk_replaces_case_aliases_and_preserves_target_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ndk = Path(tmp) / "NDK"
+            toolchain = ndk / "build/cmake/android.toolchain.cmake"
+            toolchain.parent.mkdir(parents=True)
+            toolchain.touch()
+            for target in players.TRIPLES:
+                row = target.replace("-", "_")
+                original = {"CC": "old", "CXX": "old", "AR": "old", "CFLAGS": "-fPIC", "CXXFLAGS": "-O2"}
+                inherited = {f"{name}_{row.upper()}": value for name, value in original.items()}
+                with (self.subTest(target=target), patch.object(players.sys, "platform", "win32"),
+                      patch.dict(os.environ, inherited)):
+                    child = players.environment(ndk, target)
+                    self.assertFalse(inherited.keys() & child.keys())
+                    for key in ("CFLAGS", "CXXFLAGS"):
+                        self.assertEqual(child[f"{key}_{row}"], f"{original[key]} --target={target}29")
+                    for key, exe in [("CC", "clang.exe"), ("CXX", "clang++.exe"), ("AR", "llvm-ar.exe")]:
+                        self.assertEqual(Path(child[f"{key}_{row}"]).name, exe)
+                    self.assertTrue(child[f"CARGO_TARGET_{row.upper()}_LINKER"].endswith("29-clang.cmd"))
+
     def test_ndk_fallback_uses_the_configured_shell_in_the_cargo_target_directory(self):
         env = {"CARGO_TARGET_DIR": "build files", release.KEY: "test"}
         status = json.dumps({"result": {"ndk_path": "sdk/ndk/27"}})

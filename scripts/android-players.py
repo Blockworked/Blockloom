@@ -43,13 +43,20 @@ def environment(ndk, target):
         raise ValueError("NDK toolchain missing: point --ndk at the installed NDK")
     host = {"linux": "linux-x86_64", "darwin": "darwin-x86_64", "win32": "windows-x86_64"}[sys.platform]
     tools = ndk.resolve() / "toolchains/llvm/prebuilt" / host / "bin"
-    suffix = ".exe" if os.name == "nt" else ""
-    linker = str(tools / f"{target}29-clang") + (".cmd" if os.name == "nt" else "")
+    windows = sys.platform == "win32"
+    suffix = ".exe" if windows else ""
+    linker = str(tools / f"{target}29-clang") + (".cmd" if windows else "")
     row = target.replace("-", "_")
-    # The NDK CMake toolchain selects clang. Using a wrapper here resets its cache on reconfigure.
     env = child_env()
+    # Windows uppercases os.environ keys. Keep one spelling in the plain child dictionary.
+    if windows:
+        for prefix in ("CC", "CXX", "AR", "CFLAGS", "CXXFLAGS"):
+            key = f"{prefix}_{row}"
+            if key.upper() in env:
+                env[key] = env.pop(key.upper())
     for key in (f"CFLAGS_{row}", f"CXXFLAGS_{row}"):
         env[key] = f"{env.get(key, '')} --target={target}29".lstrip()
+    # The NDK CMake toolchain selects clang. Using a wrapper here resets its cache on reconfigure.
     return {
         **env,
         "ANDROID_NDK_HOME": str(ndk.resolve()),
