@@ -15,6 +15,19 @@ use serde::Serialize;
 pub const MAX_ACTIONS: usize = 64;
 pub const MAX_ACTION_NAME: usize = 64;
 
+/// The action a guest sends for this seat's copy, such as Jump for Jump P2.
+pub fn base_action(name: &str, player: u8) -> &str {
+    let suffix = format!(" P{}", u16::from(player) + 1);
+    if let Some((base, end)) = name.split_at_checked(name.len().saturating_sub(suffix.len()))
+        && !base.is_empty()
+        && end.eq_ignore_ascii_case(&suffix)
+    {
+        base
+    } else {
+        name
+    }
+}
+
 pub fn is_player_copy(name: &str) -> bool {
     name.rsplit_once(" P")
         .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))

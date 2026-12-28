@@ -39,20 +39,6 @@ pub struct RemoteAction {
     pub vector: [f32; 2],
 }
 
-/// The action a later player's copy stands for: `Jump P2` is player 1's `Jump`.
-#[cfg(feature = "multiplayer")]
-pub fn base_action(name: &str, player: u8) -> &str {
-    let suffix = format!(" P{}", u16::from(player) + 1);
-    if let Some((base, end)) = name.split_at_checked(name.len().saturating_sub(suffix.len()))
-        && !base.is_empty()
-        && end.eq_ignore_ascii_case(&suffix)
-    {
-        base
-    } else {
-        name
-    }
-}
-
 #[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
 pub fn guest_players(_: &Engine) -> Vec<u8> {
     Vec::new()

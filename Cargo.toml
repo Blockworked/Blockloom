@@ -91,8 +91,8 @@ wasmi = { version = "2.0.0", default-features = false, features = ["stable", "st
 # Component-model host for non-Rust script guests (desktop only: wasmtime
 # can't build for wasm32 or Android). Cranelift JIT, no async, no WASI
 # beyond the empty context its guests' runtimes import.
-wasmtime = { version = "49.0.2", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "wat", "gc", "gc-drc"] }
-wasmtime-wasi = { version = "49.0.2", default-features = false }
+wasmtime = { version = "49.0.7", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "wat", "gc", "gc-drc"] }
+wasmtime-wasi = { version = "49.0.7", default-features = false }
 wat = "1.260.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "jpeg", "png", "tga", "webp"] }
 ico = "0.5.0"
@@ -101,6 +101,7 @@ crc32fast = "1.5.2"
 semver = { version = "1.0.28", features = ["serde"] }
 sha2 = "0.10.9"
 tempfile = "3.27.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 # The runtime process renders a live game world; a debug-speed Bevy is
 # unusable, so its dependencies stay optimized even in a debug build.

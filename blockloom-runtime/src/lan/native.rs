@@ -246,7 +246,7 @@ fn remote_action(
     player: u8,
     name: &str,
 ) -> super::RemoteAction {
-    let base = super::base_action(name, player);
+    let base = blockloom_core::multiplayer::players::base_action(name, player);
     let got = input
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(base))

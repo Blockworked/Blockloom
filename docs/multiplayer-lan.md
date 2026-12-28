@@ -46,6 +46,13 @@ commands are undoable. Multiplayer supports up to 64 base actions, each
 with a name of 1 to 64 bytes. Reserve names ending in a space, P and a
 number for player copies.
 
+On a phone, automatic controls follow the assigned player. For example,
+give Player 2 an `Interact P2` action and use it in a block. The guest
+sees the local `Interact` button and the host receives `Interact P2`.
+Keep host tools on Player 1 without guest copies. Raw key events stay
+local. Use named actions for anything guests need to do. Changing seats
+releases held controls and rebuilds the buttons for the new player.
+
 **Announce on LAN** defaults to off. Leave it off for private sessions.
 Anyone who receives an invite can try to join for the life of the session.
 The invite contains a certificate fingerprint, a 256-bit admission secret,

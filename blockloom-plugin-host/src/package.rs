@@ -377,7 +377,10 @@ pub fn unpack_archive(archive: &Path, destination: &Path) -> Result<(), String> 
     fs::create_dir_all(destination).map_err(|e| e.to_string())?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid plugin archive path ({e}): regenerate the package"))?
+            .into_owned();
         if entry.is_dir() {
             continue;
         }

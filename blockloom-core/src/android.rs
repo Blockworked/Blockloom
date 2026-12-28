@@ -1954,30 +1954,35 @@ fn download_once(url: &str, dest: &Path) -> Result<u64, String> {
     std::io::copy(&mut reader, &mut file).map_err(|e| format!("Couldn't save {url}: {e}"))
 }
 
-/// Unpacks a cmdline-tools zip into the SDK row: Google's archive roots
-/// everything at `cmdline-tools/`, which becomes `latest` on disk.
+/// Publish sdkmanager only after the rest of the SDK tools have unpacked.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn unzip_cmdline_tools(zip_path: &Path, sdk: &Path) -> Result<(), String> {
     let file = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", zip_path.display()))?;
-    let latest = sdk.join("cmdline-tools/latest");
+    let tools = sdk.join("cmdline-tools");
+    std::fs::create_dir_all(&tools).map_err(|e| format!("{}: {e}", tools.display()))?;
+    let work = tempfile::tempdir_in(&tools).map_err(|e| format!("{}: {e}", tools.display()))?;
+    let staged = work.path().join("latest");
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|e| format!("{}: {e}", zip_path.display()))?;
-        let Some(name) = entry.enclosed_name() else {
-            continue;
+        let invalid = || {
+            format!(
+                "Unexpected path in {}: download the SDK tools again",
+                zip_path.display()
+            )
         };
-        let mut parts = name.components();
-        // Strip the archive's own `cmdline-tools/` root.
-        if parts.next().is_none() {
-            continue;
+        let name = entry.enclosed_name().ok_or_else(invalid)?;
+        let relative = name.strip_prefix("cmdline-tools").map_err(|_| invalid())?;
+        if entry.is_symlink() || (relative.as_os_str().is_empty() && !entry.is_dir()) {
+            return Err(invalid());
         }
-        let relative: PathBuf = parts.collect();
         if relative.as_os_str().is_empty() {
             continue;
         }
-        let dest = latest.join(&relative);
+        let dest = staged.join(relative);
         if entry.is_dir() {
             std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         } else {
@@ -1985,16 +1990,49 @@ pub fn unzip_cmdline_tools(zip_path: &Path, sdk: &Path) -> Result<(), String> {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            let mut out = std::fs::File::create(&dest)
+            let mut out = std::fs::File::create_new(&dest)
                 .map_err(|e| format!("Couldn't write {}: {e}", dest.display()))?;
             std::io::copy(&mut entry, &mut out)
                 .map_err(|e| format!("Couldn't write {}: {e}", dest.display()))?;
             #[cfg(unix)]
             if let Some(mode) = entry.unix_mode() {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode));
+                out.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+                    .map_err(|e| format!("Couldn't set permissions on {}: {e}", dest.display()))?;
             }
         }
+    }
+    let bin = staged.join("bin");
+    for tool in ["sdkmanager", "avdmanager"] {
+        if script_tool(&bin, tool).is_none() {
+            return Err(format!(
+                "SDK archive lacks {tool}: download the SDK tools again"
+            ));
+        }
+    }
+    let latest = tools.join("latest");
+    if script_tool(&latest.join("bin"), "sdkmanager").is_some() {
+        return Ok(());
+    }
+    // Keep an incomplete user installation for recovery.
+    let backup = sdk.join(format!(".previous-cmdline-tools-{}", uuid::Uuid::new_v4()));
+    if latest.exists() {
+        std::fs::rename(&latest, &backup).map_err(|e| format!("{}: {e}", latest.display()))?;
+    }
+    if let Err(error) = std::fs::rename(&staged, &latest) {
+        if backup.exists() && !latest.exists() {
+            std::fs::rename(&backup, &latest).map_err(|e| {
+                format!(
+                    "Couldn't restore SDK tools ({e}): move {} back to {}",
+                    backup.display(),
+                    latest.display()
+                )
+            })?;
+        }
+        return Err(format!(
+            "Couldn't install SDK tools ({error}): check permissions in {}",
+            tools.display()
+        ));
     }
     Ok(())
 }
@@ -5701,6 +5739,7 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
         root
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_cmdline_tools_zip_unpacks_into_latest() {
         let root = temp_root("unzip");
@@ -5711,6 +5750,7 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
             let options = zip::write::SimpleFileOptions::default();
             for name in [
                 "cmdline-tools/bin/sdkmanager",
+                "cmdline-tools/bin/avdmanager",
                 "cmdline-tools/lib/common.jar",
             ] {
                 writer.start_file(name, options).unwrap();
@@ -5720,10 +5760,42 @@ cmake;3.22.1 | 3.22.1 | CMake\n";
             writer.finish().unwrap();
         }
         let sdk = root.join("sdk");
+        let partial = sdk.join("cmdline-tools/latest");
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join("unfinished"), "keep").unwrap();
         unzip_cmdline_tools(&zip_path, &sdk).unwrap();
         assert!(sdk.join("cmdline-tools/latest/bin/sdkmanager").is_file());
         assert!(sdk.join("cmdline-tools/latest/lib/common.jar").is_file());
+        assert!(std::fs::read_dir(&sdk).unwrap().any(|entry| {
+            let dir = entry.unwrap().path();
+            dir != sdk.join("cmdline-tools") && dir.join("unfinished").is_file()
+        }));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_sdk_bootstrap_never_publishes_a_partial_install() {
+        let root = tempfile::tempdir().unwrap();
+        let zip_path = root.path().join("tools.zip");
+        let sdk = root.path().join("sdk");
+        let tools = sdk.join("cmdline-tools");
+        for last in ["unexpected/avdmanager", "cmdline-tools/lib/common.jar"] {
+            let mut archive = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            for name in ["cmdline-tools/bin/sdkmanager", last] {
+                archive
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+            }
+            drop(archive.finish().unwrap());
+            let error = unzip_cmdline_tools(&zip_path, &sdk).unwrap_err();
+            assert!(error.contains(if last.starts_with("unexpected") {
+                "Unexpected path"
+            } else {
+                "lacks avdmanager"
+            }));
+            assert_eq!(std::fs::read_dir(&tools).unwrap().count(), 0);
+        }
     }
 
     #[test]

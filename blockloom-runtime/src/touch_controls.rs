@@ -237,15 +237,29 @@ fn follow(
     cameras: Query<&Camera, With<WorldCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     boxes: Boxes,
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))] link: Option<
+        Res<crate::server::Following>,
+    >,
 ) {
     let thumbs = &mut *thumbs;
     thumbs.next_frame();
 
     // What the game reads, from its blocks and then from what runs.
     let input = &engine.project.settings.input;
-    if rebuilt.read().count() > 0 {
+    #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+    let guest = link
+        .as_deref()
+        .and_then(|link| link.remote_player())
+        .and_then(|number| number.checked_sub(1));
+    #[cfg(not(all(feature = "multiplayer", not(target_arch = "wasm32"))))]
+    let guest = None;
+    let changed = thumbs.needs.guest() != guest;
+    if changed {
+        thumbs.let_go();
+    }
+    if rebuilt.read().count() > 0 || changed {
         let actors = engine.project.actors.iter().chain(engine.spawned.values());
-        thumbs.needs.enter(actors, input);
+        thumbs.needs.enter_as(actors, input, guest);
     }
     thumbs.needs.follow(input);
 

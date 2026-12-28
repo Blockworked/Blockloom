@@ -2878,12 +2878,11 @@ mod tests {
         assert!(pack.multiplayer_content.is_some());
         assert!(!pack.hdr && !pack.requires_workbench());
         let zip = zip::ZipArchive::new(std::fs::File::open(&result.archive).unwrap()).unwrap();
+        let names = zip.file_names().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(names.iter().any(|n| n.ends_with(&server_binary(target))));
         assert!(
-            zip.file_names()
-                .any(|n| n.ends_with(&server_binary(target)))
-        );
-        assert!(
-            !zip.file_names()
+            !names
+                .iter()
                 .any(|n| n.ends_with("join.txt") || n.contains(".blockloom-player"))
         );
         drop(zip);
@@ -4256,8 +4255,9 @@ mod tests {
         assert!(!built.compiled);
         assert!(!built.cached);
         let zip = zip::ZipArchive::new(std::fs::File::open(&built.archive).unwrap()).unwrap();
-        assert_eq!(zip.file_names().filter(|n| n.ends_with(".apk")).count(), 1);
-        assert!(!zip.file_names().any(|path| path.contains("apk-work/")));
+        let names = zip.file_names().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(names.iter().filter(|n| n.ends_with(".apk")).count(), 1);
+        assert!(!names.iter().any(|path| path.contains("apk-work/")));
         let file = std::fs::File::open(&built.binary).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
         assert!(archive.by_name("assets/plugins/a/cooked/x.bin").is_ok());

@@ -170,7 +170,8 @@ fn a_closed_layer_opens_by_name() {
         document: screen.lower().unwrap(),
         closed: vec!["pause".into()],
         screens: vec![("screens/Pause.blockui".into(), vec!["pause".into()])],
-        errors: vec![],
+        spaces: vec![Default::default()],
+        ..Default::default()
     });
     assert_eq!(
         p.screen_states(),

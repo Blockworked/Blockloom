@@ -156,6 +156,7 @@ impl Thumb {
 pub struct Needs {
     /// What the scene's blocks read.
     scene: Reads,
+    guest: Option<u8>,
     /// Also follow what running code asks for, and how far that was read.
     listens: bool,
     seen: u32,
@@ -177,10 +178,24 @@ impl Needs {
 
     /// Reads a scene that just began.
     pub fn enter<'a>(&mut self, actors: impl IntoIterator<Item = &'a Actor>, input: &InputConfig) {
+        self.enter_as(actors, input, None);
+    }
+
+    pub fn guest(&self) -> Option<u8> {
+        self.guest
+    }
+
+    pub fn enter_as<'a>(
+        &mut self,
+        actors: impl IntoIterator<Item = &'a Actor>,
+        input: &InputConfig,
+        guest: Option<u8>,
+    ) {
         if self.listens {
             core::watch();
         }
-        self.scene = core::scene_reads(actors);
+        self.guest = guest;
+        self.scene = core::scene_reads_for(actors, guest.map(|seat| (seat, input)));
         self.work_out(input);
     }
 
@@ -198,6 +213,10 @@ impl Needs {
             Default::default()
         };
         self.seen = seen;
+        let running = match self.guest {
+            Some(seat) => running.for_guest(input, seat),
+            None => running,
+        };
         self.full = core::controls(&self.scene.with(&running), input);
     }
 }
