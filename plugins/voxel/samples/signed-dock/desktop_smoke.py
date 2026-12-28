@@ -90,7 +90,7 @@ def smoke(root, work, window, timeout):
                BLOCKLOOM_ENGINE_SOURCE=str(work / "no-checkout"))
     env["PATH"] = str(editor)
     if os.name == "nt":
-        env["PATH"] += os.pathsep + str(Path(env["SystemRoot"]) / "System32")
+        env["PATH"] += os.pathsep + str(Path(os.environ["SYSTEMROOT"]) / "System32")
     for key in ("BLOCKLOOM_ENGINE_KIT", "BLOCKLOOM_RUSTC", "CARGO", "RUSTC"):
         env.pop(key, None)
     args = [sys.executable, "-B", HERE / "setup.py", work, "--package", root / "adapter",

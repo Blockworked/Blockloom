@@ -148,11 +148,11 @@ fn compare(graph: &Graph, yaw: usize, marker: Block) {
             let mut canvas = Canvas::new([a, b, -32 + c], size, 1);
             canvas.blocks.fill(2);
             graph.stamp_structures(&mut canvas);
-            for x in a..a + size[0] {
-                for y in b..b + size[1] {
-                    for z in c..c + size[2] {
+            for (z, plane) in (c..).zip(canvas.planes()) {
+                for (y, row) in (b..).zip(plane) {
+                    for (x, &block) in (a..).zip(row) {
                         assert_eq!(
-                            canvas.get([x, y, -32 + z]),
+                            block,
                             oracle([x, y, z], yaw, marker),
                             "{x} {y} {z}, turn {yaw}"
                         );

@@ -56,8 +56,12 @@ Use one ABI per APK for this check.
 
 ```sh
 python3 check_export.py "$project" "$build_directory" --player "$installed_player"
-python3 check_export.py "$project" "$apk" --player "$project/.blockloom/runtime/bin/x86_64-linux-android/libblockloom_runtime.so"
+python3 check_export.py "$project" "$apk" --player "$project/.blockloom/runtime/bin/x86_64-linux-android/libblockloom_runtime.so" --llvm-strip "$ndk_bin/llvm-strip"
 ```
+
+For an APK, set `ndk_bin` to the build NDK’s LLVM tool directory. The
+checker strips temporary copies of the original libraries before comparing
+their digests. Omit `--llvm-strip` if the build shipped unstripped libraries.
 
 On Windows run `py check_export.py "C:\Tests\Stepper" "C:\Builds\Stepper (Windows x64)"`.
 Pass the folder containing `game` and the application, or the APK

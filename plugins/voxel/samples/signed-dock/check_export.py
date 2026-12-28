@@ -5,6 +5,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import subprocess
+import tempfile
 from zipfile import ZipFile
 
 PLUGIN = "com.blockworked.voxel"
@@ -65,11 +67,22 @@ def verify_game(project, read):
     return {"project": saved["name"], "plugin": plugin["hash"], "files": len(files)}
 
 
-def scripts(project, target, read):
+def library_digest(source, strip):
+    if strip is None:
+        with source.open("rb") as library:
+            return sha(library)
+    with tempfile.TemporaryDirectory(prefix="voxel-apk-") as work:
+        output = Path(work) / source.name
+        subprocess.run([strip, "--strip-unneeded", "-o", output, source], check=True)
+        with output.open("rb") as library:
+            return sha(library)
+
+
+def scripts(project, target, read, strip=None):
     def library(stem):
         return f"{stem}.dll" if "windows" in target else f"lib{stem}.so"
 
-    cache = Path(".blockloom/build")
+    cache = PurePosixPath(".blockloom/build")
     if target.endswith("android"):
         cache /= target
     digests = {}
@@ -78,8 +91,7 @@ def scripts(project, target, read):
     if child(project, cache / logic).is_file():
         names.add(logic)
     for name in sorted(names):
-        with child(project, cache / name).open("rb") as player:
-            digest = sha(player)
+        digest = library_digest(child(project, cache / name), strip)
         require(hashlib.sha256(read(name)).hexdigest() == digest, f"Script differs in {name}")
         digests[name] = digest
     return digests
@@ -114,7 +126,7 @@ def desktop(project, folder):
         return {**result, "target": target, "player": inspect_player(stream, target)}
 
 
-def android(project, path):
+def android(project, path, strip=None):
     with ZipFile(path) as apk:
         require(len(apk.namelist()) == len(set(apk.namelist())), "Duplicate APK entry")
         result = verify_game(project, lambda name: apk.read("assets/" + name))
@@ -124,7 +136,7 @@ def android(project, path):
         require(lib in targets, "Unexpected Android player location")
         target = targets[lib]
         result["scripts"] = scripts(project, target,
-                                    lambda name: apk.read(str(PurePosixPath(lib).with_name(name))))
+                                    lambda name: apk.read(str(PurePosixPath(lib).with_name(name))), strip)
         with apk.open(lib) as stream:
             return {**result, "target": target, "player": inspect_player(stream, target)}
 
@@ -134,12 +146,16 @@ def main():
     parser.add_argument("project", type=Path)
     parser.add_argument("export", type=Path, help="Desktop build directory or single-ABI APK")
     parser.add_argument("--player", type=Path, help="Compare the packaged player with this executable or .so")
+    parser.add_argument("--llvm-strip", type=Path, help="Use the APK build's NDK llvm-strip on temporary copies")
     args = parser.parse_args()
-    check = desktop if args.export.is_dir() else android
-    result = check(args.project, args.export)
+    if args.export.is_dir():
+        if args.llvm_strip:
+            parser.error("Desktop builds ship the original libraries: omit --llvm-strip")
+        result = desktop(args.project, args.export)
+    else:
+        result = android(args.project, args.export, args.llvm_strip)
     if args.player:
-        with args.player.open("rb") as player:
-            require(sha(player) == result["player"], "Player digest differs")
+        require(library_digest(args.player, args.llvm_strip) == result["player"], "Player digest differs")
     print(json.dumps(result))
 
 
