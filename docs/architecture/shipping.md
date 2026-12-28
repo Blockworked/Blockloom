@@ -566,10 +566,14 @@ build IDs to the report, and resolves only game frames through the NDK.
 
 `android::smoke` checks the package before installing the APK or AAB splits.
 It uses the device clock from just before launch and follows the new game
-PID through two frame markers. If the process vanishes, it checks the system
-memory killer log for the same package and PID. The panic report includes
-the Android `RustPanic` tag. `device_log` tracks a separate logcat cursor
-per device so polling in the editor leaves the device's log buffers intact.
+PID through two frame markers. Android 17 can replace the foreground task
+during an update. Before the game starts, the check can follow one explicit
+System UI relaunch of that activity. An observed process must have exited
+cleanly. The replacement needs its own start and two frames. A panic, a
+memory kill or a restart after the game starts fails the check.
+The panic report includes the Android `RustPanic` tag. `device_log` keeps a
+separate logcat cursor per device so polling in the editor leaves the
+device's log buffers intact.
 
 The GPUI Devices tab (`blockloom-gpui/src/devices`) lists the devices and
 emulators visible to adb. The editor probes OS version, CPU ABIs and page

@@ -188,27 +188,68 @@ fn memory_kill(messages: &str, app: &str, expected_pid: Option<u32>) -> bool {
     })
 }
 
-fn game_pid(
-    adb: &Path,
-    device: Option<&str>,
-    app: &str,
-    since: &str,
-    expected_pid: Option<u32>,
-) -> Result<u32, String> {
+fn game_pid(adb: &Path, device: Option<&str>, app: &str) -> Result<Option<u32>, String> {
     let result = command(adb, device)
         .args(["shell", "pidof", "-s", app])
         .adb_output(5)
         .map_err(|e| format!("Could not locate the game ({e}): check adb"))?;
-    if result.status.success()
-        && let Ok(pid) = String::from_utf8_lossy(&result.stdout)
-            .trim()
-            .parse::<u32>()
-        && pid > 0
-    {
-        return Ok(pid);
+    if !result.status.success() {
+        return Ok(None);
     }
-    // Android reports memory kills from a system process outside the game PID.
-    if let Ok(output) = command(adb, device)
+    String::from_utf8_lossy(&result.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .map(Some)
+        .ok_or_else(|| "Unknown game process: check adb shell pidof on the selected device".into())
+}
+
+// Android 17 can clear the task and open the updated game again during am start.
+fn system_relaunch(messages: &str, app: &str) -> bool {
+    let component = format!("cmp={app}/android.app.NativeActivity");
+    messages.lines().any(|line| {
+        line.starts_with("START u")
+            && line.contains(" (com.android.systemui) ")
+            && line.contains("result code=0")
+            && line
+                .split_ascii_whitespace()
+                .any(|word| word.trim_end_matches('}') == component)
+            && line.split_ascii_whitespace().any(|word| {
+                word.trim_start_matches('{')
+                    .strip_prefix("flg=0x")
+                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                    .is_some_and(|flags| flags & 0x8000 != 0)
+            })
+    })
+}
+
+fn clean_exit(history: &str, app: &str, pid: u32) -> bool {
+    let process = format!("process={app} reason=1 (EXIT_SELF) ");
+    let id = format!("pid={pid}");
+    history
+        .split("ApplicationExitInfo #")
+        .skip(1)
+        .find(|entry| entry.split_ascii_whitespace().any(|field| field == id))
+        .is_some_and(|entry| {
+            entry.lines().any(|line| {
+                line.trim_start().starts_with(&process)
+                    && line
+                        .split_ascii_whitespace()
+                        .any(|field| field == "status=0")
+            })
+        })
+}
+
+fn replacement_pid(
+    adb: &Path,
+    device: Option<&str>,
+    app: &str,
+    since: &str,
+    previous: Option<u32>,
+    allowed: bool,
+) -> Result<u32, String> {
+    let log = command(adb, device)
         .args([
             "logcat",
             "-d",
@@ -218,17 +259,42 @@ fn game_pid(
             since,
             "-s",
             "lowmemorykiller:I",
+            "ActivityTaskManager:I",
         ])
         .adb_output(20)
-        && output.status.success()
-        && memory_kill(&String::from_utf8_lossy(&output.stdout), app, expected_pid)
-    {
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if memory_kill(&log, app, previous) {
         return Err(format!(
             "Android closed {app} to free memory: close other apps or increase emulator RAM and retry"
         ));
     }
+    if allowed
+        && system_relaunch(&log, app)
+        && previous.is_none_or(|pid| {
+            command(adb, device)
+                .args(["shell", "dumpsys", "activity", "exit-info", app])
+                .adb_output(5)
+                .is_ok_and(|out| {
+                    out.status.success()
+                        && clean_exit(&String::from_utf8_lossy(&out.stdout), app, pid)
+                })
+        })
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Some(pid) = game_pid(adb, device, app)?
+                && Some(pid) != previous
+            {
+                return Ok(pid);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     Err(format!(
-        "{app} stopped during startup: check android-logcat on the selected device"
+        "{app} stopped or restarted during startup: check android-logcat on the selected device"
     ))
 }
 
@@ -300,35 +366,157 @@ pub fn smoke(path: &Path, app: &str, device: Option<&str>) -> Result<Startup, St
         return Err("Could not read the device clock: check adb shell date before testing".into());
     }
     let adb = adb_binary()?;
-    let pid = game_pid(&adb, device, app, &install.started, None)?;
+    wait_for_frames(&adb, device, app, install)
+}
+
+fn wait_for_frames(
+    adb: &Path,
+    device: Option<&str>,
+    app: &str,
+    install: ApkInstall,
+) -> Result<Startup, String> {
     let deadline = Instant::now() + Duration::from_secs(120);
-    let mut cursor = Cursor {
-        since: install.started.clone(),
-        count: 0,
-    };
-    let mut frames = Frames::default();
+    let mut pid = game_pid(adb, device, app)?;
+    let mut allow_relaunch = true;
     loop {
-        let result = frames.read(dump(&adb, device, Some(pid), &mut cursor, "blockloom:")?)?;
-        if game_pid(&adb, device, app, &install.started, Some(pid))? != pid {
-            return Err("Game restarted during startup: check android-logcat and try again".into());
+        let mut cursor = Cursor {
+            since: install.started.clone(),
+            count: 0,
+        };
+        let mut frames = Frames::default();
+        if let Some(id) = pid {
+            loop {
+                let result = frames.read(dump(adb, device, pid, &mut cursor, "blockloom:")?)?;
+                if game_pid(adb, device, app)? != Some(id) {
+                    // Catch a panic or first frame logged between the dump and the exit.
+                    frames.read(dump(adb, device, pid, &mut cursor, "blockloom:")?)?;
+                    break;
+                }
+                if let Some((first_frame, later_frame)) = result {
+                    return Ok(Startup {
+                        install,
+                        first_frame,
+                        later_frame,
+                    });
+                }
+                if Instant::now() >= deadline {
+                    return Err("Timed out waiting for two game frames: open the game in front and check android-logcat".into());
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
-        if let Some((first_frame, later_frame)) = result {
-            return Ok(Startup {
-                install,
-                first_frame,
-                later_frame,
-            });
-        }
-        if Instant::now() >= deadline {
-            return Err("Timed out waiting for two game frames: open the game in front and check android-logcat".into());
-        }
-        std::thread::sleep(Duration::from_secs(1));
+        pid = Some(replacement_pid(
+            adb,
+            device,
+            app,
+            &install.started,
+            pid,
+            allow_relaunch && !frames.started,
+        )?);
+        allow_relaunch = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const RESTART: &str = "START u0 {flg=0x8000 xflg=0x5 cmp=org.test.game/android.app.NativeActivity} with LAUNCH_SINGLE_TASK from uid 10200 (com.android.systemui) (realCallingUid=1000) result code=0";
+    const EXIT: &str = "ApplicationExitInfo #0:\n timestamp=now pid=4884 realUid=123\n process=org.test.game reason=1 (EXIT_SELF) subreason=0 (UNKNOWN) status=0\n";
+
+    #[test]
+    fn only_a_successful_system_task_replacement_matches() {
+        let app = "org.test.game";
+        assert!(system_relaunch(RESTART, app));
+        assert!(system_relaunch(
+            &RESTART.replace("0x8000", "0x10008000"),
+            app
+        ));
+        for other in [
+            RESTART.replace(app, "org.test.game.other"),
+            RESTART.replace("systemui", "shell"),
+            RESTART.replace("0x8000", "0x10000000"),
+            RESTART.replace("code=0", "code=3"),
+        ] {
+            assert!(!system_relaunch(&other, app));
+        }
+        assert!(clean_exit(EXIT, app, 4884));
+        assert!(!clean_exit(EXIT, "org.test", 4884));
+        assert!(!clean_exit(EXIT, app, 488));
+        assert!(!clean_exit(
+            &EXIT.replace("status=0", "status=1"),
+            app,
+            4884
+        ));
+        let crash = EXIT.replace("1 (EXIT_SELF)", "4 (CRASH)");
+        assert!(!clean_exit(
+            &(crash + &EXIT.replace("4884", "9999")),
+            app,
+            4884
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_process_must_supply_both_frames_before_smoke_can_pass() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        let run = |mode: &str| {
+            let script = format!(
+                r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 2
+case "$*" in
+    "shell pidof -s org.test.game")
+        if [ ! -e first ]; then
+            touch first
+            if [ "{mode}" = "initial-gap" ]; then touch gap; exit 1; fi
+            echo 4884
+        elif [ ! -e gap ]; then touch gap; exit 1
+        elif [ -e second ] && [ "{mode}" = twice ]; then echo 5012
+        else touch second; echo 4975; fi ;;
+    *"--pid=4884"*)
+        case "{mode}" in
+            started) echo "1790000000.1 4884 1 I blockloom: blockloom: run started" ;;
+            crash) echo "1790000000.1 4884 1 E RustPanic: fatal" ;;
+        esac ;;
+    *"--pid=4975"*)
+        if [ "{mode}" = twice ]; then exit 0; fi
+        echo "1790000001.1 4975 1 I blockloom: blockloom: run started"
+        echo "1790000001.2 4975 1 I blockloom: blockloom: game frame one"
+        echo "1790000001.3 4975 1 I blockloom: blockloom: game frame two" ;;
+    "logcat "*)
+        if [ "{mode}" = killed ]; then echo "Kill 'org.test.game' (4884), uid 123"; fi
+        if [ "{mode}" != stopped ]; then echo "{RESTART}"; fi ;;
+    "shell dumpsys activity exit-info org.test.game") echo "{EXIT}" ;;
+    *) exit 1 ;;
+esac
+"#
+            );
+            std::fs::write(&adb, script).unwrap();
+            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let install = ApkInstall {
+                component: "org.test.game/android.app.NativeActivity".into(),
+                device: String::new(),
+                started: "1790000000.0".into(),
+            };
+            let result =
+                wait_for_frames(&adb, None, "org.test.game", install).map_err(|s| s.to_lowercase());
+            for name in ["first", "gap", "second"] {
+                let _ = std::fs::remove_file(dir.path().join(name));
+            }
+            result
+        };
+        for mode in ["replaced", "initial-gap"] {
+            let startup = run(mode).unwrap();
+            assert!(startup.first_frame.ends_with("one") && startup.later_frame.ends_with("two"));
+        }
+        for mode in ["stopped", "started", "twice"] {
+            assert!(run(mode).is_err_and(|msg| msg.contains("stopped or restarted")));
+        }
+        assert!(run("killed").is_err_and(|msg| msg.contains("free memory")));
+        assert!(run("crash").is_err_and(|msg| msg.contains("crashed")));
+    }
+
     #[test]
     fn low_memory_diagnostics_match_the_launched_game_and_process() {
         let log =
