@@ -3932,31 +3932,29 @@ mod tests {
         let build = crate::script::build_dir(&web_game);
         assert_metered(&build.join("waves.wasm"), b"c-guest");
         assert_metered(&build.join("ready.wasm"), b"core");
+        assert_android_modules(&project, &project_dir, &root, "assets/scripts/waves.c");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn assert_android_modules(project: &Project, project_dir: &Path, root: &Path, source: &str) {
         let android_game = root.join("android-game");
-        copy_assets(&project_dir, &android_game).unwrap();
-        let modules = android::modules::Modules::plan(&project).unwrap();
+        copy_assets(project_dir, &android_game).unwrap();
+        let modules = android::modules::Modules::plan(project).unwrap();
         assert!(modules.native.is_empty());
-        assert_eq!(modules.stage(&project_dir, &android_game).unwrap(), 2);
-        assert_eq!(
-            std::fs::read(crate::script::lang::guest_wasm_path(
-                &android_game,
-                "assets/scripts/waves.c"
-            ))
-            .unwrap(),
-            core_module("c-guest"),
-        );
-        assert!(!android_game.join("assets/scripts/waves.c").exists());
+        assert_eq!(modules.stage(project_dir, &android_game).unwrap(), 2);
+        let guest = script::lang::guest_wasm_path(&android_game, source);
+        assert_eq!(std::fs::read(guest).unwrap(), core_module("c-guest"));
+        assert!(!android_game.join(source).exists());
         let ready = android_game.join("assets/scripts/ready.wasm");
         assert_eq!(std::fs::read(&ready).unwrap(), core_module("core"));
         std::fs::write(ready, b"\0asm\x0d\0\x01\0").unwrap();
         assert!(
             modules
-                .stage(&project_dir, &android_game)
+                .stage(project_dir, &android_game)
                 .unwrap_err()
                 .contains("ready.wasm")
         );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4084,29 +4082,7 @@ mod tests {
         let build = script::build_dir(&game);
         assert_metered(&build.join("walker.wasm"), b"c-guest");
         assert_metered(&build.join("ready.wasm"), b"core");
-        let android_game = root.join("android-game");
-        copy_assets(&project_dir, &android_game).unwrap();
-        let modules = android::modules::Modules::plan(&project).unwrap();
-        assert!(modules.native.is_empty());
-        assert_eq!(modules.stage(&project_dir, &android_game).unwrap(), 2);
-        assert_eq!(
-            std::fs::read(crate::script::lang::guest_wasm_path(
-                &android_game,
-                "assets/scripts/waves.c"
-            ))
-            .unwrap(),
-            core_module("c-guest"),
-        );
-        assert!(!android_game.join("assets/scripts/waves.c").exists());
-        let ready = android_game.join("assets/scripts/ready.wasm");
-        assert_eq!(std::fs::read(&ready).unwrap(), core_module("core"));
-        std::fs::write(ready, b"\0asm\x0d\0\x01\0").unwrap();
-        assert!(
-            modules
-                .stage(&project_dir, &android_game)
-                .unwrap_err()
-                .contains("ready.wasm")
-        );
+        assert_android_modules(&project, &project_dir, &root, "assets/scripts/walker.c");
 
         // A component ships turned into JS and core modules, and a prebuilt
         // one carries no runtime warning.
