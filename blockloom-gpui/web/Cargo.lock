@@ -979,6 +979,7 @@ dependencies = [
  "blockstitch-gpui",
  "blockstitch-view",
  "gpui",
+ "gpui-icons",
  "gpui_platform",
  "image",
  "js-sys",
@@ -2626,6 +2627,15 @@ dependencies = [
  "waker-fn",
  "windows 0.62.2",
  "zed-scap",
+]
+
+[[package]]
+name = "gpui-icons"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f2521e4b895bd324b82a4dba9bc3b5802a6413c7d93ef2381fd3816669c639c"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]

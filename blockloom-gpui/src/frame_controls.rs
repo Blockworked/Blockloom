@@ -3,19 +3,34 @@ use blockstitch_gpui::{controls::Kit, paint_list, scene::Item};
 use gpui::{AnyElement, App, canvas, prelude::*, px};
 #[cfg(not(target_arch = "wasm32"))]
 use gpui::{Div, Stateful, div};
+use gpui_icons::LucideIcon;
 use std::rc::Rc;
+
+// Blockstitch supplies the SVG wrapper and theme attributes.
+fn icon_body(icon: LucideIcon) -> &'static str {
+    std::str::from_utf8(icon.svg_bytes())
+        .ok()
+        .and_then(|svg| svg.split_once('>'))
+        .and_then(|(_, body)| body.trim().strip_suffix("</svg>"))
+        .expect("Lucide SVG body")
+        .trim()
+}
+
+fn lucide_icons() -> impl Iterator<Item = (String, String)> {
+    let canonical = LucideIcon::ALL
+        .iter()
+        .map(|&icon| (icon.canonical_name(), icon));
+    let aliases = ["person-standing", "triangle-alert", "waves"]
+        .map(|name| (name, LucideIcon::from_name(name).expect("Lucide alias")));
+    canonical
+        .chain(aliases)
+        .map(|(name, icon)| (name.to_owned(), icon_body(icon).to_owned()))
+}
 
 pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
     let mut kit = Kit::new(cx, dark, None, vec![]);
     kit.styled_choices = true;
-    let icons: std::collections::HashMap<String, String> =
-        serde_json::from_str(include_str!("icons.json")).expect("Blockloom icons");
-    kit.icons.add(icons);
-    #[cfg(not(target_arch = "wasm32"))]
-    kit.icons.add([
-        ("pentagon".into(), r#"<path d="M10.83 2.38a2 2 0 0 1 2.34 0l8 5.74a2 2 0 0 1 .73 2.25l-3.04 9.26a2 2 0 0 1-1.9 1.37H7.04a2 2 0 0 1-1.9-1.37L2.1 10.37a2 2 0 0 1 .73-2.25z"/>"#.into()),
-        ("spline".into(), r#"<circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M5 17A12 12 0 0 1 17 5"/>"#.into()),
-    ]);
+    kit.icons.add(lucide_icons());
     Rc::new(kit)
 }
 
@@ -99,4 +114,27 @@ pub fn icon(kit: &Kit, name: &str, size: f32, tone: &str) -> AnyElement {
     .size(px(size))
     .flex_none()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blockstitch_receives_icon_bodies_and_legacy_names() {
+        let icons: std::collections::HashMap<_, _> = lucide_icons().collect();
+        assert!(
+            icons
+                .values()
+                .all(|body| !body.is_empty() && !body.contains("<svg"))
+        );
+        for (name, target) in [
+            ("person-standing", "person-arms-spread"),
+            ("triangle-alert", "triangle-exclamation-point"),
+            ("waves", "waves-horizontal"),
+        ] {
+            assert_eq!(icons[name], icons[target]);
+        }
+        assert_ne!(icons["pentagon"], icons["spline"]);
+    }
 }

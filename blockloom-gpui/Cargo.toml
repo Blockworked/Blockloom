@@ -31,6 +31,7 @@ blockstitch-gpui.workspace = true
 blockstitch-view.workspace = true
 blockstitch-core.workspace = true
 gpui.workspace = true
+gpui-icons = "=0.11.0"
 gpui_platform.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
