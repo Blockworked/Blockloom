@@ -86,6 +86,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     crate::workbench::register_simulation(app);
     crate::encounters::register_simulation(app);
     crate::hearing::register_simulation(app);
+    ai::register_simulation(app);
     atmosphere::register(app);
     crate::lan::register(app);
     app.init_resource::<crate::environment::Environment>();
@@ -223,6 +224,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             (
                 crate::pilot::apply_ops.run_if(is_authority),
                 motor::latch_tick_input.run_if(is_authority),
+                world::walk_controllers.run_if(is_authority),
                 motor::drive_motors.run_if(is_authority),
                 controller::apply_motion.run_if(is_authority),
                 world::apply_common,

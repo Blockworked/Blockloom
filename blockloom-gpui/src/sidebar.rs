@@ -1,5 +1,5 @@
 //! The actor tree has its own search and scrolling state, separate from the canvas.
-mod inspector;
+pub(crate) mod inspector;
 
 use crate::backend::Command;
 #[cfg(not(target_arch = "wasm32"))]

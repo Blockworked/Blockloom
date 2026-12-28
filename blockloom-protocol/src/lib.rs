@@ -945,6 +945,26 @@ pub struct Status {
     /// Live opt-in Workbench state, absent when Workbench is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<WorkbenchRuntimeStatus>,
+    /// What each character with a Brain, Job spot and Narrow passage is up to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub characters: Vec<NpcStatus>,
+}
+
+/// A character as the editor shows it live: what it knows, never what it
+/// doesn't.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NpcStatus {
+    pub actor: String,
+    pub lines: Vec<NpcLine>,
+    /// Where it last saw its target, while it remembers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<[f32; 3]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NpcLine {
+    pub label: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

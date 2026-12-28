@@ -1766,9 +1766,11 @@
           "component": "Brain",
           "brain": {
             "target": "",
+            "pick": "Named",
             "speed": 4.0,
             "sight": 12.0,
             "fov": 120.0,
+            "memory": 10.0,
             "separation": 1.0,
             "layer": 1,
             "tree": {

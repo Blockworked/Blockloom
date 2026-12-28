@@ -117,6 +117,9 @@ pub struct ServerTick {
     /// Authoritative Workbench runtime status mirrored to the drawing world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
+    /// What the characters are up to, for the editor, when that changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characters: Option<Vec<blockloom_protocol::NpcStatus>>,
     /// What the VR hands hold, when that changed, so the drawing world draws
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -407,6 +410,7 @@ struct Link {
     last_scene: String,
     last_switch_serial: u64,
     last_sent_trace_rev: u64,
+    last_characters: u64,
     /// The last tick had a headset player.
     vr: bool,
     /// The last tick told of players in headsets.
@@ -447,6 +451,7 @@ impl SteppedServer {
             last_scene,
             last_switch_serial,
             last_sent_trace_rev: 0,
+            last_characters: 0,
             vr: false,
             seen: false,
         });
@@ -711,6 +716,7 @@ fn send_tick(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
     vr: Option<Res<crate::vr_player::VrStands>>,
+    characters: Option<Res<crate::ai::watch::NpcWatch>>,
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
     // Whether the last tick was sent by a running world.
@@ -775,6 +781,11 @@ fn send_tick(
         transition,
         encounter_trace,
         workbench: workbench.and_then(|w| w.status(engine.save_branch.as_deref())),
+        characters: characters
+            .filter(|watch| {
+                std::mem::replace(&mut link.last_characters, watch.revision) != watch.revision
+            })
+            .map(|watch| watch.characters.clone()),
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
@@ -1259,6 +1270,7 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
+    mut watch: Option<ResMut<crate::ai::watch::NpcWatch>>,
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
     mut everybody: ResMut<crate::vr_seen::Everybody>,
@@ -1350,6 +1362,9 @@ fn take_ticks(
                 mirror.encounter_trace = trace;
             }
             mirror.workbench = tick.workbench;
+        }
+        if let (Some(watch), Some(characters)) = (watch.as_deref_mut(), tick.characters) {
+            watch.set(characters);
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild

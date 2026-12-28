@@ -20,6 +20,8 @@ fn component(tag: &str) -> &str {
         "EncounterZone" => "Encounter zone",
         "Emitter" => "Particle emitter",
         "Hazard" => "Hurt volume",
+        "JobSpot" => "Job spot",
+        "Passage" => "Narrow passage",
         "Place" => "Transform",
         _ => tag,
     }

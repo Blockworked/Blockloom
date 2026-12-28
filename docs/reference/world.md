@@ -253,6 +253,7 @@ Cost regions and explicit links in the navigation plane.
 
 | Field | Type | Default | About |
 |---|---|---|---|
+| `navigation.agent_radius` | number from 0 | `0.4000000059604645` | **Walker radius** How far routes keep from walls, in world units: about half the width of what walks them. In 2D that is pixels. |
 | `navigation.areas` | list of record | `[]` |  |
 | `navigation.areas[].center` | list of number |  |  |
 | `navigation.areas[].size` | list of number |  |  |

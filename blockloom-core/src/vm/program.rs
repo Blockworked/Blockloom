@@ -2916,10 +2916,23 @@ fn emit_kind(steps: &mut Emitted, kind: &InstructionKind) {
             block: block.clone(),
             args: args.clone(),
         })),
-        K::Verb { verb, args } => steps.push(Step::Action(Action::Verb {
-            verb: verb.clone(),
-            args: args.clone(),
-        })),
+        K::Verb { verb, args } => {
+            steps.push(Step::Action(Action::Verb {
+                verb: verb.clone(),
+                args: args.clone(),
+            }));
+            if let Some(crate::verbs::Shape::Waits { until }) =
+                crate::verbs::find(verb).map(|spec| spec.shape)
+            {
+                // The runtime acts on it later this tick, so the answer is
+                // worth reading from the next one.
+                steps.push(Step::Wait(Value::number(1e-6)));
+                steps.push(Step::WaitUntil(Value::op(
+                    crate::value::Op::from_name(crate::verbs::OPERATOR),
+                    vec![Value::text(until)],
+                )));
+            }
+        }
         K::StopAll => steps.push(Step::StopAll),
         K::EscapeLoop => steps.push(Step::Break),
         K::ContinueLoop => steps.push(Step::Continue),

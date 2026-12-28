@@ -27,11 +27,12 @@ pub fn report_status(
         Option<Res<crate::quality::Scaling>>,
         Option<Res<crate::indirect::IndirectDrawCounters>>,
     ),
-    (encounters, workbench, mirror, following): (
+    (encounters, workbench, mirror, following, characters): (
         Option<Res<crate::encounters::EncounterRuntime>>,
         Option<Res<crate::workbench::WorkbenchHost>>,
         Option<Res<crate::workbench::ClientWorkbenchMirror>>,
         Option<Res<crate::server::Following>>,
+        Option<Res<crate::ai::watch::NpcWatch>>,
     ),
     actors: Query<(&ActorId, &Transform, &Visibility)>,
 ) {
@@ -449,6 +450,9 @@ pub fn report_status(
         volume_trace: volumes.map(|v| v.trace.clone()).unwrap_or_default(),
         encounter_trace,
         workbench: workbench_status,
+        characters: characters
+            .map(|watch| watch.characters.clone())
+            .unwrap_or_default(),
     }));
 }
 

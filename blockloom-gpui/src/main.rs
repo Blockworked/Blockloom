@@ -178,6 +178,14 @@ impl Editor {
                                         || old["volumes"] != next["volumes"]
                                         || old["volume_trace"] != next["volume_trace"];
                                 }
+                                let selected =
+                                    this.state["selected_actor"].as_str().unwrap_or_default();
+                                if sidebar::inspector::live::of(old, selected)
+                                    != sidebar::inspector::live::of(next, selected)
+                                {
+                                    refresh = true;
+                                    this.dirty.actors = true;
+                                }
                                 if old["encounter_trace"] != next["encounter_trace"]
                                     || old["workbench"] != next["workbench"]
                                 {

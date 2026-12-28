@@ -33,7 +33,7 @@ impl Nav {
         }
         let mut copy = project.clone();
         copy.actors.retain(|a| statics.iter().any(|s| s.0 == a.id));
-        self.mesh = nav::build_mesh(&copy, nav::DEFAULT_AGENT_RADIUS).ok();
+        self.mesh = nav::build_mesh(&copy).ok();
         self.baked = Some(statics);
     }
 

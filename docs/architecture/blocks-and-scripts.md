@@ -35,8 +35,12 @@ target. A numeric override survives mode changes until cleared. See
 snake_case `name` (saved in documents and called by scripts, so never
 renamed), a `label` with `{arg}` where each slot goes, typed `VerbArg`s
 (`Number`, `Text`, `Bool`, `Actor`, `Choice`, `Any`, each with a default),
-the palette `category` and `section`, and a shape: a statement, or a
-reporter with a `read` fn over the published snapshot. Every surface reads
+the palette `category` and `section`, and a shape: a statement, a
+reporter with a `read` fn over the published snapshot, or a statement that
+`Waits { until }`: its strand goes on once the reporter called `until` says
+yes, from the next tick on (`vm/program.rs` lowers it, so compiled logic
+waits the same way). A script calls it like any statement and asks the
+reporter itself. Every surface reads
 that row. A statement is the one `InstructionKind::Verb { verb, args }`
 (slot ids `PluginArg:i`), `Action::Verb`, `Act::Verb` (`ACT_VERB` 132 in the
 logic ABI) and `ACT_VERB` 162 in the script ABI; all of them hand their

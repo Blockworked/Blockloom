@@ -4,6 +4,178 @@ use super::*;
 use bevy_rapier2d::prelude::{ExternalImpulse as ExternalImpulse2d, Velocity as Velocity2d};
 use bevy_rapier3d::prelude::{ExternalImpulse as ExternalImpulse3d, Velocity as Velocity3d};
 
+/// Everyone with a Brain, by their first coordinate: a mover keeps clear of
+/// the ones beside it without reading the rest.
+#[derive(Default)]
+struct Walkers(Vec<([f32; 2], Entity)>);
+
+impl Walkers {
+    fn gather(engine: &Engine, mode: Mode, standing: impl Fn(Entity) -> Option<Vec3>) -> Self {
+        let mut all: Vec<_> = engine
+            .attached
+            .carriers("Brain")
+            .filter_map(|id| {
+                let entity = *engine.entities.get(id)?;
+                let at = standing(entity)?.to_array();
+                Some((nav::plane_coords(mode, at), entity))
+            })
+            .collect();
+        all.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        Self(all)
+    }
+
+    /// Where one step at `speed` units a second along the baked mesh leads,
+    /// and whether it crosses a link. No route, or no mesh at all, steps
+    /// straight at the target, so the actor never idles where `go to` would
+    /// have moved.
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &self,
+        engine: &Engine,
+        navmesh: Option<&NavMesh>,
+        mode: Mode,
+        (actor, entity): (&str, Entity),
+        from3: Vec3,
+        target: [f32; 3],
+        speed: f32,
+    ) -> (Vec3, bool) {
+        let from = nav::plane_coords(mode, from3.to_array());
+        let to = nav::plane_coords(mode, target);
+        let rate = engine.project.world.fixed_rate.clamp(1.0, 1000.0);
+        let max_step = speed.max(0.0) / rate;
+        let brain = engine.actor(actor).and_then(|a| a.components.brain());
+        let layer = brain.map_or(1, |brain| brain.layer);
+        // Voxel ground routes first: the baked mesh never sees it.
+        let voxel = match mode {
+            Mode::ThreeD => crate::plugins::voxel_walk_step(engine, actor, from3, target),
+            Mode::TwoD => None,
+        };
+        let route = navmesh.filter(|_| voxel.is_none()).and_then(|nav| {
+            let path = nav::find_route(nav.mesh.as_ref()?, from, to, &nav.settings, layer)?;
+            Some((path, &nav.settings))
+        });
+        let (mut next, linked) = match (voxel, route) {
+            (Some(spot), _) => {
+                let spot = nav::plane_coords(mode, spot.to_array());
+                (nav::next_step(&[spot], from, max_step), false)
+            }
+            (None, Some((path, settings))) => {
+                nav::next_route_step(&path, from, max_step, settings, layer)
+            }
+            (None, None) => (nav::next_step(&[to], from, max_step), false),
+        };
+        if !linked
+            && let Some(radius) = brain
+                .map(|brain| brain.separation)
+                .filter(|radius| *radius > 0.0)
+        {
+            let mut away = Vec2::ZERO;
+            let near = self.0.partition_point(|(at, _)| at[0] <= from[0] - radius);
+            for (point, other) in &self.0[near..] {
+                if point[0] >= from[0] + radius {
+                    break;
+                }
+                if *other == entity {
+                    continue;
+                }
+                if (point[0] - to[0]).hypot(point[1] - to[1]) < radius * 0.5 {
+                    continue;
+                }
+                let offset = Vec2::new(from[0] - point[0], from[1] - point[1]);
+                let distance = offset.length();
+                if distance > 1e-4 && distance < radius {
+                    away += offset / distance * (1.0 - distance / radius);
+                }
+            }
+            let desired = Vec2::new(next[0] - from[0], next[1] - from[1]);
+            let step = (desired + away * max_step).clamp_length_max(max_step);
+            next = [from[0] + step.x, from[1] + step.y];
+        }
+        let destination = match mode {
+            Mode::TwoD => Vec3::new(next[0], next[1], from3.z),
+            Mode::ThreeD => Vec3::new(next[0], from3.y, next[1]),
+        };
+        (destination, linked)
+    }
+}
+
+/// Walks every `navigate` of an actor with a CharacterController through its
+/// motor, or its controller without one, so it meets walls, floors and
+/// moving ground like any other step it takes.
+pub(crate) fn walk_controllers(
+    engine: NonSend<Engine>,
+    navmesh: Option<Res<NavMesh>>,
+    access: crate::controller::ControllerAccess,
+    places: Query<&Transform, With<ActorId>>,
+    mut effects: ResMut<PendingEffects>,
+) {
+    use blockloom_core::physics::{controller, motor};
+    if !engine.running || engine.paused {
+        return;
+    }
+    let mode = access.mode();
+    let standing = |entity: Entity| Some(places.get(entity).ok()?.translation);
+    let mut walkers = None;
+    let mut links = Vec::new();
+    for effect in &effects.0 {
+        let Effect::NavigateTo {
+            actor,
+            target,
+            speed,
+        } = effect
+        else {
+            continue;
+        };
+        if engine
+            .actor(actor)
+            .is_none_or(|a| a.components.character_controller().is_none())
+        {
+            continue;
+        }
+        let Some((&entity, from)) = engine
+            .entities
+            .get(actor)
+            .and_then(|entity| Some((entity, standing(*entity)?)))
+        else {
+            continue;
+        };
+        let (to, linked) = walkers
+            .get_or_insert_with(|| Walkers::gather(&engine, mode, standing))
+            .step(
+                &engine,
+                navmesh.as_deref(),
+                mode,
+                (actor, entity),
+                from,
+                *target,
+                *speed,
+            );
+        if linked {
+            links.push(Effect::GoTo {
+                actor: actor.clone(),
+                position: to.to_array(),
+            });
+            continue;
+        }
+        let rate = engine.project.world.fixed_rate.clamp(1.0, 1000.0);
+        let step = to - from;
+        let velocity = (step * rate).to_array();
+        if motor::walk(actor, velocity) {
+            continue;
+        }
+        // Looking down on a 2D world nothing falls, so both axes are its own.
+        let flat = mode == Mode::TwoD && engine.project.world.gravity == [0.0; 3];
+        access.scope(engine.contact_ticks, || {
+            if flat {
+                controller::move_call(actor, controller::MoveMode::Move, step.to_array())
+            } else {
+                controller::move_call(actor, controller::MoveMode::Simple, velocity)
+            }
+        });
+    }
+    effects.0.append(&mut links);
+}
+
 /// The dimension-agnostic effects: anything that's a transform, a scale or a
 /// visibility change.
 pub fn apply_common(
@@ -43,22 +215,11 @@ pub fn apply_common(
     } else {
         default()
     };
-    // Everyone with a Brain, by their first coordinate: a mover keeps clear of
-    // the ones beside it without reading the rest.
-    let mut brains: Vec<([f32; 2], Entity)> = if navigates {
-        engine
-            .attached
-            .carriers("Brain")
-            .filter_map(|id| {
-                let entity = engine.entities.get(id)?;
-                let at = standing(entity)?.to_array();
-                Some((nav::plane_coords(dimension.0, at), *entity))
-            })
-            .collect()
+    let walkers = if navigates {
+        Walkers::gather(&engine, dimension.0, |entity| standing(&entity))
     } else {
-        Vec::new()
+        Walkers::default()
     };
-    brains.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
     let mut last = LastActor::default();
 
     for (index, effect) in effects.0.iter().enumerate() {
@@ -141,75 +302,25 @@ pub fn apply_common(
                 }
             }
             Effect::NavigateTo { target, speed, .. } => {
-                // One step along the baked mesh at `speed` units per second.
-                // No route, or no mesh at all, steps straight at the target,
-                // so the actor never idles where `go to` would have moved.
-                let mode = dimension.0;
-                let from3 = transform.translation;
-                let from = nav::plane_coords(mode, [from3.x, from3.y, from3.z]);
-                let to = nav::plane_coords(mode, *target);
-                let rate = engine.project.world.fixed_rate.clamp(1.0, 1000.0);
-                let max_step = speed.max(0.0) / rate;
-                let nav = navmesh.as_deref();
-                let layer = engine
+                // Its controller walked it before this, through its collisions.
+                if engine
                     .actor(actor)
-                    .and_then(|a| a.components.brain())
-                    .map(|brain| brain.layer)
-                    .unwrap_or(1);
-                // Voxel ground routes first: the baked mesh never sees it.
-                let voxel = match mode {
-                    Mode::ThreeD => crate::plugins::voxel_walk_step(&engine, actor, from3, *target),
-                    Mode::TwoD => None,
-                };
-                let route = nav.filter(|_| voxel.is_none()).and_then(|nav| {
-                    nav.mesh.as_ref().and_then(|mesh| {
-                        nav::find_route(mesh, from, to, &nav.settings, layer)
-                            .map(|path| (path, &nav.settings))
-                    })
-                });
-                let (mut next, linked) = match (voxel, route) {
-                    (Some(spot), _) => {
-                        let spot = nav::plane_coords(mode, spot.to_array());
-                        (nav::next_step(&[spot], from, max_step), false)
-                    }
-                    (None, Some((path, settings))) => {
-                        nav::next_route_step(&path, from, max_step, settings, layer)
-                    }
-                    (None, None) => (nav::next_step(&[to], from, max_step), false),
-                };
-                if !linked
-                    && let Some(radius) = engine
-                        .actor(actor)
-                        .and_then(|a| a.components.brain())
-                        .map(|brain| brain.separation.max(0.0))
-                        .filter(|radius| *radius > 0.0)
+                    .is_some_and(|a| a.components.character_controller().is_some())
                 {
-                    let mut away = Vec2::ZERO;
-                    let near = brains.partition_point(|(at, _)| at[0] <= from[0] - radius);
-                    for (point, other) in &brains[near..] {
-                        if point[0] >= from[0] + radius {
-                            break;
-                        }
-                        if *other == entity {
-                            continue;
-                        }
-                        if (point[0] - to[0]).hypot(point[1] - to[1]) < radius * 0.5 {
-                            continue;
-                        }
-                        let offset = Vec2::new(from[0] - point[0], from[1] - point[1]);
-                        let distance = offset.length();
-                        if distance > 1e-4 && distance < radius {
-                            away += offset / distance * (1.0 - distance / radius);
-                        }
-                    }
-                    let desired = Vec2::new(next[0] - from[0], next[1] - from[1]);
-                    let step = (desired + away * max_step).clamp_length_max(max_step);
-                    next = [from[0] + step.x, from[1] + step.y];
+                    continue;
                 }
-                let destination = match mode {
-                    Mode::TwoD => Vec3::new(next[0], next[1], from3.z),
-                    Mode::ThreeD => Vec3::new(next[0], from3.y, next[1]),
-                };
+                let from3 = transform.translation;
+                let rate = engine.project.world.fixed_rate.clamp(1.0, 1000.0);
+                let (destination, linked) = walkers.step(
+                    &engine,
+                    navmesh.as_deref(),
+                    dimension.0,
+                    (actor, entity),
+                    from3,
+                    *target,
+                    *speed,
+                );
+                let mode = dimension.0;
                 if linked {
                     transform.translation = destination;
                 } else if last.is_character(&engine) {

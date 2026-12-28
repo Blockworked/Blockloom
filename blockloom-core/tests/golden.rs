@@ -190,6 +190,8 @@ fn default_components(player: &str) -> (Vec<serde_json::Value>, Vec<String>) {
         ("PlayerCamera", "player_camera", empty()),
         ("Joint", "joint", empty()),
         ("Brain", "brain", empty()),
+        ("JobSpot", "job_spot", empty()),
+        ("Passage", "passage", empty()),
         ("Camera", "camera", empty()),
         ("Script", "path", json!("assets/scripts/player.rs")),
         ("Parent", "parent", json!(player)),

@@ -931,6 +931,8 @@ pub fn publish_sensors(
         water: water.map(|water| water.0.clone()).unwrap_or_default(),
         // Set on the fixed tick by `moisture::wick_2d/3d`; carried over.
         moisture: blockloom_core::sense::read(|s| s.moisture.clone()),
+        // What characters know is the last fixed tick's too.
+        npcs: blockloom_core::sense::update_npcs(std::mem::take),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.
