@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 7;
+pub const PACK_VERSION: u32 = 9;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -45,7 +45,7 @@ const PACK_MULTIPLAYER: u32 = 5;
 const PACK_LIVING: u32 = 6;
 
 /// The player compiles the embedded graph from its typed source.
-const PACK_SIMULATION: u32 = 7;
+const PACK_SIMULATION: u32 = 9;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -207,9 +207,10 @@ impl GamePack {
         }
         let header: PackHeader =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) {
+        // Versions 7 and 8 require the continuous portal and cloth readers.
+        if !matches!(header.pack, PACK_BASE..=PACK_LIVING | PACK_SIMULATION) {
             return Err(format!(
-                "{origin} is a version {} game pack, this player reads version {PACK_VERSION}",
+                "{origin} is a version {} game pack: use a player that supports it or rebuild the game",
                 header.pack
             ));
         }

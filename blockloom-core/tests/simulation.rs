@@ -27,7 +27,7 @@ fn simulation_survives_edits_disk_and_export_without_changing_old_packs() {
         let saved = read_project_dir(dir.path()).unwrap();
         assert_eq!(saved.simulation, project.simulation);
         let mut pack = GamePack::new(saved);
-        assert_eq!(pack.pack, 7);
+        assert_eq!(pack.pack, 9);
         let decoded = GamePack::from_json(&serde_json::to_string(&pack).unwrap(), "test").unwrap();
         assert_eq!(decoded.project.simulation, project.simulation);
         let receipt = pack.simulation_revision.take().unwrap();
@@ -100,4 +100,32 @@ fn simulation_storage_refuses_legacy_readers_without_changing_ordinary_system_li
     project.simulation.as_mut().unwrap().nodes.clear();
     assert!(save_project(&project, dir.path()).is_err());
     assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[test]
+fn simulation_reader_refuses_unrelated_pack_formats_before_decoding() {
+    for version in [0, 7, 8, 10] {
+        let header = format!(r#"{{"pack":{version},"project":null}}"#);
+        let error = GamePack::from_json(&header, "test").unwrap_err();
+        assert!(
+            error.contains(&format!("version {version} game pack")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn simulation_storage_enforces_node_limit_before_reading_the_tail() {
+    use blockloom_core::project::StoredSystems;
+    use blockloom_core::simulation::MAX_NODES;
+    let node = serde_json::to_string(&Graph::preset(Preset::Islands).nodes[0]).unwrap();
+    let prefix = r#"{"scripts":[],"simulation":{"nodes":["#;
+    let oversized = format!("{prefix}{}!", format!("{node},").repeat(MAX_NODES + 1));
+    let error = serde_json::from_str::<StoredSystems>(&oversized).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("at most {MAX_NODES} items")),
+        "{error}"
+    );
 }

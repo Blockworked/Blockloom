@@ -925,14 +925,53 @@ pub struct SceneRef {
 }
 
 /// Older readers expect a list here. They must refuse a graph project before saving.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum StoredSystems {
     Scripts(Vec<crate::systems::GameSystem>),
     WithSimulation {
         scripts: Vec<crate::systems::GameSystem>,
         simulation: crate::simulation::Graph,
     },
+}
+
+// Dispatch by shape without buffering the whole graph before its node and port limits.
+impl<'de> Deserialize<'de> for StoredSystems {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor, value};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WithSimulation {
+            scripts: Vec<crate::systems::GameSystem>,
+            simulation: crate::simulation::Graph,
+        }
+
+        struct Systems;
+        impl<'de> Visitor<'de> for Systems {
+            type Value = StoredSystems;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a script list or scripts with a simulation graph")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(value::SeqAccessDeserializer::new(seq)).map(StoredSystems::Scripts)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                let WithSimulation {
+                    scripts,
+                    simulation,
+                } = WithSimulation::deserialize(value::MapAccessDeserializer::new(map))?;
+                Ok(StoredSystems::WithSimulation {
+                    scripts,
+                    simulation,
+                })
+            }
+        }
+        de.deserialize_any(Systems)
+    }
 }
 
 impl Default for StoredSystems {

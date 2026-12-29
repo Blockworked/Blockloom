@@ -333,7 +333,7 @@ cannot open and strip the graph. Without a graph it stays a list or absent.
 The editor and runtime exchange the two fields separately. The header diff carries the entire
 graph through undo, partial save, the editor stream and runtime reload.
 The graph travels with the project and uses no external shader files.
-Game pack 7 carries the same typed source and its executable digest.
+Game pack 9 carries the same typed source and its executable digest.
 Build and pack opening compile it and compare the digest. Generated code
 and live buffer contents are never deserialized as executable input.
 
