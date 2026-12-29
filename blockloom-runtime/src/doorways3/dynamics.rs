@@ -299,6 +299,7 @@ impl ContactPair {
             max_correction: self.cap,
             impact_time: self.impact_time,
             points: default(),
+            gaps: self.motion.map(|_| [0.; 4]),
             len: 0,
         };
         let points = &mut poly.points;
@@ -350,6 +351,9 @@ impl ContactPair {
                 separation: p.w,
             });
             let offset = normal * (p.w * 0.5);
+            if let Some(gaps) = &mut contact.gaps {
+                gaps[contact.len as usize] = p.w;
+            }
             contact.points[contact.len as usize] = (
                 ra.pose.inverse_transform_point(at - offset),
                 rb.pose.inverse_transform_point(at + offset),
@@ -418,6 +422,7 @@ pub fn solve(
         time.delta_secs()
     };
     let mut tested = 0;
+    let mut driven = Vec::new();
     let bodies = &world.rigidbody_set.bodies;
     let joints = &mut world.joints.impulse_joints;
     let shapes = &world.colliders;
@@ -492,7 +497,11 @@ pub fn solve(
             let pose_a = pose(ca);
             let source_b = pose(cb);
             let pose_b = Pose::from_parts(
-                map_point(to_a, source_b.translation),
+                if link.motion.is_some() {
+                    link.contact_point(Side::B, source_b.translation)
+                } else {
+                    map_point(to_a, source_b.translation)
+                },
                 (as_pose(to_a).rotation * source_b.rotation).normalize(),
             );
             if sensor {
@@ -592,10 +601,17 @@ pub fn solve(
                 }
             }
             if !hit.points.is_empty() {
+                if motion.is_some() && (ra.is_sleeping() || rb.is_sleeping()) {
+                    driven.push([ha, hb]);
+                }
                 doors.contacts.current.insert(pair, hit);
             }
         }
     }
     scratch.geometry.truncate(tested);
     doors.contacts.retire(joints);
+    // A new drive twist can start a reaction without either sleeping owner moving first.
+    for h in driven.into_iter().flatten() {
+        world.rigidbody_set.bodies[h].wake_up(true);
+    }
 }

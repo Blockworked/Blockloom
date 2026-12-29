@@ -636,7 +636,26 @@ pub mod d3 {
                     outcome.grounded = fix.grounded;
                 }
                 let mut collisions = Vec::new();
-                if displacement.length_squared() > 0.0 {
+                let mut times = Vec::new();
+                if let Some((t, index)) = transit.zip(index.as_ref())
+                    && t.motion.is_some()
+                    && index.has_receiving_shapes()
+                {
+                    let movement = index.moving_cast(
+                        t,
+                        &controller,
+                        queries,
+                        pose,
+                        &shape,
+                        centre,
+                        displacement,
+                    )?;
+                    outcome.effective = movement.delta.to_array();
+                    outcome.grounded = movement.grounded;
+                    outcome.surface_velocities = movement.velocities;
+                    collisions = movement.hits;
+                    times = movement.times;
+                } else if displacement.length_squared() > 0.0 {
                     let mut hidden = Vec::new();
                     let moved = loop {
                         let visible = |id, _: &bevy_rapier3d::rapier::geometry::Collider| {
@@ -710,6 +729,7 @@ pub mod d3 {
                         &shape,
                         self.gravity().into(),
                         &mut collisions,
+                        &times,
                         &mut outcome,
                     )?
                 {
@@ -769,7 +789,7 @@ pub mod d3 {
             let centre = transform.rotation * Vec3::from(spec.center);
             let start = owner + Vec3::from(r.pending) + centre;
             let delta = Vec3::from(r.displacement);
-            let transit = portal::Transit::near(world, owner, start, delta, spec);
+            let transit = portal::Transit::near(world, owner, start, delta, spec).map(|t| t.at(1.));
             if !streamed_collision_ready(r.actor, start, delta, spec)
                 || transit.is_some_and(|t| !t.ready(r.actor, start, delta, spec))
             {
@@ -819,8 +839,15 @@ pub mod d3 {
                 let distance = hit.time_of_impact;
                 if let Some(t) = transit {
                     let actual = -up * distance;
-                    if t.limit(start, actual, centre, &shape, tilt, self.gravity().into())
-                        != Ok(actual)
+                    if t.limit(
+                        start,
+                        actual,
+                        centre,
+                        &shape,
+                        tilt,
+                        self.gravity().into(),
+                        [1., 1.],
+                    ) != Ok(actual)
                     {
                         return GroundSnap::Unavailable;
                     }

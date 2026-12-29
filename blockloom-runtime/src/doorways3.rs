@@ -37,6 +37,16 @@ impl Link {
         self
     }
 
+    // Subtract the source centre before turning, so the room spacing cannot erase a small gap.
+    fn contact_point(&self, side: Side, p: Vec3) -> Vec3 {
+        let src: Vec3 = self.door.openings[side as usize].centre.to_array().into();
+        let dst: Vec3 = self.door.openings[side.other() as usize]
+            .centre
+            .to_array()
+            .into();
+        dst + rotate(self.door.map(side), p - src)
+    }
+
     fn contains(&self, side: Side, p: Vec3) -> bool {
         if self.rooms[side as usize].contains(p.to_array()) {
             return true;
@@ -230,6 +240,8 @@ pub struct Doorways3 {
     pub(crate) elapsed: f64,
     pub(crate) previous_elapsed: f64,
     pub(crate) contact_work: f32,
+    pub(crate) joint_work: f32,
+    routes: HashMap<bevy_rapier3d::rapier::dynamics::ImpulseJointHandle, Side>,
     pub(crate) receipts: EntityHashMap<CrossingReceipt>,
     pub(crate) samples: EntityHashMap<Vec<(f32, Transform)>>,
     pub(crate) joint_impulses: EntityHashMap<rp::ImpulseJointImpulses>,
@@ -257,6 +269,11 @@ pub struct Doorways3 {
 impl Doorways3 {
     pub(crate) fn has_continuous_pair(&self) -> bool {
         self.pair().is_some()
+    }
+
+    pub(crate) fn motion(&self) -> Option<(Doorway3, PortalMotion)> {
+        let link = self.pair()?;
+        Some((link.rest, link.motion?))
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -292,6 +309,7 @@ impl Doorways3 {
             self.receipts.clear();
             self.samples.clear();
             self.crossed.clear();
+            self.routes.clear();
         }
         if self.pair().is_some() {
             // The rest poses and the authored trajectory stay fixed until restart.
@@ -492,6 +510,7 @@ pub fn sync(
         Option<&rp::RigidBody>,
         Has<rp::RigidBodyDisabled>,
     )>,
+    timestep: Option<Res<rp::TimestepMode>>,
     hooks: Query<&rp::ActiveHooks>,
     sensors: Query<(), With<rp::Sensor>>,
     shapes: Query<
@@ -523,7 +542,12 @@ pub fn sync(
     doors.refresh(&engine, &level, &poses);
     doors.previous_elapsed = doors.elapsed;
     doors.contact_work = 0.;
+    doors.joint_work = 0.;
     let moving = doors.pair().is_some_and(|l| l.motion.is_some());
+    let sweep_dt = match timestep.as_deref() {
+        Some(rp::TimestepMode::Fixed { dt, .. }) => *dt,
+        _ => f32::INFINITY,
+    };
     doors.links_changed = std::mem::take(&mut doors.pending_refresh);
     doors.receipts.clear();
     doors.samples.clear();
@@ -595,7 +619,8 @@ pub fn sync(
                 scale,
             };
             let proxy_kind = || match kind {
-                None | Some(rp::RigidBody::Fixed) if !moving => rp::RigidBody::Fixed,
+                _ if moving => rp::RigidBody::KinematicVelocityBased,
+                None | Some(rp::RigidBody::Fixed) => rp::RigidBody::Fixed,
                 _ => rp::RigidBody::KinematicPositionBased,
             };
             let surface = |scale| {
@@ -665,7 +690,23 @@ pub fn sync(
                             bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
                         });
                     let overlaps = opening.overlaps(centre, half);
-                    if (dynamic && owned) || (has_sensors && scenery && overlaps) {
+                    // A fixed shape outside the swept prism needs no collision image this tick.
+                    let reachable = moving
+                        && scenery
+                        && link.motion.is_some_and(|motion| {
+                            if !sweep_dt.is_finite()
+                                || kind.is_some_and(|k| *k != rp::RigidBody::Fixed)
+                            {
+                                return true;
+                            }
+                            let extent = (centre - opening.centre).length() + half.length();
+                            let travel = (motion.linear(side).length()
+                                + motion.angular(side).length() * extent)
+                                * sweep_dt;
+                            let pad = travel + skin.map_or(0., |s| s[i].0);
+                            opening.overlaps(centre, half + pad)
+                        });
+                    if (dynamic && owned) || (has_sensors && scenery && (overlaps || reachable)) {
                         cacheable = false;
                         doors.sources[index][side as usize].push(dynamics::Source {
                             entity,
@@ -675,7 +716,7 @@ pub fn sync(
                         });
                     }
                     // A coupled impulse can send a body into the opening later in this tick.
-                    if !(overlaps || dynamic && owned && link.continuous || moving && scenery) {
+                    if !(overlaps || dynamic && owned && link.continuous || reachable) {
                         continue;
                     }
                     let distance = opening.depth(centre);

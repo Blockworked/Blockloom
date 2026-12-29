@@ -1,7 +1,7 @@
 //! The aperture, its derivative and the collision sweep share one simulation clock.
 use super::{Doorway3, Side};
 use crate::tilemap::PortalMotion;
-use glam::{Quat, Vec3};
+use glam::{DQuat, Vec3};
 
 /// Scalar position and its derivatives until the next change in acceleration.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,8 +22,15 @@ impl PortalMotion {
         }) {
             return Err("Invalid portal speed: keep each mouth at or below 16 m/s");
         }
-        if self.angular_velocity != [0.; 3] || self.to_angular_velocity != [0.; 3] {
-            return Err("Rotating portals are unavailable: set both angular velocities to zero");
+        if [self.angular_velocity, self.to_angular_velocity]
+            .into_iter()
+            .any(|degrees| {
+                !(0.0..=180.0 * 180.0).contains(&Vec3::from(degrees).as_dvec3().length_squared())
+            })
+        {
+            return Err(
+                "Invalid portal rotation rate: keep each mouth at or below 180 degrees per second",
+            );
         }
         Ok(())
     }
@@ -31,6 +38,12 @@ impl PortalMotion {
     /// Signed world velocity at t = 0, before applying the shuttle rate.
     pub fn linear(self, side: Side) -> Vec3 {
         Vec3::from([self.velocity, self.to_velocity][side as usize])
+    }
+
+    /// World rotation vector in radians/s at the centre of the shuttle.
+    pub fn angular(self, side: Side) -> Vec3 {
+        let degrees = [self.angular_velocity, self.to_angular_velocity][side as usize];
+        Vec3::from(degrees.map(f32::to_radians))
     }
 
     pub(crate) fn excursion(self) -> f64 {
@@ -96,15 +109,13 @@ impl Doorway3 {
             let i = side as usize;
             let opening = &mut sample.door.openings[i];
             let v = motion.linear(side);
-            let w = Vec3::from(
-                [motion.angular_velocity, motion.to_angular_velocity][i].map(f32::to_radians),
-            );
+            let w = motion.angular(side);
             opening.centre += v * distance;
             if w != Vec3::ZERO {
-                let turn = Quat::from_scaled_axis(w * distance);
-                opening.right = turn * opening.right;
-                opening.up = turn * opening.up;
-                opening.normal = turn * opening.normal;
+                let turn = DQuat::from_scaled_axis(w.as_dvec3() * segment.displacement);
+                opening.right = (turn * opening.right.as_dvec3()).as_vec3();
+                opening.up = (turn * opening.up.as_dvec3()).as_vec3();
+                opening.normal = (turn * opening.normal.as_dvec3()).as_vec3();
             }
             sample.linear[i] = v * rate;
             sample.angular[i] = w * rate;
@@ -186,16 +197,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn translating_oblique_frames_match_point_derivatives_and_reverse_at_the_same_instant() {
+    fn oblique_rest(motion: PortalMotion) -> Doorway3 {
         let bounds = |x: f32| RoomBounds {
             min: [x - 4., -3., -2.],
             max: [x + 4., 3., 2.],
-        };
-        let motion = PortalMotion {
-            velocity: [0.75, -2., 0.25],
-            to_velocity: [1.25, 0.5, -0.75],
-            ..Default::default()
         };
         let link = RoomDoorway3 {
             continuous: Some(ContinuousPortal {
@@ -206,7 +211,17 @@ mod tests {
             }),
             ..Default::default()
         };
-        let rest = Doorway3::new(bounds(-4.), bounds(12.), &link).unwrap();
+        Doorway3::new(bounds(-4.), bounds(12.), &link).unwrap()
+    }
+
+    #[test]
+    fn translating_oblique_frames_match_point_derivatives_and_reverse_at_the_same_instant() {
+        let motion = PortalMotion {
+            velocity: [0.75, -2., 0.25],
+            to_velocity: [1.25, 0.5, -0.75],
+            ..Default::default()
+        };
+        let rest = oblique_rest(motion);
         assert_eq!(rest.sample(None, 2.).door, rest);
         let peak = rest.sample(Some(motion), 2.);
         assert_eq!(peak.linear, [Vec3::ZERO; 2]);
@@ -237,6 +252,59 @@ mod tests {
                 let back = sample.door.map(side.other()).rotation * v
                     + sample.drift(side.other()).at(point);
                 assert!(back.distance(velocity) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn rotating_frames_match_point_and_direction_derivatives_in_both_directions() {
+        let motion = PortalMotion {
+            velocity: [0.75, -2., 0.25],
+            to_velocity: [1.25, 0.5, -0.75],
+            angular_velocity: [27., -70., 16.],
+            to_angular_velocity: [-25., 17., 85.],
+            ..Default::default()
+        };
+        let rest = oblique_rest(motion);
+        let velocity = Vec3::new(1.875, -0.5, 0.25);
+        // Fourth-order differences resolve the derivative of the rotating map.
+        let derivative = |f: &dyn Fn(f32) -> Vec3| {
+            let h = 1. / 64.;
+            (8. * (f(h) - f(-h)) - (f(2. * h) - f(-2. * h))) / (12. * h)
+        };
+        for side in [Side::A, Side::B] {
+            let from = side as usize;
+            let to = side.other() as usize;
+            for time in [0., 0.5, 1.5, 2., 3.5, 4.5, 5.75, 7.5] {
+                let sample = rest.sample(Some(motion), time);
+                let map = sample.door.map(side);
+                let drift = sample.drift(side);
+                assert!((map.rotation.determinant() - 1.).abs() < 2e-6);
+                let at = |dt: f32| {
+                    rest.sample(Some(motion), time + f64::from(dt))
+                        .door
+                        .map(side)
+                };
+                let axis_rate = derivative(&|dt| at(dt).rotation * Vec3::X);
+                assert!(axis_rate.distance(drift.angular.cross(map.rotation * Vec3::X)) < 1e-4);
+                for offset in [Vec3::new(0.8, -0.2, 0.1), Vec3::new(-0.45, 0.6, -0.3)] {
+                    let point = sample.door.openings[from].centre + offset;
+                    let mapped = map.point(point);
+                    let v = map.rotation * velocity + drift.at(mapped);
+                    let measured = derivative(&|dt| at(dt).point(point + dt * velocity));
+                    assert!(
+                        v.distance(measured) < 3e-4,
+                        "{side:?} at {time}: {v} vs {measured}"
+                    );
+                    let back = sample.door.map(side.other()).rotation * v
+                        + sample.drift(side.other()).at(point);
+                    assert!(back.distance(velocity) < 1e-5);
+
+                    // A point moving with the source must move with the destination.
+                    let u = sample.linear[from] + sample.angular[from].cross(offset);
+                    let w = sample.linear[to] + sample.angular[to].cross(map.rotation * offset);
+                    assert!((map.rotation * u + drift.at(mapped)).distance(w) < 1e-5);
+                }
             }
         }
     }

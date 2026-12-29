@@ -346,12 +346,21 @@ restores the ordinary schema, including an omitted default physics section.
 leaves existing portal documents unchanged. The two static room actors
 define the rest poses. The mouth centres follow `velocity` and `to_velocity`
 in world metres per second, each limited to 16 m/s. `period` defaults to
-8 seconds and must be between 0.5 and 120 seconds. Both angular velocity
-vectors use world degrees per second and currently must be zero.
+8 seconds and must be between 0.5 and 120 seconds. `angular_velocity`
+and `to_angular_velocity` are world rotation vectors. The direction gives
+the axis through the moving centre and the length gives the speed in
+degrees per second, up to 180. All four vectors default to zero.
 
 Both mouths start at rest position with the authored velocities. They
 travel at constant speed for the first eighth of the period and reverse
 smoothly around the quarter period. The maximum distance from rest is
-the speed times three sixteenths of the period. The second half mirrors
-the first. Admission checks separation over the full cycle, including
-between the turnarounds.
+the speed times three sixteenths of the period. The same formula gives
+the maximum angle from the authored orientation. The second half mirrors
+the first. Sampling always rotates the rest pose about the world axis.
+The velocity correction includes the spin at each mapped contact point.
+
+Admission checks separation over the full cycle. For rotating openings
+it bounds the motion of each corner from the midpoint of an interval,
+then subdivides uncertain intervals. If separation remains uncertain
+after 2,048 intervals, Play and Build refuse the link. Move the mouths
+farther apart or shorten the travel.

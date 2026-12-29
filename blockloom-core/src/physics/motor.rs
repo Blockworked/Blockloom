@@ -767,7 +767,7 @@ impl MotorState {
         self.wall = None;
         let rising = dot(add(add(self.velocity, self.carrier), self.external), up);
         let mut floor: Option<(&controller::ControllerHit, f32)> = None;
-        for hit in &result.hits {
+        for (index, hit) in result.hits.iter().enumerate() {
             // The normal points at the controller: moving into the surface
             // is a negative dot, which is the part to cancel.
             let surface = match CollisionFlags::classify(hit.normal, up, env.slope_limit) {
@@ -778,10 +778,29 @@ impl MotorState {
             // A floor only stops the fall (below); walking up a slope keeps
             // its speed, since the controller already slid along it.
             if surface != Surface::Floor {
+                let target = result.surface_velocities.get(index).map(|&v| {
+                    let base = if self.grounded {
+                        env.support_sample.map_or([0.; 3], |s| s.velocity)
+                    } else {
+                        [0.; 3]
+                    };
+                    let total = add(add(self.velocity, self.carrier), self.external);
+                    dot(total, hit.normal).max(dot(sub(v, base), hit.normal))
+                });
                 for velocity in [&mut self.velocity, &mut self.carrier, &mut self.external] {
                     let into = dot(*velocity, hit.normal);
                     if into < 0.0 {
                         *velocity = sub(*velocity, scale(hit.normal, into));
+                    }
+                }
+                if let Some(target) = target {
+                    // A moving image cancels only inward speed relative to its surface.
+                    let clipped = add(add(self.velocity, self.carrier), self.external);
+                    let correction = scale(hit.normal, target - dot(clipped, hit.normal));
+                    if self.grounded {
+                        self.velocity = add(self.velocity, correction);
+                    } else {
+                        self.carrier = add(self.carrier, correction);
                     }
                 }
             }

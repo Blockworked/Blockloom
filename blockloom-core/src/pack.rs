@@ -16,11 +16,10 @@
 //! Resources folder on macOS. `game/` is handed to the runtime as the project
 //! folder, so assets and built libraries keep their project spelling.
 
-use crate::physics::doorway::PLANE_EPSILON;
-use crate::physics::doorway3::{Doorway3, Opening3};
+use crate::physics::doorway3::Doorway3;
 use crate::project::{Actor, Project, Scene};
 use crate::scene::BodyKind;
-use crate::tilemap::{PortalMotion, RoomBounds, RoomFace, RoomSpec};
+use crate::tilemap::{RoomBounds, RoomFace, RoomSpec};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -179,54 +178,6 @@ fn fits_face(bounds: RoomBounds, face: RoomFace, size: [f32; 2], offset: [f32; 2
     })
 }
 
-fn separate_openings([a, b]: [Opening3; 2], motion: Option<PortalMotion>) -> bool {
-    // Separating axes for finite rectangles, including in-plane axes for coplanar lips.
-    let axes = [
-        a.normal,
-        b.normal,
-        a.right,
-        a.up,
-        b.right,
-        b.up,
-        a.right.cross(b.right),
-        a.right.cross(b.up),
-        a.up.cross(b.right),
-        a.up.cross(b.up),
-    ];
-    // Intersect the scalar displacement intervals where projections overlap.
-    // Empty intersection proves separation over the entire translating cycle.
-    let offset = b.centre.as_dvec3() - a.centre.as_dvec3();
-    let relative = motion.map_or(glam::DVec3::ZERO, |m| {
-        glam::Vec3::from(m.to_velocity).as_dvec3() - glam::Vec3::from(m.velocity).as_dvec3()
-    });
-    let mut last = motion.map_or(0., PortalMotion::excursion);
-    let mut first = -last;
-    for axis in axes.into_iter().filter_map(glam::Vec3::try_normalize) {
-        let axis = axis.as_dvec3();
-        let radius = |lip: Opening3| {
-            lip.right.as_dvec3().dot(axis).abs() * f64::from(lip.half.x)
-                + lip.up.as_dvec3().dot(axis).abs() * f64::from(lip.half.y)
-        };
-        let extent = radius(a) + radius(b) + f64::from(PLANE_EPSILON);
-        let gap = axis.dot(offset);
-        let slope = axis.dot(relative);
-        if slope == 0. {
-            if gap.abs() > extent {
-                return true;
-            }
-            continue;
-        }
-        let left = (-extent - gap) / slope;
-        let right = (extent - gap) / slope;
-        first = first.max(left.min(right));
-        last = last.min(left.max(right));
-        if first > last {
-            return true;
-        }
-    }
-    false
-}
-
 /// Play and Build must agree on every scene, including scenes entered later.
 pub fn validate_continuous_portal_target(
     project: &Project,
@@ -307,9 +258,9 @@ pub fn validate_continuous_portal_target(
                 source.name
             ));
         }
-        if !separate_openings(door.openings, motion) {
+        if !door.openings_separate(motion) {
             return Err(format!(
-                "{} has intersecting openings: move the mouths apart or reduce their travel",
+                "{} has potentially intersecting openings: move the mouths apart or reduce their travel",
                 source.name
             ));
         }
@@ -492,7 +443,7 @@ mod tests {
     use super::*;
     use crate::components::ActorComponent;
     use crate::scene::Mode;
-    use crate::tilemap::{ContinuousPortal, RoomDoorway3};
+    use crate::tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3};
 
     fn room_actor<'a>(project: &'a mut Project, named: &str) -> &'a mut Actor {
         project
@@ -667,6 +618,59 @@ mod tests {
     }
 
     #[test]
+    fn portal_motion_checks_mid_swing_overlap_and_slender_clearances() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        portal.to_face = RoomFace::Left;
+        portal.offset = [0.; 2];
+        portal.to_offset = [0.; 2];
+        portal.continuous = Some(ContinuousPortal::default());
+        let mut check = |gap: f32, motion| {
+            room_actor(&mut project, "Shaft")
+                .components
+                .placement_mut()
+                .position[0] = 1. + gap;
+            link(&mut project, "Hall")
+                .continuous
+                .as_mut()
+                .unwrap()
+                .motion = Some(motion);
+            validate_continuous_portals(&project)
+        };
+        // At rest and both turnarounds the planes are parallel. At 90 degrees
+        // the source edge reaches 0.75 m towards the destination.
+        let swing = PortalMotion {
+            angular_velocity: [0., 0., 120.],
+            ..Default::default()
+        };
+        for gap in [0.5, 0.75, 0.75005] {
+            assert!(
+                check(gap, swing)
+                    .unwrap_err()
+                    .contains("intersecting openings")
+            );
+        }
+        check(0.752, swing).unwrap();
+        check(
+            0.752,
+            PortalMotion {
+                period: 120.,
+                angular_velocity: [0., 0., 180.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Rotation around the face normals keeps even a narrow gap open.
+        let spin = PortalMotion {
+            period: 120.,
+            angular_velocity: [180., 0., 0.],
+            to_angular_velocity: [-180., 0., 0.],
+            ..Default::default()
+        };
+        check(0.001, spin).unwrap();
+    }
+
+    #[test]
     fn portal_motion_preserves_static_documents_and_rejects_unsupported_rates() {
         let mut project = portal_project();
         let portal = link(&mut project, "Hall");
@@ -692,6 +696,27 @@ mod tests {
             link(&mut read.project, "Hall").continuous.unwrap().motion,
             Some(motion)
         );
+        let spinning = PortalMotion {
+            angular_velocity: [108., 144., 0.],
+            to_angular_velocity: [0., 0., -180.],
+            ..motion
+        };
+        link(&mut project, "Hall")
+            .continuous
+            .as_mut()
+            .unwrap()
+            .motion = Some(spinning);
+        let pack = GamePack::new(project.clone());
+        assert_eq!(pack.pack, PACK_CONTINUOUS_PORTALS);
+        let json = serde_json::to_string(&pack).unwrap();
+        let mut read = GamePack::from_json(&json, "spinning").unwrap();
+        assert_eq!(
+            link(&mut read.project, "Hall").continuous.unwrap().motion,
+            Some(spinning)
+        );
+        assert!(validate_continuous_portal_target(&read.project, false).is_err());
+        read.project.multiplayer.enabled = true;
+        assert!(validate_continuous_portals(&read.project).is_err());
         for bad in [
             PortalMotion {
                 period: 0.49,
@@ -718,11 +743,19 @@ mod tests {
                 ..motion
             },
             PortalMotion {
-                angular_velocity: [0., 1., 0.],
+                angular_velocity: [0., 180.01, 0.],
                 ..motion
             },
             PortalMotion {
-                to_angular_velocity: [1., 0., 0.],
+                to_angular_velocity: [128., 0., 128.],
+                ..motion
+            },
+            PortalMotion {
+                angular_velocity: [f32::INFINITY, 0., 0.],
+                ..motion
+            },
+            PortalMotion {
+                to_angular_velocity: [0., f32::NAN, 0.],
                 ..motion
             },
         ] {

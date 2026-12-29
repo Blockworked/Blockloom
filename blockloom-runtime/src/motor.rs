@@ -663,7 +663,7 @@ fn carry_of(
     let raw_pose = (now_pose.position, now_pose.rotation);
     let mut now_pose = now_pose;
     let mut at = at;
-    let mut dynamic_velocity = None;
+    let mut point_velocity = None;
     let continuous = if let Some(access) = portal {
         if let Some(before) = &mut previous
             && let Some(anchor) = &before.anchor
@@ -673,25 +673,62 @@ fn carry_of(
         {
             // The deck and rider may cross on different ticks. Compare both
             // support poses in the rider's chart, including the stored anchor.
-            let current = now_pose
-                .entity
-                .and_then(|id| doors.receipts.get(&id))
-                .map_or(anchor.side, |event| event.side.other());
-            dynamic_velocity = access.dynamic_velocity(anchor);
-            if anchor.side != rider {
-                let map = door.map(anchor.side);
+            let event = now_pose.entity.and_then(|id| doors.receipts.get(&id));
+            let current = event.map_or(anchor.side, |event| event.side.other());
+            let mut prior = anchor.side;
+            point_velocity = access.dynamic_velocity(anchor);
+            let (mut earlier, mut later) = (door, door);
+            let mut drift = blockloom_core::physics::doorway3::FrameMotion3::default();
+            if let Some((rest, motion)) = doors.motion() {
+                // Solver poses trail prescribed targets by one tick. Keep the two
+                // timestamps with the two samples of the same material point.
+                let (t0, t1) = if point_velocity.is_some() {
+                    (doors.previous_elapsed, doors.elapsed)
+                } else {
+                    if event.is_some()
+                        && let Some((p, q)) = access.accepted_target(anchor)
+                    {
+                        before.position = p;
+                        before.rotation = q;
+                        prior = current;
+                    }
+                    let turn = now_pose.rotation * before.rotation.inverse();
+                    let (omega, _) = turn_twist(turn, dt);
+                    point_velocity = Some(support_velocity(
+                        before.position,
+                        now_pose.position,
+                        now_pose.position + now_pose.rotation * anchor.local,
+                        omega,
+                        dt,
+                    ));
+                    (doors.elapsed, doors.elapsed + f64::from(dt))
+                };
+                earlier = rest.sample(Some(motion), t0).door;
+                let sample = rest.sample(Some(motion), t1);
+                later = sample.door;
+                drift = sample.drift(current);
+            }
+            if prior != rider {
+                let map = earlier.map(prior);
                 before.position = crate::doorways3::map_point(map, before.position);
                 before.rotation =
                     (crate::doorways3::as_pose(map).rotation * before.rotation).normalize();
             }
             if current != rider {
-                let map = door.map(current);
+                let map = later.map(current);
                 now_pose.position = crate::doorways3::map_point(map, now_pose.position);
                 now_pose.rotation =
                     (crate::doorways3::as_pose(map).rotation * now_pose.rotation).normalize();
-                now_pose.linear = now_pose.linear.map(|v| crate::doorways3::rotate(map, v));
-                now_pose.angular = now_pose.angular.map(|v| crate::doorways3::rotate(map, v));
-                dynamic_velocity = dynamic_velocity.map(|v| crate::doorways3::rotate(map, v));
+                let bias = |p: Vec3| Vec3::from_array(drift.at(p.to_array().into()).to_array());
+                now_pose.linear = now_pose
+                    .linear
+                    .map(|v| crate::doorways3::rotate(map, v) + bias(now_pose.position));
+                now_pose.angular = now_pose.angular.map(|v| {
+                    crate::doorways3::rotate(map, v) + Vec3::from_array(drift.angular.to_array())
+                });
+                let foot = now_pose.position + now_pose.rotation * anchor.local;
+                point_velocity =
+                    point_velocity.map(|v| crate::doorways3::rotate(map, v) + bias(foot));
             }
             at = before.position + before.rotation * anchor.local;
             true
@@ -752,7 +789,7 @@ fn carry_of(
         } else {
             delta = step;
             info.yaw = yaw;
-            let point_velocity = dynamic_velocity.unwrap_or_else(|| {
+            let point_velocity = point_velocity.unwrap_or_else(|| {
                 support_velocity(before.position, now_pose.position, at + step, omega, dt)
             });
             info.sample = Some(blockloom_core::physics::motor::SupportSample {

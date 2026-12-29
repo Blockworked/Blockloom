@@ -77,8 +77,6 @@ pub(crate) fn crossing_moving(
         || dt <= 0.
         || !motion.period.is_finite()
         || motion.period <= 0.
-        || motion.angular_velocity != [0.; 3]
-        || motion.to_angular_velocity != [0.; 3]
     {
         return Outcome::Unknown;
     }
@@ -89,10 +87,12 @@ pub(crate) fn crossing_moving(
         return Outcome::Unknown;
     };
     let velocity = frame * DVec3::from_array(motion.linear(side).to_array().map(f64::from));
-    if !velocity.is_finite() {
+    // In the sampled frame a world turn of the opening acts inversely on the actor.
+    let turn = -(frame * DVec3::from_array(motion.angular(side).to_array().map(f64::from)));
+    if !velocity.is_finite() || !turn.is_finite() {
         return Outcome::Unknown;
     }
-    if velocity == DVec3::ZERO {
+    if velocity == DVec3::ZERO && turn == DVec3::ZERO {
         return path.first_event(256);
     }
 
@@ -100,6 +100,7 @@ pub(crate) fn crossing_moving(
     let dt = f64::from(dt);
     let mut elapsed = 0.;
     let mut from = path.from;
+    let mut angle = 0.;
     for _ in 0..8 {
         let profile = motion.segment(time + elapsed);
         let span = profile.duration.min(dt - elapsed);
@@ -107,15 +108,23 @@ pub(crate) fn crossing_moving(
             return Outcome::Unknown;
         }
         let fraction = span / dt;
-        let turn = DQuat::from_scaled_axis(path.spin * (elapsed / dt));
+        let actor = DQuat::from_scaled_axis(path.spin * (elapsed / dt));
+        let linear = profile.rate * span;
+        let quadratic = 0.5 * profile.acceleration * span * span;
         let piece = Sweep {
             from,
-            travel: path.travel * fraction - velocity * (profile.rate * span),
-            curve: -velocity * (0.5 * profile.acceleration * span * span),
+            travel: path.travel * fraction - velocity * linear,
+            curve: -velocity * quadratic,
             spin: path.spin * fraction,
-            pivot: turn * path.pivot,
-            offset: turn * path.offset,
-            hull: path.hull.rotate(turn),
+            pivot: actor * path.pivot,
+            offset: actor * path.offset,
+            hull: path.hull.rotate(actor),
+            turn: LipTurn {
+                axis: turn.normalize_or_zero(),
+                angle,
+                rate: turn.length() * linear,
+                curve: turn.length() * quadratic,
+            },
             ..path
         };
         let at = |t: f32| ((elapsed + span * f64::from(t)) / dt) as f32;
@@ -130,6 +139,7 @@ pub(crate) fn crossing_moving(
             return Outcome::Clear;
         }
         from = piece.centre_at(1.);
+        angle += piece.turn.rate + piece.turn.curve;
     }
     Outcome::Unknown
 }
@@ -209,7 +219,7 @@ impl Hull {
         }
     }
 
-    // Half width along a unit axis.
+    // Only the spine rotates. The spherical radius stays fixed in every projection.
     fn extent(self, axis: DVec3) -> f64 {
         match self {
             Self::Box([a, b, c]) => a.dot(axis).abs() + b.dot(axis).abs() + c.dot(axis).abs(),
@@ -233,12 +243,39 @@ fn basis(opening: Opening3) -> Option<DMat3> {
     Some(DMat3::from_cols(right, normal.cross(right), normal).transpose())
 }
 
+#[derive(Clone, Copy, Default)]
+struct LipTurn {
+    axis: DVec3,
+    angle: f64,
+    rate: f64,
+    curve: f64,
+}
+
+impl LipTurn {
+    fn at(self, t: f64) -> DQuat {
+        if self.axis == DVec3::ZERO {
+            DQuat::IDENTITY
+        } else {
+            DQuat::from_scaled_axis(self.axis * (self.angle + t * (self.rate + self.curve * t)))
+        }
+    }
+
+    fn velocity(self, t: f64) -> DVec3 {
+        self.axis * (self.rate + 2. * self.curve * t)
+    }
+
+    fn speed(self) -> f64 {
+        self.rate.abs().max((self.rate + 2. * self.curve).abs())
+    }
+}
+
 struct Sweep {
     half: DVec2,
     from: DVec3,
     travel: DVec3,
     curve: DVec3,
     spin: DVec3,
+    turn: LipTurn,
     pivot: DVec3,
     offset: DVec3,
     hull: Hull,
@@ -336,6 +373,7 @@ impl Sweep {
             travel,
             curve: DVec3::ZERO,
             spin,
+            turn: LipTurn::default(),
             pivot,
             offset,
             hull: hull.rotate(rotation),
@@ -350,8 +388,12 @@ impl Sweep {
     }
 
     fn at(&self, t: f64) -> (DVec3, Hull) {
+        let frame = self.turn.at(t);
         let q = DQuat::from_scaled_axis(self.spin * t);
-        (self.centre_at(t) + q * self.offset, self.hull.rotate(q))
+        (
+            frame * (self.centre_at(t) + q * self.offset),
+            self.hull.rotate(frame * q),
+        )
     }
 
     fn translation_bound(&self) -> f64 {
@@ -365,7 +407,7 @@ impl Sweep {
     }
 
     fn pivot_at(&self, t: f64) -> DVec3 {
-        self.centre_at(t) + DQuat::from_scaled_axis(self.spin * t) * self.pivot
+        self.turn.at(t) * (self.centre_at(t) + DQuat::from_scaled_axis(self.spin * t) * self.pivot)
     }
 
     fn pivot_crossing(&self, pad: f64) -> Option<f64> {
@@ -391,39 +433,155 @@ impl Sweep {
         let noise = 64.
             * f64::EPSILON
             * (self.from.z.abs() + self.travel.z.abs() + self.curve.z.abs() + self.pivot.length());
-        for pair in cuts.windows(2) {
-            let (mut lo, mut hi) = (pair[0], pair[1]);
-            let low = self.pivot_at(lo).z;
-            let high = self.pivot_at(hi).z;
-            if high <= low {
-                continue;
-            }
-            // A retry can round short at an endpoint. A tangent must stay on its side.
-            let before = low < -noise
-                || (lo == 0.
-                    && (low <= noise || (low <= self.tolerance && self.pivot_at(-pad).z < -noise)));
-            let after = high > noise
-                || (hi == 1. && high >= -self.tolerance && self.pivot_at(1. + pad).z > noise);
-            if !before || !after {
-                continue;
-            }
-            for _ in 0..48 {
-                let mid = (lo + hi) * 0.5;
-                if self.pivot_at(mid).z < 0. {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            if inside(hi) {
-                return Some(hi);
+        cuts.windows(2)
+            .find_map(|p| self.increasing_piece(p[0], p[1], pad, noise))
+    }
+
+    fn increasing_piece(&self, mut lo: f64, mut hi: f64, pad: f64, noise: f64) -> Option<f64> {
+        let low = self.pivot_at(lo).z;
+        let high = self.pivot_at(hi).z;
+        if high <= low {
+            return None;
+        }
+        // A retry can round short at an endpoint. A tangent must stay on its side.
+        let probe = pad.min(hi - lo);
+        let before = low < -noise
+            || (lo == 0.
+                && (low <= noise || (low <= self.tolerance && self.pivot_at(-pad).z < -noise)))
+            || (lo > 0. && low.abs() <= noise && self.pivot_at(lo - probe).z < -noise);
+        let after = high > noise
+            || (hi == 1. && high >= -self.tolerance && self.pivot_at(1. + pad).z > noise)
+            || (hi < 1. && high.abs() <= noise && self.pivot_at(hi + probe).z > noise);
+        if !before || !after {
+            return None;
+        }
+        for _ in 0..48 {
+            let mid = (lo + hi) * 0.5;
+            if self.pivot_at(mid).z < 0. {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-        None
+        let p = self.pivot_at(hi);
+        (p.x.abs() <= self.half.x && p.y.abs() <= self.half.y).then_some(hi)
+    }
+
+    // Differentiate the rotating plane and actor orbit separately in the initial frame.
+    fn depth_motion(&self, t: f64) -> (f64, f64, f64) {
+        let arm = DQuat::from_scaled_axis(self.spin * t) * self.pivot;
+        let x = self.centre_at(t) + arm;
+        let dx = self.travel + 2. * t * self.curve + self.spin.cross(arm);
+        let ddx = 2. * self.curve + self.spin.cross(self.spin.cross(arm));
+        let n = self.turn.at(t).conjugate() * DVec3::Z;
+        let w = self.turn.velocity(t);
+        let acceleration = 2. * self.turn.curve * self.turn.axis;
+        (
+            n.dot(x),
+            n.dot(dx + w.cross(x)),
+            n.dot(ddx + 2. * w.cross(dx) + acceleration.cross(x) + w.cross(w.cross(x))),
+        )
+    }
+
+    // Bound the third derivative of pivot depth over the whole smooth segment.
+    fn depth_jerk_bound(&self) -> f64 {
+        let axis = self.spin.normalize_or_zero();
+        let fixed = if self.spin == DVec3::ZERO {
+            self.pivot
+        } else {
+            axis * axis.dot(self.pivot)
+        };
+        let radial = |v| self.turn.axis.cross(v).length();
+        let p = radial(self.from + fixed) + radial(self.travel) + radial(self.curve);
+        let v = radial(self.travel) + 2. * radial(self.curve);
+        let w = self.turn.speed();
+        let a = 2. * self.turn.curve.abs();
+        let origin = radial(DVec3::Z)
+            * ((w * w + 3. * a) * w * p + 3. * (w * w + a) * v + 6. * w * radial(self.curve));
+        // The relative spin is the rotating frame's rate plus the rotated actor rate.
+        let rate = |t| (self.turn.velocity(t) + self.spin).length();
+        let speed = rate(0.).max(rate(1.));
+        let mix = radial(self.spin);
+        let spin = speed * speed * speed + 3. * speed * (a + w * mix) + (a + w * w) * mix;
+        origin + spin * (self.pivot - fixed).length()
+    }
+
+    fn turning_crossing(&self, pad: f64, budget: usize) -> Result<Option<f64>, ()> {
+        let jerk = self.depth_jerk_bound();
+        let noise = 128.
+            * f64::EPSILON
+            * (1. + self.from.length() + self.translation_bound() + self.pivot.length());
+        let mut later = [0.; 48];
+        let mut count = 0;
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..budget {
+            let h = 0.5 * (hi - lo);
+            let mid = lo + h;
+            let (z, v, a) = self.depth_motion(mid);
+            let range = h * (v.abs() + h * (0.5 * a.abs() + h * jerk / 6.));
+            let slope = h * (a.abs() + 0.5 * h * jerk);
+            // A sign change may hide between equal endpoint signs. Exclude whole intervals.
+            if v + slope > 0. && z.abs() <= range + self.tolerance && z.abs() + range > noise {
+                let (mut start, mut end) = (lo, hi);
+                if v < slope {
+                    if a.abs() < h * jerk {
+                        if count == later.len() || mid == lo || mid == hi {
+                            return Err(());
+                        }
+                        later[count] = hi;
+                        count += 1;
+                        hi = mid;
+                        continue;
+                    }
+                    // The derivative is monotone. Keep just the outward part.
+                    let mut left = lo;
+                    let mut right = hi;
+                    for _ in 0..48 {
+                        let m = 0.5 * (left + right);
+                        if (self.depth_motion(m).1 < 0.) == (a > 0.) {
+                            left = m;
+                        } else {
+                            right = m;
+                        }
+                    }
+                    if a > 0. {
+                        start = left;
+                    } else {
+                        end = right;
+                    }
+                }
+                if let Some(t) = self.increasing_piece(start, end, pad, noise) {
+                    return Ok(Some(t));
+                }
+            }
+            if count == 0 {
+                return Ok(None);
+            }
+            count -= 1;
+            lo = hi;
+            hi = later[count];
+        }
+        Err(())
     }
 
     fn first_event(&self, budget: usize) -> Outcome {
-        if !self.supported {
+        let radius = self.orbit.max(self.pivot.length());
+        let translation = self.translation_bound();
+        if self.turn.axis != DVec3::ZERO {
+            // Rotation preserves distance to the mouth centre, including on a return stroke.
+            let skin = match self.hull {
+                Hull::Round { radius, .. } => radius,
+                Hull::Box(_) => 0.,
+            };
+            if self.from.length()
+                > self.half.length() + translation + radius + skin + self.tolerance
+            {
+                return Outcome::Clear;
+            }
+            if !self.supported {
+                return Outcome::Unknown;
+            }
+        } else if !self.supported {
             // Both the envelope and the distinct actor pivot must miss the finite lip.
             let mut misses = false;
             let mut pivot_misses = false;
@@ -445,19 +603,28 @@ impl Sweep {
                 Outcome::Unknown
             };
         }
-        let speed =
-            self.translation_bound() + self.spin.length() * self.orbit.max(self.pivot.length());
+        let speed = translation
+            + self.spin.length() * radius
+            + self.turn.speed() * (self.from.length() + translation + radius);
         // Reserve half of 0.5 mm for converting the fraction back to Rapier's f32.
         if speed * f64::from(f32::EPSILON) > 0.00025 || self.tolerance > 0.00025 {
             return Outcome::Unknown;
         }
-        let max_width = (0.00025 / speed).min(1e-6);
-        // A step shortened to the pivot may end one f32 rounding error short.
-        let crossing = self.pivot_crossing((0.00025 / speed).min(2e-5));
-        let mut hi = crossing.unwrap_or(1.);
         if self.interval(0., 0.) == Test::Inside {
             return Outcome::Blocked(0.);
         }
+        let max_width = (0.00025 / speed).min(1e-6);
+        // A step shortened to the pivot may end one f32 rounding error short.
+        let pad = (0.00025 / speed).min(2e-5);
+        let crossing = if self.turn.axis.cross(DVec3::Z) == DVec3::ZERO {
+            self.pivot_crossing(pad)
+        } else {
+            let Ok(crossing) = self.turning_crossing(pad, budget) else {
+                return Outcome::Unknown;
+            };
+            crossing
+        };
+        let mut hi = crossing.unwrap_or(1.);
         let mut witness = (self.interval(hi, 0.) == Test::Inside).then_some(hi);
         // All times before lo have been excluded. A sampled overlap alone is not a TOI.
         let mut later = [0.; 48];
@@ -514,7 +681,21 @@ impl Sweep {
 
     fn interval(&self, mid: f64, dt: f64) -> Test {
         let (centre, hull) = self.at(mid);
-        let velocity = self.travel + self.curve * (2. * mid);
+        let frame = self.turn.at(mid);
+        let origin = frame * self.centre_at(mid);
+        let linear = frame * (self.travel + self.curve * (2. * mid));
+        let curve = frame * self.curve;
+        let w = self.turn.velocity(mid);
+        let velocity = linear + w.cross(origin);
+        let spin = w + frame * self.spin;
+        let shape_velocity = velocity + spin.cross(centre - origin);
+        // Bound the quadratic remainder of the relative centre and the change in spin.
+        let radial = |v| self.turn.axis.cross(v).length();
+        let rate = w.length() + dt * self.turn.curve.abs();
+        let bend = (self.turn.curve.abs() + 0.5 * rate * rate) * radial(origin)
+            + rate * (radial(linear) + dt * radial(curve));
+        let fastest = rate + dt * self.turn.curve.abs();
+        let mixing = fastest * radial(self.spin);
         let mut result = Test::Outside;
         let (x, y) = (DVec3::X, DVec3::Y);
         for (side, along, width, length) in [
@@ -529,13 +710,33 @@ impl Sweep {
                     let Some(n) = axis.try_normalize() else {
                         return false;
                     };
-                    let gap = d.dot(n).abs() - hull.extent(n) - length * along.dot(n).abs();
+                    let centre = d.dot(n);
+                    let edge = length * along.dot(n).abs();
+                    let gap = centre.abs() - hull.extent(n) - edge;
+                    if gap < -self.tolerance {
+                        return false;
+                    }
+                    overlap = false;
+                    let acceleration = 2. * self.turn.curve.abs() * radial(n) + mixing;
+                    let drift = curve.dot(n).abs() + radial(n) * bend;
+                    let turn = n.cross(spin);
                     let reach = dt
                         * (velocity.dot(n).abs()
-                            + dt * self.curve.dot(n).abs()
-                            + self.orbit * self.spin.cross(n).length());
-                    overlap &= gap < -self.tolerance;
-                    gap + self.tolerance >= reach
+                            + dt * (drift + 0.5 * self.orbit * acceleration)
+                            + self.orbit * turn.length());
+                    if gap + self.tolerance >= reach {
+                        return true;
+                    }
+                    // At tangency the extreme corner can stop while other corners keep moving.
+                    // Bound every linearized vertex at both ends plus its rotation remainder.
+                    let angular =
+                        (fastest + self.spin.length()) * (turn.length() + dt * acceleration);
+                    let error = dt * dt * (drift + 0.5 * self.orbit * (acceleration + angular));
+                    [-dt, dt].into_iter().all(|t| {
+                        let at = centre + t * shape_velocity.dot(n);
+                        at * centre.signum() - hull.extent(n + t * turn) - edge + self.tolerance
+                            >= error
+                    })
                 };
                 if separates(side) || separates(DVec3::Z) || separates(along) {
                     continue;
@@ -864,6 +1065,181 @@ mod tests {
             to_velocity: (-velocity).to_array(),
             ..Default::default()
         }
+    }
+
+    fn turning(degrees: Vec3) -> PortalMotion {
+        PortalMotion {
+            angular_velocity: degrees.to_array(),
+            to_angular_velocity: (-degrees).to_array(),
+            ..shuttle(Vec3::ZERO)
+        }
+    }
+
+    #[test]
+    fn opposite_offsets_and_mouth_turns_reverse_which_pivot_crosses() {
+        let motion = turning(90. * Vec3::Y);
+        for (side, sign) in [(Side::A, 1.), (Side::B, -1.)] {
+            let run = |x| {
+                let pose = at(x, 0., -0.25);
+                let com = Vec3::new(-0.2 * sign, 0., 0.08);
+                crossing_moving(
+                    opening(),
+                    motion,
+                    side,
+                    0.,
+                    0.5,
+                    pose,
+                    pose,
+                    &Ball::new(0.125),
+                    Pose::from_translation(com),
+                    com,
+                )
+            };
+            let Outcome::Cross(t) = run(sign * 0.5) else {
+                panic!()
+            };
+            assert!((t - 0.5_f32.atan() / FRAC_PI_4).abs() < 1e-6, "{t}");
+            assert_eq!(run(-sign * 0.5), Outcome::Clear);
+        }
+    }
+
+    #[test]
+    fn turning_plane_can_cross_and_return_between_two_inside_poses() {
+        let motion = turning(180. * Vec3::Y);
+        for (start, distance, expected) in [(0.75, 0.046875, 0.25), (0.375, 0.3125, 0.75)] {
+            let angle = std::f32::consts::PI * distance;
+            let pose = at(0.25, 0., -0.25 * angle.tan());
+            let outcome = crossing_moving(
+                opening(),
+                motion,
+                Side::A,
+                start,
+                0.5,
+                pose,
+                pose,
+                &Ball::new(0.1),
+                Pose::IDENTITY,
+                Vec3::ZERO,
+            );
+            let Outcome::Cross(t) = outcome else {
+                panic!("{outcome:?}")
+            };
+            assert!((t - expected).abs() < 1e-6, "{t} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn turning_rim_can_hit_a_ball_between_clear_ends_but_sliding_is_allowed() {
+        let motion = turning(180. * Vec3::Z);
+        let run = |distance: f32| {
+            let x = distance / 2_f32.sqrt();
+            let pose = at(x, x, 0.);
+            crossing_moving(
+                opening(),
+                motion,
+                Side::A,
+                0.,
+                0.5,
+                pose,
+                pose,
+                &Ball::new(0.1),
+                Pose::IDENTITY,
+                Vec3::ZERO,
+            )
+        };
+        blocked(run(1.), 0.5 - 0.9_f32.acos() / FRAC_PI_2);
+        assert_eq!(run(0.9), Outcome::Clear);
+        let co_rotating = crossing_moving(
+            opening(),
+            motion,
+            Side::A,
+            0.,
+            0.5,
+            Pose::IDENTITY,
+            Pose::from_rotation(Quat::from_rotation_z(FRAC_PI_2)),
+            &Cuboid::new(Vec3::new(1., 0.2, 0.1)),
+            Pose::IDENTITY,
+            Vec3::ZERO,
+        );
+        assert_eq!(co_rotating, Outcome::Clear);
+    }
+
+    #[test]
+    fn oblique_plane_tangent_keeps_the_same_owner() {
+        // The depth peaks at exactly zero where cos(angle) = 1/3.
+        let pose = at(0.25, -0.25, -0.125);
+        let outcome = crossing_moving(
+            opening(),
+            turning(Vec3::new(0., 120., 120.)),
+            Side::A,
+            0.,
+            0.5,
+            pose,
+            pose,
+            &Ball::new(0.1),
+            Pose::IDENTITY,
+            Vec3::ZERO,
+        );
+        assert_eq!(outcome, Outcome::Clear);
+    }
+
+    #[test]
+    fn isolated_tangency_of_a_corner_or_capsule_tip_is_clear() {
+        let run = |shape: &dyn Shape, local| {
+            crossing_moving(
+                opening(),
+                turning(180. * Vec3::Z),
+                Side::A,
+                0.,
+                0.5,
+                Pose::IDENTITY,
+                Pose::IDENTITY,
+                shape,
+                local,
+                Vec3::ZERO,
+            )
+        };
+        let corner = Cuboid::new(Vec3::new(0.8, 0.6, 0.1));
+        assert_eq!(run(&corner, Pose::IDENTITY), Outcome::Clear);
+        let tilt = Pose::from_rotation(Quat::from_rotation_z(FRAC_PI_4));
+        assert_eq!(run(&Capsule::new_x(0.9, 0.1), tilt), Outcome::Clear);
+        let longer = Cuboid::new(Vec3::new(0.81, 0.6, 0.1));
+        let first = 0.6_f32.atan2(0.81) - (1. / 0.6_f32.hypot(0.81)).acos();
+        blocked(run(&longer, Pose::IDENTITY), first / FRAC_PI_2);
+    }
+
+    #[test]
+    fn spinning_actor_and_turning_plane_use_independent_axes() {
+        let expected = 0.43;
+        let com = Vec3::new(0.18, 0.1, -0.05);
+        let travel = 0.8 * Vec3::Z;
+        let drift = Vec3::new(-0.2, 0.15, 0.1);
+        let motion = PortalMotion {
+            velocity: drift.to_array(),
+            ..turning(80. * Vec3::Y)
+        };
+        let actor = |t| Quat::from_rotation_x(0.65 * t) * Quat::from_rotation_z(-0.23);
+        let plane = Quat::from_rotation_y(40_f32.to_radians() * expected);
+        let pivot = plane * Vec3::new(0.23, -0.15, 0.) + drift * (0.5 * expected);
+        let centre = pivot + actor(expected) * com;
+        let pose =
+            |t| Pose::from_parts(centre + travel * (t - expected) - actor(t) * com, actor(t));
+        let outcome = crossing_moving(
+            opening(),
+            motion,
+            Side::A,
+            0.,
+            0.5,
+            pose(0.),
+            pose(1.),
+            &Cuboid::new(Vec3::splat(0.08)),
+            Pose::from_translation(com),
+            com,
+        );
+        let Outcome::Cross(t) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!((t - expected).abs() < 1e-6, "{t}");
     }
 
     #[test]

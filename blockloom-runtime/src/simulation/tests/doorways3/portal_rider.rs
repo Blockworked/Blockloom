@@ -6,8 +6,10 @@ use blockloom_core::{
         controller::{self, CharacterControllerSpec},
         motor::{self, CharacterMotorSpec, MotorOwner, MoveSpace},
     },
-    tilemap::ContinuousPortal,
+    tilemap::{ContinuousPortal, PortalMotion},
 };
+
+mod moving;
 
 const DT: f32 = 1. / 60.;
 const TURN: [f32; 3] = [0., 37., 0.];

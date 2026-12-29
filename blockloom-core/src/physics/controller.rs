@@ -365,6 +365,9 @@ pub struct MoveResult {
     /// Whether it was too short to move (below `min_move_distance`).
     pub skipped: bool,
     pub hits: Vec<ControllerHit>,
+    /// Velocity of each moving image in this move's chart. Empty for ordinary casts.
+    #[serde(skip)]
+    pub surface_velocities: Vec<[f32; 3]>,
     pub overflow: bool,
     /// World units a second: the effective displacement over the step.
     pub velocity: [f32; 3],
@@ -405,6 +408,7 @@ pub struct StepOutcome {
     pub grounded: bool,
     pub stepped: bool,
     pub hits: Vec<RawHit>,
+    pub surface_velocities: Vec<[f32; 3]>,
     /// Absolute pivot samples in the starting chart, including the end of a timed move.
     pub waypoints: Vec<(f32, [f32; 3])>,
 }
@@ -760,6 +764,9 @@ pub fn cross_portal(actor: &str, map: super::doorway3::Frame3, bias: [f32; 3]) {
             last.effective = turn(last.effective);
             last.recovered = turn(last.recovered);
             last.velocity = (Vec3::from(turn(last.velocity)) + Vec3::from(bias)).to_array();
+            for velocity in &mut last.surface_velocities {
+                *velocity = (Vec3::from(turn(*velocity)) + Vec3::from(bias)).to_array();
+            }
             for hit in &mut last.hits {
                 hit.point = map.point(hit.point.into()).to_array();
                 hit.direction = turn(hit.direction);
@@ -1028,6 +1035,8 @@ pub(super) fn sweep(
     result.effective = outcome.effective;
     result.recovered = outcome.recovered;
     result.stepped = outcome.stepped;
+    result.surface_velocities = outcome.surface_velocities;
+    result.surface_velocities.truncate(MAX_HITS);
     if !outcome.waypoints.is_empty() {
         REGISTRY.with(|registry| {
             let mut registry = registry.borrow_mut();

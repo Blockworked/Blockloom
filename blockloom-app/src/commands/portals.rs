@@ -16,12 +16,13 @@ pub(crate) fn new_revision() -> Option<String> {
 }
 
 impl crate::Backend {
-    /// This inspector can change only the two static rotations and the legacy face fields.
+    /// Refuse extensions this form cannot round-trip.
     pub fn supports_portal_draft(link: &RoomDoorway3) -> bool {
         link.continuous.is_none_or(|spec| {
             spec == ContinuousPortal {
                 rotation: spec.rotation,
                 to_rotation: spec.to_rotation,
+                motion: spec.motion,
                 ..Default::default()
             }
         })
@@ -154,7 +155,7 @@ pub(super) fn check_component(
         if !crate::Backend::supports_portal_draft(&original.doorway_3d)
             || !crate::Backend::supports_portal_draft(&room.doorway_3d)
         {
-            return Err("Unsupported portal settings: use a static version 1 pair".into());
+            return Err("Unsupported portal settings: use a version 1 pair".into());
         }
         original.doorway_3d = room.doorway_3d.clone();
         if room != &original {
@@ -344,6 +345,31 @@ mod tests {
             .find(|c| c["component"] == "Room")
             .unwrap();
         assert_eq!(actual, &room);
+        let mut moving = change();
+        let motion = json!({
+            "period":4., "velocity":[0.25,0.,0.], "to_velocity":[0.,-0.5,0.],
+            "angular_velocity":[30.,0.,0.], "to_angular_velocity":[0.,-20.,0.]
+        });
+        moving["component"]["room"]["doorway_3d"]["continuous"]["motion"] = motion;
+        for (key, value) in [
+            ("period", json!(0.49)),
+            ("period", json!(121.)),
+            ("velocity", json!([12., 12., 0.])),
+            ("to_angular_velocity", json!([128., 0., 128.])),
+        ] {
+            let mut invalid = moving.clone();
+            invalid["component"]["room"]["doorway_3d"]["continuous"]["motion"][key] = value;
+            assert!(submit(invalid).is_err());
+        }
+        assert_eq!(state()["can_undo"], false);
+        assert_eq!(state()["project"], reopened["project"]);
+        submit(moving).unwrap();
+        let animated = state();
+        assert_ne!(animated["project"], reopened["project"]);
+        submit(change()).unwrap();
+        assert_eq!(state()["project"], reopened["project"]);
+        run("undo", json!({}));
+        assert_eq!(state()["project"], animated["project"]);
         let mut remove = change();
         remove["component"]["room"]
             .as_object_mut()

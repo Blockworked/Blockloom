@@ -3,7 +3,7 @@ use super::{Backend, Detail, Inspector, PropertyEvent, Spec, StitchPropertyForm,
 use blockloom_core::{
     components::ActorComponent,
     pack::validate_continuous_portals,
-    physics::doorway3::{Doorway3, Opening3},
+    physics::doorway3::{DoorSample3, Doorway3, Opening3},
     project::{Actor, Project},
     tilemap::{RoomDoorway3, RoomSpec},
 };
@@ -19,6 +19,7 @@ pub(super) struct Portal {
     pub(super) draft: Option<Detail>,
     expired: bool,
     invalid_number: bool,
+    quarter: u8,
 }
 
 // Apply can run before the focused field emits EditingFinished.
@@ -129,6 +130,7 @@ impl Portal {
             draft: None,
             expired,
             invalid_number: false,
+            quarter: 0,
         })
     }
 
@@ -156,8 +158,29 @@ impl Portal {
 
     fn initial(&self) -> Value {
         let mut link = self.room().doorway_3d.clone();
-        link.continuous.get_or_insert_default();
-        json!({"link":link})
+        let spec = link.continuous.get_or_insert_default();
+        let moving = spec.motion.is_some();
+        spec.motion.get_or_insert_default();
+        let mut data = json!({"link":link});
+        data["link"]["continuous"]["moving"] = moving.into();
+        data
+    }
+
+    // The switch and its inactive fields exist only in the draft.
+    fn draft_link(mut data: Value) -> Result<RoomDoorway3, String> {
+        let mut link = data["link"].take();
+        let spec = link["continuous"]
+            .as_object_mut()
+            .ok_or("Invalid portal: open a new draft")?;
+        match spec.remove("moving") {
+            Some(Value::Bool(true)) if spec.get("motion").is_some_and(Value::is_object) => {}
+            Some(Value::Bool(false)) => {
+                spec.remove("motion");
+            }
+            _ => return Err("Missing motion setting: open a new draft".into()),
+        }
+        serde_json::from_value(link)
+            .map_err(|_| "Invalid values: check the opening, rotations and motion".into())
     }
 
     fn openings(&self, link: &RoomDoorway3) -> Result<Doorway3, String> {
@@ -199,29 +222,75 @@ impl Portal {
         let data = draft
             .schema
             .record(&self.initial(), draft.form.read(cx).form.value.clone());
-        serde_json::from_value(data["link"].clone())
-            .map_err(|_| "Invalid values: check the opening and both rotations".into())
+        Self::draft_link(data)
     }
 
-    fn view_pair(&self, link: &RoomDoorway3) -> Result<Div, String> {
-        let door = self.openings(link)?;
+    fn finish_edit(&mut self, window: &mut Window, cx: &mut Context<Inspector>) -> bool {
+        self.invalid_number = self.draft.as_ref().is_some_and(|draft| {
+            let valid = draft.form.update(cx, finish_numbers);
+            window.blur(cx);
+            !valid
+        });
+        cx.notify();
+        !self.invalid_number
+    }
+
+    fn preview(&self, link: &RoomDoorway3) -> Result<(f64, DoorSample3), String> {
+        let motion = link.continuous.and_then(|spec| spec.motion);
+        let t = motion.map_or(0., |m| f64::from(m.period) * f64::from(self.quarter) * 0.25);
+        Ok((t, self.openings(link)?.sample(motion, t)))
+    }
+
+    fn view_pair(
+        &self,
+        link: &RoomDoorway3,
+        inspector: &Inspector,
+        cx: &Context<Inspector>,
+    ) -> Result<Div, String> {
+        let (time, sample) = self.preview(link)?;
+        let door = sample.door;
         let mut body = div().flex().flex_col().gap_1();
-        for (side, id, face, offset, lip) in [
-            ("A", &self.source, link.face, link.offset, door.openings[0]),
-            (
-                "B",
-                &link.to,
-                link.to_face,
-                link.to_offset,
-                door.openings[1],
-            ),
+        let motion = link.continuous.and_then(|spec| spec.motion);
+        if let Some(motion) = motion {
+            let mut phases = div().flex().flex_wrap().gap_1();
+            for (quarter, label) in [(0, "0%"), (1, "25%"), (2, "50%"), (3, "75%")] {
+                phases = phases.child(
+                    frame::action_button(
+                        &inspector.kit,
+                        format!("portal-phase-{quarter}"),
+                        label,
+                        self.quarter == quarter,
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(portal) =
+                            this.components.as_mut().and_then(|p| p.portal.as_mut())
+                            && portal.finish_edit(window, cx)
+                        {
+                            portal.quarter = quarter;
+                        }
+                    })),
+                );
+            }
+            body = body
+                .child(format!(
+                    "Cycle preview   {time:.3} of {:.3} s",
+                    motion.period
+                ))
+                .child(phases);
+        }
+        for (index, side, id, face, offset) in [
+            (0, "A", &self.source, link.face, link.offset),
+            (1, "B", &link.to, link.to_face, link.to_offset),
         ] {
+            let lip = door.openings[index];
             let room = self.project.actor(id).unwrap();
             let name = &room.name;
             let [width, height] = (lip.half * 2.).to_array();
-            let [x, y, z] = lip.centre.to_array();
-            let [nx, ny, nz] = lip.normal.to_array();
-            let [ux, uy, uz] = lip.up.to_array();
+            let display = |v: f32| if v.abs() < 0.0005 { 0. } else { v };
+            let [x, y, z] = lip.centre.to_array().map(display);
+            let [nx, ny, nz] = lip.normal.to_array().map(display);
+            let [ux, uy, uz] = lip.up.to_array().map(display);
             body = body.child(
                 div()
                     .flex()
@@ -236,6 +305,16 @@ impl Portal {
                     .child(format!("Normal   {nx:.3}, {ny:.3}, {nz:.3}"))
                     .child(format!("Up   {ux:.3}, {uy:.3}, {uz:.3}")),
             );
+            if motion.is_some() {
+                let [vx, vy, vz] = sample.linear[index].to_array().map(display);
+                let [wx, wy, wz] = sample.angular[index]
+                    .to_array()
+                    .map(f32::to_degrees)
+                    .map(display);
+                body = body
+                    .child(format!("Velocity   {vx:.3}, {vy:.3}, {vz:.3} m/s"))
+                    .child(format!("Spin   {wx:.3}, {wy:.3}, {wz:.3} °/s"));
+            }
             if link.continuous.is_none() {
                 let [w, h, u, v] = legacy_fit(room, lip, link.size, offset);
                 if w.abs().max(h.abs()) >= 0.0005 {
@@ -251,10 +330,22 @@ impl Portal {
 
     pub(super) fn view(&self, inspector: &Inspector, cx: &Context<Inspector>) -> Div {
         let kit = &inspector.kit;
-        let mut body = div().flex().flex_col().gap_1().pt_2().border_t_1()
-            .border_color(kit.c("borderSoft")).text_size(px(12.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Continuous portal"))
-            .child(div().text_color(kit.c("textDim")).child("Static pilot for native single-player tests. Use a copy with the matching editor and player."));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(kit.c("borderSoft"))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Continuous portal"),
+            )
+            .child(div().text_color(kit.c("textDim")).child(
+                "Native single-player pilot. Use a copy with the matching editor and player.",
+            ));
         if !Backend::supports_portal_draft(&self.room().doorway_3d) {
             return body.child("This pair requires a different portal editor: open it with its original test build.");
         }
@@ -263,9 +354,14 @@ impl Portal {
         }
         if let Some(draft) = &self.draft {
             body = body
-                .child("Draft only. Leave a physical opening in each wall.")
+                .child("Draft only. Leave a physical opening in each wall. Turns use world XYZ degrees.")
                 .child("Offsets use Z and Y on the sides, X and Z on the floor or ceiling, and X and Y on the front or back.")
                 .child(draft.form.clone());
+            if draft.form.read(cx).form.value["continuous"]["moving"] == true {
+                body = body
+                    .child("Both openings move back and forth in world space. Leave room for the full path.")
+                    .child("Use a period of 0.5 to 120 s. Each opening allows up to 16 m/s and 180 °/s across all axes.");
+            }
         } else if !self.paired() && !self.room().doorway_3d.to.is_empty() {
             body = body.child("Current legacy doorway");
         }
@@ -278,7 +374,7 @@ impl Portal {
             validate_continuous_portals(&self.project)
         };
         if self.paired() || self.draft.is_some() || !self.room().doorway_3d.to.is_empty() {
-            match link.and_then(|link| self.view_pair(&link)) {
+            match link.and_then(|link| self.view_pair(&link, inspector, cx)) {
                 Ok(geometry) => body = body.child(geometry),
                 Err(error) if check.is_ok() => body = body.child(error),
                 _ => {}
@@ -309,10 +405,7 @@ impl Portal {
                         if portal.draft.as_ref().is_none_or(|d| d.form != form) {
                             return;
                         }
-                        portal.invalid_number = !form.update(cx, finish_numbers);
-                        window.blur(cx);
-                        cx.notify();
-                        if !portal.invalid_number
+                        if portal.finish_edit(window, cx)
                             && let Ok(link) = portal.edited(cx)
                             && let Ok(args) = portal.proposal(link)
                         {
@@ -484,8 +577,8 @@ mod tests {
         form["continuous"]["to_rotation"]["1"] = json!(-15.);
         form["offset"]["0"] = json!(0.25);
         form["size"]["1"] = json!(1.5);
-        let link: RoomDoorway3 =
-            serde_json::from_value(spec.record(&draft, form)["link"].clone()).unwrap();
+        let link = Portal::draft_link(spec.record(&draft, form)).unwrap();
+        assert!(link.continuous.unwrap().motion.is_none());
         let [a, b] = p.openings(&link).unwrap().openings;
         assert!((a.normal.y - 37_f32.to_radians().sin()).abs() < 1e-6);
         assert!((b.normal.z + 15_f32.to_radians().sin()).abs() < 1e-6);
@@ -497,6 +590,48 @@ mod tests {
             1
         );
         assert_eq!(p.room().doorway_3d, RoomDoorway3::default());
+    }
+
+    #[test]
+    fn prescribed_motion_previews_both_mouths_and_clears_to_the_static_pair() {
+        let mut p = Portal::read(&state(), "a", false).unwrap();
+        let schema = Spec::portal(&p.choices());
+        let initial = p.initial();
+        let mut form = schema.form(&initial).value;
+        let link = |value| Portal::draft_link(schema.record(&initial, value)).unwrap();
+        let still = link(form.clone());
+        assert!(still.continuous.unwrap().motion.is_none());
+        form["continuous"]["moving"] = true.into();
+        let rates = &mut form["continuous"]["motion"];
+        rates["period"] = json!(4.);
+        rates["velocity"]["0"] = json!(0.25);
+        rates["to_velocity"]["1"] = json!(-0.5);
+        rates["angular_velocity"]["0"] = json!(30.);
+        rates["to_angular_velocity"]["1"] = json!(-20.);
+        let moving = link(form.clone());
+        let args = p.proposal(moving.clone()).unwrap();
+        let saved = &args["component"]["room"]["doorway_3d"]["continuous"];
+        assert!(saved.get("moving").is_none());
+        assert_eq!(
+            saved["motion"]["to_angular_velocity"],
+            json!([0., -20., 0.])
+        );
+        let (_, start) = p.preview(&moving).unwrap();
+        assert_eq!(start.linear[0].x, 0.25);
+        assert!((start.angular[1].y.to_degrees() + 20.).abs() < 1e-5);
+        p.quarter = 1;
+        let (time, peak) = p.preview(&moving).unwrap();
+        assert_eq!(time, 1.);
+        assert_eq!(peak.door.openings[0].centre.x, -0.3125);
+        assert_eq!(peak.door.openings[1].centre.y, -3.375);
+        assert!(peak.door.openings[0].up.z > 0.38);
+        assert_eq!(peak.linear, [glam::Vec3::ZERO; 2]);
+        p.quarter = 2;
+        let (_, back) = p.preview(&moving).unwrap();
+        assert_eq!(back.linear[0], -start.linear[0]);
+        assert_eq!(back.angular[1], -start.angular[1]);
+        form["continuous"]["moving"] = false.into();
+        assert_eq!(link(form), still);
     }
 
     #[test]

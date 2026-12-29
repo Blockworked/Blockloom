@@ -824,6 +824,31 @@ per body per fixed tick. Unsupported sweeps, a second transfer or exhausting
 attachments. Dynamic mounts, self-images and arbitrary topology are outside
 this contract.
 
+For moving openings the two mouth poses and twists come from the same
+bounded shuttle at absolute simulation time. The transfer rotates the
+incoming COM velocity relative to the sending surface and adds the
+receiving surface velocity at the mapped COM. It does the same for spin.
+The camera and the capsule use the accepted pivot time. The rider samples
+its support velocity at the foot, even when the deck crossed first.
+Controller gravity must agree after rotation. Conflicting blocking
+contacts on the two sides stop the transfer.
+
+Contact casts factor out the motion of each opening. A bound on the COM
+chord and angular travel splits curved sweeps, and the original motions
+refine the time of contact. The first witness survives later unloaded
+rows. Scenery images take the instantaneous mapped velocity at each
+segment start. Only these massless images follow the map to the end of
+the interval. Remote dynamic bodies receive their own impulses directly.
+
+The drive can supply or absorb energy. Each crossing records the change
+in kinetic energy in joules. Each accepted interval adds the drive work
+at the actual contact points and the work of the mapped joint rows to
+separate totals. A joint follows its original route until an endpoint
+crosses. Its motor can also supply power independent of the portal.
+An inactive stop or motor has zero load even when Rapier still holds its
+warm start value. A powered plugin socket stays in its own room. Both
+socket paths must remain inside the moving rectangle for the full step.
+
 The native fixtures use metres, seconds and kilograms. The single-row
 velocity budget is 0.0001 m/s, the coupled budget 0.01 m/s and the support
 position budget 1 mm. The clock refines to 1 microsecond and 0.1 mm of
@@ -837,6 +862,7 @@ cargo test --locked -p blockloom-runtime --lib doorways3
 just portal-lab /tmp/portal-lab
 target/debug/blockloom-runtime --play /tmp/portal-lab/relay/game.pack
 target/debug/blockloom-runtime --play /tmp/portal-lab/rider/game.pack
+target/debug/blockloom-runtime --play /tmp/portal-lab/sweep/game.pack
 ```
 
 Choose a fresh directory for the example. In the relay press D to push
@@ -846,3 +872,15 @@ three seconds per move. Keys 1, 2 and 3 switch views. In the rider scene,
 press E and leave the movement keys released for a timed deck launch.
 Walk backwards with S until back on the deck and press Q to ride home.
 Each pack has an editable project in the same directory.
+
+In **Shuttle catch**, watch the teal gate sweep over a stationary 2 kg
+orb. The orb emerges at the violet mouth at 2 m/s and hits the coral
+catcher. H holds the next catch while the gate keeps moving. R enables
+the next return pulse. Keys 1, 2 and 3 show the overview, gate and
+catcher. The eight-second cycle repeats without input.
+
+The orb's contact script arms a single return impulse.
+On the reverse crossing the moving mouth cancels the orb's velocity.
+The two transfers add and remove 4 J respectively. Only the decorative
+frame follows a block animation. The room's prescribed motion drives
+physics, and the native test compares the frame and lip every tick.

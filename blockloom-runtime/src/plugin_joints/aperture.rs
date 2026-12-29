@@ -1,9 +1,10 @@
 //! Keep a mapped plugin joint's two material sockets within the opening.
 use super::*;
 use crate::doorways3::sweep::orbit_extrema;
-use bevy::math::DVec3;
+use bevy::math::{DQuat, DVec3};
 use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::physics::{doorway::PLANE_EPSILON, doorway3::Opening3};
+use blockloom_core::tilemap::PortalMotion;
 
 // Pin the holder's side once. A motor change must never look up a new route.
 pub(super) fn route(
@@ -51,40 +52,128 @@ pub(super) fn route(
     }
 }
 
-// Project the socket orbit around the translating COM onto each aperture axis.
-fn contains(lip: Opening3, from: Pose, to: Pose, com: Vec3, socket: Vec3) -> bool {
-    let a = from.rotation.as_dquat().normalize();
-    let b = to.rotation.as_dquat().normalize();
-    let spin = b * a.conjugate();
-    let spin = if spin.w < 0. { -spin } else { spin }.to_scaled_axis();
-    let angle = spin.length();
-    let axis = spin.try_normalize().unwrap_or(DVec3::X);
-    let com = com.as_dvec3();
-    let centre = DVec3::from_array(lip.centre.to_array().map(f64::from));
-    let start = from.translation.as_dvec3() + a * com - centre;
-    let travel = to.translation.as_dvec3() + b * com - centre - start;
-    let r = a * (socket.as_dvec3() - com);
-    for (n, half) in [(lip.right, lip.half.x), (lip.up, lip.half.y)] {
-        let n = DVec3::from_array(n.to_array().map(f64::from));
-        let c = n.dot(r - axis * r.dot(axis));
-        let d = n.dot(axis.cross(r));
-        let v = n.dot(travel);
-        let inside = |t: f64| {
-            let (sin, cos) = (angle * t).sin_cos();
-            let value = n.dot(start + r) + v * t + c * (cos - 1.) + d * sin;
-            value.abs() <= f64::from(half) + f64::from(PLANE_EPSILON)
-        };
-        if !orbit_extrema(angle, c, d, v).into_iter().all(inside) {
-            return false;
+// Rapier translates the COM while the material socket rotates about it.
+struct SocketPath {
+    start: DVec3,
+    travel: DVec3,
+    spin: DVec3,
+    spoke: DVec3,
+}
+
+impl SocketPath {
+    fn new(from: Pose, to: Pose, com: Vec3, socket: Vec3) -> Self {
+        let a = from.rotation.as_dquat().normalize();
+        let b = to.rotation.as_dquat().normalize();
+        let spin = b * a.conjugate();
+        let com = com.as_dvec3();
+        let start = from.translation.as_dvec3() + a * com;
+        Self {
+            start,
+            travel: to.translation.as_dvec3() + b * com - start,
+            spin: if spin.w < 0. { -spin } else { spin }.to_scaled_axis(),
+            spoke: a * (socket.as_dvec3() - com),
         }
     }
-    true
+
+    fn inside(&self, lip: Opening3) -> bool {
+        let angle = self.spin.length();
+        let axis = self.spin.try_normalize().unwrap_or(DVec3::X);
+        let r = self.spoke;
+        let start = self.start - DVec3::from_array(lip.centre.to_array().map(f64::from));
+        for (n, half) in [(lip.right, lip.half.x), (lip.up, lip.half.y)] {
+            let n = DVec3::from_array(n.to_array().map(f64::from));
+            let c = n.dot(r - axis * r.dot(axis));
+            let d = n.dot(axis.cross(r));
+            let v = n.dot(self.travel);
+            let inside = |t: f64| {
+                let (sin, cos) = (angle * t).sin_cos();
+                let value = n.dot(start + r) + v * t + c * (cos - 1.) + d * sin;
+                value.abs() <= f64::from(half) + f64::from(PLANE_EPSILON)
+            };
+            if !orbit_extrema(angle, c, d, v).into_iter().all(inside) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn inside_moving(
+        &self,
+        rest: Opening3,
+        motion: PortalMotion,
+        owner: Side,
+        start_time: f64,
+        dt: f64,
+    ) -> bool {
+        if !(start_time.is_finite()
+            && dt.is_finite()
+            && start_time + dt > start_time
+            && motion.period.is_finite()
+            && motion.period > 0.)
+        {
+            return false;
+        }
+        let linear = DVec3::from_array(motion.linear(owner).to_array().map(f64::from));
+        let angular = DVec3::from_array(motion.angular(owner).to_array().map(f64::from));
+        if linear == DVec3::ZERO && angular == DVec3::ZERO {
+            return self.inside(rest);
+        }
+        let start = self.start - DVec3::from_array(rest.centre.to_array().map(f64::from));
+        let right = DVec3::from_array(rest.right.to_array().map(f64::from));
+        let up = DVec3::from_array(rest.up.to_array().map(f64::from));
+        let margin = |t: f64| {
+            let distance = motion.segment(start_time + t * dt).displacement;
+            let point =
+                start + t * self.travel + DQuat::from_scaled_axis(t * self.spin) * self.spoke;
+            let local = DQuat::from_scaled_axis(-distance * angular) * (point - distance * linear);
+            let x = f64::from(rest.half.x) - right.dot(local).abs();
+            let y = f64::from(rest.half.y) - up.dot(local).abs();
+            x.min(y) + f64::from(PLANE_EPSILON)
+        };
+
+        // Bound the second derivative in the moving frame, including the mixed rotation term.
+        // The shuttle has continuous velocity, even where its acceleration changes sign.
+        let segment = motion.segment(start_time);
+        let acceleration = if dt <= segment.duration {
+            segment.acceleration.abs()
+        } else {
+            8. / f64::from(motion.period)
+        };
+        let accel = acceleration * dt * dt;
+        let turn = angular.length() * dt;
+        let slide = self.travel.length() + linear.length() * dt;
+        let r = self.spoke.length();
+        let extent = (start - segment.displacement * linear).length() + slide + r;
+        let speed = slide + self.spin.length() * r;
+        let curvature = self.spin.length_squared() * r
+            + accel * linear.length()
+            + 2. * turn * speed
+            + (turn * turn + angular.length() * accel) * extent;
+        // Each arc lies within max|p''| h² / 8 of its chord. Reject an unresolved interval.
+        let mut error = curvature * right.length().max(up.length()) / 8.;
+        let mut gap = margin(0.).min(margin(1.));
+        for level in 0..=8 {
+            let count = 1 << level;
+            for i in (1..count).step_by(2) {
+                gap = gap.min(margin(f64::from(i) / f64::from(count)));
+            }
+            if gap < 0. || !gap.is_finite() || !error.is_finite() {
+                return false;
+            }
+            if gap >= error {
+                return true;
+            }
+            error *= 0.25;
+        }
+        false
+    }
 }
 
 pub(crate) fn check_routes(
     world: &World,
     start: &rp::RapierRigidBodySet,
     end: &rp::RapierRigidBodySet,
+    dt: f32,
 ) -> Result<(), &'static str> {
     const STALE: &str = "Portal joint lost its member: restart and detach before replacing it";
     const OUTSIDE: &str = "Portal joint reaches the rim: shorten the travel or widen the opening";
@@ -116,15 +205,18 @@ pub(crate) fn check_routes(
             } else {
                 Vec3::ZERO
             };
-            if side != owner
-                || !contains(
-                    door.openings[side as usize],
-                    *body.position(),
-                    *next.position(),
-                    com,
-                    anchor.into(),
-                )
-            {
+            let path = SocketPath::new(*body.position(), *next.position(), com, anchor.into());
+            let inside = match doors.motion() {
+                Some((rest, motion)) => path.inside_moving(
+                    rest.openings[owner as usize],
+                    motion,
+                    owner,
+                    doors.elapsed,
+                    f64::from(dt),
+                ),
+                None => path.inside(door.openings[owner as usize]),
+            };
+            if side != owner || !inside {
                 return Err(OUTSIDE);
             }
         }
@@ -132,15 +224,20 @@ pub(crate) fn check_routes(
     Ok(())
 }
 
-#[test]
-fn a_socket_orbit_cannot_leave_and_reenter_the_lip_between_samples() {
-    let lip = Opening3 {
+#[cfg(test)]
+fn opening() -> Opening3 {
+    Opening3 {
         centre: [7., -3., 2.].into(),
         right: [0., 0., -1.].into(),
         up: [0., 1., 0.].into(),
         normal: [1., 0., 0.].into(),
         half: [1., 1.].into(),
-    };
+    }
+}
+
+#[test]
+fn a_socket_orbit_cannot_leave_and_reenter_the_lip_between_samples() {
+    let lip = opening();
     let com = Vec3::new(-0.5, 0.4, 0.7);
     let pose = |t: f32| {
         let rotation = Quat::from_rotation_x(1.6 * t - 0.8);
@@ -150,19 +247,84 @@ fn a_socket_orbit_cannot_leave_and_reenter_the_lip_between_samples() {
     for radius in [0.99, 1.1] {
         let socket = com + Vec3::Y * radius;
         for t in [0., 1.] {
-            assert!(contains(lip, pose(t), pose(t), com, socket));
+            assert!(SocketPath::new(pose(t), pose(t), com, socket).inside(lip));
         }
         for n in [1, 2, 7, 20] {
             let admitted = (0..n).all(|i| {
-                contains(
-                    lip,
+                SocketPath::new(
                     pose(i as f32 / n as f32),
                     pose((i + 1) as f32 / n as f32),
                     com,
                     socket,
                 )
+                .inside(lip)
             });
             assert_eq!(admitted, radius < 1., "radius {radius}, {n} segments");
         }
     }
+}
+
+#[test]
+fn a_reversing_mouth_cannot_sweep_past_a_stationary_socket() {
+    let motion = PortalMotion {
+        period: 0.5,
+        to_velocity: [0., -16., 0.],
+        ..default()
+    };
+    let lip = opening();
+    let at = Pose::from_translation(Vec3::from_array(lip.centre.to_array()));
+    for y in [-0.49, -0.51] {
+        let path = SocketPath::new(at, at, Vec3::ZERO, Vec3::Y * y);
+        // The two ends fit. The peak at 0.125 s lies off the midpoint.
+        for t in [0.11, 0.15] {
+            assert!(path.inside_moving(lip, motion, Side::B, t, 1e-6));
+        }
+        assert!(path.inside_moving(lip, motion, Side::A, 0.11, 0.04));
+        for n in [1, 2, 7, 32] {
+            let dt = 0.04 / f64::from(n);
+            let admitted = (0..n)
+                .all(|i| path.inside_moving(lip, motion, Side::B, 0.11 + f64::from(i) * dt, dt));
+            assert_eq!(admitted, y < -0.5, "socket {y}, {n} segments");
+        }
+    }
+}
+
+#[test]
+fn a_full_turn_of_the_mouth_can_clip_a_socket_between_identical_endpoints() {
+    let motion = PortalMotion {
+        period: 32.,
+        angular_velocity: [180., 0., 0.],
+        ..default()
+    };
+    let lip = opening();
+    let at = Pose::from_translation(Vec3::from_array(lip.centre.to_array()));
+    for d in [0.68, 0.85] {
+        let path = SocketPath::new(at, at, Vec3::ZERO, Vec3::new(0., d, d));
+        for n in [1, 3, 16, 37] {
+            let dt = 2. / f64::from(n);
+            let admitted =
+                (0..n).all(|i| path.inside_moving(lip, motion, Side::A, f64::from(i) * dt, dt));
+            assert_eq!(admitted, d < 0.7, "socket {d}, {n} segments");
+        }
+    }
+}
+
+#[test]
+fn an_offset_socket_can_follow_a_turning_translating_corner() {
+    let motion = PortalMotion {
+        velocity: [0., 0.3, -0.2],
+        angular_velocity: [90., 0., 0.],
+        ..default()
+    };
+    let lip = opening();
+    let com = Vec3::new(-0.35, 0.72, 0.6);
+    let socket = com + Vec3::new(0., 0.97, 0.97);
+    let pose = |time: f32| {
+        let turn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 * time);
+        let centre = Vec3::from_array(lip.centre.to_array()) + time * Vec3::from(motion.velocity);
+        Pose::from_parts(centre - turn * com, turn)
+    };
+    let path = SocketPath::new(pose(0.25), pose(1.), com, socket);
+    assert!(path.inside_moving(lip, motion, Side::A, 0.25, 0.75));
+    assert!(!path.inside_moving(lip, motion, Side::A, 0., 0.75));
 }

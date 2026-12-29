@@ -374,7 +374,7 @@ Added cards read the output and the base colour and are relinked on the
 canvas. The world generation board (`node_canvas.rs` on its branch) should
 become a read-only adapter onto this canvas once both merge.
 
-### Static portal tests
+### Continuous portal tests
 
 On a disposable 3D project, start the native editor with
 `BLOCKLOOM_PORTAL_LAB=1`. Stop playback, select **Hall** in the Doorways
@@ -387,10 +387,25 @@ Leave a real gap in each wall and add solid colliders for the jambs.
 The panel resolves both openings through `Doorway3::new`. It shows the
 effective size, center, outward normal and up vector at each end. If a
 legacy opening shrinks or slides, the panel shows how much its size or
-offset changed. The static pilot requires the requested
+offset changed. The pilot requires the requested
 size and offsets to fit both faces. It supports one pair per scene for
 native single-player tests with a matching editor and runtime. This
-geometry preview does not certify an exported player or a moving portal.
+geometry preview does not certify a player build or wall clearance.
+
+Leave **Move openings** off for a static pair. Turning it on reveals a
+shared period from 0.5 to 120 seconds and two world-space velocity
+vectors per opening. Each linear velocity has a maximum magnitude of
+16 m/s. Each angular velocity gives a rotation axis and signed rates in
+degrees per second, with a maximum magnitude of 180 degrees per second.
+A zero vector keeps that part of the motion fixed.
+
+Both openings follow the same back-and-forth cycle, starting at the
+authored poses with the specified velocities. **Cycle preview** samples
+the runtime's `Doorway3::sample` at quarter cycles. At 25% and 75% the
+openings reverse direction. At 50% they pass their starting poses in
+reverse. Leave space for the full sweep. This motion moves the openings
+only. Room actors and their walls stay in place. Turn **Move openings**
+off and apply to clear the motion while keeping the pair.
 
 **Apply pair** sends one `set_actor_component` for the source Room. The
 backend compares the draft revision, selection and folder ownership under

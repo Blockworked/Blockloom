@@ -239,15 +239,20 @@ fn doorway_3d_pair_cost() {
 #[test]
 #[ignore = "timing probe, run alone with --ignored --nocapture"]
 fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
-    use blockloom_core::tilemap::ContinuousPortal;
+    use blockloom_core::tilemap::{ContinuousPortal, PortalMotion};
     for count in [0, 128, 1024] {
-        for continuous in [false, true] {
+        for lane in ["ordinary", "crossing", "rotating"] {
+            let continuous = lane != "ordinary";
             let mut project = rooms(RoomFace::Back);
             let hall = project.actor_mut("hall").unwrap();
             let mut room = hall.components.room().unwrap().clone();
             let forward = if continuous {
                 room.doorway_3d.continuous = Some(ContinuousPortal {
                     to_rotation: [17., 37., -11.],
+                    motion: (lane == "rotating").then_some(PortalMotion {
+                        angular_velocity: [45., 0., 0.],
+                        ..default()
+                    }),
                     ..default()
                 });
                 Quat::from_euler(
@@ -289,7 +294,6 @@ fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
                 }
             }
             samples.sort_by(f64::total_cmp);
-            let lane = if continuous { "crossing" } else { "ordinary" };
             eprintln!(
                 "{lane}, {count} boxes, 512 headless ticks in us, p50 {:.1} p95 {:.1} p99 {:.1} peak {:.1}",
                 samples[255], samples[486], samples[506], samples[511]

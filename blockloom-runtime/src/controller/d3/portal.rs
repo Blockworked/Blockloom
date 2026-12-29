@@ -1,4 +1,6 @@
 //! Rapier KCC casts near a finite portal, in the rider's chart.
+mod moving;
+
 use super::*;
 use crate::doorways3::{Doorways3, as_pose, map_point, rotate, sweep};
 use bevy_rapier3d::rapier::{
@@ -8,10 +10,13 @@ use bevy_rapier3d::rapier::{
     parry::{bounding_volume::Aabb, query::contact},
     pipeline::QueryPipeline,
 };
-use blockloom_core::physics::{
-    controller,
-    doorway::{PLANE_EPSILON, Side},
-    doorway3::{Frame3, Opening3},
+use blockloom_core::{
+    physics::{
+        controller,
+        doorway::{PLANE_EPSILON, Side},
+        doorway3::{DoorSample3, Doorway3, Frame3, Opening3},
+    },
+    tilemap::PortalMotion,
 };
 
 #[derive(Clone, Copy)]
@@ -21,6 +26,8 @@ pub(super) struct Transit<'a> {
     lip: Opening3,
     map: Frame3,
     reach: f32,
+    pub(super) motion: Option<(Doorway3, PortalMotion)>,
+    dt: f32,
 }
 
 impl<'a> Transit<'a> {
@@ -34,12 +41,24 @@ impl<'a> Transit<'a> {
         let doors = world.doors.as_deref()?;
         let (door, side) = doors.continuous(owner)?;
         let lip = door.openings[side as usize];
+        let motion = doors.motion();
+        let dt = world
+            .time
+            .as_ref()
+            .map_or(1. / 60., |t| t.timestep().as_secs_f32());
+        let travel = motion.map_or(0., |(_, m)| {
+            let point = Vec3::from_array(lip.centre.to_array());
+            let radius = start.distance(point) + spec.height * 0.5 + delta.length();
+            let angular = m.angular(side).length() + m.angular(side.other()).length();
+            dt * (m.linear(side).length() + m.linear(side.other()).length() + radius * angular)
+        });
         // Allow space for a stair, recovery and any slide in the requested distance.
-        let reach = spec.height * 0.5 + spec.skin_width + spec.step_offset + delta.length() + 0.1;
+        let reach =
+            spec.height * 0.5 + spec.skin_width + spec.step_offset + delta.length() + travel + 0.1;
         let point = start.to_array().into();
         let up = Vec3::from(spec.up_unit(Mode::ThreeD));
         let extent = up.abs() * (spec.half_segment() + spec.step_offset)
-            + Vec3::splat(spec.radius + spec.skin_width + delta.length() + 0.002);
+            + Vec3::splat(spec.radius + spec.skin_width + delta.length() + travel + 0.002);
         (lip.depth(point) >= -reach && lip.overlaps(point, extent.to_array().into())).then_some(
             Self {
                 doors,
@@ -47,8 +66,24 @@ impl<'a> Transit<'a> {
                 lip,
                 map: door.map(side),
                 reach,
+                motion,
+                dt,
             },
         )
+    }
+
+    fn sample(self, f: f32) -> Option<DoorSample3> {
+        let (rest, m) = self.motion?;
+        Some(rest.sample(Some(m), self.doors.elapsed + f64::from(f * self.dt)))
+    }
+
+    pub(super) fn at(self, f: f32) -> Self {
+        let Some(s) = self.sample(f) else { return self };
+        Self {
+            lip: s.door.openings[self.side as usize],
+            map: s.door.map(self.side),
+            ..self
+        }
     }
 
     /// Nearby rooms may lie inside the same broad-phase search box.
@@ -67,16 +102,23 @@ impl<'a> Transit<'a> {
     ) -> bool {
         let mut remote = spec.clone();
         remote.up = rotate(self.map, Vec3::from(spec.up_unit(Mode::ThreeD))).to_array();
+        let target = self.at(1.);
+        let end = map_point(target.map, start + delta);
         streamed_collision_ready(
             actor,
             map_point(self.map, start),
-            rotate(self.map, delta),
+            if self.motion.is_some() {
+                end - map_point(self.map, start)
+            } else {
+                rotate(self.map, delta)
+            },
             &remote,
         )
     }
 
     /// Validate actual slides before a rim can shorten the path. Contact
     /// fractions split only the translation still available at that hit.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn trace(
         self,
         pose: Pose,
@@ -84,11 +126,14 @@ impl<'a> Transit<'a> {
         shape: &Capsule,
         gravity: Vec3,
         hits: &mut Vec<CharacterCollision>,
+        times: &[f32],
         result: &mut StepOutcome,
     ) -> Result<bool, String> {
         let recovered = Vec3::from(result.recovered);
-        let limit = |from, delta| self.limit(from, delta, centre, shape, pose.rotation, gravity);
-        if limit(pose.translation - recovered, recovered)? != recovered {
+        let limit = |from, delta, interval| {
+            self.limit(from, delta, centre, shape, pose.rotation, gravity, interval)
+        };
+        if limit(pose.translation - recovered, recovered, [0., 0.])? != recovered {
             return Err("Capsule recovery meets the portal rim: move clear of the edge".into());
         }
         let mut from = pose.translation;
@@ -99,12 +144,15 @@ impl<'a> Transit<'a> {
                 let travel = hit.hit.time_of_impact;
                 let distance = travel + hit.translation_remaining.length();
                 let part = if distance > 0. { travel / distance } else { 0. };
-                (hit.character_pos.translation, time + (1. - time) * part)
+                (
+                    hit.character_pos.translation,
+                    times.get(i).copied().unwrap_or(time + (1. - time) * part),
+                )
             } else {
                 (pose.translation + Vec3::from(result.effective), 1.)
             };
             let delta = to - from;
-            let allowed = limit(from, delta)?;
+            let allowed = limit(from, delta, [time, until])?;
             let blocked = allowed != delta;
             let next = if blocked {
                 time + (until - time) * (allowed.length() / delta.length())
@@ -118,6 +166,7 @@ impl<'a> Transit<'a> {
             if blocked {
                 result.effective = (point - pose.translation).to_array();
                 hits.truncate(i);
+                result.surface_velocities.truncate(i);
                 clipped = true;
                 break;
             }
@@ -132,6 +181,7 @@ impl<'a> Transit<'a> {
     }
 
     /// Use the same pivot and child offset as the eventual Rapier transfer.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn limit(
         self,
         from: Vec3,
@@ -140,23 +190,46 @@ impl<'a> Transit<'a> {
         capsule: &Capsule,
         tilt: Quat,
         gravity: Vec3,
+        [start, end]: [f32; 2],
     ) -> Result<Vec3, String> {
-        if delta == Vec3::ZERO {
+        if delta == Vec3::ZERO && (self.motion.is_none() || end <= start) {
             return Ok(delta);
         }
-        match sweep::crossing_local(
-            self.lip,
-            Pose::from_translation(from - centre),
-            Pose::from_translation(from - centre + delta),
-            capsule,
-            Pose::from_parts(centre, tilt),
-        ) {
+        let at = self.at(start);
+        let from = Pose::from_translation(from - centre);
+        let to = Pose::from_translation(from.translation + delta);
+        let local = Pose::from_parts(centre, tilt);
+        let outcome = if let Some((_, motion)) = self.motion
+            && end > start
+        {
+            sweep::crossing_moving(
+                at.lip,
+                motion,
+                self.side,
+                self.doors.elapsed + f64::from(start * self.dt),
+                (end - start) * self.dt,
+                from,
+                to,
+                capsule,
+                local,
+                Vec3::ZERO,
+            )
+        } else {
+            sweep::crossing_local(at.lip, from, to, capsule, local)
+        };
+        match outcome {
             sweep::Outcome::Clear => Ok(delta),
-            sweep::Outcome::Cross(_) if gravity.distance(rotate(self.map, gravity)) <= 1e-4 => {
+            sweep::Outcome::Cross(f)
+                if gravity.distance(rotate(self.at(start + (end - start) * f).map, gravity))
+                    <= 1e-4 =>
+            {
                 Ok(delta)
             }
             sweep::Outcome::Cross(_) => Err(
                 "Portal turns gravity: align the openings' up axes or set gravity to zero".into(),
+            ),
+            sweep::Outcome::Blocked(_) if delta == Vec3::ZERO => Err(
+                "Moving portal rim meets this capsule: move the opening away or widen it".into(),
             ),
             sweep::Outcome::Blocked(f) => {
                 let guard = 0.0001 / delta.length();
@@ -214,13 +287,19 @@ impl Unfolded {
                 let bounds = raw.shape().compute_aabb(&at);
                 let centre = bounds.center().to_array().into();
                 let half = bounds.half_extents();
-                if remote.is_some() && !t.lip.overlaps(centre, half.to_array().into()) {
+                if t.motion.is_none()
+                    && remote.is_some()
+                    && !t.lip.overlaps(centre, half.to_array().into())
+                {
                     continue;
                 }
                 let moving = body.is_some_and(|body| body.is_dynamic_or_kinematic());
                 let sign = if remote.is_some() { -1. } else { 1. };
                 // A moving deck may reach through the opening before its pivot.
-                if !moving && t.lip.depth(centre) * sign > normal.abs().dot(half) + PLANE_EPSILON {
+                if t.motion.is_none()
+                    && !moving
+                    && t.lip.depth(centre) * sign > normal.abs().dot(half) + PLANE_EPSILON
+                {
                     continue;
                 }
                 if !seen.insert(handle) {
@@ -247,14 +326,17 @@ impl Unfolded {
 
     /// A projected box bound can include an off-aperture collision.
     pub(super) fn visible(&self, handle: ColliderHandle, point: Vec3, pivot: Vec3) -> bool {
+        self.visible_at(self.lip, handle, point, pivot)
+    }
+
+    fn visible_at(&self, lip: Opening3, handle: ColliderHandle, point: Vec3, pivot: Vec3) -> bool {
         let source = self.sources[&handle];
         let point = point.to_array().into();
-        if self.lip.overlaps(point, default()) {
-            source.moving || self.lip.keep_anchor(source.remote, point)
+        if lip.overlaps(point, default()) {
+            source.moving || lip.keep_anchor(source.remote, point)
         } else {
             let pivot = pivot.to_array().into();
-            let beyond =
-                self.lip.depth(pivot) > PLANE_EPSILON && self.lip.overlaps(pivot, default());
+            let beyond = lip.depth(pivot) > PLANE_EPSILON && lip.overlaps(pivot, default());
             source.remote == beyond
         }
     }
@@ -326,6 +408,15 @@ impl ControllerAccess<'_, '_> {
             .then(|| body.velocity_at_point(*body.position() * anchor.local))
     }
 
+    /// Actual endpoint after a prescribed support transferred during the previous step.
+    pub(crate) fn accepted_target(&self, anchor: &Anchor) -> Option<(Vec3, Quat)> {
+        let context = self.three.context.single().ok()?;
+        let parent = context.colliders.colliders.get(anchor.handle)?.parent()?;
+        let body = context.rigidbody_set.bodies.get(parent)?;
+        body.is_kinematic()
+            .then(|| (body.translation(), *body.rotation()))
+    }
+
     /// The final contact witness, including the far half of a straddling capsule.
     pub(crate) fn portal_foot(
         &self,
@@ -347,7 +438,8 @@ impl ControllerAccess<'_, '_> {
         let end = at.translation
             + Vec3::from(controller::pending_of(actor)?)
             + at.rotation * Vec3::from(spec.center);
-        let transit = Transit::near(world, at.translation, end, Vec3::ZERO, &spec);
+        let transit =
+            Transit::near(world, at.translation, end, Vec3::ZERO, &spec).map(|t| t.at(1.));
         let pose = Pose::from_parts(end, tilt);
         let tolerance = spec.skin_width + 0.002;
         let area = Vec3::splat(0.5 * spec.height + tolerance);
@@ -436,7 +528,8 @@ impl ControllerAccess<'_, '_> {
                     let point = remote.map_or(hit.point1, |map| map_point(map, hit.point1));
                     let velocity = body.map_or(Vec3::ZERO, |body| {
                         if let Some(target) = target
-                            && target != *body.position()
+                            && (target != *body.position()
+                                || transit.is_some_and(|t| t.motion.is_some()))
                         {
                             let dt = world
                                 .time
@@ -469,7 +562,17 @@ impl ControllerAccess<'_, '_> {
                         actor: ident.actor,
                         normal: hit.normal1,
                         up,
-                        velocity: remote.map_or(velocity, |map| rotate(map.inverse(), velocity)),
+                        velocity: remote.map_or(velocity, |map| {
+                            let drift =
+                                transit.and_then(|t| t.sample(1.)).map_or(Vec3::ZERO, |s| {
+                                    Vec3::from_array(
+                                        s.drift(side.other())
+                                            .at(hit.point1.to_array().into())
+                                            .to_array(),
+                                    )
+                                });
+                            rotate(map.inverse(), velocity) + drift
+                        }),
                         anchor: Anchor {
                             local: origin.inverse_transform_point(point),
                             side: if remote.is_some() { side.other() } else { side },

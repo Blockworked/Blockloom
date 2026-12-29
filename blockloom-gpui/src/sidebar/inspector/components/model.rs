@@ -120,7 +120,7 @@ impl Spec {
     }
 
     pub(super) fn portal(rooms: &[(&str, &str)]) -> Self {
-        use blockloom_core::tilemap::{ContinuousPortal, RoomDoorway3};
+        use blockloom_core::tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3};
         let mut spec = Self::of::<RoomDoorway3>("link");
         for field in &mut spec.fields {
             let (label, axes) = match field["name"].as_str() {
@@ -152,7 +152,7 @@ impl Spec {
                 }
             }
         }
-        let mut turns = [
+        let mut turns = vec![
             json!({"name":"rotation","type":"vec3","ui":{"label":"Turn A"}}),
             json!({"name":"to_rotation","type":"vec3","ui":{"label":"Turn B"}}),
         ];
@@ -167,8 +167,34 @@ impl Spec {
                 axis["ui"]["unit"] = "°".into();
             }
         }
+        let mut motion = vec![
+            json!({"name":"period","type":"number","ui":{"label":"Period","unit":"s"}}),
+            json!({"name":"velocity","type":"vec3","ui":{"label":"Velocity A"}}),
+            json!({"name":"angular_velocity","type":"vec3","ui":{"label":"Angular velocity A"}}),
+            json!({"name":"to_velocity","type":"vec3","ui":{"label":"Velocity B"}}),
+            json!({"name":"to_angular_velocity","type":"vec3","ui":{"label":"Angular velocity B"}}),
+        ];
+        adapt(
+            &mut motion,
+            &json!(PortalMotion::default()),
+            "/continuous/motion",
+            &mut spec.axes,
+        );
+        for field in &mut motion {
+            let unit = match field["name"].as_str() {
+                Some("velocity" | "to_velocity") => "m/s",
+                Some("angular_velocity" | "to_angular_velocity") => "°/s",
+                _ => continue,
+            };
+            for axis in field["fields"].as_array_mut().unwrap() {
+                axis["ui"]["unit"] = unit.into();
+            }
+        }
+        turns.push(json!({"name":"moving","type":"bool","ui":{"label":"Move openings"}}));
+        turns.push(json!({"name":"motion","type":"struct","fields":motion,
+            "ui":{"label":"Prescribed motion","visible_when":{"field":"moving","equals":true}}}));
         spec.fields.push(json!({"name":"continuous","type":"struct",
-            "ui":{"label":"World XYZ rotations"},"fields":turns}));
+            "ui":{"label":"Orientation and motion"},"fields":turns}));
         spec
     }
 

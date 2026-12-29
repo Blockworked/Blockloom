@@ -2,12 +2,18 @@
 //! cargo run -p blockloom-core --example portal_lab -- /tmp/portal-lab
 //! target/debug/blockloom-runtime --play /tmp/portal-lab/relay/game.pack
 //! target/debug/blockloom-runtime --play /tmp/portal-lab/rider/game.pack
+//! target/debug/blockloom-runtime --play /tmp/portal-lab/sweep/game.pack
 //!
 //! Relay: D sends the 2 kg crate. Wait for both crates to stop, then A
 //! retracts the paddle. S sends both back and W retracts. Keys 1 to 3
 //! switch between the overview and the two ends of the 37 degree turn.
 //! Rider: E starts the deck and times a jump. Keep movement keys released
 //! to coast through the opening. Hold S for half a second and press Q to return.
+//! Sweep: H holds the next catch. R resumes timed returns. Keys 1 to 3
+//! select the overview, moving gate or catcher.
+
+#[path = "portal_lab/sweep.rs"]
+mod sweep;
 
 use blockloom_core::{
     blocks::{Instruction, InstructionKind as K, Strand},
@@ -33,7 +39,11 @@ fn main() -> Result<(), String> {
         .map(PathBuf::from)
         .ok_or("Missing destination: give a new directory for the demo packs")?;
     blockloom_core::init();
-    let games = [("relay", relay()?), ("rider", rider()?)];
+    let games = [
+        ("relay", relay()?),
+        ("rider", rider()?),
+        ("sweep", sweep::project()?),
+    ];
     std::fs::create_dir(&out)
         .map_err(|e| format!("Cannot create {} ({e}): choose a new folder", out.display()))?;
     for (name, project) in games {

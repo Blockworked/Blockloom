@@ -214,3 +214,101 @@ fn ride(camera: bool) {
     assert!(travel.distance(6. * Vec3::Z) < 0.03, "{travel:?}");
     check_view(&mut app, Vec3::NEG_Z);
 }
+
+#[test]
+#[ignore = "requires BLOCKLOOM_PORTAL_FIXTURES from the portal_lab example"]
+fn the_shuttle_picks_up_a_resting_orb_and_resumes_after_a_skipped_return() {
+    use blockloom_core::{physics::doorway::Side, tilemap::PortalMotion};
+    let (mut app, [orb, gate, rim, camera]) =
+        load("sweep", ["Orb", "Moving gate", "Rim", "Camera"]);
+    let owner = id(&app, &orb);
+    let handle = |app: &App| {
+        app.world()
+            .get::<rp::RapierRigidBodyHandle>(owner)
+            .unwrap()
+            .0
+    };
+    let body = handle(&app);
+    let initial = pos(&app, &camera);
+    let mut crossings = Vec::new();
+    for tick in 31..=1740 {
+        match tick {
+            300 => press(&mut app, "h"),
+            660 => press(&mut app, "2"),
+            730 => press(&mut app, "3"),
+            780 => press(&mut app, "r"),
+            900 => press(&mut app, "1"),
+            _ => {}
+        }
+        let doors = advance(&mut app);
+        let time = doors.elapsed;
+        let event = doors.receipts.get(&owner).copied();
+        let at = pos(&app, &orb);
+        let v = speed(&app, &orb).linear;
+        let expected = -3.2 - 2. * PortalMotion::default().segment(time).displacement as f32;
+        for name in [&gate, &rim] {
+            let x = pos(&app, name).x;
+            assert!(
+                (expected - x).abs() < 0.001,
+                "tick {tick}: {name} at {x}, expected {expected}"
+            );
+        }
+        assert_eq!(body, handle(&app));
+        assert_eq!(id(&app, &orb), owner);
+        assert!(at.yz().length() < 0.001, "tick {tick}: {at:?}");
+        if let Some(event) = event {
+            let instant = time - f64::from(1. - event.fraction) / 60.;
+            let outbound = crossings.len() % 2 == 0;
+            let speed = Vec3::X * 2.;
+            let (side, incoming, outgoing, work) = if outbound {
+                (Side::A, Vec3::ZERO, speed, 4.)
+            } else {
+                (Side::B, -speed, Vec3::ZERO, -4.)
+            };
+            assert_eq!(event.side, side);
+            assert!(
+                event.incoming.linear.abs_diff_eq(incoming, 0.001),
+                "{event:?}"
+            );
+            assert!(
+                event.outgoing.linear.abs_diff_eq(outgoing, 0.001),
+                "{event:?}"
+            );
+            assert!(event.linear_bias.abs_diff_eq(speed, 0.0001), "{event:?}");
+            assert!((event.transport_work - work).abs() < 0.004, "{event:?}");
+            println!("sweep {instant:.5}s {side:?} {at:?} {v:?} {work} J");
+            crossings.push(instant);
+        }
+        if matches!(tick, 360..=450 | 1210..=1410 | 1690..=1740) {
+            assert!(
+                (at.x + 3.5).abs() < 0.045 && v.length() < 0.001,
+                "tick {tick}: {at:?} {v:?}"
+            );
+        }
+        if (600..=1090).contains(&tick) {
+            assert!(
+                (at.x - 4.6).abs() < 0.03 && v.length() < 0.001,
+                "tick {tick}: {at:?} {v:?}"
+            );
+        }
+        match tick {
+            666 => assert!(pos(&app, &camera).x < -6.),
+            736 => {
+                let eye = app.world().get::<Transform>(id(&app, &camera)).unwrap();
+                for target in [at, Vec3::X * 1.6] {
+                    assert!(eye.forward().dot((target - eye.translation).normalize()) > 0.88);
+                }
+            }
+            906 => assert!(pos(&app, &camera).abs_diff_eq(initial, 0.001)),
+            _ => {}
+        }
+    }
+    let expected = [0.635, 3.85, 8.15, 19.85, 24.15, 27.85];
+    assert_eq!(crossings.len(), expected.len(), "{crossings:?}");
+    for (at, target) in crossings.into_iter().zip(expected) {
+        assert!(
+            (at - target).abs() < 0.023,
+            "crossing at {at}s, expected {target}s"
+        );
+    }
+}

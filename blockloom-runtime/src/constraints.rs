@@ -456,6 +456,23 @@ pub mod d3 {
         map.rotation.w.abs() < 0.99999
     }
 
+    // Bevy retains seeds across motor and stop edits. Inactive rows supplied no impulse.
+    fn active_load(
+        data: &bevy_rapier3d::rapier::dynamics::GenericJoint,
+        mut load: rp::ImpulseJointImpulses,
+    ) -> rp::ImpulseJointImpulses {
+        for i in 0..load.limits.len() {
+            let mask = 1 << i;
+            if data.limit_axes.bits() & mask == 0 {
+                load.limits[i] = 0.;
+            }
+            if data.motor_axes.bits() & mask == 0 {
+                load.motors[i] = 0.;
+            }
+        }
+        load
+    }
+
     // All four impulse channels live in the material joint basis, even through a turn.
     pub(crate) fn accumulate(
         doors: &mut Doorways,
@@ -477,7 +494,7 @@ pub mod d3 {
             {
                 continue;
             }
-            let load = rp::ImpulseJointImpulses::from_rapier(raw);
+            let load = active_load(&raw.data, rp::ImpulseJointImpulses::from_rapier(raw));
             total.linear += load.linear;
             total.angular += load.angular;
             for i in 0..load.limits.len() {
@@ -494,6 +511,10 @@ pub mod d3 {
         mut joints: Query<(Entity, &mut rp::ImpulseJoint, &mut rp::ImpulseJointImpulses)>,
     ) {
         if !doors.has_continuous_pair() {
+            for (_, joint, mut load) in &mut joints {
+                let current = active_load(&joint.data.as_ref().raw, *load);
+                load.set_if_neq(current);
+            }
             return;
         }
         let Ok(context) = context.single() else {
@@ -503,17 +524,14 @@ pub mod d3 {
             if let Some(total) = doors.joint_impulses.get(&entity) {
                 impulses.set_if_neq(*total);
             }
-            if !doors.crossed.is_empty()
+            if (!doors.crossed.is_empty() || doors.motion().is_some())
                 && let Some(&handle) = context.joints.entity2impulse_joint().get(&entity)
                 && let Some(raw) = context.joints.impulse_joints.get(handle)
             {
                 // The solver already owns this route. Don't invalidate the joint next sync.
-                joint
-                    .bypass_change_detection()
-                    .data
-                    .as_mut()
-                    .raw
-                    .second_to_first = raw.data.second_to_first;
+                let data = &mut joint.bypass_change_detection().data.as_mut().raw;
+                data.second_to_first = raw.data.second_to_first;
+                data.second_to_first_motion = raw.data.second_to_first_motion;
             }
         }
         doors.crossed.clear();

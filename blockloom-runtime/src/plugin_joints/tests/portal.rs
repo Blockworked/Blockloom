@@ -1,17 +1,18 @@
 //! A hinge has one material frame, even when the motor and stop are in separate rooms.
+mod moving;
 use super::*;
 use crate::doorways3::Doorways3;
 use blockloom_core::{
     components::ActorComponent,
     project::Actor,
-    tilemap::{ContinuousPortal, RoomDoorway3, RoomFace, RoomSpec},
+    tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3, RoomFace, RoomSpec},
 };
 
 fn crane(turn: Option<[f32; 3]>, socket_y: f32) -> (App, Transform) {
     crane_with_chassis(turn, socket_y, 0.3)
 }
 
-fn crane_with_chassis(turn: Option<[f32; 3]>, socket_y: f32, half: f32) -> (App, Transform) {
+fn crane_room(turn: Option<[f32; 3]>, motion: Option<PortalMotion>) -> (App, Transform) {
     let mut p = Project::starter("Crane", Mode::ThreeD);
     p.actors.clear();
     p.world.gravity = [0.; 3];
@@ -34,6 +35,7 @@ fn crane_with_chassis(turn: Option<[f32; 3]>, socket_y: f32, half: f32) -> (App,
                     size: [3.; 2],
                     continuous: Some(ContinuousPortal {
                         to_rotation: angles,
+                        motion,
                         ..default()
                     }),
                     ..default()
@@ -73,7 +75,11 @@ fn crane_with_chassis(turn: Option<[f32; 3]>, socket_y: f32, half: f32) -> (App,
         params.contact_softness.natural_frequency = 1e6;
         params.static_contact_softness.natural_frequency = 1e6;
     }
+    (app, frame)
+}
 
+fn crane_with_chassis(turn: Option<[f32; 3]>, socket_y: f32, half: f32) -> (App, Transform) {
+    let (mut app, frame) = crane_room(turn, None);
     // Both sockets meet at the lip. Each compound stays entirely in its owner's chart.
     let part = |name, map: Transform, pivot: Vec3, center: Vec3, half: [f32; 3], socket| {
         let kinematic = name != "deck";
