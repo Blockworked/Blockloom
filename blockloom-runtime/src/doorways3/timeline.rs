@@ -1,7 +1,9 @@
 //! One clock for the whole resident Rapier context. Only the physics step can retry.
 mod checkpoint;
+mod kinematic;
 mod moving;
 use self::checkpoint::Checkpoint;
+use self::kinematic::KinematicTarget;
 use super::*;
 use bevy::ecs::schedule::ScheduleLabel;
 use bevy_rapier3d::rapier::{
@@ -150,6 +152,8 @@ fn scan(
     end: &RapierRigidBodySet,
     dt: f32,
     gravity: Vec3,
+    elapsed: f32,
+    tick_length: f32,
 ) -> Result<Events, &'static str> {
     let doors = world.resource::<Doorways3>();
     let mut events = Events::default();
@@ -261,7 +265,11 @@ fn scan(
             }
             let event = link.at(doors.elapsed + f64::from(dt * f));
             let map = event.door.map(side);
-            if gravity.distance(rotate(map, gravity)) > 1e-4 {
+            // Only an accepted gravity arc knows the derivative and receiving leg.
+            let fraction = (elapsed + f * dt) / tick_length;
+            if gravity.distance(rotate(map, gravity)) > 1e-4
+                && crate::controller::crossing_velocity(world, entity, fraction).is_none()
+            {
                 events.deny(
                     f,
                     "Portal turns gravity: align the openings' up axes or set gravity to zero",
@@ -360,21 +368,22 @@ fn contacts(
                     map * p
                 }
             };
-            let origin = lift(*body.position() * local);
+            let origin = *body.position() * local;
             let centre = local.inverse_transform_point(body.local_center_of_mass());
-            let motion = |pose: Pose| {
-                let finish = lift(pose * local);
+            let motion = |start: Pose, finish: Pose| {
                 NonlinearRigidMotion::new(
-                    origin,
+                    start,
                     centre,
-                    finish * centre - origin * centre,
-                    short_spin(origin.rotation, finish.rotation),
+                    finish * centre - start * centre,
+                    short_spin(start.rotation, finish.rotation),
                 )
             };
-            let paths = [
-                motion(body.predict_position_using_velocity(dt)),
-                motion(*end.bodies[h].position()),
+            let endpoints = [
+                body.predict_position_using_velocity(dt) * local,
+                *end.bodies[h].position() * local,
             ];
+            // Same-room casts use the exact coordinates of Rapier's local manifold.
+            let paths = endpoints.map(|to| motion(origin, to));
             for (other_handle, other) in colliders.colliders.iter() {
                 if !other.is_enabled()
                     || other.is_sensor()
@@ -385,10 +394,10 @@ fn contacts(
                     continue;
                 }
                 let pose = |set: &RapierRigidBodySet| {
-                    lift(other.parent().map_or(*other.position(), |p| {
+                    other.parent().map_or(*other.position(), |p| {
                         *set.bodies[p].position()
                             * other.position_wrt_parent().copied().unwrap_or_default()
-                    }))
+                    })
                 };
                 let (a, b) = (pose(&start.bodies), pose(end));
                 let fixed = NonlinearRigidMotion::new(
@@ -402,11 +411,16 @@ fn contacts(
                     cut(path, c, &fixed, other, dt, events, |t, _| t)?;
                 }
             }
-            all.push((k, h, handle, c, paths));
+            let across = if k == 0 {
+                paths
+            } else {
+                endpoints.map(|to| motion(lift(origin), lift(to)))
+            };
+            all.push((k, h, handle, c, paths, across));
         }
     }
-    for (i, &(a, ha, ia, ca, ma)) in all.iter().enumerate() {
-        for &(b, hb, ib, cb, mb) in &all[i + 1..] {
+    for (i, &(a, ha, ia, ca, local_a, across_a)) in all.iter().enumerate() {
+        for &(b, hb, ib, cb, local_b, across_b) in &all[i + 1..] {
             if ha == hb
                 || !ca.collision_groups().test(cb.collision_groups())
                 || !ca.solver_groups().test(cb.solver_groups())
@@ -414,6 +428,11 @@ fn contacts(
                 continue;
             }
             let first = usize::from(a == b && resolved(ia, ib));
+            let (ma, mb) = if a == b {
+                (local_a, local_b)
+            } else {
+                (across_a, across_b)
+            };
             for (mut left, mut right) in ma.into_iter().zip(mb).skip(first) {
                 // Every cross-chart cast sees a stationary A lip. Local paths remain inertial.
                 let (raw_a, raw_b) = (left, right);
@@ -515,12 +534,6 @@ fn cut(
     Ok(())
 }
 
-struct KinematicTarget {
-    finish: Pose,
-    // Seconds since the start of this tick and the pivot at each bend in the KCC path.
-    bends: Vec<(f32, Vec3)>,
-}
-
 // Limit the deviation of a linear sweep from a mouth's actual path to 0.025 mm.
 fn interval(link: Link, time: f64, dt: f32) -> f32 {
     let Some(motion) = link.motion else { return dt };
@@ -530,10 +543,12 @@ fn interval(link: Link, time: f64, dt: f32) -> f32 {
         .into_iter()
         .sum::<f32>();
     let mut h = dt;
-    if path.duration > f64::from(TIME_TOLERANCE) {
-        h = h.min(path.duration as f32);
+    // The velocity is continuous. A near-end shuttle reversal needs a curvature
+    // bound over both arcs, not an extra nanosecond of constraint stabilization.
+    if path.duration > f64::from(TIME_TOLERANCE) && path.duration < f64::from(dt - TIME_TOLERANCE) {
+        h = path.duration as f32;
     }
-    let acceleration = if path.duration <= f64::from(TIME_TOLERANCE) {
+    let acceleration = if path.duration < f64::from(h) {
         8. / motion.period
     } else {
         path.acceleration.abs() as f32
@@ -542,26 +557,6 @@ fn interval(link: Link, time: f64, dt: f32) -> f32 {
         h = h.min((2. * CONTACT_TOLERANCE / (speed * acceleration)).sqrt());
     }
     h
-}
-
-impl KinematicTarget {
-    fn next(&self, elapsed: f32, dt: f32) -> (f32, Vec3) {
-        self.bends
-            .iter()
-            .copied()
-            .find(|&(time, _)| time > elapsed + dt * f32::EPSILON)
-            .unwrap_or((dt, self.finish.translation))
-    }
-
-    fn map(&mut self, lift: Pose, drift: rp::Velocity, time: f32, dt: f32) {
-        self.finish = lift * self.finish;
-        self.finish.translation += drift.linear * (dt - time);
-        self.finish.rotation =
-            Quat::from_scaled_axis(drift.angular * (dt - time)) * self.finish.rotation;
-        for (at, point) in &mut self.bends {
-            *point = lift * *point + drift.linear * (*at - time).max(0.);
-        }
-    }
 }
 
 fn is_controller(world: &World, entity: Entity) -> bool {
@@ -611,8 +606,8 @@ fn commit(
         linear: derivative.unwrap_or_else(|| body.linvel()),
         angular: body.angvel(),
     };
-    // Dynamic velocity belongs to the COM, even when the pivot crosses first.
-    let com = if body.is_dynamic() {
+    // A prescribed pivot and its COM differ when the receiving room spins.
+    let com = if !controller {
         after.translation + after.rotation * body.local_center_of_mass()
     } else {
         after.translation
@@ -651,11 +646,14 @@ fn commit(
     }
     trace!(work = receipt.transport_work, drift = ?receipt.angular_bias, "portal transfer");
     if let Some(target) = targets.get_mut(&handle) {
-        let drift = rp::Velocity {
-            linear: linear_bias,
+        let pivot = rp::Velocity {
+            linear: drift
+                .at(after.translation.to_array().into())
+                .to_array()
+                .into(),
             angular: angular_bias,
         };
-        target.map(lift, drift, fraction * dt, dt);
+        target.map(lift, pivot, fraction * dt);
     }
     let moved = body.colliders().to_vec();
     bodies.propagate_modified_body_positions_to_colliders(&mut shapes);
@@ -738,6 +736,7 @@ fn run(world: &mut World) {
     {
         let mut simulation = ctx.single_mut(world).unwrap().0;
         let params = &mut simulation.integration_parameters;
+        params.max_ccd_substeps = params.max_ccd_substeps.min(1);
         params.num_solver_iterations = 1;
         // Adaptive island splits use lift speed, which changes with the observer.
         // The event clock cuts the swept faces and resamples frames instead.
@@ -748,7 +747,24 @@ fn run(world: &mut World) {
         params.contact_softness.natural_frequency = 1e6;
         params.static_contact_softness.natural_frequency = 1e6;
     }
-    let (_, shapes, _, set) = ctx.single(world).unwrap();
+    let (_, shapes, joints, set) = ctx.single(world).unwrap();
+    // A powered joint pressing against a stop still has an active load at zero speed.
+    let driven: Vec<_> = joints
+        .impulse_joints
+        .iter()
+        .filter(|(_, joint)| {
+            let data = &joint.data;
+            data.is_enabled()
+                && data.motors.iter().enumerate().any(|(i, m)| {
+                    data.motor_axes.bits() & (1 << i) != 0
+                        && m.max_force > 0.
+                        && ((m.target_vel != 0. && m.damping > 0.)
+                            || (m.stiffness > 0. && m.impulse != 0.))
+                })
+        })
+        .flat_map(|(_, joint)| [joint.body1(), joint.body2()])
+        .filter(|&h| set.bodies[h].is_dynamic())
+        .collect();
     let doors = world.resource::<Doorways3>();
     let link = doors.pair();
     let copies: Vec<_> = doors
@@ -774,13 +790,7 @@ fn run(world: &mut World) {
                 .into_iter()
                 .flat_map(|path| path.0.iter().map(|&(f, p)| (f * dt, p)))
                 .collect();
-            (
-                h,
-                KinematicTarget {
-                    finish: *b.next_position(),
-                    bends,
-                },
-            )
+            (h, KinematicTarget::new(b, bends, dt))
         })
         .collect::<HashMap<_, _>>();
     let mut elapsed = 0.;
@@ -818,28 +828,28 @@ fn run(world: &mut World) {
         }
         let bodies = ctx.single_mut(world).unwrap().3;
         let bodies = &mut bodies.into_inner().bodies;
+        for &handle in &driven {
+            bodies[handle].wake_up(true);
+        }
         for path in targets.values() {
-            duration = duration.min(path.next(elapsed, dt).0 - elapsed);
+            duration = duration.min(path.remaining(elapsed, dt));
         }
         for (&h, target) in &targets {
-            let body = &mut bodies[h];
-            let mut pose = body.position().lerp(&target.finish, duration / remaining);
-            let (at, point) = target.next(elapsed, dt);
-            pose.translation = body.translation().lerp(point, duration / (at - elapsed));
-            body.set_next_kinematic_position(pose);
+            target.drive(&mut bodies[h], elapsed, duration, dt);
         }
         if let Some(link) = link
             && !copies.is_empty()
         {
             let sample = link.rest.sample(link.motion, clock);
             for copy in &copies {
-                copy.drive(&start, bodies, sample, duration);
+                copy.drive(&start, bodies, sample);
             }
         }
         let slice = crate::cloth::Slice {
             start: tick_start,
             clock,
             duration,
+            tick_length: dt,
             fraction: ((elapsed + duration) / dt).min(1.),
             gravity,
         };
@@ -877,7 +887,7 @@ fn run(world: &mut World) {
         let (simulation, _, _, end) = ctx.single(world).unwrap();
         let result = (|| {
             let mut events = if link.is_some() {
-                let mut events = scan(world, &start, end, duration, gravity)?;
+                let mut events = scan(world, &start, end, duration, gravity, elapsed, dt)?;
                 contacts(doors, &start, simulation, end, duration, &mut events)?;
                 events
             } else {

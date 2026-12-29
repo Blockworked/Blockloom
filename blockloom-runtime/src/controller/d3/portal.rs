@@ -398,8 +398,7 @@ impl ControllerAccess<'_, '_> {
                 .colliders
                 .get(anchor.handle)
                 .is_some_and(|shape| {
-                    shape.is_enabled()
-                        && !shape.is_sensor()
+                    controller_solid(shape, context.rigidbody_set)
                         && shape.position_wrt_parent().copied() == anchor.child
                         && std::sync::Arc::ptr_eq(&shape.shared_shape().0, &anchor.shape.0)
                 })
@@ -455,8 +454,7 @@ impl ControllerAccess<'_, '_> {
             filter.exclude_actors.extend(held.items(actor).cloned());
         }
         let admits = |entity, raw: &bevy_rapier3d::rapier::geometry::Collider| {
-            raw.is_enabled()
-                && !raw.is_sensor()
+            controller_solid(raw, context.rigidbody_set)
                 && !world.lookups.proxies.contains(entity)
                 && world
                     .solids

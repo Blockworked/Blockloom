@@ -578,6 +578,19 @@ pub mod d3 {
             .then_some(resolved)
     }
 
+    // Cloth receives the kinematic capsule in Rapier. It cannot carry the
+    // player or stop a motor on a snapshot of its previous shape.
+    fn controller_solid(
+        shape: &bevy_rapier3d::rapier::geometry::Collider,
+        bodies: &rp::RapierRigidBodySet,
+    ) -> bool {
+        shape.is_enabled()
+            && !shape.is_sensor()
+            && shape
+                .parent()
+                .is_none_or(|h| !bodies.bodies[h].is_soft_frame())
+    }
+
     impl ControllerService for View3<'_, '_, '_> {
         fn step(&self, r: &StepRequest) -> Result<StepOutcome, String> {
             let world = self.world;
@@ -607,7 +620,7 @@ pub mod d3 {
                 && r.flight.is_some()
                 && spec.detect_collisions
             {
-                portal::gravity::Path::plan(doors, owner, r, up)?
+                portal::gravity::Path::plan(doors, owner, r, up, Pose::from_parts(centre, tilt))?
             } else {
                 None
             };
@@ -652,14 +665,16 @@ pub mod d3 {
                 filter.exclude_actors.extend(held.items(r.actor).cloned());
             }
             let lookups = &world.lookups;
-            let predicate = |entity: Entity,
-                             raw: &bevy_rapier3d::rapier::geometry::Collider|
-             -> bool {
-                raw.is_enabled() && !raw.is_sensor() && !lookups.proxies.contains(entity) && {
-                    let ident = lookups.ident(entity, false, raw.parent().is_some());
-                    r.lift != Some(ident.actor.as_str()) && lookups.admits(&ident, true, &filter)
-                }
-            };
+            let predicate =
+                |entity: Entity, raw: &bevy_rapier3d::rapier::geometry::Collider| -> bool {
+                    controller_solid(raw, context.rigidbody_set)
+                        && !lookups.proxies.contains(entity)
+                        && {
+                            let ident = lookups.ident(entity, false, raw.parent().is_some());
+                            r.lift != Some(ident.actor.as_str())
+                                && lookups.admits(&ident, true, &filter)
+                        }
+                };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
             context.with_query_pipeline(query_filter, |pipeline| {
                 // The motor carries riders on moving bodies itself; a sweep that also read
@@ -675,6 +690,7 @@ pub mod d3 {
                 if let Some(path) = flight
                     && let Some(result) = path.cast(
                         transit,
+                        index.as_ref(),
                         &controller,
                         queries,
                         &shape,
@@ -878,8 +894,7 @@ pub mod d3 {
                 filter.exclude_actors.extend(held.items(r.actor).cloned());
             }
             let admits = |entity, raw: &bevy_rapier3d::rapier::geometry::Collider| {
-                raw.is_enabled()
-                    && !raw.is_sensor()
+                controller_solid(raw, context.rigidbody_set)
                     && (transit.is_none() || !world.lookups.proxies.contains(entity))
                     && world.lookups.admits(
                         &world.lookups.ident(entity, false, raw.parent().is_some()),

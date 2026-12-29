@@ -329,10 +329,37 @@ fn gravity_returns_the_capsule_through_the_floor_on_its_descending_arc() {
 
 #[test]
 fn a_blocked_gravity_turn_preserves_the_rider_and_all_momentum_channels() {
+    for moving in [false, true] {
+        for height in [0.24, 0.45] {
+            blocked_flight(moving, height);
+        }
+    }
+}
+
+fn set_motion(p: &mut Project, motion: PortalMotion) {
+    let hall = p.actor_mut("hall").unwrap();
+    let mut r = hall.components.room().unwrap().clone();
+    r.doorway_3d.continuous.as_mut().unwrap().motion = Some(motion);
+    hall.components.insert(ActorComponent::Room { room: r });
+}
+
+fn blocked_flight(moving: bool, height: f32) {
     let (mut p, _) = floor(30, [0.; 3], Vec3::new(-0.15, 0.5, 0.));
+    if moving {
+        set_motion(
+            &mut p,
+            PortalMotion {
+                velocity: [0.16, 0., 0.],
+                angular_velocity: [10., -5., 1.],
+                to_velocity: [0., -0.18, 0.],
+                to_angular_velocity: [8., -11., 1.],
+                period: 4.,
+            },
+        );
+    }
     p.add_actor(cuboid(
         "ceiling",
-        [20., 0.45, 0.],
+        [20., height, 0.],
         [3., 0.1, 3.],
         BodyKind::Static,
     ));
@@ -507,5 +534,176 @@ fn a_free_capsule_integrates_world_gravity_on_both_legs() {
             }
             assert_eq!(count, 1);
         }
+    }
+}
+
+#[test]
+fn moving_mouth_and_inertial_gravity_agree_at_event_and_after_release() {
+    for hz in [30, 60, 120] {
+        for period in [0.5, 4.] {
+            let (mut p, frame) = floor(hz, TILT, Vec3::new(-0.713, 0.57, 0.14));
+            let motion = PortalMotion {
+                velocity: [0.35, 0.19, -0.17],
+                angular_velocity: [10., -38., 19.],
+                to_velocity: [0.21, -0.5, 0.24],
+                to_angular_velocity: [-33., 25., 16.],
+                period,
+            };
+            set_motion(&mut p, motion);
+            let mut app = run(p);
+            assert!(!tick(&mut app));
+            let t0 = app.world().resource::<Doorways3>().elapsed;
+            let start = pos(&app, "rider");
+            let speed = Vec3::new(8., 2., -1.);
+            let init = motor::state_of("rider").unwrap();
+            motor::run_op(
+                "rider",
+                "push",
+                (speed - Vec3::from(init.velocity)).to_array(),
+            )
+            .unwrap();
+
+            // Evaluate each lip directly in world space. No casts or portal maps in the oracle.
+            let [a, b] = [motion.velocity, motion.to_velocity].map(Vec3::from);
+            let [wa, wb] = [motion.angular_velocity, motion.to_angular_velocity]
+                .map(|v| Vec3::from(v.map(f32::to_radians)));
+            let pos_at = |s: f32| start + speed * s + G * (0.5 * s * s);
+            let leg = |s: f32| motion.segment(t0 + f64::from(s));
+            let outgoing = |s: f32| {
+                let d = leg(s).displacement as f32;
+                let normal = Quat::from_scaled_axis(wa * d) * Vec3::X;
+                (pos_at(s) - a * d).dot(normal) > 0.
+            };
+            let (mut lo, mut hi) = (0., 0.2);
+            assert!(!outgoing(lo) && outgoing(hi));
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                if outgoing(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let te = hi;
+            let d = leg(te).displacement as f32;
+            let rate = leg(te).rate as f32;
+            let r =
+                Quat::from_scaled_axis(wb * d) * frame.rotation * Quat::from_scaled_axis(-wa * d);
+            let x = pos_at(te) - d * a;
+            let exit = frame.translation + d * b + r * x;
+            let vel =
+                r * (speed + G * te - rate * (a + wa.cross(x))) + rate * (b + wb.cross(r * x));
+            let mut count = 0;
+            let mut miss = 0_f32;
+            for i in 1..=hz / 4 {
+                if tick(&mut app) {
+                    count += 1;
+                    let hit = app.world().resource::<Doorways3>().receipts[&id(&app, "rider")];
+                    let found = (i as f32 - 1. + hit.fraction) / hz as f32;
+                    assert!((found - te).abs() < 1e-4, "t={found} vs {te}");
+                    close(hit.incoming.linear, speed + G * te, 0.01);
+                    close(hit.outgoing.linear, vel, 0.01);
+                    close(hit.after.translation, exit, 0.001);
+                }
+                let t = i as f32 / hz as f32;
+                let s = t - te;
+                let (target, v, up) = if s < 0. {
+                    (pos_at(t), speed + G * t, Vec3::Y)
+                } else {
+                    (exit + vel * s + G * (0.5 * s * s), vel + G * s, r * Vec3::Y)
+                };
+                let state = motor::state_of("rider").unwrap();
+                assert!(
+                    !state.grounded && state.support.is_none() && state.warning.is_none(),
+                    "{hz} Hz step {i} {state:?}"
+                );
+                let at = pos(&app, "rider");
+                miss = miss.max(at.distance(target));
+                close(at, target, 0.001);
+                close(
+                    Vec3::from(state.velocity)
+                        + Vec3::from(state.carrier)
+                        + Vec3::from(state.external),
+                    v,
+                    0.01,
+                );
+                close(
+                    controller::last_move("rider").unwrap().velocity.into(),
+                    v,
+                    0.01,
+                );
+                close(controller::spec_of("rider").unwrap().up.into(), up, 0.001);
+            }
+            eprintln!("moving gravity {hz} Hz, period {period}, peak {miss} m");
+            assert_eq!(count, 1);
+        }
+    }
+}
+
+#[test]
+fn a_support_turning_into_a_wall_accounts_for_both_mouth_velocities() {
+    for hz in [30, 60, 120] {
+        let dt = 1. / hz as f32;
+        let (mut p, frame) = floor(hz, [0.; 3], Vec3::new(-0.317, 0.62, 0.));
+        set_motion(
+            &mut p,
+            PortalMotion {
+                velocity: [0.12, 0., 0.],
+                to_velocity: [0.15, 0.28, 0.],
+                angular_velocity: [14., 0., 0.],
+                to_angular_velocity: [0., 14., 0.],
+                ..default()
+            },
+        );
+        p.add_actor(cuboid(
+            "deck",
+            [-0.717, -0.1, 0.],
+            [1.5, 0.2, 1.],
+            BodyKind::Kinematic,
+        ));
+        let mut app = run(p);
+        for _ in 0..12 {
+            assert!(!tick(&mut app));
+        }
+        let t0 = app.world().resource::<Doorways3>().elapsed as f32;
+        let start = pos(&app, "rider");
+        let deck = id(&app, "deck");
+        let v = 3. * Vec3::X;
+        let bias = Vec3::new(0.15, 0.28 - 0.12, 0.);
+        let te = (0.12 * t0 - start.x) / (3. - 0.12);
+        let mut released = false;
+        for i in 1..=hz / 4 {
+            if !released {
+                drive_deck(&mut app, deck, v * dt);
+            }
+            let crossed = tick(&mut app);
+            let state = motor::state_of("rider").unwrap();
+            assert!(state.warning.is_none(), "{hz} Hz step {i} {state:?}");
+            if crossed {
+                assert!(!released);
+                released = true;
+                let receipt = app.world().resource::<Doorways3>().receipts[&id(&app, "rider")];
+                close(receipt.linear_bias, bias, 0.001);
+                close(receipt.incoming.linear, v, 0.01);
+                close(receipt.outgoing.linear, frame.rotation * v + bias, 0.01);
+                assert_eq!(state.last_events, vec![motor::MotorEvent::LeftGround]);
+            }
+            let t = i as f32 * dt;
+            if t >= te {
+                assert!(released && !state.grounded && state.support.is_none());
+                let expected = frame.transform_point(start + v * t)
+                    + bias * (t0 + t)
+                    + 0.5 * G * (t - te).powi(2);
+                close(pos(&app, "rider"), expected, 0.001);
+                close(
+                    controller::last_move("rider").unwrap().velocity.into(),
+                    frame.rotation * v + bias + G * (t - te),
+                    0.01,
+                );
+            } else {
+                assert_eq!(state.support.as_deref(), Some("deck"));
+            }
+        }
+        assert!(released);
     }
 }

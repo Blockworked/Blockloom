@@ -344,6 +344,10 @@ fn trial(
             );
         }
         if (40..60).contains(&tick) {
+            assert!(
+                torque > 10_000.,
+                "drive lost its load at {tick}, torque {torque}"
+            );
             load += torque;
             if turned && let Some(motion) = motion {
                 // At the stone stop only the drive and the prescribed frame can do work.

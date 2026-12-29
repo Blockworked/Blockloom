@@ -561,3 +561,40 @@ fn the_same_deck_can_cross_before_with_or_after_its_rider() {
         assert_eq!((rider_crossings, deck_crossings), (1, 1));
     }
 }
+
+#[test]
+fn a_falling_capsule_loads_the_sheet_without_treating_it_as_a_floor() {
+    use blockloom_core::physics::cloth::DeformableSurface;
+    for turn in [None, Some(TURN)] {
+        let (mut project, _) = scene(turn, 2., Vec3::new(-1.65, 0.85, 0.));
+        project.world.gravity = [0., -9.81, 0.];
+        let mut sheet = Actor::blank("Canvas", Mode::ThreeD);
+        sheet.id = "cloth".into();
+        let pose = sheet.components.placement_mut();
+        pose.position = [-1.65, 0., 0.475];
+        pose.rotation[0] = 90.;
+        sheet.components.insert(ActorComponent::DeformableSurface {
+            surface: DeformableSurface {
+                wind: [0., 9.81, 0.],
+                pins: vec![],
+                ..default()
+            },
+        });
+        project.add_actor(sheet);
+        let mut app = run(project);
+        let owner = id(&app, "cloth");
+        let mut impulse = 0.;
+        for _ in 0..22 {
+            assert!(!tick(&mut app));
+            let state = motor::state_of("rider").unwrap();
+            assert!(!state.landed && !state.grounded && state.support.is_none());
+            impulse += app
+                .world()
+                .get::<crate::cloth::Measurement>(owner)
+                .unwrap()
+                .normal_impulse;
+        }
+        let y = pos(&app, "rider").y;
+        assert!(y < 0.32 && impulse > 0.01, "rider y={y}, impulse {impulse}");
+    }
+}

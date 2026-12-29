@@ -84,6 +84,7 @@ impl Sheet {
             fraction,
             clock,
             duration,
+            tick_length,
             ..
         } = slice;
         let sockets = &self.sockets;
@@ -108,14 +109,29 @@ impl Sheet {
             };
             let lift = image.map_or(Pose::IDENTITY, |r| r.frame(end).pose.inverse());
             let source = image.map_or(Pose::IDENTITY, |r| r.frame(start).pose);
+            let current = image.map(|r| r.frame(clock));
+            let initial = sockets.from.unwrap_or(sockets.to);
+            let t = (clock - start) as f32 / tick_length;
+            let spin = crate::doorways3::short_spin(initial.rotation, sockets.to.rotation);
+            let orientation = initial.rotation.slerp(sockets.to.rotation, t);
             for &(i, local) in &sockets.anchors {
                 let mut p = pose * local;
-                if sockets.rigid.is_none() {
-                    // A scripted move may overwrite the previous actor pose before this tick.
-                    let before = sockets.from.unwrap_or(sockets.to) * local;
-                    p += (source * self.start[i] - before) * (1. - fraction);
+                let mut v = if let Some(h) = sockets.rigid {
+                    let body = &bodies.bodies[h];
+                    body.velocity_at_point(*body.position() * local)
+                } else {
+                    // A script can replace the actor's previous pose before the tick.
+                    let correction = source * self.start[i] - initial * local;
+                    p += correction * (1. - fraction);
+                    (sockets.to.translation - initial.translation - correction
+                        + spin.cross(orientation * local))
+                        / tick_length
+                };
+                if let Some(frame) = current {
+                    let at = frame.pose * sb.particle_position(i);
+                    v = frame.pose.rotation.inverse() * (v - frame.motion.velocity_at(at));
                 }
-                sb.set_particle_kinematic_target(i, lift * p);
+                sb.set_particle_kinematic_target_with_velocity(i, lift * p, v);
             }
         }
         Ok(())

@@ -1,4 +1,5 @@
 //! Exterior flight in the initial room until Rapier accepts a transfer.
+mod moving;
 use super::*;
 
 const CHORD_ERROR: f32 = 0.0001;
@@ -6,11 +7,17 @@ const BLOCKED: &str =
     "Obstructed gravity turn: clear the capsule path on both sides of the opening";
 
 pub(in crate::controller::d3) fn up(doors: &Doorways3, at: Vec3, gravity: Vec3) -> Option<Vec3> {
-    if doors.motion().is_some() {
+    if gravity.length_squared() < 1e-12 {
         return None;
     }
     let (door, side) = doors.continuous(at)?;
-    (gravity.distance(rotate(door.map(side), gravity)) > 1e-4).then(|| (-gravity).normalize())
+    let rotated = rotate(door.map(side), gravity);
+    let turning = doors.motion().is_some_and(|(_, motion)| {
+        let a = Vec3::from_array(motion.angular(side).to_array());
+        let b = Vec3::from_array(motion.angular(side.other()).to_array());
+        a.cross(gravity).length() + b.cross(rotated).length() > 1e-4
+    });
+    (turning || gravity.distance(rotated) > 1e-4).then(|| (-gravity).normalize())
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +35,7 @@ struct Turn {
     map: Frame3,
     exit: Opening3,
     release: Vec3,
+    drift: Vec3,
     gravity: Vec3,
 }
 
@@ -60,6 +68,7 @@ impl Path {
         start: Vec3,
         request: &StepRequest,
         up: Vec3,
+        local: Pose,
     ) -> Result<Option<Self>, String> {
         let Some(flight) = request.flight else {
             return Ok(None);
@@ -67,7 +76,7 @@ impl Path {
         let Some((door, side)) = doors.continuous(start) else {
             return Ok(None);
         };
-        if doors.motion().is_some() || request.pending != [0.; 3] {
+        if request.pending != [0.; 3] {
             return Ok(None);
         }
         let dt = request.dt;
@@ -87,14 +96,52 @@ impl Path {
         };
         let lip = door.openings[side as usize];
         let normal = Vec3::from_array(lip.normal.to_array());
-        if let Some(time) = arrival(
-            lip.depth(start.to_array().into()),
-            normal.dot(path.velocity),
-            normal.dot(path.acceleration),
-            dt,
-        ) && lip.overlaps((start + path.offset(time)).to_array().into(), default())
-        {
+        let at = if let Some((_, motion)) = doors.motion() {
+            let shape = Capsule::new_y(
+                request.spec.half_segment(),
+                request.spec.radius + request.spec.skin_width,
+            );
+            match sweep::crossing_arc(
+                lip,
+                motion,
+                side,
+                doors.elapsed,
+                dt,
+                Pose::from_translation(start),
+                Pose::from_translation(start + path.offset(dt)),
+                &shape,
+                local,
+                Vec3::ZERO,
+                path.acceleration * (0.5 * dt * dt),
+            ) {
+                sweep::Outcome::Cross(f) => Some(dt * f),
+                sweep::Outcome::Clear => None,
+                sweep::Outcome::Blocked(_) => return Err(BLOCKED.into()),
+                sweep::Outcome::Unknown => {
+                    return Err(
+                        "Unresolved gravity turn: raise the fixed rate or widen the opening".into(),
+                    );
+                }
+            }
+        } else {
+            arrival(
+                lip.depth(start.to_array().into()),
+                normal.dot(path.velocity),
+                normal.dot(path.acceleration),
+                dt,
+            )
+            .filter(|&time| lip.overlaps((start + path.offset(time)).to_array().into(), default()))
+        };
+        if let Some(time) = at {
+            let sample = doors
+                .motion()
+                .map(|(rest, motion)| rest.sample(Some(motion), doors.elapsed + f64::from(time)));
+            let door = sample.map_or(door, |at| at.door);
             let map = door.map(side);
+            let point = map_point(map, start + path.offset(time));
+            let drift = sample.map_or(Vec3::ZERO, |at| {
+                Vec3::from_array(at.drift(side).at(point.to_array().into()).to_array())
+            });
             if let Some(floor) = flight.support_normal {
                 // Only a verified departure from a steady support is eligible.
                 let after = rotate(map, Vec3::from(floor));
@@ -112,6 +159,7 @@ impl Path {
                 map,
                 exit: door.openings[side.other() as usize],
                 release: release + path.acceleration * time,
+                drift,
                 gravity: rotate(map.inverse(), gravity),
             });
         }
@@ -184,6 +232,9 @@ impl Path {
             }
         }
         if anchor.side != side {
+            if doors.motion().is_some() {
+                return false;
+            }
             deck = as_pose(turn.map.inverse()) * deck;
             travel = rotate(turn.map.inverse(), travel);
         }
@@ -201,6 +252,7 @@ impl Path {
     pub(in crate::controller::d3) fn cast(
         self,
         transit: Option<Transit<'_>>,
+        index: Option<&Unfolded>,
         controller: &KinematicCharacterController,
         queries: &QueryPipeline,
         capsule: &Capsule,
@@ -214,6 +266,19 @@ impl Path {
         let split = self.crossing.map_or(self.dt, |turn| turn.time);
         if self.crossing.is_some() && transit.is_none() {
             return Err(BLOCKED.into());
+        }
+        if let Some((t, index)) = transit.zip(index)
+            && t.motion.is_some()
+        {
+            return self.moving_cast(
+                t,
+                index,
+                controller,
+                queries,
+                capsule,
+                Pose::from_parts(centre, tilt),
+                skin,
+            );
         }
         // Rapier receives the event bend and the same chords used for casts.
         let legs = [(0., split, None), (split, self.dt, self.crossing)];
@@ -322,6 +387,10 @@ impl Path {
         if self.crossing.is_some() && !seen && split > 1e-6 {
             return Err("Unconfirmed gravity turn: move the capsule clear of the rim".into());
         }
+        Ok(Some(self.complete(moved)))
+    }
+
+    fn complete(self, mut moved: StepOutcome) -> StepOutcome {
         moved.effective = self.displacement().to_array();
         moved.flight_turn = self
             .crossing
@@ -333,6 +402,6 @@ impl Path {
             }
             .to_array(),
         );
-        Ok(Some(moved))
+        moved
     }
 }

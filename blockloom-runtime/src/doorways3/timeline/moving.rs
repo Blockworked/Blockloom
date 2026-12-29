@@ -155,7 +155,7 @@ pub(super) struct Mirror {
 
 impl Mirror {
     // Solve with the derivative at this instant, even for very short event segments.
-    pub fn drive(&self, start: &Checkpoint, bodies: &mut RigidBodySet, at: DoorSample3, dt: f32) {
+    pub fn drive(&self, start: &Checkpoint, bodies: &mut RigidBodySet, at: DoorSample3) {
         let lift = as_pose(at.door.map(self.side));
         let drift = at.drift(self.side);
         let source = &start.colliders.colliders[self.source];
@@ -165,14 +165,7 @@ impl Mirror {
         if let Some(h) = source.parent() {
             let src = &bodies[h];
             let p = lift.inverse_transform_point(point);
-            if src.body_type() == RigidBodyType::KinematicPositionBased {
-                let (a, b) = (src.position(), src.next_position());
-                let com = src.local_center_of_mass();
-                let w = short_spin(a.rotation, b.rotation) / dt;
-                let v = (*b * com - *a * com) / dt + w.cross(p - *a * com);
-                linear += lift.rotation * v;
-                angular += lift.rotation * w;
-            } else if !src.is_fixed() {
+            if !src.is_fixed() {
                 linear += lift.rotation * src.velocity_at_point(p);
                 angular += lift.rotation * src.angvel();
             }

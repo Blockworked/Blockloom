@@ -65,6 +65,7 @@ pub(crate) struct Slice {
     pub start: f64,
     pub clock: f64,
     pub duration: f32,
+    pub tick_length: f32,
     pub fraction: f32,
     pub gravity: Vec3,
 }

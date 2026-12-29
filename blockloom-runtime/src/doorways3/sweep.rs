@@ -72,7 +72,39 @@ pub(crate) fn crossing_moving(
     local: Pose,
     com: Vec3,
 ) -> Outcome {
+    crossing_arc(
+        lip,
+        motion,
+        side,
+        time,
+        dt,
+        start,
+        end,
+        shape,
+        local,
+        com,
+        Vec3::ZERO,
+    )
+}
+
+/// Linear chord plus half the world acceleration times dt squared.
+/// The actor's intrinsic spin and the lip's motion remain independent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn crossing_arc(
+    lip: Opening3,
+    motion: PortalMotion,
+    side: Side,
+    time: f64,
+    dt: f32,
+    start: Pose,
+    end: Pose,
+    shape: &dyn Shape,
+    local: Pose,
+    com: Vec3,
+    bend: Vec3,
+) -> Outcome {
     if !time.is_finite()
+        || !bend.is_finite()
         || !dt.is_finite()
         || dt <= 0.
         || !motion.period.is_finite()
@@ -80,12 +112,14 @@ pub(crate) fn crossing_moving(
     {
         return Outcome::Unknown;
     }
-    let Some(path) = Sweep::new(lip, start, end, shape, local, com) else {
+    let Some(mut path) = Sweep::new(lip, start, end, shape, local, com) else {
         return Outcome::Unknown;
     };
     let Some(frame) = basis(lip) else {
         return Outcome::Unknown;
     };
+    path.curve = frame * bend.as_dvec3();
+    path.travel -= path.curve;
     let velocity = frame * DVec3::from_array(motion.linear(side).to_array().map(f64::from));
     // In the sampled frame a world turn of the opening acts inversely on the actor.
     let turn = -(frame * DVec3::from_array(motion.angular(side).to_array().map(f64::from)));
@@ -113,8 +147,8 @@ pub(crate) fn crossing_moving(
         let quadratic = 0.5 * profile.acceleration * span * span;
         let piece = Sweep {
             from,
-            travel: path.travel * fraction - velocity * linear,
-            curve: -velocity * quadratic,
+            travel: (path.travel + path.curve * (2. * elapsed / dt)) * fraction - velocity * linear,
+            curve: path.curve * fraction.powi(2) - velocity * quadratic,
             spin: path.spin * fraction,
             pivot: actor * path.pivot,
             offset: actor * path.offset,
@@ -1100,6 +1134,33 @@ mod tests {
             to_angular_velocity: (-degrees).to_array(),
             ..shuttle(Vec3::ZERO)
         }
+    }
+
+    #[test]
+    fn a_gravity_arc_can_pass_the_turning_mouth_and_return_between_equal_endpoints() {
+        let flight = |depth: f32, bend: f32| {
+            let pose = at(0., 0., depth);
+            crossing_arc(
+                opening(),
+                turning(38. * Vec3::Z),
+                Side::A,
+                0.35,
+                1.,
+                pose,
+                pose,
+                &Ball::new(0.01),
+                Pose::IDENTITY,
+                Vec3::ZERO,
+                Vec3::Z * bend,
+            )
+        };
+        // z(t) = -3/16 + t - t². The swing changes acceleration at t=0.15.
+        assert_eq!(flight(-0.1875, 0.), Outcome::Clear);
+        let Outcome::Cross(t) = flight(-0.1875, -1.) else {
+            panic!("missing outward leg")
+        };
+        assert!((t - 0.25).abs() < 1e-6, "{t}");
+        assert_eq!(flight(-0.25, -1.), Outcome::Clear);
     }
 
     #[test]
