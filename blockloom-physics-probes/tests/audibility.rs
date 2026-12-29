@@ -116,3 +116,27 @@ fn rapier_rays_hear_the_bell_through_the_open_door() {
         times.len()
     );
 }
+
+#[test]
+fn bent_origin_stops_before_the_second_surface() {
+    let mut world = world3();
+    for (x, z, hx, hz) in [(2.02, 0.26, 0.02, 0.74), (2.24, -0.60, 0.08, 0.05)] {
+        world
+            .colliders
+            .insert(ColliderBuilder::cuboid(hx, 1.5, hz).translation(Vector::new(x, 1.5, z)));
+    }
+    sync(&mut world);
+    let mut rays = Rays(&world);
+    let ear = V3::new(0., 1., 0.);
+    let bell = V3::new(4., 1., 0.);
+    for budget in [3, RAY_BUDGET] {
+        let heard =
+            blockloom_core::audibility::hear_within(&mut rays, bell, ear, true, &on(), budget);
+        assert_eq!(heard.route, Route::Bent);
+        let via = V3::from_array(heard.via.unwrap());
+        assert_eq!(rays.cast(ear, via).walls, 0, "{heard:?}");
+        assert_eq!(rays.cast(via, bell).walls, 0);
+        assert!(via.distance(V3::new(2.151493, 1., -0.537873)) < 1e-4);
+        assert!(heard.rays <= budget);
+    }
+}

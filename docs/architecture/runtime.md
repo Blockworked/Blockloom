@@ -494,7 +494,10 @@ chain, which is at the tuple limit) asks the shared audibility query
 opening along the wall it hit (at most `RAY_BUDGET` rays); a route that bends
 round an edge sets the voice's gain and muffle and eases its sink toward the
 opening's direction, at the emitter's distance, so it pans from the doorway.
-Identical projected points share one answer inside that probe only.
+If a second surface shortens the probe, the turn, length and muffle use
+the point where the clear leg to the source started. The slide offset alone
+does not identify that point. A zero ray budget returns untested distance
+falloff. Identical projected points share one answer inside that probe only.
 The per-voice envelopes, controls and playback cursors remain independent.
 
 [Gameplay hearing](../audio-hearing.md) uses simulation time and a separate

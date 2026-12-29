@@ -143,7 +143,11 @@ pub fn hear_within(
     budget: u32,
 ) -> Audibility {
     let straight = Audibility::straight(source, observer, is_3d);
-    if !occlusion.enabled || straight.route == Route::Silent || straight.path_length < 1e-4 {
+    if budget == 0
+        || !occlusion.enabled
+        || straight.route == Route::Silent
+        || straight.path_length < 1e-4
+    {
         return straight;
     }
     let mut rays = 1;
@@ -245,9 +249,13 @@ fn find_opening(
         let length = span.length().max(1e-4);
         observer + span * ((length + reach) / length)
     };
-    // 0 clear both ways, 1 blocked by this wall, 2 stopped near the wall's
-    // end (a gap may hide just before it), 3 stopped well short of the wall.
-    let mut test = |offset: f32, rays: &mut u32| -> Option<u8> {
+    enum Probe {
+        Clear(Vec3),
+        Wall,
+        NearEnd,
+        Short,
+    }
+    let mut test = |offset: f32, rays: &mut u32| -> Option<Probe> {
         if *rays >= budget {
             return None;
         }
@@ -258,10 +266,14 @@ fn find_opening(
             // How far past the wall's face the line got before it stopped.
             let depth = (wall.point - hit.point).dot(normal);
             if hit.normal.dot(normal) > 0.9 && depth.abs() < reach {
-                return Some(1);
+                return Some(Probe::Wall);
             }
             if depth <= 0.0 {
-                return Some(if depth > -reach { 2 } else { 3 });
+                return Some(if depth > -reach {
+                    Probe::NearEnd
+                } else {
+                    Probe::Short
+                });
             }
             // Through an opening and into something beyond it: stop short.
             point = observer + (point - observer).normalize() * (hit.distance - 0.05 * unit);
@@ -271,9 +283,9 @@ fn find_opening(
         }
         *rays += 1;
         Some(if caster.cast(point, source).walls == 0 {
-            0
+            Probe::Clear(point)
         } else {
-            1
+            Probe::Wall
         })
     };
     let mut open = [true, true];
@@ -287,13 +299,13 @@ fn find_opening(
             }
             let offset = sign * step * k as f32;
             match test(offset, rays)? {
-                0 => {
-                    found = Some((last[side], offset));
+                Probe::Clear(point) => {
+                    found = Some((last[side], offset, point));
                     break 'slide;
                 }
-                1 => last[side] = offset,
-                3 => open[side] = false,
-                _ => {
+                Probe::Wall => last[side] = offset,
+                Probe::Short => open[side] = false,
+                Probe::NearEnd => {
                     open[side] = false;
                     // A gap narrower than a step can hide just before the
                     // wall's end: look between the two once or twice.
@@ -301,12 +313,12 @@ fn find_opening(
                     for _ in 0..GAP_LOOKS {
                         let mid = (on + off) * 0.5;
                         match test(mid, rays)? {
-                            0 => {
-                                found = Some((on, mid));
+                            Probe::Clear(point) => {
+                                found = Some((on, mid, point));
                                 break 'slide;
                             }
-                            1 => on = mid,
-                            2 => off = mid,
+                            Probe::Wall => on = mid,
+                            Probe::NearEnd => off = mid,
                             _ => break,
                         }
                     }
@@ -317,16 +329,17 @@ fn find_opening(
             return None;
         }
     }
-    let (mut blocked, mut clear) = found?;
+    // The offset brackets the search. Only the tested point includes a shortened leg.
+    let (mut blocked, mut clear, mut via) = found?;
     while *rays + 2 <= budget && (clear - blocked).abs() > 0.05 * unit {
         let mid = (blocked + clear) * 0.5;
         match test(mid, rays) {
-            Some(0) => clear = mid,
+            Some(Probe::Clear(point)) => (clear, via) = (mid, point),
             Some(_) => blocked = mid,
             None => break,
         }
     }
-    Some(probe(clear))
+    Some(via)
 }
 
 /// Casts through the physics query service installed for this step: static,
@@ -587,12 +600,37 @@ mod tests {
     }
 
     #[test]
+    fn bent_route_uses_the_exact_point_tested_after_shortening() {
+        let mut walls = Plan(vec![
+            ([2., -0.48], [2.04, 1.]),
+            ([2.16, -0.65], [2.32, -0.55]),
+        ]);
+        let (ear, bell) = (p(0., 0.), p(4., 0.));
+        for budget in [3, RAY_BUDGET] {
+            let heard = hear_within(&mut walls, bell, ear, true, &on(), budget);
+            assert_eq!(heard.route, Route::Bent);
+            let via = Vec3::from_array(heard.via.unwrap());
+            assert_eq!(walls.cast(ear, via).walls, 0, "{heard:?}");
+            assert_eq!(walls.cast(via, bell).walls, 0);
+            assert_eq!(heard.direction, (via - ear).normalize().to_array());
+            assert_eq!(heard.path_length, via.distance(ear) + via.distance(bell));
+            assert!(heard.rays <= budget);
+        }
+    }
+
+    #[test]
     fn a_clear_line_is_direct_with_one_ray() {
         let heard = hear(&mut corner(None), p(1.0, 3.5), p(7.0, 3.5), true, &on());
         assert_eq!(heard.route, Route::Direct);
         assert_eq!(heard.rays, 1);
         assert_eq!(heard.gain, distance_gain(6.0, true));
         assert_eq!(heard.direction, [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn zero_budget_returns_the_unprobed_estimate() {
+        let heard = hear_within(&mut corner(None), p(1., 1.), p(7., 1.), true, &on(), 0);
+        assert_eq!(heard, Audibility::straight(p(1., 1.), p(7., 1.), true));
     }
 
     #[test]
