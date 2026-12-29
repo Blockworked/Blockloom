@@ -216,7 +216,7 @@ fn board(elsewhere: &str) -> Vec<Strand> {
             38.0,
         ));
     }
-    show.extend(label("keys", UiAnchor::Bottom, 0.0, -18.0, 860.0, 38.0));
+    show.extend(label("keys", UiAnchor::Bottom, 0.0, -18.0, 900.0, 38.0));
     show.push(write(
         "keys",
         Value::text(format!(
@@ -570,7 +570,8 @@ pub(super) fn wild_meadows(name: &str, mode: Mode) -> Result<Project, String> {
     .into_iter()
     .map(Arc::new)
     .collect();
-    scene.add_actor(keeper);
+    // First in the list, so it is what the editor opens with.
+    scene.actors.insert(0, keeper);
     for (name, color, size, hop) in [
         ("Rabbit", "#EFE6D8", [9.0, 7.0], 7.0),
         ("Fox", "#E07A2F", [15.0, 9.0], 11.0),
@@ -731,12 +732,13 @@ pub(super) fn thaw_valley(name: &str, mode: Mode) -> Result<Project, String> {
         };
         scene.add_actor(actor_at(name, ground, [x, y, -1.0]));
         let above = f64::from(y + wide) + 24.0;
+        let room = if id.ends_with("field") { 300.0 } else { 150.0 };
         show.extend(label(
             id,
             UiAnchor::Center,
             f64::from(x),
             -above,
-            210.0,
+            room,
             38.0,
         ));
     }
@@ -758,7 +760,7 @@ pub(super) fn thaw_valley(name: &str, mode: Mode) -> Result<Project, String> {
         UiAnchor::BottomLeft,
         16.0,
         -16.0,
-        660.0,
+        760.0,
         38.0,
     ));
     show.push(write(
@@ -777,7 +779,7 @@ pub(super) fn thaw_valley(name: &str, mode: Mode) -> Result<Project, String> {
     };
     let field = [
         ("living_stock", "water", " water  "),
-        ("living_stock", "crops", " crops  last "),
+        ("living_stock", "crops", " crops  last year "),
         ("living_field", "harvest", ""),
     ];
     let season = |from: f64, name: &str, otherwise: Vec<K>| K::IfElse {
@@ -789,7 +791,7 @@ pub(super) fn thaw_valley(name: &str, mode: Mode) -> Result<Project, String> {
             "time",
             join(vec![
                 Value::text("Year "),
-                read("living_time", &["day"]),
+                op(Op::Add, vec![read("living_time", &["day"]), num(1.0)]),
                 Value::text(format!(", {name}")),
             ]),
         )]),
@@ -865,7 +867,8 @@ pub(super) fn thaw_valley(name: &str, mode: Mode) -> Result<Project, String> {
         [0.0, -260.0, 0.0],
     );
     keeper.graph.strands = strands.into_iter().map(Arc::new).collect();
-    scene.add_actor(keeper);
+    // First in the list, so it is what the editor opens with.
+    scene.actors.insert(0, keeper);
     for (name, color, size) in [
         ("Snow", "#F4F8FB", [8.0, 8.0]),
         ("Drop", "#58A9E0", [6.0, 9.0]),
@@ -964,7 +967,9 @@ mod tests {
     /// missing below, and nothing is lost on the way to the sea.
     #[test]
     fn the_dam_decides_who_gets_the_water() {
-        let (_, shut) = harvests(0, 6);
+        let (w, shut) = harvests(0, 6);
+        let told = |what: &str| w.state().notices.iter().any(|n| n.message == what);
+        assert!(told("spill") && told("flood"), "the dam never ran over");
         let (w, half) = harvests(5, 6);
         assert!(half[0] > 20 && half[1] > 20, "{half:?}");
         assert!(shut[1] < half[1], "{shut:?} {half:?}");

@@ -777,6 +777,23 @@ fn changed_rules_start_where_the_world_is() {
     assert_eq!(w.digest(), before);
 }
 
+/// Time away that made it into the journal is in the world's own notes too,
+/// so opening it once more after a crash doesn't count it again.
+#[test]
+fn time_away_counts_once() {
+    let mut value = villages();
+    value["clock"] = json!({"away": true, "away_limit": 500});
+    let mut live = world(&value);
+    live.see(1_000);
+    let from = live.save();
+    live.take_log();
+    live.see(400_000);
+    assert_eq!(live.away(300), 300);
+    let mut again = World::open(from, &Providers::default()).unwrap();
+    again.replay(&live.take_log()).unwrap();
+    assert_eq!((again.clock(), again.state().seen), (300, 400_000));
+}
+
 /// A rate that changes halfway keeps the odds of the time already waited:
 /// how long it takes follows the two rates one after the other.
 #[test]

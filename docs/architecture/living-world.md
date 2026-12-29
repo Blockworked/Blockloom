@@ -198,22 +198,27 @@ harder, and `LIVING_WORLDS=5000..10000` shares that out. `cargo bench -p blocklo
 
 On a 4-core 2.8 GHz cloud Xeon, December 2026. One tick on one thread:
 
-| World | Due each tick | p50 | p95 |
-| --- | --- | --- | --- |
-| 256 regions, 2,000 people | 1% | 0.04 ms | 0.07 ms |
-| | 10% | 0.5 ms | 0.6 ms |
-| | all | 4 ms | 5 ms |
-| 1,024 regions, 20,000 people | 1% | 0.8 ms | 1.1 ms |
-| | 10% | 7 ms | 11 ms |
-| | all | 47 ms | 52 ms |
+| World | Due each tick | p50 | p95 | In memory |
+| --- | --- | --- | --- | --- |
+| 256 regions, 2,000 people | 1% | 0.02 ms | 0.03 ms | 9 MB |
+| | 10% | 0.12 ms | 0.17 ms | 14 MB |
+| | all | 1.1 ms | 1.2 ms | 14 MB |
+| 1,024 regions, 20,000 people | 1% | 0.4 ms | 0.5 ms | 90 MB |
+| | 10% | 3.1 to 3.4 ms | 3.4 to 4.5 ms | 144 MB |
+| | all | 33 ms | 37 ms | 145 MB |
+
+The same machine took up to three times as long on a busier day, so leave
+room. The study's hour, with 111,000 events, takes 0.02 ms a tick (p95) and
+1.4 MB. Most of a big world is `limits.life`, the history kept per person.
 
 A frame spends `step_micros` at most, 1.5 ms unless a project says otherwise,
 and overshoots by one event. What doesn't fit is worked off in the frames
-after, and the world is behind until then. A command waits its turn, so it is
-late as well. At 20 ticks a second that begins around 40,000
-events a second here. `what_a_frame_costs` in
-`blockloom-runtime/src/living/tests.rs` measures whole frames.
+after, and the world is behind until then. At 20 ticks a second that begins
+somewhere past 50,000 events a second here. A command is still answered in
+about 5 frames, 13 at worst, because it is done where the world has got to.
+`what_a_frame_costs` in `blockloom-runtime/src/living/tests.rs` measures whole
+frames, and `blockloom-core/benches/living.rs` the world alone.
 
 A whole copy of the world is taken on the main thread, then packed and
-written off it. That is 1 ms for 2,000 people and 5 to 12 ms for 20,000, every
-two minutes or 4,000 journal lines.
+written off it. That is under 1 ms for 2,000 people and 4 to 10 ms for 20,000,
+every two minutes or 4,000 journal lines.

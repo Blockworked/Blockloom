@@ -459,12 +459,11 @@ blockloom::export!(event = event);
 
 
 def flow_living(shell, work, env, args):
-    """Two villages going on between runs, over a restart, and on a server that is killed."""
-    shell.run(f'create-project name="Villages" location="{work}" mode=ThreeD sample=two-villages')
+    """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
-    def watch(ready, message):
+    def watch(ready, message, region="ashford"):
         shell.run("run-project")
-        shell.run("watch-living-world on=true region=ashford")
+        shell.run(f"watch-living-world on=true region={region}")
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:
             state = shell.run("sync-status")["state"]
@@ -475,6 +474,13 @@ def flow_living(shell, work, env, args):
             time.sleep(0.25)
         raise Failed(message)
 
+    shell.run(f'create-project name="Valley" location="{work}" mode=TwoD sample=thaw-valley')
+    river = watch(lambda r: r["overview"]["trips"], "no water left the high field", "high_field")
+    check(river["region"]["id"] == "high_field", "no field up close")
+    shell.run("stop-project")
+    shell.run("close-project")
+
+    shell.run(f'create-project name="Villages" location="{work}" mode=ThreeD sample=two-villages')
     first = watch(lambda r: r["overview"]["tick"] > 12, "the living world stood still")
     check(first["region"]["id"] == "ashford" and first["region"]["rules"], "no region up close")
     check([p["name"] for p in first["overview"]["people"]][:2] == ["Mara", "Odo"], "wrong people")
