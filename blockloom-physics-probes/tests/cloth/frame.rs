@@ -243,3 +243,114 @@ fn mapped_two_way_socket_uses_rigid_lever_and_particle_momentum_once() {
     assert!(s.detach_particle(0));
     assert!(s.particle_attachments().is_empty());
 }
+
+#[test]
+fn material_rows_include_the_friction_and_particle_weights_of_each_contact() {
+    for mapped in [false, true] {
+        let frame = Pose::from_parts(
+            Vector::new(5., 0.4, -0.7),
+            Rotation::from_scaled_axis(Vector::new(-0.1, 0.23, 0.36)),
+        );
+        let mut scene = Scene::new(mapped.then_some(frame));
+        let w = &mut scene.w;
+        w.colliders[scene.ball].set_friction(0.61);
+        w.bodies[scene.rigid].set_linvel(scene.map.rotation * Vector::new(0.45, 0., 2.1), true);
+        let mut count = 0;
+        let mut peak = 0_f32;
+        let mut lateral = 0_f32;
+        for _ in 0..21 {
+            let before = momentum(&w.soft_bodies[scene.handle]);
+            let rb = &w.bodies[scene.rigid];
+            let carried = rb.linvel() * rb.mass();
+            w.step();
+            let mut applied = Vector::ZERO;
+            if let Some(pair) = w.contact_pair(scene.ball, scene.active) {
+                for row in pair.soft_contact_impulses() {
+                    count += 1;
+                    let mut sum = 0.;
+                    for (&id, &weight) in row.particles.iter().zip(&row.weights) {
+                        if weight == 0. {
+                            continue;
+                        }
+                        assert!(id < (N * N) as u32);
+                        sum += weight;
+                    }
+                    assert!((sum - 1_f32).abs() < 1e-5);
+                    assert!(row.point.is_finite() && row.normal_impulse > 0.);
+                    applied += row.impulse;
+                    lateral = lateral.max(
+                        (row.impulse.length_squared() - row.normal_impulse.powi(2))
+                            .max(0.)
+                            .sqrt(),
+                    );
+                }
+            }
+            let rb = &w.bodies[scene.rigid];
+            let change = carried - rb.linvel() * rb.mass();
+            peak = peak.max(applied.distance(change));
+            let change = momentum(&w.soft_bodies[scene.handle]) - before;
+            peak = peak.max(change.distance(scene.map.rotation.inverse() * applied));
+        }
+        eprintln!(
+            "material rows {count} far={mapped}, lateral {lateral} N s, momentum residual {peak} N s"
+        );
+        assert!(count > 0 && peak < 1e-4 && lateral > 1e-4);
+    }
+}
+
+#[test]
+fn translating_gauge_changes_neither_the_impulse_nor_the_sheet() {
+    let base = Pose::from_parts(
+        Vector::new(4., 2., -3.),
+        Rotation::from_scaled_axis(Vector::new(0.3, 0.6, -0.15)),
+    );
+    let velocity = Vector::new(0.33, 0.14, -0.64);
+    let (mut a, mut b) = (Scene::new(None), Scene::new(Some(base)));
+    let h = 1. / 120.;
+    for scene in [&mut a, &mut b] {
+        let params = &mut scene.w.integration_parameters;
+        params.dt = h;
+        params.num_solver_iterations = 1;
+        params.num_internal_pgs_iterations = 32;
+        params.num_internal_stabilization_iterations = 0;
+        params.contact_recycling = false;
+    }
+    b.w.bodies[b.rigid].set_linvel(velocity + base.rotation * Scene::velocity(), true);
+    let (mut ja, mut jb) = (0., 0.);
+    let mut peak = 0_f32;
+    let at = |i: u32| SoftMeshFrame {
+        pose: Pose::from_parts(base.translation + velocity * (h * i as f32), base.rotation),
+        motion: MappedMotion {
+            linear: velocity,
+            ..Default::default()
+        },
+    };
+    for i in 0..40 {
+        let s = &mut b.w.soft_bodies[b.handle];
+        assert!(s.set_mesh_frame(b.active, Some(at(i))));
+        assert!(s.set_next_mesh_frame(b.active, at(i + 1)));
+        ja += a.step();
+        b.w.step();
+        jb +=
+            b.w.contact_pair(b.ball, b.active)
+                .map_or(0., |p| p.total_impulse_magnitude());
+        let s = &b.w.soft_bodies[b.handle];
+        let mesh = s.mesh_of(b.active).unwrap();
+        let co = &b.w.colliders[b.active];
+        let tri = co.shape().as_trimesh().unwrap();
+        for (k, p) in s.particle_positions().enumerate() {
+            let expected = at(i + 1).pose * p;
+            assert!(mesh.vertex(s, k).distance(expected) < 1e-5);
+            assert!((*co.position() * tri.vertices()[k]).distance(expected) < 1e-5);
+            let v = base.rotation * s.particle_velocity(k) + velocity;
+            assert!(mesh.vertex_velocity(s, k).distance(v) < 1e-5);
+            peak = peak.max(p.distance(a.w.soft_bodies[a.handle].particle_position(k)));
+        }
+        let remaining = b.w.bodies[b.rigid].linvel() - velocity;
+        let lost =
+            (Scene::velocity() - base.rotation.inverse() * remaining) * b.w.bodies[b.rigid].mass();
+        assert!(momentum(s).distance(lost) < 1e-4);
+    }
+    eprintln!("translating gauge {ja} vs {jb} N s, peak {peak} m");
+    assert!(ja > 0.01 && (ja - jb).abs() < 0.02 * ja && peak < 0.001);
+}

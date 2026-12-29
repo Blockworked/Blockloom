@@ -1,0 +1,409 @@
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh.rs
+@@ -87,6 +87,8 @@
+     /// Transient collision chart. Positions and mass stay on the parent particles.
+     #[cfg_attr(feature = "serde-serialize", serde(skip))]
+     pub(crate) frame: Option<SoftMeshFrame>,
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) next_frame: Option<SoftMeshFrame>,
+     /// How the vertices follow the computational mesh.
+     pub(crate) binding: SoftMeshMapping,
+     /// The mesh's elements: segments in 2D, triangles in 3D.
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh_topology.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh_topology.rs
+@@ -62,6 +62,7 @@
+             oriented: false,
+             collision_enabled,
+             frame: None,
++            next_frame: None,
+             collider: ColliderHandle::invalid(),
+             self_contacts,
+             edge_contacts: Vec::new(),
+@@ -132,6 +133,7 @@
+             oriented: false,
+             collision_enabled: true,
+             frame: None,
++            next_frame: None,
+             collider: ColliderHandle::invalid(),
+             self_contacts,
+             edge_contacts: Vec::new(),
+@@ -219,6 +221,7 @@
+             oriented: false,
+             collision_enabled,
+             frame: None,
++            next_frame: None,
+             collider: ColliderHandle::invalid(),
+             self_contacts,
+             edge_contacts: Vec::new(),
+--- a/src/dynamics/soft_body/soft_body_meshes.rs
++++ b/src/dynamics/soft_body/soft_body_meshes.rs
+@@ -19,10 +19,29 @@
+         if mesh.is_skinned() || mesh.is_closed() || mesh.self_contacts_enabled() {
+             return false;
+         }
++        mesh.next_frame = None;
+         if mesh.frame != frame {
+             mesh.frame = frame;
+             self.positions_modified = true;
+         }
++        true
++    }
++
++    /// Sample the same direct binding at the end of this step. The start frame
++    /// drives the solve and the end frame drives the normal post-step BVH refit.
++    pub fn set_next_mesh_frame(
++        &mut self,
++        collider: crate::geometry::ColliderHandle,
++        frame: super::SoftMeshFrame,
++    ) -> bool {
++        let Some(mesh) = self.mesh_of_mut(collider) else {
++            return false;
++        };
++        if mesh.frame.is_none() || !frame.is_valid() {
++            return false;
++        }
++        mesh.next_frame = Some(frame);
++        self.modified = true;
+         true
+     }
+ 
+--- a/src/dynamics/soft_body/soft_body_motion.rs
++++ b/src/dynamics/soft_body/soft_body_motion.rs
+@@ -22,6 +22,8 @@
+     pub(crate) frame: Option<SoftMeshFrame>,
+     /// Accumulated impulse of the last step (warm-start state), one per world axis.
+     pub(crate) impulse: Vector,
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) applied: Vector,
+ }
+ 
+ impl SoftParticleAttachment {
+@@ -35,6 +37,12 @@
+     pub fn particle_impulse(&self) -> Vector {
+         self.frame
+             .map_or(-self.impulse, |f| f.pose.rotation.inverse() * -self.impulse)
++    }
++
++    /// Impulse applied to the particle over all internal substeps of the last solve.
++    pub fn total_particle_impulse(&self) -> Vector {
++        self.frame
++            .map_or(-self.applied, |f| f.pose.rotation.inverse() * -self.applied)
+     }
+ 
+     /// Current map into the rigid body's room.
+@@ -76,6 +84,7 @@
+             local_anchor,
+             frame: None,
+             impulse: Vector::ZERO,
++            applied: Vector::ZERO,
+         });
+         self.attachments_modified = true;
+         self.modified = true;
+@@ -98,6 +107,7 @@
+         if pin.local_anchor != local_anchor || pin.frame != frame {
+             if pin.local_anchor != local_anchor || pin.frame.is_some() != frame.is_some() {
+                 pin.impulse = Vector::ZERO;
++                pin.applied = Vector::ZERO;
+             }
+             pin.local_anchor = local_anchor;
+             pin.frame = frame;
+--- a/src/dynamics/soft_body/soft_body_set/soft_body_set_proxies.rs
++++ b/src/dynamics/soft_body/soft_body_set/soft_body_set_proxies.rs
+@@ -218,6 +218,11 @@
+ ) -> SyncOutcome {
+     // The coming step's length: the margin and the impact substeps predict its travel.
+     let dt = params.dt;
++    for mesh in sb.meshes_mut() {
++        if let Some(end) = mesh.next_frame.take() {
++            mesh.frame = Some(end);
++        }
++    }
+     // The next step's first solve starts a new contact history entry.
+     sb.contact_approach_step_open = false;
+     // Inactive: asleep, or disabled (then not asleep, just out of the simulation).
+--- a/src/dynamics/solver/soft_constraint/soft_attachment.rs
++++ b/src/dynamics/solver/soft_constraint/soft_attachment.rs
+@@ -40,6 +40,7 @@
+     pub inv_lhs: Matrix,
+     pub rhs: Vector,
+     pub impulse: Vector,
++    pub applied: Vector,
+ }
+ 
+ /// The FEM side of an attachment: `DIM` responses `A⁻¹Jᵀ` (one per particle axis) in
+@@ -85,9 +86,12 @@
+ 
+     /// Updates the position error, effective mass and bias from the current solver state.
+     /// `wo_bias`: relax pass (no position correction).
+-    pub fn update(&mut self, bodies: &SolverBodies, wo_bias: bool) {
++    pub fn update(&mut self, bodies: &SolverBodies, wo_bias: bool, solved_dt: Real) {
+         let particle = bodies.get_pose(self.particle).translation;
+-        let particle = self.frame.map_or(particle, |f| f.pose * particle);
++        let particle = self.frame.map_or(particle, |f| {
++            let point = f.pose * particle;
++            point + f.motion.velocity_at(point) * solved_dt
++        });
+         let anchor = self.anchor(bodies);
+         let mut lhs = match &self.fem {
+             Some(fem) => fem.inv_mass,
+@@ -150,6 +154,7 @@
+     #[inline]
+     pub fn warmstart(&mut self, bodies: &mut SolverBodies, pool: &[Vector], coeff: Real) {
+         self.impulse *= coeff;
++        self.applied += self.impulse;
+         self.apply(bodies, pool, self.impulse);
+     }
+ 
+@@ -171,6 +176,7 @@
+             + self.inv_lhs * (dv + self.rhs - (self.lhs * self.impulse) * self.cfm_coeff);
+         let delta = total - self.impulse;
+         self.impulse = total;
++        self.applied += delta;
+         self.apply(bodies, pool, delta);
+     }
+ }
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_rigid_coupling.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_rigid_coupling.rs
+@@ -213,6 +213,7 @@
+                             inv_lhs: Matrix::ZERO,
+                             rhs: Vector::ZERO,
+                             impulse: attachment.impulse,
++                            applied: Vector::ZERO,
+                         });
+                 }
+             }
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_solve.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_solve.rs
+@@ -380,11 +380,12 @@
+         wo_bias: bool,
+         update: bool,
+         warmstart: Option<Real>,
++        solved_dt: Real,
+     ) {
+         let pool: &[Vector] = &self.fem_responses;
+         for constraint in &mut self.attachments[self.groups[group].attachments.clone()] {
+             if update {
+-                constraint.update(bodies, wo_bias);
++                constraint.update(bodies, wo_bias, solved_dt);
+             }
+             if let Some(coeff) = warmstart {
+                 constraint.warmstart(bodies, pool, coeff);
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_writeback.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_writeback.rs
+@@ -161,6 +161,7 @@
+             let sb = unsafe { &mut *ptr };
+             if let Some(a) = sb.attachments.get_mut(constraint.attachment as usize) {
+                 a.impulse = constraint.impulse;
++                a.applied = constraint.applied;
+             }
+         }
+         for awake in &self.awake {
+--- a/src/dynamics/solver/soft_constraint/soft_contact.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact.rs
+@@ -171,11 +171,21 @@
+ 
+     /// Updates the separation, rhs and effective masses from the current solver state.
+     /// `wo_bias`: relax pass (speculative term only, no softness, no tangent drift bias).
+-    pub fn update(&mut self, bodies: &SolverBodies, params: &IntegrationParameters, wo_bias: bool) {
++    pub fn update(
++        &mut self,
++        bodies: &SolverBodies,
++        params: &IntegrationParameters,
++        wo_bias: bool,
++        solved_dt: Real,
++    ) {
+         let inv_dt = params.inv_dt();
+         let ps = self.surface_point(bodies);
+         let po = self.body_point(bodies);
+-        let delta = (ps - self.surface_point0) - (po - self.body_point0);
++        // Use the same moving witness for the separation and velocity rows.
++        let drift = self
++            .frame
++            .map_or(Vector::ZERO, |f| f.motion.velocity_at(self.surface_point0));
++        let delta = (ps - self.surface_point0 + drift * solved_dt) - (po - self.body_point0);
+         let dist = self.dist0 + delta.gdot(self.dir);
+ 
+         // Effective masses (the other side's mass properties are step-constant, read once the
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_writeback.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_writeback.rs
+@@ -207,11 +207,28 @@
+                     }
+                 }
+                 if let Some(soft) = rigid.soft.as_deref_mut() {
++                    soft.rows.clear();
+                     for vertex in &mut soft.vertices {
+                         vertex.impulse = 0.0;
+                         vertex.tangent_impulse = Vector::ZERO;
+                     }
+                 }
++            }
++            let normal_impulse = c.impulse_normal_acc + c.impulse_normal;
++            if normal_impulse > 0.0 {
++                let mut impulse = c.dir * normal_impulse;
++                for k in 0..DIM - 1 {
++                    impulse += c.tangents[k] * (c.impulse_tangent_acc[k] + c.impulse_tangent[k]);
++                }
++                rigid.soft.get_or_insert_with(Default::default).rows.push(
++                    crate::geometry::SoftRigidImpulse {
++                        particles: c.support_particle,
++                        weights: c.weights,
++                        point: c.surface_point0,
++                        impulse,
++                        normal_impulse,
++                    },
++                );
+             }
+             if c.source.manifold == SOURCE_RIGID_VERTEX {
+                 // A predictive vertex constraint: its warm start lives on the pair's vertex contact.
+--- a/src/dynamics/solver/soft_constraint/soft_contact_chunks.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_chunks.rs
+@@ -360,6 +360,7 @@
+         wo_bias: bool,
+         update: bool,
+         warmstart: bool,
++        solved_dt: crate::math::Real,
+     ) {
+         // Split borrows only: chunks of one color are solved by several workers at once, and
+         // every one of them reads the shared response pool.
+@@ -377,7 +378,7 @@
+                 continue;
+             }
+             if update {
+-                c.update(bodies, params, wo_bias);
++                c.update(bodies, params, wo_bias, solved_dt);
+             }
+             if warmstart {
+                 c.warmstart(bodies, pool);
+--- a/src/dynamics/solver/staged_island_solver/solve.rs
++++ b/src/dynamics/solver/staged_island_solver/solve.rs
+@@ -113,7 +113,8 @@
+             let (a, b) = (first.solver_vel1[0], first.solver_vel2[0]);
+             let mut va = vs.solver_bodies.get_vel(a);
+             let mut vb = vs.solver_bodies.get_vel(b);
+-            let (r, pullback) = crate::dynamics::solver::joint_constraint::mapped_axes(map.rotation);
++            let (r, pullback) =
++                crate::dynamics::solver::joint_constraint::mapped_axes(map.rotation);
+             if pullback.is_none() {
+                 vb.linear = r * vb.linear;
+                 vb.angular = r * vb.angular;
+@@ -144,7 +145,11 @@
+                         let limit = -normal.impulse * contact.friction;
+                         let old = [pair[0].impulse, pair[1].impulse];
+                         for row in pair.iter_mut() {
+-                            row.solve_with_axis(&mut va, &mut vb, pullback.map(|rt| rt * row.lin_jac));
++                            row.solve_with_axis(
++                                &mut va,
++                                &mut vb,
++                                pullback.map(|rt| rt * row.lin_jac),
++                            );
+                         }
+                         // Project onto the Coulomb disk and apply only the correction.
+                         let mag2 = pair[0].impulse.powi(2) + pair[1].impulse.powi(2);
+@@ -157,7 +162,8 @@
+                                 row.impulse = total;
+                             }
+                         }
+-                        delta = delta.max((pair[0].impulse - old[0]).abs())
++                        delta = delta
++                            .max((pair[0].impulse - old[0]).abs())
+                             .max((pair[1].impulse - old[1]).abs());
+                     }
+                     if delta <= peak * 1.0e-6 || normals.len() == 1 && tangents.is_empty() {
+@@ -290,6 +296,7 @@
+                     wo_bias,
+                     soft_update,
+                     soft_warmstart,
++                    solved_dt,
+                 );
+             }
+ 
+@@ -378,6 +385,7 @@
+                         wo_bias,
+                         soft_update,
+                         soft_warmstart.is_some(),
++                        solved_dt,
+                     );
+                 }
+                 done += claimed_len;
+@@ -407,6 +415,7 @@
+                     wo_bias,
+                     soft_update,
+                     soft_warmstart.is_some(),
++                    solved_dt,
+                 );
+             }
+         }
+--- a/src/geometry/contact_pair.rs
++++ b/src/geometry/contact_pair.rs
+@@ -421,7 +421,29 @@
+     }
+ }
+ 
++/// One loaded material witness of a soft-rigid pair, in the collider's physical room.
++#[derive(Clone, Copy, Debug)]
++pub struct SoftRigidImpulse {
++    /// Original particle identities, including any skin binding.
++    pub particles: [u32; crate::math::DIM + 1],
++    /// Material weights. Unused particle slots have zero weight.
++    pub weights: [Real; crate::math::DIM + 1],
++    /// Contact point on the material before the impulse.
++    pub point: Vector,
++    /// Net impulse on the material, including friction and all internal substeps.
++    pub impulse: Vector,
++    /// Compressive part along the surface contact normal.
++    pub normal_impulse: Real,
++}
++
+ impl ContactPair {
++    /// Material rows of the last soft-rigid solve. Empty for ordinary rigid pairs.
++    pub fn soft_contact_impulses(&self) -> &[SoftRigidImpulse] {
++        self.rigid()
++            .and_then(|p| p.soft.as_deref())
++            .map_or(&[], |s| s.rows.as_slice())
++    }
++
+     pub(crate) fn new(collider1: ColliderHandle, collider2: ColliderHandle) -> Self {
+         Self {
+             collider1,
+--- a/src/geometry/mod.rs
++++ b/src/geometry/mod.rs
+@@ -23,8 +23,8 @@
+ #[cfg(feature = "alloc")]
+ pub use self::contact_pair::{
+     ContactData, ContactId, ContactManifoldData, ContactPair, IntersectionPair, NEW_CONTACT_BIT,
+-    PairContacts, RigidPairContacts, SimdSolverContact, SolverContact, SolverContactGeneric,
+-    SolverContacts, SolverFlags, is_bouncy, is_bouncy_simd,
++    PairContacts, RigidPairContacts, SimdSolverContact, SoftRigidImpulse, SolverContact,
++    SolverContactGeneric, SolverContacts, SolverFlags, is_bouncy, is_bouncy_simd,
+ };
+ #[cfg(feature = "alloc")]
+ pub use self::interaction_graph::{
+--- a/src/geometry/narrow_phase/soft_contacts/soft_contacts_pairs.rs
++++ b/src/geometry/narrow_phase/soft_contacts/soft_contacts_pairs.rs
+@@ -77,6 +77,7 @@
+         return;
+     };
+     let mut soft = rigid.soft.take().unwrap_or_default();
++    soft.rows.clear();
+     soft.patch = detect_rigid_patch((sb, mesh, handle, soft_co), other_co, bodies, ctx);
+     detect_rigid_vertices(
+         &mut soft.vertices,
+@@ -86,7 +87,7 @@
+         other_co,
+         reach,
+     );
+-    if soft.patch.is_some() || !soft.vertices.is_empty() {
++    if soft.patch.is_some() || !soft.vertices.is_empty() || soft.rows.capacity() != 0 {
+         rigid.soft = Some(soft);
+     }
+ }
+--- a/src/geometry/narrow_phase/soft_contacts/soft_contacts_types.rs
++++ b/src/geometry/narrow_phase/soft_contacts/soft_contacts_types.rs
+@@ -239,6 +239,7 @@
+ /// The soft contacts of a soft-rigid pair beside its manifolds, rebuilt by every update.
+ #[derive(Clone, Default, Debug)]
+ pub(crate) struct SoftRigidContacts {
++    pub rows: Vec<crate::geometry::SoftRigidImpulse>,
+     /// The predictive vertex contacts, sorted by vertex.
+     pub vertices: Vec<SoftRigidVertexContact>,
+     /// The volume patch of a closed soft surface intruded by the rigid collider.
