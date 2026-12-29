@@ -20,10 +20,12 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use web_time::Instant;
 pub(crate) mod meshes;
+pub(crate) mod uploads;
 
 #[derive(Resource)]
 pub struct Profiler {
     trace: Option<meshes::Writer>,
+    uploads: Option<uploads::Trace>,
     warmup: f64,
     seconds: f64,
     /// Off with `BLOCKLOOM_PROFILE_VSYNC=1`.
@@ -66,6 +68,7 @@ impl Profiler {
         let uncapped = std::env::var("BLOCKLOOM_PROFILE_VSYNC").map_or(true, |v| v == "0");
         Some(Self {
             trace: meshes::Writer::open(),
+            uploads: None,
             warmup,
             uncapped,
             seconds,
@@ -84,7 +87,7 @@ impl Profiler {
     }
 }
 
-/// Mean and percentiles of one series, in milliseconds.
+/// Mean and percentiles in the units of the supplied samples.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Stats {
     pub mean: f64,
@@ -230,7 +233,7 @@ pub fn sample(
         .single()
         .map(|w| [w.physical_width(), w.physical_height()])
         .ok();
-    let summary = json!({
+    let mut summary = json!({
         "seconds": seconds,
         "frames": p.frames.len(),
         "fps": p.frames.len() as f64 / seconds.max(1e-9),
@@ -254,6 +257,9 @@ pub fn sample(
         "msaa": cameras.iter().map(|m| m.samples()).max(),
         "server": if crate::server::integrated() { "integrated" } else { "direct" },
     });
+    if let Some(trace) = &p.uploads {
+        summary["cloth_uploads"] = trace.summary();
+    }
     let written = serde_json::to_vec_pretty(&summary)
         .map_err(|e| e.to_string())
         .and_then(|bytes| std::fs::write(&p.out, bytes).map_err(|e| e.to_string()));

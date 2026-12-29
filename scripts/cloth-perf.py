@@ -17,7 +17,10 @@ def run(player, pack, output, args):
                    BLOCKLOOM_PROFILE_SECONDS=str(args.seconds),
                    BLOCKLOOM_PROFILE_WARMUP=str(args.warmup),
                    BLOCKLOOM_PROFILE_VSYNC="0", BLOCKLOOM_PROFILE_PASSES="1",
+                   BLOCKLOOM_PROFILE_CLOTH="1",
                    BLOCKLOOM_PROFILE_OUT=str(summary))
+        for key in ("BLOCKLOOM_RECORD_TICKS", "BLOCKLOOM_RECORD_OUT"):
+            env.pop(key, None)
         if args.direct:
             env["BLOCKLOOM_SERVER"] = "direct"
         else:
@@ -31,11 +34,20 @@ def run(player, pack, output, args):
     row = json.loads(summary.read_text())
     if not row["frame_ms"] or not row["frames"]:
         raise SystemExit(f"No frame samples: inspect {log}")
+    uploads = row.get("cloth_uploads")
+    if not uploads or not uploads["frames"] or uploads["missing_buffers"]:
+        raise SystemExit(f"Missing mesh measurements: check the player version and {summary}")
+    _, count, mode = pack.stem.split("-")
+    active = int(count) if mode.isdigit() else 0
+    if uploads["peak_surfaces"] != active or bool(uploads["changed_meshes"]) != bool(active):
+        raise SystemExit(f"Unexpected cloth uploads for {pack.name}: inspect {summary}")
     values = [f"{pack.stem:<20}", str(row["frames"])]
     for field in ("frame_ms", "main_ms", "gpu_ms", "fixed_ms"):
         stats = row[field]
         values.append(" ".join(f"{stats[key]:7.3f}" for key in ("p50", "p95", "p99"))
                       if stats else "         unavailable   ")
+    values.append(" ".join(f"{uploads['bytes_per_frame'][key]:7.0f}" for key in ("p50", "p95", "p99")))
+    values.append(str(uploads["peak_rss_kib"] or "unavailable"))
     print("   ".join(values), flush=True)
 
 
@@ -56,7 +68,8 @@ def main():
         parser.error("Results folder already exists: choose a fresh directory")
     args.out.mkdir(parents=True)
     print("Scene                frames      frame ms                  main ms"
-          "                     GPU ms                      fixed ms")
+          "                     GPU ms                      fixed ms"
+          "                    cloth bytes/frame          peak RSS KiB")
     print("Each series gives p50, p95 and p99")
     for pack in files:
         run(args.player.resolve(), pack.resolve(), args.out.resolve(), args)

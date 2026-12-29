@@ -1034,6 +1034,11 @@ It counts rewritten attributes and samples process memory on Linux.
 The windowed probe uses a live display and the native frame profiler.
 Compare the moving rail alone, fixed panels, kinematic panels and 6, 10
 and 14 particles per side. Each run uses 1, 10 and 50 instances.
+The script sets `BLOCKLOOM_PROFILE_CLOTH=1`. The render schedule counts
+the packed vertex and index data submitted for each changed cloth mesh,
+including both sides of a split. Unchanged frames contribute zero bytes.
+These counts exclude allocator padding, mesh metadata and GPU copies
+from slab growth. Peak RSS covers the entire player process on Linux.
 
 ```sh
 cargo test --locked --release -p blockloom-runtime --lib ordinary_curtain::cost -- --ignored --test-threads=1 --nocapture

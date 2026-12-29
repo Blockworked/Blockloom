@@ -456,7 +456,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     if profile::passes_wanted() {
         app.add_plugins((RenderDiagnosticsPlugin, MeshAllocatorDiagnosticPlugin));
     }
-    if let Some(profiler) = profile::Profiler::from_env() {
+    if let Some(mut profiler) = profile::Profiler::from_env() {
+        profile::uploads::install(app, &mut profiler);
         app.insert_resource(profiler).add_systems(
             Last,
             profile::sample.after(performance::publish_update_split),

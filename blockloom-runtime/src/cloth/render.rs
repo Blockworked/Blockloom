@@ -14,6 +14,8 @@ use bevy::prelude::*;
 use blockloom_core::physics::Interpolation;
 use split::{Chart, FragmentOf, Other};
 
+pub(crate) type ClothMesh = Or<(With<Sheet>, With<FragmentOf>)>;
+
 // Share lifetime with the actor without inheriting its transform a second time.
 #[derive(Component)]
 #[relationship(relationship_target = Drawings)]
