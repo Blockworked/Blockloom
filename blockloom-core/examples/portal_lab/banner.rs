@@ -2,7 +2,8 @@
 use super::*;
 use blockloom_core::{physics::cloth::DeformableSurface, tilemap::PortalMotion};
 
-const RAIL: [f32; 3] = [1.2, 3.54, 1.04];
+// Leave room for the outer hem to swing while the opening travels the other way.
+const RAIL: [f32; 3] = [1.1, 3.54, 1.04];
 const OVERHANG: f32 = 0.12;
 const ANGLE: f32 = 52.;
 

@@ -913,7 +913,7 @@ The two transfers add and remove 4 J respectively. Only the decorative
 frame follows a block animation. The room's prescribed motion drives
 physics, and the native test compares the frame and lip every tick.
 
-In **Banner run**, E sends the pennant through the opening on its rail.
+In **Banner run**, click the Game view to focus it. E sends the pennant through the opening on its rail.
 A probe loads the cloth as the player jumps from the braking deck. Wait
 for the landing. Hold S for about half a second to step back onto the deck.
 Release S and press Q to ride home and retract the rail. To replay all
@@ -921,6 +921,15 @@ four packs with the native physics assertions, run
 
 ```sh
 BLOCKLOOM_PORTAL_FIXTURES=/tmp/portal-lab cargo test --locked -p blockloom-runtime --lib portal_lab -- --ignored --test-threads=1
+```
+
+The banner tests include a full cycle under load. The hem swings out
+while the opening slides back. A rail that clears the rim at launch
+can still put the last triangle against the jamb. To check a round
+trip starting on every tick of the eight-second shuttle, run
+
+```sh
+BLOCKLOOM_BANNER_PHASES=all BLOCKLOOM_PORTAL_FIXTURES=/tmp/portal-lab cargo test --locked --release -p blockloom-runtime --lib a_banner_launch -- --ignored --test-threads=1 --nocapture
 ```
 
 ### Authored fabric (studies 451 and 455)

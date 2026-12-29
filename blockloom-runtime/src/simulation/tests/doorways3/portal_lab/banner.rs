@@ -5,6 +5,12 @@ use crate::cloth::{Measurement, Surface};
 #[test]
 #[ignore = "requires BLOCKLOOM_PORTAL_FIXTURES from the portal_lab example"]
 fn the_deck_launch_and_loaded_pennant_share_one_turning_exit() {
+    trip(0, 0);
+    // Keep the plunger engaged for an extra full turn of the shuttle.
+    trip(270, 480);
+}
+
+fn trip(delay: usize, hold: usize) {
     let (mut app, [rider, deck, flag, rail]) = load("banner", ["Rider", "Deck", "Pennant", "Rail"]);
     crate::doorways3::camera::register_history(&mut app);
     app.add_message::<bevy::input::mouse::MouseWheel>()
@@ -30,11 +36,15 @@ fn the_deck_launch_and_loaded_pennant_share_one_turning_exit() {
     let mut previous = 0;
     let mut ready = false;
     let mut return_tick = 0;
-    advance(&mut app);
+    for _ in 0..=delay {
+        advance(&mut app);
+    }
+    let launch = app.world().resource::<Doorways3>().elapsed;
+    eprintln!("Starting at {launch}, extra hold {hold} ticks");
     assert_eq!(motor::support_of(&rider).as_ref(), Some(&deck));
     press(&mut app, "e");
-    for step in 1..=510 {
-        if step >= 245 && !ready {
+    for step in 1..=510 + hold {
+        if step >= 245 + hold && !ready {
             let mut input = blockloom_core::sense::Sensors::default();
             input.actions.insert(
                 "Move".into(),
@@ -52,7 +62,14 @@ fn the_deck_launch_and_loaded_pennant_share_one_turning_exit() {
         }
         let initial = pos(&app, &rail);
         let start = pos(&app, &rider);
-        if let Some(&hit) = advance(&mut app).receipts.get(&player) {
+        app.update();
+        let doors = app.world().resource::<Doorways3>();
+        assert_eq!(
+            doors.stopped, None,
+            "launch {launch}, step {step}, elapsed {}",
+            doors.elapsed
+        );
+        if let Some(&hit) = doors.receipts.get(&player) {
             transfers += 1;
             eprintln!(
                 "Banner transfer {step} {:?} -> {:?}, load {load}",
@@ -147,7 +164,7 @@ fn the_deck_launch_and_loaded_pennant_share_one_turning_exit() {
             assert!(point.x > 20.5 && motor::state_of(&rider).unwrap().grounded);
             assert!(load > 0.01 && passes >= 40);
         }
-        if step >= 245 && !ready && point.x.abs() < 0.5 && point.z > 1.25 {
+        if step >= 245 + hold && !ready && point.x.abs() < 0.5 && point.z > 1.25 {
             blockloom_core::sense::publish(default());
             ready = true;
             return_tick = step;
@@ -162,4 +179,52 @@ fn the_deck_launch_and_loaded_pennant_share_one_turning_exit() {
     assert_eq!(player, id(&app, &rider));
     assert_eq!(cloth, id(&app, &flag));
     assert!(pin < 0.001 && strain < 0.05 && passes >= 80 && work > 0.0001);
+}
+
+#[test]
+#[ignore = "requires BLOCKLOOM_PORTAL_FIXTURES from the portal_lab example"]
+fn a_banner_launch_can_start_on_either_stroke_or_reversal() {
+    if std::env::var("BLOCKLOOM_BANNER_PHASES").as_deref() == Ok("all") {
+        // Eight seconds at 60 Hz, including the return trip from every launch tick.
+        for delay in 0..480 {
+            trip(delay, 0);
+        }
+        return;
+    }
+    for wait in [
+        0, 12, 36, 60, 95, 121, 156, 199, 223, 240, 271, 317, 350, 391, 418, 451,
+    ] {
+        let (mut app, [rider, deck, flag, rail]) =
+            load("banner", ["Rider", "Deck", "Pennant", "Rail"]);
+        let cloth = id(&app, &flag);
+        let player = id(&app, &rider);
+        for _ in 0..wait {
+            advance(&mut app);
+        }
+        let start = app.world().resource::<Doorways3>().elapsed;
+        assert_eq!(motor::support_of(&rider).as_ref(), Some(&deck));
+        press(&mut app, "e");
+        let mut turns = 0;
+        let mut strain = 0_f32;
+        let mut load = 0.;
+        for step in 1..=180 {
+            app.update();
+            let doors = app.world().resource::<Doorways3>();
+            assert_eq!(
+                doors.stopped, None,
+                "start {start}, step {step}, elapsed {}",
+                doors.elapsed
+            );
+            turns += usize::from(doors.receipts.contains_key(&player));
+            let data = app.world().get::<Measurement>(cloth).unwrap();
+            strain = strain.max(data.peak_strain);
+            load += data.normal_impulse;
+        }
+        eprintln!("launch {start}, {turns} turns, strain {strain}, load {load}");
+        assert_eq!(turns, 1);
+        assert!((pos(&app, &rail).z - 0.12).abs() < 0.001);
+        assert!((pos(&app, &deck).z - 1.6).abs() < 0.001);
+        assert!(pos(&app, &rider).x > 20.5 && motor::state_of(&rider).unwrap().grounded);
+        assert!(strain < 0.05 && load > 0.01);
+    }
 }
