@@ -4,6 +4,8 @@ use rapier3d::prelude::*;
 
 #[path = "cloth/frame.rs"]
 mod frame;
+#[path = "cloth/lining.rs"]
+mod lining;
 #[path = "cloth/oracle.rs"]
 mod oracle;
 
