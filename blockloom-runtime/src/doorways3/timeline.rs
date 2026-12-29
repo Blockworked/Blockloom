@@ -1155,10 +1155,19 @@ fn run(world: &mut World) {
 
 fn stop(world: &mut World, reason: &'static str) {
     error!("{reason}");
-    crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
+    use blockloom_core::vm::Effect;
+    let failure = Effect::Error {
         actor: String::new(),
         message: reason.into(),
-    });
+    };
+    if let Some(mut outgoing) = world.get_resource_mut::<crate::server::Outgoing>() {
+        // Only the client can report an integrated server's error to the editor.
+        outgoing
+            .0
+            .extend([failure, Effect::SetPaused { paused: true }]);
+    } else {
+        world.non_send_mut::<Engine>().report_output(&failure);
+    }
     world.resource_mut::<Doorways3>().stopped = Some(reason);
     let now = world.resource::<Time>().elapsed_secs_f64();
     crate::world::set_paused(&mut world.non_send_mut::<Engine>(), true, now);

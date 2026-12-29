@@ -824,8 +824,9 @@ broad-phase placement and joint route, retaining entity and collider handles.
 The remainder uses world gravity in the receiving room. The controller and
 presentation read the same crossing receipt. The pilot permits one crossing
 per body per fixed tick. Unsupported sweeps, a second transfer or exhausting
-48 trials stop the context at its accepted prefix. Restart after editing
-attachments. Dynamic mounts, self-images and arbitrary topology are outside
+48 trials stop the context at its accepted prefix. In integrated Play the
+same tick carries the reason to the Run log and pauses the client.
+Restart after editing attachments. Dynamic mounts, self-images and arbitrary topology are outside
 this contract.
 
 For moving openings the two mouth poses and twists come from the same

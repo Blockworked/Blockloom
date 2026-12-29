@@ -502,6 +502,21 @@ fn replay_crossing(stop: bool, moving: bool) {
         .expect("missing receipt");
     assert_eq!(ticks.iter().map(|t| t.crossings.len()).sum::<usize>(), 1);
     assert_eq!(ticks[at].crossings[0].0, "cube");
+    let mut errors = Vec::new();
+    let mut pauses = Vec::new();
+    for (i, tick) in ticks.iter().enumerate() {
+        use blockloom_core::vm::Effect;
+        for effect in &tick.effects {
+            match effect {
+                Effect::Error { message, .. } if message.contains("lock") => errors.push(i),
+                Effect::SetPaused { paused: true } => pauses.push(i),
+                _ => {}
+            }
+        }
+    }
+    let expected = stop.then_some(at).into_iter().collect::<Vec<_>>();
+    assert_eq!(errors, expected);
+    assert_eq!(pauses, expected);
     if moving {
         for pair in ticks[at - 1..=at + 1].windows(2) {
             let a = pair[0].portal_interval.unwrap();
