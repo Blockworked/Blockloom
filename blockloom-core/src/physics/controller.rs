@@ -368,7 +368,7 @@ pub struct MoveResult {
     /// Velocity of each moving image in this move's chart. Empty for ordinary casts.
     #[serde(skip)]
     pub surface_velocities: Vec<[f32; 3]>,
-    /// A timed exterior leg ended in free flight. Velocity is its endpoint derivative.
+    /// World up on a timed exterior leg. Velocity is its endpoint derivative.
     #[serde(skip)]
     pub flight_up: Option<[f32; 3]>,
     /// Fraction and incoming pivot velocity of a timed exterior transfer.
@@ -424,7 +424,7 @@ pub struct StepOutcome {
     pub stepped: bool,
     pub hits: Vec<RawHit>,
     pub surface_velocities: Vec<[f32; 3]>,
-    /// End velocity in the starting chart for an accepted, unobstructed flight.
+    /// End velocity in the starting chart for a certified exterior leg.
     pub flight_velocity: Option<[f32; 3]>,
     pub flight_turn: Option<(f32, [f32; 3])>,
     /// Absolute pivot samples in the starting chart, including the end of a timed move.
@@ -1146,7 +1146,7 @@ pub(super) fn sweep(
         result.velocity = velocity;
         result.flight_up = Some(up);
         result.flight_turn = outcome.flight_turn;
-        result.grounded = false;
+        result.grounded = outcome.grounded;
     }
     // A floor holds the fall; a ceiling kills a rise.
     if result.grounded || (result.flags.above && fall < 0.0) {

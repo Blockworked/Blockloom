@@ -363,6 +363,14 @@ pub(crate) struct Anchor {
     revision: u64,
 }
 
+/// Accepted foot and its initial tangent on a prescribed or solver-owned body.
+pub(crate) struct SupportStart {
+    pub(crate) point: Vec3,
+    pub(crate) velocity: Vec3,
+    pub(crate) dynamic: bool,
+    pub(crate) prescribed: Option<Pose>,
+}
+
 pub(crate) struct Foot {
     pub(crate) actor: String,
     pub(crate) normal: Vec3,
@@ -404,22 +412,25 @@ impl ControllerAccess<'_, '_> {
                 })
     }
 
-    /// Use Rapier's current COM twist for a solver-owned deck.
-    pub(crate) fn dynamic_velocity(&self, anchor: &Anchor) -> Option<Vec3> {
+    pub(crate) fn support_start(&self, anchor: &Anchor) -> Option<SupportStart> {
         let context = self.three.context.single().ok()?;
-        let parent = context.colliders.colliders.get(anchor.handle)?.parent()?;
+        let Some(parent) = context.colliders.colliders.get(anchor.handle)?.parent() else {
+            return Some(SupportStart {
+                point: anchor.local,
+                velocity: Vec3::ZERO,
+                dynamic: false,
+                prescribed: None,
+            });
+        };
         let body = context.rigidbody_set.bodies.get(parent)?;
-        body.is_dynamic()
-            .then(|| body.velocity_at_point(*body.position() * anchor.local))
-    }
-
-    /// Actual endpoint after a prescribed support transferred during the previous step.
-    pub(crate) fn accepted_target(&self, anchor: &Anchor) -> Option<(Vec3, Quat)> {
-        let context = self.three.context.single().ok()?;
-        let parent = context.colliders.colliders.get(anchor.handle)?.parent()?;
-        let body = context.rigidbody_set.bodies.get(parent)?;
-        body.is_kinematic()
-            .then(|| (body.translation(), *body.rotation()))
+        let point = *body.position() * anchor.local;
+        let prescribed = body.is_kinematic().then(|| *body.position());
+        Some(SupportStart {
+            point,
+            velocity: body.velocity_at_point(point),
+            dynamic: body.is_dynamic(),
+            prescribed,
+        })
     }
 
     /// The final contact witness, including the far half of a straddling capsule.

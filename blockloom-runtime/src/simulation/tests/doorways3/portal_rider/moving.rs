@@ -171,7 +171,7 @@ fn release(spin: f32) {
             let t0 = app.world().resource::<Doorways3>().elapsed as f32;
             if t0 > 0.36 && launch.is_none() {
                 motor::run_op("rider", "jump", [0.; 3]).unwrap();
-                launch = Some(t0 + 1. / hz as f32);
+                launch = Some(t0);
             }
             if tick(&mut app) {
                 assert!(!crossed);
@@ -245,7 +245,14 @@ fn the_same_material_anchor_survives_both_ownership_orders() {
             let state = motor::state_of("rider").unwrap();
             if i == 29 {
                 assert!(!state.grounded);
-                close(state.carrier.into(), path.velocity(t), 0.01);
+                // The pivot travels along the prescribed chord. The anchor turns about it.
+                let pivot = |s| path.image(s) + path.turn(s) * (origin - PIVOT);
+                let radius = path.image(t - DT) - pivot(t - DT);
+                let release = (pivot(t) - pivot(t - DT)) / DT + (path.spin * Vec3::Y).cross(radius);
+                close(state.carrier.into(), release, 0.001);
+                let expected = path.image(t - DT) + release * DT;
+                let diff = pos(&app, "rider") - expected;
+                assert!(diff.x.hypot(diff.z) <= 0.001, "{offset} takeoff {diff:?}");
             } else if i > 8 {
                 assert_eq!(
                     state.support.as_deref(),

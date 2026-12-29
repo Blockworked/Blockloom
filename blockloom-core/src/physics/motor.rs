@@ -512,7 +512,18 @@ impl MotorState {
         intent: &MovementIntent,
         env: &MotorEnv,
     ) -> MotorPlan {
+        self.plan_from(spec, intent, env, None)
+    }
+
+    fn plan_from(
+        &mut self,
+        spec: &CharacterMotorSpec,
+        intent: &MovementIntent,
+        env: &MotorEnv,
+        takeoff: Option<[f32; 3]>,
+    ) -> MotorPlan {
         let dt = env.dt;
+        let mut carry = env.carry;
         let up = env.up;
         let top_down = spec.top_down && env.mode == Mode::TwoD;
         let mut plan = MotorPlan::default();
@@ -690,6 +701,13 @@ impl MotorState {
                         if started_grounded {
                             // Spend the continuous support episode once.
                             self.carrier = support_velocity.unwrap_or([0.0; 3]);
+                            if support_velocity.is_some()
+                                && let Some(v) = takeoff
+                            {
+                                // Release precedes this tick's deck arc. Use the starting tangent.
+                                self.carrier = v;
+                                carry = scale(v, dt);
+                            }
                             self.support_episode = 0;
                             self.support_tick = None;
                             self.support_continuous = false;
@@ -741,7 +759,7 @@ impl MotorState {
         };
         let total = add(add(self.velocity, active_carrier), self.external);
         let mut step = scale(total, dt);
-        step = add(step, env.carry);
+        step = add(step, carry);
         plan.displacement = step;
         self.face = (spec.turn_speed > 0.0 && length(horizontal) > 0.1 && env.mode == Mode::ThreeD)
             .then(|| (-horizontal[0]).atan2(-horizontal[2]));
@@ -1069,7 +1087,17 @@ pub(super) fn cross_portal(
             s.carrier = add(s.carrier, bias);
         }
         s.vertical = dot(s.velocity, flight_up.unwrap_or(up));
-        s.ground_normal = flight_up.unwrap_or_else(|| turn(s.ground_normal));
+        if s.grounded {
+            s.ground_normal = turn(s.ground_normal);
+            if let Some(world_up) = flight_up {
+                s.slope = dot(s.ground_normal, world_up)
+                    .clamp(-1., 1.)
+                    .acos()
+                    .to_degrees();
+            }
+        } else {
+            s.ground_normal = flight_up.unwrap_or_else(|| turn(s.ground_normal));
+        }
         s.steep = s.steep.map(turn);
         s.wall = s.wall.map(turn);
         s.face = s.face.map(|yaw| {
@@ -1499,7 +1527,7 @@ pub fn drive(
     carry: [f32; 3],
     support_sample: Option<SupportSample>,
 ) -> Result<Driven, String> {
-    drive_inner(actor, yaw, carry, support_sample, false)
+    drive_inner(actor, yaw, carry, support_sample, false, None)
 }
 
 /// A refused portal sweep spends neither a jump nor the support episode.
@@ -1508,8 +1536,9 @@ pub fn drive_continuous(
     yaw: f32,
     carry: [f32; 3],
     support_sample: Option<SupportSample>,
+    takeoff: Option<[f32; 3]>,
 ) -> Result<Driven, String> {
-    drive_inner(actor, yaw, carry, support_sample, true)
+    drive_inner(actor, yaw, carry, support_sample, true, takeoff)
 }
 
 fn drive_inner(
@@ -1518,6 +1547,7 @@ fn drive_inner(
     carry: [f32; 3],
     support_sample: Option<SupportSample>,
     continuous: bool,
+    takeoff: Option<[f32; 3]>,
 ) -> Result<Driven, String> {
     let Some((gravity, dt, mode, _)) = controller::service_info() else {
         return Err("a motor only moves while the game is running".to_string());
@@ -1586,7 +1616,7 @@ fn drive_inner(
         t.intent.jump_pressed = false;
         let before_vertical = dot(t.state.velocity, up);
         let cutting = t.state.jumping && !intent.jump_held;
-        let mut plan = t.state.plan(&t.spec, &intent, &env);
+        let mut plan = t.state.plan_from(&t.spec, &intent, &env, takeoff);
         if let Some(tilt) = t.tilt
             && t.spec.turn_speed > 0.
         {

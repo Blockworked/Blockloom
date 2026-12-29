@@ -295,6 +295,7 @@ struct CarryInfo {
     carry: [f32; 3],
     yaw: f32,
     sample: Option<blockloom_core::physics::motor::SupportSample>,
+    takeoff: Option<Vec3>,
     anchor: Option<crate::controller::d3::portal::Anchor>,
 }
 
@@ -396,11 +397,6 @@ pub fn drive_motors(
             .doors()
             .is_some_and(|doors| doors.has_continuous_pair())
             && blockloom_core::physics::controller::has_mapped_up(&actor);
-        let drive = if portal || mapped {
-            motor::drive_continuous
-        } else {
-            motor::drive
-        };
         // The rider may have picked up their platform since the last sweep.
         let info = carry_of(
             &actor,
@@ -420,6 +416,19 @@ pub fn drive_motors(
             sample_tick,
             dt,
         );
+        let drive = |actor: &str, yaw, carry, sample| {
+            if portal || mapped {
+                motor::drive_continuous(
+                    actor,
+                    yaw,
+                    carry,
+                    sample,
+                    info.takeoff.map(|v| v.to_array()),
+                )
+            } else {
+                motor::drive(actor, yaw, carry, sample)
+            }
+        };
         let steps = seats
             .as_ref()
             .filter(|_| spec.owner == MotorOwner::Player)
@@ -550,7 +559,10 @@ pub fn drive_motors(
         if let Some(entry) = carried.get_mut(&actor) {
             entry.anchor = foot.map(|f| f.anchor);
         }
-        let carry_yaw = info.yaw;
+        let jumping = info.takeoff.is_some()
+            && motor::state_of(&actor)
+                .is_some_and(|s| s.last_events.contains(&motor::MotorEvent::Jump));
+        let carry_yaw = if jumping { 0. } else { info.yaw };
         match driven {
             Ok(driven) => {
                 // A camera that turns the body wins over the motor's own facing.
@@ -681,10 +693,12 @@ fn carry_of(
     let mut now_pose = now_pose;
     let mut at = at;
     let mut point_velocity = None;
+    let mut takeoff = None;
     let continuous = if let Some(access) = portal {
         if let Some(before) = &mut previous
             && let Some(anchor) = &mut before.anchor
             && access.valid_anchor(anchor)
+            && let Some(mut start) = access.support_start(anchor)
             && let Some(doors) = access.doors()
             && let Some((door, rider)) = doors.continuous(at)
         {
@@ -693,31 +707,47 @@ fn carry_of(
             let event = now_pose.entity.and_then(|id| doors.receipts.get(&id));
             let current = event.map_or(anchor.side, |event| event.side.other());
             let mut prior = anchor.side;
-            point_velocity = access.dynamic_velocity(anchor);
+            point_velocity = start.dynamic.then_some(start.velocity);
+            if let Some(pose) = start.prescribed {
+                if event.is_some() {
+                    before.position = pose.translation;
+                    before.rotation = pose.rotation;
+                    prior = current;
+                }
+                // A scripted glide has already written its pose when the motor runs.
+                // Use the endpoints of the leg that is carrying this foot.
+                let (omega, _) = turn_twist(now_pose.rotation * before.rotation.inverse(), dt);
+                start.point = before.position + before.rotation * anchor.local;
+                start.velocity = (now_pose.position - before.position) / dt
+                    + omega.cross(before.rotation * anchor.local);
+                point_velocity = Some(support_velocity(
+                    before.position,
+                    now_pose.position,
+                    now_pose.position + now_pose.rotation * anchor.local,
+                    omega,
+                    dt,
+                ));
+            }
+            // A jump releases before the carry. An ordinary step off the edge releases after it.
+            takeoff = Some(if current == rider {
+                start.velocity
+            } else {
+                let map = door.map(current);
+                let point = crate::doorways3::map_point(map, start.point);
+                let bias = doors.motion().map_or(Vec3::ZERO, |(rest, motion)| {
+                    let sample = rest.sample(Some(motion), doors.elapsed);
+                    Vec3::from_array(sample.drift(current).at(point.to_array().into()).to_array())
+                });
+                crate::doorways3::rotate(map, start.velocity) + bias
+            });
             let (mut earlier, mut later) = (door, door);
             let mut drift = blockloom_core::physics::doorway3::FrameMotion3::default();
             if let Some((rest, motion)) = doors.motion() {
                 // Solver poses trail prescribed targets by one tick. Keep the two
                 // timestamps with the two samples of the same material point.
-                let (t0, t1) = if point_velocity.is_some() {
+                let (t0, t1) = if start.dynamic {
                     (doors.previous_elapsed, doors.elapsed)
                 } else {
-                    if event.is_some()
-                        && let Some((p, q)) = access.accepted_target(anchor)
-                    {
-                        before.position = p;
-                        before.rotation = q;
-                        prior = current;
-                    }
-                    let turn = now_pose.rotation * before.rotation.inverse();
-                    let (omega, _) = turn_twist(turn, dt);
-                    point_velocity = Some(support_velocity(
-                        before.position,
-                        now_pose.position,
-                        now_pose.position + now_pose.rotation * anchor.local,
-                        omega,
-                        dt,
-                    ));
                     (doors.elapsed, doors.elapsed + f64::from(dt))
                 };
                 earlier = rest.sample(Some(motion), t0).door;
@@ -808,6 +838,7 @@ fn carry_of(
             delta = step;
             info.yaw = yaw;
             info.anchor = before.anchor.take();
+            info.takeoff = takeoff.filter(|v| v.is_finite());
             let point_velocity = point_velocity.unwrap_or_else(|| {
                 support_velocity(before.position, now_pose.position, at + step, omega, dt)
             });
@@ -836,6 +867,9 @@ fn carry_of(
         let [x, y] = belt.velocity(yaw);
         let belt_velocity = Vec3::new(x, y, 0.0);
         delta += belt_velocity * dt;
+        if let Some(v) = &mut info.takeoff {
+            *v += belt_velocity;
+        }
         if let Some(sample) = info.sample.as_mut() {
             let v = Vec3::from(sample.velocity) + belt_velocity;
             sample.velocity = v.to_array();

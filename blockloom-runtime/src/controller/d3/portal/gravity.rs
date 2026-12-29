@@ -26,12 +26,14 @@ pub(in crate::controller::d3) struct Path {
     velocity: Vec3,
     acceleration: Vec3,
     crossing: Option<Turn>,
+    deck: Option<ColliderHandle>,
     dt: f32,
 }
 
 #[derive(Clone, Copy)]
 struct Turn {
     time: f32,
+    riding: bool,
     map: Frame3,
     exit: Opening3,
     release: Vec3,
@@ -89,6 +91,7 @@ impl Path {
             },
             acceleration: if supported { Vec3::ZERO } else { gravity },
             crossing: None,
+            deck: None,
             dt,
         };
         let Some((door, side)) = doors.continuous(start) else {
@@ -142,10 +145,14 @@ impl Path {
             let drift = sample.map_or(Vec3::ZERO, |at| {
                 Vec3::from_array(at.drift(side).at(point.to_array().into()).to_array())
             });
+            let mut riding = false;
             if let Some(floor) = flight.support_normal {
-                // Only a verified departure from a steady support is eligible.
-                let after = rotate(map, Vec3::from(floor));
-                if after.dot(up) > 1e-4
+                // Check the transformed floor against world up, independently of capsule tilt.
+                let cosine = rotate(map, Vec3::from(floor)).dot(up);
+                riding = cosine > 1e-4
+                    && cosine >= request.spec.slope_limit.to_radians().cos()
+                    && doors.motion().is_none();
+                if (!riding && cosine > 1e-4)
                     || path.velocity.distance(release) > 0.001
                     || request.lift.is_some()
                 {
@@ -155,15 +162,30 @@ impl Path {
                 }
             }
             path.crossing = Some(Turn {
+                riding,
                 time,
                 map,
                 exit: door.openings[side.other() as usize],
-                release: release + path.acceleration * time,
+                release: if riding {
+                    path.velocity
+                } else {
+                    release + path.acceleration * time
+                },
                 drift,
-                gravity: rotate(map.inverse(), gravity),
+                gravity: if riding {
+                    Vec3::ZERO
+                } else {
+                    rotate(map.inverse(), gravity)
+                },
             });
         }
-        Ok((!supported || path.crossing.is_some()).then_some(path))
+        // A translated support can already be through the opening. Verify
+        // the full carry even on the ticks either side of the rider crossing.
+        let carry = path.velocity != Vec3::ZERO
+            && doors.motion().is_none()
+            && request.lift.is_none()
+            && path.velocity.distance(release) <= 0.001;
+        Ok((!supported || path.crossing.is_some() || carry).then_some(path))
     }
 
     fn offset(self, time: f32) -> Vec3 {
@@ -180,31 +202,34 @@ impl Path {
         self.offset(self.dt)
     }
 
-    /// On a translating convex deck, two contacts on the same supporting
-    /// plane certify the linear ride all the way to the lip.
+    /// Two contacts on the same plane of a translating convex deck certify
+    /// the ride until departure, or through the end of the step on a ramp.
+    pub(in crate::controller::d3) fn requires_transfer(self) -> bool {
+        self.crossing.is_some()
+    }
+
     pub(in crate::controller::d3) fn supported(
-        self,
+        &mut self,
         view: &View3,
         pose: Pose,
         capsule: &Capsule,
         normal: Vec3,
         skin: f32,
     ) -> bool {
-        let (Some(turn), Some(anchor), Some(doors)) =
-            (self.crossing, view.support, &view.world.doors)
-        else {
+        let (Some(anchor), Some(doors)) = (view.support, &view.world.doors) else {
             return false;
         };
-        let Some((_, side)) = doors.continuous(self.start) else {
+        let Some((door, side)) = doors.continuous(self.start) else {
             return false;
         };
+        let riding = self.crossing.is_none_or(|turn| turn.riding);
         let Ok(context) = view.world.context.single() else {
             return false;
         };
         let Some(raw) = context.colliders.colliders.get(anchor.handle) else {
             return false;
         };
-        if raw.shape().as_support_map().is_none() {
+        if raw.shape().as_support_map().is_none() || (riding && raw.parent().is_none()) {
             return false;
         }
         let mut deck = *raw.position();
@@ -214,7 +239,7 @@ impl Path {
             let Some(body) = set.bodies.get(parent) else {
                 return false;
             };
-            if body.is_dynamic() {
+            if body.is_dynamic() || (riding && !body.is_kinematic()) {
                 return false;
             }
             if body.is_kinematic() {
@@ -235,17 +260,26 @@ impl Path {
             if doors.motion().is_some() {
                 return false;
             }
-            deck = as_pose(turn.map.inverse()) * deck;
-            travel = rotate(turn.map.inverse(), travel);
+            let map = door.map(anchor.side);
+            deck = as_pose(map) * deck;
+            travel = rotate(map, travel);
         }
-        [0., turn.time].into_iter().all(|t| {
+        let until = self
+            .crossing
+            .filter(|turn| !turn.riding)
+            .map_or(self.dt, |turn| turn.time);
+        let confirmed = [0., until].into_iter().all(|t| {
             let mut surface = deck;
             surface.translation += travel * (t / self.dt);
             let mut at = pose;
             at.translation += self.offset(t);
             matches!(contact(&surface, raw.shape(), &at, capsule, skin + 0.002),
                 Ok(Some(hit)) if hit.dist >= 0. && hit.normal1.dot(normal) >= 0.9999)
-        })
+        });
+        if confirmed && riding {
+            self.deck = Some(anchor.handle);
+        }
+        confirmed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -264,6 +298,9 @@ impl Path {
         let mut seen = false;
         let start = self.start;
         let split = self.crossing.map_or(self.dt, |turn| turn.time);
+        if self.deck.is_some() && transit.is_none() && self.crossing.is_none() {
+            return Ok(None);
+        }
         if self.crossing.is_some() && transit.is_none() {
             return Err(BLOCKED.into());
         }
@@ -345,7 +382,10 @@ impl Path {
                 let mut visible = *queries;
                 // Chord padding can touch a deck even when the entire arc
                 // stays on the free side of its separating plane.
-                let needed = |_, raw: &bevy_rapier3d::rapier::geometry::Collider| {
+                let needed = |id, raw: &bevy_rapier3d::rapier::geometry::Collider| {
+                    if self.deck == Some(original(index, id)) {
+                        return false;
+                    }
                     if raw.shape().as_support_map().is_none() {
                         return true;
                     }
@@ -392,6 +432,7 @@ impl Path {
 
     fn complete(self, mut moved: StepOutcome) -> StepOutcome {
         moved.effective = self.displacement().to_array();
+        moved.grounded = self.deck.is_some();
         moved.flight_turn = self
             .crossing
             .map(|turn| (turn.time / self.dt, turn.release.to_array()));

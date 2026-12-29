@@ -616,7 +616,7 @@ pub mod d3 {
             let centre = transform.rotation * Vec3::from(spec.center);
             let owner = self.at.unwrap_or(transform.translation);
             let start = owner + Vec3::from(r.pending) + centre;
-            let flight = if let Some(doors) = &world.doors
+            let mut flight = if let Some(doors) = &world.doors
                 && r.flight.is_some()
                 && spec.detect_collisions
             {
@@ -624,7 +624,7 @@ pub mod d3 {
             } else {
                 None
             };
-            if let Some(path) = flight
+            if let Some(path) = &mut flight
                 && let Some(normal) = r.flight.and_then(|f| f.support_normal)
                 && !path.supported(
                     self,
@@ -634,7 +634,12 @@ pub mod d3 {
                     spec.skin_width,
                 )
             {
-                return Err("Support ends before the gravity turn: jump clear of the edge".into());
+                if path.requires_transfer() {
+                    return Err(
+                        "Support ends before the gravity turn: jump clear of the edge".into(),
+                    );
+                }
+                flight = None;
             }
             let displacement =
                 flight.map_or_else(|| Vec3::from(r.displacement), |path| path.displacement());

@@ -10,6 +10,13 @@ fn the_deck_launch_and_loaded_pennant_share_one_turning_exit() {
     trip(270, 480);
 }
 
+#[derive(Resource)]
+struct Target(Entity, Vec3);
+
+fn record_target(mut target: ResMut<Target>, poses: Query<&Transform>) {
+    target.1 = poses.get(target.0).unwrap().translation;
+}
+
 fn trip(delay: usize, hold: usize) {
     let (mut app, [rider, deck, flag, rail]) = load("banner", ["Rider", "Deck", "Pennant", "Rail"]);
     crate::doorways3::camera::register_history(&mut app);
@@ -25,6 +32,12 @@ fn trip(delay: usize, hold: usize) {
         );
     let mut sets = app.world_mut().query::<&rp::RapierRigidBodySet>();
     let player = id(&app, &rider);
+    app.insert_resource(Target(player, Vec3::ZERO)).add_systems(
+        FixedUpdate,
+        record_target
+            .after(crate::world::SimulationSet)
+            .before(rp::PhysicsSet::SyncBackend),
+    );
     let cloth = id(&app, &flag);
     let mut eye = app
         .world_mut()
@@ -89,23 +102,35 @@ fn trip(delay: usize, hold: usize) {
                 assert!((hit.outgoing.linear.x - 4.).abs() < 0.1);
                 assert!(!motor::state_of(&rider).unwrap().grounded);
             } else {
-                // Backing up the step bends the controller path before the lip.
-                let (at, origin) = app
-                    .world()
-                    .get::<crate::controller::KinematicPath>(player)
-                    .and_then(|path| {
-                        path.0
-                            .iter()
-                            .rev()
-                            .copied()
-                            .find(|(t, _)| *t < hit.fraction - 1e-4)
-                    })
-                    .unwrap_or((0., start));
-                let v = (hit.before.translation - origin) * (60. / (hit.fraction - at));
-                assert!(hit.incoming.linear.distance(v) < 0.01, "vs {v:?}");
+                // Compare against the complete slide leg. A tiny prefix at x=20 m
+                // can round away several percent of the horizontal speed.
+                let mut from = (0., start);
+                let mut to = (1., app.world().resource::<Target>().1);
+                if let Some(path) = app.world().get::<crate::controller::KinematicPath>(player) {
+                    for &knot in &path.0 {
+                        if knot.0 >= hit.fraction {
+                            to = knot;
+                            break;
+                        }
+                        from = knot;
+                    }
+                }
+                let v = (to.1 - from.1) * (60. / (to.0 - from.0));
+                let time = (hit.fraction - from.0) / 60.;
+                let expected = from.1 + v * time;
+                let found = hit.before.translation;
+                assert!(
+                    found.distance(expected) < 0.0001,
+                    "{delay}: {hit:?} {from:?} {to:?}"
+                );
+                assert!(
+                    hit.incoming.linear.distance(v) < 0.01,
+                    "{delay}: {hit:?} {from:?} {to:?}"
+                );
                 assert!(v.x < -2. && v.length() < 5.1);
                 let back = hit.outgoing.linear - hit.linear_bias;
                 assert!((back.length() - v.length()).abs() < 0.01);
+                assert!(back.distance(crate::doorways3::rotate(hit.map, v)) < 0.01);
             }
         }
         let point = pos(&app, &rider);
@@ -196,13 +221,24 @@ fn trip(delay: usize, hold: usize) {
 #[test]
 #[ignore = "requires BLOCKLOOM_PORTAL_FIXTURES from the portal_lab example"]
 fn a_banner_launch_can_start_on_either_stroke_or_reversal() {
-    if std::env::var("BLOCKLOOM_BANNER_PHASES").as_deref() == Ok("all") {
+    if let Ok(phases) = std::env::var("BLOCKLOOM_BANNER_PHASES") {
         // Eight seconds at 60 Hz, including the return trip from every launch tick.
-        for delay in 0..480 {
-            trip(delay, 0);
+        if phases == "all" {
+            for delay in 0..480 {
+                trip(delay, 0);
+            }
+        } else {
+            for delay in phases.split(',') {
+                let tick = delay
+                    .parse::<usize>()
+                    .expect("use all or comma-separated launch ticks");
+                assert!(tick < 480);
+                trip(tick, 0);
+            }
         }
         return;
     }
+    trip(108, 0);
     for wait in [
         0, 12, 36, 60, 95, 121, 156, 199, 223, 240, 271, 317, 350, 391, 418, 451,
     ] {

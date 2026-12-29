@@ -428,11 +428,7 @@ fn the_release_samples_the_deck_surface_instead_of_the_capsule_middle() {
     tick(&mut app);
     let s = motor::state_of("rider").unwrap();
     assert!(!s.grounded);
-    close(
-        s.carrier.into(),
-        omega.cross(rotation * (Vec3::Y * 0.1)),
-        0.001,
-    );
+    close(s.carrier.into(), omega.cross(Vec3::Y * 0.1), 0.0001);
 }
 
 #[test]
