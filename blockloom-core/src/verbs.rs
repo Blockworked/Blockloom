@@ -1110,6 +1110,94 @@ pub static VERBS: &[VerbSpec] = &[
         },
     },
     VerbSpec {
+        name: "route_state",
+        label: "how the way of {actor} stands",
+        category: "motion",
+        section: "Finding a way",
+        purpose: "How far a Pathfinder has come: planning, walking, waiting (for a deck or its turn), boarding, riding, leaving, crossing or arrived. No way is said only once every way out was seen. Unknown means ground that isn't loaded, or is moving, may hold one. Too far means it gave up looking. Resting means it isn't going anywhere.",
+        icon: "route",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_route_state,
+        },
+    },
+    VerbSpec {
+        name: "route_arrival",
+        label: "number of the latest arrival of {actor}",
+        category: "motion",
+        section: "Finding a way",
+        purpose: "A Pathfinder gets a new number each time physics leaves it standing where it was going, and no two arrivals share one. Keep it in a variable to do something once for each. 0 before its first.",
+        icon: "map-pin",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_route_arrival,
+        },
+    },
+    VerbSpec {
+        name: "deck_busy",
+        label: "is anyone getting on or off at {actor}?",
+        category: "motion",
+        section: "Moving decks",
+        purpose: "Whether a Pathfinder is walking onto or off a Moving deck right now, given the deck or one of its stops. Keep the deck still until this is no.",
+        icon: "arrow-left-right",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_deck_busy,
+        },
+    },
+    VerbSpec {
+        name: "deck_riders",
+        label: "how many ride {actor}",
+        category: "motion",
+        section: "Moving decks",
+        purpose: "How many Pathfinders are on a Moving deck or have been let on, given the deck or one of its stops.",
+        icon: "users",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_deck_riders,
+        },
+    },
+    VerbSpec {
+        name: "stop_wanted",
+        label: "does anyone want the deck at {actor}?",
+        category: "motion",
+        section: "Moving decks",
+        purpose: "Whether a Pathfinder waits at a Deck stop, or rides towards it. Send the deck where this is yes.",
+        icon: "bell",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_stop_wanted,
+        },
+    },
+    VerbSpec {
+        name: "crossing_walker",
+        label: "who is on the crossing {actor}",
+        category: "motion",
+        section: "Finding a way",
+        purpose: "The id of a Pathfinder on a Crossing now, or empty. With more than one, the first by id.",
+        icon: "user",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_crossing_walker,
+        },
+    },
+    VerbSpec {
+        name: "finish_crossing",
+        label: "say {actor} is across its crossing",
+        category: "motion",
+        section: "Finding a way",
+        purpose: "For a Crossing crossed by Action: once your blocks have moved the walker to the far end, this lets it walk on. If it isn't really there, it looks for another way.",
+        icon: "check",
+        args: &[ACTOR],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "brain_target",
         label: "who the Brain of {actor} is after",
         category: "actors",
@@ -2165,6 +2253,75 @@ fn read_last_seen(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
             (_, None) => 0.0,
         })
     })
+}
+
+/// `f` of a Pathfinder's way. Refuses an actor that isn't one.
+fn way_of<R>(
+    actor: &Evaluated,
+    f: impl FnOnce(&crate::nav::agent::RouteSense) -> R,
+) -> Result<R, String> {
+    let actor = actor.as_text();
+    sense::read(|s| {
+        if let Some(way) = s.npcs.routes.get(&actor) {
+            return Ok(f(way));
+        }
+        let here = s.actors.get(&actor);
+        if here.is_some_and(|a| !a.attached.contains("Pathfinder")) {
+            return Err(format!(
+                "{} is no Pathfinder: add the component to the actor",
+                here.map_or(actor.as_str(), |a| &a.name)
+            ));
+        }
+        Ok(f(&Default::default()))
+    })
+}
+
+fn read_route_state(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    way_of(&args[0], |way| {
+        Evaluated::Text(way.state.name().to_string())
+    })
+}
+
+fn read_route_arrival(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    way_of(&args[0], |way| Evaluated::Number(way.arrival as f64))
+}
+
+/// `f` of a deck in use, named by itself or by one of its stops. A deck
+/// nobody waits for or rides has nothing to tell.
+fn deck_of<R>(at: &Evaluated, f: impl FnOnce(&crate::nav::agent::DeckSense) -> R) -> Option<R> {
+    let at = at.as_text();
+    sense::read(|s| {
+        let decks = &s.npcs.decks;
+        decks
+            .get(&at)
+            .or_else(|| decks.values().find(|deck| deck.stops.contains(&at)))
+            .map(f)
+    })
+}
+
+fn read_deck_busy(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(
+        deck_of(&args[0], |deck| deck.busy).unwrap_or(false),
+    ))
+}
+
+fn read_deck_riders(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Number(
+        deck_of(&args[0], |deck| deck.riders.len()).unwrap_or(0) as f64,
+    ))
+}
+
+fn read_stop_wanted(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let stop = args[0].as_text();
+    Ok(Evaluated::Bool(
+        deck_of(&args[0], |deck| deck.wanted.contains(&stop)).unwrap_or(false),
+    ))
+}
+
+fn read_crossing_walker(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let crossing = args[0].as_text();
+    let who = sense::read(|s| s.npcs.crossings.get(&crossing)?.first().cloned());
+    Ok(Evaluated::Text(who.unwrap_or_default()))
 }
 
 /// `f` of the asking actor's place on the job board, if it was ever on it.

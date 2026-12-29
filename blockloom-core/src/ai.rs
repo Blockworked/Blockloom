@@ -153,6 +153,12 @@ pub struct NpcSense {
     /// Each actor's latest `approach`, by the walker.
     pub approaches: HashMap<String, approach::ApproachSense>,
     pub jobs: jobs::JobSense,
+    /// Each Pathfinder with somewhere to go, by its actor.
+    pub routes: HashMap<String, crate::nav::agent::RouteSense>,
+    /// Each moving deck, by its actor or a plugin body's full name.
+    pub decks: HashMap<String, crate::nav::agent::DeckSense>,
+    /// Who is on each Crossing, by the crossing.
+    pub crossings: HashMap<String, Vec<String>>,
 }
 
 /// One Brain's knowledge. It holds the last place really seen, never where a

@@ -396,6 +396,10 @@ impl Panel {
                 "Conveyor" => "move walkway platform",
                 "Brain" => "ai enemy patrol",
                 "Passage" => "npc door doorway crowd queue bottleneck",
+                "Pathfinder" => "npc navigation route walk path ai",
+                "Crossing" => "npc navigation link jump ladder teleport drop climb",
+                "MovingDeck" => "npc lift elevator ferry platform train ride",
+                "DeckStop" => "npc lift elevator ferry platform station landing",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -630,6 +634,12 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "PlayerCamera" => "Make the camera follow player movement smoothly.",
         "EncounterZone" => "Start encounters when players enter an area.",
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
+        "Pathfinder" => {
+            "Find routes this character's own body fits, over ground that can change or move."
+        }
+        "Crossing" => "Let characters jump, climb or teleport from here to another actor.",
+        "MovingDeck" => "Carry characters between stops, like a lift or a ferry.",
+        "DeckStop" => "Mark where characters get on and off a moving deck.",
         "Passage" => {
             "Mark a doorway or gap that characters walk through one at a time. Its X runs across the opening."
         }

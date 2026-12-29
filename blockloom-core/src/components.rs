@@ -52,6 +52,10 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Brain",
     "JobSpot",
     "Passage",
+    "Pathfinder",
+    "Crossing",
+    "MovingDeck",
+    "DeckStop",
     "Camera",
     "Script",
     "Parent",
@@ -416,6 +420,22 @@ pub enum ActorComponent {
     Passage {
         passage: crate::ai::passage::PassageSpec,
     },
+    /// Walks routes its own body fits, over floors that may change or move.
+    Pathfinder {
+        pathfinder: crate::nav::agent::PathfinderSpec,
+    },
+    /// A way to another actor that isn't walked, such as a jump or a ladder.
+    Crossing {
+        crossing: crate::nav::agent::CrossingSpec,
+    },
+    /// A floor that carries characters between its stops.
+    MovingDeck {
+        moving_deck: crate::nav::agent::MovingDeckSpec,
+    },
+    /// Where characters get on and off a moving deck.
+    DeckStop {
+        deck_stop: crate::nav::agent::DeckStopSpec,
+    },
     /// Puts the world camera on this actor.
     Camera { camera: CameraAttach },
     /// A Rust file under the project's `assets/scripts`, compiled to a shared
@@ -561,6 +581,10 @@ impl ActorComponent {
             ActorComponent::Brain { .. } => "Brain",
             ActorComponent::JobSpot { .. } => "JobSpot",
             ActorComponent::Passage { .. } => "Passage",
+            ActorComponent::Pathfinder { .. } => "Pathfinder",
+            ActorComponent::Crossing { .. } => "Crossing",
+            ActorComponent::MovingDeck { .. } => "MovingDeck",
+            ActorComponent::DeckStop { .. } => "DeckStop",
             ActorComponent::Camera { .. } => "Camera",
             ActorComponent::Script { .. } => "Script",
             ActorComponent::Parent { .. } => "Parent",
@@ -1017,6 +1041,38 @@ impl Components {
     pub fn passage(&self) -> Option<&crate::ai::passage::PassageSpec> {
         match first!(self, Passage) {
             Some(ActorComponent::Passage { passage }) => Some(passage),
+            _ => None,
+        }
+    }
+
+    /// How the actor finds its way over real ground, if it does.
+    pub fn pathfinder(&self) -> Option<&crate::nav::agent::PathfinderSpec> {
+        match first!(self, Pathfinder) {
+            Some(ActorComponent::Pathfinder { pathfinder }) => Some(pathfinder),
+            _ => None,
+        }
+    }
+
+    /// The way across from the actor to another, if there is one.
+    pub fn crossing(&self) -> Option<&crate::nav::agent::CrossingSpec> {
+        match first!(self, Crossing) {
+            Some(ActorComponent::Crossing { crossing }) => Some(crossing),
+            _ => None,
+        }
+    }
+
+    /// How the actor carries characters between stops, if it does.
+    pub fn moving_deck(&self) -> Option<&crate::nav::agent::MovingDeckSpec> {
+        match first!(self, MovingDeck) {
+            Some(ActorComponent::MovingDeck { moving_deck }) => Some(moving_deck),
+            _ => None,
+        }
+    }
+
+    /// The moving deck characters get on and off at the actor, if any.
+    pub fn deck_stop(&self) -> Option<&crate::nav::agent::DeckStopSpec> {
+        match first!(self, DeckStop) {
+            Some(ActorComponent::DeckStop { deck_stop }) => Some(deck_stop),
             _ => None,
         }
     }
