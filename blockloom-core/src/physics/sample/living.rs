@@ -779,7 +779,7 @@ pub(super) fn thaw_valley(name: &str, mode: Mode) -> Result<Project, String> {
     };
     let field = [
         ("living_stock", "water", " water  "),
-        ("living_stock", "crops", " crops  last year "),
+        ("living_stock", "crops", " crops  last "),
         ("living_field", "harvest", ""),
     ];
     let season = |from: f64, name: &str, otherwise: Vec<K>| K::IfElse {
