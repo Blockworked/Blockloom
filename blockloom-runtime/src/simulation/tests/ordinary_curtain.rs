@@ -1,4 +1,5 @@
 //! The shipped game VM, authored actors and the same fixed schedules as Play.
+mod calibration;
 mod cost;
 mod loads;
 mod ribbon_lab;

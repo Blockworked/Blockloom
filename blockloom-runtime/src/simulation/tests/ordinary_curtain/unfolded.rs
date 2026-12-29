@@ -85,7 +85,21 @@ fn scene(
     yaw: Option<f32>,
     start: Vec3,
 ) -> (App, Transform) {
+    scene_with_motion(recipe, hz, gravity, yaw, start, None)
+}
+
+fn scene_with_motion(
+    recipe: &DeformableSurface,
+    hz: u32,
+    gravity: f32,
+    yaw: Option<f32>,
+    start: Vec3,
+    motion: Option<blockloom_core::tilemap::PortalMotion>,
+) -> (App, Transform) {
     let (mut project, map) = rooms(recipe, hz, gravity, yaw);
+    if let Some(path) = motion {
+        moving::moving(&mut project, path);
+    }
     let initial = map.transform_point(start);
     let mut probe = ball("ball", initial, RADIUS, MASS);
     let free = recipe.pins.is_empty();

@@ -33,6 +33,7 @@ fn trip(delay: usize, hold: usize) {
     let (mut jumps, mut transfers, mut passes) = (0, 0, 0);
     let (mut load, mut strain, mut pin, mut work) = (0., 0_f32, 0_f32, 0.);
     let mut last = None;
+    let mut ceiling = (0, 0, 0);
     let mut previous = 0;
     let mut ready = false;
     let mut return_tick = 0;
@@ -69,6 +70,13 @@ fn trip(delay: usize, hold: usize) {
             "launch {launch}, step {step}, elapsed {}",
             doors.elapsed
         );
+        if doors.last_accepted_trial > ceiling.0 {
+            ceiling = (
+                doors.last_accepted_trial,
+                doors.accepted_intervals.len(),
+                step,
+            );
+        }
         if let Some(&hit) = doors.receipts.get(&player) {
             transfers += 1;
             eprintln!(
@@ -174,6 +182,10 @@ fn trip(delay: usize, hold: usize) {
         }
     }
     blockloom_core::sense::publish(default());
+    eprintln!(
+        "Banner launch {delay} hold {hold}, peak {} trials for {} intervals on tick {}, max strain {strain}, pin {pin}",
+        ceiling.0, ceiling.1, ceiling.2
+    );
     assert!(ready && transfers == 2 && jumps == 1);
     assert!(pos(&app, &rider).z > 7.1);
     assert_eq!(player, id(&app, &rider));
@@ -207,6 +219,7 @@ fn a_banner_launch_can_start_on_either_stroke_or_reversal() {
         let mut turns = 0;
         let mut strain = 0_f32;
         let mut load = 0.;
+        let mut attempts = 0;
         for step in 1..=180 {
             app.update();
             let doors = app.world().resource::<Doorways3>();
@@ -215,12 +228,15 @@ fn a_banner_launch_can_start_on_either_stroke_or_reversal() {
                 "start {start}, step {step}, elapsed {}",
                 doors.elapsed
             );
+            attempts = attempts.max(doors.last_accepted_trial);
             turns += usize::from(doors.receipts.contains_key(&player));
             let data = app.world().get::<Measurement>(cloth).unwrap();
             strain = strain.max(data.peak_strain);
             load += data.normal_impulse;
         }
-        eprintln!("launch {start}, {turns} turns, strain {strain}, load {load}");
+        eprintln!(
+            "launch {start}, {turns} turns, strain {strain}, load {load}, peak {attempts} trials"
+        );
         assert_eq!(turns, 1);
         assert!((pos(&app, &rail).z - 0.12).abs() < 0.001);
         assert!((pos(&app, &deck).z - 1.6).abs() < 0.001);

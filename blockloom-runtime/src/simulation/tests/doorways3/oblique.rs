@@ -1,4 +1,5 @@
 //! Study 455. Compare live mapped rows against ordinary Rapier in one room.
+mod recontact;
 use super::*;
 use crate::doorways3::Doorways3;
 use blockloom_core::physics::doorway::Side;

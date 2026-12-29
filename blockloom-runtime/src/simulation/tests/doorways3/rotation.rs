@@ -429,13 +429,38 @@ fn an_off_axis_rotor_can_supply_or_absorb_work_during_a_glancing_impact() {
             let linear_a = a.linear + com_shift;
             let linear_b = frame.rotation.inverse() * b.linear;
             let spin_b = frame.rotation.inverse() * b.angular;
+            // The ordinary control samples only the impact. The rotating link can
+            // sample a later separation in the same tick. Check the last left endpoint.
+            let mut separated = false;
+            if moving {
+                let (_, earlier) = doors.accepted_intervals.split_last().unwrap();
+                let h: f32 = earlier.iter().sum();
+                let turn = Quat::from_scaled_axis(h * omega);
+                let torque = lever.cross(expected * normal);
+                let spin = face * ((face.inverse() * torque) / inertia);
+                let pose = turn * Quat::from_scaled_axis(h * spin) * face;
+                let centre = turn * (target + h * expected * normal / 3.);
+                let relative =
+                    pose.inverse() * (ball + h * (incoming - normal * expected) - centre);
+                let gap = (relative.abs() - Vec3::new(0.5, 0.4, 0.3))
+                    .max(Vec3::ZERO)
+                    .length()
+                    - 0.25;
+                separated = gap > 0.0001;
+                eprintln!("rotor {drive} deg/s, final sample {h} s, expected gap {gap} m");
+                assert_eq!(doors.contacts.current.is_empty(), separated);
+            }
             let events = app
                 .world_mut()
                 .non_send_mut::<Engine>()
                 .contacts
                 .deliver(u64::MAX);
-            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events.len(), 1 + usize::from(separated), "{events:?}");
             assert_eq!(events[0].phase, ContactPhase::Enter);
+            if separated {
+                assert_eq!(events[1].phase, ContactPhase::Exit);
+                assert_eq!(events[1].tick, events[0].tick);
+            }
             let hit = events[0].seen_by("ball").unwrap().payload.unwrap();
             assert!(
                 (hit.impulse - expected).abs() < SPEED,

@@ -34,6 +34,17 @@ pub(crate) struct Chart {
 }
 
 impl Binding {
+    // The mouths can slide and turn together while the transport stays constant.
+    pub fn changes_frame(self) -> bool {
+        let Some(m) = self.motion else { return false };
+        let drift = self.rest.sample(Some(m), 0.).drift(self.side);
+        let tolerance = 8. * f32::EPSILON;
+        let other = self.side.other();
+        drift.linear.length()
+            > tolerance * m.linear(self.side).length().max(m.linear(other).length())
+            || drift.angular.length()
+                > tolerance * m.angular(self.side).length().max(m.angular(other).length())
+    }
     pub fn new(
         commands: &mut Commands,
         doors: &Doorways3,

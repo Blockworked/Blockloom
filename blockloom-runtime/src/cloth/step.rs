@@ -17,7 +17,6 @@ use motion::Chords;
 use rp::{RapierContextColliders as Shapes, RapierRigidBodySet as Bodies};
 use socket::Sockets;
 use visibility::Window;
-pub(crate) use witness::Witnesses;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -78,24 +77,29 @@ pub(crate) struct Slice {
     pub gravity: Vec3,
 }
 
-#[derive(Default)]
+pub(crate) struct Cut {
+    pub fraction: f32,
+    pub crossing: Option<(Entity, usize)>,
+}
+
 pub(crate) struct Tick {
+    max_interval: f32,
     sheets: Vec<Sheet>,
-    witnesses: Witnesses,
 }
 
 const LOST: &str = "Cloth binding changed: reset and rebind the surface";
 const BAD_STATE: &str = "Invalid cloth particles: reduce forces or reset the surface";
 const UNSUPPORTED: &str = "Unsupported cloth contact: use a sphere, box or capsule";
-const MAX_INTERVAL: f32 = 1. / 120.;
 
 impl Tick {
-    pub(crate) fn begin(world: &World, bodies: &Bodies, shapes: &Shapes) -> Result<Self> {
+    pub(crate) fn begin(world: &World, bodies: &Bodies, shapes: &Shapes, dt: f32) -> Result<Self> {
         let mut sheets = Vec::new();
+        let mut max_interval = f32::INFINITY;
         for (&entity, &handle) in bodies.entity2soft_body() {
             let b = world.get::<Body>(entity).ok_or(LOST)?;
             let surface = world.get::<Surface>(b.owner).ok_or(LOST)?;
             let spec = &surface.spec;
+            max_interval = max_interval.min(spec.interval_limit(dt)?);
             let sb = &bodies.soft_bodies[handle];
             let route = b
                 .portal
@@ -151,17 +155,15 @@ impl Tick {
         }
         sheets.sort_by_key(|s| s.owner);
         Ok(Self {
+            max_interval,
             sheets,
-            witnesses: default(),
         })
     }
 
     pub(crate) fn interval(&self, duration: f32) -> f32 {
-        if self.sheets.is_empty() {
-            duration
-        } else {
-            duration.min(MAX_INTERVAL)
-        }
+        // Share one clock across all participants. Avoid a tiny final interval after a cut.
+        let count = (duration / self.max_interval - 1e-5).ceil().max(1.);
+        duration / count
     }
 
     pub(crate) fn drive(&mut self, bodies: &mut Bodies, slice: Slice) -> Result<()> {
@@ -247,8 +249,9 @@ impl Tick {
         doors: &Doorways3,
         dt: f32,
         gravity: Vec3,
-    ) -> Result<Option<f32>> {
+    ) -> Result<Option<Cut>> {
         let mut fraction = 1_f32;
+        let mut crossing = (1_f32, None);
         for sheet in &self.sheets {
             let mut start: Vec<_> = bodies.soft_bodies[sheet.handle]
                 .particle_positions()
@@ -267,8 +270,8 @@ impl Tick {
                 // A static isometry preserving acceleration changes no particle equation.
                 // Keep the full rim sweep even when no time split is necessary.
                 let force = sheet.acceleration + gravity;
-                let split_particles = binding.motion.is_some()
-                    || !(route.frame(doors.elapsed).pose.rotation * force).abs_diff_eq(force, 1e-6);
+                let split_particles = binding.changes_frame()
+                    || !(route.frame(0.).pose.rotation * force).abs_diff_eq(force, 1e-6);
                 match aperture::inspect(
                     &start,
                     &next,
@@ -294,9 +297,9 @@ impl Tick {
                         }
                         fraction = fraction.min(f * 0.99);
                     }
-                    aperture::Outcome::Cross(f) => {
-                        if f < 1. - 2e-6 && f * dt > 1e-7 {
-                            fraction = fraction.min(f);
+                    aperture::Outcome::Cross(f, i) => {
+                        if f < crossing.0 {
+                            crossing = (f, Some((sheet.owner, i)));
                         }
                     }
                     aperture::Outcome::Refine(f) => fraction = fraction.min(f),
@@ -354,13 +357,7 @@ impl Tick {
                     Outcome::Hit(_) | Outcome::Refine(_) if pad > curve::RESOLUTION => {
                         fraction = fraction.min(0.9 * (curve::RESOLUTION / pad).sqrt());
                     }
-                    Outcome::Hit(f) => {
-                        // An entry on the right boundary belongs to the next interval.
-                        if f < 1. - 2e-6 {
-                            fraction = fraction.min(f);
-                        }
-                    }
-                    Outcome::Refine(f) => fraction = fraction.min(f),
+                    Outcome::Hit(f) | Outcome::Refine(f) => fraction = fraction.min(f),
                     Outcome::Touching => {
                         // Tangential exposure can precede a geometric contact root.
                         if view.motion > curve::RESOLUTION && !doors.admission.allows(peer, h) {
@@ -438,7 +435,17 @@ impl Tick {
             }
         }
         fraction = fraction.min(self.pairs(bodies, solved, shapes, doors.elapsed, dt, None)?);
-        Ok((fraction < 1.).then_some(fraction))
+        Ok(if crossing.0 < fraction {
+            Some(Cut {
+                fraction: crossing.0,
+                crossing: crossing.1,
+            })
+        } else {
+            (fraction < 1.).then_some(Cut {
+                fraction,
+                crossing: None,
+            })
+        })
     }
 
     pub(crate) fn accepted(
@@ -449,8 +456,8 @@ impl Tick {
         bodies: &Bodies,
         shapes: &Shapes,
         simulation: &rp::RapierContextSimulation,
-    ) {
-        self.capture(slice.clock, start, bodies, shapes, simulation);
+    ) -> crate::contacts::MappedPairs {
+        let hits = self.capture(slice.clock, start, bodies, shapes, simulation);
         for sheet in &mut self.sheets {
             let sb = &bodies.soft_bodies[sheet.handle];
             sheet.measure(
@@ -479,6 +486,7 @@ impl Tick {
                 }
             }
         }
+        hits
     }
 
     pub(crate) fn publish(self, world: &mut World, fraction: f32) {
@@ -487,7 +495,6 @@ impl Tick {
         }
         let mut doors = world.resource_mut::<Doorways3>();
         doors.admission = Admission::default();
-        doors.material = self.witnesses;
         let mut query = world.query::<&Bodies>();
         for sheet in self.sheets {
             sheet.sockets.publish(world, fraction);

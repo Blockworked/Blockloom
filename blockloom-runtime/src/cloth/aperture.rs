@@ -15,7 +15,7 @@ use blockloom_core::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Outcome {
     Clear,
-    Cross(f32),
+    Cross(f32, usize),
     Blocked(f32),
     /// A shorter trial must be checked again.
     Refine(f32),
@@ -292,6 +292,7 @@ pub(super) fn inspect(
         None
     };
     let mut crossing = f64::INFINITY;
+    let mut first = 0;
     let mut nodes = Vec::with_capacity(vertices.len());
     for (i, (&start, &end)) in vertices.iter().zip(next).enumerate() {
         let a = mouth.basis * (start.as_dvec3() - mouth.origin);
@@ -302,7 +303,17 @@ pub(super) fn inspect(
         };
         if split_particles {
             match p.room.crossing(p) {
-                Ok(Some(t)) => crossing = crossing.min(t),
+                Ok(Some(t)) => {
+                    // If the change belongs to the endpoint, still sweep the entire
+                    // remaining face against the jamb, including faster neighbours.
+                    let tail = 1. - t;
+                    let at_end = tail * p.room.dt <= 1e-6 && tail * p.travel <= 2.5e-7;
+                    let time = if at_end { 1. } else { t };
+                    if time < crossing {
+                        first = i;
+                        crossing = time;
+                    }
+                }
                 Ok(None) => {}
                 Err(()) => return Outcome::Refine(0.5),
             }
@@ -323,15 +334,19 @@ pub(super) fn inspect(
             return Outcome::Blocked(0.);
         }
     }
-    if blocked.is_finite() {
-        let t = blocked as f32;
-        Outcome::Blocked(if f64::from(t) > blocked {
+    // The face certificate ends at the root. Never round a duration past it.
+    let earlier = |root: f64| {
+        let t = root as f32;
+        if f64::from(t) > root {
             t.next_down()
         } else {
             t
-        })
+        }
+    };
+    if blocked.is_finite() {
+        Outcome::Blocked(earlier(blocked))
     } else if crossing.is_finite() {
-        Outcome::Cross(crossing as f32)
+        Outcome::Cross(earlier(crossing), first)
     } else {
         Outcome::Clear
     }

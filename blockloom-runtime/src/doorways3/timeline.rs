@@ -20,7 +20,7 @@ use rp::{
 
 pub(super) const CONTACT_TOLERANCE: f32 = 0.0001;
 const TIME_TOLERANCE: f32 = 0.000001;
-pub(super) const MAX_STEPS: usize = 48;
+pub(super) use blockloom_core::physics::doorway3::MAX_EVENT_STEPS as MAX_STEPS;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CrossingReceipt {
@@ -507,9 +507,17 @@ fn commit(
 fn configure(
     simulation: &mut RapierContextSimulation,
     set: &mut RapierRigidBodySet,
-) -> (bevy_rapier3d::rapier::dynamics::IntegrationParameters, bool) {
+) -> (
+    bevy_rapier3d::rapier::dynamics::IntegrationParameters,
+    bool,
+    bool,
+) {
     let params = &mut simulation.integration_parameters;
-    let saved = (*params, set.bodies.set_exact_angular_integration(true));
+    let saved = (
+        *params,
+        set.bodies.set_exact_angular_integration(true),
+        set.soft_bodies.set_preload_elements(true),
+    );
     params.max_ccd_substeps = params.max_ccd_substeps.min(1);
     params.num_solver_iterations = 1;
     // A change of frame can alter particle speed. Only the event clock cuts the sweep.
@@ -548,7 +556,7 @@ fn run(world: &mut World) {
         .gravity;
     let mut ctx = world.query::<Context>();
     let (_, shapes, joints, bodies) = ctx.single(world).unwrap();
-    let mut cloth = match crate::cloth::Tick::begin(world, bodies, shapes) {
+    let mut cloth = match crate::cloth::Tick::begin(world, bodies, shapes, dt) {
         Ok(tick) => tick,
         Err(reason) => {
             stop(world, reason);
@@ -562,7 +570,7 @@ fn run(world: &mut World) {
         );
         return;
     }
-    let (original, original_rotation) = {
+    let (original, original_rotation, original_preload) = {
         let (mut sim, _, _, mut set) = ctx.single_mut(world).unwrap();
         configure(&mut sim, &mut set)
     };
@@ -620,7 +628,6 @@ fn run(world: &mut World) {
     let tick_start = world.resource::<Doorways3>().elapsed;
     let mut remaining = dt;
     let mut duration = dt;
-    let mut aggregate = crate::contacts::MappedPairs::default();
     let (previous, previous_triggers) = {
         let mut doors = world.resource_mut::<Doorways3>();
         (
@@ -631,6 +638,7 @@ fn run(world: &mut World) {
     let mut reason = "Physics event budget exhausted: increase the fixed rate";
     let mut prepare = true;
     let mut retry = None;
+    let mut particle_retry = None;
     for step in 0..MAX_STEPS {
         if prepare && link.is_some() {
             if let Err(error) = moving::routes(world, &mut ctx) {
@@ -641,10 +649,12 @@ fn run(world: &mut World) {
         }
         let start = Checkpoint::begin(world, &mut ctx);
         let clock = tick_start + f64::from(elapsed);
+        // Partition the tick first. A looser bound on the opening's curvature
+        // must not change the cloth cadence in an otherwise identical world.
+        duration = cloth.interval(duration);
         if let Some(link) = link {
             duration = interval(link, clock, duration);
         }
-        duration = cloth.interval(duration);
         if let Err(error) = cloth.admit(world, &start.bodies, &start.colliders) {
             start.finish(world, &mut ctx, false);
             reason = error;
@@ -709,6 +719,7 @@ fn run(world: &mut World) {
         }
         let doors = world.resource::<Doorways3>();
         let (simulation, _, _, end) = ctx.single(world).unwrap();
+        let mut material_cut = None;
         let result = (|| {
             let mut events = if link.is_some() {
                 let mut events = scan(world, &start, end, duration, gravity, elapsed, dt)?;
@@ -725,15 +736,17 @@ fn run(world: &mut World) {
             } else {
                 Events::default()
             };
-            if let Some(f) = cloth.verify(
+            if let Some(cut) = cloth.verify(
                 &start.bodies,
                 &start.colliders,
                 end,
                 doors,
                 duration,
                 gravity,
-            )? {
-                events.shorten(f);
+            )? && events.limit.is_none_or(|older| cut.fraction < older)
+            {
+                material_cut = cut.crossing;
+                events.shorten(cut.fraction);
             }
             // An earlier physical hit can prevent an unsupported transfer altogether.
             if let Some((at, reason)) = events.denied
@@ -759,7 +772,16 @@ fn run(world: &mut World) {
                 .impact
                 .zip(retry)
                 .is_some_and(|(impact, (prior, used))| impact.stalled(prior, used));
-            let f = if stalled { f.min(0.5) } else { f };
+            // Compare seconds left after the same crossing. Fractions close
+            // to one can mean the time estimate is converging rapidly.
+            let next = material_cut.map(|id| (id, duration * (1. - f)));
+            let slow = next
+                .zip(particle_retry)
+                .is_some_and(|((id, tail), (other, prior))| {
+                    id == other && f > 0.75 && tail >= 0.5 * prior
+                });
+            let f = if stalled || slow { f.min(0.5) } else { f };
+            particle_retry = next;
             retry = events.impact.map(|impact| (impact, f));
             let shorter = duration * f;
             if !(0. < shorter && shorter < duration && elapsed + shorter > elapsed) {
@@ -790,13 +812,21 @@ fn run(world: &mut World) {
             world.resource_mut::<Doorways3>().contact_work += work;
         }
         let (simulation, _, _, set) = ctx.single(world).unwrap();
-        cloth.accepted(
+        let mut hits = cloth.accepted(
             elapsed,
             slice,
             &start.bodies,
             set,
             &start.colliders,
             simulation,
+        );
+        reports::capture(
+            world,
+            &start.bodies,
+            set,
+            &start.colliders,
+            simulation,
+            &mut hits,
         );
         start.finish(world, &mut ctx, true);
         world.resource_scope(|world, mut doors: Mut<Doorways3>| {
@@ -817,7 +847,10 @@ fn run(world: &mut World) {
                 }
             }
             #[cfg(test)]
-            doors.accepted_intervals.push(duration);
+            {
+                doors.accepted_intervals.push(duration);
+                doors.last_accepted_trial = step + 1;
+            }
             let time = (elapsed + duration) / dt;
             if link.is_some() && time < 1. {
                 // Only accepted poses can bend a rendered trajectory. Receipts own the cut itself.
@@ -872,15 +905,7 @@ fn run(world: &mut World) {
             doors
                 .contacts
                 .readback(&joints.impulse_joints, &bodies.bodies);
-            let doors = &mut *doors;
-            for ((a, b), mut hit) in doors.contacts.current.drain() {
-                let total = doors.impulses.entry((a.min(b), a.max(b))).or_default();
-                *total += hit.impulse;
-                hit.impulse = *total;
-                // Keep the impact witness when subsequent unloaded rows turn or separate.
-                let first = aggregate.entry((a, b)).or_insert(hit);
-                first.impulse = *total;
-            }
+            doors.accept_contacts(world.resource::<Messages<rp::CollisionEvent>>(), hits);
         });
         events
             .transfers
@@ -914,33 +939,20 @@ fn run(world: &mut World) {
         duration = remaining;
         prepare = true;
         retry = None;
+        particle_retry = None;
     }
     cloth.publish(world, (elapsed / dt).min(1.));
     *world.resource_mut::<TimestepMode>() = saved;
-    ctx.single_mut(world).unwrap().0.integration_parameters = original;
-    ctx.single_mut(world)
-        .unwrap()
-        .3
-        .bodies
-        .set_exact_angular_integration(original_rotation);
-    // A local start and the end of a mapped row are one logical contact.
-    let (sim, shapes, _, _) = ctx.single(world).unwrap();
-    aggregate.retain(|&(a, b), _| {
-        let handle = |e| shapes.entity2collider().get(&e).copied();
-        !handle(a).zip(handle(b)).is_some_and(|(a, b)| {
-            sim.narrow_phase
-                .contact_pair(a, b)
-                .is_some_and(|pair| pair.has_any_active_contact())
-        })
-    });
+    let (mut sim, _, _, mut set) = ctx.single_mut(world).unwrap();
+    sim.integration_parameters = original;
+    set.bodies.set_exact_angular_integration(original_rotation);
+    set.soft_bodies.set_preload_elements(original_preload);
     let mut doors = world.resource_mut::<Doorways3>();
     let doors = &mut *doors;
     doors
         .samples
         .retain(|entity, _| doors.receipts.contains_key(entity));
-    doors.contacts.current = aggregate;
-    doors.contacts.previous = previous;
-    doors.previous_triggers = previous_triggers;
+    doors.finish_contacts(previous, previous_triggers);
     if let Err(error) = moving::routes(world, &mut ctx) {
         stop(world, error);
     } else if remaining > f32::EPSILON * dt {

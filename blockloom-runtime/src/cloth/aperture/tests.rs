@@ -76,7 +76,7 @@ fn moving(a: [Vec3; 3], motion: PortalMotion, time: f64, dt: f32, margin: f32) -
 }
 
 fn crossed(outcome: Outcome, expected: f32) {
-    let Outcome::Cross(t) = outcome else {
+    let Outcome::Cross(t, _) = outcome else {
         panic!("{outcome:?}")
     };
     assert!((t - expected).abs() < 2e-6, "{t} vs {expected}");
@@ -138,6 +138,23 @@ fn split_first_particle_once_even_at_an_exact_seam() {
         fixed(flat(0.5, -PLANE_EPSILON * 0.5), b, 0.1),
         Outcome::Clear
     );
+}
+
+#[test]
+fn a_near_endpoint_particle_cannot_hide_a_later_jamb_hit() {
+    let a = flat(1.2, -0.125);
+    let mut b = flat(1.2, 1.2e-7);
+    b[0].z = 0.;
+    // The two central nodes change chart just before the outside node hits.
+    blocked(fixed(a, b, 0.), 1.);
+    let inside = flat(0.5, -0.125);
+    let last = flat(0.5, 1.2e-7);
+    assert_eq!(fixed(inside, last, 0.), Outcome::Cross(1., 0));
+    // A fast motion can still have measurable travel within one f32 time ulp.
+    let Outcome::Cross(t, _) = fixed(flat(0.5, -40.), flat(0.5, 1e-6), 0.) else {
+        panic!()
+    };
+    assert!(t < 1. && f64::from(t) <= 40. / (40. + 1e-6));
 }
 
 #[test]

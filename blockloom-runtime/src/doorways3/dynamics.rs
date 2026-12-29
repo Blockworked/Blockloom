@@ -271,6 +271,7 @@ impl Scratch {
 }
 
 struct ContactPair {
+    continuous: bool,
     motion: Option<MappedMotion>,
     bodies: [ImpactBody; 2],
     door: Doorway3,
@@ -299,7 +300,7 @@ impl ContactPair {
             max_correction: self.cap,
             impact_time: self.impact_time,
             points: default(),
-            gaps: self.motion.map(|_| [0.; 4]),
+            gaps: self.continuous.then_some([0.; 4]),
             len: 0,
         };
         let points = &mut poly.points;
@@ -497,7 +498,7 @@ pub fn solve(
             let pose_a = pose(ca);
             let source_b = pose(cb);
             let pose_b = Pose::from_parts(
-                if link.motion.is_some() {
+                if link.continuous {
                     link.contact_point(Side::B, source_b.translation)
                 } else {
                     map_point(to_a, source_b.translation)
@@ -582,6 +583,7 @@ pub fn solve(
                 ..default()
             };
             let contact = ContactPair {
+                continuous: link.continuous,
                 motion,
                 bodies: [first.at(pose_a), second.at(pose_b)],
                 door: link.door,

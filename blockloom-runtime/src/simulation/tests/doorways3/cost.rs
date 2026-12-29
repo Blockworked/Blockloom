@@ -237,6 +237,18 @@ fn doorway_3d_pair_cost() {
 }
 
 /// Full fixed ticks. Reverse the velocity after each crossing to exercise both directions.
+fn measure_physics(app: &mut App) {
+    app.init_resource::<Interval>().add_systems(
+        FixedUpdate,
+        (
+            start_step
+                .after(crate::world::SimulationSet)
+                .before(crate::doorways3::sync),
+            end_step.after(rp::PhysicsSet::Writeback),
+        ),
+    );
+}
+
 #[test]
 #[ignore = "timing probe, run alone with --ignored --nocapture"]
 fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
@@ -276,17 +288,30 @@ fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
             ));
             let mut app = run(project);
             let owner = id(&app, "probe");
+            measure_physics(&mut app);
             let mut samples = Vec::new();
+            let mut physics = Vec::new();
+            let (mut segments, mut retries) = (0, 0);
             for i in 0..544 {
                 let velocity = if i % 2 == 0 { Vec3::X } else { -forward };
                 launch(&mut app, "probe", velocity * 3.);
                 let start = Instant::now();
                 app.update();
                 let cost = start.elapsed().as_secs_f64() * 1e6;
+                let elapsed = app
+                    .world_mut()
+                    .resource_mut::<Interval>()
+                    .sample
+                    .take()
+                    .unwrap();
+                let doors = app.world().resource::<crate::doorways3::Doorways3>();
                 if i >= 32 {
                     samples.push(cost);
+                    physics.push(elapsed);
+                    let accepted = doors.accepted_intervals.len();
+                    segments = segments.max(accepted);
+                    retries = retries.max(doors.last_accepted_trial - accepted);
                 }
-                let doors = app.world().resource::<crate::doorways3::Doorways3>();
                 assert_eq!(doors.stopped, None, "tick {i}");
                 assert_eq!(doors.receipts.contains_key(&owner), continuous, "tick {i}");
                 if i % 2 == 1 {
@@ -294,11 +319,16 @@ fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
                     assert!(at.distance(-0.025 * Vec3::X) < 0.001, "tick {i}: {at:?}");
                 }
             }
-            samples.sort_by(f64::total_cmp);
-            eprintln!(
-                "{lane}, {count} boxes, 512 headless ticks in us, p50 {:.1} p95 {:.1} p99 {:.1} peak {:.1}",
-                samples[255], samples[486], samples[506], samples[511]
-            );
+            for (kind, values) in [
+                ("physics steps", &mut physics),
+                ("whole ticks", &mut samples),
+            ] {
+                values.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{lane}, {count} boxes, 512 {kind} in us, p50 {:.1} p95 {:.1} p99 {:.1} peak {:.1}, up to {segments} accepted intervals and {retries} retries",
+                    values[255], values[486], values[506], values[511]
+                );
+            }
         }
     }
 }

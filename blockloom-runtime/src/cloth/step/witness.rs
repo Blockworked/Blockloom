@@ -1,32 +1,11 @@
 //! Gameplay reads a material point on an accepted interval, including its point velocity.
 use super::*;
-use bevy::platform::collections::HashMap;
+use crate::contacts::MappedPairs;
 use bevy_rapier3d::rapier::{
     dynamics::{SoftBody, SoftMeshFrame},
     geometry::ContactPair,
 };
 use blockloom_core::physics::{ContactPayload, ContactPoint, doorway3::Frame3};
-
-#[derive(Default)]
-pub(crate) struct Witnesses(HashMap<(Entity, Entity), ContactPayload>);
-
-impl Witnesses {
-    pub(crate) fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    pub(crate) fn get(&self, a: Entity, b: Entity) -> Option<ContactPayload> {
-        if self.0.is_empty() {
-            return None;
-        }
-        if let Some(event) = self.0.get(&(a, b)) {
-            return Some(event.clone());
-        }
-        let mut event = self.0.get(&(b, a))?.clone();
-        event.reverse();
-        Some(event)
-    }
-}
 
 struct Material<'a> {
     body: &'a SoftBody,
@@ -155,13 +134,14 @@ fn payload(normal: Vec3, separation: f32, at: Vec3, v: Vec3) -> ContactPayload {
 
 impl Tick {
     pub(super) fn capture(
-        &mut self,
+        &self,
         time: f64,
         start: &Bodies,
         end: &Bodies,
         shapes: &Shapes,
         simulation: &rp::RapierContextSimulation,
-    ) {
+    ) -> MappedPairs {
+        let mut witnesses = MappedPairs::default();
         let material = |h: ColliderHandle| {
             let sheet = self
                 .sheets
@@ -200,7 +180,7 @@ impl Tick {
                     else {
                         continue;
                     };
-                    if self.witnesses.0.contains_key(&(x, y)) {
+                    if witnesses.contains_key(&(x, y)) {
                         continue;
                     }
                     let Some(a) = material(left) else {
@@ -239,9 +219,10 @@ impl Tick {
                         event.other_frame_3d = Some(Box::new(home));
                         event.reverse();
                     }
-                    self.witnesses.0.insert((x, y), event);
+                    witnesses.insert((x, y), event);
                 }
             }
         }
+        witnesses
     }
 }

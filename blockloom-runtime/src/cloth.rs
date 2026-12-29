@@ -15,7 +15,7 @@ use blockloom_core::physics::doorway::Side;
 use blockloom_core::project::Actor;
 pub(crate) use portal::Chart;
 use std::sync::Arc;
-pub(crate) use step::{Admission, Slice, Tick, Witnesses};
+pub(crate) use step::{Admission, Slice, Tick};
 
 #[derive(Component)]
 pub(crate) struct Surface {
@@ -153,12 +153,11 @@ pub(crate) fn spawn(commands: &mut Commands, actor: &Actor) -> Option<Entity> {
 fn build(spec: &DeformableSurface, dynamic: bool) -> rp::SoftBody {
     let [columns, rows] = spec.grid;
     let [w, h] = spec.size;
-    let dx = w / (columns - 1) as f32;
-    let dy = h / (rows - 1) as f32;
-    let pitch = (0.95 / 9.) / dx.min(dy);
+    let [dx, dy] = spec.spacing();
+    let frequency = spec.edge_frequency();
     let material = SoftBodyMaterial {
-        edge_softness: SpringCoefficients::new(120. * pitch, 1.),
-        bend_softness: SpringCoefficients::new(30. * pitch, 1.),
+        edge_softness: SpringCoefficients::new(frequency, 1.),
+        bend_softness: SpringCoefficients::new(frequency * 0.25, 1.),
         ..default()
     };
     rp::SoftBody::cloth(

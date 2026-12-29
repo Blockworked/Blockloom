@@ -1000,55 +1000,16 @@ pub fn track_contacts(
             disabled: disabled.contains(entity),
         })
     };
-    let mut seen: Vec<_> = messages
-        .read()
-        .map(|message| match message {
-            rp::CollisionEvent::Started(a, b, flags) => crate::contacts::Seen {
-                a: *a,
-                b: *b,
-                started: true,
-                sensor: flags
-                    .contains(bevy_rapier3d::rapier::geometry::CollisionEventFlags::SENSOR),
-                removed: false,
-            },
-            rp::CollisionEvent::Stopped(a, b, flags) => crate::contacts::Seen {
-                a: *a,
-                b: *b,
-                started: false,
-                sensor: flags
-                    .contains(bevy_rapier3d::rapier::geometry::CollisionEventFlags::SENSOR),
-                removed: flags
-                    .contains(bevy_rapier3d::rapier::geometry::CollisionEventFlags::REMOVED),
-            },
-        })
-        .collect();
-    crate::contacts::merge_handovers(
-        &mut seen,
-        source,
-        doors
-            .as_ref()
-            .map(|d| (&d.contacts.current, &d.contacts.previous)),
-        doors.as_ref().map(|d| (&d.triggers, &d.previous_triggers)),
-        |e| disabled.contains(e),
-    );
+    let seen = crate::doorways3::contact_reports(doors.as_deref(), &mut messages, source, |e| {
+        disabled.contains(e)
+    });
     let rapier = context.single().ok();
-    let material = |a: Entity, b: Entity| {
-        let d = doors.as_ref()?;
-        let mut hit = d.material.get(a, b)?;
-        let (a, b) = (source(a), source(b));
-        hit.impulse = d
-            .impulses
-            .get(&(a.min(b), a.max(b)))
-            .copied()
-            .unwrap_or_default();
-        Some(hit)
-    };
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
         if let Some(hit) = pair
             .collider1()
             .zip(pair.collider2())
-            .and_then(|(a, b)| material(a, b))
+            .and_then(|(a, b)| doors.as_ref()?.impact(None, a, b, source))
         {
             *out = hit;
             return;
@@ -1108,25 +1069,28 @@ pub fn track_contacts(
             }
         }
     };
-    let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
-        if let Some(hit) = material(a, b) {
-            return Some(hit);
-        }
-        if let Some(hit) = doors.as_ref().and_then(|d| d.contacts.get(a, b)) {
-            return Some(hit);
-        }
-        let rapier = rapier.as_ref()?;
-        let pair = rapier
-            .simulation
-            .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
-        let swapped = pair.collider1() != Some(a);
-        let mut out = blockloom_core::physics::ContactPayload::default();
-        read(&pair, &mut out);
-        if swapped {
-            out.reverse();
-        }
-        Some(out)
-    };
+    let payload =
+        |event: &crate::contacts::Seen| -> Option<blockloom_core::physics::ContactPayload> {
+            let (a, b) = (event.a, event.b);
+            if let Some(hit) = doors
+                .as_ref()
+                .and_then(|d| d.impact(Some(event.interval), a, b, source))
+            {
+                return Some(hit);
+            }
+            let rapier = rapier.as_ref()?;
+            let pair =
+                rapier
+                    .simulation
+                    .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
+            let swapped = pair.collider1() != Some(a);
+            let mut out = blockloom_core::physics::ContactPayload::default();
+            read(&pair, &mut out);
+            if swapped {
+                out.reverse();
+            }
+            Some(out)
+        };
     let still = |body: Option<Entity>| {
         body.and_then(|entity| bodies.get(entity).ok())
             .is_none_or(|(body, sleeping)| {

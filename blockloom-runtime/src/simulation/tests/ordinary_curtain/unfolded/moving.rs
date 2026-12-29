@@ -2,6 +2,8 @@
 use super::*;
 use blockloom_core::tilemap::PortalMotion;
 
+mod tilted;
+
 pub(super) fn moving(project: &mut Project, motion: PortalMotion) {
     let hall = project.actor_mut("hall").unwrap();
     let mut room = hall.components.room().unwrap().clone();

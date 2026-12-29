@@ -127,14 +127,11 @@ fn lift(link: Link, k: usize, mut path: NonlinearRigidMotion) -> NonlinearRigidM
     }
     let map = as_pose(link.door.map(Side::B));
     let start = path.start;
-    path.start = if link.motion.is_some() {
-        Pose::from_parts(
-            link.contact_point(Side::B, start.translation),
-            map.rotation * start.rotation,
-        )
-    } else {
-        map * start
-    };
+    // Use the same lip-relative subtraction as the contact manifold.
+    path.start = Pose::from_parts(
+        link.contact_point(Side::B, start.translation),
+        (map.rotation * start.rotation).normalize(),
+    );
     path.linvel = map.rotation * path.linvel;
     path.angvel = map.rotation * path.angvel;
     path

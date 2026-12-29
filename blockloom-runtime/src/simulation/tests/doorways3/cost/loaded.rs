@@ -33,15 +33,7 @@ fn scene(count: usize, mapped: bool) -> (App, Quat, Vec<(String, String)>) {
         pairs.push((a, b));
     }
     let mut app = oblique::impact(project);
-    app.init_resource::<Interval>().add_systems(
-        FixedUpdate,
-        (
-            start_step
-                .after(crate::world::SimulationSet)
-                .before(crate::doorways3::sync),
-            end_step.after(rp::PhysicsSet::Writeback),
-        ),
-    );
+    measure_physics(&mut app);
     (app, frame.rotation, pairs)
 }
 

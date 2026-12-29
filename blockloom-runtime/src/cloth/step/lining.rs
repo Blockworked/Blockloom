@@ -93,7 +93,6 @@ impl Tick {
                     Outcome::Hit(_) | Outcome::Refine(_) if pad > curve::RESOLUTION => {
                         fraction = fraction.min(0.9 * (curve::RESOLUTION / pad).sqrt());
                     }
-                    Outcome::Hit(f) if f >= 1. - 2e-6 => {}
                     Outcome::Hit(f) | Outcome::Refine(f) => fraction = fraction.min(f),
                     Outcome::Touching => {
                         if let Some(allow) = admission.as_deref_mut() {

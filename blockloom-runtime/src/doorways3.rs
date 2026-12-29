@@ -3,6 +3,8 @@ pub(crate) mod camera;
 mod draw;
 mod dynamics;
 mod queries;
+mod reports;
+pub(crate) use reports::read as contact_reports;
 pub(crate) mod sweep;
 mod timeline;
 use crate::doorways::DoorProxy;
@@ -264,14 +266,16 @@ pub struct Doorways3 {
     pub(crate) segment_dt: Option<f32>,
     #[cfg(test)]
     pub(crate) accepted_intervals: Vec<f32>,
+    #[cfg(test)]
+    pub(crate) last_accepted_trial: usize,
     epoch: Option<u64>,
     pending_refresh: bool,
     pub(crate) stopped: Option<&'static str>,
     links_changed: bool,
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
+    intervals: reports::Samples,
     pub(crate) impulses: HashMap<(Entity, Entity), f32>,
-    pub(crate) material: crate::cloth::Witnesses,
     pub(crate) admission: crate::cloth::Admission,
     pub triggers: crate::contacts::TriggerPairs,
     pub previous_triggers: crate::contacts::TriggerPairs,
@@ -476,6 +480,14 @@ impl Doorways3 {
         let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
         let (a, b) = (ctx.collider1(), ctx.collider2());
         let (scenery, second, active) = match (span(ctx.rigid_body1()), span(ctx.rigid_body2())) {
+            // Both trajectories are swept by the event clock. A speculative local
+            // impulse would change the motion before either body reaches the gap.
+            (Some((i, _)), Some((j, _))) if i == j && self.rooms.links[i].continuous => {
+                if let Some(points) = ctx.solver_contacts_mut() {
+                    points.retain(|p| p.dist <= timeline::CONTACT_TOLERANCE);
+                }
+                return;
+            }
             (Some(s), _)
                 if !ctx
                     .raw
@@ -611,10 +623,13 @@ pub fn sync(
     doors.receipts.clear();
     doors.samples.clear();
     #[cfg(test)]
-    doors.accepted_intervals.clear();
+    {
+        doors.accepted_intervals.clear();
+        doors.last_accepted_trial = 0;
+    }
     doors.joint_impulses.clear();
     doors.impulses.clear();
-    doors.material.clear();
+    doors.intervals.clear();
     let has_sensors = !sensors.is_empty();
     if moving || doors.links_changed || doors.had_sensors != has_sensors {
         doors.scenery.clear();
