@@ -54,6 +54,7 @@ mod adapter_check;
 pub(crate) mod coedit;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
+pub(crate) mod layout;
 pub(crate) mod materials;
 pub(crate) mod physics;
 pub(crate) mod plugins;
@@ -136,6 +137,7 @@ fn save_open(s: &mut AppState) -> Result<(), String> {
 /// Commits a document just read off disk: undoable like any edit, but
 /// nothing about it is owed to the disk.
 fn loaded_from_disk(s: &mut AppState) {
+    s.layout.clear();
     commit(s);
     if let Some(open) = &mut s.open {
         open.tracker.unsaved = Default::default();
@@ -525,6 +527,7 @@ pub(crate) fn open_project(
     let dir = std::path::PathBuf::from(path);
     // Reopening the open project reads its folder, so owed edits go first.
     flush_save(&mut *lock(state)?);
+    layout::recover(&dir, &lock(state)?.session_id)?;
     if let Some(why) = blockloom_core::hub::conflict(&dir) {
         if !other_editor {
             return Err(format!("{WRONG_EDITOR} {why}"));
@@ -1335,6 +1338,7 @@ pub(crate) fn take_over_lock(state: &SharedState, app: &AppHandle) -> Result<Loc
     let dir = project_dir(&s)?;
     let info = owner_lock(&s.session_id);
     sync::write_lock(&dir, &info)?;
+    s.layout.clear();
     if let Some(open) = s.open.as_mut() {
         open.owns_lock = true;
         open.attached = false;
@@ -1360,6 +1364,7 @@ fn close_open_project(s: &mut AppState, save: bool) -> Result<(), String> {
             "{SAVE_FAILED} Couldn't save \"{name}\" to {folder}: {e}"
         ));
     }
+    s.layout.clear();
     s.interface_design = None;
     s.interface_layout = None;
     if let Some(open) = &s.open
@@ -7667,10 +7672,15 @@ pub(crate) fn redo(state: &SharedState, app: &AppHandle) -> Result<(), String> {
 
 fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), String> {
     let mut s = lock(state)?;
+    let revision = layout::history_step(&s, back)?;
     let Some(open) = s.open.as_mut() else {
         return Ok(());
     };
     if open.tracker.step(&mut open.project, back) {
+        if let Some(revision) = revision {
+            open.revision.store(revision, Ordering::SeqCst);
+            open.tracker.unsaved = Default::default();
+        }
         blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);
         s.invalid_field_buffers.clear();
         auto_save(&mut s);

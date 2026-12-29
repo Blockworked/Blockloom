@@ -24,6 +24,7 @@ const IGNORE: &str = "\
 /.blockloom/revision.json
 /.blockloom/hub.json
 /.blockloom/focus.json
+/.blockloom/layout.json
 /.blockloom/build/
 /.blockloom/ide/
 /.blockloom/runtime/
@@ -318,6 +319,7 @@ fn reload(s: &mut AppState, app: &AppHandle, dir: &Path) -> Result<(), String> {
         true,
         false,
     ));
+    s.layout.clear();
     s.publisher.reset();
     super::sync_ide(dir);
     super::emit(app, s);

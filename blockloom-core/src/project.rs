@@ -3156,7 +3156,7 @@ const DEFAULT_IMPORT_LIMITS: ImportLimits = ImportLimits {
 
 /// Project paths that are machine-local or rebuildable, never copied on import
 /// or into an export archive.
-const IMPORT_EXCLUDED: [&str; 12] = [
+const IMPORT_EXCLUDED: [&str; 13] = [
     ".git",
     ".svn",
     ".blockloom/runtime",
@@ -3169,6 +3169,7 @@ const IMPORT_EXCLUDED: [&str; 12] = [
     ".blockloom/revision.json",
     ".blockloom/hub.json",
     ".blockloom/focus.json",
+    ".blockloom/layout.json",
 ];
 
 fn is_import_excluded(relative: &str) -> bool {
@@ -5102,6 +5103,7 @@ mod tests {
             (".blockloom/revision.json", b"revision".as_slice()),
             (".blockloom/hub.json", b"hub".as_slice()),
             (".blockloom/focus.json", b"focus".as_slice()),
+            (".blockloom/layout.json", b"layout".as_slice()),
             (".project.blockloom.1-0.blockloom-tmp", b"tmp".as_slice()),
         ] {
             let path = source.join(relative);
@@ -5147,6 +5149,7 @@ mod tests {
             ".blockloom/revision.json",
             ".blockloom/hub.json",
             ".blockloom/focus.json",
+            ".blockloom/layout.json",
             ".project.blockloom.1-0.blockloom-tmp",
         ] {
             assert!(!dir.join(skipped).exists(), "{skipped}");

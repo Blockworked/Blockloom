@@ -17,11 +17,26 @@ use std::collections::BTreeSet;
 /// one session into one step.
 #[derive(Default)]
 pub(crate) struct History {
-    undo: Vec<Change>,
-    redo: Vec<Change>,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
     session: Option<EditSession>,
     /// An open batch: every recorded change joins one step.
     group: Option<Group>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    change: Change,
+    layout: Option<Box<crate::commands::layout::Inverse>>,
+}
+
+impl From<Change> for Entry {
+    fn from(change: Change) -> Self {
+        Self {
+            change,
+            layout: None,
+        }
+    }
 }
 
 /// A batch of edits that undo as one step.
@@ -31,11 +46,29 @@ struct Group {
     recorded: bool,
     /// What a rollback puts back: the redo steps the batch cleared and the
     /// oldest undo step it pushed past the limit.
-    redo: Vec<Change>,
-    evicted: Option<Change>,
+    redo: Vec<Entry>,
+    evicted: Option<Entry>,
 }
 
 impl History {
+    pub(crate) fn link_layout(&mut self, inverse: crate::commands::layout::Inverse) {
+        // The layout can advance a pin without changing the room actors.
+        if self.undo.is_empty() {
+            self.record(Change::default(), None);
+        }
+        if let Some(entry) = self.undo.last_mut() {
+            entry.layout = Some(Box::new(inverse));
+        }
+    }
+
+    pub(crate) fn layout_step(
+        &self,
+        back: bool,
+    ) -> Option<(&Change, &crate::commands::layout::Inverse)> {
+        let entry = if back { &self.undo } else { &self.redo }.last()?;
+        Some((&entry.change, entry.layout.as_deref()?))
+    }
+
     pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -56,13 +89,13 @@ impl History {
             self.session = None;
             if group.recorded {
                 let top = self.undo.pop().expect("a recorded batch has a step");
-                self.undo.push(top.then(change));
+                self.undo.push(top.change.then(change).into());
             } else {
                 group.redo = std::mem::take(&mut self.redo);
                 if self.undo.len() >= crate::state::UNDO_STACK_LIMIT {
                     group.evicted = Some(self.undo.remove(0));
                 }
-                self.undo.push(change);
+                self.undo.push(change.into());
                 group.recorded = true;
             }
             return;
@@ -70,13 +103,13 @@ impl History {
         let joins = session.is_some() && self.session == session;
         self.redo.clear();
         match self.undo.pop() {
-            Some(top) if joins => self.undo.push(top.then(change)),
+            Some(top) if joins => self.undo.push(top.change.then(change).into()),
             top => {
                 self.undo.extend(top);
                 if self.undo.len() >= crate::state::UNDO_STACK_LIMIT {
                     self.undo.remove(0);
                 }
-                self.undo.push(change);
+                self.undo.push(change.into());
             }
         }
         self.session = session;
@@ -140,6 +173,8 @@ impl Unpublished {
 /// The committed copy and everything that keys off it.
 #[derive(Default)]
 pub(crate) struct Tracker {
+    /// Advances on edits and history movement, including undo to identical bytes.
+    pub(crate) generation: u64,
     /// The document as of the last commit. `None` until the first one,
     /// which then counts as changing everything.
     shadow: Option<Project>,
@@ -181,6 +216,7 @@ impl Tracker {
     /// Takes `project` as committed without recording anything: what a
     /// fresh open or a load from disk does.
     pub(crate) fn reset(&mut self, project: &Project) {
+        self.generation = self.generation.wrapping_add(1);
         self.shadow = Some(project.clone());
         self.mark = None;
         self.history.clear();
@@ -197,6 +233,10 @@ impl Tracker {
     pub(crate) fn checkpoint(&mut self, project: &Project, session: Option<EditSession>) {
         self.commit(project);
         self.mark = Some(session);
+    }
+
+    pub(crate) fn in_group(&self) -> bool {
+        self.history.group.is_some()
     }
 
     /// Opens a batch: undoable edits from here to [`end_group`](Self::end_group)
@@ -222,8 +262,8 @@ impl Tracker {
         if !group.recorded {
             return Some(false);
         }
-        let change = self.history.undo.pop()?;
-        change.apply(project, false);
+        let entry = self.history.undo.pop()?;
+        entry.change.apply(project, false);
         if let Some(oldest) = group.evicted {
             self.history.undo.insert(0, oldest);
         }
@@ -253,6 +293,7 @@ impl Tracker {
         if change.is_empty() {
             return None;
         }
+        self.generation = self.generation.wrapping_add(1);
         change.apply(shadow, true);
         self.unsaved.add(&change);
         self.unpublished.add(&change);
@@ -288,11 +329,11 @@ impl Tracker {
         } else {
             (&mut self.history.redo, &mut self.history.undo)
         };
-        let Some(change) = from.pop() else {
+        let Some(entry) = from.pop() else {
             return false;
         };
-        change.apply(project, !back);
-        to.push(change);
+        entry.change.apply(project, !back);
+        to.push(entry);
         self.history.session = None;
         // A step mid-batch would fold later edits into an older step.
         self.history.group = None;
@@ -304,6 +345,7 @@ impl Tracker {
     /// Files, the frontend and the world catch up with a `project` that
     /// history already moved.
     fn follow(&mut self, project: &Project) {
+        self.generation = self.generation.wrapping_add(1);
         let shadow_change = self
             .shadow
             .as_ref()

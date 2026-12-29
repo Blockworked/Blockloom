@@ -85,6 +85,16 @@ impl Backend {
                     arg(&args, "path")?,
                 )?);
             }
+            "layout_status" => return commands::layout::status(&self.state, args),
+            "layout_analyze" => return commands::layout::analyze(&self.state, args),
+            "layout_preview" => return commands::layout::preview(&self.state, args),
+            "layout_cancel" => return commands::layout::cancel(&self.state, args),
+            "layout_apply" => {
+                if self.builds.running()? || self.runtime_builds.running()? {
+                    return Err("Build in progress: wait before opening a layout copy".into());
+                }
+                return commands::layout::apply(&self.state, &self.app, args);
+            }
             "project_git" => {
                 if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
                     && (self.builds.running()? || self.runtime_builds.running()?)

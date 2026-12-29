@@ -137,6 +137,95 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "layout-status",
+        cmd: "layout_status",
+        aliases: &["layout_status"],
+        summary: "Read the next editable room layout specification and source revision. Start from Projects for a new game.",
+        args: &[ArgSpec {
+            name: "expectedProject",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "layout-analyze",
+        cmd: "layout_analyze",
+        aliases: &["layout_analyze"],
+        summary: "Check the open layout against its actual actors, prefab sources, routes and game rules. No edits.",
+        args: &[ArgSpec {
+            name: "expectedProject",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "layout-preview",
+        cmd: "layout_preview",
+        aliases: &["layout_preview"],
+        summary: "Review a new project or a regenerated copy. Use the spec from layout-status. Only a verified preview returns a token.",
+        args: &[
+            ArgSpec {
+                name: "requestId",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "spec",
+                ty: "object",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "location",
+                ty: "parent folder",
+                required: false,
+            },
+            ArgSpec {
+                name: "expectedProject",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "expectedRevision",
+                ty: "number",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "layout-cancel",
+        cmd: "layout_cancel",
+        aliases: &["layout_cancel"],
+        summary: "Discard the reviewed token or stop a running request by requestId. No project changes.",
+        args: &[
+            ArgSpec {
+                name: "requestId",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "token",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "layout-apply",
+        cmd: "layout_apply",
+        aliases: &["layout_apply"],
+        summary: "Open the reviewed layout as a new local project. Use the exact token from layout-preview in this session.",
+        args: &[ArgSpec {
+            name: "token",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
         name: "close-project",
         cmd: "close_project",
         aliases: &["close_project"],

@@ -176,6 +176,19 @@ pub fn read_revision(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// Commit a guarded edit under the caller's exclusive owner lock.
+pub fn advance_revision(dir: &Path, previous: u64) -> Result<u64, String> {
+    if read_revision(dir) != previous {
+        return Err("The saved revision changed: reopen the project".into());
+    }
+    let revision = previous
+        .checked_add(1)
+        .ok_or("Project revision exhausted: make a new copy")?;
+    let bytes = serde_json::to_vec(&RevisionFile { revision }).map_err(|e| e.to_string())?;
+    crate::files::write_atomic(&revision_path(dir), bytes)?;
+    Ok(revision)
+}
+
 /// Bumps `dir` to the next revision and answers it. Best-effort: when the
 /// file cannot be written the save it rode with still counts, so the next
 /// save retries from the same base.
@@ -274,6 +287,19 @@ mod tests {
         assert!(refresh_heartbeat(&dir, "s1", "test"));
         assert!(lock_is_live(&read_lock(&dir).unwrap()));
         assert!(!refresh_heartbeat(&dir, "s2", "test"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guarded_saves_do_not_acknowledge_a_stale_or_failed_revision() {
+        let dir = temp_dir("guarded");
+        assert_eq!(advance_revision(&dir, 0), Ok(1));
+        assert!(advance_revision(&dir, 0).is_err());
+        assert_eq!(read_revision(&dir), 1);
+        std::fs::remove_file(revision_path(&dir)).unwrap();
+        std::fs::create_dir(revision_path(&dir)).unwrap();
+        assert!(advance_revision(&dir, 0).is_err());
+        assert_eq!(read_revision(&dir), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

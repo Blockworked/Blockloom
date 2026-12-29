@@ -578,3 +578,27 @@ destructive project commands stay outside the tool catalog.
 The earlier collectible preview dialog and offline Codex probe are gone.
 `blockloom-core/src/agent.rs` remains the shared staged collectible recipe for
 the web Studio connected-agent experiment.
+
+## Room layout
+
+Projects and Tools use the same Rules, Rooms and Review panel as the
+`layout_status`, `layout_analyze`, `layout_preview`, `layout_cancel` and
+`layout_apply` dispatch commands. The worker checks a detached copy. The
+preview binds the proposed bytes and destination to the current editor,
+project, source inventory, generation and saved revision. Editing the draft
+or closing the dialog discards its token. Apply rechecks the owner and
+snapshot. An old token cannot accept a later preview.
+
+The backend stages one local project on the destination filesystem and
+reopens the checked scene before publishing it to a new folder. Regeneration
+keeps the original and allocates a separate game ID for player saves. The
+copy has a single history step for the layout and its authoring record in
+`.blockloom/layout.json`. Undo retains immutable prefab files for redo.
+The layout history step journals the previous documents under the local
+editor data directory. Its durable revision marks completion. On opening
+the project here after interruption, the editor checks every affected
+file against the journal before restoring an incomplete step. A foreign
+edit or a live owner blocks recovery. Normal undo history remains
+session-local and ordinary saves retain their existing behavior.
+
+See [Room layouts](../room-layouts.md) for scope and reproduction.
