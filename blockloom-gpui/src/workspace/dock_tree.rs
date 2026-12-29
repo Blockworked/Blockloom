@@ -32,11 +32,12 @@ pub(crate) enum PanelId {
     Profiler,
     Git,
     Cutscenes,
+    Living,
     Plugin { key: PanelKey },
 }
 
 impl PanelId {
-    pub(crate) const BUILTINS: [Self; 8] = [
+    pub(crate) const BUILTINS: [Self; 9] = [
         Self::Actors,
         Self::Inspector,
         Self::Assets,
@@ -45,6 +46,7 @@ impl PanelId {
         Self::Profiler,
         Self::Git,
         Self::Cutscenes,
+        Self::Living,
     ];
 
     pub(crate) fn plugin(key: PanelKey) -> Self {
@@ -80,6 +82,7 @@ impl PanelId {
             Self::Profiler => "gauge",
             Self::Git => "git-branch",
             Self::Cutscenes => "video",
+            Self::Living => "sprout",
             Self::Plugin { .. } => "puzzle",
         }
     }
@@ -94,6 +97,7 @@ impl PanelId {
             Self::Profiler => "Profiler",
             Self::Git => "Git",
             Self::Cutscenes => "Cutscenes",
+            Self::Living => "Living world",
             Self::Plugin { .. } => return None,
         })
     }
@@ -107,7 +111,7 @@ impl PanelId {
         match self {
             Self::Actors => (300., 240.),
             Self::Inspector => (300., 240.),
-            Self::Assets | Self::Git | Self::Cutscenes => (760., 420.),
+            Self::Assets | Self::Git | Self::Cutscenes | Self::Living => (760., 420.),
             Self::RunLog | Self::Problems | Self::Profiler => (680., 360.),
             Self::Plugin { .. } => (640., 420.),
         }

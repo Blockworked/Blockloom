@@ -15,6 +15,7 @@ mod devices;
 mod dialogs;
 mod first_script;
 mod interface;
+mod living;
 mod plugins;
 mod problems;
 mod profiler;
@@ -88,6 +89,7 @@ struct Editor {
     run_log: Option<Entity<run_log::RunLog>>,
     profiler: Option<Entity<profiler::Profiler>>,
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
+    living: Option<Entity<living::LivingPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -221,11 +223,13 @@ impl Editor {
                         if std::mem::take(&mut this.dirty.blocks) {
                             this.sync_block_run(cx);
                         }
-                        if std::mem::take(&mut this.dirty.status)
-                            && this.panel_visible_anywhere(&workspace::PanelId::Profiler)
-                            && let Some(panel) = &this.profiler
-                        {
-                            panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
+                        if std::mem::take(&mut this.dirty.status) {
+                            if this.panel_visible_anywhere(&workspace::PanelId::Profiler)
+                                && let Some(panel) = &this.profiler
+                            {
+                                panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
+                            }
+                            this.sync_living_run(cx);
                         }
                         match reply.panel {
                             Some(backend::PanelReply::Loom(token, result)) => {
@@ -348,6 +352,7 @@ impl Editor {
                             this.run_log = None;
                             this.profiler = None;
                             this.cutscenes = None;
+                            this.living = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -357,6 +362,7 @@ impl Editor {
                         }
                         this.refresh_plugin_views(cx);
                         this.sync_cutscenes(cx);
+                        this.sync_living(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -415,6 +421,7 @@ impl Editor {
             run_log: None,
             profiler: None,
             cutscenes: None,
+            living: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -1009,6 +1016,9 @@ impl Render for Editor {
             if let Some(cutscenes) = &self.cutscenes {
                 cutscenes.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(living) = &self.living {
+                living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(problems) = &self.problems {
                 problems.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
             }
@@ -1141,8 +1151,10 @@ impl Render for Editor {
         );
         self.sync_resolved_dock(&layout.dock, window, cx);
         self.show_cutscenes(cx);
-        let watch =
-            self.panel_visible_anywhere(&workspace::PanelId::Profiler) || self.inspecting_blend();
+        self.show_living(cx);
+        let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
+            || self.panel_visible_anywhere(&workspace::PanelId::Living)
+            || self.inspecting_blend();
         if self.watching_metrics != watch {
             self.watching_metrics = watch;
             let _ = self

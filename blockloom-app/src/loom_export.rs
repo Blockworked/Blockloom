@@ -58,7 +58,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         preset("physics-playground", Mode::TwoD)?,
         preset("third-person", Mode::ThreeD)?,
     ];
-    for key in ["android", "icon", "localization", "multiplayer"] {
+    for key in ["android", "icon", "living", "localization", "multiplayer"] {
         if copy[key] != defaults[key] {
             errors.push(format!(
                 "Unsupported {key}: reset it to the starter value for Loom"

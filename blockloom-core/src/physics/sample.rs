@@ -10,9 +10,10 @@ use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
 pub mod lily_pad;
+mod living;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 11] = [
+pub const SAMPLES: [&str; 14] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -24,13 +25,18 @@ pub const SAMPLES: [&str; 11] = [
     "lan-co-op",
     "doorways",
     "lily-pad-launch",
+    "two-villages",
+    "wild-meadows",
+    "thaw-valley",
 ];
 
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
-        "third-person" | "first-person" | "vr-starter" | "vr-co-op" => &[Mode::ThreeD],
-        "platformer" | "top-down" => &[Mode::TwoD],
+        "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages" => {
+            &[Mode::ThreeD]
+        }
+        "platformer" | "top-down" | "wild-meadows" | "thaw-valley" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
 }
@@ -52,6 +58,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "lan-co-op" => super::genres::lan_co_op(name, mode),
         "doorways" => super::genres::doorways(name, mode),
         "lily-pad-launch" => lily_pad::build(name, mode),
+        "two-villages" => living::two_villages(name, mode),
+        "wild-meadows" => living::wild_meadows(name, mode),
+        "thaw-valley" => living::thaw_valley(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")

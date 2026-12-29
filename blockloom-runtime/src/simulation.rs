@@ -95,6 +95,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     crate::encounters::register_simulation(app);
     crate::hearing::register_simulation(app);
     ai::register_simulation(app);
+    crate::living::register_simulation(app);
     atmosphere::register(app);
     crate::lan::register(app);
     app.init_resource::<crate::environment::Environment>();
@@ -466,6 +467,7 @@ pub(crate) fn headless_server(
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / rate,
     )));
+    app.init_resource::<crate::living::MachineClock>();
     add_simulation(&mut app, mode, engine);
     // Dedicated and integrated hosts both own pause and interface state.
     app.add_systems(

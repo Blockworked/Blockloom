@@ -107,7 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "create-project",
         cmd: "create_project",
         aliases: &["create_project"],
-        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D. Lily Pad Launch is a two-scene game.",
+        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D. Lily Pad Launch is a two-scene game. Two villages, 3D: named people farm, forge and trade in a living world that goes on in another scene and while the game is closed. Wild meadows, 2D: grass, rabbits and foxes with no player at all. Thaw valley, 2D: snow melts into a river that two fields share, with a dam to work.",
         args: &[
             ArgSpec {
                 name: "name",
@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley",
                 required: false,
             },
             ArgSpec {
@@ -3654,6 +3654,58 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ty: "array",
             required: true,
         }],
+    },
+    CommandSpec {
+        name: "set-living-world",
+        cmd: "set_living_world",
+        aliases: &["set_living_world"],
+        summary: "Replace the project's living world: {enabled, clock, resources, kinds, regions, routes, entities, rules, crowds, limits}. It goes on by itself, on screen or not. Answers warnings; an enabled one with problems is refused with every fix.",
+        args: &[ArgSpec {
+            name: "world",
+            ty: "object",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "check-living-world",
+        cmd: "check_living_world",
+        aliases: &["check_living_world"],
+        summary: "Check a living world without changing anything: the one given, or the project's own. Answers {problems, warnings}, each with its fix.",
+        args: &[ArgSpec {
+            name: "world",
+            ty: "object",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "watch-living-world",
+        cmd: "watch_living_world",
+        aliases: &["watch_living_world"],
+        summary: "Follow the running living world in state's `status.living`: its clock and what it still has to do, stock, people, trips and what can't happen and why. A region or person id adds its rules, signals and history.",
+        args: &[
+            ArgSpec {
+                name: "on",
+                ty: "bool",
+                required: true,
+            },
+            ArgSpec {
+                name: "region",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "person",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "restart-living-world",
+        cmd: "restart_living_world",
+        aliases: &["restart_living_world"],
+        summary: "Begin the running game's living world again. The old one is put aside in the save's folder.",
+        args: &[],
     },
     CommandSpec {
         name: "create-system",

@@ -4,6 +4,8 @@
 
 #[cfg(test)]
 mod headsets;
+#[cfg(test)]
+mod living;
 mod motion;
 #[cfg(test)]
 mod oracle;

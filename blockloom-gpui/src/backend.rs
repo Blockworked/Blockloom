@@ -134,7 +134,7 @@ pub fn start(
     let (send, replies) = async_channel::unbounded();
     let worker = std::thread::spawn(move || {
         let (publish, incoming) = mpsc::channel();
-        // Subscribe only while profiling or inspecting volume blends.
+        // Subscribe only while a panel shows the running game.
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
