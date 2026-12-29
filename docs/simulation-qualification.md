@@ -106,6 +106,22 @@ the default run with `BLOCKLOOM_SIMULATION=cpu` and
 The [runtime notes](architecture/runtime.md#visual-simulations) define
 the counts, latency and publication work.
 
+The desktop checker launches the executables you select. Run it on
+trusted local exports with a display and a new output directory. On a
+Mac, pass the binary under `Contents/MacOS`. For a control, use a copy of
+Ink drift with the graph removed. The checker alternates the first path
+between trials, tries **off** once per graph and saves the individual
+reports and logs. A graph with GPU enabled must have actual checked steps
+on a discrete or integrated adapter. Use `--no-compute` to test a build
+without that backend. A CPU-only graph never requests GPU work.
+
+```sh
+python3 scripts/check-simulation.py --trials 3 --out target/trail-results \
+  "build/Firefly trail (Linux x64)/Firefly trail" \
+  "build/Ink drift (Linux x64)/Ink drift" \
+  "build/Island hopper (Linux x64)/Island hopper"
+```
+
 ## Interpreting the measurements
 
 The hardware test runs the same graph on the CPU and the checked GPU
@@ -247,3 +263,85 @@ separately verify release from both the main and render asset stores.
 They also compare 24 successive Fireflies and 24 Ink publications with
 the CPU images, pause and resume, and verify a clear target on Stop.
 Manual 34 ms simulation deltas in this test are independent of wall time.
+
+## Save and export checks
+
+Use temporary copies for compatibility testing. Create each trail
+puzzle, save the folder and export a single file. Record hashes of
+`project.blockloom`, all `.blockscene` files and the exported file.
+Open an ordinary project in a pre-graph shell. Try `open-project` on
+the new folder, then Stop, Save and Export. Repeat with
+`import-project` on the single file. Check which document the shell
+still has open and compare the original hashes. In a separate copy,
+remove the simulation in the current editor, save, then try both paths
+in the older shell again.
+
+The pre-graph Linux shell with SHA-256
+`843c0253e446c985c116ac2101d294c680e1965d594f7c3b498f2b859ce6d005`
+refused all six reads. It retained the ordinary document through Stop,
+Save and Export. The graph files were unchanged. The copies with the
+graph removed opened with 22, 24 and 28 actors. This checks a particular
+older reader. Back up a project before trying another one.
+
+## Desktop exports
+
+On the same Linux machine we exported all three samples with the
+optimized player matching the Rust sources in `a303cc82`, without HDR
+or compiled blocks.
+We also exported a copy of Island hopper set to hide without GPU
+compute. The four version 9 game packs matched the graph and revision
+from `check-simulation`. The archives passed their CRC checks and the
+Linux player in each folder matched the build byte for byte (SHA-256
+`948c3431815be3aeacfae720dee92aa6fabb1bf0ae9ff1707e5414e3b95a346f`).
+The player used the plugins feature. The tests did not use a system
+installation or the full distribution profile.
+
+The headless **Complete the trail** tests finished in 74, 83 and 110
+fixed ticks respectively. Players that reported pack versions 5 and 6
+refused all four version 9 packs without modifying them. Both older
+players and the new one finished the ordinary version 1 Ink control in
+83 ticks. The new player accepted a move of a node on the canvas. It
+refused twelve invalid copies, including changed policy or divisor,
+a stripped graph, stale headers, a same-step cycle, 33 nodes and a
+source field on an operator.
+
+On a private X display, the RTX 5080 rendered the exports at 960 x 720.
+All three puzzles reached the completion message with WASD, then reset
+with R. Each run reported a checked answer in two updates. The complete
+island screenshot matched the forced CPU run exactly. A GPU-only copy
+matched it too. With GPU disabled, that copy matched the globally
+disabled image. Disabling the island effect changed 164,930 pixels.
+
+We also mixed 25% Terrain into Ink in the editor. The resulting graph
+displays node 4 and retains node 3, reading 41,472 bytes per step. After
+reopening it, we finished the puzzle in Play. The Run log reported
+`56e279ba25b0` on GPU. Changing the weight to 70% and pressing Play
+again produced `1d33b2b51bc7`. Disabling GPU produced `4efb3fcb5756`
+on CPU. Undoing both edits, saving and playing restored `56e279ba25b0`
+and the GPU path.
+
+### Player timing
+
+Each timing entry is the median of three trials' p50 / p95 / p99 in
+milliseconds. Frame time covers five seconds after two seconds of
+warm-up. Publication work and request latency include warm-up. Steps
+are the individual trial counts. Island hopper has one publication per
+run, so all its publication percentiles refer to the same step.
+
+| Game | Mode | Frame | Publish work | Request to publish | Steps |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Firefly trail | GPU | 26.086 / 29.441 / 30.931 | 0.082 / 0.097 / 0.127 | 51.989 / 58.576 / 82.545 | 90, 85, 90 |
+| Firefly trail | CPU | 27.006 / 29.855 / 31.904 | 0.084 / 0.109 / 0.147 | - | 132, 132, 126 |
+| Ink drift | GPU | 26.196 / 29.923 / 31.713 | 0.058 / 0.067 / 0.284 | 53.487 / 77.825 / 81.480 | 87, 89, 89 |
+| Ink drift | CPU | 26.302 / 30.484 / 32.804 | 0.055 / 0.062 / 0.067 | - | 134, 134, 132 |
+| Island hopper | GPU | 25.487 / 28.108 / 30.013 | 0.480 / 0.480 / 0.480 | 65.349 / 65.349 / 65.349 | 1, 1, 1 |
+| Island hopper | CPU | 26.083 / 28.659 / 29.423 | 0.414 / 0.414 / 0.414 | - | 1, 1, 1 |
+| Control | None | 26.036 / 29.138 / 31.546 | - | - | - |
+
+These runs used an integrated server, uncapped presentation, no per-pass
+timers and an idle puzzle. The control was Ink drift with the graph
+removed. A separate direct-server Ink run also produced checked GPU
+steps. The screen transport, concurrent builds and short trials limit
+comparisons. In particular, small kernel times do not predict the
+latency of a round trip through the renderer. Use the CPU when visual
+cadence matters more than trying the GPU path.
