@@ -805,6 +805,7 @@ fn aim_preview(
 
 /// Captures after layout, so geometry is frozen with the screenshot request.
 pub fn capture_preview_frame(
+    in_flight: Query<(), With<bevy::render::view::window::screenshot::Capturing>>,
     target: Option<Res<PreviewTarget>>,
     mut state: ResMut<PreviewState>,
     design: Res<crate::ui_design::DesignSession>,
@@ -820,7 +821,15 @@ pub fn capture_preview_frame(
         if state.next_capture.elapsed() < Duration::from_secs(1) {
             return;
         }
-        capture.try_despawn();
+        if in_flight.contains(id) {
+            // A late GPU completion still inserts Captured on this exact entity.
+            capture.try_remove::<(
+                bevy::render::view::window::screenshot::Screenshot,
+                CaptureLayout,
+            )>();
+        } else {
+            capture.try_despawn();
+        }
     }
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     eprintln!("092 request {}", crate::lan::remote::probe_time());
@@ -1009,6 +1018,35 @@ mod tests {
             Instant::now() - Duration::from_secs(2);
         app.update();
         assert_ne!(query.single(app.world()).unwrap(), second);
+    }
+
+    #[test]
+    fn late_gpu_completion_can_retire_the_old_request_without_replacing_the_new_frame() {
+        use bevy::render::view::window::screenshot::*;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new();
+        app.insert_resource(PreviewState {
+            enabled: true,
+            ..default()
+        })
+        .init_resource::<crate::ui_design::DesignSession>()
+        .insert_resource(CapturedScreenshots(Arc::new(Mutex::new(rx))))
+        .add_systems(Update, trigger_screenshots)
+        .add_systems(Last, capture_preview_frame);
+        app.update();
+        let first = app.world().resource::<PreviewState>().pending.unwrap();
+        app.world_mut().entity_mut(first).insert(Capturing);
+        app.world_mut().resource_mut::<PreviewState>().next_capture =
+            Instant::now() - Duration::from_secs(2);
+        app.update();
+        let second = app.world().resource::<PreviewState>().pending.unwrap();
+        assert_ne!(first, second);
+        assert!(app.world().get::<Screenshot>(first).is_none());
+        assert!(app.world().get::<CaptureLayout>(first).is_none());
+        tx.send((first, Image::default())).unwrap();
+        app.update();
+        assert!(app.world().get::<Captured>(first).is_some());
+        assert_eq!(app.world().resource::<PreviewState>().pending, Some(second));
     }
 
     #[test]
