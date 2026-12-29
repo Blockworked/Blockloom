@@ -108,6 +108,18 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Thaw valley",
             "Snow melts into a river that two fields share. Work the dam, take water for the town and mind the flood.",
         ),
+        "firefly-trail" => (
+            "Firefly trail",
+            "Visit every light once with the arrow keys. A simulation graph moves the fireflies.",
+        ),
+        "ink-drift" => (
+            "Ink drift",
+            "Find a path through ten drops. A simulation graph spreads ink behind the puzzle.",
+        ),
+        "island-hopper" => (
+            "Island hopper",
+            "Visit each port once. Change the simulation graph's seed to redraw the islands.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }

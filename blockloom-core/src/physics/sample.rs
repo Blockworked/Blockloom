@@ -11,9 +11,10 @@ use crate::scene::{Mode, Visual};
 
 pub mod lily_pad;
 mod living;
+mod simulation;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 14] = [
+pub const SAMPLES: [&str; 17] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -28,6 +29,9 @@ pub const SAMPLES: [&str; 14] = [
     "two-villages",
     "wild-meadows",
     "thaw-valley",
+    "firefly-trail",
+    "ink-drift",
+    "island-hopper",
 ];
 
 /// The dimensions a sample can be made in.
@@ -36,7 +40,8 @@ pub fn modes(sample: &str) -> &'static [Mode] {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages" => {
             &[Mode::ThreeD]
         }
-        "platformer" | "top-down" | "wild-meadows" | "thaw-valley" => &[Mode::TwoD],
+        "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
+        | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
 }
@@ -46,6 +51,7 @@ pub const FIGURE: &str = "assets/models/human.glb";
 
 /// Builds the sample named `sample` (see [`SAMPLES`]).
 pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
+    use crate::simulation::Preset;
     match sample {
         "physics-playground" => physics_playground(name, mode),
         "third-person" => third_person(name, mode),
@@ -61,6 +67,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "two-villages" => living::two_villages(name, mode),
         "wild-meadows" => living::wild_meadows(name, mode),
         "thaw-valley" => living::thaw_valley(name, mode),
+        "firefly-trail" => simulation::build(name, mode, Preset::Fireflies),
+        "ink-drift" => simulation::build(name, mode, Preset::Ink),
+        "island-hopper" => simulation::build(name, mode, Preset::Islands),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")
