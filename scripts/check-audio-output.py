@@ -76,7 +76,7 @@ if [[ "$2" = --pumps ]]; then
         exit 1
     fi
 elif [[ "$2" = --acoustic* ]]; then
-    export RUST_LOG=warn,blockloom::acoustics=debug
+    export RUST_LOG=warn,blockloom::acoustics=debug,blockloom::hearing=debug
     "$1" --play "$HOME/Station" >player.log 2>&1 &
     player=$!
     for _ in {1..250}; do
@@ -87,9 +87,10 @@ elif [[ "$2" = --acoustic* ]]; then
         tail -n 20 display.log player.log >&2
         exit 1
     fi
-    # Give software rendering time to create the game window and its input context.
-    xdotool windowsize "$win" 800 540
-    sleep 14
+    # Give the software renderer time to warm up. A long first frame can
+    # present two different fixed-step strikes to the mixer together.
+    xdotool windowsize "$win" 480 324
+    sleep 20
     xdotool windowfocus "$win"
     if [[ "$2" = --acoustic-walk ]]; then
         # Sample offsets from this sink allow for the player's startup time.
@@ -136,13 +137,16 @@ def capture(binary, test="sound::tests::pressure::isolated_player_output", *,
         config = root / ".config/pipewire/pipewire.conf.d/90-test.conf"
         config.parent.mkdir(parents=True)
         config.write_text(CONFIG)
-        screen = test in ("--game", "--pumps", "--acoustics", "--acoustic-walk")
+        acoustic = test in ("--acoustics", "--acoustic-walk")
+        screen = acoustic or test in ("--game", "--pumps")
+        timeout = 20
         if screen:
+            timeout = 75 if acoustic else 55
             display = shutil.which("Xvfb")
             if not display:
                 raise ValueError("No private display: install Xvfb on PATH")
             mounts = ["--ro-bind", str(binary.parent), "/tmp/game", "--ro-bind", display, "/tmp/Xvfb"]
-            if test in ("--acoustics", "--acoustic-walk"):
+            if acoustic:
                 if not shutil.which("xdotool"):
                     raise ValueError("Missing keyboard controls: install xdotool on PATH")
                 shutil.copytree(project, root / "Station", symlinks=True)
@@ -163,7 +167,7 @@ def capture(binary, test="sound::tests::pressure::isolated_player_output", *,
             "--setenv", "BLOCKLOOM_SERVER", server,
             "--setenv", "PIPEWIRE_ALSA", "{ alsa.rate = 48000 }",
             "dbus-run-session", "--", "bash", "-c", RUN, "_", exe, test,
-        ], check=True, timeout=55 if screen else 20)
+        ], check=True, timeout=timeout)
         samples = array.array("f", (root / "test.raw").read_bytes())
         if len(samples) % 2 or not all(map(math.isfinite, samples)):
             raise ValueError("Invalid monitor output: check the stereo sink and mixer values")

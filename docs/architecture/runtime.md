@@ -531,6 +531,14 @@ The [parcel hall](../audio-propagation.md) exports an editable 3D project
 and a native game using the normal desktop build path. Its guided comparison
 and playmode test run the same block scripts. The Linux audio checks drive
 the real player through a private display and monitor only its stereo sink.
+In the dry control, a pulse can overlap a bell if fixed steps catch up.
+The check subtracts the same slice of an isolated bell before testing for
+extra arrivals in either channel.
+The timing check pairs one immediate Pilot pulse with a Full pulse on
+the same simulation tick, then checks both channels at two distances.
+The recipient check puts the lamp in range and keeps the player outside.
+It compares distinct occurrence IDs in the hearing log with the stereo
+recording, so a missing game event cannot pass as successful suppression.
 
 [Gameplay hearing](../audio-hearing.md) uses simulation time and a separate
 query budget for listener messages and captions. It never waits for a device

@@ -90,7 +90,10 @@ reads the file at the start of the run. Restart Play after changing it.
   The authored box rides the installed moving collider. The local simulation
   must own that member and publish a matching fixed-step pose. A pending
   replacement, stale revision, missing pose or remote replica cannot qualify
-  it. There is no automatic conversion of voxel cells or graphics meshes.
+  it. Use `BLOCKLOOM_SERVER=direct` to test an installed member on desktop.
+  The integrated server owns its own physics world, so its presentation client
+  falls back for member references. The hall uses actor boxes in both modes.
+  There is no automatic conversion of voxel cells or graphics meshes.
 
 ## How the two settings differ
 
@@ -123,7 +126,8 @@ diffraction, transmission, HRTFs or acoustic travel through linked portals.
 
 Only a local game cue already admitted by normal playback can gain paths.
 [Hearing](audio-hearing.md), captions and network delivery stay on their own
-rules. Leave private audio on its authorized transport. No microphone,
+rules. A wall does not hide a multiplayer game's ordinary sound effects from
+other clients. Leave private audio on its authorized transport. No microphone,
 chat stream or new recipient is connected. The renderer can discard pending
 samples in its decoder. It cannot recall bytes submitted to an output device.
 
@@ -164,9 +168,23 @@ left and right energy around the expected wall times. Closing the
 shutter should suppress the office echo. Covering the tile should
 weaken the right echo. The second command walks into the office with a
 loop running, closes and reopens the shutter and stops the loop. Separate
-copies test a missing wall, stock Hall reverb and a hearing radius too small
-for the Full cues. These checks cover the player's mix. They do not test an
-external voice service.
+copies test a missing wall, stock Hall reverb and local hearing admission.
+In the last case, the lamp is close enough for all six events. The player
+is out of range for the four Full cues. The test checks the hearing debug
+log for each decision and the output for two audible bells. It does not
+test an external voice service.
+
+If simulation time catches up before the previous bell finishes, the dry
+check compares the overlapping samples with the same part of an isolated
+bell. The timing check sends two identical pulses from the same position
+on one tick. Pilot starts immediately. Full should preserve the stereo
+gains and arrive after the direct travel time. The source alternates
+between the bell on the left and a farther position on the right.
+Separate players can enter the mixer one frame apart. At each position
+two of three pairs must match exactly and the third must be within one
+frame. The decoder tests check each arrival on one shared sample clock.
+Run `python3 scripts/test-audio-acoustics.py` to test the measurements
+without an audio device.
 
 At low volume, play `hall.wav` for Stock, Pilot, Full and Full with felt.
 `listen.wav` plays A, B and X. Decide which of the first two sounds
@@ -220,6 +238,15 @@ left at 53 ms and the office at 64 ms after the direct sound. Felt reduced
 the right echo's windowed amplitude by 64 to 66%. Closing the shutter
 removed the office echo. The running bell fell silent in the sealed office
 and returned on reopening. The guided sequence produced six lamp signals.
+
+Paired pulses from about 2.06 and 4.96 metres had median delays of 289
+and 695 frames relative to their immediate controls. That is 6.02 and
+14.48 ms at the private sink. One direct-mode run started the immediate
+voice one frame later and measured 288 frames on its first pair.
+The nearer pair was stronger on the left, the farther on the right.
+Both channels matched their corresponding immediate amplitudes. The
+comparison measures the added delay within the mix, excluding device
+latency shared by both pulses.
 
 The output probe used an Intel Core Ultra 9 275HX and a SteelSeries Arctis
 Nova 5 through ALSA and PipeWire. The stream supplied stereo f32 at

@@ -26,6 +26,8 @@ jobs:
         run: |
           node --test scripts/test-web-xr.mjs
           python3 -B scripts/test-quest-frames.py
+      - name: Check the acoustic station measurements
+        run: python3 -B scripts/test-audio-acoustics.py
       - name: Reject middle dots in tracked text
         shell: bash
         run: |
