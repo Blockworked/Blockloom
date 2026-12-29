@@ -33,22 +33,34 @@ def positions(image):
     w, h = image.size
     pixels = np.asarray(image, dtype=np.int16)
 
-    def center(color, minimum, box):
+    def center(color, minimum, box, bounds=False):
         x0, y0, x1, y1 = box
         delta = pixels[y0:y1, x0:x1] - np.array(color, dtype=np.int16)
         y, x = np.where(np.max(np.abs(delta), axis=2) <= 12)
         if len(x) < minimum:
             return None
+        if bounds:
+            return [float(x.min()+x.max()+1)/2+x0, float(y.min()+y.max()+1)/2+y0]
         return [round(float(np.median(x)) + x0, 2), round(float(np.median(y)) + y0, 2)]
 
     return dict(
         player=center((197, 192, 174), 100, (w//2 - 130, h//2 - 130, w//2 + 130, h//2 + 130)),
-        gate=center((198, 145, 91), 150, (0, 0, w, h))
-             or center((201, 110, 84), 150, (0, h//2 - 85, w, h//2 + 85)),
-        south_gate=center((201, 110, 84), 150, (0, h//2 + 100, w, h)),
+        gate=center((198, 145, 91), 150, (0, 0, w, h), True)
+             or center((201, 110, 84), 150, (0, h//2 - 85, w, h//2 + 85), True),
+        south_gate=center((201, 110, 84), 150, (0, h//2 + 100, w, h), True),
         bell=center((203, 168, 90), 100, (w//2 + 85, 0, w, h)),
         flower=center((204, 135, 151), 70, (0, 0, w, h//2 + 40)),
     )
+
+
+def check_lock(image, gate):
+    """Look for the shackle and keyhole in grayscale, including on horizontal doors."""
+    luma = image.convert("L")
+    x, y = map(round, gate)
+    dark = [(0,-14), (-8,-6), (8,-6), (0,-2), (-7,4), (7,4)]
+    light = [(0,-8), (0,3), (0,8)]
+    assert max(luma.getpixel((x+i, y+j)) for i,j in dark) < 80, gate
+    assert min(luma.getpixel((x+i, y+j)) for i,j in light) > 150, gate
 
 
 def check_text(image, scale):
@@ -92,6 +104,10 @@ def walk(app, window, accessible, xdo, out, scale):
         image = frame()
         image.save(out / f"{name}.png")
         points = positions(image)
+        if name in ("01-entry", "02-closed", "03-still-closed"):
+            check_lock(image, points["gate"])
+            if points["south_gate"]:
+                check_lock(image, points["south_gate"])
         tree = accessible()
         write(out / f"{name}.atspi.json", tree)
         labels = [node["name"] for node in tree if node.get("name")]
@@ -277,6 +293,7 @@ def walk_editor(app, window, xdo, out, orchard):
         raise AssertionError(f"Game view did not show {label}")
 
     image.save(out / "08-play.png")
+    check_lock(image.crop(box), positions(image.crop(box))["gate"])
     assert "Pick 1 flower" in goal(image.crop(box))
     toward, back = {(0, 1): ("w", "s"), (0, -1): ("s", "w"), (-1, 0): ("a", "d")}[tuple(orchard)]
     hold(toward, 1.35)

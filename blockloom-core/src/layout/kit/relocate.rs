@@ -131,6 +131,13 @@ pub(super) fn game(project: &mut Project, before: &Record, after: &Record) -> Re
             .ok_or_else(|| Issue::invalid(role, "Restore this actor"))?;
         if let Some((a, b)) = role.strip_prefix("gate/").and_then(|r| r.split_once('/')) {
             let [x, y] = center(spec, a)?;
+            if let Some((b, _part)) = b.split_once('/') {
+                let [u, v] = center(spec, b)?;
+                let [ax, ay] = center(&before.resolved, a)?;
+                let [bx, by] = center(&before.resolved, b)?;
+                shift(actor, [(x + u - ax - bx) / 2., (y + v - ay - by) / 2.])?;
+                continue;
+            }
             let [u, v] = center(spec, b)?;
             let Some(Visual::Rect { color, .. }) = actor.visual() else {
                 return Err(Issue::invalid(role, "Restore the gate rectangle"));

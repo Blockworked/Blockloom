@@ -187,10 +187,7 @@ impl Replay<'_> {
             (flowers as f64, finished)
         );
         for gate in GATES {
-            assert_eq!(
-                self.engine().entities.contains_key(&self.record.ids[gate]),
-                flowers < 2
-            );
+            self.check_gate(gate, flowers < 2);
         }
         let ui = self.server.app.world().resource::<UiManager>();
         assert_eq!(

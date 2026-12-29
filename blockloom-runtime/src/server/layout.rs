@@ -223,6 +223,16 @@ impl<'a> Replay<'a> {
         self.finished = finished;
     }
 
+    fn check_gate(&self, role: &str, closed: bool) {
+        let entities = &self.engine().entities;
+        let ids = &self.record.ids;
+        assert_eq!(entities.contains_key(&ids[role]), closed, "{role}");
+        for name in ["shackle", "inset", "lock", "keyhole", "stem"] {
+            let part = format!("art/{role}/{name}");
+            assert_eq!(entities.contains_key(&ids[&part]), closed, "{part}");
+        }
+    }
+
     fn check(&self, target: Vec2, flowers: f64, finished: f64) {
         assert!(
             target.distance(self.position) < 8.,
@@ -231,12 +241,7 @@ impl<'a> Replay<'a> {
             self.position
         );
         assert_eq!((self.flowers, self.finished), (flowers, finished));
-        assert_eq!(
-            self.engine()
-                .entities
-                .contains_key(&self.record.ids["gate/bell/entry"]),
-            flowers == 0.
-        );
+        self.check_gate("gate/bell/entry", flowers == 0.);
         let ui = self.server.app.world().resource::<UiManager>();
         let label = |id: &str, role: Role| {
             let node = crate::ui_access::spoken(ui, id, None);

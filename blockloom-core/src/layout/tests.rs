@@ -571,6 +571,10 @@ fn a_turning_gate_keeps_its_color_graph_and_actor_id() {
     assert_eq!(gate.name, "Copper");
     assert_eq!(gate.visual().unwrap().color(), Some("#EA9550"));
     assert_eq!(serde_json::to_value(&gate.graph).unwrap(), script);
+    let part = &first.record.ids["art/gate/bell/entry/shackle"];
+    let shackle = reopened.actor(part).unwrap();
+    assert_eq!(shackle.parent(), Some(id.as_str()));
+    assert_eq!(shackle.placement().position, [0., 166., 3.]);
 }
 
 #[test]

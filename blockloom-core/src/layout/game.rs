@@ -19,6 +19,9 @@ const FLOWERS: &str = "flowers";
 const FINISHED: &str = "finished";
 const WON: &str = "You rang the bell!";
 const GOLD: &str = "#FFCD54";
+const INK: &str = "#102234";
+const LIGHT: &str = "#F4FAFF";
+const LOCK: [&str; 5] = ["shackle", "inset", "lock", "keyhole", "stem"];
 const PETALS: [[f32; 2]; 6] = [
     [0., 13.],
     [11., 6.5],
@@ -29,7 +32,8 @@ const PETALS: [[f32; 2]; 6] = [
 ];
 
 pub(super) fn actor_count(spec: &Spec) -> usize {
-    8 + spec.pickups.len() * (1 + PETALS.len()) + spec.links.iter().filter(|l| l.gate).count()
+    8 + spec.pickups.len() * (1 + PETALS.len())
+        + spec.links.iter().filter(|l| l.gate).count() * (1 + LOCK.len())
 }
 
 fn gate_key(link: &Link) -> String {
@@ -375,19 +379,32 @@ pub(super) fn install(spec: &Spec, project: &mut Project, ids: &mut Ids) -> Resu
             body: BodyKind::Static,
             ..Default::default()
         });
-        script(
-            &mut gate,
-            [
-                K::WhenStarted,
-                K::WaitUntil {
-                    condition: threshold(spec.required),
-                },
-                K::DeleteActor {
-                    target: Value::text(""),
-                },
-            ],
-        );
-        bake.add(&gate_key(link), gate);
+        let key = gate_key(link);
+        let mut steps = vec![
+            K::WhenStarted,
+            K::WaitUntil {
+                condition: threshold(spec.required),
+            },
+        ];
+        // Keep an upright lock on both orientations, even when the gate is recolored.
+        let parts = [
+            (circle(INK, 10.), [0., 6., 1.]),
+            (circle(LIGHT, 5.5), [0., 6., 2.]),
+            (rect(INK, 26., 18.), [0., -5., 3.]),
+            (circle(LIGHT, 3.5), [0., -3., 4.]),
+            (rect(LIGHT, 3., 6.), [0., -7., 4.]),
+        ];
+        for (part, (shape, offset)) in LOCK.into_iter().zip(parts) {
+            let id = bake.art(&key, &gate, part, shape, offset);
+            steps.push(K::DeleteActor {
+                target: Value::text(id),
+            });
+        }
+        steps.push(K::DeleteActor {
+            target: Value::text(""),
+        });
+        script(&mut gate, steps);
+        bake.add(&key, gate);
     }
 
     let mut bell = at("Bell", rect(GOLD, 32., 32.), center(&spec.exit)?, 4.);
@@ -559,6 +576,17 @@ fn cue_fits(role: &str, actor: &Actor, project: &Project) -> bool {
         "art/bell/crown" => disc(16.) && offset == [0., 10., -1.],
         "art/bell/clapper" => disc(6.) && offset == [0., -17., -1.],
         "art/bell/rim" => box_of(42., 7.) && offset == [0., -13., 1.],
+        _ if role.starts_with("art/gate/") => {
+            let color = shape.and_then(Visual::color);
+            match role.rsplit('/').next() {
+                Some("shackle") => color == Some(INK) && disc(10.) && offset == [0., 6., 1.],
+                Some("inset") => color == Some(LIGHT) && disc(5.5) && offset == [0., 6., 2.],
+                Some("lock") => color == Some(INK) && box_of(26., 18.) && offset == [0., -5., 3.],
+                Some("keyhole") => color == Some(LIGHT) && disc(3.5) && offset == [0., -3., 4.],
+                Some("stem") => color == Some(LIGHT) && box_of(3., 6.) && offset == [0., -7., 4.],
+                _ => false,
+            }
+        }
         _ => role
             .rsplit_once("/petal ")
             .and_then(|(_, n)| n.parse::<usize>().ok())
@@ -759,14 +787,37 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
         ],
         "test the flower count before finishing on player entry",
     )?;
+    let remove_part = |role: &str, owner: &Actor| {
+        let part = member(role)?;
+        if part.parent() != Some(owner.id.as_str())
+            || part.physics().body != BodyKind::None
+            || part.components.count("Collider") > 0
+            || !part.graph.strands.is_empty()
+        {
+            return Err(Issue::invalid(
+                &part.name,
+                format!(
+                    "{} would delete unrelated content: restore its decorative part",
+                    owner.name
+                ),
+            ));
+        }
+        Ok(delete(&part.id))
+    };
     for link in spec.links.iter().filter(|link| link.gate) {
-        let gate = member(&gate_key(link))?;
+        let key = gate_key(link);
+        let gate = member(&key)?;
         owners.insert(&gate.id);
+        let mut expected = vec![Step::WaitUntil(required.clone())];
+        for name in LOCK {
+            expected.push(remove_part(&format!("art/{key}/{name}"), gate)?);
+        }
+        expected.extend([delete(""), Step::End]);
         check_steps(
             gate,
             &Trigger::Started,
-            &[Step::WaitUntil(required.clone()), delete(""), Step::End],
-            "wait for the required flowers before deleting this gate",
+            &expected,
+            "wait for the required flowers before removing the lock and gate",
         )?;
     }
     for slot in &spec.pickups {
@@ -781,18 +832,7 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
             text_effect("progress", count(spec.pickups.len())),
         ];
         for i in 1..=PETALS.len() {
-            let petal = member(&format!("art/{key}/petal {i}"))?;
-            if petal.parent() != Some(flower.id.as_str())
-                || petal.physics().body != BodyKind::None
-                || petal.components.count("Collider") > 0
-                || !petal.graph.strands.is_empty()
-            {
-                return Err(Issue::invalid(
-                    &petal.name,
-                    "Pickup would delete unrelated content: restore its decorative petal",
-                ));
-            }
-            expected.push(delete(&petal.id));
+            expected.push(remove_part(&format!("art/{key}/petal {i}"), flower)?);
         }
         expected.extend([delete(""), Step::End]);
         check_steps(
@@ -933,7 +973,7 @@ mod tests {
                         } else if role.contains("pickup/gallery") {
                             held & 2 != 0
                         } else {
-                            role.starts_with("gate/") && unlocked
+                            (role.starts_with("gate/") || role.starts_with("art/gate/")) && unlocked
                         };
                         assert_eq!(
                             vm.actor_for("", id).is_none(),
@@ -1054,6 +1094,24 @@ mod tests {
             assert_eq!(issue.status, status, "{issue}");
             assert_eq!(serde_json::to_value(&modified).unwrap(), snapshot);
         };
+        reject(
+            |p, ids| {
+                p.actor_mut(&ids["art/gate/bell/entry/keyhole"])
+                    .unwrap()
+                    .components
+                    .set_visual(circle(INK, 3.5));
+            },
+            Status::Unknown,
+        );
+        reject(
+            |p, ids| {
+                let gate = p.actor_mut(&ids["gate/bell/entry"]).unwrap();
+                gate.graph.strands_mut().next().unwrap().instructions[2].kind = K::DeleteActor {
+                    target: Value::text(ids["player"].clone()),
+                };
+            },
+            Status::Unknown,
+        );
         reject(
             |p, ids| {
                 let gate = p.actor_mut(&ids["gate/bell/entry"]).unwrap();

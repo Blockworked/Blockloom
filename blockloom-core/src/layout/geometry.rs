@@ -644,7 +644,7 @@ pub(super) fn measure(
         let mut opened = project.clone();
         let gates: BTreeSet<_> = ids
             .iter()
-            .filter(|(k, _)| k.starts_with("gate/"))
+            .filter(|(k, _)| k.starts_with("gate/") || k.starts_with("art/gate/"))
             .map(|(_, id)| id)
             .collect();
         opened.actors.retain(|actor| !gates.contains(&actor.id));
