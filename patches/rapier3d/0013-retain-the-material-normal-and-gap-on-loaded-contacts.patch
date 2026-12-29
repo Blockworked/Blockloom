@@ -1,0 +1,44 @@
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_writeback.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_writeback.rs
+@@ -167,6 +167,10 @@
+                         .contact_pair_mut(c.source.collider1, c.source.collider2)
+                         .and_then(|pair| pair.soft_mut())
+                     {
++                        // A frozen edge owner is solved from the other side.
++                        let mirrored = c.source.manifold == SOURCE_EDGE_CONTACT
++                            && soft.edges.as_ref().is_some_and(|e| e.own != c.source.collider1);
++                        let sign = if mirrored { -1.0 } else { 1.0 };
+                         soft.report_impulse(
+                             c.source.slot,
+                             crate::utils::canonicalize_zero(
+@@ -177,7 +181,7 @@
+                                     .iter()
+                                     .zip(&c.impulse_tangent)
+                                     .enumerate()
+-                                    .map(|(k, (a, i))| c.tangents[k] * (a + i))
++                                    .map(|(k, (a, i))| c.tangents[k] * (sign * (a + i)))
+                                     .sum::<Vector>(),
+                             ),
+                         );
+@@ -225,6 +229,8 @@
+                         particles: c.support_particle,
+                         weights: c.weights,
+                         point: c.surface_point0,
++                        normal: c.dir,
++                        separation: c.dist0,
+                         impulse,
+                         normal_impulse,
+                     },
+--- a/src/geometry/contact_pair.rs
++++ b/src/geometry/contact_pair.rs
+@@ -430,6 +430,10 @@
+     pub weights: [Real; crate::math::DIM + 1],
+     /// Contact point on the material before the impulse.
+     pub point: Vector,
++    /// Unit direction pointing from the rigid collider to the material.
++    pub normal: Vector,
++    /// Signed gap retained when this row was formed.
++    pub separation: Real,
+     /// Net impulse on the material, including friction and all internal substeps.
+     pub impulse: Vector,
+     /// Compressive part along the surface contact normal.
