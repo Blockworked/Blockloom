@@ -308,4 +308,105 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn lifted_room_steps_match_endpoint_velocity_after_a_real_impulse_and_damping() {
+        use crate::physics::doorway3::FrameStep3;
+        let m = PortalMotion {
+            velocity: [0.52, -0.4, 0.2],
+            to_velocity: [-0.2, 0.7, 0.3],
+            angular_velocity: [45., 31., -24.],
+            to_angular_velocity: [-67., -12., 45.],
+            period: 2.,
+        };
+        let rest = oblique_rest(m);
+        let external = Vec3::new(0.72, -9.81, 0.13);
+        let mut worst = 0_f32;
+        for side in [Side::A, Side::B] {
+            for t in [0., 0.18, 0.28, 0.5, 0.742, 0.83, 1.19, 1.65, 1.97] {
+                let begin = rest.sample(Some(m), t);
+                let start = begin.door.map(side);
+                let p = begin.door.openings[side as usize].centre + Vec3::new(-0.32, 0.27, 0.65);
+                let v = Vec3::new(0.6, 0.9, -0.87);
+                let x = start.point(p);
+                let world_v = start.rotation * v + begin.drift(side).at(x);
+                for h in [1. / 30_f32, 1. / 60., 1. / 120., 0.00001] {
+                    let step = FrameStep3::new(rest, m, side, t, h);
+                    let end = rest.sample(Some(m), t + f64::from(h));
+                    let finish = end.door.map(side);
+                    for damping in [0., 2.4] {
+                        let load = step.load(p, v, external, damping);
+                        let scale = 1. + h * damping;
+                        for j in [Vec3::ZERO, Vec3::new(0.3, -0.6, 0.21)] {
+                            let u = v + h * load.acceleration + j;
+                            let next = p + h * u;
+                            let y = step.velocity(load, next, u / scale);
+                            let velocity =
+                                finish.rotation * y + end.drift(side).at(finish.point(next));
+                            let want = world_v + h * external + start.rotation * j;
+                            let err = velocity.distance(want / scale);
+                            worst = worst.max(err);
+                            assert!(err < 0.00001, "velocity error {err}");
+                            if j == Vec3::ZERO {
+                                assert!(finish.point(next).distance(x + h * want) < 0.00001);
+                            } else {
+                                // An impulse acts in the instantaneous start basis.
+                                assert!(
+                                    (finish.point(next) - h * finish.rotation * j)
+                                        .distance(x + h * (world_v + h * external))
+                                        < 0.00001
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("two moving mouths, worst velocity error {worst} m/s");
+    }
+
+    #[test]
+    fn finite_transport_converges_to_inertial_acceleration_in_a_turn() {
+        use crate::physics::doorway3::FrameStep3;
+        let m = PortalMotion {
+            velocity: [0.1, -0.7, 0.34],
+            to_velocity: [0.43, 0.18, -0.2],
+            angular_velocity: [11., -43., 24.],
+            to_angular_velocity: [-7., 34., 75.],
+            period: 2.,
+        };
+        let rest = oblique_rest(m);
+        let external = Vec3::new(0.1, -4., 0.7);
+        for (a, b, side) in [(0, 1, Side::A), (1, 0, Side::B)] {
+            for time in [0.102, 0.41, 1.31] {
+                let at = rest.sample(Some(m), time);
+                let r = at.door.map(side).rotation;
+                let w = at.drift(side).angular;
+                let acc = m.segment(time).acceleration as f32;
+                let alpha = (m.angular(side.other()) - r * m.angular(side)) * acc
+                    - w.cross(r * at.angular[a]);
+                let offset = Vec3::new(0.432, 0.76, -1.14);
+                let p = at.door.openings[a].centre + offset;
+                let u = Vec3::new(0.13, 0.08, 0.9);
+                let correction = acc * (m.linear(side.other()) - r * m.linear(side))
+                    + 2. * w.cross(r * (u - at.linear[a]))
+                    + alpha.cross(r * offset)
+                    + w.cross(w.cross(r * offset));
+                let expected = r.transpose() * (external - correction);
+                let mut prev = f32::MAX;
+                for h in [1. / 30_f32, 1. / 60., 1. / 120., 1. / 240.] {
+                    let f = FrameStep3::new(rest, m, side, time, h);
+                    let l = f.load(p, u, external, 0.);
+                    let v = u + h * l.acceleration;
+                    let actual = (f.velocity(l, p + h * v, v) - u) / h;
+                    let error = actual.distance(expected);
+                    assert!(
+                        error < prev * 0.65,
+                        "a={a} b={b} time={time}, {error} vs {prev}"
+                    );
+                    prev = error;
+                }
+            }
+        }
+    }
 }

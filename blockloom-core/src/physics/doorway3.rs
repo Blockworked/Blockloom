@@ -1,7 +1,9 @@
 //! Rectangular openings on axis-aligned room faces. The map preserves handedness.
 mod motion;
 mod separation;
+mod transport;
 pub use motion::{DoorSample3, FrameMotion3, ShuttleSegment};
+pub use transport::{FrameLoad3, FrameStep3};
 
 use super::doorway::{PLANE_EPSILON, Side};
 use crate::tilemap::{RoomBounds, RoomDoorway3, RoomFace};
