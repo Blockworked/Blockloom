@@ -50,6 +50,30 @@ fn keep(best: &mut DVec3, candidate: DVec3) {
     }
 }
 
+// Closest point on the first face minus closest point on the second.
+pub(super) fn between(a: Face, b: Face) -> DVec3 {
+    let mut best = DVec3::splat(f64::INFINITY);
+    for p in b {
+        keep(&mut best, triangle(a.map(|x| x - p)));
+    }
+    for p in a {
+        keep(&mut best, -triangle(b.map(|x| x - p)));
+    }
+    for (p, q) in edges(b) {
+        edge_face(&mut best, p, q, a);
+    }
+    for (p, q) in edges(a) {
+        // The reverse pass needs only intersections with the triangle interior.
+        let d = q - p;
+        let n = (b[1] - b[0]).cross(b[2] - b[0]);
+        let t = (b[0] - p).dot(n) / d.dot(n);
+        if (0.0..=1.).contains(&t) {
+            keep(&mut best, -triangle(b.map(|v| v - p - t * d)));
+        }
+    }
+    best
+}
+
 fn edges([a, b, c]: Face) -> [(DVec3, DVec3); 3] {
     [(a, b), (b, c), (c, a)]
 }

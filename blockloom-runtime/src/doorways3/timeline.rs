@@ -807,7 +807,11 @@ fn run(world: &mut World) {
             duration = interval(link, clock, duration);
         }
         duration = cloth.interval(duration);
-        cloth.admit(world, &start.bodies, &start.colliders);
+        if let Err(error) = cloth.admit(world, &start.bodies, &start.colliders) {
+            start.finish(world, &mut ctx, false);
+            reason = error;
+            break;
+        }
         let bodies = ctx.single_mut(world).unwrap().3;
         let bodies = &mut bodies.into_inner().bodies;
         for path in targets.values() {

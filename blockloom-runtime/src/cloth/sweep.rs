@@ -1,6 +1,8 @@
 //! First skin entry of a material triangle and a rigid primitive in one frame.
 //! Only Rapier applies impulses. This query can shorten a trial or admit a pair.
 mod geometry;
+mod lining;
+pub(super) use lining::Fabric;
 #[cfg(test)]
 mod tests;
 
@@ -111,7 +113,7 @@ struct Sample {
     gap: f64,
 }
 
-impl Sweep<'_> {
+impl Cast for Sweep<'_> {
     fn at(&self, t: f64) -> Sample {
         let obstacle = self.obstacle;
         let rotation = if obstacle.spin == DVec3::ZERO {
@@ -137,23 +139,12 @@ impl Sweep<'_> {
         cloth - self.obstacle.core.support(at.inverse * n) - self.obstacle.skin
     }
 
-    // Each barycentric projection is linear. Bound the projecting rigid point's
-    // second derivative so a single separating plane certifies the entire interval.
-    fn separated(&self, a: Sample, b: Sample, n: DVec3, guard: f64) -> bool {
+    fn curvature(&self, n: DVec3) -> f64 {
         let w = self.obstacle.spin;
-        let curvature = self.obstacle.radius * w.cross(n).length() * w.length();
-        let min = guard + curvature * (b.t - a.t).powi(2) / 8.;
-        self.gap(a, n) > min && self.gap(b, n) > min
+        self.obstacle.radius * w.cross(n).length() * w.length()
     }
 
-    fn first(&self, limit: f64, budget: usize) -> Outcome {
-        let mut lo = self.at(0.);
-        if lo.gap + self.obstacle.padding <= CONTACT {
-            return Outcome::Touching;
-        }
-        if lo.gap <= WITNESS {
-            return Outcome::Refine(0.5);
-        }
+    fn limits(&self) -> Limits {
         let travel = (0..3)
             .map(|i| self.start[i].distance(self.end[i]))
             .fold(0., f64::max)
@@ -163,8 +154,51 @@ impl Sweep<'_> {
             .iter()
             .map(|p| p.abs().max_element())
             .fold(1., f64::max);
-        let guard = WITNESS
-            + 256. * f64::EPSILON * (scale + travel + self.obstacle.radius + self.obstacle.skin);
+        Limits {
+            travel,
+            scale: scale + self.obstacle.radius + self.obstacle.skin,
+            padding: self.obstacle.padding,
+            linear: self.obstacle.spin == DVec3::ZERO,
+        }
+    }
+}
+
+struct Limits {
+    travel: f64,
+    scale: f64,
+    padding: f64,
+    linear: bool,
+}
+
+trait Cast {
+    fn at(&self, t: f64) -> Sample;
+    fn gap(&self, at: Sample, n: DVec3) -> f64;
+    fn limits(&self) -> Limits;
+    fn curvature(&self, _: DVec3) -> f64 {
+        0.
+    }
+
+    // Bound the projecting point's second derivative between the endpoint planes.
+    fn separated(&self, a: Sample, b: Sample, n: DVec3, guard: f64) -> bool {
+        let min = guard + self.curvature(n) * (b.t - a.t).powi(2) / 8.;
+        self.gap(a, n) > min && self.gap(b, n) > min
+    }
+
+    fn first(&self, limit: f64, budget: usize) -> Outcome {
+        let Limits {
+            padding,
+            travel,
+            scale,
+            linear,
+        } = self.limits();
+        let mut lo = self.at(0.);
+        if lo.gap + padding <= CONTACT {
+            return Outcome::Touching;
+        }
+        if lo.gap <= WITNESS {
+            return Outcome::Refine(0.5);
+        }
+        let guard = WITNESS + 256. * f64::EPSILON * (scale + travel);
         if guard > CONTACT {
             return Outcome::Unsupported;
         }
@@ -179,7 +213,7 @@ impl Sweep<'_> {
         let mut hi = self.at(limit);
         // With a constant rigid orientation the support gap is concave. Its chord
         // gives an earliest possible time, often exact for the interior of a face.
-        if self.obstacle.spin == DVec3::ZERO {
+        if linear {
             let a = self.gap(lo, lo.normal);
             let b = self.gap(hi, lo.normal);
             if a > guard && b > guard {

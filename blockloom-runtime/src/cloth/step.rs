@@ -1,5 +1,6 @@
 //! Pin targets, contact admission and particle samples share the rigid event clock.
 mod curve;
+mod lining;
 mod motion;
 mod socket;
 use super::*;
@@ -29,7 +30,10 @@ impl Admission {
         let (sheet, other) = match (self.active.contains(&a), self.active.contains(&b)) {
             (true, false) => (a, b),
             (false, true) => (b, a),
-            _ => return true,
+            (true, true) => {
+                return self.touching.contains(&(a, b)) || self.touching.contains(&(b, a));
+            }
+            (false, false) => return true,
         };
         self.touching.contains(&(sheet, other))
     }
@@ -153,9 +157,9 @@ impl Tick {
     }
 
     // Hold out speculative hits. The solved free path decides when a separated pair enters.
-    pub(crate) fn admit(&self, world: &mut World, bodies: &Bodies, shapes: &Shapes) {
+    pub(crate) fn admit(&self, world: &mut World, bodies: &Bodies, shapes: &Shapes) -> Result<()> {
         if self.sheets.is_empty() {
-            return;
+            return Ok(());
         }
         let mut admission = Admission::default();
         let doors = world.resource::<Doorways3>();
@@ -183,7 +187,16 @@ impl Tick {
                 }
             }
         }
+        self.pairs(
+            bodies,
+            bodies,
+            shapes,
+            doors.elapsed,
+            0.,
+            Some(&mut admission),
+        )?;
         world.insert_resource(admission);
+        Ok(())
     }
 
     pub(crate) fn verify(
@@ -337,6 +350,7 @@ impl Tick {
                 }
             }
         }
+        fraction = fraction.min(self.pairs(bodies, solved, shapes, doors.elapsed, dt, None)?);
         Ok((fraction < 1.).then_some(fraction))
     }
 

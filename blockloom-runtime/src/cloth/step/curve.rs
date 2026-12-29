@@ -33,26 +33,9 @@ pub(super) fn deviation(
             return f32::INFINITY;
         }
     }
-    let Some((link, m)) = route.and_then(|r| Some((r.binding, r.binding.motion?))) else {
+    let Some(link) = route.map(|r| r.binding).filter(|b| b.motion.is_some()) else {
         return offset * turn * turn / 8.;
     };
-    let side = link.side;
-    let far = side.other();
-    let a = m.angular(side).length();
-    let b = m.angular(far).length();
-    let w = (a + b) * dt;
-    let leg = m.segment(time);
-    let dd = if f64::from(dt) <= leg.duration + 1e-10 {
-        leg.acceleration.abs() as f32
-    } else {
-        8. / m.period
-    };
-    let linear = dt * dt * dd * (m.linear(side).length() + m.linear(far).length());
-    if w == 0. {
-        return (linear + offset * turn * turn) / 8.;
-    }
-    let lip = link.rest.sample(Some(m), time).door.openings[far as usize];
-    let centre = Vec3::from_array(lip.centre.to_array());
     let shape = obstacle.shape();
     let radius = if shape.as_ball().is_some() {
         0.
@@ -62,14 +45,75 @@ pub(super) fn deviation(
         let bounds = shape.compute_local_aabb();
         bounds.center().length() + bounds.half_extents().length()
     };
+    let curve = Projection::new(link, link.side.other(), time, dt);
     let body_radius = radius + offset;
-    let speed = travel + turn * body_radius + dt * m.linear(far).length();
-    let range = from.translation.distance(centre) + radius + speed;
-    let alpha = dt * dt * (dd * (a + b) + a * b);
-    // For every material support point, bound both curves relative to their common chord.
-    let real = linear + turn * turn * body_radius + 2. * w * speed + (w * w + alpha) * range;
-    let interpolated = (w + turn).powi(2) * radius;
+    let speed = travel + turn * body_radius + curve.travel;
+    let range = from.translation.distance(curve.centre) + radius + speed;
+    // Compare both curves against their common chord for every rigid support point.
+    let real = curve.bend(speed, range) + turn * turn * body_radius;
+    let interpolated = if curve.w == 0. {
+        0.
+    } else {
+        (curve.w + turn).powi(2) * radius
+    };
     (real + interpolated) / 8.
+}
+
+struct Projection {
+    centre: Vec3,
+    travel: f32,
+    linear: f32,
+    w: f32,
+    alpha: f32,
+}
+
+impl Projection {
+    fn new(link: portal::Binding, from: Side, time: f64, dt: f32) -> Self {
+        let m = link.motion.unwrap();
+        let a = m.angular(from).length();
+        let b = m.angular(from.other()).length();
+        let leg = m.segment(time);
+        let scale = dt
+            * dt
+            * if f64::from(dt) <= leg.duration + 1e-10 {
+                leg.acceleration.abs() as f32
+            } else {
+                8. / m.period
+            };
+        let lip = link.rest.sample(Some(m), time).door.openings[from as usize];
+        Self {
+            centre: lip.centre.to_array().into(),
+            travel: dt * m.linear(from).length(),
+            linear: scale * (m.linear(from).length() + m.linear(from.other()).length()),
+            w: (a + b) * dt,
+            alpha: scale * (a + b) + dt * dt * a * b,
+        }
+    }
+
+    fn bend(&self, speed: f32, range: f32) -> f32 {
+        self.linear + 2. * self.w * speed + (self.w * self.w + self.alpha) * range
+    }
+}
+
+pub(super) fn particles(
+    link: portal::Binding,
+    time: f64,
+    dt: f32,
+    start: &[Vec3],
+    end: &[Vec3],
+) -> f32 {
+    if link.motion.is_none() || dt == 0. {
+        return 0.;
+    }
+    let curve = Projection::new(link, link.side, time, dt);
+    start
+        .iter()
+        .zip(end)
+        .map(|(p, q)| {
+            let speed = p.distance(*q) + curve.travel;
+            curve.bend(speed, p.distance(curve.centre) + speed) / 8.
+        })
+        .fold(0., f32::max)
 }
 
 #[test]

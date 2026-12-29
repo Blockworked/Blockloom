@@ -153,27 +153,37 @@ impl Sheet {
         let report = &mut self.report;
         for mesh in after.meshes() {
             let image = start.filter(|_| self.route.is_some_and(|r| r.image == mesh.collider()));
-            for pair in sim.narrow_phase.contact_pairs_with(mesh.collider()) {
-                for hit in pair.soft_contact_impulses() {
-                    report.first_contact.get_or_insert(elapsed);
-                    report.normal_impulse += hit.normal_impulse;
-                    let j = image.map_or(hit.impulse, |f| f.pose.rotation.inverse() * hit.impulse);
-                    report.surface_impulse += j;
-                    let mut v = Vec3::ZERO;
-                    for (&i, &w) in hit.particles.iter().zip(&hit.weights) {
-                        if w != 0. {
-                            let i = i as usize;
-                            v += 0.5
-                                * w
-                                * (before.particle_velocity(i) + after.particle_velocity(i));
-                        }
-                    }
-                    // Measured work at the material witness. A moving map also drives the row.
-                    report.contact_work += j.dot(v);
-                    if let Some(f) = image {
-                        report.frame_work -= hit.impulse.dot(f.motion.velocity_at(hit.point));
+            let mut record = |impulse: Vec3, normal: f32, particles: &[u32], weights: &[f32]| {
+                if normal == 0. && impulse == Vec3::ZERO {
+                    return;
+                }
+                report.first_contact.get_or_insert(elapsed);
+                report.normal_impulse += normal;
+                let j = image.map_or(impulse, |f| f.pose.rotation.inverse() * impulse);
+                report.surface_impulse += j;
+                let (mut p, mut v) = (Vec3::ZERO, Vec3::ZERO);
+                for (&i, &w) in particles.iter().zip(weights) {
+                    if w != 0. {
+                        let i = i as usize;
+                        v += 0.5 * w * (before.particle_velocity(i) + after.particle_velocity(i));
+                        p += w * before.particle_position(i);
                     }
                 }
+                report.contact_work += j.dot(v);
+                if let Some(f) = image {
+                    report.frame_work -= impulse.dot(f.motion.velocity_at(f.pose * p));
+                }
+            };
+            for pair in sim.narrow_phase.contact_pairs_with(mesh.collider()) {
+                for hit in pair.soft_contact_impulses() {
+                    record(
+                        hit.impulse,
+                        hit.normal_impulse,
+                        &hit.particles,
+                        &hit.weights,
+                    );
+                }
+                super::lining::impulses(after, mesh.collider(), pair, &mut record);
             }
         }
         for pin in after.particle_attachments() {
