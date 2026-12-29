@@ -31,6 +31,9 @@ in 2D or 45 metres in 3D. For shared-screen play, use one centred cue
 and an on-screen indicator for the affected player. Playing one copy
 per seat can double the volume. There is one output perspective.
 
+Try [early reflections in a 3D room](audio-propagation.md) for a walkable
+desktop example with a sliding shutter, felt curtain and a directional bell.
+
 ## Choose what the player hears
 
 | Goal | Where to start |

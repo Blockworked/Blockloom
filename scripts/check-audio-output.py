@@ -39,7 +39,7 @@ pw-record --properties "{ stream.capture.sink = true }" --target "$BLOCKLOOM_TES
     --rate 48000 --channels 2 --format f32 --raw - > test.raw &
 rec=$!
 sleep 0.3
-if [[ "$2" = --game || "$2" = --pumps ]]; then
+if [[ "$2" = --game || "$2" = --pumps || "$2" = --acoustic* ]]; then
     mkdir -p /tmp/.X11-unix
     export DISPLAY=:96 LIBGL_ALWAYS_SOFTWARE=true LP_NUM_THREADS=3 WGPU_BACKEND=vulkan
     export RUST_LOG=warn,blockloom::occlusion=debug,blockloom::hearing=debug
@@ -75,6 +75,44 @@ if [[ "$2" = --pumps ]]; then
         tail -n 20 editor.log >&2
         exit 1
     fi
+elif [[ "$2" = --acoustic* ]]; then
+    export RUST_LOG=warn,blockloom::acoustics=debug
+    "$1" --play "$HOME/Station" >player.log 2>&1 &
+    player=$!
+    for _ in {1..250}; do
+        if win=$(xdotool search --onlyvisible --name '.'); then break; fi
+        sleep 0.1
+    done
+    if [[ -z "$win" ]] || ! kill -0 "$player"; then
+        tail -n 20 display.log player.log >&2
+        exit 1
+    fi
+    # Give software rendering time to create the game window and its input context.
+    xdotool windowsize "$win" 800 540
+    sleep 14
+    xdotool windowfocus "$win"
+    if [[ "$2" = --acoustic-walk ]]; then
+        # Sample offsets from this sink allow for the player's startup time.
+        exercise() {
+            xdotool keydown "$1"
+            sleep "$2"
+            xdotool keyup "$1"
+            sleep "$3"
+            wc -c < test.raw >> walk.bytes
+        }
+        exercise l 0.65 2.4
+        exercise w 4.0 2.2
+        exercise e 0.65 3.4
+        exercise e 0.65 2.9
+        exercise l 0.65 2.5
+    else
+        xdotool keydown r
+        sleep 0.8
+        xdotool keyup r
+        sleep 19
+    fi
+    kill "$player"
+    wait "$player" || :
 elif [[ "$2" = --game ]]; then
     result=0
     timeout -k 2 20 "$1" >player.log 2>&1 || result=$?
@@ -98,12 +136,16 @@ def capture(binary, test="sound::tests::pressure::isolated_player_output", *,
         config = root / ".config/pipewire/pipewire.conf.d/90-test.conf"
         config.parent.mkdir(parents=True)
         config.write_text(CONFIG)
-        screen = test in ("--game", "--pumps")
+        screen = test in ("--game", "--pumps", "--acoustics", "--acoustic-walk")
         if screen:
             display = shutil.which("Xvfb")
             if not display:
                 raise ValueError("No private display: install Xvfb on PATH")
             mounts = ["--ro-bind", str(binary.parent), "/tmp/game", "--ro-bind", display, "/tmp/Xvfb"]
+            if test in ("--acoustics", "--acoustic-walk"):
+                if not shutil.which("xdotool"):
+                    raise ValueError("Missing keyboard controls: install xdotool on PATH")
+                shutil.copytree(project, root / "Station", symlinks=True)
             if test == "--pumps":
                 if not shutil.which("xdotool") or not (binary.parent / "blockloom-runtime").is_file():
                     raise ValueError("Missing editor tools: install xdotool and build blockloom-runtime")
@@ -290,6 +332,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "binary", type=Path, help="Runtime tests, GPUI tests for --sfx, editor for --pumps or shell for packaged games"
     )
+    parser.add_argument("--listening-dir", type=Path, help="Write level-matched WAVs from --acoustics to a new folder")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sfx", action="store_true", help="Compare desktop previews to baked WAVs")
     mode.add_argument("--phase", action="store_true", help="Compare indexed and resident loops")
@@ -297,12 +340,16 @@ if __name__ == "__main__":
     mode.add_argument("--weather", action="store_true", help="Check the audible weather option")
     mode.add_argument("--emitters", action="store_true", help="Check two actors sharing one loop")
     mode.add_argument("--game", action="store_true", help="Build and play a Linux game with native logic")
+    mode.add_argument("--acoustic-controls", type=Path, help="Check moving rooms, missing geometry and local admission in the station")
+    mode.add_argument("--acoustics", type=Path, help="Check the generated station game with a runtime binary")
     mode.add_argument("--hearing", action="store_true", help="Check the bell and guard replies in 3D")
     mode.add_argument("--targets", action="store_true", help="Check actor replacement in compiled 3D games")
     mode.add_argument("--pumps", type=Path, help="Play the exported Pumps project in the GPUI editor")
     mode.add_argument("--compiled-pumps", type=Path, help="Build Pumps and check both native server modes")
     mode.add_argument("--mix", type=Path, help="Check mono compatibility and layered loop paths in Pumps")
     args = parser.parse_args()
+    if args.listening_dir and not args.acoustics:
+        parser.error("No listening source: use --listening-dir with --acoustics")
     binary = args.binary.resolve(strict=True)
     if project := args.pumps or args.compiled_pumps or args.mix:
         if not (project / "assets/sounds/hum.wav").is_file():
@@ -323,6 +370,18 @@ if __name__ == "__main__":
                 launcher = audio_game.package(binary, root, "Pumps")
                 for server in ("integrated", "direct"):
                     verify_pumps(capture(launcher, "--game", server=server))
+    elif args.acoustic_controls:
+        import audio_acoustics
+
+        audio_acoustics.controls(capture, binary, args.acoustic_controls)
+    elif args.acoustics:
+        import audio_acoustics
+
+        for server in ("integrated", "direct"):
+            print(f"Station on {server} server")
+            destination = args.listening_dir if server == "integrated" else None
+            capture(binary, "--acoustics", project=args.acoustics, server=server,
+                    check=lambda samples, root: audio_acoustics.verify(samples, root, destination))
     elif args.hearing:
         import audio_hearing
 

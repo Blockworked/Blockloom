@@ -527,6 +527,11 @@ voice's control. The natural tail holds a slot without driving the playing
 reporter or ducking. No capture, network, caption or simulation events
 originate at the decoder.
 
+The [parcel hall](../audio-propagation.md) exports an editable 3D project
+and a native game using the normal desktop build path. Its guided comparison
+and playmode test run the same block scripts. The Linux audio checks drive
+the real player through a private display and monitor only its stereo sink.
+
 [Gameplay hearing](../audio-hearing.md) uses simulation time and a separate
 query budget for listener messages and captions. It never waits for a device
 or reads volume back from a mixer.
