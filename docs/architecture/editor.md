@@ -423,6 +423,25 @@ Tap D to send the crate into the shaft. When it comes to rest, tap A
 to retract the teal paddle. Let it finish, then tap S to return the crate.
 The crate should arrive back in the hall with its original orientation.
 
+### Authoring a curtain
+
+With the same native opt-in, stop Play and select a 3D actor with no
+physics, parent or scale change. Choose **Add component**, then **Curtain**.
+The top centre of the sheet follows the actor's rest placement. Use
+**Top edge** to hang it or **Free all** to release every point. Drag
+across empty lattice points to set pins. Start on a pin to erase. The
+arrow keys move the cursor and Space toggles its pin.
+
+Choose World or a pin actor in the same scene. Use an animated actor for
+a prescribed rail or a dynamic body that should feel the load. After a
+custom pin layout, changing the grid requires choosing a new layout or
+returning to the original resolution. **Apply curtain** commits the whole
+draft in one undo step. **Edit curtain** reopens it. **Remove** restores
+the original Look during Play. A new selection, edit or Play session
+invalidates a pending draft.
+
+For the playable controls, see [authored fabric](physics.md#authored-fabric-studies-451-and-455).
+
 ### Multiplayer blocks
 
 **Project > Multiplayer** opens `multiplayer.rs`. While stopped, the panel

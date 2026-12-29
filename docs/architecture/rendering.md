@@ -67,6 +67,20 @@ source when the cut ends. The render test in `doorways3::view` compares
 the silhouettes on either side of handover. Set `BLOCKLOOM_DOORWAY_3D_FRAME`
 and `BLOCKLOOM_DOORWAY_3D_CUT` to PNG paths to save the start and midpoint.
 
+### Fabric at a doorway
+
+Each curtain owns its render mesh. `cloth::render` samples the material
+points on the pin actor's display clock, rebuilds the normals, tangents
+and bounds, then clips the deformed triangles. Both pieces share the
+rest grid's UVs. The cut subtracts the mouth centre before projecting a
+fold into the other room. At a moving opening the camera, guide and
+sheet all sample the same accepted interval. Pause or a gap in the
+history holds the endpoint. The material keeps moving off camera.
+
+Set `BLOCKLOOM_CLOTH_VIEWS` to an empty output directory for the native
+GPU comparisons. They check silhouette and checker coverage in addition
+to the per-instance mesh and shadow checks.
+
 ## Doorway views
 
 From inside a [linked 3D room](physics.md#3d-room-faces),

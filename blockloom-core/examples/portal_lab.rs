@@ -11,7 +11,11 @@
 //! to coast through the opening. Hold S for half a second and press Q to return.
 //! Sweep: H holds the next catch. R resumes timed returns. Keys 1 to 3
 //! select the overview, moving gate or catcher.
+//! Banner: E feeds the pennant, fires the far probe and launches the rider.
+//! Walk back onto the deck with S, then use Q to release the cloth and return.
 
+#[path = "portal_lab/banner.rs"]
+mod banner;
 #[path = "portal_lab/sweep.rs"]
 mod sweep;
 
@@ -41,7 +45,8 @@ fn main() -> Result<(), String> {
     blockloom_core::init();
     let games = [
         ("relay", relay()?),
-        ("rider", rider()?),
+        ("rider", rider(false)?),
+        ("banner", rider(true)?),
         ("sweep", sweep::project()?),
     ];
     std::fs::create_dir(&out)
@@ -184,8 +189,11 @@ fn relay() -> Result<Project, String> {
     Ok(p)
 }
 
-fn rider() -> Result<Project, String> {
-    let mut p = Project::starter("Deck launch", Mode::ThreeD);
+fn rider(banner: bool) -> Result<Project, String> {
+    let mut p = Project::starter(
+        if banner { "Banner run" } else { "Deck launch" },
+        Mode::ThreeD,
+    );
     p.physics.stamp();
     let library = p.physics.materials.clone();
     let (scene, settings) = p.active_scene_and_settings();
@@ -325,7 +333,11 @@ fn rider() -> Result<Project, String> {
     let mut player = Actor::blank("Rider", Mode::ThreeD);
     player.components.remove("Look");
     player.components.placement_mut().position = [0., 1.09, 7.6];
-    let prompt = "E   Ride and launch     Q   Reverse the deck";
+    let prompt = if banner {
+        "E   Feed and launch     Q   Release and return"
+    } else {
+        "E   Ride and launch     Q   Reverse the deck"
+    };
     label(&mut player, "Course", prompt, UiAnchor::Top, 472.);
     label(
         &mut player,
@@ -379,6 +391,9 @@ fn rider() -> Result<Project, String> {
         .and_then(|rider| rider.components.get_mut("CharacterMotor"))
     {
         motor.jump_cut = 1.;
+    }
+    if banner {
+        banner::install(&mut p)?;
     }
     Ok(p)
 }

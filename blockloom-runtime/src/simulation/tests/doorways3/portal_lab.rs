@@ -4,6 +4,8 @@ use crate::doorways3::Doorways3;
 use blockloom_core::{pack::GamePack, physics::motor};
 use std::path::PathBuf;
 
+mod banner;
+
 fn load<const N: usize>(game: &str, names: [&str; N]) -> (App, [String; N]) {
     blockloom_core::init();
     let path =

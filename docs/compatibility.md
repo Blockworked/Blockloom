@@ -18,10 +18,12 @@ Going backwards is not promised.
 A built game is a snapshot. It keeps running as built, whatever the editor
 does later; rebuild it to pick up a newer engine.
 
-Existing 2D and 3D doorways keep their physics and pack version. Only a project
-that sets `doorway_3d.continuous` needs physics schema 2 and game pack 6.
-Older editors refuse the project. Removing the last portal restores the
-ordinary schema on save. The portal's version 1 settings
+Existing 2D and 3D doorways keep their physics and pack version. A project
+with `doorway_3d.continuous` needs at least physics schema 2 and game pack 6.
+A project with `DeformableSurface` needs schema 3 and pack 7, including
+when both features are present. Older editors refuse the project. Removing
+the last curtain or portal restores the lowest applicable version on save.
+The portal's version 1 settings
 take `rotation` and `to_rotation` in XYZ degrees. Use one two-way link per
 opted-in 3D scene and a matching desktop player with multiplayer and VR off.
 Rebuild export platforms and Android players with the editor so their pack
@@ -103,5 +105,5 @@ document change.
 Semantic versioning: no breaking change to the ABIs, the protocol between a
 release's own parts aside, without a new major version.
 
-Editor protocol 48 admits the optional continuous doorway record in a
-project load. Use a matching runtime with the editor.
+Editor protocol 48 admits the optional continuous doorway record and
+authored curtains in a project load. Use a matching runtime with the editor.

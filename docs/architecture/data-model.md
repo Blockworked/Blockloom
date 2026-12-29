@@ -333,14 +333,14 @@ face fitting and crossing policy. The pilot stays out of the generic property
 inspector. The native example generator writes separate game packs. Opening
 the existing Doorways project never upgrades it.
 
-An opted-in scene makes the project index and embedded exports use physics
-schema 2, so older editors refuse the project before dropping the setting.
-`portal_base_schema` records the original 0 or 1 for loading. Adding or
-removing a portal marks the index for autosave. Before saving the first
-portal scene in an existing folder, the writer atomically adds the guard
-to the old index. A failed save still has the original scene references
-and the older editor still refuses to open it. Removing the last portal
-restores the ordinary schema, including an omitted default physics section.
+The project index and embedded exports use physics schema 2 for continuous
+portals and 3 for authored curtains. The highest requirement across all
+scenes wins. `portal_base_schema` records the original 0 or 1 for loading.
+Adding or removing either component marks the index for autosave. Before
+writing a scene that requires a newer schema, the writer atomically raises
+the guard on the old index. A failed save retains its scene references and
+older editors refuse to load the new data. Removing both features restores
+the ordinary schema, including an omitted default physics section.
 
 `continuous.motion` is optional. Omission keeps both mouths stationary and
 leaves existing portal documents unchanged. The two static room actors
@@ -364,3 +364,14 @@ it bounds the motion of each corner from the midpoint of an interval,
 then subdivides uncertain intervals. If separation remains uncertain
 after 2,048 intervals, Play and Build refuse the link. Move the mouths
 farther apart or shorten the travel.
+
+### Authored curtains
+
+`ActorComponent::DeformableSurface` stores a version 1 rectangular rest
+grid with 6 to 14 particles on each axis. Pins are column-major particle
+indices. A nonempty target is a local actor ID. The empty string means
+world anchors. Reset derives each socket in its target's rest frame.
+The saved recipe contains the dimensions, mass per area, margin,
+damping, wind acceleration, collision filter, colour and checker option.
+The particle state, contact meshes and solver handles belong to Play.
+See [authored fabric](physics.md#authored-fabric-studies-451-and-455).

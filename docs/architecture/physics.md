@@ -830,15 +830,23 @@ incoming COM velocity relative to the sending surface and adds the
 receiving surface velocity at the mapped COM. It does the same for spin.
 The camera and the capsule use the accepted pivot time. The rider samples
 its support velocity at the foot, even when the deck crossed first.
-At a static opening the capsule can launch into a different gravity
-direction. The controller splits the flight at the plane, maps the
+The capsule can launch into a different gravity direction at a static
+or moving opening. The controller splits the flight at the plane, maps the
 instantaneous velocity and integrates the remainder under world gravity.
 A deck that becomes a wall can release a rider after a support check at
 the lip. The capsule retains its orientation through the turn. Grounding
-uses the new floor normal. Moving openings currently require matching
-gravity directions. Blocking contacts on both sides can stop a transfer.
+uses the new floor normal. A moving opening checks the ballistic arc
+and the solver chords against the rim. Both rooms can block a transfer.
+The motor stops an obstructed gravity turn before changing rooms. Rotating
+supports and supports in a different room require jumping clear first.
 
-Contact casts factor out the motion of each opening. A bound on the COM
+Kinematic bodies sample the pivot speed over each complete motion leg.
+Rapier gets the COM velocity, spin and exact target pose together, even
+when an event splits off only the last fraction of a microsecond.
+Controllers can push the fabric. It cannot act as a walkable platform.
+
+Local casts stay in the room containing the Rapier manifold. Cross-room
+casts factor out the motion of each opening. A bound on the COM
 chord and angular travel splits curved sweeps, and the original motions
 refine the time of contact. The first witness survives later unloaded
 rows. Scenery images take the instantaneous mapped velocity at each
@@ -850,8 +858,9 @@ in kinetic energy in joules. Each accepted interval adds the drive work
 at the actual contact points and the work of the mapped joint rows to
 separate totals. A joint follows its original route until an endpoint
 crosses. Its motor can also supply power independent of the portal.
-An inactive stop or motor has zero load even when Rapier still holds its
-warm start value. A powered plugin socket stays in its own room. Both
+The event clock keeps a motor driving against a stop awake. An inactive
+stop or motor has zero load even when Rapier still holds its warm start
+value. A powered plugin socket stays in its own room. Both
 socket paths must remain inside the moving rectangle for the full step.
 
 The native fixtures use metres, seconds and kilograms. The single-row
@@ -868,6 +877,7 @@ just portal-lab /tmp/portal-lab
 target/debug/blockloom-runtime --play /tmp/portal-lab/relay/game.pack
 target/debug/blockloom-runtime --play /tmp/portal-lab/rider/game.pack
 target/debug/blockloom-runtime --play /tmp/portal-lab/sweep/game.pack
+target/debug/blockloom-runtime --play /tmp/portal-lab/banner/game.pack
 ```
 
 Choose a fresh directory for the example. In the relay press D to push
@@ -889,6 +899,16 @@ On the reverse crossing the moving mouth cancels the orb's velocity.
 The two transfers add and remove 4 J respectively. Only the decorative
 frame follows a block animation. The room's prescribed motion drives
 physics, and the native test compares the frame and lip every tick.
+
+In **Banner run**, E sends the pennant through the opening on its rail.
+A probe loads the cloth as the player jumps from the braking deck. Wait
+for the landing. Hold S for about half a second to step back onto the deck.
+Release S and press Q to ride home and retract the rail. To replay all
+four packs with the native physics assertions, run
+
+```sh
+BLOCKLOOM_PORTAL_FIXTURES=/tmp/portal-lab cargo test --locked -p blockloom-runtime --lib portal_lab -- --ignored --test-threads=1
+```
 
 ### Authored fabric (studies 451 and 455)
 
@@ -913,7 +933,9 @@ The authored data is a rest grid, material parameters and particle IDs.
 Index `column * rows + row` identifies a material point. Each instance
 has one Rapier soft body with the same alternating triangle diagonals,
 one set of structural, shear and bending springs and one cluster frame.
-Pinned particles follow prescribed motion. Pins on a dynamic actor use
+Pinned particles follow prescribed motion. Rapier gets each socket's
+point velocity in material coordinates and its exact end position.
+Pins on a dynamic actor use
 Rapier's two-way attachment rows at the actor's local sockets. A stale
 socket stops that binding, including its drawing on the local client.
 Reset constructs fresh particles from the authored rest grid.
@@ -993,6 +1015,7 @@ and 14 particles per side. Each run uses 1, 10 and 50 instances.
 cargo test --locked --release -p blockloom-runtime --lib ordinary_curtain::cost -- --ignored --test-threads=1 --nocapture
 cargo test --locked --release -p blockloom-runtime --lib doorways3::cost -- --ignored --test-threads=1 --nocapture
 cargo run --locked -p blockloom-core --example cloth_lab -- /tmp/loads --loads
+BLOCKLOOM_CLOTH_LOADS=/tmp/loads cargo test --locked --release -p blockloom-runtime --lib ordinary_curtain::loads -- --ignored --test-threads=1
 cargo build --locked --release -p blockloom-runtime --bin blockloom-runtime
 python3 scripts/cloth-perf.py /tmp/loads /tmp/results --player target/release/blockloom-runtime
 ```

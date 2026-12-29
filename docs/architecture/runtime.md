@@ -569,13 +569,20 @@ status to the drawing world for editor `Status` reports (protocol 42).
 
 ### Continuous doorway steps
 
-For an opted-in 3D pair only, the authority runs Rapier on bounded parts of
-the fixed step. The VM, plugin stages, input latch, force commands, ECS
-writeback and fixed pose recorder still run once. The integrated server
+For a continuous 3D pair or a scene with a curtain, the authority runs
+Rapier on bounded parts of the fixed step. The VM, plugin stages, input
+latch, force commands, ECS writeback and fixed pose recorder still run
+once. The integrated server
 sends the starting pose, the poses immediately before and after each
 crossing, the event fraction and frame map with the settled actor poses.
 A crossing actor also carries the accepted intermediate step poses, so
 a controller can turn or stop during the same tick.
+
+Each curtain contributes a single material lattice to that Rapier world.
+The same retry restores rigid bodies, particles, joints, colliders and
+pending contact messages together. The integrated client draws the
+authoritative particle samples. It never advances a second cloth instance.
+See [authored fabric](physics.md#authored-fabric-studies-451-and-455).
 
 For one consecutive tick the drawing world interpolates between neighbouring
 samples in the same room. The target room owns the sample at the event
