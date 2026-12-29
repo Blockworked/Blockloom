@@ -104,6 +104,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Wild meadows",
             "Grass, rabbits and foxes keep each other in check across three meadows.",
         ),
+        "thaw-valley" => (
+            "Thaw valley",
+            "Snow melts into a river that two fields share. Work the dam, take water for the town and mind the flood.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }

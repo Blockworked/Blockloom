@@ -769,11 +769,15 @@ mod tests {
     use blockloom_core::scene::Mode;
 
     fn samples() -> Vec<Value> {
-        [("two-villages", Mode::ThreeD), ("wild-meadows", Mode::TwoD)]
-            .map(|(name, mode)| {
-                serde_json::to_value(sample::build(name, "T", mode).unwrap().living).unwrap()
-            })
-            .to_vec()
+        [
+            ("two-villages", Mode::ThreeD),
+            ("wild-meadows", Mode::TwoD),
+            ("thaw-valley", Mode::TwoD),
+        ]
+        .map(|(name, mode)| {
+            serde_json::to_value(sample::build(name, "T", mode).unwrap().living).unwrap()
+        })
+        .to_vec()
     }
 
     /// Every field of every part, with its steps, and nothing left without
