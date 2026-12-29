@@ -105,6 +105,54 @@ fn free_spring_preserves_momentum_and_converges_to_one_hertz() {
 }
 
 #[test]
+fn warm_elements_balance_the_chain_in_both_particle_orders() {
+    // Equal natural frequencies give the pinned spring twice the free stiffness.
+    let n = 13;
+    let frequency = 120. * n as f32 / 9.;
+    let length = 0.95;
+    let expected = G * (n as f32 / (TAU * frequency)).powi(2);
+    for reverse in [false, true] {
+        let mut w = world(120, 1);
+        assert!(!w.soft_bodies.set_preload_elements(true));
+        w.integration_parameters.num_internal_pgs_iterations = 32;
+        w.integration_parameters
+            .num_internal_stabilization_iterations = 0;
+        let (pin, end) = if reverse { (n, 0) } else { (0, n) };
+        let bottom = -Vector::Y * length;
+        let (a, b) = if reverse {
+            (bottom, Vector::ZERO)
+        } else {
+            (Vector::ZERO, bottom)
+        };
+        let id = w.insert_soft_body(
+            SoftBodyBuilder::rope(a, b, n + 1)
+                .bend_edges(Vec::new())
+                .no_surface_collider()
+                .particle_mass(1. / n as f32)
+                .pinned_particles([pin as u32])
+                .softness(SpringCoefficients::new(frequency, 1.))
+                .linear_damping(2.)
+                .can_sleep(false),
+        );
+        let mut worst = 0_f32;
+        for step in 0..360 {
+            w.step();
+            let chain = &w.soft_bodies[id];
+            check_state(chain);
+            if step >= 240 {
+                let stretch =
+                    chain.particle_position(pin).y - chain.particle_position(end).y - length;
+                worst = worst.max((stretch / expected - 1.).abs());
+            }
+        }
+        println!("chain pin={pin} extension_m={expected} worst_rel_error={worst}");
+        assert!(worst < 0.005);
+        assert!(w.soft_bodies.set_preload_elements(false));
+        assert!(!w.soft_bodies.set_preload_elements(false));
+    }
+}
+
+#[test]
 fn axial_load_converges_to_the_distributed_weight_solution() {
     // Two metres, 1 kg on N free nodes, axial rigidity EA = 1000 N.
     let mut qualified = 0;

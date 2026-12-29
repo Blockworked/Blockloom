@@ -1,0 +1,218 @@
+--- a/src/dynamics/soft_body/soft_body_set/soft_body_set.rs
++++ b/src/dynamics/soft_body/soft_body_set/soft_body_set.rs
+@@ -24,6 +24,8 @@
+ #[derive(Clone, Default)]
+ #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+ pub struct SoftBodySet {
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) preload_elements: bool,
+     pub(crate) bodies: Arena<SoftBody>,
+     /// Island-connectivity events (soft body inserted/removed, attachments changed), drained at
+     /// the start of the next timestep.
+@@ -45,6 +47,12 @@
+ }
+ 
+ impl SoftBodySet {
++    /// Apply every element warm start before relaxation. Enable with a
++    /// converged iteration budget and a step size suitable for the material.
++    pub fn set_preload_elements(&mut self, enabled: bool) -> bool {
++        core::mem::replace(&mut self.preload_elements, enabled)
++    }
++
+     /// Creates an empty set.
+     pub fn new() -> Self {
+         Self::default()
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_solve.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_solve.rs
+@@ -287,6 +287,7 @@
+         update: bool,
+         warmstart: Option<Real>,
+         min_strain: Real,
++        relax: bool,
+     ) {
+         if idx < range.scalar_constraints.len() {
+             let i = range.scalar_constraints.start + idx;
+@@ -301,7 +302,9 @@
+                 constraint.impulse *= coeff;
+                 constraint.warmstart(bodies);
+             }
+-            constraint.solve(bodies);
++            if relax {
++                constraint.solve(bodies);
++            }
+         } else {
+             let i = range.elastic_constraints.start + idx - range.scalar_constraints.len();
+             let constraint = &mut self.elastic_constraints[i];
+@@ -315,7 +318,9 @@
+                 constraint.vol_impulse *= coeff;
+                 constraint.warmstart(bodies);
+             }
+-            constraint.solve(bodies);
++            if relax {
++                constraint.solve(bodies);
++            }
+         }
+     }
+ 
+--- a/src/dynamics/solver/staged_island_solver/init.rs
++++ b/src/dynamics/solver/staged_island_solver/init.rs
+@@ -649,6 +649,7 @@
+             has_multibodies: !self.velocity_solver.multibody_roots.is_empty(),
+             base_params,
+             exact_angular_integration: bodies.exact_angular_integration,
++            preload_elements: soft_bodies.preload_elements,
+             store,
+             joints: impulse_joints.as_mut_ptr(),
+             num_joints: impulse_joints.len(),
+--- a/src/dynamics/solver/staged_island_solver/mod.rs
++++ b/src/dynamics/solver/staged_island_solver/mod.rs
+@@ -187,6 +187,7 @@
+     has_multibodies: bool,
+     base_params: &'a IntegrationParameters,
+     exact_angular_integration: bool,
++    preload_elements: bool,
+     /// Raw manifold resolution: constraint generation reads manifolds through
+     /// it, the impulse-writeback stage writes them back through it.
+     store: &'a ManifoldStore<'a>,
+--- a/src/dynamics/solver/staged_island_solver/solve.rs
++++ b/src/dynamics/solver/staged_island_solver/solve.rs
+@@ -330,16 +330,27 @@
+      * `soft_bodies.resweep_strain` are swept again after the contacts, at the end of the pass).
+      */
+     if has_soft {
+-        stage = unsafe {
+-            solve_soft_constraints(
+-                ctx,
+-                group_index,
+-                worker_id,
+-                stage,
+-                soft_update,
+-                soft_warmstart,
+-            )
++        // A loaded spring at equilibrium already has the right impulse. The first
++        // relaxation must see the balancing impulses of later colors too.
++        let separate = soft_update && soft_warmstart.is_some() && ctx.preload_elements;
++        let passes = if separate {
++            &[ElementPass::Preload, ElementPass::Solve][..]
++        } else {
++            &[ElementPass::Together][..]
+         };
++        for &pass in passes {
++            stage = unsafe {
++                solve_soft_constraints(
++                    ctx,
++                    group_index,
++                    worker_id,
++                    stage,
++                    soft_update,
++                    soft_warmstart,
++                    pass,
++                )
++            };
++        }
+     }
+ 
+     // Contact color stages (ascending color id).
+@@ -472,6 +483,13 @@
+     stage
+ }
+ 
++#[derive(Clone, Copy, PartialEq)]
++enum ElementPass {
++    Together,
++    Preload,
++    Solve,
++}
++
+ /// The soft-body constraint stages of one pass: colored element constraints (parallel within a color),
+ /// shape-matching constraints (parallel: one particle each), then the serial tail on worker 0
+ /// (overflow-color constraints and the global-volume constraints). Returns the updated stage ordinal.
+@@ -482,7 +500,11 @@
+     mut stage: usize,
+     soft_update: bool,
+     soft_warmstart: Option<Real>,
++    pass: ElementPass,
+ ) -> usize {
++    let element_update = soft_update && pass != ElementPass::Solve;
++    let element_warmstart = soft_warmstart.filter(|_| pass != ElementPass::Solve);
++    let relax = pass != ElementPass::Preload;
+     let sync = ctx.sync;
+     let soft_ref = unsafe { &*ctx.soft_constraints };
+     let sg = soft_ref.groups[group_index].clone();
+@@ -505,7 +527,7 @@
+             let solver_bodies = unsafe { &mut (*ctx.velocity_solver).solver_bodies };
+             let claimed_len = claimed.len();
+             let span = &color_range.scalar_constraints;
+-            if !soft_update && soft_warmstart.is_none() && claimed.end <= span.len() {
++            if !element_update && element_warmstart.is_none() && claimed.end <= span.len() {
+                 let first = span.start + claimed.start;
+                 for row in &mut soft.scalar_constraints[first..first + claimed_len] {
+                     row.solve(solver_bodies);
+@@ -516,9 +538,10 @@
+                         color_range,
+                         idx,
+                         solver_bodies,
+-                        soft_update,
+-                        soft_warmstart,
++                        element_update,
++                        element_warmstart,
+                         min_strain,
++                        relax,
+                     );
+                 }
+             }
+@@ -528,7 +551,7 @@
+         stage = sync.sync(stage, virt.end);
+     }
+ 
+-    if !sg.shape_constraints.is_empty() && !sg.shape_serial {
++    if relax && !sg.shape_constraints.is_empty() && !sg.shape_serial {
+         let mut done = 0;
+         while let Some(claimed) = sync.claim(
+             stage,
+@@ -553,7 +576,7 @@
+         }
+         sync.complete(stage, done, sg.shape_constraints.len());
+         stage = sync.sync(stage, sg.shape_constraints.len());
+-    } else if !sg.shape_constraints.is_empty() {
++    } else if relax && !sg.shape_constraints.is_empty() {
+         // Per-cluster shape matching can give one particle several constraints: solved serially by
+         // worker 0 (cluster shape constraints are few).
+         if worker_id == 0 {
+@@ -573,8 +596,7 @@
+     }
+ 
+     if sg.serial.len() > 0
+-        || !sg.volume_constraints.is_empty()
+-        || !sg.overlap_constraints.is_empty()
++        || (relax && (!sg.volume_constraints.is_empty() || !sg.overlap_constraints.is_empty()))
+     {
+         if worker_id == 0 {
+             let soft = unsafe { &mut *ctx.soft_constraints };
+@@ -584,16 +606,19 @@
+                     &sg.serial,
+                     idx,
+                     solver_bodies,
+-                    soft_update,
+-                    soft_warmstart,
++                    element_update,
++                    element_warmstart,
+                     min_strain,
++                    relax,
+                 );
+             }
+-            for vi in sg.volume_constraints.clone() {
+-                soft.solve_volume_constraint(vi, solver_bodies, soft_warmstart);
+-            }
+-            for oi in sg.overlap_constraints.clone() {
+-                soft.solve_overlap_constraint(oi, solver_bodies);
++            if relax {
++                for vi in sg.volume_constraints.clone() {
++                    soft.solve_volume_constraint(vi, solver_bodies, soft_warmstart);
++                }
++                for oi in sg.overlap_constraints.clone() {
++                    soft.solve_overlap_constraint(oi, solver_bodies);
++                }
+             }
+             sync.complete(stage, 1, 1);
+         }

@@ -1,0 +1,108 @@
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_solve.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_solve.rs
+@@ -336,9 +336,11 @@
+                 let r = &self.color_ranges[ci];
+                 (r.scalar_constraints.clone(), r.elastic_constraints.clone())
+             };
+-            for i in constraints {
+-                if self.strained[i] {
+-                    self.scalar_constraints[i].solve(bodies);
++            if self.strained[constraints.clone()].contains(&true) {
++                for i in constraints {
++                    if self.strained[i] {
++                        self.scalar_constraints[i].solve(bodies);
++                    }
+                 }
+             }
+             for i in elastic_constraints {
+--- a/src/dynamics/solver/soft_constraint/soft_element_constraint/soft_scalar_constraint.rs
++++ b/src/dynamics/solver/soft_constraint/soft_element_constraint/soft_scalar_constraint.rs
+@@ -189,6 +189,21 @@
+     #[inline]
+     pub fn solve(&mut self, bodies: &mut SolverBodies) {
+         let n = self.num_particles as usize;
++        #[cfg(all(feature = "dim3", feature = "f32"))]
++        if self.kind == SoftScalarConstraintKind::Distance {
++            use crate::glamx::Vec3A;
++            let (a, b) = (self.solver_ids[0] as usize, self.solver_ids[1] as usize);
++            if a != b && a < bodies.vels.len() && b < bodies.vels.len() {
++                let normal = Vec3A::from(self.grad[1]);
++                let va = Vec3A::from(bodies.vels[a].linear);
++                let vb = Vec3A::from(bodies.vels[b].linear);
++                let dc = (-normal).dot(va) + normal.dot(vb);
++                let impulse = self.increment(dc);
++                bodies.vels[a].linear = (va + normal * self.im[0] * impulse).into();
++                bodies.vels[b].linear = (vb - normal * self.im[1] * impulse).into();
++                return;
++            }
++        }
+         let mut dc = 0.0;
+         for k in 0..n {
+             let id = self.solver_ids[k];
+@@ -196,12 +211,18 @@
+                 dc += self.grad[k].gdot(bodies.get_vel(id).linear);
+             }
+         }
++        let delta = self.increment(dc);
++        self.apply_impulse(bodies, delta);
++    }
++
++    #[inline]
++    fn increment(&mut self, dc: Real) -> Real {
+         let rhs = dc + self.rhs;
+         let total = (self.impulse + self.inv_lhs * (rhs - self.cfm_gain * self.impulse))
+             .clamp(self.impulse_bounds[0], self.impulse_bounds[1]);
+         let delta = total - self.impulse;
+         self.impulse = total;
+-        self.apply_impulse(bodies, delta);
++        delta
+     }
+ 
+     #[inline]
+--- a/src/dynamics/solver/staged_island_solver/solve.rs
++++ b/src/dynamics/solver/staged_island_solver/solve.rs
+@@ -493,22 +493,34 @@
+         while let Some(claimed) = sync.claim(
+             stage,
+             &virt,
+-            stage_batch(virt.end, sync.num_workers),
++            if sync.num_workers == 1 {
++                virt.end
++            } else {
++                stage_batch(virt.end, sync.num_workers)
++            },
+             worker_id,
+         ) {
+             // SAFETY: rows of a same color touch pairwise-disjoint particles.
+             let soft = unsafe { &mut *ctx.soft_constraints };
+             let solver_bodies = unsafe { &mut (*ctx.velocity_solver).solver_bodies };
+             let claimed_len = claimed.len();
+-            for idx in claimed {
+-                soft.solve_color_constraint(
+-                    color_range,
+-                    idx,
+-                    solver_bodies,
+-                    soft_update,
+-                    soft_warmstart,
+-                    min_strain,
+-                );
++            let span = &color_range.scalar_constraints;
++            if !soft_update && soft_warmstart.is_none() && claimed.end <= span.len() {
++                let first = span.start + claimed.start;
++                for row in &mut soft.scalar_constraints[first..first + claimed_len] {
++                    row.solve(solver_bodies);
++                }
++            } else {
++                for idx in claimed {
++                    soft.solve_color_constraint(
++                        color_range,
++                        idx,
++                        solver_bodies,
++                        soft_update,
++                        soft_warmstart,
++                        min_strain,
++                    );
++                }
+             }
+             done += claimed_len;
+         }

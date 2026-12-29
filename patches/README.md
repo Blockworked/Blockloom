@@ -124,6 +124,13 @@ with both ordinary and positional playback. Also run the runtime's
   Patch 0020 lets a contact modification hook also filter the predictive
   vertices of a soft-rigid pair once. A hook clipping manifold anchors
   alone can otherwise leave a load from a hidden vertex.
+  Patch 0021 streams distance rows in their existing color order. It
+  skips empty strain sweeps and avoids repeated claims on a single worker.
+  Patch 0022 lets an active soft body set apply all its cached element
+  impulses before relaxing the first row. At equilibrium a hanging spring
+  needs the balancing load from later rows as well. The event clock opts
+  in with a bounded timestep and restores the prior setting afterwards.
+  The setting defaults to off and is excluded from saved state.
   Run the native `cloth` and `cloth_calibration` probes, then the runtime
   `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
