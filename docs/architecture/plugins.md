@@ -428,8 +428,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   600 fixed ticks; a newer set, removal, replacement or expiry cancels the
   old job so a stale endpoint cannot bind a late or reused member identity.
 
-  One static continuous portal can link two whole members. Place the two
-  sockets together in the opening and keep each member on its own side.
+  One continuous portal can link two whole members. Place the two sockets
+  together in the opening and keep each member on its own side. On a
+  prescribed moving opening, keep both socket paths clear of its rim.
+  Hinge speed includes the motion of the frame at the bearing.
   Motor updates keep the route. The host checks each socket's swept path,
   measures both sockets in one frame, wraps hinge travel at 180 degrees
   and sums accepted solver impulses for the fixed tick. Mapped joints

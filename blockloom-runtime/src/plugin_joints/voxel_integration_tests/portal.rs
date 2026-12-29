@@ -3,7 +3,7 @@ use super::*;
 use crate::doorways3::Doorways3;
 use blockloom_core::{
     components::ActorComponent,
-    tilemap::{ContinuousPortal, RoomDoorway3, RoomFace, RoomSpec},
+    tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3, RoomFace, RoomSpec},
 };
 use blockloom_plugin_api::loadout::Loadout;
 use blockloom_plugin_host::{
@@ -51,7 +51,12 @@ fn stock(id: &str) -> Loadout {
     loadout
 }
 
-fn lift(mut project: Project, loadout: Loadout, turned: bool) -> (App, Transform) {
+fn lift(
+    mut project: Project,
+    loadout: Loadout,
+    turned: bool,
+    motion: Option<PortalMotion>,
+) -> (App, Transform) {
     project.actors.clear();
     project.world.gravity = [0.; 3];
     project.plugin_resources.push(PluginRecord::new(
@@ -83,6 +88,7 @@ fn lift(mut project: Project, loadout: Loadout, turned: bool) -> (App, Transform
                     size: [6.; 2],
                     continuous: Some(ContinuousPortal {
                         rotation: TURN,
+                        motion,
                         ..default()
                     }),
                     ..default()
@@ -105,6 +111,27 @@ fn lift(mut project: Project, loadout: Loadout, turned: bool) -> (App, Transform
     app.init_resource::<Assets<StandardMaterial>>()
         .add_systems(Update, crate::plugin_meshes::sync)
         .add_systems(Last, plugins::stage(Stage::Presentation));
+    if !turned && let Some(m) = motion {
+        // Give the one-room chassis the physical bearing motion seen from the deck.
+        app.add_systems(
+            FixedUpdate,
+            (move |clock: Res<Time<Fixed>>,
+                   meshes: Res<PluginMeshes>,
+                   mut poses: Query<(&mut Transform, &rp::RigidBody)>| {
+                let Some(member) = meshes.members.get(&(VOXEL.into(), "assembly/1".into())) else {
+                    return;
+                };
+                let (mut pose, body) = poses.get_mut(member.entity).unwrap();
+                assert_eq!(*body, rp::RigidBody::KinematicPositionBased);
+                let turn = m.to_angular_velocity[2].to_radians()
+                    * m.segment(clock.elapsed_secs_f64()).displacement as f32;
+                pose.rotation = Quat::from_rotation_z(turn);
+                pose.translation = PIN - pose.rotation * BASE_SOCKET;
+            })
+            .after(crate::world::SimulationSet)
+            .before(rp::PhysicsSet::SyncBackend),
+        );
+    }
     step(&mut app, 3);
     assert_eq!(app.world().non_send::<Engine>().plugins.start_error, None);
     if !turned {
@@ -198,8 +225,13 @@ fn assemble(app: &mut App, base: Transform) {
     step(app, 4);
 }
 
-fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, f32) {
-    let (mut app, base) = lift(project, loadout, turned);
+fn trial(
+    project: Project,
+    loadout: Loadout,
+    turned: bool,
+    motion: Option<PortalMotion>,
+) -> (Vec<(f32, f32)>, f32) {
+    let (mut app, base) = lift(project, loadout, turned, motion);
     assemble(&mut app, base);
     assert_eq!(app.world().resource::<Doorways3>().stopped, None);
     let deck = deck_entity(&app);
@@ -211,7 +243,10 @@ fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, 
     let link = app.world().resource::<PluginJoints>().items[&(VOXEL.into(), "lift".into())].entity;
     let mut samples = vec![];
     let mut load = 0.;
-    for tick in 0..225 {
+    let mut work = 0_f32;
+    let mut prediction = 0_f32;
+    let mut seat_error = 0_f32;
+    for tick in 0..263 {
         match tick {
             50 => {
                 let blocked = try_act_scoped(
@@ -257,6 +292,7 @@ fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, 
         let chassis = world.get::<Transform>(hinge.b.entity).unwrap();
         let anchor = chassis.transform_point(BASE_SOCKET);
         let bearing = deck_pose.transform_point(DECK_SOCKET);
+        seat_error = seat_error.max(bearing.distance(PIN));
         assert!(
             anchor.distance(base.translation) < 0.001,
             "{anchor:?} vs {base:?}"
@@ -279,6 +315,12 @@ fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, 
         assert!(position.distance(deck_pose.translation) < 0.0001);
         assert!(rotation.dot(deck_pose.rotation).abs() > 0.99999);
         let angle = (2. * deck_pose.rotation.z.atan2(deck_pose.rotation.w)).to_degrees();
+        let turn = motion.map_or(0., |m| {
+            m.to_angular_velocity[2]
+                * m.segment(world.resource::<Time<Fixed>>().elapsed_secs_f64())
+                    .displacement as f32
+        });
+        let angle = angle - turn;
         let observed = reading["position"].as_f64().unwrap() as f32;
         let speed = reading["speed"].as_f64().unwrap() as f32;
         assert!(
@@ -303,6 +345,14 @@ fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, 
         }
         if (40..60).contains(&tick) {
             load += torque;
+            if turned && let Some(motion) = motion {
+                // At the stone stop only the drive and the prescribed frame can do work.
+                let effort = world.get::<rp::ImpulseJointImpulses>(link).unwrap().motors
+                    [rp::JointAxis::AngX as usize];
+                let rate = motion.segment(doors.previous_elapsed).rate as f32;
+                prediction -= effort * motion.to_angular_velocity[2].to_radians() * rate;
+                work += doors.joint_work;
+            }
         }
         samples.push((observed, speed));
     }
@@ -312,17 +362,32 @@ fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, 
         "stop at {:?}",
         samples[59]
     );
-    assert!((samples[59].0 - samples[40].0).abs() < 0.25);
+    let physical = |tick: usize| {
+        let seconds =
+            app.world().resource::<Time<Fixed>>().elapsed_secs_f64() - (262 - tick) as f64 / 60.;
+        samples[tick].0
+            + motion.map_or(0., |m| {
+                m.to_angular_velocity[2] * m.segment(seconds).displacement as f32
+            })
+    };
+    eprintln!(
+        "VOXEL lift, turned {turned}, motion {motion:?}, peak seat {seat_error} m, mean load {} N m, drive work {work} vs {prediction} J",
+        load / 20.
+    );
+    assert!((physical(59) - physical(40)).abs() < 0.25);
+    if turned && motion.is_some() {
+        assert!(prediction.abs() > 1. && (work - prediction).abs() < 0.01 * prediction.abs());
+    }
     assert!(
         (samples[139].0 - 45.).abs() < 0.5,
         "upper limit at {:?}",
         samples[139]
     );
-    assert!(
-        samples[224].0.abs() < 0.5,
-        "lower limit at {:?}",
-        samples[224]
-    );
+    // The moving control rebounds briefly on the limit. Check the whole settled window.
+    let rest = if motion.is_some() { 240 } else { 224 };
+    for (tick, sample) in samples.iter().enumerate().skip(rest) {
+        assert!(sample.0.abs() < 0.5, "lower limit at {tick}, {sample:?}");
+    }
     (samples, load)
 }
 
@@ -330,8 +395,8 @@ fn trial(project: Project, loadout: Loadout, turned: bool) -> (Vec<(f32, f32)>, 
 fn stock_voxel_lift_matches_unfolded_drive_stop_and_reversal() {
     let project = Project::starter("VOXEL lift", Mode::ThreeD);
     let loadout = stock(&project.id);
-    let (reference, ordinary_load) = trial(project.clone(), loadout.clone(), false);
-    let (routed, load) = trial(project, loadout, true);
+    let (reference, ordinary_load) = trial(project.clone(), loadout.clone(), false, None);
+    let (routed, load) = trial(project, loadout, true, None);
     assert!(
         (load - ordinary_load).abs() < 0.05 * ordinary_load,
         "{load} vs {ordinary_load}"
@@ -340,6 +405,34 @@ fn stock_voxel_lift_matches_unfolded_drive_stop_and_reversal() {
         assert!((a.0 - b.0).abs() < 1., "tick {tick}, {a:?} vs {b:?}");
         if matches!(tick, 8..=15 | 40..=59 | 72..=100 | 150..=200) {
             assert!((a.1 - b.1).abs() < 2., "tick {tick}, {a:?} vs {b:?}");
+        }
+    }
+}
+
+#[test]
+fn stock_lift_stays_engaged_as_its_supports_slide_and_the_exit_turns() {
+    let project = Project::starter("VOXEL moving lift", Mode::ThreeD);
+    let loadout = stock(&project.id);
+    let [x, y, z] = TURN.map(f32::to_radians);
+    let slide = Vec3::Z * 0.22;
+    let motion = PortalMotion {
+        velocity: (Quat::from_euler(EulerRot::XYZ, x, y, z) * slide).to_array(),
+        to_velocity: slide.to_array(),
+        to_angular_velocity: [0., 0., 3.],
+        period: 2.,
+        ..default()
+    };
+    let (control, ordinary_load) = trial(project.clone(), loadout.clone(), false, Some(motion));
+    let (samples, load) = trial(project, loadout, true, Some(motion));
+    assert!(
+        (load - ordinary_load).abs() < 0.01 * ordinary_load,
+        "{load} vs {ordinary_load}"
+    );
+    for tick in 0..samples.len() {
+        let (a, b) = (samples[tick], control[tick]);
+        assert!((a.0 - b.0).abs() < 1., "angle {tick} {a:?} vs {b:?}");
+        if matches!(tick, 8..=15 | 40..=59 | 72..=100 | 150..=200) {
+            assert!((a.1 - b.1).abs() < 1.8, "speed {tick} {a:?} vs {b:?}");
         }
     }
 }

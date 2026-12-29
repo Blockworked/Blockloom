@@ -579,7 +579,34 @@ impl Sweep {
                 return Outcome::Clear;
             }
             if !self.supported {
-                return Outcome::Unknown;
+                // Even a compound can stay entirely clear while the plane turns.
+                let q = DQuat::from_scaled_axis(self.turn.axis * self.turn.angle);
+                let gap = |offset: DVec3, radius: f64, shape: Option<Hull>| {
+                    let p = q * (self.from + offset);
+                    let travel = translation
+                        + self.spin.length() * radius
+                        + self.turn.speed() * (self.from.length() + translation + radius);
+                    [
+                        (DVec3::X, self.half.x),
+                        (DVec3::Y, self.half.y),
+                        (DVec3::Z, 0.),
+                    ]
+                    .into_iter()
+                    .any(|(axis, half)| {
+                        p.dot(axis).abs()
+                            > half
+                                + travel
+                                + self.tolerance
+                                + shape.map_or(0., |h| h.extent(q.inverse() * axis))
+                    })
+                };
+                return if gap(self.offset, self.orbit, Some(self.hull))
+                    && gap(self.pivot, self.pivot.length(), None)
+                {
+                    Outcome::Clear
+                } else {
+                    Outcome::Unknown
+                };
             }
         } else if !self.supported {
             // Both the envelope and the distinct actor pivot must miss the finite lip.
@@ -1695,6 +1722,26 @@ mod tests {
         assert_eq!(travel(3., -3.), Outcome::Unknown);
         assert_eq!(travel(0., 3.), Outcome::Unknown);
         assert_eq!(travel(0., 0.), Outcome::Unknown);
+
+        let turn = |z, offset, rate| {
+            let pose = at(0., 0., z);
+            crossing_moving(
+                opening(),
+                turning(Vec3::X * rate),
+                Side::A,
+                0.,
+                1. / 60.,
+                pose,
+                pose,
+                &shape,
+                at(0., 0., offset),
+                Vec3::ZERO,
+            )
+        };
+        assert_eq!(turn(-0.22, 0., 10.), Outcome::Clear);
+        assert_eq!(turn(-0.22, 0.02, 10.), Outcome::Unknown);
+        assert_eq!(turn(-0.22, 0., 170.), Outcome::Unknown);
+        assert_eq!(turn(0., -0.3, 10.), Outcome::Unknown);
 
         let a = ColliderBuilder::cylinder(0.2, 0.2).build();
         let b = ColliderBuilder::ball(0.2).build();
