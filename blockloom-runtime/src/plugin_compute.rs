@@ -16,7 +16,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use blockloom_plugin_api::compute::{GpuCommand, LoadoutKernel};
 use blockloom_plugin_gpu::engine::{ComputeEngine, Report};
 use blockloom_protocol::RuntimeMessage;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const COPY_BYTES_PER_FRAME: u64 = blockloom_plugin_api::mesh::MAX_VERTICES as u64 * 40;
@@ -29,16 +29,28 @@ struct MeshBinding {
     order: u64,
 }
 
-#[derive(Resource, Default)]
-struct VisibleMeshes(HashSet<AssetId<Mesh>>);
-
 #[derive(Default)]
-struct Link {
+struct Batch {
     /// A new kernel set for the engine to build.
     kernels: Option<Vec<LoadoutKernel>>,
     commands: Vec<(String, GpuCommand)>,
     /// The run ended: buffers and reads go, kernels stay.
     clear: bool,
+    /// Modules replaced since the last extraction.
+    reset: BTreeSet<String>,
+}
+
+#[derive(Resource, Default)]
+struct ComputeFrame {
+    batch: Batch,
+    epoch: u64,
+    visible: HashMap<AssetId<Mesh>, u64>,
+}
+
+#[derive(Default)]
+struct Link {
+    pending: Batch,
+    epoch: u64,
     reports: Vec<Report>,
     /// Whether a device is there to compute on, once known.
     available: Option<bool>,
@@ -47,31 +59,72 @@ struct Link {
     completed_meshes: Vec<(String, u32)>,
 }
 
+fn owner(report: &Report) -> &str {
+    match report {
+        Report::Read { plugin, .. } | Report::Error { plugin, .. } => plugin,
+    }
+}
+
+impl Link {
+    fn clear(&mut self) {
+        self.epoch = self
+            .epoch
+            .checked_add(1)
+            .expect("GPU run counter exhausted");
+        self.pending.clear = true;
+        self.pending.commands.clear();
+        self.pending.reset.clear();
+        self.meshes.clear();
+        self.completed_meshes.clear();
+        self.reports.clear();
+    }
+
+    fn replace(&mut self, changed: BTreeSet<String>) {
+        if changed.is_empty() {
+            return;
+        }
+        self.pending.commands.retain(|(p, _)| !changed.contains(p));
+        self.meshes
+            .retain(|_, binding| !changed.contains(&binding.plugin));
+        self.completed_meshes.retain(|(p, _)| !changed.contains(p));
+        self.reports
+            .retain(|r| !owner(r).is_empty() && !changed.contains(owner(r)));
+        self.pending.reset.extend(changed);
+    }
+
+    fn current_binding(
+        &self,
+        frame: &ComputeFrame,
+        id: &AssetId<Mesh>,
+        binding: &MeshBinding,
+    ) -> bool {
+        self.epoch == frame.epoch
+            && frame.visible.get(id) == Some(&binding.order)
+            && !self.pending.reset.contains(&binding.plugin)
+    }
+
+    fn publish(&mut self, epoch: u64, reports: Vec<Report>) {
+        if self.epoch != epoch {
+            return;
+        }
+        let reset = &self.pending.reset;
+        self.reports.extend(
+            reports.into_iter().filter(|r| {
+                reset.is_empty() || (!owner(r).is_empty() && !reset.contains(owner(r)))
+            }),
+        );
+    }
+}
+
 /// What the two worlds share.
 #[derive(Resource, Clone, Default)]
 pub struct ComputeLink(Arc<Mutex<Link>>);
 
 impl ComputeLink {
-    pub fn set_kernels(&self, kernels: Vec<LoadoutKernel>) {
-        self.0.lock().unwrap().kernels = Some(kernels);
-    }
-
-    pub fn push(&self, commands: Vec<(String, GpuCommand)>) {
-        self.0.lock().unwrap().commands.extend(commands);
-    }
-
-    pub fn clear(&self) {
-        let mut link = self.0.lock().unwrap();
-        link.clear = true;
-        link.commands.clear();
-        link.meshes.clear();
-        link.completed_meshes.clear();
-    }
-
     pub fn bind_mesh(&self, asset: AssetId<Mesh>, plugin: &str, buffer: &str, vertices: u32) {
         let mut link = self.0.lock().unwrap();
         let order = link.mesh_order;
-        link.mesh_order += 1;
+        link.mesh_order = order.checked_add(1).expect("GPU mesh counter exhausted");
         link.meshes.insert(
             asset,
             MeshBinding {
@@ -90,10 +143,6 @@ impl ComputeLink {
         self.0.lock().unwrap().meshes.remove(&asset);
     }
 
-    pub fn take_reports(&self) -> Vec<Report> {
-        std::mem::take(&mut self.0.lock().unwrap().reports)
-    }
-
     /// `Some(false)` when there is no device to compute on.
     pub fn available(&self) -> Option<bool> {
         self.0.lock().unwrap().available
@@ -106,13 +155,17 @@ impl ComputeLink {
 
 pub fn register(app: &mut App) {
     let link = ComputeLink::default();
-    app.insert_resource(link.clone()).add_systems(Update, feed);
+    app.insert_resource(link.clone()).add_systems(
+        Update,
+        feed.after(crate::world::pump_editor)
+            .before(crate::plugin_meshes::sync),
+    );
     match app.get_sub_app_mut(RenderApp) {
         Some(render) => {
             render
                 .insert_resource(link)
-                .init_resource::<VisibleMeshes>()
-                .add_systems(ExtractSchedule, extract_visible_meshes)
+                .init_resource::<ComputeFrame>()
+                .add_systems(ExtractSchedule, extract)
                 .add_systems(Render, run.in_set(RenderSystems::PrepareBindGroups));
         }
         // A world without a renderer has nothing to compute on.
@@ -120,19 +173,25 @@ pub fn register(app: &mut App) {
     }
 }
 
-fn extract_visible_meshes(
+fn extract(
     link: Res<ComputeLink>,
-    mut visible: ResMut<VisibleMeshes>,
+    mut frame: ResMut<ComputeFrame>,
     meshes: Extract<Query<(&Mesh3d, &ViewVisibility, &InheritedVisibility)>>,
 ) {
-    visible.0.clear();
-    let bound = link.bound_assets();
-    if bound.is_empty() {
+    // Pipelined rendering may run while the next game frame changes this link.
+    let mut shared = link.0.lock().unwrap();
+    frame.epoch = shared.epoch;
+    frame.batch = std::mem::take(&mut shared.pending);
+    frame.visible.clear();
+    if shared.meshes.is_empty() {
         return;
     }
     for (mesh, view, inherited) in &meshes {
-        if inherited.get() && view.get() && bound.contains(&mesh.id()) {
-            visible.0.insert(mesh.id());
+        if inherited.get()
+            && view.get()
+            && let Some(binding) = shared.meshes.get(&mesh.id())
+        {
+            frame.visible.insert(mesh.id(), binding.order);
         }
     }
 }
@@ -162,19 +221,17 @@ fn run(
     mut engine: Local<Option<ComputeEngine>>,
     allocator: Res<MeshAllocator>,
     meshes: Res<RenderAssets<RenderMesh>>,
-    visible: Res<VisibleMeshes>,
+    mut frame: ResMut<ComputeFrame>,
     depth: Option<Res<crate::plugin_lod::DepthRequests>>,
-    mut copied: Local<HashSet<AssetId<Mesh>>>,
+    mut copied: Local<HashMap<AssetId<Mesh>, u64>>,
     mut failed: Local<HashSet<String>>,
 ) {
-    let (kernels, commands, clear) = {
-        let mut shared = link.0.lock().unwrap();
-        (
-            shared.kernels.take(),
-            std::mem::take(&mut shared.commands),
-            std::mem::take(&mut shared.clear),
-        )
-    };
+    let Batch {
+        kernels,
+        commands,
+        clear,
+        reset,
+    } = std::mem::take(&mut frame.batch);
     if engine.is_none() {
         // Nothing has asked yet: do not build a pipeline cache for no one.
         if kernels.as_ref().is_none_or(Vec::is_empty) && commands.is_empty() {
@@ -189,6 +246,7 @@ fn run(
     let engine = engine.as_mut().unwrap();
     let mut reports = Vec::new();
     if let Some(kernels) = kernels {
+        failed.remove("");
         for message in engine.set_kernels(&kernels) {
             reports.push(Report::Error {
                 plugin: String::new(),
@@ -200,6 +258,10 @@ fn run(
         engine.clear();
         copied.clear();
         failed.clear();
+    }
+    for plugin in reset {
+        engine.drop_plugin(&plugin);
+        failed.remove(&plugin);
     }
     for (plugin, command) in commands {
         if let Err(message) = engine.submit(&plugin, command) {
@@ -213,17 +275,20 @@ fn run(
         }
     }
     // Prepared Bevy meshes use position, normal, color in a 40-byte vertex.
-    let shared = link.0.lock().unwrap();
-    copied.retain(|id| shared.meshes.contains_key(id));
+    let mut shared = link.0.lock().unwrap();
+    if shared.epoch != frame.epoch {
+        return;
+    }
+    copied.retain(|id, order| shared.meshes.get(id).is_some_and(|b| b.order == *order));
     let mut encoder = None;
     let mut completed = Vec::new();
     let mut pending: Vec<_> = shared
         .meshes
         .iter()
         .filter(|(id, binding)| {
-            visible.0.contains(id)
+            shared.current_binding(&frame, id, binding)
                 && depth.as_ref().is_none_or(|depth| depth.allows(id))
-                && !copied.contains(id)
+                && !copied.contains_key(id)
                 && !failed.contains(&binding.plugin)
                 && !failed.contains("")
         })
@@ -244,10 +309,23 @@ fn run(
             continue;
         };
         let layout = mesh.layout.0.layout();
-        if layout.array_stride != 40 {
+        if mesh.vertex_count != *vertices
+            || mesh.indexed()
+            || mesh.primitive_topology() != bevy::mesh::PrimitiveTopology::TriangleList
+            || layout.array_stride != 40
+            || mesh.layout.0.attribute_ids()
+                != [
+                    Mesh::ATTRIBUTE_POSITION.id,
+                    Mesh::ATTRIBUTE_NORMAL.id,
+                    Mesh::ATTRIBUTE_COLOR.id,
+                ]
+        {
             continue;
         }
-        let Some(source) = engine.mesh_buffer(plugin, buffer, vertices * 10) else {
+        let Some(source) = vertices
+            .checked_mul(10)
+            .and_then(|n| engine.mesh_buffer(plugin, buffer, n))
+        else {
             continue;
         };
         let Some(target) = allocator.mesh_vertex_slice(id) else {
@@ -272,17 +350,15 @@ fn run(
             u64::from(target.range.start) * 40,
             u64::from(*vertices) * 40,
         );
-        copied.insert(*id);
+        copied.insert(*id, binding.order);
         completed.push((plugin.clone(), *vertices));
     }
-    drop(shared);
+    // The allocator borrow and link lock pin both ends until submission.
     if let Some(encoder) = encoder {
         queue.submit([encoder.finish()]);
-        link.0.lock().unwrap().completed_meshes.extend(completed);
+        shared.completed_meshes.extend(completed);
     }
-    if !reports.is_empty() {
-        link.0.lock().unwrap().reports.extend(reports);
-    }
+    shared.publish(frame.epoch, reports);
 }
 
 /// Main world: files the plugins' commands and the kernel set with the
@@ -293,12 +369,30 @@ fn feed(
     mut seen: Local<u64>,
     mut warned: Local<bool>,
 ) {
-    if engine.plugins.kernels_serial != *seen {
-        *seen = engine.plugins.kernels_serial;
-        link.set_kernels(engine.plugins.loadout.kernels.clone());
+    let (completed, reports) = {
+        let mut shared = link.0.lock().unwrap();
+        if engine.plugins.kernels_serial != *seen {
+            *seen = engine.plugins.kernels_serial;
+            shared.pending.kernels = Some(engine.plugins.loadout.kernels.clone());
+        }
+        if std::mem::take(&mut engine.plugins.gpu_clear) {
+            shared.clear();
+        }
+        shared.replace(std::mem::take(&mut engine.plugins.gpu_reset));
+        (
+            std::mem::take(&mut shared.completed_meshes),
+            std::mem::take(&mut shared.reports),
+        )
+    };
+    for (plugin, vertices) in completed {
+        let _ = engine.plugins.diagnostics.count(&plugin, "gpu_meshes", 1);
+        let _ = engine
+            .plugins
+            .diagnostics
+            .count(&plugin, "gpu_mesh_vertices", i64::from(vertices));
     }
-    if std::mem::take(&mut engine.plugins.gpu_clear) {
-        link.clear();
+    if !reports.is_empty() {
+        crate::plugins::gpu_reports(&mut engine, reports);
     }
     let commands = std::mem::take(&mut engine.plugins.gpu);
     if !commands.is_empty() {
@@ -311,19 +405,8 @@ fn feed(
                 });
             }
         } else {
-            link.push(commands);
+            link.0.lock().unwrap().pending.commands.extend(commands);
         }
-    }
-    for (plugin, vertices) in std::mem::take(&mut link.0.lock().unwrap().completed_meshes) {
-        let _ = engine.plugins.diagnostics.count(&plugin, "gpu_meshes", 1);
-        let _ = engine
-            .plugins
-            .diagnostics
-            .count(&plugin, "gpu_mesh_vertices", i64::from(vertices));
-    }
-    let reports = link.take_reports();
-    if !reports.is_empty() {
-        crate::plugins::gpu_reports(&mut engine, reports);
     }
 }
 
@@ -334,6 +417,53 @@ mod tests {
     use crate::plugins::MeshOp;
     use blockloom_core::scene::Mode;
     use blockloom_plugin_api::mesh::{ColliderKind, GpuVertices, MeshData};
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    mod reload;
+
+    fn read(plugin: &str) -> Report {
+        Report::Read {
+            plugin: plugin.into(),
+            tag: "marker".into(),
+            buffer: "out".into(),
+            offset: 0,
+            as_type: blockloom_plugin_api::compute::ReadAs::U32,
+            words: vec![11],
+        }
+    }
+
+    #[test]
+    fn clear_blocks_an_extracted_batch_from_rebinding_or_reporting_to_the_next_run() {
+        let link = ComputeLink::default();
+        let id = AssetId::<Mesh>::default();
+        link.bind_mesh(id, "p", "out", 3);
+        let mut frame = ComputeFrame::default();
+        frame.visible.insert(id, 0);
+        {
+            let mut shared = link.0.lock().unwrap();
+            assert!(shared.current_binding(&frame, &id, &shared.meshes[&id]));
+            shared.reports.push(read("p"));
+            shared.completed_meshes.push(("p".into(), 3));
+            shared.clear();
+        }
+        link.bind_mesh(id, "p", "out", 3);
+        let mut shared = link.0.lock().unwrap();
+        shared.publish(frame.epoch, vec![read("p")]);
+        assert!(shared.reports.is_empty() && shared.completed_meshes.is_empty());
+        assert!(!shared.current_binding(&frame, &id, &shared.meshes[&id]));
+        frame.epoch = shared.epoch;
+        assert!(!shared.current_binding(&frame, &id, &shared.meshes[&id]));
+        frame.visible.insert(id, shared.meshes[&id].order);
+        assert!(shared.current_binding(&frame, &id, &shared.meshes[&id]));
+    }
+
+    #[test]
+    fn reloading_a_module_drops_its_ready_and_late_reports_but_keeps_other_owners() {
+        let mut shared = Link::default();
+        shared.publish(0, vec![read("p"), read("other")]);
+        shared.replace(BTreeSet::from(["p".into()]));
+        shared.publish(0, vec![read("p"), read("other")]);
+        assert_eq!(shared.reports, [read("other"), read("other")]);
+    }
 
     #[test]
     fn mesh_copy_budget_bounds_bytes_and_submissions_without_starving_large_meshes() {
@@ -350,25 +480,26 @@ mod tests {
         assert!(CopyBudget::default().admit(max));
     }
 
-    #[test]
-    #[ignore = "needs a GPU or lavapipe"]
-    fn gpu_mesh_buffers_copy_into_prepared_bevy_meshes() {
+    fn rendered_app(pipelined: bool) -> App {
         let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .set(bevy::window::WindowPlugin {
-                    primary_window: None,
-                    ..default()
-                })
-                .set(bevy::render::RenderPlugin {
-                    synchronous_pipeline_compilation: true,
-                    ..default()
-                })
-                .disable::<bevy::winit::WinitPlugin>()
-                .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
-                .disable::<bevy::log::LogPlugin>()
-                .disable::<bevy::audio::AudioPlugin>(),
-        );
+        let mut plugins = DefaultPlugins
+            .set(bevy::window::WindowPlugin {
+                primary_window: None,
+                ..default()
+            })
+            .set(bevy::render::RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<bevy::audio::AudioPlugin>();
+        if !pipelined {
+            plugins =
+                plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+        }
+        app.add_plugins(plugins);
+        register(&mut app);
         let began = std::time::Instant::now();
         while app.plugins_state() == bevy::app::PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
@@ -378,7 +509,22 @@ mod tests {
             );
         }
         app.finish();
+        let info = app
+            .sub_app(RenderApp)
+            .world()
+            .resource::<bevy::render::renderer::RenderAdapterInfo>();
+        eprintln!(
+            "Plugin GPU test on {} ({:?}), pipelined={pipelined}",
+            info.name, info.backend
+        );
         app.cleanup();
+        app
+    }
+
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn gpu_mesh_buffers_copy_into_prepared_bevy_meshes() {
+        let mut app = rendered_app(false);
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::ThreeD);
         let words = vec![
@@ -436,7 +582,6 @@ mod tests {
         app.insert_engine(engine)
             .init_resource::<crate::plugin_meshes::PluginMeshes>()
             .add_systems(Update, crate::plugin_meshes::sync);
-        register(&mut app);
         crate::plugin_lod::register(&mut app);
         let image = app
             .world_mut()

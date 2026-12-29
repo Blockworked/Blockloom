@@ -3095,6 +3095,7 @@ name = "blockloom-plugin-gpu"
 version = "0.0.1"
 dependencies = [
  "blockloom-plugin-api",
+ "bytemuck",
  "naga 30.0.1",
  "pollster",
  "wgpu 30.0.1",

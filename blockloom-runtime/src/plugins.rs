@@ -186,6 +186,9 @@ pub struct PluginHost {
     /// The run ended: the compute engine drops the plugins' buffers.
     #[cfg(feature = "plugins")]
     pub gpu_clear: bool,
+    /// Replaced modules and kernels lose their GPU names before new work starts.
+    #[cfg(feature = "plugins")]
+    pub gpu_reset: std::collections::BTreeSet<String>,
     /// Status reports since the plugin diagnostics last went to the editor.
     #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     reports: u32,
@@ -960,12 +963,32 @@ pub(crate) fn install(engine: &mut Engine, mut world: WorldPlugins) {
 pub fn reload(engine: &mut Engine, old: &Loadout) {
     #[cfg(feature = "plugins")]
     {
+        use blockloom_plugin_api::compute::changed_kernel_owners;
+        let host = &mut engine.plugins;
+        let mut changed = changed_kernel_owners(&old.kernels, &host.loadout.kernels);
+        for plugin in &old.plugins {
+            if !host.loadout.plugins.contains(plugin) {
+                changed.insert(plugin.id.clone());
+            }
+        }
+        if !changed.is_empty() {
+            host.gpu.retain(|(plugin, _)| !changed.contains(plugin));
+            for op in &mut host.meshes {
+                if let MeshOp::Put { plugin, mesh } = op
+                    && changed.contains(plugin.as_str())
+                {
+                    mesh.data.gpu = None;
+                }
+            }
+            host.gpu_reset.extend(changed);
+        }
         let Some(world) = engine.plugins.world.clone() else {
             return;
         };
         if !engine.running
             || engine.plugins.replica
-            || old.plugins == engine.plugins.loadout.plugins
+            || (old.plugins == engine.plugins.loadout.plugins
+                && old.kernels == engine.plugins.loadout.kernels)
         {
             return;
         }
@@ -1181,6 +1204,15 @@ pub fn gpu_reports(engine: &mut Engine, reports: Vec<blockloom_plugin_gpu::engin
         return;
     };
     for report in reports {
+        if engine.plugins.gpu_clear
+            || !engine
+                .plugins
+                .world
+                .as_ref()
+                .is_some_and(|w| Rc::ptr_eq(w, &world))
+        {
+            break;
+        }
         let outcomes = match report {
             Report::Error { plugin, message } => vec![Outcome::Error { plugin, message }],
             Report::Read {
@@ -1191,6 +1223,11 @@ pub fn gpu_reports(engine: &mut Engine, reports: Vec<blockloom_plugin_gpu::engin
                 as_type,
                 words,
             } => {
+                if engine.plugins.gpu_reset.contains(&plugin)
+                    || !world.borrow().gpu_allowed(&plugin)
+                {
+                    continue;
+                }
                 world
                     .borrow_mut()
                     .deliver_gpu(&plugin, &tag, &buffer, offset, as_type.json(&words))

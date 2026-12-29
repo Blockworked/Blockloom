@@ -13,6 +13,7 @@ use crate::check::{KernelInfo, check_kernel};
 use blockloom_plugin_api::compute::{
     BindingKind, FRAME_INVOCATIONS, GpuCommand, KernelSchema, LoadoutKernel, MAX_BUFFERS,
     MAX_DISPATCH_INVOCATIONS, MAX_PENDING_READS, MAX_PLUGIN_WORDS, MAX_QUEUED, ReadAs,
+    changed_kernel_owners,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -64,12 +65,14 @@ struct InFlight {
     words: u32,
     staging: wgpu::Buffer,
     landed: Landed,
+    cancelled: bool,
 }
 
 pub struct ComputeEngine {
     device: wgpu::Device,
     queue: wgpu::Queue,
     kernels: BTreeMap<(String, String), Kernel>,
+    definitions: Vec<LoadoutKernel>,
     plugins: BTreeMap<String, PluginState>,
     reading: Vec<InFlight>,
     /// Where the round-robin starts next frame.
@@ -82,12 +85,50 @@ fn round_up(words: u32) -> u64 {
     (u64::from(words) * 4).div_ceil(16) * 16
 }
 
+fn check_device(
+    schema: &KernelSchema,
+    info: &KernelInfo,
+    limits: &wgpu::Limits,
+) -> Result<(), String> {
+    let name = &schema.name;
+    let [x, y, z] = schema.workgroup_size;
+    if x > limits.max_compute_workgroup_size_x
+        || y > limits.max_compute_workgroup_size_y
+        || z > limits.max_compute_workgroup_size_z
+        || x * y * z > limits.max_compute_invocations_per_workgroup
+        || info.workgroup_bytes > u64::from(limits.max_compute_workgroup_storage_size)
+    {
+        return Err(format!(
+            "kernel {name} exceeds this device's compute limits: reduce the workgroup size or shared memory"
+        ));
+    }
+    let uniforms = schema
+        .bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Uniform)
+        .count() as u32;
+    if limits.max_bind_groups == 0
+        || uniforms > limits.max_uniform_buffers_per_shader_stage
+        || schema.bindings.len() as u32 - uniforms > limits.max_storage_buffers_per_shader_stage
+        || schema
+            .bindings
+            .iter()
+            .any(|b| b.binding >= limits.max_bindings_per_bind_group)
+    {
+        return Err(format!(
+            "kernel {name} exceeds this device's binding limits: use fewer buffers or lower binding numbers"
+        ));
+    }
+    Ok(())
+}
+
 impl ComputeEngine {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> ComputeEngine {
         ComputeEngine {
             device,
             queue,
             kernels: BTreeMap::new(),
+            definitions: Vec::new(),
             plugins: BTreeMap::new(),
             reading: Vec::new(),
             cursor: 0,
@@ -95,9 +136,13 @@ impl ComputeEngine {
         }
     }
 
-    /// Replaces the kernels the engine knows. A kernel that fails the check
-    /// is left out and reported; the rest are ready.
+    /// Cancels work for changed owners before replacing their kernels.
+    /// A kernel that fails the check is left out and reported.
     pub fn set_kernels(&mut self, kernels: &[LoadoutKernel]) -> Vec<String> {
+        for owner in changed_kernel_owners(&self.definitions, kernels) {
+            self.drop_plugin(&owner);
+        }
+        self.definitions = kernels.to_vec();
         let mut errors = Vec::new();
         let mut next = BTreeMap::new();
         for loaded in kernels {
@@ -116,6 +161,7 @@ impl ComputeEngine {
     fn build(&self, loaded: &LoadoutKernel) -> Result<Kernel, String> {
         let schema = &loaded.schema;
         let info = check_kernel(schema, &loaded.source)?;
+        check_device(schema, &info, &self.device.limits())?;
         let entries: Vec<wgpu::BindGroupLayoutEntry> = schema
             .bindings
             .iter()
@@ -206,6 +252,11 @@ impl ComputeEngine {
         self.plugins.values().map(|p| p.queue.len()).sum()
     }
 
+    /// Submitted maps still awaiting collection, including cancelled reads.
+    pub fn pending_reads(&self) -> usize {
+        self.reading.len()
+    }
+
     /// Words a plugin's buffers hold.
     pub fn held_words(&self, plugin: &str) -> u64 {
         self.plugins.get(plugin).map_or(0, |p| p.held_words)
@@ -226,20 +277,32 @@ impl ComputeEngine {
         (buffer.words == words).then_some(&buffer.buffer)
     }
 
-    /// Forgets a plugin's buffers, queue and reads in flight.
+    /// Retire cancelled reads only after their mapping callback has landed.
     pub fn drop_plugin(&mut self, plugin: &str) {
         self.plugins.remove(plugin);
-        self.reading.retain(|r| r.plugin != plugin);
+        for read in &mut self.reading {
+            if read.plugin == plugin {
+                read.cancelled = true;
+            }
+        }
     }
 
     /// Forgets everything but the kernels: a run ended.
     pub fn clear(&mut self) {
         self.plugins.clear();
-        self.reading.clear();
+        for read in &mut self.reading {
+            read.cancelled = true;
+        }
     }
 
     /// Runs what the frame's budget allows, then collects finished reads.
     pub fn run(&mut self) -> Vec<Report> {
+        self.run_measured(None)
+    }
+
+    /// With encoder timestamps enabled, write slots 0 and 1 around the whole batch,
+    /// including ordered uploads and readback copies. The host resolves the pair.
+    pub fn run_measured(&mut self, timestamps: Option<&wgpu::QuerySet>) -> Vec<Report> {
         // An empty submission still costs a driver call every frame.
         if self.plugins.values().all(|p| p.queue.is_empty()) {
             return self.collect();
@@ -250,6 +313,9 @@ impl ComputeEngine {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("plugin compute"),
             });
+        if let Some(pair) = timestamps {
+            encoder.write_timestamp(pair, 0);
+        }
         let mut budget = FRAME_INVOCATIONS;
         let mut ran = false;
         let mut started = Vec::new();
@@ -257,12 +323,8 @@ impl ComputeEngine {
         let count = names.len();
         for step in 0..count {
             let name = &names[(self.cursor + step) % count];
-            while let Some(command) = self
-                .plugins
-                .get_mut(name)
-                .and_then(|p| p.queue.front().cloned())
-            {
-                let cost = match &command {
+            while let Some(command) = self.plugins.get(name).and_then(|p| p.queue.front()) {
+                let cost = match command {
                     GpuCommand::Dispatch { kernel, .. } => command.invocations(
                         self.kernels
                             .get(&(name.clone(), kernel.clone()))
@@ -275,7 +337,13 @@ impl ComputeEngine {
                 if cost > budget && ran {
                     break;
                 }
-                self.plugins.get_mut(name).unwrap().queue.pop_front();
+                let command = self
+                    .plugins
+                    .get_mut(name)
+                    .unwrap()
+                    .queue
+                    .pop_front()
+                    .unwrap();
                 budget = budget.saturating_sub(cost);
                 if cost > 0 {
                     ran = true;
@@ -291,6 +359,9 @@ impl ComputeEngine {
         }
         if count > 0 {
             self.cursor = (self.cursor + 1) % count;
+        }
+        if let Some(pair) = timestamps {
+            encoder.write_timestamp(pair, 1);
         }
         self.queue.submit([encoder.finish()]);
         for read in started {
@@ -318,6 +389,11 @@ impl ComputeEngine {
             let outcome = read.landed.lock().unwrap().take();
             match outcome {
                 None => waiting.push(read),
+                Some(result) if read.cancelled => {
+                    if result.is_ok() {
+                        read.staging.unmap();
+                    }
+                }
                 Some(Err(e)) => reports.push(Report::Error {
                     plugin: read.plugin.clone(),
                     message: format!("read of {}: {e}", read.buffer),
@@ -325,13 +401,15 @@ impl ComputeEngine {
                 Some(Ok(())) => {
                     let words: Result<Vec<u32>, String> =
                         match read.staging.slice(..).get_mapped_range() {
-                            Ok(view) => Ok(view
-                                .as_chunks::<4>()
-                                .0
-                                .iter()
-                                .take(read.words as usize)
-                                .map(|b| u32::from_ne_bytes(*b))
-                                .collect()),
+                            Ok(view) if view.len() == read.words as usize * 4 => {
+                                // Only the destination needs word alignment.
+                                let mut words = vec![0u32; read.words as usize];
+                                bytemuck::cast_slice_mut(&mut words).copy_from_slice(&view);
+                                Ok(words)
+                            }
+                            Ok(_) => {
+                                Err("unexpected mapped length: issue the read again".to_string())
+                            }
                             Err(e) => Err(e.to_string()),
                         };
                     read.staging.unmap();
@@ -375,6 +453,11 @@ impl ComputeEngine {
                         "buffer {name}: the plugin's buffers would pass {MAX_PLUGIN_WORDS} words"
                     ));
                 }
+                if round_up(words) > self.device.limits().max_buffer_size {
+                    return Err(format!(
+                        "buffer {name} exceeds this device's limit: use fewer words"
+                    ));
+                }
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("plugin {plugin}/{name}")),
                     size: round_up(words),
@@ -410,12 +493,11 @@ impl ComputeEngine {
                     usage: wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: true,
                 });
-                let packed: Vec<u8> = data.iter().flat_map(|w| w.to_ne_bytes()).collect();
                 staging
                     .slice(..)
                     .get_mapped_range_mut()
                     .map_err(|e| format!("write to {buffer}: {e}"))?
-                    .copy_from_slice(&packed);
+                    .copy_from_slice(bytemuck::cast_slice(&data));
                 staging.unmap();
                 encoder.copy_buffer_to_buffer(
                     &staging,
@@ -435,6 +517,15 @@ impl ComputeEngine {
                     .kernels
                     .get(&(plugin.to_string(), kernel.clone()))
                     .ok_or_else(|| format!("dispatch {kernel}: no such kernel"))?;
+                let limits = self.device.limits();
+                if groups
+                    .iter()
+                    .any(|&n| n > limits.max_compute_workgroups_per_dimension)
+                {
+                    return Err(format!(
+                        "dispatch {kernel} exceeds this device's limit: use fewer workgroups"
+                    ));
+                }
                 let total: u64 = groups.iter().map(|g| u64::from(*g)).product::<u64>()
                     * u64::from(loaded.schema.workgroup_size.iter().product::<u32>());
                 if total > MAX_DISPATCH_INVOCATIONS {
@@ -476,6 +567,17 @@ impl ComputeEngine {
                     if declared.kind == BindingKind::Uniform && round_up(buffer.words) > 64 * 1024 {
                         return Err(format!(
                             "dispatch {kernel}: {} is a uniform, and {buffer_name} is over 64 KiB",
+                            declared.name
+                        ));
+                    }
+                    let limit = if declared.kind == BindingKind::Uniform {
+                        limits.max_uniform_buffer_binding_size
+                    } else {
+                        limits.max_storage_buffer_binding_size
+                    };
+                    if round_up(buffer.words) > limit {
+                        return Err(format!(
+                            "dispatch {kernel} binding {} exceeds {limit} bytes: use a smaller buffer",
                             declared.name
                         ));
                     }
@@ -547,6 +649,7 @@ impl ComputeEngine {
                     words,
                     staging,
                     landed: Arc::new(Mutex::new(None)),
+                    cancelled: false,
                 });
                 Ok(())
             }
@@ -660,6 +763,95 @@ mod tests {
             reports.extend(engine.collect());
         }
         reports
+    }
+
+    #[test]
+    fn a_kernel_must_fit_the_enabled_device_limits() {
+        let k = double();
+        let info = check_kernel(&k.schema, &k.source).unwrap();
+        let limits = wgpu::Limits::default();
+        assert!(check_device(&k.schema, &info, &limits).is_ok());
+        for limited in [
+            wgpu::Limits {
+                max_compute_workgroup_size_x: 32,
+                ..limits.clone()
+            },
+            wgpu::Limits {
+                max_compute_invocations_per_workgroup: 32,
+                ..limits.clone()
+            },
+            wgpu::Limits {
+                max_bindings_per_bind_group: 1,
+                ..limits.clone()
+            },
+            wgpu::Limits {
+                max_storage_buffers_per_shader_stage: 1,
+                ..limits
+            },
+        ] {
+            assert!(check_device(&k.schema, &info, &limited).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn same_name_reload_cancels_old_work_and_retires_pending_maps() {
+        let mut engine = engine().expect("provide a GPU or lavapipe");
+        let k = double();
+        assert!(engine.set_kernels(std::slice::from_ref(&k)).is_empty());
+        engine.submit("p", buffer("a", 1)).unwrap();
+        engine.submit("p", buffer("b", 1)).unwrap();
+        assert!(engine.run().is_empty());
+
+        // Hold back a submitted map until after the replacement.
+        let mut encoder = engine.device.create_command_encoder(&Default::default());
+        let mut started = vec![];
+        engine
+            .execute("p", read("b", 1, "marker"), &mut encoder, &mut started)
+            .unwrap();
+        engine.queue.submit([encoder.finish()]);
+        let old = started.pop().unwrap();
+        let landed = old.landed.clone();
+        old.staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                *landed.lock().unwrap() = Some(result.map_err(|e| e.to_string()));
+            });
+        engine.reading.push(old);
+        let job = || dispatch(&[("input", "a"), ("output", "b")], 1);
+        engine.submit("p", job()).unwrap();
+        engine.submit("other", buffer("a", 4)).unwrap();
+        assert!(engine.set_kernels(std::slice::from_ref(&k)).is_empty());
+        assert_eq!(engine.queued(), 2);
+
+        let mut replacement = k;
+        replacement.source = DOUBLE.replace("2.0", "3.0");
+        assert!(engine.set_kernels(&[replacement]).is_empty());
+        assert_eq!(engine.queued(), 1);
+        assert_eq!(engine.held_words("p"), 0);
+        assert!(engine.reading[0].cancelled);
+        for command in [
+            buffer("a", 1),
+            buffer("b", 1),
+            GpuCommand::Write {
+                buffer: "a".into(),
+                offset: 0,
+                data: vec![7.0f32.to_bits()],
+            },
+            job(),
+            read("b", 1, "marker"),
+        ] {
+            engine.submit("p", command).unwrap();
+        }
+        let reports = engine.run();
+        let reports = finish(&mut engine, reports);
+        assert!(engine.reading.is_empty());
+        assert_eq!(engine.dispatched(), 64);
+        assert_eq!(engine.held_words("other"), 4);
+        let [Report::Read { words, .. }] = &reports[..] else {
+            panic!("{reports:?}")
+        };
+        assert_eq!(words, &[21.0f32.to_bits()]);
     }
 
     #[test]
