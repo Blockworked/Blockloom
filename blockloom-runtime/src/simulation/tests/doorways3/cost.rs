@@ -301,3 +301,58 @@ fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
         }
     }
 }
+
+// Keep this fixture portable to the preceding runtime for before/after measurements.
+#[test]
+#[ignore = "measure per-step latency on both builds with the same native driver"]
+fn compare_ordinary_and_legacy_contact_latency() {
+    for count in [0, 1024] {
+        let mut scenes = [false, true].map(|linked| {
+            let mut p = split_floor();
+            if !linked {
+                p.actors.retain(|a| a.id == "cube");
+                p.add_actor(cuboid(
+                    "local",
+                    [0., -0.75, 0.],
+                    [16., 0.5, 8.],
+                    BodyKind::Static,
+                ));
+            }
+            add_boxes(&mut p, count);
+            backend(p, &["cube".into()])
+        });
+        let mut samples = [Vec::with_capacity(1024), Vec::with_capacity(1024)];
+        for tick in 0..1088 {
+            for i in 0..2 {
+                let lane = (i + tick) % 2;
+                let (app, schedule) = &mut scenes[lane];
+                let world = app.world_mut();
+                let start = Instant::now();
+                schedule.run(world);
+                world.non_send_mut::<Engine>().contacts.deliver(u64::MAX);
+                let cost = start.elapsed().as_secs_f64() * 1e6;
+                if tick >= 64 {
+                    samples[lane].push(cost);
+                }
+            }
+        }
+        for (lane, (app, _)) in scenes.iter().enumerate() {
+            let values = &mut samples[lane];
+            values.sort_by(f64::total_cmp);
+            let contacts = &app.world().non_send::<Engine>().contacts;
+            assert!(contacts.is_touching("cube", "local"));
+            assert_eq!(contacts.is_touching("cube", "remote"), lane == 1);
+            assert!(
+                !app.world()
+                    .get::<rp::Sleeping>(id(app, "cube"))
+                    .unwrap()
+                    .sleeping
+            );
+            let label = ["ordinary", "legacy"][lane];
+            eprintln!(
+                "{label}, {count} distant boxes, 1024 physics steps in us, p50 {:.2} p95 {:.2} p99 {:.2} peak {:.2}",
+                values[511], values[972], values[1013], values[1023]
+            );
+        }
+    }
+}

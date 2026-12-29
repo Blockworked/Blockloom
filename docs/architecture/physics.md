@@ -919,7 +919,10 @@ socket stops that binding, including its drawing on the local client.
 Reset constructs fresh particles from the authored rest grid.
 
 The scene can run at 30 through 120 Hz. Fabric uses the rigid event
-clock with intervals of at most 1/120 s. The contact admission test checks
+clock with intervals of at most 1/120 s. That clock owns subdivision.
+Rapier's extra impact steps depend on particle speed in the storage
+frame, which can change when a stationary sheet is seen through a moving
+opening. The pilot disables those extra steps. The admission test checks
 the swept material faces against spheres, boxes and capsules, including
 strikes that miss every vertex. Only Rapier resolves contact. Start with
 clearance. A pin forced through solid scenery cannot yield. Separate the
@@ -930,7 +933,9 @@ For a continuous doorway, the rest grid stays in its original room's
 coordinates. Both contact meshes bind directly to those same particles.
 The rigid owner selects the contact frame. Rapier evaluates the
 barycentric point and its velocity there and rotates each impulse back
-to the particles. When a dynamic pin owner crosses, the original anchor
+to the particles. A second sheet can press on the first through a single
+pair of collision meshes. Vertex-face and edge-edge rows act on the two
+original lattices. When a dynamic pin owner crosses, the original anchor
 and material index stay bound. A new frame for the attachment takes
 effect on the next interval, including any remainder of this tick.
 
@@ -938,8 +943,11 @@ The clock checks the swept faces and thickness at the rim. A moving
 opening or a change of gravity in the material frame also cuts the step
 when a particle changes rooms. In the far room, the sampled endpoint
 maps give the inertial flight chord, including gravity, wind and damping.
-Rapier still solves the springs, contacts and sockets. The final velocity
-conversion includes the solved impulse and the exit frame velocity.
+Rapier solves the springs, contacts and sockets at one pose. Before the
+mesh refit the clock maps the solved displacement into the end frame.
+The velocity conversion includes the impulse and the exit frame velocity
+at the solved endpoint. Once a free sheet has completely emerged, the
+casts use the receiving room as their inertial frame.
 Crossing energy, frame work, contact loads and socket loads are recorded
 only for accepted intervals. Render cuts use the camera's sampled opening,
 the material UVs and the same interpolated particle positions on each side.
@@ -970,3 +978,25 @@ to finish, then press P. Leave the probe engaged for eight seconds to
 see the tension change over a complete cycle. Press W and then B.
 The overhead guide follows a block animation. The room owns the motion
 used for contacts, transfers and rendering.
+
+#### Native timing checks
+
+Run each release probe on an idle machine. Choose new directories for
+the player scenes and results. The headless probe measures 3D sync
+through writeback, the entire tick and CPU mesh updates separately.
+It counts rewritten attributes and samples process memory on Linux.
+The windowed probe uses a live display and the native frame profiler.
+Compare the moving rail alone, fixed panels, kinematic panels and 6, 10
+and 14 particles per side. Each run uses 1, 10 and 50 instances.
+
+```sh
+cargo test --locked --release -p blockloom-runtime --lib ordinary_curtain::cost -- --ignored --test-threads=1 --nocapture
+cargo test --locked --release -p blockloom-runtime --lib doorways3::cost -- --ignored --test-threads=1 --nocapture
+cargo run --locked -p blockloom-core --example cloth_lab -- /tmp/loads --loads
+cargo build --locked --release -p blockloom-runtime --bin blockloom-runtime
+python3 scripts/cloth-perf.py /tmp/loads /tmp/results --player target/release/blockloom-runtime
+```
+
+Use `--direct` for local simulation in the render process. With an
+integrated server the frame profiler samples the client. Use the
+headless physics probe for the cost of the authoritative solve.

@@ -76,14 +76,18 @@ they have inside a project.
 The pack uses the oldest version that can run it. A plain game uses 1,
 plugins need 2, enabled game systems need 3, and in-game Workbench or an
 `EncounterZone` needs 4. Native multiplayer packs use 5 and carry a content
-hash. A game with a continuous portal in any scene requires 6. Older players
-refuse that pack before they can ignore the new doorway settings.
+hash. A game with a continuous portal in any scene requires at least 6.
+Authored curtains require 7, including in games with portals. Older players
+refuse these packs before they can ignore physics components.
 
 `GamePack::from_json` checks the version header before reading the project.
-For version 6 it checks both rooms, the opening and the rotation settings
-before normalizing the document. Each opted-in 3D scene can have one
+For versions 6 and 7 it checks both rooms, the opening and the rotation
+and motion settings before normalizing the document. Version 7 also
+checks the grid, material, attachment targets and scale. A pack carries
+the rest recipe. Particle positions, velocities, collision meshes and
+Rapier handles are local to the running game. Each 3D scene can have one
 two-way link, authored on one room. Play and Build check all scenes,
-including those reached by a scene switch. Continuous portals require
+including those reached by a scene switch. Continuous portals and curtains require
 single-player desktop play with VR off. Build checks the target before
 replacing a previous export. The editable Loom copy and the LAN guest
 preview also reject these projects. Headless playmode tests check the

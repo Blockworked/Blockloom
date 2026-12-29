@@ -4,6 +4,8 @@
 //! P presses the probe, W withdraws it, M cycles the left rail and R returns
 //! the controls home. Keys 1 to 4 change view. N and D switch the lighting.
 
+#[path = "cloth_lab/loads.rs"]
+mod loads;
 #[path = "cloth_lab/studio.rs"]
 mod studio;
 
@@ -34,6 +36,9 @@ fn main() -> Result<(), String> {
         .map(PathBuf::from)
         .ok_or("Missing destination: give a new directory for the canvas demo")?;
     blockloom_core::init();
+    if std::env::args_os().nth(2).is_some_and(|a| a == "--loads") {
+        return loads::build(&out);
+    }
     let project = canvas()?;
     let plan = project.active_scene().physics_plan(&project.physics);
     if let Some(issue) = plan.errors().next() {
