@@ -9,6 +9,23 @@ import subprocess
 import tempfile
 
 
+def check_meshes(pack, summary, uploads):
+    if not uploads or not uploads["frames"] or uploads["missing_buffers"]:
+        raise SystemExit(f"Missing mesh measurements: check the player version and {summary}")
+    _, count, mode = pack.stem.split("-")
+    active = int(count) if mode.isdigit() else 0
+    changed = uploads["changed_meshes"]
+    if (uploads["peak_surfaces"] != active or bool(changed) != bool(active)
+            or not 0 <= changed <= active * uploads["frames"]):
+        raise SystemExit(f"Unexpected cloth uploads for {pack.name}: inspect {summary}")
+    # Each unsplit grid has position, normal, tangent, UV and two u32 triangles per cell.
+    side = int(mode) if active else 0
+    vertices = changed * side * side * (3 + 3 + 4 + 2) * 4
+    indices = changed * (side - 1) ** 2 * 6 * 4
+    if (uploads["vertex_bytes"], uploads["index_bytes"]) != (vertices, indices):
+        raise SystemExit(f"Incomplete grid buffers for {pack.name}: compare the mesh layout with {summary}")
+
+
 def run(player, pack, output, args):
     summary = output / f"{pack.stem}.json"
     log = summary.with_suffix(".log")
@@ -35,12 +52,7 @@ def run(player, pack, output, args):
     if not row["frame_ms"] or not row["frames"]:
         raise SystemExit(f"No frame samples: inspect {log}")
     uploads = row.get("cloth_uploads")
-    if not uploads or not uploads["frames"] or uploads["missing_buffers"]:
-        raise SystemExit(f"Missing mesh measurements: check the player version and {summary}")
-    _, count, mode = pack.stem.split("-")
-    active = int(count) if mode.isdigit() else 0
-    if uploads["peak_surfaces"] != active or bool(uploads["changed_meshes"]) != bool(active):
-        raise SystemExit(f"Unexpected cloth uploads for {pack.name}: inspect {summary}")
+    check_meshes(pack, summary, uploads)
     values = [f"{pack.stem:<20}", str(row["frames"])]
     for field in ("frame_ms", "main_ms", "gpu_ms", "fixed_ms"):
         stats = row[field]
