@@ -48,7 +48,7 @@ const PACK_MULTIPLAYER: u32 = 5;
 /// A native single-player game with an event-time doorway.
 const PACK_CONTINUOUS_PORTALS: u32 = 6;
 
-/// Native cloth, with or without continuous portals in other scenes.
+/// Native cloth, with or without a continuous portal in the same scene.
 const PACK_CLOTH: u32 = 7;
 
 /// The folder a build keeps everything but its binary in.

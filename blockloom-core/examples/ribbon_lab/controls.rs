@@ -170,14 +170,40 @@ pub(super) fn rail(actor: &mut Actor) {
 }
 
 // Only the decorative clips read the motor position. Each stays on its own guide.
-pub(super) fn clip(actor: &mut Actor, dx: f32, exit: bool) {
+pub(super) fn clip(actor: &mut Actor, dx: f32, exit: bool, moving: bool) {
     let rail = Value::op(
         Op::from_name("ActorPosition"),
         vec![Value::text("Rail"), Value::text("X")],
     );
     let d = Value::op(Op::Add, vec![rail, n(OFFSET + dx)]);
     let before = Value::op(Op::Lt, vec![d.clone(), n(0.)]);
-    let (x, z) = if exit { (n(EXIT), d) } else { (d, n(0.)) };
+    let (x, z) = if moving && exit {
+        let centre = Value::op(
+            Op::from_name("ActorPosition"),
+            vec![Value::text(SWIVEL), Value::text("X")],
+        );
+        let angle = Value::op(
+            Op::Mul,
+            vec![
+                Value::op(Op::Sub, vec![centre.clone(), n(EXIT)]),
+                n(TURN / SLIDE),
+            ],
+        );
+        let along = |axis: &str| {
+            Value::op(
+                Op::Mul,
+                vec![
+                    d.clone(),
+                    Value::op(Op::Math, vec![Value::text(axis), angle.clone()]),
+                ],
+            )
+        };
+        (Value::op(Op::Add, vec![centre, along("Sin")]), along("Cos"))
+    } else if exit {
+        (n(EXIT), d)
+    } else {
+        (d, n(0.))
+    };
     let y = n(actor.placement().position[1]);
     let follow = K::IfElse {
         condition: if exit { not(before) } else { before },

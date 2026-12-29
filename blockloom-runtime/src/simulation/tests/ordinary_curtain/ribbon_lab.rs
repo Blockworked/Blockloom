@@ -131,3 +131,92 @@ fn feed_press_and_return_match_the_unfolded_ribbon() {
     assert!(peak_strain < 0.05 && strain_gap < 0.01);
     assert!(expected > 0.005 && (actual - expected).abs() < expected * 0.02);
 }
+
+#[test]
+#[ignore = "generate ribbon_lab --moving and set BLOCKLOOM_SHUTTLE_FIXTURES"]
+fn ribbon_shuttle_keeps_the_loaded_sheet_on_its_turning_guide() {
+    blockloom_core::init();
+    let dir = PathBuf::from(std::env::var_os("BLOCKLOOM_SHUTTLE_FIXTURES").unwrap());
+    let game = GamePack::read(&dir.join("game.pack")).unwrap().project;
+    let [cloth, ball, rail, gate] = ["Ribbon", "Probe", "Rail", "Swivel"].map(|name| {
+        game.actors
+            .iter()
+            .find(|a| a.name == name)
+            .unwrap()
+            .id
+            .clone()
+    });
+    let mut app = play(game);
+    let spec = surface(&app, &cloth).spec.clone();
+    let mut worst_pin = 0_f32;
+    let mut worst_gap = 0_f32;
+    let mut worst_strain = 0_f32;
+    let mut hardware = 0_f32;
+    let mut work = 0.;
+    let mut loaded = [0.; 2];
+    let mut through = [false; 100];
+    let mut segment = 0;
+    let mut root = None;
+    for tick in 0..1390 {
+        let key = match tick {
+            30 => Some("f"),
+            226 => Some("p"),
+            1025 => Some("w"),
+            1190 => Some("b"),
+            _ => None,
+        };
+        if let Some(k) = key {
+            app.world_mut()
+                .non_send_mut::<Engine>()
+                .fire(Event::Key(k.into()));
+        }
+        advance(&mut app);
+        let doors = app.world().resource::<Doorways3>();
+        let (_, motion) = doors.motion().unwrap();
+        let leg = motion.segment(doors.elapsed);
+        let d = leg.displacement as f32;
+        let rotation = Quat::from_rotation_y((d * 3.5).to_radians());
+        let shift = Vec3::X * (d * 0.029);
+        let origin = Vec3::new(1.35, 1.105, 0.);
+        let marker = pose(&app, &gate);
+        for point in [Vec3::ZERO, Vec3::X * 0.65, Vec3::Z * 0.98] {
+            hardware = hardware.max(
+                marker
+                    .transform_point(point)
+                    .distance(origin + shift + rotation * point),
+            );
+        }
+        let physical = pose(&app, &ball).translation;
+        let probe = unturn(origin + rotation.inverse() * (physical - origin - shift));
+        let carrier = pose(&app, &rail).translation;
+        let a = frame(&app, &cloth);
+        for (i, p) in a.current.iter().enumerate() {
+            through[i] |= p.x > 0.;
+        }
+        for &i in &spec.pins {
+            let anchor = Vec3::new(carrier.x + 0.6, 1.58, 0.) + Vec3::from_array(spec.rest(i));
+            worst_pin = worst_pin.max(anchor.distance(a.current[i as usize]));
+        }
+        worst_strain = worst_strain.max(strain(&spec, &a.current));
+        worst_gap = worst_gap.max(sphere_depth(&spec.triangles(), &a.current, probe, 0.1));
+        let report = app
+            .world()
+            .get::<crate::cloth::Measurement>(who(&app, &cloth))
+            .unwrap();
+        segment = segment.max(report.segments);
+        loaded[usize::from(leg.rate > 0.)] += report.normal_impulse;
+        work += report.frame_work.abs() + report.transport_work.abs();
+        let set = super::physical(&mut app);
+        assert_eq!(set.soft_bodies.len(), 1);
+        let (handle, s) = set.soft_bodies.iter().next().unwrap();
+        assert_eq!(*root.get_or_insert(handle), handle);
+        assert_eq!(s.boundary(), spec.triangles());
+    }
+    let n = through.iter().filter(|&&s| s).count();
+    eprintln!(
+        "Ribbon shuttle: {n} through, {segment} segments max, pin {worst_pin} m, marker {hardware} m, penetration {worst_gap} m, strain {worst_strain}, loads {loaded:?} N s, absolute work {work} J"
+    );
+    assert!(n >= 80 && frame(&app, &cloth).current.iter().all(|p| p.x < 0.));
+    assert!(hardware < 0.001 && worst_pin < 0.001 && worst_gap < 0.001);
+    assert!(worst_strain < 0.05 && loaded.iter().all(|&j| j > 0.01) && work > 0.001);
+}

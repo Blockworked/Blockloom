@@ -1,13 +1,12 @@
 //! An eight-second shuttle. Only the catcher gives the orb a scripted impulse.
 use super::*;
 use blockloom_core::{
-    blocks::{Body, VariableDef},
     components::{CameraAttach, CameraView},
     physics::ContactPhase,
     project::Scene,
     scene::Axis,
     tilemap::PortalMotion,
-    value::{Evaluated, Op},
+    value::Op,
 };
 use glam::EulerRot;
 
@@ -20,97 +19,9 @@ const AUTO: &str = "Auto return    Gate launches a resting orb at 2 m/s";
 const HOLD: &str = "Hold at catcher    R enables the next return pulse";
 const PULSE: f64 = 142.;
 
-fn body(steps: Vec<K>) -> Body {
-    steps.into_iter().map(Instruction::new).collect()
-}
-
-fn n(x: f64) -> Value {
-    Value::number(x)
-}
-
-fn var(name: &str) -> Value {
-    Value::Var { name: name.into() }
-}
-
-fn op(operator: Op, a: Value, b: Value) -> Value {
-    Value::op(operator, vec![a, b])
-}
-
-fn set(name: &str, value: Value) -> K {
-    K::SetVariable {
-        name: name.into(),
-        value,
-    }
-}
-
-fn local(actor: &mut Actor, name: &str, value: f64) {
-    actor.graph.variables.push(VariableDef {
-        name: name.into(),
-        value: Evaluated::Number(value),
-    });
-}
-
-// A Forever strand runs once per fixed step. Count integers so long sessions stay in phase.
-fn cycle(actor: &mut Actor, mut steps: Vec<K>) {
-    local(actor, "Beat", 0.);
-    steps.insert(
-        0,
-        set(
-            "Beat",
-            op(Op::Mod, op(Op::Add, var("Beat"), n(1.)), n(480.)),
-        ),
-    );
-    script(
-        actor,
-        vec![K::WhenStarted, K::Forever { body: body(steps) }],
-    );
-}
-
-// Only the four decorative frame pieces follow this block strand. The Room owns the aperture.
-fn marker() -> Actor {
-    let mut gate = Actor::blank("Moving gate", Mode::ThreeD);
-    gate.components.remove("Look");
-    gate.components.placement_mut().position = [GATE, 0., 0.];
-    local(&mut gate, "Stroke", 0.);
-    // Fold each four-second leg onto [-2, 2], then round its turning point.
-    let seconds = op(Op::Div, var("Beat"), n(60.));
-    let shifted = op(Op::Mod, op(Op::Add, seconds, n(2.)), n(8.));
-    let triangle = op(
-        Op::Sub,
-        n(2.),
-        op(Op::Math, Value::text("Abs"), op(Op::Sub, shifted, n(4.))),
-    );
-    let brake = |sign: f64| {
-        let distance = op(Op::Mul, n(sign), var("Stroke"));
-        let end = op(Op::Sub, n(2.), distance.clone());
-        let half_square = op(Op::Mul, n(0.5), op(Op::Mul, end.clone(), end));
-        K::If {
-            condition: op(Op::Gt, distance, n(1.)),
-            body: body(vec![set(
-                "Stroke",
-                op(Op::Mul, n(sign), op(Op::Sub, n(1.5), half_square)),
-            )]),
-        }
-    };
-    cycle(
-        &mut gate,
-        vec![
-            set("Stroke", triangle),
-            brake(1.),
-            brake(-1.),
-            K::GoTo {
-                x: op(
-                    Op::Sub,
-                    n(f64::from(GATE)),
-                    op(Op::Mul, n(2.), var("Stroke")),
-                ),
-                y: n(0.),
-                z: n(0.),
-            },
-        ],
-    );
-    gate
-}
+#[path = "../common/shuttle.rs"]
+mod shuttle;
+use shuttle::*;
 
 fn orb() -> Actor {
     let mut orb = Actor::new(
@@ -334,7 +245,7 @@ pub(super) fn project() -> Result<Project, String> {
         });
         to = scene.add_actor(room);
     }
-    let gate = scene.add_actor(marker());
+    let gate = scene.add_actor(marker("Moving gate", [GATE, 0., 0.], -2., 0.));
     track(scene, -3.6, 7.4, TEAL, "#17505A");
     track(scene, 4.3, 5.4, LILAC, "#403365");
     frame(scene, GATE, TEAL, Some(&gate));

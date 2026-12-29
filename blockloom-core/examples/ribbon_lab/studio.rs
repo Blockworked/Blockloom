@@ -24,14 +24,23 @@ fn block(name: &str, color: &str, position: [f32; 3], size: [f32; 3]) -> Actor {
 }
 
 // Local coordinates are distance from the lip, height, and distance across the opening.
-fn frame(scene: &mut Scene, exit: bool, trim: &str, length: f32) {
+fn frame(scene: &mut Scene, exit: bool, trim: &str, length: f32, swing: Option<&str>) {
     let mut part = |name, color, [d, y, s]: [f32; 3], [depth, h, w]: [f32; 3]| {
         let (at, size) = if exit {
             ([EXIT - s, y, d], [w, h, depth])
         } else {
             ([-d, y, s], [depth, h, w])
         };
-        scene.add_actor(block(name, color, at, size));
+        let mut piece = block(name, color, at, size);
+        if let Some(id) = swing
+            && matches!(
+                name,
+                "Guide" | "Runner" | "Bracket" | "Stop" | "Upright" | "Lintel"
+            )
+        {
+            piece.components.set_parent(id);
+        }
+        scene.add_actor(piece);
     };
     let centre = length * 0.5;
     part("Plinth", INK, [centre, 0.347, 0.], [length, 0.10, 1.06]);
@@ -78,9 +87,11 @@ fn frame(scene: &mut Scene, exit: bool, trim: &str, length: f32) {
     }
 }
 
-pub(super) fn stage(scene: &mut Scene, surface: &DeformableSurface) {
-    frame(scene, false, "#58E4CA", 1.18);
-    frame(scene, true, "#BEA4FF", 0.98);
+pub(super) fn stage(scene: &mut Scene, surface: &DeformableSurface, moving: bool) {
+    let swing =
+        moving.then(|| scene.add_actor(shuttle::marker(SWIVEL, [EXIT, MID, 0.], SLIDE, TURN)));
+    frame(scene, false, "#58E4CA", 1.18, None);
+    frame(scene, true, "#BEA4FF", 0.98, swing.as_deref());
     for &pin in &surface.pins {
         let dx = surface.rest(pin)[0];
         for exit in [false, true] {
@@ -94,7 +105,7 @@ pub(super) fn stage(scene: &mut Scene, surface: &DeformableSurface) {
                 [START + dx, 1.604, 0.]
             };
             let mut clip = block("Clip", SILVER, position, [0.022, 0.034, 0.022]);
-            controls::clip(&mut clip, dx, exit);
+            controls::clip(&mut clip, dx, exit, moving);
             scene.add_actor(clip);
         }
     }

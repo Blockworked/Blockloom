@@ -408,6 +408,15 @@ _ribbon-lab $BLOCKLOOM_RIBBON_FIXTURES: prepare-patched-deps
     cargo test --locked -p blockloom-runtime --lib feed_press_and_return -- --ignored --test-threads=1
     just prune-target
 
+# Load and unload the same sheet while the outlet translates and turns.
+ribbon-shuttle out: (_ribbon-shuttle (absolute_path(out)))
+
+_ribbon-shuttle $BLOCKLOOM_SHUTTLE_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example ribbon_lab -- "$BLOCKLOOM_SHUTTLE_FIXTURES" --moving
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib ribbon_shuttle_keeps -- --ignored --test-threads=1
+    just prune-target
+
 # Frame times of the templates on this machine's GPU, release build.
 perf *args: build
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/perf.py {{args}}

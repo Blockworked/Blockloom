@@ -921,11 +921,31 @@ clearance. A pin forced through solid scenery cannot yield. Separate the
 paths or edit the collision layers. The pilot does not model self-contact,
 cutting, tearing or player support. A folded sheet can pass through itself.
 
+For a continuous doorway, the rest grid stays in its original room's
+coordinates. Both contact meshes bind directly to those same particles.
+The rigid owner selects the contact frame. Rapier evaluates the
+barycentric point and its velocity there and rotates each impulse back
+to the particles. When a dynamic pin owner crosses, the original anchor
+and material index stay bound. A new frame for the attachment takes
+effect on the next interval, including any remainder of this tick.
+
+The clock checks the swept faces and thickness at the rim. A moving
+opening or a change of gravity in the material frame also cuts the step
+when a particle changes rooms. In the far room, the sampled endpoint
+maps give the inertial flight chord, including gravity, wind and damping.
+Rapier still solves the springs, contacts and sockets. The final velocity
+conversion includes the solved impulse and the exit frame velocity.
+Crossing energy, frame work, contact loads and socket loads are recorded
+only for accepted intervals. Render cuts use the camera's sampled opening,
+the material UVs and the same interpolated particle positions on each side.
+
 ```sh
 just cloth-lab /tmp/canvas
 target/debug/blockloom-runtime --play /tmp/canvas/game.pack
 just ribbon-lab /tmp/ribbon
 target/debug/blockloom-runtime --play /tmp/ribbon/game.pack
+just ribbon-shuttle /tmp/shuttle
+target/debug/blockloom-runtime --play /tmp/shuttle/game.pack
 ```
 
 Each recipe creates a fresh directory with an editable project and its
@@ -938,3 +958,10 @@ In **Ribbon test**, F feeds the curtain through a right-angle opening.
 P presses from the far room. W withdraws the probe. B brings the sheet
 back and R returns home. Use 1 for both rooms, 2 and 3 for the entry,
 4 and 5 for the exit, and 6 to see the contact from the side.
+
+**Ribbon shuttle** uses the same controls. The violet opening moves
+sideways and turns about its vertical axis. Press F, wait for the feed
+to finish, then press P. Leave the probe engaged for eight seconds to
+see the tension change over a complete cycle. Press W and then B.
+The overhead guide follows a block animation. The room owns the motion
+used for contacts, transfers and rendering.

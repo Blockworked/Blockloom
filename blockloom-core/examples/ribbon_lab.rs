@@ -1,4 +1,5 @@
 //! cargo run --locked -p blockloom-core --example ribbon_lab -- /tmp/ribbon
+//! Append --moving after the output directory for a turning outlet.
 //! target/debug/blockloom-runtime --play /tmp/ribbon/game.pack
 //!
 //! F feeds one sheet through the doorway. P presses its far half, W withdraws
@@ -6,6 +7,8 @@
 
 #[path = "ribbon_lab/controls.rs"]
 mod controls;
+#[path = "common/shuttle.rs"]
+mod shuttle;
 #[path = "ribbon_lab/studio.rs"]
 mod studio;
 
@@ -19,7 +22,7 @@ use blockloom_core::{
     },
     project::{self, Actor, Project, Scene},
     scene::{Mode, Visual},
-    tilemap::{ContinuousPortal, RoomDoorway3, RoomFace, RoomSpec},
+    tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3, RoomFace, RoomSpec},
     value::{Op, Value},
 };
 use glam::Vec3;
@@ -33,6 +36,9 @@ const OFFSET: f32 = 0.60;
 const EXIT: f32 = 1.35;
 const OPENING: [f32; 2] = [1.30, 1.32];
 const RADIUS: f32 = 0.10;
+const SWIVEL: &str = "Swivel";
+const SLIDE: f32 = 0.029;
+const TURN: f32 = 3.5;
 
 fn main() -> Result<(), String> {
     let out = std::env::args_os()
@@ -41,7 +47,8 @@ fn main() -> Result<(), String> {
         .map(PathBuf::from)
         .ok_or("Missing destination: give a new directory for the ribbon demo")?;
     blockloom_core::init();
-    let project = ribbon()?;
+    let moving = std::env::args_os().nth(2).is_some_and(|s| s == "--moving");
+    let project = ribbon(moving)?;
     validate_native_physics_target(&project, true)?;
     let plan = project.active_scene().physics_plan(&project.physics);
     if let Some(issue) = plan.errors().next() {
@@ -98,7 +105,7 @@ fn n(v: f32) -> Value {
     Value::number(f64::from(v))
 }
 
-fn rooms(scene: &mut Scene) -> Result<Doorway3, String> {
+fn rooms(scene: &mut Scene, moving: bool) -> Result<Doorway3, String> {
     let mut add = |name, pos, depth, doorway_3d| {
         let mut room = bare(name, pos);
         let spec = RoomSpec {
@@ -118,22 +125,37 @@ fn rooms(scene: &mut Scene) -> Result<Doorway3, String> {
         face: RoomFace::Right,
         to_face: RoomFace::Back,
         size: OPENING,
-        continuous: Some(ContinuousPortal::default()),
+        continuous: Some(ContinuousPortal {
+            motion: moving.then_some(PortalMotion {
+                period: 8.,
+                to_velocity: [SLIDE, 0., 0.],
+                to_angular_velocity: [0., TURN, 0.],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let (_, a) = add("A", [-1.25, MID, 0.], 4., link.clone());
     Doorway3::new(a, b, &link).ok_or("Invalid doorway: check the room frames".into())
 }
 
-fn ribbon() -> Result<Project, String> {
-    let mut project = Project::starter("Ribbon test", Mode::ThreeD);
+fn ribbon(moving: bool) -> Result<Project, String> {
+    let mut project = Project::starter(
+        if moving {
+            "Ribbon shuttle"
+        } else {
+            "Ribbon test"
+        },
+        Mode::ThreeD,
+    );
     project.physics.stamp();
     let library = project.physics.materials.clone();
     let scene = project.active_scene_mut();
     scene.actors.clear();
     scene.world.gravity = [0., -9.81, 0.];
     scene.world.fixed_rate = 60.;
-    let door = rooms(scene)?;
+    let door = rooms(scene, moving)?;
     let mut rail = bare("Rail", [START - OFFSET, 1.641, 0.]);
     controls::rail(&mut rail);
     let surface = DeformableSurface {
@@ -162,7 +184,7 @@ fn ribbon() -> Result<Project, String> {
     {
         return Err("Insufficient clearance: check both ends of the rail and probe stroke".into());
     }
-    studio::stage(scene, &surface);
+    studio::stage(scene, &surface, moving);
     let mut ribbon = bare("Ribbon", origin.to_array());
     ribbon
         .components
@@ -180,7 +202,8 @@ fn ribbon() -> Result<Project, String> {
         ),
         home,
     );
-    controls::probe(&mut probe, home, [aim.x + 0.06, aim.y, aim.z]);
+    let travel = if moving { 0.02 } else { 0.06 };
+    controls::probe(&mut probe, home, [aim.x + travel, aim.y, aim.z]);
     let id = scene.add_actor(probe);
     scene.set_rigidbody(
         &id,
