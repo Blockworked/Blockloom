@@ -6,7 +6,7 @@
 //! every floor (a solid cell under air), not just a column's highest one.
 
 use super::bounds::Proof;
-use super::{Cache, Chest, Graph, Here, M, P, hash, name_seed, unit};
+use super::{Cache, Chest, Graph, Here, M, P, Plan, PropRule, hash, name_seed, unit};
 use crate::grid::{Block, SECTION};
 
 /// The farthest a page may read past its own cells, in cells.
@@ -442,7 +442,7 @@ impl Graph {
     /// Props from every anchor that can reach the canvas, written into air.
     /// Rules go in order, anchors sorted, floors top down: first write wins.
     fn grow_props(&self, seed: u32, canvas: &mut Canvas, b: Bounds, samples: &mut u64) {
-        let rules: Vec<_> = self.biomes.iter().flat_map(|b| &b.props).collect();
+        let rules = self.prop_rules(seed);
         if rules.is_empty() {
             return;
         }
@@ -455,12 +455,11 @@ impl Graph {
         let mut may = std::collections::BTreeMap::new();
         let mut write = |cell: [i32; 3], block: Block| canvas.grow(cell, block);
         let props_seed = name_seed(seed, "props");
-        for (n, rule) in rules.into_iter().enumerate() {
-            let rule_seed = name_seed(seed, &format!("prop{n}"));
+        for (rolls, rule) in rules {
             let e = rule.extent + b.pad;
             for [ax, az] in rule.anchors(
                 self,
-                rule_seed,
+                rolls.seed,
                 [first[0] - e, first[2] - e],
                 [last[0] + e, last[2] + e],
             ) {
@@ -490,31 +489,16 @@ impl Graph {
                     let Some(o) = strip.owner(fy).filter(|_| strip.owner(fy + 1).is_none()) else {
                         continue;
                     };
-                    let floor = [ax, fy, az].map(f64::from);
-                    let centre = strip.plan[o].0;
-                    let biome = self.cell_biome(o, centre, floor, &mut Cache::new(self.d.len()));
-                    let h = hash(
-                        props_seed ^ (fy as u32).wrapping_mul(0x9e37_79b9),
-                        ax,
-                        n as i32,
-                        az,
-                    );
-                    if unit(h) >= rule.chance
-                        || !self.grows(rule, biome, centre, &strip.plan[o].1, h)
-                    {
+                    let floor = Floor {
+                        cell: [ax, fy, az],
+                        block: strip.block(fy),
+                        owner: o,
+                    };
+                    let Some(h) = self.accepts(rule, props_seed, rolls.salt, floor, &strip.plan)
+                    else {
                         continue;
-                    }
-                    let ground = strip.block(fy);
-                    if !rule.on.is_empty() && !rule.on.contains(&ground) {
-                        continue;
-                    }
+                    };
                     let anchor = [ax, fy + 1, az];
-                    if let Some(gate) = rule.gate {
-                        let p = anchor.map(f64::from);
-                        if self.eval(gate, p, &mut Cache::new(self.d.len())) <= 0.0 {
-                            continue;
-                        }
-                    }
                     self.prop(rule.prop, anchor, h, &mut write);
                 }
             }
@@ -522,10 +506,61 @@ impl Graph {
     }
 }
 
+/// A solid cell under air that a prop may stand on.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Floor {
+    pub cell: [i32; 3],
+    pub block: Block,
+    /// The domain that owns it.
+    pub owner: usize,
+}
+
+impl Graph {
+    /// The roll `rule` places with when it stands on `floor`, or `None`
+    /// where its chance, biome, ground or gate keeps it away.
+    pub(super) fn accepts(
+        &self,
+        rule: &PropRule,
+        props_seed: u32,
+        salt: i32,
+        floor: Floor,
+        plan: &Plan,
+    ) -> Option<u32> {
+        let [ax, fy, az] = floor.cell;
+        let (centre, weights) = &plan[floor.owner];
+        let at = floor.cell.map(f64::from);
+        let biome = self.cell_biome(floor.owner, *centre, at, &mut Cache::new(self.d.len()));
+        let h = hash(
+            props_seed ^ (fy as u32).wrapping_mul(0x9e37_79b9),
+            ax,
+            salt,
+            az,
+        );
+        if unit(h) >= rule.chance || !self.grows(rule, biome, *centre, weights, h) {
+            return None;
+        }
+        if !rule.on.is_empty() && !rule.on.contains(&floor.block) {
+            return None;
+        }
+        if let Some(gate) = rule.gate {
+            let p = [ax, fy + 1, az].map(f64::from);
+            if self.eval(gate, p, &mut Cache::new(self.d.len())) <= 0.0 {
+                return None;
+            }
+        }
+        Some(h)
+    }
+}
+
 /// Depth, ceiling depth and clearance for one cell from bounded reads.
 /// A count past what any provider asks is clamped: it can't change a result.
 /// Depth runs through one domain's cells only.
-fn classify(owner: &[Option<usize>], i: usize, reach: Reach, [x, y, z]: [i32; 3]) -> Here {
+pub(super) fn classify(
+    owner: &[Option<usize>],
+    i: usize,
+    reach: Reach,
+    [x, y, z]: [i32; 3],
+) -> Here {
     let p = [f64::from(x), f64::from(y), f64::from(z)];
     let Some(o) = owner[i] else {
         return Here {

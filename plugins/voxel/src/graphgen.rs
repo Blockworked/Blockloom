@@ -32,6 +32,8 @@ mod regions;
 mod rivers;
 pub mod runs;
 mod structures;
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
+pub mod survey;
 use caves::{Carve, Caves, Piece};
 use positions::{Cell, Cells, Q};
 use prefab::Prefabs;
@@ -162,8 +164,20 @@ enum Positions {
     Tree(usize),
 }
 
+/// What a prop rule rolls its places from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rolls {
+    /// Seeds the rule's own positions.
+    seed: u32,
+    /// Tells its rolls from another rule's at the same anchor.
+    salt: i32,
+}
+
 #[derive(Debug, Clone)]
 struct PropRule {
+    /// A name its rolls follow, so rules listed around it never move it and
+    /// it never moves them. Without one its place among the unnamed does.
+    id: Option<String>,
     positions: Positions,
     chance: f64,
     /// Thin out through a biome edge by the biome's weight at the anchor,
@@ -938,21 +952,15 @@ impl Graph {
                 }
             }
         };
-        let reach = self
-            .biomes
-            .iter()
-            .flat_map(|b| &b.props)
-            .map(|r| (r, r.extent))
-            .collect::<Vec<_>>();
-        for (n, (rule, extent)) in reach.into_iter().enumerate() {
-            let rule_seed = name_seed(seed, &format!("prop{n}"));
+        for (rolls, rule) in self.prop_rules(seed) {
+            let extent = rule.extent;
             for anchor in rule.anchors(
                 self,
-                rule_seed,
+                rolls.seed,
                 [x - extent, z - extent],
                 [x + extent, z + extent],
             ) {
-                self.place(seed, rule, n, anchor, height, &mut write);
+                self.place(seed, rule, rolls.salt, anchor, height, &mut write);
             }
         }
         let column = Arc::new(blocks);
@@ -965,6 +973,32 @@ impl Graph {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
+    /// Every prop rule in placing order, with what it rolls from.
+    fn prop_rules(&self, seed: u32) -> Vec<(Rolls, &PropRule)> {
+        let mut unnamed = 0;
+        self.biomes
+            .iter()
+            .flat_map(|b| &b.props)
+            .map(|rule| {
+                let rolls = match &rule.id {
+                    Some(id) => Rolls {
+                        seed: name_seed(seed, &format!("prop:{id}")),
+                        salt: name_seed(0, id) as i32,
+                    },
+                    None => {
+                        let n = unnamed;
+                        unnamed += 1;
+                        Rolls {
+                            seed: name_seed(seed, &format!("prop{n}")),
+                            salt: n,
+                        }
+                    }
+                };
+                (rolls, rule)
+            })
+            .collect()
+    }
+
     /// Whether `rule` grows on a floor whose biome is `biome` (the centre
     /// biome `centre` or an overlay) given its roll `h`, already under the
     /// rule's chance. A blended rule grows where its own biome has weight,
@@ -994,12 +1028,12 @@ impl Graph {
         &self,
         seed: u32,
         rule: &PropRule,
-        n: usize,
+        salt: i32,
         [ax, az]: [i32; 2],
         height: i32,
         write: &mut impl FnMut([i32; 3], Block),
     ) {
-        let h = hash(name_seed(seed, "props"), ax, n as i32, az);
+        let h = hash(name_seed(seed, "props"), ax, salt, az);
         if unit(h) >= rule.chance {
             return;
         }
@@ -1373,6 +1407,7 @@ fn compile(
         p: Vec::new(),
         q: Vec::new(),
         named: BTreeMap::new(),
+        prop_ids: BTreeSet::new(),
         prefabs,
         block,
         used: Default::default(),
@@ -1965,6 +2000,7 @@ struct Builder<'a> {
     p: Vec<P>,
     q: Vec<Q>,
     named: BTreeMap<String, usize>,
+    prop_ids: BTreeSet<String>,
     prefabs: &'a Prefabs,
     block: &'a dyn Fn(&str) -> Result<Block, String>,
     /// Every block name resolved, for the generator id.
@@ -2414,8 +2450,24 @@ impl Builder<'_> {
             None | Some(Value::Null) => None,
             Some(d) => Some(self.density(d)?),
         };
+        let id = match v.get("id") {
+            None | Some(Value::Null) => None,
+            Some(id) => {
+                let id = id
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or("a prop rule's id is a word")?;
+                if !self.prop_ids.insert(id.to_string()) {
+                    return Err(format!(
+                        "two prop rules have the id {id}: give each its own"
+                    ));
+                }
+                Some(id.to_string())
+            }
+        };
         let (prop, extent) = self.prop(&v["prop"])?;
         Ok(PropRule {
+            id,
             positions,
             chance: num(v, "chance", 1.0)?.clamp(0.0, 1.0),
             blend: match v.get("blend") {
