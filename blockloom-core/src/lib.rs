@@ -74,6 +74,8 @@ pub mod hearing;
 pub mod hub;
 pub mod human;
 pub mod input;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod layout;
 pub mod library;
 pub mod light2d;
 pub mod lightning;
