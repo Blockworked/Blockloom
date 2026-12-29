@@ -466,6 +466,8 @@ pub(crate) struct StateDto {
     pub(crate) selected_actor: Option<String>,
     /// The screen selected instead of an actor, by its file.
     pub(crate) selected_screen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) portal_revision: Option<String>,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
     pub(crate) invalid_field_buffers: Vec<InvalidFieldDto>,
@@ -623,6 +625,10 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
         project,
         selected_actor: s.actor_id(),
         selected_screen: s.screen_selected().map(str::to_owned),
+        portal_revision: s
+            .open
+            .as_ref()
+            .and_then(|o| o.tracker.portal_revision.clone()),
         can_undo: s.can_undo(),
         can_redo: s.can_redo(),
         invalid_field_buffers: s

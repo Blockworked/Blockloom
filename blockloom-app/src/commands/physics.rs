@@ -48,7 +48,10 @@ fn edit<R>(
     let project = s
         .project_mut()
         .ok_or("No project is open: open or create one on the Dashboard")?;
-    let result = match edit(project) {
+    let result = match edit(project).and_then(|result| {
+        blockloom_core::pack::validate_continuous_portals(project)?;
+        Ok(result)
+    }) {
         Ok(result) => {
             project.physics.stamp();
             result

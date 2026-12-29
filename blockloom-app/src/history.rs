@@ -36,6 +36,14 @@ struct Group {
 }
 
 impl History {
+    pub(crate) fn next_change(&self, back: bool) -> Option<&Change> {
+        if back {
+            self.undo.last()
+        } else {
+            self.redo.last()
+        }
+    }
+
     pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -140,6 +148,8 @@ impl Unpublished {
 /// The committed copy and everything that keys off it.
 #[derive(Default)]
 pub(crate) struct Tracker {
+    /// A stopped portal draft expires on every document change, even an undo before autosave.
+    pub(crate) portal_revision: Option<String>,
     /// The document as of the last commit. `None` until the first one,
     /// which then counts as changing everything.
     shadow: Option<Project>,
@@ -181,6 +191,7 @@ impl Tracker {
     /// Takes `project` as committed without recording anything: what a
     /// fresh open or a load from disk does.
     pub(crate) fn reset(&mut self, project: &Project) {
+        self.portal_revision = crate::commands::portals::new_revision();
         self.shadow = Some(project.clone());
         self.mark = None;
         self.history.clear();
@@ -253,6 +264,7 @@ impl Tracker {
         if change.is_empty() {
             return None;
         }
+        self.portal_revision = crate::commands::portals::new_revision();
         change.apply(shadow, true);
         self.unsaved.add(&change);
         self.unpublished.add(&change);
@@ -304,6 +316,7 @@ impl Tracker {
     /// Files, the frontend and the world catch up with a `project` that
     /// history already moved.
     fn follow(&mut self, project: &Project) {
+        self.portal_revision = crate::commands::portals::new_revision();
         let shadow_change = self
             .shadow
             .as_ref()

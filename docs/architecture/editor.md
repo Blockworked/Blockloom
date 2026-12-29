@@ -374,6 +374,40 @@ Added cards read the output and the base colour and are relinked on the
 canvas. The world generation board (`node_canvas.rs` on its branch) should
 become a read-only adapter onto this canvas once both merge.
 
+### Static portal tests
+
+On a disposable 3D project, start the native editor with
+`BLOCKLOOM_PORTAL_LAB=1`. Stop playback, select **Hall** in the Doorways
+sample and expand **Room**. **Preview conversion** starts a local draft.
+For an empty doorway choose **Draft a pair** and pick another Room as B.
+The controls use metres for the shared size and the two offsets. Enter
+world XYZ angles in degrees to turn each opening about its fitted center.
+Leave a real gap in each wall and add solid colliders for the jambs.
+
+The panel resolves both openings through `Doorway3::new`. It shows the
+effective size, center, outward normal and up vector at each end. If a
+legacy opening shrinks or slides, the panel shows how much its size or
+offset changed. The static pilot requires the requested
+size and offsets to fit both faces. It supports one pair per scene for
+native single-player tests with a matching editor and runtime. This
+geometry preview does not certify an exported player or a moving portal.
+
+**Apply pair** sends one `set_actor_component` for the source Room. The
+backend compares the draft revision, selection and folder ownership under
+the project lock, then checks every scene with `validate_continuous_portals`
+before recording undo. Edits, undo, reload and Play expire the draft even
+before idle save. Selecting the receiver shows both ends read-only.
+**Remove pair** clears the two-way link. Use it before moving, resizing,
+duplicating or deleting either room or switching this scene to 2D.
+Undo restores the previous Room.
+Without the opt-in, normal projects retain their existing doorway controls.
+
+To try a round trip in Doorways, set **Turn A** to 37 degrees on X,
+keep the other five angles at zero and apply the pair. Press Play.
+Tap D to send the crate into the shaft. When it comes to rest, tap A
+to retract the teal paddle. Let it finish, then tap S to return the crate.
+The crate should arrive back in the hall with its original orientation.
+
 ### Multiplayer blocks
 
 **Project > Multiplayer** opens `multiplayer.rs`. While stopped, the panel

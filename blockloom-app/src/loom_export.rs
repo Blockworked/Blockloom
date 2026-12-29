@@ -23,6 +23,7 @@ const MIB: usize = 1024 * 1024;
 
 /// Snapshot unsaved edits without writing the project or updating its asset index.
 pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String> {
+    blockloom_core::pack::validate_continuous_portal_target(project, false)?;
     if !(1..=16).contains(&project.scenes.len())
         || [&project.default_scene, &project.active_scene]
             .iter()

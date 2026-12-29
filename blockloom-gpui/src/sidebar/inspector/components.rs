@@ -1,5 +1,6 @@
 //! Actor components without a dedicated editor use their native registry fields.
 pub(super) mod model;
+mod portals;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
 use blockloom_app::Backend;
@@ -20,6 +21,7 @@ pub(super) struct Panel {
     parts: Value,
     encounter_trace: Value,
     workbench_rehearsal: Value,
+    portal: Option<portals::Portal>,
     expanded: std::collections::HashMap<&'static str, Detail>,
     pending: Option<&'static str>,
     pub(super) picker: Entity<picker::Picker>,
@@ -33,7 +35,11 @@ impl Panel {
                 cx.notify();
             });
         }
-        for detail in self.expanded.values() {
+        for detail in self
+            .expanded
+            .values()
+            .chain(self.portal.iter().filter_map(|p| p.draft.as_ref()))
+        {
             detail.form.update(cx, |f, cx| {
                 f.width = width;
                 cx.notify();
@@ -107,6 +113,7 @@ impl Inspector {
                 parts: json!({}),
                 encounter_trace: Value::Null,
                 workbench_rehearsal: Value::Null,
+                portal: None,
                 open: false,
                 search: None,
                 query: String::new(),
@@ -151,6 +158,11 @@ impl Inspector {
                 .unwrap()
                 .retain(|k, _| parts.iter().any(|c| c["component"] == *k));
             changed = true;
+        }
+        if self.three_d && !panel.parts["Room"].is_null() {
+            changed |= portals::sync(&mut panel.portal, state);
+        } else {
+            panel.portal = None;
         }
         if !changed {
             return;
@@ -692,12 +704,21 @@ impl Panel {
                     if let Some(panel) = &mut this.components
                         && panel.expanded.remove(tag).is_some()
                     {
+                        if tag == "Room"
+                            && let Some(portal) = &mut panel.portal
+                        {
+                            portal.draft = None;
+                        }
                         cx.notify();
                     } else {
                         this.open_component(tag, cx);
                         this.reveal_section(tag);
                     }
                 }));
+            let portal = self.portal.as_ref().filter(|_| tag == "Room");
+            let paired = tag == "Room"
+                && (!self.parts[tag]["room"]["doorway_3d"]["continuous"].is_null()
+                    || portal.is_some_and(|p| p.paired()));
             let args = json!({"scope":self.scope,"tag":tag,"action":"remove"});
             let bar = div()
                 .flex_none()
@@ -705,16 +726,19 @@ impl Panel {
                 .items_center()
                 .bg(kit.c("panelRaised"))
                 .child(toggle)
-                .when(detail.is_some(), |b| {
-                    b.child(
-                        tool(kit, "Remove component", "trash-2", false, false)
-                            .id(SharedString::from(format!("remove-{tag}")))
-                            .aria_label(format!("Remove {label}"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(("_gpui_component", args.clone()))
-                            })),
-                    )
-                });
+                .when(
+                    detail.is_some() && !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    |b| {
+                        b.child(
+                            tool(kit, "Remove component", "trash-2", false, false)
+                                .id(SharedString::from(format!("remove-{tag}")))
+                                .aria_label(format!("Remove {label}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(("_gpui_component", args.clone()))
+                                })),
+                        )
+                    },
+                );
             body = body.child(bar);
             let Some(detail) = detail else {
                 continue;
@@ -725,7 +749,17 @@ impl Panel {
                 .flex_col()
                 .gap_1()
                 .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
-                .child(detail.form.clone());
+                .when(
+                    !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    |body| body.child(detail.form.clone()),
+                );
+            if let Some(portal) = portal {
+                content = content.child(portal.view(inspector, cx));
+            } else if paired {
+                content = content.child(
+                    "This room has a continuous portal. Use the matching test editor to edit it.",
+                );
+            }
             if tag == "EncounterZone" {
                 let actor_id = self.scope["actorId"]
                     .as_str()
