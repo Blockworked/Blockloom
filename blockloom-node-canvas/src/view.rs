@@ -109,6 +109,7 @@ pub struct Wire {
     pub link: usize,
     pub from: (f32, f32),
     pub to: (f32, f32),
+    pub feedback: bool,
 }
 
 impl Wire {
@@ -123,8 +124,39 @@ impl Wire {
         ]
     }
 
-    /// A box the curve stays inside (its control points' box).
+    fn return_bounds(&self) -> Option<Rect> {
+        let (x, y) = self.from;
+        let (u, v) = self.to;
+        (self.feedback && x >= u).then(|| Rect {
+            x: u - 36.,
+            y: y.min(v) - 80.,
+            w: x - u + 72.,
+            h: (v - y).abs() + 80.,
+        })
+    }
+
+    /// Return above both sockets so a same-row feedback loop never doubles back on itself.
+    pub fn segments(&self) -> impl Iterator<Item = [(f32, f32); 4]> {
+        if let Some(r) = self.return_bounds() {
+            let right = (self.from.0, r.y);
+            let left = (self.to.0, r.y);
+            [
+                Some([self.from, (r.right(), self.from.1), (r.right(), r.y), right]),
+                Some([right, right, left, left]),
+                Some([left, (r.x, r.y), (r.x, self.to.1), self.to]),
+            ]
+        } else {
+            [Some(self.points()), None, None]
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    /// A box around the control points of the whole route.
     pub fn bounds(&self) -> Rect {
+        if let Some(route) = self.return_bounds() {
+            return route;
+        }
         let p = self.points();
         let (mut x0, mut y0, mut x1, mut y1) = (p[0].0, p[0].1, p[0].0, p[0].1);
         for &(x, y) in &p[1..] {
@@ -193,7 +225,12 @@ impl Scene {
                 },
             );
             if let (Some(from), Some(to)) = (from, to) {
-                scene.wires.push(Wire { link: i, from, to });
+                scene.wires.push(Wire {
+                    link: i,
+                    from,
+                    to,
+                    feedback: link.feedback,
+                });
             }
         }
         scene
@@ -231,9 +268,10 @@ impl Scene {
         }
     }
 
-    /// The box around every card.
+    /// The box around every card and its feedback routes.
     pub fn bounds(&self) -> Rect {
-        let mut it = self.rects.iter();
+        let returns = self.wires.iter().filter(|w| w.feedback).map(Wire::bounds);
+        let mut it = self.rects.iter().copied().chain(returns);
         let Some(first) = it.next() else {
             return Rect {
                 x: 0.,

@@ -101,6 +101,8 @@ impl NodeCard {
 pub struct Link {
     pub from: Endpoint,
     pub to: Endpoint,
+    /// A previous-step input. Route its return path outside the cards.
+    pub feedback: bool,
 }
 
 /// Something wrong with the graph as it stands, shown on the card or port

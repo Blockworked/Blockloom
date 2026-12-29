@@ -205,6 +205,22 @@ impl Backend {
                 arg(&args, "settings")?,
             )?),
             "set_systems" => to_json(commands::set_systems(state, app, arg(&args, "systems")?)?),
+            "check_simulation" => {
+                commands::check_simulation(state, arg(&args, "simulation")?, arg(&args, "preset")?)
+            }
+            "set_simulation" => {
+                if args.get("simulation").is_none() || args.get("expected").is_none() {
+                    return Err("Missing graph edit: provide both simulation and expected".into());
+                }
+                to_json(commands::set_simulation(
+                    state,
+                    app,
+                    arg(&args, "path")?,
+                    arg(&args, "scene")?,
+                    arg(&args, "expected")?,
+                    arg(&args, "simulation")?,
+                )?)
+            }
             "set_living_world" => to_json(commands::set_living_world(
                 state,
                 app,

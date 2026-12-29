@@ -30,6 +30,11 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+pub(super) fn request_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(crate) fn dispatch(
     backend: &blockloom_app::Backend,
     name: &str,
@@ -232,8 +237,7 @@ impl Form {
         (cmd, mut args): crate::backend::Command,
         cx: &mut Context<Self>,
     ) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        let token = request_id();
         args["_scene_tool"] = token.into();
         if editor.commands.send((cmd, args)).is_err() {
             self.error = "Editor stopped. Reopen Blockloom.".into();

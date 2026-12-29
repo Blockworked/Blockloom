@@ -79,6 +79,12 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.material", "Material", "Actor", "palette"),
     action("editor.terrain", "Terrain", "Actor", "map"),
     action("editor.lighting", "Lighting", "Scene", "sun"),
+    action(
+        "editor.simulation",
+        "Simulation graph",
+        "Project",
+        "workflow",
+    ),
     action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action(
@@ -137,7 +143,7 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         }
         "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
         | "editor.scripts" | "editor.lighting" | "editor.newImage" | "editor.newModel"
-        | "editor.new2DScene" | "editor.new3DScene"
+        | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
@@ -220,6 +226,7 @@ impl Editor {
             "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),
             "editor.scripts" => self.open_scripts(window, cx),
+            "editor.simulation" => self.open_simulation(window, cx),
             "editor.material" | "editor.terrain" | "editor.lighting" => {
                 self.open_scene_tool(id, window, cx)
             }
@@ -349,6 +356,7 @@ impl Action {
             "editor.ai" => "mcp server",
             "editor.resetLayout" => "restore workspace windows panels",
             "editor.material" => "shader graph textures",
+            "editor.simulation" => "gpu compute particles ink islands fireflies wgsl",
             _ => "",
         };
         format!("{} {} {} {aliases}", self.title, self.id, keys.join(" ")).to_lowercase()
@@ -785,6 +793,7 @@ mod tests {
         assert_eq!(ids("restore workspace", false), ["editor.resetLayout"]);
         assert_eq!(ids("actor tree", false), ["editor.actors"]);
         assert_eq!(ids("shader graph", false), ["editor.material"]);
+        assert_eq!(ids("gpu graph", false), ["editor.simulation"]);
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
         assert_eq!(ids("ctrl+alt+,", false), ["editor.appSettings"]);
@@ -830,6 +839,7 @@ mod tests {
             "editor.newModel",
             "editor.new2DScene",
             "editor.new3DScene",
+            "editor.simulation",
         ] {
             assert!(enabled(id, &json!({}), false));
             assert!(!enabled(id, &live, true));

@@ -45,6 +45,7 @@ mod scene_tools;
 mod scripts;
 mod shortcuts;
 mod sidebar;
+mod simulation;
 mod startup;
 mod stream;
 mod updates;
@@ -1189,7 +1190,7 @@ impl Render for Editor {
             .relative()
             .text_color(self.kit.c("text"));
         if let Some(modal) = &self.modal {
-            modal.fit_art(window, cx);
+            modal.fit_designer(window, cx);
             let margin = frame::inset(window);
             if modal.view.read(cx).dim_margin != margin {
                 modal.view.update(cx, |view, cx| {

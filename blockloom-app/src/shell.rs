@@ -3656,6 +3656,52 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "check-simulation",
+        cmd: "check_simulation",
+        aliases: &["check_simulation"],
+        summary: "Check the current graph, a draft or a preset without editing. Returns the graph, revision, costs, generated WGSL and up to 16 CPU output words for the first step.",
+        args: &[
+            ArgSpec {
+                name: "simulation",
+                ty: "object",
+                required: false,
+            },
+            ArgSpec {
+                name: "preset",
+                ty: "Fireflies|Ink|Islands",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "set-simulation",
+        cmd: "set_simulation",
+        aliases: &["set_simulation"],
+        summary: "Replace one decorative graph while stopped. Supply the project path, active scene ID, expected current graph and new simulation. Use null for an absent graph.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "folder path",
+                required: true,
+            },
+            ArgSpec {
+                name: "scene",
+                ty: "id",
+                required: true,
+            },
+            ArgSpec {
+                name: "expected",
+                ty: "any value",
+                required: true,
+            },
+            ArgSpec {
+                name: "simulation",
+                ty: "any value",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "set-living-world",
         cmd: "set_living_world",
         aliases: &["set_living_world"],

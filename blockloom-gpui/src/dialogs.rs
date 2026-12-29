@@ -88,6 +88,8 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Scene(Entity<crate::scene_tools::Form>),
     #[cfg(not(target_arch = "wasm32"))]
+    Simulation(Entity<crate::simulation::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     AppSettings(Entity<crate::app_settings::Settings>),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectSettings,
@@ -117,16 +119,18 @@ impl Modal {
             panel.update(cx, |panel, cx| panel.sync(state, cx));
         }
     }
-    pub(super) fn fit_art(&self, window: &Window, cx: &mut App) {
-        if matches!(&self.content, Content::Art(_)) {
-            let size = crate::assets::Art::size(window);
-            let spec = &self.view.read(cx).spec;
-            if size != (spec.width, spec.content_height) {
-                self.view.update(cx, |view, cx| {
-                    (view.spec.width, view.spec.content_height) = size;
-                    cx.notify();
-                });
-            }
+    pub(super) fn fit_designer(&self, window: &Window, cx: &mut App) {
+        let size = match &self.content {
+            Content::Art(_) => crate::assets::Art::size(window),
+            Content::Simulation(_) => crate::simulation::Panel::size(window),
+            _ => return,
+        };
+        let spec = &self.view.read(cx).spec;
+        if size != (spec.width, spec.content_height) {
+            self.view.update(cx, |view, cx| {
+                (view.spec.width, view.spec.content_height) = size;
+                cx.notify();
+            });
         }
     }
 
@@ -316,6 +320,10 @@ impl Editor {
                 match (event, &modal.content) {
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Art(body)) => body.update(cx, |body, cx| body.cancel(cx)),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Simulation(panel)) => {
+                        panel.update(cx, |panel, cx| panel.cancel(cx))
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Publish(form)) if form.read(cx).committing() => {}
                     #[cfg(not(target_arch = "wasm32"))]
@@ -591,8 +599,12 @@ impl Modal {
     }
 
     pub(super) fn scene_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
-        if let Content::Scene(form) = &self.content {
-            form.update(cx, |form, cx| form.reply(token, result, cx));
+        match &self.content {
+            Content::Scene(form) => form.update(cx, |form, cx| form.reply(token, result, cx)),
+            Content::Simulation(panel) => {
+                panel.update(cx, |panel, cx| panel.reply(token, result, cx))
+            }
+            _ => {}
         }
     }
 

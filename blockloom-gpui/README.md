@@ -445,6 +445,51 @@ For an unchanged built-in effect, click **Export graph** first.
 For a hand-edited shader, use **New graph** to start separately or keep
 editing the WESL file outside Blockloom.
 
+### Simulation graph
+
+Stop Play and choose **Tools > Simulation graph**. Each project can have
+one decorative graph across its scenes. Start with **Fireflies** for
+moving points, **Ink** for a spreading field, or **Islands** for a
+seeded landscape. The **Firefly trail**, **Ink drift** and **Island
+hopper** sample games each include an editable graph. Graphs cannot
+move actors or change collision shapes. While a graph is attached, the
+gameplay scene luminance sensor reads zero and exposure uses manual EV.
+This keeps the decoration from feeding back into gameplay.
+
+Try blending terrain into the ink.
+
+1. Choose **Ink**, then **Add node > Blend**. Blend becomes the output,
+   with the current flow connected to A. The draft needs a second grid.
+2. Choose **Add node > Terrain**. Drag its **Grid** socket to **B** on
+   Blend. Both grids start at 96 x 54. If you resize one, resize the
+   other to match.
+3. Select Blend and set **Weight** to 25. Press **10 steps** to see ink
+   moving over the landscape. **Reset** returns to the first step.
+4. To feed the mixture back into the next step, drag Blend's **Grid** to
+   **Next** on the grid delay. Its **Previous** socket supplies the seed
+   at the start and the last accepted value after that. Every loop needs
+   a delay.
+
+Drag a card to move it, press F on the canvas to fit the graph, and
+select a card to edit its numbers or **Use as output**. Connect all
+required inputs and remove unused cards. Check the CPU preview and
+per-step costs. Click the preview to inspect a cell value or follow the
+nearest particle by its slot. Coordinates start at the top left. Particle
+positions wrap at 65,536 on each axis. **Show WGSL** lists the generated
+kernels by node.
+**Undo** and **Redo** work within the draft, including preset changes.
+
+New drafts start on the CPU. The three sample games have **Allow GPU**
+on to demonstrate checked compute. Each GPU answer is checked against a
+CPU step, so CPU alone can be faster. **Allow CPU fallback** keeps
+the decoration visible on the CPU if compute is unavailable or fails.
+Clear both to keep the graph but hide it. **Apply graph** saves the
+draft as one project edit. Play and check the **Run log** for the result.
+The effect is centered at the origin, 640 x 360 pixels at z = -1 in 2D
+or 6.4 x 3.6 m facing +Z in 3D. Older editors that expect a list of
+scripts cannot open graph projects. Remove the graph in a separate copy
+before taking it back to one of those editors.
+
 ### Players, scenes and blocks
 
 Choose **Make this a player** in the inspector and preview a preset for

@@ -227,6 +227,7 @@ impl CanvasDocument for MaterialDocument {
                 links.push(Link {
                     from: Endpoint::new(ids[*source].clone(), OUT),
                     to: Endpoint::new(ids[i].clone(), port),
+                    feedback: false,
                 });
             }
         }

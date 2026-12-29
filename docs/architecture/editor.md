@@ -374,6 +374,45 @@ Added cards read the output and the base colour and are relinked on the
 canvas. The world generation board (`node_canvas.rs` on its branch) should
 become a read-only adapter onto this canvas once both merge.
 
+### Simulation graph
+
+**Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while
+Play is stopped. It uses the same `GraphCanvas` as the material editor.
+Its `Document` adapts the optional project-wide `simulation::Graph` in
+core. Node IDs identify resource versions. Ports carry points or scalar
+grids. Feedback enters a delay at **Next** and reads the last accepted
+step at **Previous**. Before the first step, the delay uses its own
+initializer. The editor rejects cross-type links and cycles within a
+step. Missing links can stay in the draft with ID zero while the creator
+rewires the board. The core validator checks exact dimensions, reachability
+and budgets before Apply becomes available.
+
+The board keeps 64 edits including layout, presets, output selection and
+execution choices. Each edit, undo or redo advances a local revision.
+The panel runs one CPU preview job at a time, drops stale results by
+revision and releases replaced images. The checked plan supplies the
+preview, dispatch and byte counts and read-only WGSL for each node.
+Clicking a preview tracks one cell or a stable particle slot across
+steps. An edit clears the selection before the next preview.
+The preview never advances the game or grants GPU execution. Play reports
+the device outcome in the Run log. With a graph attached, gameplay scene
+luminance reads zero and exposure uses manual EV so the visual output
+cannot drive sensors.
+
+Apply and removal go through the ordered editor worker. The backend
+rechecks the graph, project path, active scene, stopped state and original
+graph before replacing it in one project undo step. A stale dialog keeps
+its error and draft. Existing projects omit this field until Apply.
+The shell's `check-simulation preset=Ink` returns the same plan, per-node
+source and up to 16 words from the CPU's first step. Without arguments
+it checks the current project. `set-simulation` takes `path`, `scene`,
+`expected` and `simulation`, using JSON null for an absent graph.
+The hosted Loom copy has no simulation evaluator. It drops a graph only
+when the author allows hiding and leaves the source project intact.
+Standalone Web builds can still use the CPU fallback.
+See the [editor guide](../../blockloom-gpui/README.md#simulation-graph)
+for an example with a second grid and feedback.
+
 ### Multiplayer blocks
 
 **Project > Multiplayer** opens `multiplayer.rs`. While stopped, the panel

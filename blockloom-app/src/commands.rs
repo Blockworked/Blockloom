@@ -942,6 +942,80 @@ pub(crate) fn set_systems(
     Ok(())
 }
 
+pub(crate) fn check_simulation(
+    state: &SharedState,
+    graph: Option<blockloom_core::simulation::Graph>,
+    preset: Option<blockloom_core::simulation::Preset>,
+) -> Result<serde_json::Value, String> {
+    use blockloom_core::simulation::Graph;
+    use serde_json::json;
+
+    let graph = match (graph, preset) {
+        (Some(_), Some(_)) => {
+            return Err("Two graphs supplied: choose a preset or a simulation".into());
+        }
+        (Some(graph), _) => graph,
+        (_, Some(preset)) => Graph::preset(preset),
+        _ => lock(state)?
+            .project()
+            .and_then(|p| p.simulation.clone())
+            .ok_or("No simulation attached: supply a preset or a simulation".to_owned())?,
+    };
+    let plan = graph.compile()?;
+    let frame = plan.reference(&plan.initial())?;
+    let stages: Vec<_> = plan.stages.iter().map(|stage| json!({
+        "node": stage.node,
+        "reads": stage.inputs.iter().map(|&slot| plan.resource_ids[slot]).collect::<Vec<_>>(),
+        "groups": stage.groups,
+        "source": stage.kernel.source,
+    })).collect();
+    Ok(json!({
+        "simulation": graph,
+        "revision": plan.revision,
+        "budget": plan.budget,
+        "output": plan.shape,
+        "stages": stages,
+        "readbacks": plan.readbacks.iter().map(|&slot| plan.resource_ids[slot]).collect::<Vec<_>>(),
+        "first_step_cpu": &frame.output[..frame.output.len().min(16)],
+    }))
+}
+
+pub(crate) fn set_simulation(
+    state: &SharedState,
+    app: &AppHandle,
+    path: String,
+    scene: String,
+    expected: Option<blockloom_core::simulation::Graph>,
+    simulation: Option<blockloom_core::simulation::Graph>,
+) -> Result<(), String> {
+    if let Some(graph) = &simulation {
+        graph.compile()?;
+    }
+    let mut s = lock(state)?;
+    let project = s
+        .project()
+        .ok_or("No project is open: open a project first")?;
+    if s.running {
+        return Err("The game is running: stop it before changing the simulation".into());
+    }
+    if s.project_dir()
+        .is_none_or(|dir| dir.to_string_lossy() != path)
+        || project.active_scene != scene
+        || project.simulation != expected
+    {
+        return Err("The project changed: reopen the simulation graph".into());
+    }
+    if simulation == expected {
+        return Ok(());
+    }
+    push_undo(&mut s);
+    s.project_mut().unwrap().simulation = simulation;
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(())
+}
+
 /// Replaces the project's living world whole. One that is off is only
 /// written down, so it can be worked on in steps.
 pub(crate) fn set_living_world(
