@@ -234,12 +234,12 @@ impl DedicatedServer {
                         self.invite.display()
                     );
                     ready = true;
-                    status(e, started);
+                    status(&world, started);
                 }
                 let current = (host.locked(), host.seats());
                 if previous != current {
                     previous = current;
-                    status(e, started);
+                    status(&world, started);
                 }
             } else if ready {
                 break;
@@ -254,7 +254,7 @@ impl DedicatedServer {
                         stopping = true;
                         break;
                     }
-                    "status" => status(e, started),
+                    "status" => status(&world, started),
                     control @ ("lock" | "unlock") => {
                         send(EditorMessage::LockLan {
                             locked: control == "lock",
@@ -291,7 +291,8 @@ impl DedicatedServer {
     }
 }
 
-fn status(e: &Engine, started: Instant) {
+fn status(app: &bevy::prelude::App, started: Instant) {
+    let e = app.world().non_send::<Engine>();
     let mut guests = Vec::new();
     if let Some(host) = &e.lan.host {
         for (id, seat) in host.seats() {
@@ -316,6 +317,7 @@ fn status(e: &Engine, started: Instant) {
         "uptimeSeconds": started.elapsed().as_secs(),
         "tick": e.lan.tick,
         "guests": guests,
+        "livingWorld": crate::living::summary(app.world()),
     });
     println!("{report}");
 }

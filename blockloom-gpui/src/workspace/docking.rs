@@ -224,6 +224,9 @@ impl Editor {
             PanelId::Cutscenes => {
                 self.ensure_cutscenes(cx);
             }
+            PanelId::Living => {
+                self.ensure_living(cx);
+            }
             PanelId::Problems => {
                 let existed = self.problems.is_some();
                 self.ensure_problems(window, cx);
@@ -256,6 +259,7 @@ impl Editor {
             PanelId::Profiler => self.profiler.clone().map(Into::into),
             PanelId::Git => self.git.clone().map(Into::into),
             PanelId::Cutscenes => self.cutscenes.clone().map(Into::into),
+            PanelId::Living => self.living.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -295,6 +299,11 @@ impl Editor {
             PanelId::Cutscenes => {
                 if let Some(view) = &self.cutscenes {
                     view.update(cx, |c, cx| c.set_width(width, cx));
+                }
+            }
+            PanelId::Living => {
+                if let Some(view) = &self.living {
+                    view.update(cx, |l, cx| l.set_width(width, cx));
                 }
             }
             PanelId::Profiler => {}
@@ -340,6 +349,10 @@ impl Editor {
                 .cutscenes
                 .as_ref()
                 .is_some_and(|c| c.read(cx).editing(window, cx)),
+            PanelId::Living => self
+                .living
+                .as_ref()
+                .is_some_and(|l| l.read(cx).editing(window, cx)),
             PanelId::Plugin { key } => self
                 .plugin_views
                 .get(key)

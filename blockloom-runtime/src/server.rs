@@ -148,6 +148,9 @@ pub struct ServerTick {
     /// What the characters are up to, for the editor, when that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub characters: Option<Vec<blockloom_protocol::NpcStatus>>,
+    /// The living world, for the editor, when that changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub living: Option<Box<blockloom_core::living::view::Report>>,
     /// What the VR hands hold, when that changed, so the drawing world draws
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,7 +273,10 @@ pub fn for_clients(effect: &Effect) -> bool {
         | Effect::DeleteSaveSlot { .. }
         | Effect::PluginCall { .. } => false,
         // The server opens and closes LAN; its own player joins elsewhere.
-        Effect::Verb { verb, .. } => verb != "host_lan" && verb != "close_lan",
+        // The living world is the server's too.
+        Effect::Verb { verb, .. } => {
+            verb != "host_lan" && verb != "close_lan" && !verb.starts_with("living_")
+        }
         _ => true,
     }
 }
@@ -443,6 +449,7 @@ struct Link {
     last_switch_serial: u64,
     last_sent_trace_rev: u64,
     last_characters: u64,
+    last_living: u64,
     /// The last tick had a headset player.
     vr: bool,
     /// The last tick told of players in headsets.
@@ -485,6 +492,7 @@ impl SteppedServer {
             last_switch_serial,
             last_sent_trace_rev: 0,
             last_characters: 0,
+            last_living: 0,
             vr: false,
             seen: false,
         });
@@ -756,7 +764,10 @@ fn send_tick(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
     vr: Option<Res<crate::vr_player::VrStands>>,
-    characters: Option<Res<crate::ai::watch::NpcWatch>>,
+    (characters, living): (
+        Option<Res<crate::ai::watch::NpcWatch>>,
+        Option<Res<crate::living::watch::LivingReport>>,
+    ),
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
     doors: Option<Res<crate::doorways3::Doorways3>>,
@@ -870,6 +881,11 @@ fn send_tick(
                 std::mem::replace(&mut link.last_characters, watch.revision) != watch.revision
             })
             .map(|watch| watch.characters.clone()),
+        living: living
+            .filter(|living| {
+                std::mem::replace(&mut link.last_living, living.revision) != living.revision
+            })
+            .and_then(|living| living.report.clone()),
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
@@ -1314,6 +1330,7 @@ fn serve_again(world: &mut World) {
         loadout: engine.plugins.loadout.clone(),
     });
     server.editor(EditorMessage::WatchBlocks(engine.block_watch.clone()));
+    server.editor(EditorMessage::WatchLiving(engine.living_watch.clone()));
     if engine.save_branch.is_some() {
         server.editor(EditorMessage::Workbench(
             blockloom_protocol::WorkbenchCommand::SetSaveBranch {
@@ -1383,7 +1400,10 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
-    mut watch: Option<ResMut<crate::ai::watch::NpcWatch>>,
+    (mut watch, mut living): (
+        Option<ResMut<crate::ai::watch::NpcWatch>>,
+        Option<ResMut<crate::living::watch::LivingReport>>,
+    ),
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
     mut everybody: ResMut<crate::vr_seen::Everybody>,
@@ -1520,6 +1540,9 @@ fn take_ticks(
         }
         if let (Some(watch), Some(characters)) = (watch.as_deref_mut(), tick.characters) {
             watch.set(characters);
+        }
+        if let (Some(living), Some(report)) = (living.as_deref_mut(), tick.living) {
+            living.set(Some(report));
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild

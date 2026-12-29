@@ -948,7 +948,7 @@ in this scene. The pin group binds at rest in the chosen frame. Apply
 saves the whole recipe as one undoable change. If the grid changes,
 restore the old resolution to recover the brush selection or choose a
 new pin layout. Make a project copy before using the pilot. A cloth
-project needs physics schema 3 and a version 7 game pack. Older players
+project needs physics schema 3 and a version 8 game pack. Older players
 reject it. Projects without these components keep their old formats.
 
 The authored data is a rest grid, material parameters and particle IDs.

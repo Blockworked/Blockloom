@@ -164,7 +164,8 @@ Use `--max-guests` to reduce the project's limit. All connected players count
 toward it on a dedicated host. The first gets Player 1. Use `lock` and
 `unlock` to control new joins. Use `status` on
 standard input to see the server tick, guest IDs, player numbers, last
-input ticks and transport statistics in JSON. Use `kick <id>` with the
+input ticks, transport statistics and how far a
+[living world](living-world.md) has got (`livingWorld`) in JSON. Use `kick <id>` with the
 connection ID, and `stop` for a clean shutdown. The server locks the save
 folder and creates the invite exclusively (owner-only on Unix). It removes
 the invite on clean exit. A service manager can send SIGTERM on Unix.

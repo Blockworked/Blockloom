@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 7;
+pub const PACK_VERSION: u32 = 8;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -45,11 +45,14 @@ const PACK_WORKBENCH: u32 = 4;
 /// A multiplayer game whose source identity survives different target ABIs.
 const PACK_MULTIPLAYER: u32 = 5;
 
+/// A pack with a living world, which older players would leave standing still.
+const PACK_LIVING: u32 = 6;
+
 /// A native single-player game with an event-time doorway.
-const PACK_CONTINUOUS_PORTALS: u32 = 6;
+const PACK_CONTINUOUS_PORTALS: u32 = 7;
 
 /// Native cloth, with or without a continuous portal in the same scene.
-const PACK_CLOTH: u32 = 7;
+const PACK_CLOTH: u32 = 8;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -343,8 +346,11 @@ impl GamePack {
         if project.workbench.is_enabled() || project_has_encounter_zones(&project) {
             pack = pack.max(PACK_WORKBENCH);
         }
+        if project.living.enabled {
+            pack = pack.max(PACK_LIVING);
+        }
         if let Some(required) = native_pack_version(&project) {
-            pack = required;
+            pack = pack.max(required);
         }
         Self {
             pack,
@@ -445,7 +451,11 @@ impl GamePack {
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
         pack.check_physics_version()
             .map_err(|e| format!("{origin}: {e}"))?;
-        if pack.pack == PACK_MULTIPLAYER {
+        // Later packs may be games for one player.
+        if pack.pack == PACK_MULTIPLAYER
+            || pack.pack > PACK_MULTIPLAYER
+                && (pack.project.multiplayer.enabled || pack.multiplayer_content.is_some())
+        {
             let Some(digest) = pack
                 .multiplayer_content
                 .as_ref()
@@ -920,6 +930,37 @@ mod tests {
         let err = pack.bind_multiplayer(dir.path()).unwrap_err();
         assert!(err.contains("multiplayer"), "{err}");
         assert!(GamePack::from_json(&serde_json::to_string(&pack).unwrap(), "network").is_err());
+    }
+
+    #[test]
+    fn living_world_packs_keep_their_version_and_support_native_physics() {
+        let round_trip = |pack: &GamePack| {
+            GamePack::from_json(&serde_json::to_string(pack).unwrap(), "living world")
+        };
+        let mut project = Project::starter("Valley", Mode::ThreeD);
+        project.living.enabled = true;
+        let mut pack = GamePack::new(project);
+        assert_eq!(pack.pack, 6);
+        assert_eq!(round_trip(&pack).unwrap(), pack);
+        pack.project.multiplayer.enabled = true;
+        assert!(round_trip(&pack).unwrap_err().contains("hash"));
+        pack.multiplayer_content = Some("a".repeat(64));
+        assert_eq!(
+            round_trip(&pack)
+                .unwrap()
+                .project
+                .multiplayer
+                .packed_content,
+            pack.multiplayer_content
+        );
+
+        let mut project = portal_project();
+        project.living.enabled = true;
+        let mut pack = GamePack::new(project);
+        assert_eq!(pack.pack, 7);
+        assert_eq!(round_trip(&pack).unwrap(), pack);
+        pack.pack = PACK_LIVING;
+        assert!(round_trip(&pack).is_err());
     }
 
     #[test]

@@ -274,6 +274,7 @@ mod tests {
                 paused: false,
                 status: None,
                 watch_blocks: false,
+                living_watch: Default::default(),
                 block_run: Default::default(),
                 block_run_sent: None,
                 interface_edit: None,

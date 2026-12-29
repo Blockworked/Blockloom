@@ -92,6 +92,8 @@ pub fn pump_editor(
                 | EditorMessage::Pause { .. }
                 | EditorMessage::Step
                 | EditorMessage::WatchBlocks(_)
+                | EditorMessage::WatchLiving(_)
+                | EditorMessage::RestartLiving
                 | EditorMessage::Shutdown => following.editor(message.clone()),
                 EditorMessage::Workbench(cmd) => {
                     following.editor(message.clone());
@@ -419,6 +421,8 @@ pub fn pump_editor(
                     scene.show_reel(view);
                 }
             }
+            EditorMessage::WatchLiving(watch) => engine.living_watch = watch,
+            EditorMessage::RestartLiving => engine.living_restart = true,
             EditorMessage::WatchBlocks(watch) => {
                 engine.vm.trace_blocks(watch.on, watch.actor.as_deref());
                 engine.block_watch = watch;

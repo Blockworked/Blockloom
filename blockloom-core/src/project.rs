@@ -976,6 +976,9 @@ pub struct ProjectFile {
     /// Game systems in execution order. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systems: Vec<crate::systems::GameSystem>,
+    /// The world that goes on by itself. Absent means there is none.
+    #[serde(default, skip_serializing_if = "crate::living::LivingSpec::is_default")]
+    pub living: crate::living::LivingSpec,
     /// Absent in files written before these left the scenes; see
     /// [`Project::adopt_scene_settings`].
     #[serde(default)]
@@ -1277,6 +1280,10 @@ pub struct Project {
     /// Rust entry files run once per fixed tick with no actor, in this
     /// order. See [`crate::systems`].
     pub systems: Vec<crate::systems::GameSystem>,
+    /// Regions, people and rules that go on by themselves, on screen or not.
+    /// Off, and absent when written, until a project sets one up. See
+    /// [`crate::living`].
+    pub living: crate::living::LivingSpec,
     /// Quality, input, sound and display: the same for every scene.
     pub settings: crate::settings::GameSettings,
 }
@@ -1387,6 +1394,9 @@ impl Project {
         if !self.systems.is_empty() {
             s.serialize_field("systems", &self.systems)?;
         }
+        if !self.living.is_default() {
+            s.serialize_field("living", &self.living)?;
+        }
         s.serialize_field("settings", &self.settings)?;
         s.end()
     }
@@ -1432,6 +1442,8 @@ impl<'de> Deserialize<'de> for Project {
             localization: crate::locale::Localization,
             #[serde(default)]
             systems: Vec<crate::systems::GameSystem>,
+            #[serde(default)]
+            living: crate::living::LivingSpec,
             #[serde(default)]
             settings: Option<crate::settings::GameSettings>,
         }
@@ -1481,6 +1493,7 @@ impl<'de> Deserialize<'de> for Project {
             workbench: de.workbench,
             localization: de.localization,
             systems: de.systems,
+            living: de.living,
             settings: de.settings.clone().unwrap_or_default(),
         };
         project.ensure_scene_invariants();
@@ -1755,6 +1768,7 @@ impl Project {
             workbench: Default::default(),
             localization: Default::default(),
             systems: Vec::new(),
+            living: Default::default(),
             settings: crate::settings::GameSettings::starter(),
         }
     }
@@ -2921,6 +2935,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         workbench: file.workbench,
         localization: file.localization,
         systems: file.systems,
+        living: file.living,
         settings: file.settings.clone().unwrap_or_default(),
     };
     project.adopt_scene_settings(file.settings.is_some());
@@ -2960,6 +2975,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         workbench: project.workbench.clone(),
         localization: project.localization.clone(),
         systems: project.systems.clone(),
+        living: project.living.clone(),
         settings: Some(project.settings.clone()),
     }
 }

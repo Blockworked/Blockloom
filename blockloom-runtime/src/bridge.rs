@@ -132,8 +132,17 @@ pub fn send(message: &RuntimeMessage) {
     {
         return;
     }
+    send_here(message);
+}
+
+/// [`send`] for what only the authority knows, like whether a living world is
+/// being kept: an integrated server's client can't tell the editor for it.
+pub fn send_here(message: &RuntimeMessage) {
     if !attached() {
         match message {
+            RuntimeMessage::Error { actor, message } if actor.is_empty() => {
+                report(&format!("blockloom: {message}"))
+            }
             RuntimeMessage::Error { actor, message } => {
                 report(&format!("blockloom: {actor}: {message}"))
             }

@@ -21,6 +21,7 @@ use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, PathStream, Reader, VecReader,
 };
 use bevy::prelude::AssetApp;
+use blockloom_core::living::shelf::Shelf;
 use blockloom_core::pack::GamePack;
 use blockloom_core::save::SaveData;
 use js_sys::{Object, Uint8Array, WebAssembly};
@@ -391,9 +392,62 @@ pub(crate) fn delete_save_slot_in(
 ) -> Result<(), String> {
     let key = save_key_slot_in(project_id, branch, slot)?;
     let store = storage().ok_or_else(|| "this browser won't keep saves".to_string())?;
+    blockloom_core::living::shelf::delete(&LivingShelf, &key);
     store
         .remove_item(&key)
         .map_err(|_| "could not remove a save".to_string())
+}
+
+/// A save's name, for what is kept beside it.
+pub(crate) fn save_name(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+) -> Result<String, String> {
+    save_key_slot_in(project_id, branch, slot)
+}
+
+/// Where living worlds are kept: see `blockloom_core::living::shelf`.
+pub(crate) struct LivingShelf;
+
+impl Shelf for LivingShelf {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        storage()
+            .ok_or("this browser won't keep saves")?
+            .get_item(name)
+            .map_err(|_| "this browser's saves can't be read".to_string())
+    }
+
+    fn set(&self, name: &str, text: &str) -> Result<(), String> {
+        storage()
+            .ok_or("this browser won't keep saves")?
+            .set_item(name, text)
+            .map_err(|_| NO_ROOM.to_string())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        storage()
+            .ok_or("this browser won't keep saves")?
+            .remove_item(name)
+            .map_err(|_| "this browser's saves can't be changed".to_string())
+    }
+}
+
+const NO_ROOM: &str = "this browser has no room left for the living world: clear other sites' data, or make the world's history shorter";
+
+thread_local! {
+    /// In the worker: why the page couldn't keep what it was sent.
+    static UNSAVED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Why the last write of the living world isn't in the page's storage.
+pub(crate) fn unsaved_living() -> Option<String> {
+    UNSAVED.with_borrow(Clone::clone)
+}
+
+/// The page says how a write went. Empty is well.
+pub(crate) fn set_unsaved(why: &str) {
+    UNSAVED.set((!why.is_empty()).then(|| why.to_string()));
 }
 
 /// Every slot with an entry in localStorage for `branch`, default first.
@@ -652,12 +706,26 @@ pub(crate) fn surface_write(key: &str, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-/// A save the worker wrote, kept on the page.
-pub(crate) fn keep_save(key: &str, value: Option<&str>) {
-    if let Some(store) = storage() {
-        let _ = match value {
+/// A save the worker wrote, kept on the page. Answers why a living world's
+/// couldn't be, or that it could: the worker has no way to see.
+pub(crate) fn keep_save(key: &str, value: Option<&str>) -> Option<String> {
+    use blockloom_core::living::{shelf, store::Trouble};
+    let living = key.starts_with(shelf::COPY) || key.starts_with(shelf::SINCE);
+    if let Some(why) = value.and_then(|text| shelf::refusal(&LivingShelf, key, text)) {
+        return Some(why.to_string());
+    }
+    let kept = storage().is_some_and(|store| {
+        match value {
             Some(value) => store.set_item(key, value),
             None => store.remove_item(key),
-        };
-    }
+        }
+        .is_ok()
+    });
+    (living && value.is_some()).then(|| {
+        if kept {
+            String::new()
+        } else {
+            Trouble::Disk(NO_ROOM.to_string()).to_string()
+        }
+    })
 }

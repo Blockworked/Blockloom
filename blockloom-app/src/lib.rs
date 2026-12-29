@@ -88,6 +88,7 @@ impl AppHandle {
     /// the state lock, so messages leave in the order they were made.
     pub(crate) fn publish(&self, s: &mut AppState) {
         s.send_block_watch();
+        s.send_living_watch();
         if let Some(message) = stream::next_message(s) {
             self.send(Event::State(message.into()));
         }
@@ -150,6 +151,7 @@ impl Backend {
             paused: false,
             status: None,
             watch_blocks: false,
+            living_watch: Default::default(),
             block_run: Default::default(),
             block_run_sent: None,
             interface_edit: None,

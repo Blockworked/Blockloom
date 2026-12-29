@@ -19,8 +19,8 @@ A built game is a snapshot. It keeps running as built, whatever the editor
 does later; rebuild it to pick up a newer engine.
 
 Existing 2D and 3D doorways keep their physics and pack version. A project
-with `doorway_3d.continuous` needs at least physics schema 2 and game pack 6.
-A project with `DeformableSurface` needs schema 3 and pack 7, including
+with `doorway_3d.continuous` needs at least physics schema 2 and game pack 7.
+A project with `DeformableSurface` needs schema 3 and pack 8, including
 when both features are present. Older editors refuse the project. Removing
 the last curtain or portal restores the lowest applicable version on save.
 The portal's version 1 settings
@@ -94,6 +94,16 @@ Three things move differently: an actor with a Character controller now walks
 its routes through it, triggers no longer block a route, and a top-down motor
 brakes when its steering stops.
 
+Editor protocol 48 carries a project's living world, what the Living world
+panel looks at (`WatchLiving`, `RestartLiving`) and what it sees. Rebuild the
+editor and runtime together. A built game with a living world is pack version
+6, which older players refuse rather than run without it. Games without one
+are packed as before. The world is saved beside the save file in a folder of
+its own and has its own format version.
+
+Editor protocol 49 admits the optional continuous doorway record and
+authored curtains in a project load. Use a matching runtime with the editor.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one
@@ -104,6 +114,3 @@ document change.
 
 Semantic versioning: no breaking change to the ABIs, the protocol between a
 release's own parts aside, without a new major version.
-
-Editor protocol 48 admits the optional continuous doorway record and
-authored curtains in a project load. Use a matching runtime with the editor.

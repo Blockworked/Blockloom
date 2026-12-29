@@ -205,6 +205,23 @@ impl Backend {
                 arg(&args, "settings")?,
             )?),
             "set_systems" => to_json(commands::set_systems(state, app, arg(&args, "systems")?)?),
+            "set_living_world" => to_json(commands::set_living_world(
+                state,
+                app,
+                arg(&args, "world")?,
+            )?),
+            "watch_living_world" => to_json(commands::watch_living_world(
+                state,
+                app,
+                arg(&args, "on")?,
+                arg(&args, "region").unwrap_or_default(),
+                arg(&args, "person").unwrap_or_default(),
+            )?),
+            "restart_living_world" => to_json(commands::restart_living_world(state)?),
+            "check_living_world" => to_json(commands::check_living_world(
+                state,
+                arg(&args, "world").ok().flatten(),
+            )?),
             "create_system" => to_json(commands::create_system(
                 state,
                 app,

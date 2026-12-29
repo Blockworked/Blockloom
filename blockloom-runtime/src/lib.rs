@@ -86,6 +86,7 @@ mod light2d;
 mod light_probes;
 mod lightning;
 mod lights;
+mod living;
 mod logic;
 mod luminance;
 mod materials;

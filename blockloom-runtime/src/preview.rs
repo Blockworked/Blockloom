@@ -110,6 +110,9 @@ pub struct PreviewState {
     pub port: Option<u16>,
     pub next_capture: Instant,
     pending: Option<Entity>,
+    /// Given up on, but Bevy may still finish them, and it panics when the
+    /// entity is gone by then.
+    late: Vec<(Instant, Entity)>,
     frames: LatestFrame,
     wake: Option<mpsc::SyncSender<()>>,
 }
@@ -123,6 +126,7 @@ impl Default for PreviewState {
             port: None,
             next_capture: Instant::now(),
             pending: None,
+            late: vec![],
             frames: LatestFrame::default(),
             wake: None,
         }
@@ -821,16 +825,27 @@ pub fn capture_preview_frame(
         if state.next_capture.elapsed() < Duration::from_secs(1) {
             return;
         }
-        if in_flight.contains(id) {
-            // A late GPU completion still inserts Captured on this exact entity.
-            capture.try_remove::<(
-                bevy::render::view::window::screenshot::Screenshot,
-                CaptureLayout,
-            )>();
-        } else {
-            capture.try_despawn();
-        }
+        // Retire the request before it can compete with the next one on the same target.
+        capture.try_remove::<(
+            bevy::render::view::window::screenshot::Screenshot,
+            CaptureLayout,
+        )>();
+        state.late.push((Instant::now(), id));
     }
+    state.late.retain(|&(since, id)| {
+        // Bevy adds Captured on the original entity, even after a long GPU stall.
+        let Ok(mut capture) = commands.get_entity(id) else {
+            return false;
+        };
+        if in_flight.contains(id) {
+            return false;
+        }
+        if since.elapsed() < Duration::from_secs(60) {
+            return true;
+        }
+        capture.try_despawn();
+        false
+    });
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     eprintln!("092 request {}", crate::lan::remote::probe_time());
     // Count GPU readback and encoding toward the 66 ms budget.
@@ -1018,6 +1033,21 @@ mod tests {
             Instant::now() - Duration::from_secs(2);
         app.update();
         assert_ne!(query.single(app.world()).unwrap(), second);
+        assert!(app.world().get_entity(second).is_ok());
+        assert!(
+            app.world()
+                .get::<bevy::render::view::window::screenshot::Screenshot>(second)
+                .is_none()
+        );
+        let state = app.world().resource::<PreviewState>();
+        assert_ne!(state.pending, Some(second));
+        assert_eq!(state.late[0].1, second);
+        let mut state = app.world_mut().resource_mut::<PreviewState>();
+        state.late[0].0 = Instant::now() - Duration::from_secs(61);
+        state.pending = None;
+        state.next_capture = Instant::now();
+        app.update();
+        assert!(app.world().get_entity(second).is_err());
     }
 
     #[test]

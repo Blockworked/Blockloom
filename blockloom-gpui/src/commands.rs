@@ -90,6 +90,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.problems", "Problems", "View", "triangle-alert"),
     action("editor.profiler", "Profiler", "View", "gauge"),
     action("editor.cutscenes", "Cutscenes", "View", "video"),
+    action("editor.living", "Living world", "View", "sprout"),
     action("run_project", "Play", "Run", "play"),
     action("editor.run_in_vr", "Play on the headset", "Run", "glasses"),
     action("stop_project", "Stop", "Run", "square"),
@@ -226,6 +227,7 @@ impl Editor {
             "editor.runLog" => self.toggle_log(window, cx),
             "editor.profiler" => self.toggle_profiler(window, cx),
             "editor.cutscenes" => self.toggle_dock_panel(PanelId::Cutscenes, window, cx),
+            "editor.living" => self.toggle_dock_panel(PanelId::Living, window, cx),
             "editor.problems" => self.toggle_problems(window, cx),
             "editor.versionControl" => self.open_problems(true, window, cx),
             "editor.showCode" => self.select_tab(Tab::Code, window, cx),
@@ -336,6 +338,9 @@ impl Action {
             "editor.newImage" => "image vector paint picture sprite costume",
             "editor.newModel" => "build 3d mesh geometry shape",
             "editor.cutscenes" => "cinematic timeline camera film reel animation director",
+            "editor.living" => {
+                "simulation settlement economy ecology trade region background world"
+            }
             "editor.actors" => "tree hierarchy objects sprites",
             "editor.inspector" => "properties components transform appearance",
             "editor.blocks" => "palette",

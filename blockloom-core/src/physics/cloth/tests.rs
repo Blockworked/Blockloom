@@ -303,18 +303,27 @@ fn duplicating_a_scene_rebinds_pins_to_the_copy_and_keeps_the_look() {
 }
 
 #[test]
-fn only_native_cloth_packs_use_seven_and_incompatible_targets_fail_early() {
+fn only_native_cloth_packs_use_eight_and_incompatible_targets_fail_early() {
     let mut project = curtain_project();
     let mut pack = GamePack::new(project.clone());
-    assert_eq!(pack.pack, 7);
+    assert_eq!(pack.pack, 8);
     let json = serde_json::to_string(&pack).unwrap();
     let loaded = GamePack::from_json(&json, "curtain").unwrap();
     assert_eq!(pack.project, loaded.project);
-    for version in [1, 5, 6] {
+    let mut living = project.clone();
+    living.living.enabled = true;
+    let combined = GamePack::new(living);
+    assert_eq!(combined.pack, 8);
+    let json = serde_json::to_string(&combined).unwrap();
+    assert_eq!(
+        GamePack::from_json(&json, "living curtain").unwrap(),
+        combined
+    );
+    for version in [1, 5, 6, 7] {
         pack.pack = version;
         assert!(GamePack::from_json(&serde_json::to_string(&pack).unwrap(), "downgrade").is_err());
     }
-    pack.pack = 7;
+    pack.pack = 8;
     pack.multiplayer_content = Some("a".repeat(64));
     assert!(GamePack::from_json(&serde_json::to_string(&pack).unwrap(), "network").is_err());
     for hz in [30., 60., 120.] {
@@ -409,7 +418,7 @@ fn cloth_autosave_round_trips_and_removal_restores_exact_original_versions() {
         let original_pack = serde_json::to_string(&GamePack::new(project.clone())).unwrap();
         assert_eq!(
             GamePack::new(project.clone()).pack,
-            if portal { 6 } else { 1 }
+            if portal { 7 } else { 1 }
         );
         let save_delta = |before: &Project, after: &Project, index| {
             let change = crate::change::diff(before, after);
@@ -431,7 +440,7 @@ fn cloth_autosave_round_trips_and_removal_restores_exact_original_versions() {
         surface_mut(&mut edited).pins = vec![0, 90];
         save_delta(&enabled, &edited, false);
         let pack = GamePack::new(edited.clone());
-        assert_eq!(pack.pack, 7);
+        assert_eq!(pack.pack, 8);
         let built = temp.path().join("cloth.pack");
         pack.write(&built).unwrap();
         assert_eq!(GamePack::read(&built).unwrap(), pack);

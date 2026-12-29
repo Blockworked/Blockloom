@@ -76,13 +76,13 @@ they have inside a project.
 The pack uses the oldest version that can run it. A plain game uses 1,
 plugins need 2, enabled game systems need 3, and in-game Workbench or an
 `EncounterZone` needs 4. Native multiplayer packs use 5 and carry a content
-hash. A game with a continuous portal in any scene requires at least 6.
-Authored curtains require 7, including in games with portals. Older players
+hash. Living worlds require 6. A continuous portal in any scene requires 7.
+Authored curtains require 8, including in games with portals. Older players
 refuse these packs before they can ignore physics components.
 
 `GamePack::from_json` checks the version header before reading the project.
-For versions 6 and 7 it checks both rooms, the opening and the rotation
-and motion settings before normalizing the document. Version 7 also
+For versions 7 and 8 it checks both rooms, the opening and the rotation
+and motion settings before normalizing the document. Version 8 also
 checks the grid, material, attachment targets and scale. A pack carries
 the rest recipe. Particle positions, velocities, collision meshes and
 Rapier handles are local to the running game. Each 3D scene can have one

@@ -337,6 +337,11 @@ fn paired(project: Project, rtt: u64, loss: f64) -> (ControllerState, App, App, 
     (authority, host, guest, pace)
 }
 
+/// A host and its guest on a perfect network.
+pub(super) fn paired_with(project: Project) -> (ControllerState, App, App, impl FnMut()) {
+    paired(project, 0, 0.0)
+}
+
 fn run(mode: Mode, keys: &[Keys], track: &[Pose], rtt: u64, loss: f64) {
     let (project, id) = course(mode, 1);
     let (mut authority, mut host, mut guest, mut pace) = paired(project, rtt, loss);
