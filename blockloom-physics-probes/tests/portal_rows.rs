@@ -974,3 +974,57 @@ fn a_short_trial_preserves_point_velocity_and_the_next_move_uses_its_own_target(
         near(run(frame, true), reference);
     }
 }
+
+// With one solver iteration the legacy quaternion step turns by 2 atan(angle / 2).
+#[test]
+fn constant_twist_preserves_the_com_arc_when_events_split_a_tick() {
+    let axis = Vector::new(0.3, -0.7, 0.4).normalize();
+    let start = Pose::from_parts(Vector::new(-2., 0.5, 1.), Rotation::from_rotation_y(0.71));
+    let local = Vector::new(0.7, 0.1, -0.2);
+    let v = Vector::new(-0.2, 0.45, 1.1);
+    for hz in [30., 60., 120.] {
+        for pieces in [1, 2, 7] {
+            for (exact, gyro) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut w = world();
+                assert!(!w.bodies.set_exact_angular_integration(exact));
+                w.integration_parameters.dt = 1. / (pieces as f32 * hz);
+                let id = w
+                    .insert(
+                        RigidBodyBuilder::dynamic()
+                            .pose(start)
+                            .gyroscopic_forces_enabled(gyro),
+                        ColliderBuilder::ball(0.13).mass(3.).translation(local),
+                    )
+                    .0;
+                let omega = axis * (0.75 * hz);
+                w.bodies[id].set_linvel(v, true);
+                w.bodies[id].set_angvel(omega, true);
+                for _ in 0..pieces {
+                    w.step();
+                }
+                let delta = 0.75_f32 / pieces as f32;
+                let angle = if exact {
+                    0.75
+                } else {
+                    2. * (delta * 0.5).atan() * pieces as f32
+                };
+                let rotation = Rotation::from_scaled_axis(axis * angle) * start.rotation;
+                let com = start * local + v / hz;
+                let rb = &w.bodies[id];
+                near(rb.center_of_mass(), com);
+                near(rb.translation(), com - rotation * local);
+                near(rb.linvel(), v);
+                if gyro {
+                    // Isotropic inertia makes normalized momentum independent of orientation.
+                    near(rb.angvel() / omega.length(), axis);
+                } else {
+                    near(rb.angvel(), omega);
+                }
+                for dir in [Vector::X, Vector::Y, Vector::Z] {
+                    near(*rb.rotation() * dir, rotation * dir);
+                }
+                assert_eq!(w.bodies.set_exact_angular_integration(false), exact);
+            }
+        }
+    }
+}

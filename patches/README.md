@@ -112,6 +112,9 @@ with both ordinary and positional playback. Also run the runtime's
   whole leg for velocity and still land on the exact position target.
   Patch 0016 applies the same rule to a prescribed particle. Its position
   target persists, while its supplied velocity lasts for one solve.
+  Patch 0017 lets the staged solver integrate the same COM arc as
+  Parry's sweep. Only the event clock enables it on the active body set.
+  A saved set loads with the default linearized rotation step.
   Run the native `cloth` and `cloth_calibration` probes, then the runtime
   `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
