@@ -912,3 +912,65 @@ fn a_short_step_uses_the_clipped_gap_before_roundtripping_world_anchors() {
         assert!((w.impulse_joints.get(id).unwrap().mapped_work - expected).abs() < EPS);
     }
 }
+
+#[test]
+fn a_short_trial_preserves_point_velocity_and_the_next_move_uses_its_own_target() {
+    let run = |link: Option<Pose>, prescribed: bool| {
+        let mut w = world();
+        let params = &mut w.integration_parameters;
+        params.dt = 0.00000025;
+        params.num_internal_stabilization_iterations = 0;
+        params.num_internal_pgs_iterations = 32;
+        params.contact_softness.natural_frequency = 1e6;
+        let start = 20. * Vector::X;
+        let point = start + Vector::new(0.25, 0.125, 0.);
+        let rate = 5. * Vector::X;
+        let spin = 2. * Vector::Z;
+        let drive = if prescribed {
+            RigidBodyBuilder::kinematic_position_based()
+        } else {
+            RigidBodyBuilder::kinematic_velocity_based()
+                .linvel(rate)
+                .angvel(spin)
+        };
+        let (a, _) = w.insert(
+            drive.translation(start),
+            ColliderBuilder::cuboid(0.25, 0.25, 0.25).friction(0.),
+        );
+        let pose = link.unwrap_or_default();
+        let (b, _) = w.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(pose.inverse_transform_point(point + 0.25 * Vector::X)),
+            ColliderBuilder::ball(0.25).mass(3.).friction(0.),
+        );
+        let dt = w.integration_parameters.dt;
+        let target = Pose::from_parts(start + dt * rate, Rotation::from_scaled_axis(dt * spin));
+        assert!(((target.translation - start) / dt - rate).length() > 2.);
+        if prescribed {
+            w.bodies[a].set_next_kinematic_position_with_velocity(target, rate, spin);
+        }
+        if let Some(frame) = link {
+            row(&mut w, [a, b], frame, point, Vector::X, 0.);
+        }
+        w.step();
+        let velocity = pose.rotation * w.bodies[b].linvel();
+        if prescribed {
+            assert_eq!(w.bodies[a].position(), &target);
+            near(w.bodies[a].linvel(), rate);
+            near(w.bodies[a].angvel(), spin);
+            w.step();
+            near(w.bodies[a].linvel(), Vector::ZERO);
+            near(w.bodies[a].angvel(), Vector::ZERO);
+        }
+        velocity
+    };
+    let expected = run(None, false);
+    assert!(expected.x > 4.);
+    near(run(None, true), expected);
+    for r in turns() {
+        let frame = Some(map(r));
+        let reference = run(frame, false);
+        assert!(reference.x > 4.);
+        near(run(frame, true), reference);
+    }
+}

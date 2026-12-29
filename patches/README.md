@@ -106,6 +106,12 @@ with both ordinary and positional playback. Also run the runtime's
   Patch 0014 maps each free particle's solved displacement and velocity
   into the end frame before refitting either mesh. This consumes the
   map once. Resample it for each step, including a shorter retry.
+  Patch 0015 takes a prescribed COM velocity and spin alongside a
+  position target for one substep. A sub-microsecond retry can move a
+  platform less than one representable position increment. Sample the
+  whole leg for velocity and still land on the exact position target.
+  Patch 0016 applies the same rule to a prescribed particle. Its position
+  target persists, while its supplied velocity lasts for one solve.
   Run the native `cloth` and `cloth_calibration` probes, then the runtime
   `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the

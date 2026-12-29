@@ -474,3 +474,39 @@ fn duplicate_curtains_own_their_particles_and_retire_their_proxies() {
         );
     }
 }
+
+#[test]
+fn a_pin_can_drive_a_spring_before_its_rounded_position_changes() {
+    let dt = 0.25e-6;
+    let rate = -0.14 * Vector::Y;
+    let run = |mode| {
+        let mut w = free_world();
+        w.integration_parameters.dt = dt;
+        w.integration_parameters.num_solver_iterations = 1;
+        let h = w.insert_soft_body(curtain());
+        let sb = &mut w.soft_bodies[h];
+        let target = sb.particle_position(0) + dt * rate;
+        assert_eq!(target, sb.particle_position(0));
+        match mode {
+            0 => sb.set_particle_kinematic_target(0, target),
+            1 => sb.set_particle_velocity(0, rate),
+            _ => sb.set_particle_kinematic_target_with_velocity(0, target, rate),
+        }
+        w.step();
+        let sb = &w.soft_bodies[h];
+        assert_eq!(sb.particle_position(0), target);
+        let solved = (sb.particle_velocity(0), sb.particle_velocity(1));
+        if mode == 2 {
+            w.step();
+            assert_eq!(w.soft_bodies[h].particle_velocity(0), Vector::ZERO);
+        }
+        solved
+    };
+    let stopped = run(0);
+    let expected = run(1);
+    eprintln!("rounded target {stopped:?}, prescribed pin {expected:?}");
+    assert_eq!(stopped.0, Vector::ZERO);
+    assert_eq!(expected.0, rate);
+    assert!(stopped.1.distance(expected.1) > 1e-7);
+    assert_eq!(run(2), expected);
+}

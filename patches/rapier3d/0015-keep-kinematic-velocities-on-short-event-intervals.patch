@@ -1,0 +1,126 @@
+--- a/src/dynamics/rigid_body.rs
++++ b/src/dynamics/rigid_body.rs
+@@ -64,6 +64,8 @@
+     /// The dominance group this rigid-body is part of.
+     pub(crate) dominance: RigidBodyDominance,
+     pub(crate) enabled: bool,
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) prescribed_velocity: bool,
+     pub(crate) additional_solver_iterations: usize,
+     pub(crate) additional_pgs_iterations: usize,
+     /// The soft body this rigid body is the root of (invalid for regular rigid bodies).
+@@ -112,6 +114,7 @@
+             body_type: RigidBodyType::Dynamic,
+             dominance: RigidBodyDominance::default(),
+             enabled: true,
++            prescribed_velocity: false,
+             user_data: 0,
+             additional_solver_iterations: 0,
+             additional_pgs_iterations: 0,
+@@ -162,6 +165,7 @@
+             body_type,
+             dominance,
+             enabled,
++            prescribed_velocity,
+             additional_solver_iterations,
+             additional_pgs_iterations,
+             soft_body: _soft_body, // The soft-body markers belong to the proxy, not to its state.
+@@ -181,6 +185,7 @@
+         self.body_type = *body_type;
+         self.dominance = *dominance;
+         self.enabled = *enabled;
++        self.prescribed_velocity = *prescribed_velocity;
+         self.additional_solver_iterations = *additional_solver_iterations;
+         self.additional_pgs_iterations = *additional_pgs_iterations;
+         self.user_data = *user_data;
+@@ -315,6 +320,7 @@
+ 
+     /// Sets the type of this rigid-body.
+     pub fn set_body_type(&mut self, status: RigidBodyType, wake_up: bool) {
++        self.prescribed_velocity = false;
+         if self.is_soft_frame() || status.is_soft_frame() {
+             // Soft-frame proxies are created and removed with their cluster only: a body
+             // cannot be turned into one, and a proxy cannot change kind.
+@@ -1118,6 +1124,7 @@
+     /// * `wake_up` - If `true`, prevents the body from immediately going back to sleep
+     #[inline]
+     pub fn set_translation(&mut self, translation: Vector, wake_up: bool) {
++        self.prescribed_velocity = false;
+         if self.is_soft_frame() {
+             // A soft-frame proxy's state is derived from its cluster's particles: this
+             // setter is ignored for it.
+@@ -1151,6 +1158,7 @@
+     /// ⚠️ **Warning**: This teleports the rotation, ignoring physics! See [`set_translation()`](Self::set_translation) for details.
+     #[inline]
+     pub fn set_rotation(&mut self, rotation: Rotation, wake_up: bool) {
++        self.prescribed_velocity = false;
+         if self.is_soft_frame() {
+             // A soft-frame proxy's state is derived from its cluster's particles: this
+             // setter is ignored for it.
+@@ -1178,6 +1186,7 @@
+     ///
+     /// Use for respawning, level transitions, or resetting positions.
+     pub fn set_position(&mut self, pos: Pose, wake_up: bool) {
++        self.prescribed_velocity = false;
+         if self.is_soft_frame() {
+             // A soft-frame proxy's state is derived from its cluster's particles: this
+             // setter is ignored for it.
+@@ -1203,6 +1212,7 @@
+     /// Only works for `KinematicPositionBased` bodies. Rapier computes the angular velocity
+     /// needed to reach this rotation smoothly.
+     pub fn set_next_kinematic_rotation(&mut self, rotation: Rotation) {
++        self.prescribed_velocity = false;
+         if self.is_kinematic() {
+             self.pos.next_position.rotation = rotation;
+ 
+@@ -1217,6 +1227,7 @@
+     /// Only works for `KinematicPositionBased` bodies. Rapier computes the velocity
+     /// needed to reach this position smoothly.
+     pub fn set_next_kinematic_translation(&mut self, translation: Vector) {
++        self.prescribed_velocity = false;
+         if self.is_kinematic() {
+             self.pos.next_position.translation = translation;
+ 
+@@ -1230,10 +1241,30 @@
+     ///
+     /// Only works for `KinematicPositionBased` bodies. Combines translation and rotation control.
+     pub fn set_next_kinematic_position(&mut self, pos: Pose) {
++        self.prescribed_velocity = false;
+         if self.is_kinematic() {
+             self.pos.next_position = pos;
+ 
+             if self.pos.position != pos {
++                self.wake_up(true);
++            }
++        }
++    }
++
++    /// Set the next pose and its prescribed COM velocity for one active solver substep.
++    /// Use with one CCD substep when rounded endpoints cannot resolve a short interval.
++    pub fn set_next_kinematic_position_with_velocity(
++        &mut self,
++        pose: Pose,
++        linear: Vector,
++        angular: AngVector,
++    ) {
++        if self.body_type == RigidBodyType::KinematicPositionBased {
++            self.set_next_kinematic_position(pose);
++            self.vels.linvel = linear;
++            self.vels.angvel = angular;
++            self.prescribed_velocity = true;
++            if !self.vels.is_zero() {
+                 self.wake_up(true);
+             }
+         }
+--- a/src/pipeline/physics_pipeline/substep.rs
++++ b/src/pipeline/physics_pipeline/substep.rs
+@@ -297,6 +297,9 @@
+             let rb = bodies.index_mut_internal(handle);
+ 
+             if rb.body_type == RigidBodyType::KinematicPositionBased {
++                if core::mem::take(&mut rb.prescribed_velocity) {
++                    continue;
++                }
+                 rb.vels = rb.pos.interpolate_velocity(
+                     integration_parameters.inv_dt(),
+                     rb.mprops.local_mprops.local_com,
