@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 ))]
 mod device;
 mod outlet;
+mod trace;
+pub(crate) use trace::Trace;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Ticket {
@@ -110,10 +112,14 @@ struct Policy {
 }
 
 pub(crate) fn register(app: &mut App) {
-    let link = Link::default();
     let mode = std::env::var("BLOCKLOOM_SIMULATION").unwrap_or_default();
+    register_with_mode(app, &mode);
+}
+
+fn register_with_mode(app: &mut App, mode: &str) {
+    let link = Link::default();
     let policy = Policy {
-        gpu: matches!(mode.as_str(), "" | "gpu" | "auto") && enable_device(app, &link),
+        gpu: matches!(mode, "" | "gpu" | "auto") && enable_device(app, &link),
         cpu: mode != "off",
     };
     app.insert_resource(link)
@@ -159,6 +165,10 @@ struct Chain {
 }
 
 fn log(text: String) {
+    if !crate::bridge::attached() {
+        info!("Simulation {text}");
+        return;
+    }
     crate::bridge::send(&blockloom_protocol::RuntimeMessage::Say {
         actor: String::new(),
         text: format!("Simulation {text}"),
@@ -170,7 +180,14 @@ impl Chain {
         let gpu = graph.gpu && policy.gpu;
         let cpu = graph.fallback == Fallback::Cpu && policy.cpu;
         if !gpu && !cpu {
-            log("hidden by target or project settings".into());
+            let reason = if !policy.cpu {
+                "hidden by BLOCKLOOM_SIMULATION=off"
+            } else if graph.gpu {
+                "hidden because GPU compute is unavailable or disabled. Enable CPU fallback to show it."
+            } else {
+                "hidden by the graph. Enable GPU or CPU fallback to show it."
+            };
+            log(reason.into());
             return Ok(None);
         }
         let plan = graph.compile()?;
@@ -250,6 +267,7 @@ fn present(
     link: Res<Link>,
     time: Res<Time>,
     mut visual: Local<Visual>,
+    mut trace: Option<ResMut<Trace>>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -264,9 +282,7 @@ fn present(
     let visual = &mut *visual;
     if visual.owner != owner || visual.recipe.as_ref() != graph {
         *link.0.lock().unwrap() = Mailbox::default();
-        if let Some(old) = visual.outlet.take() {
-            commands.entity(old.entity).try_despawn();
-        }
+        outlet::retire(&mut visual.outlet, &mut commands);
         visual.owner = owner;
         visual.recipe = graph.cloned();
         visual.epoch = visual
@@ -280,6 +296,9 @@ fn present(
                 None
             }
         });
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.reset(graph.is_some(), visual.chain.as_ref());
+        }
     }
     let Some(chain) = &mut visual.chain else {
         return;
@@ -288,15 +307,25 @@ fn present(
         return;
     }
     let age = chain.waiting;
+    let started = trace.as_ref().map(|_| web_time::Instant::now());
     let frame = match chain.advance(&link, visual.epoch, time.delta_secs()) {
         Ok(Some(frame)) => frame,
-        Ok(None) => return,
-        Err(error) => {
-            log(format!("hidden. {error}"));
-            *link.0.lock().unwrap() = Mailbox::default();
-            if let Some(old) = visual.outlet.take() {
-                commands.entity(old.entity).try_despawn();
+        Ok(None) => {
+            if age == 0
+                && chain.waiting != 0
+                && let (Some(trace), Some(started)) = (trace.as_deref_mut(), started)
+            {
+                trace.requested(started);
             }
+            return;
+        }
+        Err(error) => {
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.hide();
+            }
+            log(format!("{} hidden. {error}", &chain.plan.revision[..12]));
+            *link.0.lock().unwrap() = Mailbox::default();
+            outlet::retire(&mut visual.outlet, &mut commands);
             visual.chain = None;
             return;
         }
@@ -312,6 +341,9 @@ fn present(
         &chain.plan,
         &frame.output,
     );
+    if let (Some(trace), Some(started)) = (trace.as_deref_mut(), started) {
+        trace.published(chain.gpu, age, started);
+    }
     if chain.state.tick() == 0 {
         log(format!(
             "{} on {}, {} words, {} bytes of scratch",
@@ -321,8 +353,10 @@ fn present(
                     "GPU checked against CPU after {age} frames, {} bytes read back",
                     chain.plan.budget.readback_bytes
                 )
+            } else if chain.plan.gpu && !settings.0.gpu {
+                "CPU fallback (GPU unavailable or disabled)".into()
             } else if chain.plan.gpu {
-                "CPU fallback".into()
+                "CPU fallback after a failed GPU check".into()
             } else {
                 "CPU".into()
             },
@@ -468,5 +502,78 @@ mod tests {
         assert!(Chain::new(&graph, cpu).unwrap().is_none());
         graph.gpu = false;
         assert!(Chain::new(&graph, policy()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_drawing_world_without_render_app_can_use_only_the_permitted_fallback() {
+        use crate::engine::InsertEngine;
+        use blockloom_core::scene::Mode;
+        for (mode, fallback, visible) in [
+            ("", Fallback::Cpu, true),
+            ("", Fallback::Hide, false),
+            ("cpu", Fallback::Cpu, true),
+            ("cpu", Fallback::Hide, false),
+            ("off", Fallback::Cpu, false),
+        ] {
+            let mut graph = Graph::preset(Preset::Ink);
+            graph.fallback = fallback;
+            let plan = graph.compile().unwrap();
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(rx, Mode::TwoD);
+            engine.running = true;
+            engine.rebuild = false;
+            engine.project.simulation = Some(graph);
+            let mut app = App::new();
+            app.insert_engine(engine)
+                .init_resource::<Time>()
+                .init_resource::<Assets<Image>>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<Trace>();
+            register_with_mode(&mut app, mode);
+            app.update();
+            let world = app.world_mut();
+            assert!(world.resource::<Link>().0.lock().unwrap().request.is_none());
+            let report = world.resource::<Trace>().summary().unwrap();
+            assert_eq!(report["hidden"], !visible);
+            assert_eq!(report["cpu_steps"], u64::from(visible));
+            assert_eq!(report["gpu_checked_steps"], 0);
+            let mut sprites = world.query::<&Sprite>();
+            let image = sprites.iter(world).next().map(|s| s.image.id());
+            assert_eq!(image.is_some(), visible);
+            if let Some(id) = image {
+                let frame = plan.reference(&plan.initial()).unwrap();
+                let pixels = outlet::pixels(&plan, &frame.output).2;
+                assert!(
+                    world
+                        .resource::<Assets<Image>>()
+                        .get(id)
+                        .unwrap()
+                        .data
+                        .as_ref()
+                        == Some(&pixels)
+                );
+                world.resource_mut::<Assets<Image>>().remove(id);
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_millis(40));
+                app.update();
+                let world = app.world_mut();
+                let mut live = world.query::<(Entity, &Sprite)>();
+                let (entity, sprite) = live.single(world).unwrap();
+                assert_ne!(sprite.image.id(), id);
+                let next = plan.reference(&frame.next).unwrap();
+                let pixels = outlet::pixels(&plan, &next.output).2;
+                let image = world
+                    .resource::<Assets<Image>>()
+                    .get(&sprite.image)
+                    .unwrap();
+                assert!(image.data.as_ref() == Some(&pixels));
+                assert!(world.despawn(entity));
+                app.update();
+                let world = app.world_mut();
+                assert_ne!(live.single(world).unwrap().0, entity);
+            }
+        }
     }
 }

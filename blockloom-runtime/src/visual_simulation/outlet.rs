@@ -5,8 +5,16 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 pub(super) struct Outlet {
-    pub entity: Entity,
+    entity: Entity,
     image: Handle<Image>,
+}
+
+pub(super) fn retire(outlet: &mut Option<Outlet>, commands: &mut Commands) {
+    if let Some(old) = outlet.take()
+        && let Ok(mut entity) = commands.get_entity(old.entity)
+    {
+        entity.try_despawn();
+    }
 }
 
 pub(super) fn pixels(plan: &Plan, words: &[u32]) -> (u32, u32, Vec<u8>) {
@@ -55,11 +63,13 @@ pub(super) fn publish(
 ) {
     let (width, height, data) = pixels(plan, words);
     if let Some(old) = outlet
+        && commands.get_entity(old.entity).is_ok()
         && let Some(mut image) = images.get_mut(&old.image)
     {
         image.data = Some(data);
         return;
     }
+    retire(outlet, commands);
     let mut image = Image::new(
         Extent3d {
             width,

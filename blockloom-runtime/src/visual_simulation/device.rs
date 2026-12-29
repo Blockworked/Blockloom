@@ -238,7 +238,10 @@ fn drive(
     queue: Res<bevy::render::renderer::RenderQueue>,
     mut cache: Local<Option<Batch>>,
 ) {
-    let device = device.wgpu_device();
+    drive_batch(&link, device.wgpu_device(), &queue, &mut cache);
+}
+
+fn drive_batch(link: &Link, device: &wgpu::Device, queue: &wgpu::Queue, cache: &mut Option<Batch>) {
     if let Some(batch) = cache.as_mut() {
         let changed = &batch.device != device;
         if changed {
@@ -270,7 +273,7 @@ fn drive(
         .is_none_or(|batch| batch.plan.revision != ticket.revision)
     {
         *cache = None;
-        match Batch::compile(device, &queue, plan) {
+        match Batch::compile(device, queue, plan) {
             Ok(batch) => *cache = Some(batch),
             Err(error) => {
                 link.0.lock().unwrap().finish(Reply {

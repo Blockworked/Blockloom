@@ -457,10 +457,12 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         app.add_plugins((RenderDiagnosticsPlugin, MeshAllocatorDiagnosticPlugin));
     }
     if let Some(profiler) = profile::Profiler::from_env() {
-        app.insert_resource(profiler).add_systems(
-            Last,
-            profile::sample.after(performance::publish_update_split),
-        );
+        app.insert_resource(profiler)
+            .init_resource::<visual_simulation::Trace>()
+            .add_systems(
+                Last,
+                profile::sample.after(performance::publish_update_split),
+            );
     }
     // The simulation first: its resources and the engine, which the
     // presentation systems below reach as a `NonSend` too.

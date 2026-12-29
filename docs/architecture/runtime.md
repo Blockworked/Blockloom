@@ -636,3 +636,13 @@ with the game. On desktop, set `BLOCKLOOM_SIMULATION=cpu` to decline
 GPU work or `BLOCKLOOM_SIMULATION=off` to disable both paths. The CPU
 fallback also requires the project's CPU setting. The editor's small
 reference preview is independent of these player settings.
+
+With the player profiler enabled, the JSON report adds `simulation`
+only when a graph is attached. Counts cover the current graph generation,
+including warm-up. Each timing series keeps its last 256 samples.
+`gpu_request_to_publish_ms` includes scheduling, any pause, readback,
+the CPU check and preparing the image, ending before the renderer draws
+it. `publish_work_ms` measures work in the update that published the image,
+including the CPU evaluation on either path. Neither series measures the
+GPU alone. The [qualification notes](../simulation-qualification.md)
+explain how to measure the GPU batch and interpret memory samples.

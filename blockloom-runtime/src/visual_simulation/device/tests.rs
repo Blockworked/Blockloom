@@ -177,6 +177,12 @@ fn hardware_simulation() {
     mixed.output = 5;
     assert_eq!(mixed.compile().unwrap().readbacks.len(), 2);
     measure(&device, &queue, "two reads", &mixed);
+    let full = full_batch(256, 256, 16);
+    let budget = full.compile().unwrap().budget;
+    assert_eq!(budget.storage_bytes, 4 << 20);
+    assert_eq!(budget.upload_bytes, 1 << 20);
+    assert_eq!(budget.readback_bytes, 1 << 20);
+    measure(&device, &queue, "full", &full);
     let old = graph.compile().unwrap();
     let mut batch = Batch::compile(&device, &queue, old.clone()).unwrap();
     let ticket = Ticket {
@@ -218,6 +224,120 @@ fn hardware_simulation() {
     assert!(mailbox.take(&current).is_none());
     drop(batch);
     boundary_cases(&device, &queue);
+    failed_stage(&device, &queue);
+    replace_device(&instance, &device, &queue);
+}
+
+fn failed_stage(device: &wgpu::Device, queue: &wgpu::Queue) {
+    let mut graph = Graph::preset(Preset::Ink);
+    let plan = graph.compile().unwrap();
+    let before = plan.reference(&plan.initial()).unwrap().next;
+    let expected = plan.reference(&before).unwrap();
+    // Exercise a missing final pass, then an otherwise valid pass with the wrong shift.
+    graph.nodes[2].op = Op::Flow { dx: -1, dy: 0 };
+    let wrong = graph.compile().unwrap();
+    for missing in [true, false] {
+        let mut batch = Batch::compile(device, queue, plan.clone()).unwrap();
+        let mut kernels: Vec<_> = wrong.stages.iter().map(|s| s.kernel.clone()).collect();
+        if missing {
+            kernels.pop();
+        }
+        assert!(batch.engine.set_kernels(&kernels).is_empty());
+        let link = Link::default();
+        let mut chain = Chain {
+            plan: plan.clone(),
+            state: before.clone(),
+            gpu: true,
+            cpu: true,
+            waiting: 0,
+            elapsed: 0.,
+        };
+        assert!(chain.advance(&link, 3, 1.).unwrap().is_none());
+        let request = link.0.lock().unwrap().request.take().unwrap();
+        batch.submit(request.ticket, &request.state).unwrap();
+        wait(device);
+        let reply = batch.poll().unwrap();
+        assert_eq!(batch.engine.pending_reads(), 0);
+        assert_eq!(batch.engine.held_words(OWNER), 0);
+        if missing {
+            assert!(reply.result.is_err());
+            assert!(batch.engine.dispatched() > 0);
+            assert!(batch.engine.dispatched() < plan.budget.invocations);
+        } else {
+            let words = reply.result.as_ref().unwrap();
+            assert_eq!(batch.engine.dispatched(), plan.budget.invocations);
+            assert!(plan.accept(&before, words).unwrap_err().contains("Node 3"));
+        }
+        link.0.lock().unwrap().finish(reply);
+        assert_eq!(chain.advance(&link, 3, 1.).unwrap().unwrap(), expected);
+        assert!(!chain.gpu);
+        assert_eq!(chain.state, before);
+    }
+    eprintln!("Partial dispatch and wrong values both retired and fell back from step 1");
+}
+
+// Release a real old batch on its own device, including an answer already in the mailbox.
+fn replace_device(instance: &wgpu::Instance, old: &wgpu::Device, queue: &wgpu::Queue) {
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..default()
+    }))
+    .unwrap();
+    let (new, next_queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    assert_ne!(old, &new);
+    let plan = Graph::preset(Preset::Ink).compile().unwrap();
+    let state = plan.initial();
+    let ticket = |epoch| Ticket {
+        epoch,
+        revision: plan.revision.clone(),
+        step: 0,
+    };
+    for ready in [false, true] {
+        let link = Link::default();
+        let mut cache = None;
+        link.0.lock().unwrap().start(ticket(1), &plan, &state);
+        drive_batch(&link, old, queue, &mut cache);
+        assert!(cache.as_ref().unwrap().flight.is_some());
+        wait(old);
+        if ready {
+            drive_batch(&link, old, queue, &mut cache);
+            assert!(
+                link.0
+                    .lock()
+                    .unwrap()
+                    .reply
+                    .as_ref()
+                    .unwrap()
+                    .result
+                    .is_ok()
+            );
+        }
+        drive_batch(&link, &new, &next_queue, &mut cache);
+        assert!(cache.is_none());
+        let stale = link.0.lock().unwrap().take(&ticket(1)).unwrap();
+        assert!(stale.result.unwrap_err().contains("GPU changed"));
+
+        // Only the newest unsubmitted request survives a burst of replacements.
+        for epoch in 2..=64 {
+            link.0.lock().unwrap().start(ticket(epoch), &plan, &state);
+        }
+        drive_batch(&link, &new, &next_queue, &mut cache);
+        assert_eq!(
+            cache.as_ref().unwrap().flight.as_ref().unwrap().ticket,
+            ticket(64)
+        );
+        wait(&new);
+        drive_batch(&link, &new, &next_queue, &mut cache);
+        let reply = link.0.lock().unwrap().take(&ticket(64)).unwrap();
+        assert_eq!(
+            plan.accept(&state, &reply.result.unwrap()).unwrap(),
+            plan.reference(&state).unwrap()
+        );
+        *link.0.lock().unwrap() = Mailbox::default();
+        drive_batch(&link, &new, &next_queue, &mut cache);
+        assert!(cache.is_none());
+    }
+    eprintln!("Device replacement dropped pending and mapped work, newest generation matched");
 }
 
 // Each retained version and the visible one must match at every single step.
@@ -256,35 +376,113 @@ fn boundary_cases(device: &wgpu::Device, queue: &wgpu::Queue) {
         run(particles.clone());
     }
     for (width, height) in [(1, 1), (1, 127), (129, 1), (17, 5), (256, 256)] {
-        let init = |seed| Init::Ink {
-            width,
-            height,
-            seed,
+        run(full_batch(width, height, 8));
+    }
+    run(full_batch(256, 128, 32));
+
+    // All three ceilings at once. One terrain, four shifts, one diffusion and ten terraces.
+    let mut graph = Graph::preset(Preset::Islands);
+    graph.nodes.truncate(1);
+    graph.nodes[0].op = Op::Terrain {
+        width: 256,
+        height: 256,
+        seed: 103,
+    };
+    for id in 2..=16 {
+        let op = match id {
+            2..=5 => Op::Flow {
+                dx: id as i32,
+                dy: -2,
+            },
+            6 => Op::Diffuse { divisor: 4 },
+            _ => Op::Terrace { levels: 30 + id },
         };
-        let node = |id, op, inputs: &[u32]| Node {
+        graph.nodes.push(Node {
             id,
             op,
-            inputs: inputs.to_vec(),
+            inputs: vec![id - 1],
             position: [0; 2],
-        };
-        // Four separate reads and four uploads, exactly 1 MiB each at maximum size.
-        let graph = Graph {
-            nodes: vec![
-                node(1, Op::Delay { init: init(77) }, &[5]),
-                node(2, Op::Delay { init: init(11) }, &[6]),
-                node(3, Op::Delay { init: init(0) }, &[7]),
-                node(4, Op::Seed { init: init(99) }, &[]),
-                node(5, Op::Flow { dx: -256, dy: 256 }, &[3]),
-                node(6, Op::Diffuse { divisor: 4 }, &[1]),
-                node(7, Op::Blend { weight: 99 }, &[2, 4]),
-                node(8, Op::Terrace { levels: 256 }, &[3]),
-            ],
-            output: 8,
-            ..Graph::preset(Preset::Ink)
-        };
-        run(graph);
+        });
     }
-    eprintln!("10 boundary graphs matched, including 4 simultaneous reads at 256 x 256");
+    graph.output = 16;
+    let budget = graph.compile().unwrap().budget;
+    assert_eq!(budget.storage_bytes, 4 << 20);
+    assert_eq!(budget.invocations, 1 << 20);
+    assert_eq!(budget.work, 1 << 25);
+    run(graph);
+    // A shuffled recipe checked separately with unbounded integer interpolation and face gathers.
+    let init = Init::Ink {
+        width: 4,
+        height: 4,
+        seed: u32::MAX,
+    };
+    let terrain = Op::Terrain {
+        width: 4,
+        height: 4,
+        seed: u32::MAX,
+    };
+    let known = Graph {
+        nodes: vec![
+            node(1, Op::Diffuse { divisor: 17 }, &[87]),
+            node(2, Op::Terrace { levels: 64 }, &[6]),
+            node(87, Op::Delay { init }, &[3]),
+            node(6, terrain, &[]),
+            node(3, Op::Flow { dx: 6, dy: -3 }, &[1]),
+            node(5, Op::Blend { weight: 57 }, &[3, 2]),
+        ],
+        output: 5,
+        ..Graph::preset(Preset::Ink)
+    };
+    let plan = known.compile().unwrap();
+    assert_eq!(
+        plan.reference(&plan.initial()).unwrap().output,
+        [
+            3498, 4150, 34838, 16014, 18792, 39667, 34132, 39247, 22241, 27987, 45723, 38284,
+            19618, 11171, 41059, 5506
+        ]
+    );
+    run(known);
+    eprintln!("13 boundary graphs matched, including maximum nodes, work, dispatch and storage");
+}
+
+fn node(id: u32, op: Op, inputs: &[u32]) -> Node {
+    Node {
+        id,
+        op,
+        inputs: inputs.to_vec(),
+        position: [0; 2],
+    }
+}
+
+fn full_batch(width: u32, height: u32, nodes: u32) -> Graph {
+    let init = |seed| Init::Ink {
+        width,
+        height,
+        seed,
+    };
+    // Four separate reads and four uploads, exactly 1 MiB each at maximum size.
+    let mut graph = Graph {
+        nodes: vec![
+            node(1, Op::Delay { init: init(77) }, &[5]),
+            node(2, Op::Delay { init: init(11) }, &[6]),
+            node(3, Op::Delay { init: init(0) }, &[7]),
+            node(4, Op::Seed { init: init(99) }, &[]),
+            node(5, Op::Flow { dx: -256, dy: 256 }, &[3]),
+            node(6, Op::Diffuse { divisor: 4 }, &[1]),
+            node(7, Op::Blend { weight: 99 }, &[2, 4]),
+            node(8, Op::Terrace { levels: 256 }, &[3]),
+        ],
+        output: 8,
+        ..Graph::preset(Preset::Ink)
+    };
+    for id in 9..=nodes {
+        // Both ports may read the same immutable version. Only the destination is new.
+        graph
+            .nodes
+            .push(node(id, Op::Blend { weight: 75 }, &[id - 1, id - 1]));
+    }
+    graph.output = nodes;
+    graph
 }
 
 #[test]
@@ -377,6 +575,7 @@ fn offscreen_publication_reload_and_stop() {
         graph.fallback = Fallback::Hide;
         engine.project.simulation = Some(graph.clone());
         app.insert_engine(engine);
+        app.init_resource::<Trace>();
         super::super::register(&mut app);
         let prepared = Arc::new(Mutex::new(Vec::<AssetId<Image>>::new()));
         let render_images = prepared.clone();
@@ -440,6 +639,10 @@ fn offscreen_publication_reload_and_stop() {
             ids[0]
         };
         let gpu = render(&mut app);
+        let receipt = |app: &App| app.world().resource::<Trace>().summary().unwrap();
+        assert_eq!(receipt(&app)["gpu_checked_steps"], 1);
+        assert_eq!(receipt(&app)["cpu_steps"], 0);
+        assert_eq!(receipt(&app)["revision"], graph.compile().unwrap().revision);
         let first = current(&app);
         assert!(gpu.chunks_exact(4).any(|p| p != &gpu[0..4]));
         let load = |app: &mut App, graph: Graph| {
@@ -451,6 +654,9 @@ fn offscreen_publication_reload_and_stop() {
         graph.fallback = Fallback::Cpu;
         load(&mut app, graph.clone());
         let cpu = render(&mut app);
+        assert_eq!(receipt(&app)["gpu_checked_steps"], 0);
+        assert_eq!(receipt(&app)["cpu_steps"], 1);
+        assert!(receipt(&app)["gpu_request_to_publish_ms"].is_null());
         let second = current(&app);
         assert_ne!(first, second);
         assert!(!prepared.lock().unwrap().contains(&first));
@@ -477,10 +683,15 @@ fn offscreen_publication_reload_and_stop() {
             Preset::Fireflies
         };
         let animated_id = animated_outlet(&mut app, animation);
+        let trace = receipt(&app);
+        assert_eq!(trace["gpu_checked_steps"], 24);
+        assert!(trace["gpu_request_to_publish_ms"]["p95"].as_f64().unwrap() > 0.);
+        assert_eq!(trace["cpu_steps"], 0);
         assert!(!prepared.lock().unwrap().contains(&third));
         assert_eq!(current(&app), animated_id);
         app.world_mut().non_send_mut::<Engine>().running = false;
         let stopped = render(&mut app);
+        assert!(app.world().resource::<Trace>().summary().is_none());
         assert!(outlets(&app).is_empty());
         assert!(!prepared.lock().unwrap().contains(&animated_id));
         assert!(stopped.chunks_exact(4).all(|p| p == &stopped[0..4]));
