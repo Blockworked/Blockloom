@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 
 import numpy as np
@@ -40,6 +41,11 @@ def positions(image):
         if len(x) < minimum:
             return None
         if bounds:
+            # The bell clapper can match the copper gate. Keep the 112 px doorway.
+            mask = (np.abs(x - np.median(x)) < 66) & (np.abs(y - np.median(y)) < 66)
+            x, y = x[mask], y[mask]
+            if len(x) < minimum:
+                return None
             return [float(x.min()+x.max()+1)/2+x0, float(y.min()+y.max()+1)/2+y0]
         return [round(float(np.median(x)) + x0, 2), round(float(np.median(y)) + y0, 2)]
 
@@ -63,7 +69,7 @@ def check_lock(image, gate):
     assert min(luma.getpixel((x+i, y+j)) for i,j in light) > 150, gate
 
 
-def check_text(image, scale):
+def check_text(image, scale, directions=False):
     """Check the visible text bounds independently of the accessible names."""
     pixels = np.asarray(image)
     panels = np.all(pixels == (20, 36, 57), axis=2)
@@ -81,10 +87,12 @@ def check_text(image, scale):
         assert min(rows) > 2 and max(rows) < y1 - y0 - 3, "Clipped text vertically"
         assert min(columns) > 2 and max(columns) < x1 - x0 - 3, "Clipped text horizontally"
         sizes.append(y1 - y0)
-    if scale == 2:
+    if directions:
+        assert sizes[1] > (168 if scale == 2 else 74), sizes
+    elif scale == 2:
         assert sizes[0] > 105 and sizes[1] > 75, sizes
     else:
-        assert 50 < sizes[0] < 100 and 25 < sizes[1] < 65, sizes
+        assert 50 < sizes[0] < 100 and 48 < sizes[1] < 85, sizes
     return sizes
 
 
@@ -111,7 +119,7 @@ def walk(app, window, accessible, xdo, out, scale):
         tree = accessible()
         write(out / f"{name}.atspi.json", tree)
         labels = [node["name"] for node in tree if node.get("name")]
-        heights = check_text(image, scale)
+        heights = check_text(image, scale, any(s.startswith("Room ") for s in labels))
         tape.append(dict(frame=name, elapsed=elapsed(), points=points, labels=labels, panel_heights=heights))
         print(name, points, labels, flush=True)
         return points
@@ -129,7 +137,26 @@ def walk(app, window, accessible, xdo, out, scale):
 
     left, right, up, down = ("a", "d", "w", "s") if scale == 1 else ("Left", "Right", "Up", "Down")
 
-    def align(item, axis):
+    def center_by_text(room):
+        # Use the AT-SPI tree alone to read the turn and correct both axes.
+        keys = {"left": left, "right": right, "up": up, "down": down}
+        for _ in range(8):
+            hold("h", .18)
+            labels = [n["name"] for n in accessible() if n["role"] == "54"]
+            hint = next((s for s in labels if s.startswith(f"Room {room}.")), None)
+            assert hint, (room, labels)
+            tape.append(dict(read=hint, elapsed=elapsed()))
+            if "Near the center." in hint:
+                return
+            match = re.search(r"To center go (\d+) px (left|right|up|down)\.", hint)
+            assert match, hint
+            hold(keys[match[2]], int(match[1])/240.)
+        raise AssertionError(f"Could not reach the center of room {room} from directions")
+
+    def align(item, axis, room):
+        if scale == 2:
+            center_by_text(room)
+            return
         for _ in range(6):
             points = positions(frame())
             player, target = points["player"], points[item]
@@ -147,12 +174,11 @@ def walk(app, window, accessible, xdo, out, scale):
     print("Player", app.pid, "size", w, h, "scale", scale, flush=True)
     try:
         while elapsed() < 100:
-            points = positions(frame())
-            if points["player"] and points["gate"]:
+            if any(node.get("name") == "Press H for exits" for node in accessible()):
                 break
             time.sleep(.35)
         else:
-            raise TimeoutError("Missing gate or player on startup")
+            raise TimeoutError("Missing accessible hint on startup")
         time.sleep(1.)
         initial = save("01-entry")
         hold(right, 1.7)
@@ -167,11 +193,21 @@ def walk(app, window, accessible, xdo, out, scale):
             tree = json.loads((out / f"{name}.atspi.json").read_text())
             statuses = [node["name"] for node in tree if node["role"] == "54"]
             controls = [node["name"] for node in tree if node["role"] == "29"]
-            assert len(statuses) == 2 and len(controls) == 1, (name, tree)
+            assert len(statuses) == 3 and len(controls) == 1, (name, tree)
             assert "WASD" in controls[0] and "arrow" in controls[0]
             assert all(any(w in s for s in statuses) for w in words), (name, words, statuses)
+            if scale == 2 and name in ("03-return", "04-orchard", "07-mint"):
+                assert any("Near the center." in s for s in statuses), (name, statuses)
+            elif name != "02-directions" and not (not district and name == "05-open" and scale == 2):
+                assert "Press H for exits" in statuses, (name, statuses)
 
-        if os.path.basename(app.args[0]) == "Bell district":
+        district = os.path.basename(app.args[0]) == "Bell district"
+        hold("h", .18)
+        directions = save("02-directions")
+        sign = "Room 4. Exits up, down, left." if district else "Room 2. Exits up, left."
+        evidence("02-directions", sign, "Gate right.", "To center go 130 px left.")
+        assert abs(gap(directions) - gap(closed)) < 2, "Asking for exits moved the player"
+        if district:
             assert initial["south_gate"] and closed["south_gate"]
             evidence("01-entry", "Pick 2 flowers", "0 of 3")
             evidence("02-closed", "Pick 2 flowers", "0 of 3")
@@ -194,21 +230,21 @@ def walk(app, window, accessible, xdo, out, scale):
             evidence("06-bell", "rang the bell", "2 of 3")
             # Return from the outer wall to the vertical passage and go north.
             hold(left, .54)
-            align("flower", 0)
+            align("flower", 0, 1)
             hold(up, 1.45)
-            align("flower", 1)
+            align("flower", 1, 8)
             save("07-mint")
             evidence("07-mint", "rang the bell", "3 of 3")
             return
 
         hold(left, .54)
-        align("flower", 0)
+        align("flower", 0, 2)
         save("03-return")
         hold(up, 1.46)
-        align("flower", 1)
+        align("flower", 1, 4)
         orchard = save("04-orchard")
         hold(down, 1.46)
-        align("bell", 1)
+        align("bell", 1, 2)
         opened = save("05-open")
         hold(right, 1.55)
         won = save("06-bell")

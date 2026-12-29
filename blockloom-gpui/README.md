@@ -53,10 +53,13 @@ to activate a button and Page Up or Page Down to read a long review.
 3. Choose **Preview**. Read the proposed route, room list, actor changes,
    destination and files. **Unknown** means the checks could not establish
    a result. For example, raise the search limit if the search ran out of
-   decisions. **Try another seed** compares two previews. Editing the draft
-   or cancelling invalidates the approval.
+   decisions. **Try another seed** compares two previews. **Review previous
+   seed** runs the checks again on the earlier seed. Editing the draft or
+   cancelling invalidates the approval.
 4. Choose **Create project** to open the checked game. Use Play, then move
    with WASD or the arrow keys to collect the flower and touch the bell.
+   Stop and press H to check the room number, exits and gates. Follow
+   the distance hint one axis at a time to line up with the door.
    Edit the ordinary actors, prefabs, interface and blocks as usual. Test
    each exported build separately.
 
@@ -84,7 +87,9 @@ The player test uses NumPy and the same private display. Run it on a
 trusted Linux build from the [garden demo](../docs/room-layouts.md).
 Use the Mesa lavapipe ICD for the reference colors. It checks the
 inventory, rendered player and gates, and live AT-SPI text in a clean
-home each time.
+home each time. The first run uses WASD and the visible landmarks. The
+second uses arrows at twice the text size and reads the H directions
+from AT-SPI to line up each turn. Both check the lock in grayscale.
 
 ```sh
 player="/tmp/my-new-garden/build/Mint Garden (Linux x64)/Mint Garden"
@@ -92,8 +97,9 @@ python3 blockloom-gpui/tests/room_layout.py "$player" --player --scale 1 --out /
 python3 blockloom-gpui/tests/room_layout.py "$player" --player --scale 2 --out /tmp/garden-arrows
 python3 blockloom-gpui/tests/layout_evidence.py /tmp/my-new-garden /tmp/garden-wasd /tmp/garden-arrows
 district="/tmp/my-new-district/build/Bell district (Linux x64)/Bell district"
-python3 blockloom-gpui/tests/room_layout.py "$district" --player --scale 1
-python3 blockloom-gpui/tests/room_layout.py "$district" --player --scale 2
+python3 blockloom-gpui/tests/room_layout.py "$district" --player --scale 1 --out /tmp/district-wasd
+python3 blockloom-gpui/tests/room_layout.py "$district" --player --scale 2 --out /tmp/district-arrows
+python3 blockloom-gpui/tests/layout_evidence.py /tmp/my-new-district /tmp/district-wasd /tmp/district-arrows
 ```
 
 Use `--out` with a fresh folder to keep screenshots, the accessibility

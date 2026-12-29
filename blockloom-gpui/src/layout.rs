@@ -337,7 +337,7 @@ impl Panel {
         cx.notify();
     }
 
-    fn preview(&mut self, another: bool, cx: &mut Context<Self>) {
+    fn preview(&mut self, seed: Option<u32>, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -350,10 +350,10 @@ impl Panel {
             }
         };
         self.previous = None;
-        if another {
+        if let Some(seed) = seed {
             self.previous = self.review.as_ref().and_then(|r| r.report.clone());
-            spec.seed = spec.seed.wrapping_add(1);
-            self.fields.set(Key::Seed, spec.seed, cx);
+            spec.seed = seed;
+            self.fields.set(Key::Seed, seed, cx);
         }
         self.discard();
         self.show(Page::Review, cx);

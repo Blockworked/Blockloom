@@ -35,7 +35,7 @@ def record_run(exe, receipt, folder, scale):
     """Only reached after the private player exits and the installed files are checked."""
     require(receipt_hash(exe) == receipt, "build receipt")
     result = dict(
-        profile="linux-keyboard-v1", scale=scale, launcher=exe.name, machine=platform.machine(),
+        profile="linux-keyboard-v2", scale=scale, launcher=exe.name, machine=platform.machine(),
         build_receipt=receipt, observations=observations(folder),
     )
     (folder / "run.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -43,7 +43,7 @@ def record_run(exe, receipt, folder, scale):
 
 def check_run(folder, receipt, fingerprint, name):
     run = json.loads((folder / "run.json").read_text())
-    require(run["profile"] == "linux-keyboard-v1" and run["machine"] == "x86_64", "player profile")
+    require(run["profile"] == "linux-keyboard-v2" and run["machine"] == "x86_64", "player profile")
     require(run["launcher"] == name and run["build_receipt"] == fingerprint, "build receipt")
     require(run["observations"] == observations(folder), "observations")
     for file in ("before.json", "after.json"):
@@ -55,11 +55,20 @@ def check_run(folder, receipt, fingerprint, name):
     district = name == "Bell district"
     if district:
         expected.remove("s" if scale == 1 else "Down")
-    require(expected <= keys, "keyboard inputs")
+    require(expected | {"h"} <= keys, "keyboard inputs")
+    if scale == 2:
+        guided = [e["read"].split(".")[0] for e in tape
+                  if "read" in e and "Near the center." in e["read"]]
+        require(guided == (["Room 1", "Room 8"] if district else ["Room 2", "Room 4", "Room 2"]),
+                "AT-SPI alignment")
     frames = [event["frame"] for event in tape if "frame" in event]
     middle = ["03-rose", "03-still-closed", "04-lime"] if district else ["03-return", "04-orchard"]
-    require(frames == ["01-entry", "02-closed", *middle, "05-open", "06-bell",
+    require(frames == ["01-entry", "02-closed", "02-directions", *middle, "05-open", "06-bell",
                        "07-mint" if district else "07-late"], "ordered gameplay captures")
+    status = json.loads((folder / "02-directions.atspi.json").read_text())
+    sign = "Room 4. Exits up, down, left." if district else "Room 2. Exits up, left."
+    require(any(n["role"] == "54" and sign in n["name"] and "To center go 130 px left." in n["name"]
+                for n in status), "directions")
     return scale
 
 

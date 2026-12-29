@@ -17,6 +17,21 @@ fn title(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }
 
+// Each row scopes one text ID for the platform accessibility tree.
+fn line(text: impl Into<SharedString>) -> Div {
+    div().child(gpui::Text::new("detail".into(), text.into()))
+}
+
+fn fact(label: &'static str, value: impl Into<SharedString>) -> Stateful<Div> {
+    let value = value.into();
+    row()
+        .id(label)
+        .role(Role::Label)
+        .aria_value(format!("{label} {value}"))
+        .child(title(label))
+        .child(value)
+}
+
 fn names(list: &[String]) -> String {
     if list.is_empty() {
         "None".into()
@@ -31,15 +46,15 @@ fn count(n: usize, noun: &str) -> String {
 
 impl Panel {
     fn caption(&self, text: impl Into<SharedString>) -> Div {
-        div()
+        line(text)
             .whitespace_normal()
             .text_size(px(12.))
             .text_color(self.kit.c("textDim"))
-            .child(text.into())
     }
 
     fn section(&self, text: &'static str) -> Div {
-        title(text)
+        line(text)
+            .font_weight(FontWeight::SEMIBOLD)
             .border_t_1()
             .border_color(self.kit.c("borderSoft"))
             .pt_2()
@@ -116,25 +131,21 @@ impl Panel {
                     )
                     .child(self.caption("Collect flowers, open gates and ring the bell."))
             } else {
-                div().child(
-                    "Try a new layout in a separate project. Your open project stays unchanged.",
-                )
+                line("Try a new layout in a separate project. Your open project stays unchanged.")
             },
             fields,
             self.caption(summary),
             self.section("Layout rules"),
             row()
-                .child(title("Start"))
-                .child(s.start.clone())
-                .child(title("Goal"))
-                .child(s.exit.clone())
-                .child(title("Flowers"))
-                .child(names(&s.pickups)),
+                .child(fact("Start", s.start.clone()))
+                .child(fact("Goal", s.exit.clone()))
+                .child(fact("Flowers", names(&s.pickups))),
             row()
-                .child(title("Locked until you collect enough flowers"))
-                .child(names(&s.protected))
-                .child(title("Skippable"))
-                .child(names(&s.optional)),
+                .child(fact(
+                    "Locked until you collect enough flowers",
+                    names(&s.protected),
+                ))
+                .child(fact("Skippable", names(&s.optional))),
         ];
         let placement = if fresh {
             "Leave off to keep your exact positions.".to_owned()
@@ -173,8 +184,7 @@ impl Panel {
         if let Some(intent) = &s.intent {
             rows.push(
                 row()
-                    .child(title("Required"))
-                    .child(format!("{} player", intent.target))
+                    .child(fact("Required", format!("{} player", intent.target)))
                     .child(self.setting(
                         "Keyboard",
                         intent.keyboard,
@@ -206,6 +216,7 @@ impl Panel {
                         cx,
                     )),
             );
+            rows.push(self.caption("Both kits include keyboard controls and text cues. Select them to make them requirements."));
             if intent.site.is_some() {
                 rows.push(row().child(self.fields.show(Scale)).child(self.fields.show(Minimum))
                     .child(self.caption("Use a scale of 1 to 32 rooms. Keep every room at or above a level of 0 to 100.")));
@@ -216,23 +227,27 @@ impl Panel {
                     .child(self.fields.show(Steps))
                     .child(self.caption("Crossings count passages on the winning route.")),
             );
-            rows.push(row().child(title("Preferred style")).children(
-                [Style::Either, Style::Garden, Style::Stone].map(|style| {
-                    let label = style_label(style);
-                    self.choice(
-                        format!("prefer-{label}"),
-                        label,
-                        intent.prefer == style,
-                        true,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(i) = this.rooms.as_mut().and_then(|r| r.spec.intent.as_mut()) {
-                            i.prefer = style;
-                            this.invalidate(cx);
-                        }
-                    }))
-                }),
-            ));
+            rows.push(
+                row()
+                    .child(line("Preferred style").font_weight(FontWeight::SEMIBOLD))
+                    .children([Style::Either, Style::Garden, Style::Stone].map(|style| {
+                        let label = style_label(style);
+                        self.choice(
+                            format!("prefer-{label}"),
+                            label,
+                            intent.prefer == style,
+                            true,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(i) =
+                                this.rooms.as_mut().and_then(|r| r.spec.intent.as_mut())
+                            {
+                                i.prefer = style;
+                                this.invalidate(cx);
+                            }
+                        }))
+                    })),
+            );
             rows.push(
                 row()
                     .child(self.fields.show(StyleWeight))
@@ -240,7 +255,7 @@ impl Panel {
                     .child(self.caption("Higher weights favor a preference. Zero ignores it.")),
             );
             if !intent.questions.is_empty() {
-                rows.push(div().child(format!("Unresolved: {}", names(&intent.questions))));
+                rows.push(line(format!("Unresolved: {}", names(&intent.questions))));
             }
         }
         rows
@@ -295,12 +310,15 @@ impl Panel {
                         }
                     }))
             }))
-            .child(title(format!(
-                "{} of {}    {}",
-                rooms.selection + 1,
-                s.rooms.len(),
-                description(s, room)
-            )));
+            .child(
+                line(format!(
+                    "{} of {}    {}",
+                    rooms.selection + 1,
+                    s.rooms.len(),
+                    description(s, room)
+                ))
+                .font_weight(FontWeight::SEMIBOLD),
+            );
         let style =
             row()
                 .child(action("Pinned", room.pinned, Edit::Pin))
@@ -430,7 +448,7 @@ impl Panel {
                     ))
                 })
                 .collect::<Vec<_>>();
-            rows.push(div().child(format!("Connections: {}", names(&passages))));
+            rows.push(line(format!("Connections: {}", names(&passages))));
         }
         rows
     }
@@ -472,12 +490,12 @@ impl Panel {
                         .role(Role::Status)
                         .aria_label(format!("{scope} passed the layout checks")),
                 )
-                .child(format!(
+                .child(line(format!(
                     "{}, {}, {} checked",
                     count(report.actors, "actor"),
                     count(report.decisions as usize, "decision"),
                     count(report.states, "state")
-                )),
+                ))),
             self.caption(report.scope.clone()),
         ];
         if !report.retired.is_empty() {
@@ -496,10 +514,12 @@ impl Panel {
             );
         }
         if report.optimal == Some(false) && review.request.is_some() {
-            rows.push(div().child("A valid layout was found before the search limit. Other layouts may fit your preferences better."));
+            rows.push(line("A valid layout was found before the search limit. Other layouts may fit your preferences better."));
         }
         if let Some(path) = &review.destination {
-            rows.push(div().child(format!("Create and open a new local project in {path}")));
+            rows.push(line(format!(
+                "Create and open a new local project in {path}"
+            )));
         }
         let compare = self.previous.as_ref().map(|r| &r.spec).or_else(|| {
             review.request.as_ref()?;
@@ -522,7 +542,7 @@ impl Panel {
                     .child(
                         div()
                             .id("layout-before")
-                            .child(format!("{previous}, seed {}", before.seed))
+                            .child(line(format!("{previous}, seed {}", before.seed)))
                             .child(
                                 self.physical_map(
                                     before,
@@ -538,7 +558,7 @@ impl Panel {
                     .child(
                         div()
                             .id("layout-proposed")
-                            .child(format!("Proposed, seed {}", spec.seed))
+                            .child(line(format!("Proposed, seed {}", spec.seed)))
                             .child(self.physical_map(spec, &report.traversal, map_width)),
                     ),
             );
@@ -548,26 +568,26 @@ impl Panel {
         } else {
             rows.push(div().child(self.physical_map(spec, &report.traversal, width)));
         }
-        rows.push(div().child(format!(
-                "Winning route without optional rooms: {}",
-                report
-                    .witness
-                    .iter()
-                    .map(|v| {
-                        let mut label = if v.through_gate {
-                            format!("{} (through gate)", v.room)
-                        } else {
-                            v.room.clone()
-                        };
-                        if v.collected {
-                            label.push_str(&format!(" (pick flower {})", v.flowers));
-                        }
-                        label
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" to ")
-            )));
-        rows.push(div().child(format!(
+        rows.push(line(format!(
+            "Winning route without optional rooms: {}",
+            report
+                .witness
+                .iter()
+                .map(|v| {
+                    let mut label = if v.through_gate {
+                        format!("{} (through gate)", v.room)
+                    } else {
+                        v.room.clone()
+                    };
+                    if v.collected {
+                        label.push_str(&format!(" (pick flower {})", v.flowers));
+                    }
+                    label
+                })
+                .collect::<Vec<_>>()
+                .join(" to ")
+        )));
+        rows.push(line(format!(
             "Reachable before unlocking: {}",
             names(&report.reachable_before_unlock)
         )));
@@ -577,7 +597,7 @@ impl Panel {
             report.traversal.reserved_radius.saturating_sub(16)
         )));
         if let Some(intent) = &spec.intent {
-            rows.push(div().child(format!(
+            rows.push(line(format!(
                 "{} of {} actors, {} of {} crossings. {} required.",
                 report.actors,
                 intent.max_actors,
@@ -601,12 +621,12 @@ impl Panel {
         }
         rows.push(
             self.caption(
-                "Check WASD, arrows and the goal text in Play. Test each build separately.",
+                "Check WASD, arrows and the goal text in Play. Press H while stopped for exits and distance to the center. Test each build separately.",
             ),
         );
         if review.request.is_some() {
             rows.push(self.section("Changes"));
-            rows.push(div().child(format!(
+            rows.push(line(format!(
                 "{} added, {} changed, {} removed, {} retained. Preference score {}.",
                 report.added.len(),
                 report.changed.len(),
@@ -615,10 +635,18 @@ impl Panel {
                 report.score
             )));
             if !report.retired.is_empty() {
-                rows.push(div().text_color(self.kit.c("warning")).child(format!(
-                    "Moving the doors removes these original wall pieces from the copy: {}",
-                    report.retired.keys().cloned().collect::<Vec<_>>().join(", ")
-                )));
+                rows.push(
+                    line(format!(
+                        "Moving the doors removes these original wall pieces from the copy: {}",
+                        report
+                            .retired
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                    .text_color(self.kit.c("warning")),
+                );
             }
         }
         rows.push(self.section("Rooms"));
@@ -637,25 +665,29 @@ impl Panel {
                     old.cell[1]
                 ));
             }
-            rows.push(div().child(label));
+            rows.push(line(label));
+            if let Some(sign) = report.directions.get(&room.id) {
+                rows.push(self.caption(format!("H in this room. {sign}")));
+            }
+            if let Some(old) = report.replaced_directions.get(&room.id) {
+                rows.push(self.caption(format!("Replaces the original directions. {old}")));
+            }
         }
         rows.push(self.section("Passages"));
-        rows.push(
-            div().child(names(
-                &spec
-                    .links
-                    .iter()
-                    .map(|l| {
-                        format!(
-                            "{} to {} ({})",
-                            l.a,
-                            l.b,
-                            if l.gate { "gate" } else { "open" }
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )),
-        );
+        rows.push(line(names(
+            &spec
+                .links
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{} to {} ({})",
+                        l.a,
+                        l.b,
+                        if l.gate { "gate" } else { "open" }
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )));
         if review.request.is_some() {
             rows.push(
                 row().child(
@@ -697,7 +729,7 @@ impl Panel {
                     } else {
                         format!("Changed {} to {}", change.before, change.after)
                     };
-                    rows.push(div().child(format!("{}. {what}.", change.actor)));
+                    rows.push(line(format!("{}. {what}.", change.actor)));
                     if self.show_ids {
                         rows.push(self.caption(format!(
                             "Actor {}. Prefab changed from {} to {}.",
@@ -800,6 +832,19 @@ impl Render for Panel {
                     }),
                 )
                 .child(div().flex_1())
+                .when(
+                    self.page == Page::Review && !busy && self.previous.is_some(),
+                    |b| {
+                        b.child(frame::button(kit, "Review previous seed", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(seed) = this.previous.as_ref().map(|r| r.spec.seed) {
+                                    this.first.focus(window, cx);
+                                    this.preview(Some(seed), cx);
+                                }
+                            }),
+                        ))
+                    },
+                )
                 .when(self.existing() && !busy && self.rooms.is_some(), |b| {
                     b.child(frame::button(kit, "Check current project", false).on_click(
                         cx.listener(|this, _, window, cx| {
@@ -821,17 +866,16 @@ impl Render for Panel {
         };
         self.rows
             .resize_with(rows.len(), || cx.focus_handle().tab_stop(false));
-        let body = div()
-            .id("layout-rows")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .tracked_list_scroll(window, cx, 0., Some(self.scroll.clone()))
-            .children(
-                rows.into_iter()
-                    .zip(&self.rows)
-                    .map(|(item, focus)| item.track_focus(focus).pb_2()),
-            );
+        let body =
+            div()
+                .id("layout-rows")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .tracked_list_scroll(window, cx, 0., Some(self.scroll.clone()))
+                .children(rows.into_iter().zip(&self.rows).enumerate().map(
+                    |(i, (item, focus))| item.id(("layout-row", i)).track_focus(focus).pb_2(),
+                ));
         let mut footer = row().border_t_1().pt_2().border_color(kit.c("borderSoft"));
         if let Some((_, request)) = &self.pending {
             let label = match request {
@@ -862,6 +906,7 @@ impl Render for Panel {
                     "Create project"
                 };
                 let (spec, _) = &draft;
+                let next_seed = spec.seed.wrapping_add(1);
                 let varies = spec.arrange && spec.rooms.iter().any(|r| !r.pinned)
                     || spec.intent.as_ref().is_some_and(|i| i.site.is_some())
                     || spec.rooms.iter().any(|r| r.style == Style::Either)
@@ -872,9 +917,9 @@ impl Render for Panel {
                 footer = footer
                     .when(varies, |b| {
                         b.child(frame::button(kit, "Try another seed", false).on_click(
-                            cx.listener(|this, _, window, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 this.first.focus(window, cx);
-                                this.preview(true, cx);
+                                this.preview(Some(next_seed), cx);
                             }),
                         ))
                     })
@@ -887,7 +932,7 @@ impl Render for Panel {
                     frame::button(kit, "Preview", true).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.first.focus(window, cx);
-                            this.preview(false, cx);
+                            this.preview(None, cx);
                         },
                     )),
                 );
