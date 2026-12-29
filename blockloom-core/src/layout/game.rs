@@ -548,6 +548,10 @@ fn cue_fits(role: &str, actor: &Actor, project: &Project) -> bool {
     };
     let [u, v, w] = parent.placement().position;
     let offset = [x - u, y - v, z - w];
+    // Play resolves explicit child offsets before the first frame.
+    if actor.parent_offset().is_some_and(|local| local != offset) {
+        return false;
+    }
     match role {
         "art/player/left eye" => disc(2.5) && offset == [-5., 3., 1.],
         "art/player/right eye" => disc(2.5) && offset == [5., 3., 1.],
@@ -564,11 +568,40 @@ fn cue_fits(role: &str, actor: &Actor, project: &Project) -> bool {
     }
 }
 
+fn scenery_clear(actor: &Actor, spec: &Spec) -> bool {
+    let place = actor.placement();
+    let [x, y, z] = place.position;
+    if actor.physics().body == BodyKind::Static {
+        return visible_shape(actor) && z == -1.;
+    }
+    if !actor.visible() || actor.visual().is_none() {
+        return true;
+    }
+    if actor.parent().is_some() || actor.components.layer() > 0 || z >= 2. {
+        return false;
+    }
+    if z < -1. {
+        return true;
+    }
+    // Scenery in front of walls must fit inside the clear part of one room.
+    let [sx, sy, _] = place.scale3();
+    let radius = match actor.visual() {
+        Some(Visual::Circle { radius, .. }) => radius * sx.abs().max(sy.abs()),
+        Some(Visual::Rect { size: [w, h], .. }) => (w * sx).hypot(h * sy) / 2.,
+        _ => return false,
+    };
+    spec.rooms.iter().any(|room| {
+        let [u, v] = room.cell.map(|n| n as f32 * SIZE);
+        (x - u).abs().max((y - v).abs()) + radius < SIZE * 0.5 - WALL
+    })
+}
+
 /// Validate the finite rule grammar at the common lowering boundary.
 /// Other canvases remain editable, but cannot inherit this evidence.
 pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Issue> {
     keyboard(&project.settings.input)?;
-    if project.world.post2d.is_on()
+    if project.world.post != Default::default()
+        || project.world.post2d.is_on()
         || project.world.lighting2d.enabled
         || project.world.environment.is_some()
         || !project.world.cutscenes.is_empty()
@@ -590,15 +623,10 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
         .map(|(_, id)| id)
         .collect();
     for actor in &project.actors {
-        if !assigned.contains(&actor.id)
-            && actor.visible()
-            && (actor.components.layer() > 0
-                || actor.placement().position[2] >= 2.
-                || actor.parent().is_some())
-        {
+        if !assigned.contains(&actor.id) && !scenery_clear(actor, spec) {
             return Err(Issue::unknown(
                 &actor.name,
-                "Decoration may hide the player or goal: keep it independent below the gates on layer 0",
+                "The scene may hide a wall or goal: keep walls visible at z -1 and place large decorations below them",
             ));
         }
     }
@@ -992,6 +1020,29 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_offset_cannot_hide_a_cue_after_loading() {
+        let spec = Spec::default();
+        let (mut project, ids) = garden(&spec);
+        let role = "art/pickup/orchard/petal 1";
+        let id = &ids[role];
+        let [x, y] = PETALS[0];
+        project
+            .actor_mut(id)
+            .unwrap()
+            .components
+            .set_parent_offset(Some([x, y, -1.]));
+        verify(&spec, &project, &ids).unwrap();
+        project
+            .actor_mut(id)
+            .unwrap()
+            .components
+            .set_parent_offset(Some([0., 0., -32.]));
+        let issue = verify(&spec, &project, &ids).unwrap_err();
+        assert_eq!(issue.subject, role);
+        assert_eq!(issue.status, Status::Unknown);
+    }
+
+    #[test]
     fn edited_blocks_and_missing_cues_do_not_inherit_evidence() {
         let spec = Spec::default();
         let (project, ids) = garden(&spec);
@@ -1085,6 +1136,13 @@ mod tests {
             Status::Invalid,
         );
         reject(|p, _| p.world.camera.zoom = 100., Status::Unknown);
+        reject(|p, _| p.world.post.grading.gain = [0.; 3], Status::Unknown);
+        reject(
+            |p, _| {
+                p.add_actor(at("Curtain", rect("#EC7656", 2000., 2000.), [0.; 2], 0.));
+            },
+            Status::Unknown,
+        );
         reject(
             |p, _| p.world.post2d.palette = vec!["#000000".into()],
             Status::Unknown,
