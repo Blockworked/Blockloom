@@ -379,6 +379,16 @@ positions and supported visual overrides survive. Deleted or replaced members,
 source refreshes, pin conflicts and changes outside the checked domain require
 review. The original project stays editable independently of these checks.
 
+Opting into another arrangement keeps the mission graph and the position,
+style and openings of previously pinned rooms. The search checks both
+ends of a proposed passage against the pinned faces. The copy moves room
+members, pickups, goal, spawn and attached artwork together. Gate rectangles
+follow the new seams. Retained members keep their original actor IDs. Only
+a pristine, unreferenced second wall piece may leave a closing side. A new
+opening gets a new ID for its extra wall. Review compares the original and
+candidate measurements and lists the position, source and membership
+changes. An incompatible override or potential reference blocks adoption.
+
 Creator intent is optional. Hard limits cover actor count, route length,
 the player target and control and text requirements. The native kit always
 supplies both controls and cues. A question with no accepted interpretation

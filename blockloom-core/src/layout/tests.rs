@@ -359,3 +359,120 @@ fn plan_receipts_ignore_allocation_and_iteration_order_but_not_gameplay() {
     assert_ne!(second.plan_digest, open.plan_digest);
     assert!(!open.witness.iter().any(|v| v.through_gate));
 }
+
+#[test]
+fn rearranging_retains_pins_edited_floors_and_program_ids() {
+    let dir = tempdir().unwrap();
+    let first = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let mut project = publish(&first, dir.path());
+    let saved = &first.record;
+    let floor = &saved.ids["room/orchard/floor"];
+    let edited = project.actor_mut(floor).unwrap();
+    edited.name = "My courtyard".into();
+    edited.components.set_visual(Visual::Rect {
+        size: [SIZE; 2],
+        color: "#248658".into(),
+    });
+    prefab::link_mut(edited)
+        .unwrap()
+        .overrides
+        .push("Look.visual".into());
+    let mut spec = saved.resolved.clone();
+    spec.revision += 1;
+    spec.seed = 2;
+    spec.arrange = true;
+    let original = serde_json::to_value(&project).unwrap();
+    let next = preview(&project, dir.path(), &spec, Some(saved)).unwrap();
+    let id = |role: &str| &saved.ids[role];
+    for (role, old) in &saved.ids {
+        if let Some(new) = next.record.ids.get(role) {
+            assert_eq!(new, old, "{role}");
+            let a = project.actor(old).unwrap();
+            let b = next.project.actor(old).unwrap();
+            if role.starts_with("room/entry/") || role.starts_with("room/bell/") {
+                assert!(crate::change::same_actor(a, b), "{role}");
+            }
+            assert_eq!(
+                serde_json::to_value(&a.graph).unwrap(),
+                serde_json::to_value(&b.graph).unwrap()
+            );
+        } else {
+            assert!(role.ends_with("-1"));
+            assert!(next.report.retired.values().any(|v| v == old));
+        }
+    }
+    assert_eq!(next.report.retired.len(), 2);
+    assert_eq!(next.report.added.len(), 2);
+    assert!(
+        next.report
+            .moved
+            .iter()
+            .any(|m| m.actor == "My courtyard" && m.from == [0., 320.] && m.to == [-320., 0.])
+    );
+    assert_eq!(
+        next.report.previous_traversal.as_ref().unwrap(),
+        &first.report.traversal
+    );
+    assert_ne!(next.report.traversal, first.report.traversal);
+    let after = publish(&next, dir.path());
+    assert_eq!(after.actor(floor).unwrap().name, "My courtyard");
+    assert_eq!(
+        after.actor(floor).unwrap().visual(),
+        project.actor(floor).unwrap().visual()
+    );
+    let flower = after.actor(id("pickup/orchard")).unwrap();
+    assert_eq!(flower.placement().position, [-320., 0., 4.]);
+    let petal = after.actor(id("art/pickup/orchard/petal 1")).unwrap();
+    assert_eq!(petal.placement().position, [-320., 13., 3.]);
+    assert_eq!(serde_json::to_value(&project).unwrap(), original);
+    let mut back = next.record.resolved.clone();
+    back.revision += 1;
+    back.arrange = true;
+    back.seed = 1;
+    let restored = preview(&after, dir.path(), &back, Some(&next.record)).unwrap();
+    assert_ne!(
+        restored.record.ids["room/orchard/south-1"],
+        saved.ids["room/orchard/south-1"]
+    );
+    assert_eq!(restored.record.ids["room/orchard/floor"], *floor);
+    assert_eq!(restored.report.traversal, first.report.traversal);
+}
+
+#[test]
+fn refuse_to_retire_authored_or_referenced_walls() {
+    let dir = tempdir().unwrap();
+    let first = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let project = publish(&first, dir.path());
+    let mut spec = first.record.resolved.clone();
+    spec.revision += 1;
+    spec.seed = 2;
+    spec.arrange = true;
+    let wall = &first.record.ids["room/orchard/south-1"];
+    for edit in 0..3 {
+        let mut p = project.clone();
+        match edit {
+            0 => p.actor_mut(wall).unwrap().name = "Hand-painted wall".into(),
+            1 => {
+                let a = p.actor_mut(wall).unwrap();
+                let mut visual = a.visual().unwrap().clone();
+                visual.set_color("#34C678".into());
+                a.components.set_visual(visual);
+                prefab::link_mut(a)
+                    .unwrap()
+                    .overrides
+                    .push("Look.visual".into());
+            }
+            _ => p.name = format!("Decor for {wall}"),
+        }
+        let original = serde_json::to_value(&p).unwrap();
+        let issue = preview(&p, dir.path(), &spec, Some(&first.record)).unwrap_err();
+        assert_eq!(issue.status, Status::Invalid, "{issue}");
+        assert!(issue.message.contains("pin"), "{issue}");
+        assert_eq!(serde_json::to_value(&p).unwrap(), original);
+        assert_eq!(project, read_project_dir(dir.path()).unwrap());
+    }
+    let start = spec.rooms.iter_mut().find(|r| r.id == "entry").unwrap();
+    start.pinned = false;
+    let issue = preview(&project, dir.path(), &spec, Some(&first.record)).unwrap_err();
+    assert_eq!(issue.subject, "entry");
+}

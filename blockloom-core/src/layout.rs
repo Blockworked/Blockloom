@@ -114,7 +114,16 @@ pub struct Traversal {
     pub opening: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Movement {
+    pub actor: String,
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub resized: Option<[[f32; 2]; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub verifier: String,
@@ -122,6 +131,7 @@ pub struct Report {
     pub plan_digest: String,
     pub witness: Vec<Visit>,
     pub traversal: Traversal,
+    pub previous_traversal: Option<Traversal>,
     pub levels: BTreeMap<String, u8>,
     pub digest: String,
     /// Only the candidate preview has evidence of a completed search.
@@ -134,6 +144,8 @@ pub struct Report {
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub edits: Vec<Change>,
+    pub moved: Vec<Movement>,
+    pub retired: Ids,
     pub retained: Vec<String>,
     pub spec: Spec,
     pub actors: usize,
@@ -554,6 +566,7 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         plan_digest: digest(&plan_bytes),
         witness: proof.witness,
         traversal,
+        previous_traversal: None,
         levels,
         actor_ids,
         optimal: None,
@@ -566,6 +579,8 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         added: vec![],
         changed: vec![],
         edits: vec![],
+        moved: vec![],
+        retired: Ids::new(),
         retained: project.actors.iter().map(|a| a.name.clone()).collect(),
         spec: actual,
         actors: project.actors.len(),
@@ -615,21 +630,21 @@ fn prepare(
     dir: &Path,
     spec: &Spec,
     base: Option<&Record>,
-) -> Result<Spec, Issue> {
+) -> Result<(Spec, Option<Traversal>), Issue> {
     check_project(project)?;
     let mut request = canonical(spec)?;
+    let mut traversal = None;
     if let Some(previous) = base {
-        verify(project, dir, previous)?;
+        traversal = Some(verify(project, dir, previous)?.traversal);
         let prior = &previous.resolved;
-        if request.arrange
-            || request
-                .intent
-                .as_ref()
-                .is_some_and(|i| !i.shortcuts.is_empty())
+        if request
+            .intent
+            .as_ref()
+            .is_some_and(|i| !i.shortcuts.is_empty())
         {
             return Err(Issue::invalid(
                 "Regeneration",
-                "Keep the baked cells and links or arrange a fresh game",
+                "Keep all baked connections or arrange a fresh game",
             ));
         }
         if request.id != prior.id
@@ -647,13 +662,18 @@ fn prepare(
             ));
         }
         for (room, old) in request.rooms.iter_mut().zip(&prior.rooms) {
-            if room.id != old.id || (!request.arrange && room.cell != old.cell) {
+            if room.id != old.id || room.cell != old.cell {
                 return Err(Issue::invalid(
                     &room.id,
-                    "Keep the original room ID and position or start a new layout",
+                    "Keep the saved ID and starting cell: use Arrange unpinned rooms to move it",
                 ));
             }
-            room.cell = old.cell;
+            if request.arrange && old.pinned && !room.pinned {
+                return Err(Issue::invalid(
+                    &room.id,
+                    "This room is pinned: unpin it in a separate revision before rearranging",
+                ));
+            }
             if old.pinned || (room.pinned && room.style == Style::Either) {
                 if room.style != Style::Either && room.style != old.style {
                     return Err(Issue::invalid(
@@ -664,14 +684,13 @@ fn prepare(
                 room.style = old.style;
             }
         }
-        request.arrange = false;
     } else if !project.actors.is_empty() || !project.globals.is_empty() {
         return Err(Issue::invalid(
             "Project",
             "Start a fresh 2D layout or open a generated game with its layout record",
         ));
     }
-    Ok(request)
+    Ok((request, traversal))
 }
 
 /// Build a complete, disposable snapshot. No scene, history or asset writes.
@@ -703,12 +722,16 @@ pub fn preview_cancellable(
             "Preview again to start a new search",
         ));
     }
-    let request = prepare(project, dir, spec, base)?;
+    let (request, previous_traversal) = prepare(project, dir, spec, base)?;
     let search::Plan {
         resolved,
         decisions,
         optimal,
-    } = search::solve(request, base.map(|_| project.actors.len()), cancel)?;
+    } = search::solve(
+        request,
+        base.map(|r| (&r.resolved, project.actors.len())),
+        cancel,
+    )?;
     let mut record = Record {
         spec: canonical(spec)?,
         resolved,
@@ -739,18 +762,26 @@ pub fn preview_cancellable(
         ));
     }
     report.optimal = Some(optimal);
+    report.previous_traversal = previous_traversal;
     report.retained.clear();
+    let gates: BTreeSet<_> = record
+        .ids
+        .iter()
+        .filter(|(role, _)| role.starts_with("gate/"))
+        .map(|(_, id)| id)
+        .collect();
     for actor in &next.actors {
         match project.actor(&actor.id) {
             None => &mut report.added,
             Some(old) if crate::change::same_actor(old, actor) => &mut report.retained,
             Some(old) => {
-                report.edits.push(kit::delta(old, actor)?);
+                kit::relocate::delta(old, actor, &mut report, gates.contains(&actor.id))?;
                 &mut report.changed
             }
         }
         .push(actor.name.clone());
     }
+    kit::relocate::retired(project, &next, &mut report)?;
     Ok(Candidate {
         project: next,
         record,

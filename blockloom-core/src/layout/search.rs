@@ -49,10 +49,11 @@ struct Grid<'a> {
     spec: &'a Spec,
     cells: Vec<Option<Cell>>,
     hops: Vec<Vec<i32>>,
+    pinned_ports: Vec<Option<Vec<Cell>>>,
 }
 
 impl<'a> Grid<'a> {
-    fn new(spec: &'a Spec) -> Self {
+    fn new(spec: &'a Spec, prior: Option<&Spec>) -> Self {
         let n = spec.rooms.len();
         let mut hops = vec![vec![100; n]; n];
         let mut cells = vec![None; n];
@@ -80,7 +81,26 @@ impl<'a> Grid<'a> {
                 }
             }
         }
-        Self { spec, cells, hops }
+        let pinned_ports = spec
+            .rooms
+            .iter()
+            .map(|r| {
+                let previous = prior?;
+                let old = previous.rooms.iter().find(|old| old.id == r.id)?;
+                (r.pinned || old.pinned).then(|| kit::entrances(previous, old))
+            })
+            .collect();
+        Self {
+            spec,
+            cells,
+            hops,
+            pinned_ports,
+        }
+    }
+    fn face(&self, i: usize, from: Cell, to: Cell) -> bool {
+        self.pinned_ports[i]
+            .as_ref()
+            .is_none_or(|steps| steps.contains(&[to[0] - from[0], to[1] - from[1]]))
     }
     fn fits(&self, i: usize, c: Cell) -> bool {
         c.iter().all(|v| (-32..=32).contains(v))
@@ -89,7 +109,11 @@ impl<'a> Grid<'a> {
                 i == j
                     || at.is_none_or(|other| {
                         let d = distance(c, other);
-                        d != 0 && d <= self.hops[i][j] && d % 2 == self.hops[i][j] % 2
+                        d != 0
+                            && d <= self.hops[i][j]
+                            && d % 2 == self.hops[i][j] % 2
+                            && (self.hops[i][j] != 1
+                                || (self.face(i, c, other) && self.face(j, other, c)))
                     })
             })
     }
@@ -197,7 +221,7 @@ pub(super) struct Plan {
 
 pub(super) fn solve(
     mut request: Spec,
-    existing: Option<usize>,
+    existing: Option<(&Spec, usize)>,
     cancel: &AtomicBool,
 ) -> Result<Plan, Issue> {
     let mut budget = Budget {
@@ -228,7 +252,7 @@ pub(super) fn solve(
         let check = || {
             let proof = progress::check(&plan, &plan.links)?;
             // Each port splits one wall into two members.
-            let count = existing.unwrap_or_else(|| {
+            let count = existing.map(|(_, count)| count).unwrap_or_else(|| {
                 13 * plan.rooms.len() + 2 * plan.links.len() + game::actor_count(&plan)
             });
             assess(&plan, count, &proof)
@@ -245,7 +269,7 @@ pub(super) fn solve(
             continue;
         }
         if plan.arrange {
-            let mut grid = Grid::new(&plan);
+            let mut grid = Grid::new(&plan, existing.map(|(spec, _)| spec));
             if grid
                 .cells
                 .iter()
@@ -269,7 +293,12 @@ pub(super) fn solve(
                     plan.arrange = false;
                 }
                 Verdict::Rejected => {
-                    failure.get_or_insert_with(||Issue::impossible("Placement","No placement fits this site: lower the terrain limit, remove a link or release a pin"));
+                    failure.get_or_insert_with(|| {
+                        Issue::impossible(
+                            "Placement",
+                            "No placement fits this site: lower the terrain limit, remove a link or release a pin",
+                        )
+                    });
                     continue;
                 }
                 Verdict::Cutoff => {

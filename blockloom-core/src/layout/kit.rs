@@ -1,5 +1,6 @@
 //! Two ordinary room kits with a shared member namespace.
 use super::*;
+pub(super) mod relocate;
 use crate::components::ActorComponent;
 use crate::prefab::{self, Member};
 use crate::project::Actor;
@@ -47,6 +48,14 @@ fn ports(spec: &Spec, r: &Room) -> [bool; 4] {
                     .any(|l| (l.a == r.id && l.b == n.id) || (l.b == r.id && l.a == n.id))
         })
     })
+}
+
+pub(super) fn entrances(spec: &Spec, r: &Room) -> Vec<[i32; 2]> {
+    ports(spec, r)
+        .into_iter()
+        .zip(SIDES)
+        .filter_map(|(open, (_, step))| open.then_some(step))
+        .collect()
 }
 
 fn module(style: Style, open: [bool; 4]) -> Vec<Member> {
@@ -153,37 +162,41 @@ pub(super) fn place(
     base: Option<&Record>,
 ) -> Result<(), Issue> {
     for room in &record.resolved.rooms {
-        if base.is_some_and(|b| {
+        let old = base.and_then(|b| {
             b.resolved
                 .rooms
                 .iter()
-                .any(|o| o.id == room.id && o.style == room.style)
-        }) {
-            continue;
+                .find(|o| o.id == room.id)
+                .map(|o| (o, ports(&b.resolved, o)))
+        });
+        let sides = ports(&record.resolved, room);
+        if let Some((was, prior)) = old {
+            if prior == sides && room.cell == was.cell && room.style == was.style {
+                continue;
+            }
+            if was.pinned || (room.pinned && (room.cell != was.cell || sides != prior)) {
+                return Err(Issue::invalid(
+                    &room.id,
+                    "Pinned room changed: keep the original position and openings",
+                ));
+            }
         }
-        let members = module(room.style, ports(&record.resolved, room));
+        let members = module(room.style, sides);
         let (path, bytes) = encode(&members)?;
         let source = record.sources.entry(path.clone()).or_insert_with(|| {
             files.insert(path.clone(), bytes);
             ResourceRef { id: new_id(), path }
         });
-        if base.is_some() {
-            for m in &members {
-                let role = key(room, m);
-                let id = record
-                    .ids
-                    .get(&role)
-                    .ok_or_else(|| Issue::invalid(&role, "Restore the original room member"))?;
-                let actor = project
-                    .actor_mut(id)
-                    .ok_or_else(|| Issue::invalid(&role, "Restore the missing actor"))?;
-                let mut next =
-                    prefab::rebuild(actor, &m.actor).map_err(|e| Issue::invalid(&role, e))?;
-                prefab::link_mut(&mut next)
-                    .ok_or_else(|| Issue::invalid(&role, "Restore the prefab link"))?
-                    .source = source.clone();
-                *actor = next;
-            }
+        if let Some((was, prior)) = old {
+            relocate::room(
+                project,
+                &mut record.ids,
+                was,
+                &module(was.style, prior),
+                room,
+                &members,
+                source,
+            )?;
         } else {
             for (m, mut actor) in members
                 .iter()
@@ -196,6 +209,11 @@ pub(super) fn place(
                 record.ids.insert(key(room, m), project.add_actor(actor));
             }
         }
+    }
+    if let Some(previous) = base
+        && record.spec.arrange
+    {
+        relocate::game(project, previous, record)?;
     }
     Ok(())
 }
