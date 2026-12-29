@@ -96,7 +96,7 @@ impl Mailbox {
         if self.active.as_ref() != Some(current) {
             return None;
         }
-        let reply = self.reply.take()?;
+        let reply = self.reply.take().filter(|reply| &reply.ticket == current)?;
         self.active = None;
         Some(reply)
     }
@@ -397,6 +397,12 @@ mod tests {
         mailbox.finish(Reply {
             ticket: stale,
             result: Err("old".into()),
+        });
+        assert!(mailbox.take(&key).is_none());
+        // Revalidate a queued reply at the consumer, even if the active ticket is current.
+        mailbox.reply = Some(Reply {
+            ticket: chain.ticket(9),
+            result: Ok(vec![]),
         });
         assert!(mailbox.take(&key).is_none());
         mailbox.finish(Reply {
