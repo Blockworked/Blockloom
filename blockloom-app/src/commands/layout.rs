@@ -33,6 +33,23 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    pub(super) fn before_save(&self, open: &OpenProject, session: &str) -> Result<(), String> {
+        if self.adopted.is_some() && storage::pending(&open.dir)? {
+            let ours = sync::read_lock(&open.dir)
+                .is_some_and(|l| l.session == session && l.pid == sync::own_pid());
+            if !open.owns_lock
+                || !ours
+                || open.attached
+                || open.tracker.coedit.is_some()
+                || open.loaded_revision() != sync::read_revision(&open.dir)
+            {
+                return Err("Interrupted layout edit: reopen the project as the sole owner".into());
+            }
+            recover(&open.dir, session)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn clear(&mut self) {
         self.adopted = None;
         self.discard_preview();
@@ -159,6 +176,11 @@ fn checked_project<'a>(
             );
         }
         check_owner(s, open)?;
+        if storage::pending(&open.dir)? {
+            return Err(
+                "Interrupted layout edit: save or reopen the project before reviewing it".into(),
+            );
+        }
     }
     Ok(s.open.as_ref())
 }

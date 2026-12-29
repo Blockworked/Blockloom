@@ -15,11 +15,38 @@ struct Entry {
     after: String,
 }
 
-fn location(dir: &Path) -> Result<PathBuf, String> {
+fn bucket(dir: &Path) -> Result<PathBuf, String> {
     let root = dunce::canonicalize(dir).map_err(|e| e.to_string())?;
     Ok(project::data_dir()
         .join("layout-history")
         .join(hash(root.as_os_str().as_encoded_bytes())))
+}
+
+fn location(dir: &Path) -> Result<PathBuf, String> {
+    #[derive(Deserialize)]
+    struct Identity {
+        id: String,
+    }
+    let mut limit = LIMIT;
+    let index = read(dir, project::PROJECT_FILE, &mut limit)?;
+    let identity: Identity = serde_json::from_slice(&index)
+        .map_err(|_| "Missing project ID: restore the layout's project file")?;
+    Ok(bucket(dir)?.join(hash(identity.id.as_bytes())))
+}
+
+pub(crate) fn pending(dir: &Path) -> Result<bool, String> {
+    let exists = |path: &Path| {
+        path.try_exists().map_err(|e| {
+            format!("Cannot check layout recovery data ({e}): check the data directory")
+        })
+    };
+    if !dir.is_dir()
+        || !exists(&project::data_dir().join("layout-history"))?
+        || !exists(&bucket(dir)?)?
+    {
+        return Ok(false);
+    }
+    exists(&location(dir)?)
 }
 
 fn conflict(path: &Path) -> String {
@@ -96,13 +123,10 @@ fn clear(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn recover(dir: &Path, session: &str) -> Result<(), String> {
-    if !project::data_dir().join("layout-history").is_dir() || !dir.is_dir() {
+    if !pending(dir)? {
         return Ok(());
     }
     let path = location(dir)?;
-    if !path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(());
-    }
     if sync::live_owner(dir, session).is_some() {
         return Err(
             "The layout is still in use: close the other editor and reopen this copy".into(),
@@ -127,6 +151,9 @@ pub(super) fn apply(
     let journal = Journal::prepare(dir, current, updates)?;
     owner()?;
     files::write_atomic(&path, encode(&journal)?)?;
+    if let Some(parent) = path.parent().and_then(Path::parent) {
+        files::sync_dir(parent);
+    }
     let write = || {
         let mut budget = LIMIT;
         for name in journal.entries.keys() {

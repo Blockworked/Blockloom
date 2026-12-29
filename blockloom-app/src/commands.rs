@@ -110,12 +110,14 @@ fn save_open(s: &mut AppState) -> Result<(), String> {
     if unsaved.is_empty() {
         return Ok(());
     }
-    let written = project::save_project_parts(
-        &open.project,
-        &open.dir,
-        unsaved.everything || unsaved.index,
-        |scene| unsaved.everything || unsaved.scenes.contains(&scene.id),
-    );
+    let written = s.layout.before_save(open, &session).and_then(|()| {
+        project::save_project_parts(
+            &open.project,
+            &open.dir,
+            unsaved.everything || unsaved.index,
+            |scene| unsaved.everything || unsaved.scenes.contains(&scene.id),
+        )
+    });
     match written {
         Ok(revision) => {
             if let Some(revision) = revision {
@@ -527,7 +529,6 @@ pub(crate) fn open_project(
     let dir = std::path::PathBuf::from(path);
     // Reopening the open project reads its folder, so owed edits go first.
     flush_save(&mut *lock(state)?);
-    layout::recover(&dir, &lock(state)?.session_id)?;
     if let Some(why) = blockloom_core::hub::conflict(&dir) {
         if !other_editor {
             return Err(format!("{WRONG_EDITOR} {why}"));
@@ -535,6 +536,7 @@ pub(crate) fn open_project(
         // Opening is what may migrate the document, so keep the old one.
         blockloom_core::hub::backup_document(&dir)?;
     }
+    layout::recover(&dir, &lock(state)?.session_id)?;
     let mut project = project::read_project_dir(&dir)?;
     // Booting a project loads its default scene, not wherever the last
     // editor left off.

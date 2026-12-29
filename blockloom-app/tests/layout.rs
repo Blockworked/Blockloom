@@ -2,6 +2,7 @@
 use blockloom_app::{AppHandle, Backend, shell};
 use blockloom_core::{checkout, project, sync};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 
 const RECIPE: &str = ".blockloom/layout.json";
@@ -146,6 +147,51 @@ fn create(backend: &Backend, dir: &Path) -> Value {
     accepted
 }
 
+fn interrupted_history(backend: &Backend, dir: &Path, accepted: &Value) {
+    let original = bytes(dir, accepted);
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let root = dunce::canonicalize(dir).unwrap();
+    let id = project::read_project_dir(dir).unwrap().id;
+    let bucket = project::data_dir()
+        .join("layout-history")
+        .join(digest(root.as_os_str().as_encoded_bytes()));
+    let path = bucket.join(digest(id.as_bytes()));
+    let other = bucket.join(digest(b"previous-project"));
+    fs::create_dir_all(&bucket).unwrap();
+    fs::write(&other, b"unrelated").unwrap();
+    let status = run(backend, "layout_status", json!({}));
+    let before = String::from_utf8(original[RECIPE].clone()).unwrap();
+    let interrupted = format!("{before}\n");
+    let journal = json!({
+        "revision":status["revision"],
+        "entries":{(RECIPE):{"before":before, "after":digest(interrupted.as_bytes())}}
+    });
+    fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    fs::write(dir.join(RECIPE), &interrupted).unwrap();
+    assert!(
+        backend
+            .dispatch("layout_preview", json!({}))
+            .unwrap_err()
+            .contains("Interrupted")
+    );
+    assert_eq!(fs::read_to_string(dir.join(RECIPE)).unwrap(), interrupted);
+    let revision = run(backend, "save_project", json!({}));
+    assert_ne!(revision, status["revision"]);
+    assert!(!path.exists());
+    assert_eq!(fs::read(other).unwrap(), b"unrelated");
+    assert!(original == bytes(dir, accepted));
+
+    // The disk revision already advanced. Cleanup must keep the committed files.
+    let journal = json!({
+        "revision":status["revision"],
+        "entries":{(RECIPE):{"before":interrupted, "after":digest(before.as_bytes())}}
+    });
+    fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    run(backend, "save_project", json!({}));
+    assert!(!path.exists());
+    assert!(original == bytes(dir, accepted));
+}
+
 fn stale_requests(backend: &Backend, dir: &Path, accepted: &Value) {
     let original = bytes(dir, accepted);
     let status = run(backend, "layout_status", json!({}));
@@ -211,6 +257,18 @@ fn stale_requests(backend: &Backend, dir: &Path, accepted: &Value) {
     refuse(backend, &proposed);
     assert_eq!(fs::read(dir.join("assets.index")).unwrap(), changed);
     fs::write(dir.join("assets.index"), &original["assets.index"]).unwrap();
+    let proposed = preview(backend, json!({}));
+    let manifest = dir.join("Cargo.toml");
+    let generated = fs::read(&manifest).unwrap();
+    fs::write(&manifest, b"# Local script analysis settings").unwrap();
+    refuse(backend, &proposed);
+    let issue = run(backend, "layout_preview", json!({}));
+    assert_eq!(issue["issue"]["status"], "unknown");
+    assert_eq!(
+        fs::read(&manifest).unwrap(),
+        b"# Local script analysis settings"
+    );
+    fs::write(&manifest, &generated).unwrap();
     #[cfg(unix)]
     {
         let proposed = preview(backend, json!({}));
@@ -220,6 +278,9 @@ fn stale_requests(backend: &Backend, dir: &Path, accepted: &Value) {
     }
     for name in [
         "assets/private.txt",
+        "Notes.txt",
+        "scripts/level.rs",
+        ".blockloom/custom-setting.json",
         "plugins.json",
         "plugins.lock",
         "plugins.local.json",
@@ -454,6 +515,7 @@ fn reviewed_layouts_keep_the_source_and_admit_only_verified_copies() {
     let backend = Backend::start(AppHandle::new(|_| {}));
     let dir = project::default_projects_dir().join("Garden");
     let accepted = create(&backend, &dir);
+    interrupted_history(&backend, &dir, &accepted);
     stale_requests(&backend, &dir, &accepted);
     creator_edits(&backend, &dir, &accepted);
 }

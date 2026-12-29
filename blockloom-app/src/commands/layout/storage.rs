@@ -5,9 +5,10 @@ use blockloom_core::{
     layout::{self, Candidate, Record},
     project::{self, Project},
     resources::{INDEX_FILE, ResourceIndex},
+    script::ide,
     sync,
 };
-pub(crate) use history::recover;
+pub(crate) use history::{pending, recover};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -148,32 +149,8 @@ fn read(dir: &Path, name: &str, budget: &mut usize) -> Result<Vec<u8>, String> {
 }
 
 fn inventory(dir: &Path, expected: &Files) -> Result<(), String> {
-    // Other project inputs cannot be discarded or implicitly approved for copying.
-    for path in [
-        "plugins.json",
-        "plugins.lock",
-        "plugins.local.json",
-        "terrain",
-        ".blockloom/pipeline.json",
-        ".blockloom/imports.json",
-        ".blockloom/plugin-data",
-        ".blockloom/probes",
-    ] {
-        match dir.join(path).symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(format!(
-                    "Could not check {path} ({e}): check folder permissions"
-                ));
-            }
-            Ok(_) => {
-                return Err(format!(
-                    "Unchecked project data at {path}: keep this project and use a fresh layout"
-                ));
-            }
-        }
-    }
-    let mut pending = vec!["assets".to_string()];
+    // A sibling omits local tooling and caches. Never silently drop another project input.
+    let mut pending = vec![String::new()];
     while let Some(folder) = pending.pop() {
         let entries = fs::read_dir(dir.join(&folder)).map_err(|e| e.to_string())?;
         for entry in entries {
@@ -182,13 +159,53 @@ fn inventory(dir: &Path, expected: &Files) -> Result<(), String> {
             let name = name
                 .to_str()
                 .ok_or("Unrecognized asset: use UTF-8 filenames")?;
-            let relative = format!("{folder}/{name}");
+            let relative = if folder.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{folder}/{name}")
+            };
             let kind = entry.file_type().map_err(|e| e.to_string())?;
-            if kind.is_dir() && matches!(relative.as_str(), "assets/scenes" | "assets/prefabs") {
+            if kind.is_dir()
+                && matches!(
+                    relative.as_str(),
+                    ".blockloom" | "assets" | "assets/scenes" | "assets/prefabs"
+                )
+            {
                 pending.push(relative);
+            } else if kind.is_dir()
+                && matches!(
+                    relative.as_str(),
+                    ".git"
+                        | ".svn"
+                        | "target"
+                        | ".blockloom/ide"
+                        | ".blockloom/build"
+                        | ".blockloom/cooked"
+                        | ".blockloom/runtime"
+                        | ".blockloom/backups"
+                )
+            {
+                continue;
+            } else if kind.is_file()
+                && matches!(
+                    relative.as_str(),
+                    ".git"
+                        | "Cargo.lock"
+                        | ".blockloom/lock.json"
+                        | ".blockloom/revision.json"
+                        | ".blockloom/hub.json"
+                        | ".blockloom/focus.json"
+                )
+            {
+                continue;
+            } else if kind.is_file() && relative == ide::MANIFEST_FILE {
+                let mut limit = 64 * 1024;
+                if read(dir, &relative, &mut limit)? != ide::root_manifest(dir, &[]).as_bytes() {
+                    return Err("Edited Cargo.toml: keep this project and regenerate from an unmodified script manifest".into());
+                }
             } else if !kind.is_file() || !expected.contains_key(&relative) {
                 return Err(format!(
-                    "Unverified asset {relative}: keep this project and generate from a copy with only the layout kit"
+                    "Unchecked project data at {relative}: keep this project and generate from a copy with only the layout kit"
                 ));
             }
         }
