@@ -1,0 +1,52 @@
+--- a/src/dynamics/joint/generic_joint.rs
++++ b/src/dynamics/joint/generic_joint.rs
+@@ -306,4 +306,7 @@
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+     pub mapped_contact: Option<MappedContact>,
++    /// Use the ordinary inelastic contact law for a witnessed event-time manifold.
++    #[cfg_attr(feature = "serde-serialize", serde(default))]
++    pub event_time_contact: bool,
+     /// The joint’s frame, expressed in the first rigid-body’s local-space.
+     pub local_frame1: Pose,
+@@ -350,4 +353,5 @@
+             second_to_first: None,
+             mapped_contact: None,
++            event_time_contact: false,
+             local_frame1: Pose::IDENTITY,
+             local_frame2: Pose::IDENTITY,
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -212,4 +212,21 @@
+                 // Extrapolate the impact tangent back to the start of this substep.
+                 let gap = (second.translation - first.translation).dot(n) - angular * ahead;
++                if self.joint.event_time_contact {
++                    let softness = if self.body1 == u32::MAX || self.body2 == u32::MAX {
++                        &params.static_contact_softness
++                    } else {
++                        &params.contact_softness
++                    };
++                    let cap = contact.max_correction.min(params.max_corrective_velocity());
++                    row.rhs_wo_bias = gap.max(0.0) * params.inv_dt();
++                    row.rhs = row.rhs_wo_bias + (gap * softness.erp_inv_dt(params.dt)).clamp(-cap, 0.0);
++                    // Positive gaps are speculative. Only touching rows use compliant impulses.
++                    if gap <= 0.0 && row.inv_lhs > 0.0 {
++                        row.cfm_coeff = softness.cfm_coeff(params.dt);
++                        row.cfm_gain = row.cfm_coeff / row.inv_lhs;
++                        row.inv_lhs /= 1.0 + row.cfm_coeff;
++                    }
++                    continue;
++                }
+                 // Integrate up to impact before applying the rebound speed.
+                 if gap > 0.0 && gap + speed * params.dt > 0.0 {
+--- a/src/dynamics/solver/staged_island_solver/solve.rs
++++ b/src/dynamics/solver/staged_island_solver/solve.rs
+@@ -122,4 +122,9 @@
+                 for row in rows.iter_mut() {
+                     row.remove_bias_from_rhs();
++                    if joint.event_time_contact && joint.mapped_contact.is_some() {
++                        row.inv_lhs *= 1.0 + row.cfm_coeff;
++                        row.cfm_coeff = 0.0;
++                        row.cfm_gain = 0.0;
++                    }
+                 }
+             }

@@ -75,6 +75,9 @@ with both ordinary and positional playback. Also run the runtime's
   until their impact substep and rotates the lever arms to the predicted hit.
   Patch 0004 keeps the signed-axis fast path and pulls arbitrary proper
   rotations into the second owner's coordinates before computing mobility.
+  Patch 0005 uses the same contact stiffness and correction limits as
+  ordinary Rapier rows for the event-time pilot. Legacy rows retain their
+  original correction and restitution.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
   locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate

@@ -310,3 +310,130 @@ fn a_locked_normal_cannot_accelerate_the_owner_along_a_free_axis() {
         near(w.bodies[b].linvel(), Vector::ZERO);
     }
 }
+
+// Regenerate the real sphere/box witnesses as the target face turns.
+fn turning_face(link: Option<Pose>) -> Vec<[Vector; 5]> {
+    let mut w = world();
+    let params = &mut w.integration_parameters;
+    params.num_internal_pgs_iterations = 32;
+    params.num_internal_stabilization_iterations = 0;
+    params.contact_recycling = false;
+    params.contact_softness.natural_frequency = 1e6;
+    let frame = link.unwrap_or_default();
+    let tilt = Rotation::from_rotation_y(13_f32.to_radians());
+    let (a, ball) = w.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(tilt * Vector::new(-0.25, 0.2, 0.13))
+            .linvel(tilt * (2. * Vector::X)),
+        ColliderBuilder::ball(0.25).mass(1.).friction(0.),
+    );
+    let (b, cube) = w.insert(
+        RigidBodyBuilder::dynamic()
+            .pose(frame.inverse() * Pose::from_parts(tilt * (0.5 * Vector::X), tilt)),
+        ColliderBuilder::cuboid(0.5, 0.4, 0.3).mass(3.).friction(0.),
+    );
+    let mut handle = None;
+    let mut trace = Vec::new();
+    for _ in 0..12 {
+        if let Some(link) = link {
+            let first = *w.bodies[a].position();
+            let second = link * *w.bodies[b].position();
+            let hit = rapier3d::parry::query::contact(
+                &first,
+                w.colliders[ball].shape(),
+                &second,
+                w.colliders[cube].shape(),
+                0.001,
+            )
+            .unwrap()
+            .expect("sphere left the face");
+            let edge = *handle
+                .get_or_insert_with(|| row(&mut w, [a, b], link, hit.point1, hit.normal1, 0.));
+            let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+            data.event_time_contact = true;
+            let contact = data.mapped_contact.as_mut().unwrap();
+            contact.max_correction = 3.;
+            contact.normal = hit.normal1;
+            contact.points[0] = (
+                first.inverse_transform_point(hit.point1),
+                second.inverse_transform_point(hit.point2),
+                0.,
+            );
+        }
+        w.step();
+        let (sphere, target) = (&w.bodies[a], &w.bodies[b]);
+        let center = frame.transform_point(target.center_of_mass());
+        let axis = frame.rotation * (*target.rotation() * Vector::X);
+        let gap = (center - sphere.center_of_mass()).dot(axis) - 0.75;
+        assert!(gap.abs() < 0.001, "gap {gap}");
+        trace.push([
+            sphere.center_of_mass(),
+            center,
+            sphere.linvel(),
+            frame.rotation * target.linvel(),
+            frame.rotation * target.angvel(),
+        ]);
+    }
+    trace
+}
+
+#[test]
+fn event_time_correction_follows_the_unfolded_turning_face() {
+    let reference = turning_face(None);
+    let mapped = turning_face(Some(map(Rotation::from_scaled_axis(Vector::new(
+        -0.51, 0.78, 1.08,
+    )))));
+    for (tick, (actual, expected)) in mapped.into_iter().zip(reference).enumerate() {
+        for (i, (a, b)) in actual.into_iter().zip(expected).enumerate() {
+            let limit = if i < 2 { 0.001 } else { 0.01 };
+            assert!(a.distance(b) < limit, "tick {tick}, {a:?} vs {b:?}");
+        }
+    }
+}
+
+#[test]
+fn event_time_contact_softness_is_opt_in() {
+    let depth = 1. / 512.;
+    for event in [false, true] {
+        let mut w = world();
+        w.integration_parameters
+            .num_internal_stabilization_iterations = 0;
+        let frame = map(Rotation::IDENTITY);
+        let body = RigidBodyBuilder::dynamic().lock_rotations();
+        let ball = ColliderBuilder::ball(0.5);
+        let a = w
+            .insert(
+                body.clone()
+                    .translation(-0.5 * Vector::X)
+                    .linvel(2. * Vector::X),
+                ball.clone().mass(1.),
+            )
+            .0;
+        let b = w
+            .insert(
+                body.translation(frame.inverse_transform_point((0.5 - depth) * Vector::X)),
+                ball.mass(3.),
+            )
+            .0;
+        let edge = row(&mut w, [a, b], frame, Vector::ZERO, Vector::X, 0.);
+        let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+        assert!(!data.event_time_contact);
+        data.event_time_contact = event;
+        let contact = data.mapped_contact.as_mut().unwrap();
+        contact.max_correction = 3.;
+        contact.points[0].1 -= Vector::X * depth;
+        let dt = w.integration_parameters.dt;
+        let k = w.integration_parameters.contact_softness;
+        let speed = if event {
+            (2. + k.erp_inv_dt(dt) * depth) * k.cfm_factor(dt)
+        } else {
+            2. + 0.25 * depth / dt
+        };
+        w.step();
+        let impulse = -w.impulse_joints.get(edge).unwrap().impulses[0];
+        assert!(
+            (impulse - 0.75 * speed).abs() < EPS,
+            "load {impulse}, speed {speed}"
+        );
+    }
+}
