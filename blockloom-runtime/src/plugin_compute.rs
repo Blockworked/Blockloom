@@ -246,12 +246,8 @@ fn run(
     let engine = engine.as_mut().unwrap();
     let mut reports = Vec::new();
     if let Some(kernels) = kernels {
-        failed.remove("");
-        for message in engine.set_kernels(&kernels) {
-            reports.push(Report::Error {
-                plugin: String::new(),
-                message,
-            });
+        for (plugin, message) in engine.set_kernels_by_owner(&kernels) {
+            reports.push(Report::Error { plugin, message });
         }
     }
     if clear {
@@ -290,7 +286,6 @@ fn run(
                 && depth.as_ref().is_none_or(|depth| depth.allows(id))
                 && !copied.contains_key(id)
                 && !failed.contains(&binding.plugin)
-                && !failed.contains("")
         })
         .collect();
     pending.sort_unstable_by_key(|(_, binding)| binding.order);
@@ -527,6 +522,20 @@ mod tests {
         let mut app = rendered_app(false);
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::ThreeD);
+        // The other owner has an invalid declaration. Its failure must leave the triangle visible.
+        engine.plugins.kernels_serial = 1;
+        engine.plugins.loadout.kernels.push(LoadoutKernel {
+            plugin: "other".into(),
+            schema: blockloom_plugin_api::compute::KernelSchema {
+                name: "missing".into(),
+                file: "missing.wgsl".into(),
+                description: String::new(),
+                entry: "main".into(),
+                workgroup_size: [1, 1, 1],
+                bindings: vec![],
+            },
+            source: String::new(),
+        });
         let words = vec![
             2.0f32, 0., 0., 0., 0., 1., 1., 0., 0., 1., 3., 0., 0., 0., 0., 1., 1., 0., 0., 1., 2.,
             1., 0., 0., 0., 1., 1., 0., 0., 1.,
@@ -612,7 +621,14 @@ mod tests {
                 name: "triangle".into(),
                 visible: false,
             });
-        for _ in 0..8 {
+        app.update();
+        {
+            let link = app.world().resource::<ComputeLink>().0.lock().unwrap();
+            assert!(
+                matches!(link.reports.as_slice(), [Report::Error {plugin, ..}] if plugin == "other")
+            );
+        }
+        for _ in 1..8 {
             app.update();
         }
         assert!(

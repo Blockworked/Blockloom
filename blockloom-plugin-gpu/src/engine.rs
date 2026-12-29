@@ -139,6 +139,14 @@ impl ComputeEngine {
     /// Cancels work for changed owners before replacing their kernels.
     /// A kernel that fails the check is left out and reported.
     pub fn set_kernels(&mut self, kernels: &[LoadoutKernel]) -> Vec<String> {
+        self.set_kernels_by_owner(kernels)
+            .into_iter()
+            .map(|(plugin, message)| format!("{plugin}: {message}"))
+            .collect()
+    }
+
+    /// Keep each load failure with the mesh and report generation it affects.
+    pub fn set_kernels_by_owner(&mut self, kernels: &[LoadoutKernel]) -> Vec<(String, String)> {
         for owner in changed_kernel_owners(&self.definitions, kernels) {
             self.drop_plugin(&owner);
         }
@@ -151,7 +159,7 @@ impl ComputeEngine {
                 Ok(kernel) => {
                     next.insert(key, kernel);
                 }
-                Err(e) => errors.push(format!("{}: {e}", loaded.plugin)),
+                Err(e) => errors.push((loaded.plugin.clone(), e)),
             }
         }
         self.kernels = next;
