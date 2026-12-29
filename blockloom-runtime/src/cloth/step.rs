@@ -1,5 +1,6 @@
 //! Pin targets, contact admission and particle samples share the rigid event clock.
 use super::*;
+use crate::doorways3::Doorways3;
 use bevy::platform::collections::HashSet;
 use bevy_rapier3d::rapier::{
     dynamics::SoftBodyHandle,
@@ -33,6 +34,7 @@ impl Admission {
 struct Sheet {
     handle: SoftBodyHandle,
     collider: ColliderHandle,
+    route: Option<portal::Route>,
     owner: Entity,
     generation: u64,
     report: Measurement,
@@ -64,6 +66,13 @@ impl Tick {
             let surface = world.get::<Surface>(b.owner).ok_or(LOST)?;
             let spec = &surface.spec;
             let sb = &bodies.soft_bodies[handle];
+            let route = b
+                .portal
+                .map(|p| {
+                    p.resolve(world.resource::<Doorways3>(), shapes, sb)
+                        .ok_or(LOST)
+                })
+                .transpose()?;
             let generation = entity.to_bits();
             if !sb.is_enabled()
                 || surface.generation != Some(generation)
@@ -103,6 +112,7 @@ impl Tick {
                 }
             }
             sheets.push(Sheet {
+                route,
                 ignored,
                 initial: surface.frame.is_none(),
                 owner: b.owner,
@@ -130,14 +140,33 @@ impl Tick {
         }
     }
 
-    pub(crate) fn drive(&self, bodies: &mut Bodies, fraction: f32) {
+    pub(crate) fn drive(&self, bodies: &mut Bodies, fraction: f32, clock: f64, gravity: Vec3) {
         for sheet in &self.sheets {
             let sb = &mut bodies.soft_bodies[sheet.handle];
             for &(i, end) in &sheet.pins {
                 sb.set_particle_kinematic_target(i, sheet.start[i].lerp(end, fraction));
             }
             sb.reset_forces(false);
-            if sheet.acceleration != Vec3::ZERO {
+            if let Some(route) = sheet.route {
+                let frame = route.frame(clock);
+                let ok = sb.set_mesh_frame(route.image, Some(frame));
+                debug_assert!(ok);
+                let link = route.binding;
+                let lip = link.rest.sample(link.motion, clock).door.openings[link.side as usize];
+                let other =
+                    frame.pose.rotation.inverse() * (sheet.acceleration + gravity) - gravity;
+                if sheet.acceleration != Vec3::ZERO || other != Vec3::ZERO {
+                    for i in 0..sb.num_particles() {
+                        let p = &sb.particles()[i];
+                        let a = if lip.depth(p.position().to_array().into()) > 0. {
+                            other
+                        } else {
+                            sheet.acceleration
+                        };
+                        sb.add_particle_force(i, a * p.mass(), false);
+                    }
+                }
+            } else if sheet.acceleration != Vec3::ZERO {
                 for i in 0..sb.num_particles() {
                     sb.add_particle_force(i, sheet.acceleration * sb.particles()[i].mass(), false);
                 }
@@ -151,21 +180,28 @@ impl Tick {
             return;
         }
         let mut admission = Admission::default();
+        let doors = world.resource::<Doorways3>();
         for sheet in &self.sheets {
             let start: Vec<_> = bodies.soft_bodies[sheet.handle]
                 .particle_positions()
                 .collect();
             let bounds = Envelope::new(&start, &start, sheet.margin);
             admission.active.insert(sheet.collider);
-            for (h, obstacle) in sheet.obstacles(bodies, shapes) {
+            if let Some(route) = sheet.route {
+                admission.active.insert(route.image);
+            }
+            for (h, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let at = obstacle_pose(obstacle, bodies);
+                let at = side.map_or(at, |r| r.lift(doors.elapsed, at));
                 if bounds.overlaps(obstacle, at, at)
                     && matches!(
                         sheet.inspect(&start, &start, obstacle, at, at),
                         sweep::Outcome::Touching
                     )
                 {
-                    admission.touching.insert((sheet.collider, h));
+                    admission
+                        .touching
+                        .insert((side.map_or(sheet.collider, |r| r.image), h));
                 }
             }
         }
@@ -177,6 +213,9 @@ impl Tick {
         bodies: &Bodies,
         shapes: &Shapes,
         solved: &Bodies,
+        doors: &Doorways3,
+        dt: f32,
+        gravity: Vec3,
     ) -> Result<Option<f32>> {
         let mut fraction = 1_f32;
         for sheet in &self.sheets {
@@ -192,9 +231,47 @@ impl Tick {
                 return Err(BAD_STATE);
             }
             let bounds = Envelope::new(&start, &next, sheet.margin);
-            for (_, obstacle) in sheet.obstacles(bodies, shapes) {
+            if let Some(route) = sheet.route {
+                let binding = route.binding;
+                // A static isometry preserving acceleration changes no particle equation.
+                // Keep the full rim sweep even when no time split is necessary.
+                let force = sheet.acceleration + gravity;
+                let split_particles = binding.motion.is_some()
+                    || !(route.frame(doors.elapsed).pose.rotation * force).abs_diff_eq(force, 1e-6);
+                match aperture::inspect(
+                    &start,
+                    &next,
+                    &sheet.faces,
+                    sheet.margin,
+                    binding.rest,
+                    binding.motion,
+                    binding.side,
+                    doors.elapsed,
+                    dt,
+                    split_particles,
+                ) {
+                    aperture::Outcome::Clear => {}
+                    aperture::Outcome::Blocked(f) => {
+                        if f * dt <= 1e-6 {
+                            return Err(
+                                "Cloth at the portal rim: widen the opening or change the pin path",
+                            );
+                        }
+                        fraction = fraction.min(f * 0.99);
+                    }
+                    aperture::Outcome::Cross(f) => {
+                        if f < 1. - 2e-6 && f * dt > 1e-7 {
+                            fraction = fraction.min(f);
+                        }
+                    }
+                    aperture::Outcome::Refine(f) => fraction = fraction.min(f),
+                }
+            }
+            for (_, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let from = obstacle_pose(obstacle, bodies);
                 let to = obstacle_pose(obstacle, solved);
+                let from = side.map_or(from, |r| r.lift(doors.elapsed, from));
+                let to = side.map_or(to, |r| r.lift(doors.elapsed + f64::from(dt), to));
                 if !bounds.overlaps(obstacle, from, to) {
                     continue;
                 }
@@ -275,7 +352,10 @@ impl Tick {
             let sb = &bodies.soft_bodies[sheet.handle];
             let report = &mut sheet.report;
             report.segments += 1;
-            for pair in simulation.narrow_phase.contact_pairs_with(sheet.collider) {
+            for pair in sb
+                .meshes()
+                .flat_map(|m| simulation.narrow_phase.contact_pairs_with(m.collider()))
+            {
                 let impulse = pair.total_impulse_magnitude();
                 if impulse > 0. {
                     report.first_contact.get_or_insert(elapsed);
@@ -324,7 +404,7 @@ impl Tick {
                     current,
                     previous: sheet.start,
                     revision: sheet.revision,
-                    side: None,
+                    side: sheet.route.map(|r| r.binding.side),
                     generation: sheet.generation,
                 }));
             }
@@ -341,20 +421,31 @@ fn obstacle_pose(c: &Collider, set: &Bodies) -> Pose {
 impl Sheet {
     fn obstacles<'a>(
         &self,
+        doors: &'a Doorways3,
         bodies: &'a Bodies,
         shapes: &'a Shapes,
-    ) -> impl Iterator<Item = (ColliderHandle, &'a Collider)> {
+    ) -> impl Iterator<Item = (ColliderHandle, &'a Collider, Option<portal::Route>)> {
         let own = &shapes.colliders[self.collider];
-        shapes.colliders.iter().filter(move |(h, co)| {
-            !self.ignored.contains(h)
-                && co.is_enabled()
-                && !co.is_sensor()
-                && own.collision_groups().test(co.collision_groups())
-                && own.solver_groups().test(co.solver_groups())
-                && co
-                    .parent()
-                    .is_none_or(|h| !bodies.bodies[h].is_soft_frame())
-        })
+        shapes
+            .colliders
+            .iter()
+            .filter(move |(h, co)| {
+                !self.ignored.contains(h)
+                    && co.is_enabled()
+                    && !co.is_sensor()
+                    && own.collision_groups().test(co.collision_groups())
+                    && own.solver_groups().test(co.solver_groups())
+                    && co
+                        .parent()
+                        .is_none_or(|h| !bodies.bodies[h].is_soft_frame())
+            })
+            .filter_map(move |(h, co)| {
+                let side = match self.route {
+                    Some(route) => route.owns(doors, co, bodies)?.then_some(route),
+                    None => None,
+                };
+                Some((h, co, side))
+            })
     }
 
     fn inspect(

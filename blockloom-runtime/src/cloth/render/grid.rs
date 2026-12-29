@@ -33,12 +33,17 @@ pub(super) fn unchanged(mesh: &Mesh, points: &[Vec3]) -> bool {
         .eq(points.iter().map(|p| p.to_array()))
 }
 
-pub(super) fn deform(mesh: &mut Mesh, sheet: &Sheet, [_, rows]: [u32; 2], scratch: &mut Scratch) {
+pub(super) fn deform(
+    mesh: &mut Mesh,
+    triangles: &[[u32; 3]],
+    [_, rows]: [u32; 2],
+    scratch: &mut Scratch,
+) {
     let points = &scratch.points;
     let normals = &mut scratch.normals;
     normals.clear();
     normals.resize(points.len(), Vec3::ZERO);
-    for &tri in &sheet.triangles {
+    for &tri in triangles {
         let [a, b, c] = tri.map(|id| points[id as usize]);
         let area = (b - a).cross(c - a);
         for id in tri {

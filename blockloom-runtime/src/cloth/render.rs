@@ -1,15 +1,18 @@
-//! One mutable drawing per curtain. The actor and Rapier never own its mesh.
+//! Each curtain owns its mutable drawings, separate from the actor and Rapier.
 mod fabric;
 mod grid;
+mod split;
 #[cfg(test)]
 mod tests;
 
 use super::Surface;
+use crate::doorways3::camera::RoomViews;
 use crate::engine::Engine;
 use crate::physics_install::PoseSmoothing;
 use bevy::camera::primitives::MeshAabb;
 use bevy::prelude::*;
 use blockloom_core::physics::Interpolation;
+use split::{Chart, FragmentOf, Other};
 
 // Share lifetime with the actor without inheriting its transform a second time.
 #[derive(Component)]
@@ -24,6 +27,8 @@ pub(crate) struct Drawings(Vec<Entity>);
 pub(crate) struct Sheet {
     revision: u64,
     triangles: Vec<[u32; 3]>,
+    lattice: Option<Box<Mesh>>,
+    chart: Option<Chart>,
 }
 
 #[derive(Default)]
@@ -45,8 +50,7 @@ fn sample(
     let count = (cols * rows) as usize;
     points.clear();
     if let Some(frame) = &surface.frame {
-        if frame.side.is_some()
-            || Some(frame.generation) != surface.generation
+        if Some(frame.generation) != surface.generation
             || frame.revision != revision
             || frame.current.len() != count
             || frame.previous.len() != count
@@ -84,7 +88,17 @@ pub(crate) fn draw(
         &InheritedVisibility,
         Option<&Drawings>,
     )>,
-    drawings: Query<(Entity, &DrawFor, &Sheet, &Mesh3d, &InheritedVisibility)>,
+    mut drawings: Query<(
+        Entity,
+        &DrawFor,
+        &mut Sheet,
+        &Mesh3d,
+        &MeshMaterial3d<StandardMaterial>,
+        &InheritedVisibility,
+        Option<&Other>,
+    )>,
+    fragments: Query<&Mesh3d, With<FragmentOf>>,
+    views: Option<Res<RoomViews>>,
     smoothing: Query<&PoseSmoothing>,
 ) {
     // Removing the component also retires the mesh when the actor itself survives.
@@ -101,7 +115,7 @@ pub(crate) fn draw(
             .and_then(|&id| drawings.get(id).ok());
         let spec = &surface.spec;
         let revision = spec.revision();
-        let reuse = old.filter(|(_, _, sheet, handle, _)| {
+        let reuse = old.filter(|(_, _, sheet, handle, ..)| {
             sheet.revision == revision && meshes.contains(&handle.0)
         });
         if reuse.is_none() {
@@ -112,16 +126,25 @@ pub(crate) fn draw(
                 continue;
             }
         }
-        if !visible.get() {
-            if let Some((entity, _, _, _, was)) = reuse
-                && was.get()
+        if let Some((entity, _, _, _, _, was, other)) = reuse
+            && was.get() != visible.get()
+        {
+            let v = if visible.get() {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+            for draw in [Some(entity), other.map(Other::entity)]
+                .into_iter()
+                .flatten()
             {
-                commands
-                    .entity(entity)
-                    .insert((Visibility::Hidden, InheritedVisibility::HIDDEN));
+                commands.entity(draw).insert((v, *visible));
             }
+        }
+        if !visible.get() {
             continue;
         }
+        let chart = Chart::read(surface, views.as_deref());
         // Use the pin actor's display time so a moving rod and its loops stay together.
         let mode = engine
             .entities
@@ -129,6 +152,8 @@ pub(crate) fn draw(
             .and_then(|&e| smoothing.get(e).ok());
         let alpha = match mode.map(|m| m.0) {
             _ if !engine.running || engine.paused => 1.,
+            _ if chart.is_some() && views.as_ref().is_some_and(|v| v.history.held()) => 1.,
+            _ if chart.is_some() => overstep.clamp(0., 1.),
             Some(Interpolation::None) => 1.,
             Some(Interpolation::Extrapolate) => 1. + overstep,
             _ => overstep,
@@ -139,39 +164,79 @@ pub(crate) fn draw(
             }
             continue;
         }
-        if let Some((entity, _, sheet, handle, was)) = reuse {
-            if !was.get() {
-                commands
-                    .entity(entity)
-                    .insert((Visibility::Visible, InheritedVisibility::VISIBLE));
+        if let Some(chart) = chart {
+            // Subtract the opening centre first to preserve small folds between distant rooms.
+            let origin = chart.origin();
+            for p in &mut scratch.points {
+                *p -= origin;
             }
-            // A sleeping sheet must not upload another copy on every redraw.
-            if grid::unchanged(meshes.get(&handle.0).unwrap(), &scratch.points) {
+        }
+        if let Some((entity, _, sheet, handle, _, _, other)) = reuse {
+            let intact = match (sheet.lattice.is_some(), other) {
+                (false, None) => true,
+                (true, Some(part)) => fragments
+                    .get(part.entity())
+                    .is_ok_and(|m| meshes.contains(&m.0)),
+                _ => false,
+            };
+            let grid = sheet
+                .lattice
+                .as_deref()
+                .unwrap_or_else(|| meshes.get(&handle.0).unwrap());
+            if intact && chart == sheet.chart && grid::unchanged(grid, &scratch.points) {
                 continue;
             }
+            let (_, _, mut sheet, handle, material, _, other) = drawings.get_mut(entity).unwrap();
             let mesh = meshes.get_mut(&handle.0).unwrap().into_inner();
-            grid::deform(mesh, sheet, spec.grid, scratch);
-            commands.entity(entity).insert(mesh.get_aabb().unwrap());
+            let (pose, part) = sheet.stage(mesh, spec.grid, scratch, chart);
+            commands.entity(entity).insert((
+                mesh.get_aabb().unwrap(),
+                pose,
+                GlobalTransform::from(pose),
+            ));
+            split::publish(
+                &mut commands,
+                &mut meshes,
+                &fragments,
+                entity,
+                other,
+                material,
+                part,
+            );
         } else {
-            let sheet = Sheet {
+            let mut sheet = Sheet {
                 revision,
                 triangles: spec.triangles(),
+                lattice: None,
+                chart: None,
             };
             let mut mesh = grid::mesh(&sheet, spec.grid);
-            grid::deform(&mut mesh, &sheet, spec.grid, scratch);
-            let material = fabric::material(spec, &mut images, &mut scratch.patterns);
-            commands.spawn((
-                Name::new("Cloth surface"),
-                DrawFor(actor),
-                sheet,
-                mesh.get_aabb().unwrap(),
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(materials.add(material)),
-                Transform::IDENTITY,
-                GlobalTransform::IDENTITY,
-                Visibility::Visible,
-                InheritedVisibility::VISIBLE,
-            ));
+            let (pose, part) = sheet.stage(&mut mesh, spec.grid, scratch, chart);
+            let fabric = fabric::material(spec, &mut images, &mut scratch.patterns);
+            let material = MeshMaterial3d(materials.add(fabric));
+            let primary = commands
+                .spawn((
+                    Name::new("Cloth surface"),
+                    DrawFor(actor),
+                    sheet,
+                    mesh.get_aabb().unwrap(),
+                    Mesh3d(meshes.add(mesh)),
+                    material.clone(),
+                    pose,
+                    GlobalTransform::from(pose),
+                    Visibility::Visible,
+                    InheritedVisibility::VISIBLE,
+                ))
+                .id();
+            split::publish(
+                &mut commands,
+                &mut meshes,
+                &fragments,
+                primary,
+                None,
+                &material,
+                part,
+            );
         }
     }
 }

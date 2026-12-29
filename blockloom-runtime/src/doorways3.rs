@@ -530,6 +530,7 @@ pub fn sync(
         ),
         (
             Without<DoorProxy>,
+            Without<rp::DeformableCollider>,
             Without<rp::ColliderDisabled>,
             Without<rp::RigidBodyDisabled>,
         ),

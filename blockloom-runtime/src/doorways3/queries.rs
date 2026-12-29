@@ -82,7 +82,8 @@ impl RoomLinks {
                     };
                     let body = &context.rigidbody_set.bodies[parent];
                     let point = hit.point.to_array().into();
-                    if !body.is_dynamic()
+                    if body.is_soft_frame()
+                        || !body.is_dynamic()
                         || !link.contains(side.other(), body.translation())
                         || opening.depth(point) <= PLANE_EPSILON
                         || !opening.overlaps(point, Default::default())
@@ -111,6 +112,14 @@ impl RoomLinks {
             .shape()
             .project_point(collider.position(), origin, true);
         self.local_anchor(origin, nearest.point)
+    }
+
+    pub(crate) fn behind_chart(&self, origin: Vec3, side: Side) -> bool {
+        self.links.iter().any(|link| {
+            let opening = link.door.openings[side as usize];
+            !link.contains(side.other(), origin)
+                && !opening.keep_anchor(false, origin.to_array().into())
+        })
     }
 
     // The part past the wall now occupies the other room.
@@ -173,10 +182,13 @@ impl RoomLinks {
                 );
                 for (handle, collider) in world.intersect_aabb_conservative(area) {
                     let body = collider.parent().map(|h| &world.bodies[h]);
-                    let overhang = body.is_some_and(|b| b.is_dynamic());
+                    // A sheet already has a direct binding in each room.
+                    let overhang = body.is_some_and(|b| b.is_dynamic() && !b.is_soft_frame());
                     if (!cross_plane && !overhang)
                         || body.is_some_and(|b| {
-                            b.is_dynamic() && !link.contains(side.other(), b.translation())
+                            b.is_dynamic()
+                                && !b.is_soft_frame()
+                                && !link.contains(side.other(), b.translation())
                         })
                     {
                         continue;

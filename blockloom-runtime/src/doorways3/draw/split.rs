@@ -125,6 +125,16 @@ pub(super) fn split(
     opening: Opening3,
     canonical: Option<Side>,
 ) -> Option<(Option<Mesh>, Mesh)> {
+    split_with_flush(mesh, pose, opening, canonical, true)
+}
+
+pub(super) fn split_with_flush(
+    mesh: &Mesh,
+    pose: &Transform,
+    opening: Opening3,
+    canonical: Option<Side>,
+    keep_flush: bool,
+) -> Option<(Option<Mesh>, Mesh)> {
     let (
         VertexAttributeValues::Float32x3(points),
         VertexAttributeValues::Float32x3(normals),
@@ -154,7 +164,7 @@ pub(super) fn split(
         let n = Vec3::from(axis);
         (pose.rotation.inverse() * n * pose.scale).extend(inset + n.dot(delta))
     };
-    // Keep jamb overhang and flush faces in A even when the solver owner changes to B.
+    // Keep jamb overhang in the canonical chart even when a rigid owner changes rooms.
     let reversed = canonical == Some(Side::B);
     let sign = if reversed { -1. } else { 1. };
     let epsilon = if canonical.is_some() {
@@ -185,7 +195,14 @@ pub(super) fn split(
             tangent: tangents.map_or(Vec4::ZERO, |t| t[i].into()),
         }));
         for (i, plane) in planes.into_iter().enumerate() {
-            partition(&polygon, plane, i == 0, epsilon, &mut inside, &mut outside);
+            partition(
+                &polygon,
+                plane,
+                i == 0 && keep_flush,
+                epsilon,
+                &mut inside,
+                &mut outside,
+            );
             near.polygon(&outside);
             std::mem::swap(&mut polygon, &mut inside);
             if polygon.len() < 3 {

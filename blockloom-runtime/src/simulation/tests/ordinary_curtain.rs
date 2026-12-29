@@ -1,5 +1,7 @@
 //! The shipped game VM, authored actors and the same fixed schedules as Play.
 mod cost;
+mod ribbon_lab;
+mod unfolded;
 use super::*;
 use crate::cloth::Surface;
 use crate::doorways3::Doorways3;
@@ -570,4 +572,23 @@ fn prescribed_pin_is_never_dragged_through_a_wall() {
         .expect("impossible hard pin must stop");
     assert!(reason.contains("trapped"), "{reason}");
     assert!(frame(&app, "cloth").current[0].z < 0.04);
+}
+
+#[test]
+fn unsupported_contact_shape_refuses_the_trial_without_mutating_state() {
+    let mut app = play(one(default()));
+    app.world_mut().spawn((
+        rp::Collider::cone(0.2, 0.2),
+        Transform::from_xyz(0., -0.5, 0.),
+    ));
+    app.update();
+    assert!(
+        app.world()
+            .resource::<Doorways3>()
+            .stopped
+            .is_some_and(|s| s.contains("Unsupported cloth contact"))
+    );
+    let f = frame(&app, "cloth");
+    assert_eq!(f.current, f.previous);
+    assert_eq!(measurement(&app).segments, 0);
 }

@@ -1,4 +1,6 @@
 //! The actor owns the recipe. Rapier owns the particles and the collision mesh.
+mod aperture;
+mod portal;
 pub(crate) mod render;
 mod step;
 mod sweep;
@@ -11,6 +13,7 @@ use blockloom_core::physics::ColliderId;
 use blockloom_core::physics::cloth::DeformableSurface;
 use blockloom_core::physics::doorway::Side;
 use blockloom_core::project::Actor;
+pub(crate) use portal::Chart;
 use std::sync::Arc;
 pub(crate) use step::{Admission, Tick};
 
@@ -96,6 +99,7 @@ pub(crate) struct SolvedBy(Vec<Entity>);
 
 #[derive(Component)]
 pub(crate) struct Body {
+    portal: Option<portal::Binding>,
     owner: Entity,
     target: Option<Entity>,
     anchors: Vec<(u32, Vec3)>,
@@ -170,6 +174,7 @@ fn invalidate(actor: &str, surface: &mut Surface, reason: &str) {
 pub(crate) fn bind(
     mut commands: Commands,
     engine: NonSend<Engine>,
+    doors: Res<crate::doorways3::Doorways3>,
     mut surfaces: Query<(Entity, &ActorId, &mut Surface, Option<&SolvedBy>)>,
     bodies: Query<&Body>,
     targets: Query<(&Transform, Option<&rp::RigidBody>)>,
@@ -233,33 +238,50 @@ pub(crate) fn bind(
                 (i, local.map_or(p, |m| m.transform_point3(p)))
             })
             .collect();
-        let mut entity = commands.spawn((
-            SheetOf(owner),
-            surface.start,
-            build(spec, dynamic),
-            Body {
-                owner,
-                target,
-                anchors,
-                dynamic,
-                revision: spec.revision(),
-                faces: spec.triangles(),
-            },
-            rp::ActiveEvents::COLLISION_EVENTS | rp::ActiveEvents::CONTACT_FORCE_EVENTS,
-            rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
-            rp::CollisionGroups::new(
-                rp::Group::from_bits_retain(1 << spec.layer),
-                rp::Group::from_bits_retain(spec.mask),
-            ),
-            PlannedCollider {
-                id: ColliderId::from(format!("{}#cloth", id.0).as_str()),
-                actor: id.0.clone(),
-                body: Some(id.0.clone()),
-                filter: spec.filter(),
-                trigger: false,
-                queryable: true,
-            },
-        ));
+        let collider = || {
+            (
+                rp::ActiveEvents::COLLISION_EVENTS | rp::ActiveEvents::CONTACT_FORCE_EVENTS,
+                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+                rp::CollisionGroups::new(
+                    rp::Group::from_bits_retain(1 << spec.layer),
+                    rp::Group::from_bits_retain(spec.mask),
+                ),
+                PlannedCollider {
+                    id: ColliderId::from(format!("{}#cloth", id.0).as_str()),
+                    actor: id.0.clone(),
+                    body: Some(id.0.clone()),
+                    filter: spec.filter(),
+                    trigger: false,
+                    queryable: true,
+                },
+            )
+        };
+        let root = commands
+            .spawn((
+                SheetOf(owner),
+                surface.start,
+                build(spec, dynamic),
+                collider(),
+            ))
+            .id();
+        let portal = doors
+            .continuous(surface.start.translation)
+            .map(|(door, side)| {
+                let binding =
+                    portal::Binding::new(&mut commands, &doors, root, &surface, side, door);
+                commands.entity(binding.image).insert(collider());
+                binding
+            });
+        let mut entity = commands.entity(root);
+        entity.insert(Body {
+            owner,
+            target,
+            anchors,
+            dynamic,
+            portal,
+            revision: spec.revision(),
+            faces: spec.triangles(),
+        });
         if dynamic && let Some(body) = target {
             entity.insert(rp::SoftBodyAttachments(
                 spec.pins

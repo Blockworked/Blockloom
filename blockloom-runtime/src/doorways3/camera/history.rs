@@ -145,6 +145,10 @@ fn append(turns: &mut EntityHashMap<Frame3>, entity: Entity, next: Frame3) {
 }
 
 impl History {
+    pub(crate) fn held(&self) -> bool {
+        self.interval.is_some_and(|i| i.start >= i.end)
+    }
+
     // All poses and both apertures must share the same instant on moving links.
     pub(crate) fn sample_clock(&mut self, alpha: f32, frozen: bool) -> Option<Interpolation> {
         self.display_time = 0.;
@@ -322,11 +326,14 @@ mod tests {
             Some(Interpolation::Interpolate)
         );
         assert_eq!(history.display_time, 1.40625);
+        assert!(!history.held());
         assert_eq!(history.sample_clock(0.5, true), Some(Interpolation::None));
         assert_eq!(history.display_time, 1.5);
         assert_eq!(history.sample_clock(0.75, false), Some(Interpolation::None));
         assert_eq!(history.display_time, 1.5);
+        assert!(history.held());
         history.interval = None;
+        assert!(!history.held());
         assert_eq!(history.sample_clock(0.75, false), None);
         assert_eq!(history.display_time, 0.);
     }

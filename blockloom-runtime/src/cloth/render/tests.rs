@@ -361,3 +361,5 @@ fn late_samples_cannot_restore_a_retired_sheet_or_replace_a_newer_binding() {
     app.update();
     assert!(app.world().get_entity(original).is_err());
 }
+
+mod portal;

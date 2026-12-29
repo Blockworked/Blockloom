@@ -1,0 +1,310 @@
+//! Certify the one material mesh against its canonical mouth before accepting a trial.
+mod rim;
+#[cfg(test)]
+mod tests;
+
+use bevy::math::{DMat3, DQuat, DVec2, DVec3, Vec3};
+use blockloom_core::{
+    physics::{
+        doorway::{PLANE_EPSILON, Side},
+        doorway3::Doorway3,
+    },
+    tilemap::PortalMotion,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Outcome {
+    Clear,
+    Cross(f32),
+    Blocked(f32),
+    /// A shorter trial must be checked again.
+    Refine(f32),
+}
+
+const BAND: f64 = PLANE_EPSILON as f64;
+const BUDGET: usize = 192;
+
+struct Mouth {
+    origin: DVec3,
+    basis: DMat3,
+    half: DVec2,
+    linear: DVec3,
+    angular: DVec3,
+    profile: Option<PortalMotion>,
+    time: f64,
+    dt: f64,
+    initial: f64,
+    speed: f64,
+    acceleration: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    shift: DVec3,
+    inverse: DQuat,
+    rate: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    start: DVec3,
+    step: DVec3,
+    end: DVec3,
+    travel: f64,
+    bend: f64,
+}
+
+impl Node {
+    fn at(self, frame: Sample, t: f64) -> DVec3 {
+        frame.inverse * (self.start + t * self.step - frame.shift)
+    }
+}
+
+impl Mouth {
+    fn new(
+        rest: Doorway3,
+        motion: Option<PortalMotion>,
+        side: Side,
+        time: f64,
+        dt: f64,
+    ) -> Option<Self> {
+        if !time.is_finite()
+            || !dt.is_finite()
+            || dt < 0.
+            || motion.is_some_and(|m| !m.period.is_finite() || m.period <= 0.)
+        {
+            return None;
+        }
+        let lip = rest.sample(motion, time).door.openings[side as usize];
+        let [origin, x, y, z] = [lip.centre, lip.right, lip.up, lip.normal]
+            .map(|v| DVec3::from_array(v.to_array().map(f64::from)));
+        let half = DVec2::from_array(lip.half.to_array().map(f64::from));
+        if !origin.is_finite()
+            || !half.is_finite()
+            || half.min_element() <= 0.
+            || ![x, y, z].iter().all(|v| v.is_normalized())
+            || x.cross(y).distance(z) > 1e-5
+            || x.dot(y).abs() > 1e-5
+        {
+            return None;
+        }
+        let normal = z.normalize();
+        let right = y.cross(normal).normalize();
+        let basis = DMat3::from_cols(right, normal.cross(right), normal).transpose();
+        let mut mouth = Self {
+            origin,
+            basis,
+            half,
+            linear: DVec3::ZERO,
+            angular: DVec3::ZERO,
+            profile: motion,
+            time,
+            dt,
+            initial: 0.,
+            speed: 0.,
+            acceleration: 0.,
+        };
+        if let Some(m) = motion {
+            mouth.linear = basis * DVec3::from_array(m.linear(side).to_array().map(f64::from));
+            mouth.angular = -(basis * DVec3::from_array(m.angular(side).to_array().map(f64::from)));
+            if !mouth.linear.is_finite() || !mouth.angular.is_finite() {
+                return None;
+            }
+            let segment = m.segment(time);
+            mouth.initial = segment.displacement;
+            // The shuttle rate is continuous even across acceleration changes.
+            mouth.speed = dt;
+            mouth.acceleration = dt
+                * dt
+                * if dt <= segment.duration {
+                    segment.acceleration.abs()
+                } else {
+                    8. / f64::from(m.period)
+                };
+        }
+        Some(mouth)
+    }
+
+    fn sample(&self, t: f64) -> Sample {
+        let (offset, rate) = self.profile.map_or((0., 0.), |motion| {
+            let now = motion.segment(self.time + t * self.dt);
+            (now.displacement - self.initial, self.dt * now.rate)
+        });
+        Sample {
+            shift: self.linear * offset,
+            inverse: DQuat::from_scaled_axis(self.angular * offset),
+            rate,
+        }
+    }
+
+    fn node(&self, start: Vec3, end: Vec3, finish: Sample) -> Node {
+        let step = self.basis * (end.as_dvec3() - start.as_dvec3());
+        let start = self.basis * (start.as_dvec3() - self.origin);
+        let travel = step.length() + self.speed * self.linear.length();
+        let distance = start.length() + travel;
+        let spin = self.angular.length();
+        let w = spin * self.speed;
+        Node {
+            start,
+            step,
+            end: finish.inverse * (start + step - finish.shift),
+            travel: travel + w * distance,
+            bend: 2. * w * travel + (self.acceleration * spin + w * w) * distance,
+        }
+    }
+
+    // Project the second derivative onto a fixed direction in the moving lip frame.
+    fn curvature(&self, bend: f64, direction: DVec3) -> f64 {
+        if self.angular == DVec3::ZERO {
+            return self.acceleration * self.linear.dot(direction).abs();
+        }
+        let axis = self.angular.normalize();
+        let radial = axis.cross(direction).length();
+        let shift = (self.linear.dot(axis) * axis.dot(direction)).abs()
+            + self.linear.cross(axis).length() * radial;
+        self.acceleration * shift + bend * radial
+    }
+
+    fn depth_rate(&self, p: Node, t: f64) -> f64 {
+        let frame = self.sample(t);
+        let x = p.start + p.step * t - frame.shift;
+        let relative = p.step + frame.rate * (self.angular.cross(x) - self.linear);
+        (frame.inverse * relative).z
+    }
+
+    // A particle already in the seam band must leave it before another split can fire.
+    fn crossing(&self, p: Node) -> Result<Option<f64>, ()> {
+        let bend = self.curvature(p.bend, DVec3::Z);
+        if bend == 0. {
+            let a = p.start.z;
+            let b = p.end.z;
+            return Ok((a.abs() > BAND && a * b <= 0.).then(|| a / (a - b)));
+        }
+        let noise = 128. * f64::EPSILON * (1. + p.start.length() + p.travel);
+        let mut sign = 0.;
+        let mut later = [(0., 0.); 48];
+        let mut count = 0;
+        let mut a = (0., p.start.z);
+        let mut b = (1., p.end.z);
+        for _ in 0..BUDGET {
+            if sign == 0. && a.1.abs() > BAND {
+                sign = a.1.signum();
+            }
+            let width = b.0 - a.0;
+            let pad = bend * width * width / 8.;
+            let change = (b.1 - a.1).abs();
+            let skip = if sign == 0. {
+                a.1.abs().max(b.1.abs()) + pad <= BAND
+            } else {
+                (a.1 * sign).min(b.1 * sign) > pad + noise
+            };
+            if !skip {
+                // A derivative differs from the chord slope by at most bend * width / 2.
+                if change > 4. * pad || change + pad <= noise {
+                    if sign != 0.
+                        && (b.1 * sign < -noise
+                            || (b.1.abs() <= noise
+                                && sign * self.depth_rate(p, b.0) < -(2. * bend * noise).sqrt()))
+                    {
+                        let (mut lo, mut hi) = (a.0, b.0);
+                        for _ in 0..48 {
+                            let mid = 0.5 * (lo + hi);
+                            if p.at(self.sample(mid), mid).z * sign > 0. {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        return Ok(Some(hi));
+                    }
+                } else {
+                    let mid = 0.5 * (a.0 + b.0);
+                    if count == later.len() || mid == a.0 || mid == b.0 {
+                        return Err(());
+                    }
+                    later[count] = b;
+                    count += 1;
+                    b = (mid, p.at(self.sample(mid), mid).z);
+                    continue;
+                }
+            }
+            if count == 0 {
+                return Ok(None);
+            }
+            count -= 1;
+            a = b;
+            b = later[count];
+        }
+        Err(())
+    }
+}
+
+/// Particle indices and faces stay in the same lift on both sides of every split.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn inspect(
+    vertices: &[Vec3],
+    next: &[Vec3],
+    triangles: &[[u32; 3]],
+    margin: f32,
+    rest: Doorway3,
+    motion: Option<PortalMotion>,
+    side: Side,
+    time: f64,
+    dt: f32,
+    split_particles: bool,
+) -> Outcome {
+    let Some(mouth) = Mouth::new(rest, motion, side, time, f64::from(dt)) else {
+        return Outcome::Blocked(0.);
+    };
+    if vertices.len() != next.len()
+        || !margin.is_finite()
+        || margin < 0.
+        || triangles.is_empty()
+        || vertices.iter().chain(next).any(|p| !p.is_finite())
+        || triangles.iter().any(|&[a, b, c]| {
+            a == b || b == c || a == c || a.max(b).max(c) as usize >= vertices.len()
+        })
+    {
+        return Outcome::Blocked(0.);
+    }
+    let finish = mouth.sample(1.);
+    let mut crossing = f64::INFINITY;
+    let mut nodes = Vec::with_capacity(vertices.len());
+    for (&start, &end) in vertices.iter().zip(next) {
+        let p = mouth.node(start, end, finish);
+        if split_particles {
+            match mouth.crossing(p) {
+                Ok(Some(t)) => crossing = crossing.min(t),
+                Ok(None) => {}
+                Err(()) => return Outcome::Refine(0.5),
+            }
+        }
+        nodes.push(p);
+    }
+    // A material obstruction takes precedence over a simultaneous chart change.
+    let mut blocked = f64::INFINITY;
+    for face in triangles {
+        let points = face.map(|i| nodes[i as usize]);
+        let limit = blocked.min(crossing).min(1.);
+        match rim::first(&mouth, points, f64::from(margin), limit) {
+            Ok(Some(t)) => blocked = blocked.min(t),
+            Ok(None) => {}
+            Err(()) => return Outcome::Refine((0.5 * limit) as f32),
+        }
+        if blocked == 0. {
+            return Outcome::Blocked(0.);
+        }
+    }
+    if blocked.is_finite() {
+        let t = blocked as f32;
+        Outcome::Blocked(if f64::from(t) > blocked {
+            t.next_down()
+        } else {
+            t
+        })
+    } else if crossing.is_finite() {
+        Outcome::Cross(crossing as f32)
+    } else {
+        Outcome::Clear
+    }
+}

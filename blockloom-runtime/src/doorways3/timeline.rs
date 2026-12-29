@@ -834,6 +834,8 @@ fn run(world: &mut World) {
         cloth.drive(
             &mut ctx.single_mut(world).unwrap().3,
             ((elapsed + duration) / dt).min(1.),
+            clock,
+            gravity,
         );
         *world.resource_mut::<TimestepMode>() = TimestepMode::Fixed {
             dt: duration,
@@ -870,7 +872,14 @@ fn run(world: &mut World) {
             } else {
                 Events::default()
             };
-            if let Some(f) = cloth.verify(&start.bodies, &start.colliders, end)? {
+            if let Some(f) = cloth.verify(
+                &start.bodies,
+                &start.colliders,
+                end,
+                doors,
+                duration,
+                gravity,
+            )? {
                 events.shorten(f);
             }
             // An earlier physical hit can prevent an unsupported transfer altogether.

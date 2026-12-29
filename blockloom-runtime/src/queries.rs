@@ -209,6 +209,7 @@ pub mod d3 {
     /// The 3D world's query access, as a system parameter.
     #[derive(SystemParam)]
     pub struct World3<'w, 's> {
+        charts: Query<'w, 's, &'static crate::cloth::Chart>,
         doors: Option<Res<'w, crate::doorways3::Doorways3>>,
         context: rp::ReadRapierContext<'w, 's>,
         lookups: Lookups<'w, 's>,
@@ -321,8 +322,15 @@ pub mod d3 {
             let predicate =
                 |entity: Entity, raw: &bevy_rapier3d::rapier::geometry::Collider| -> bool {
                     if let Some(doors) = doors
+                        && let Ok(chart) = world.charts.get(entity)
+                        && doors.behind_chart(origin, chart.0)
+                    {
+                        return false;
+                    }
+                    if let Some(doors) = doors
                         && let Some(parent) = raw.parent()
                         && context.rigidbody_set.bodies[parent].is_dynamic()
+                        && !context.rigidbody_set.bodies[parent].is_soft_frame()
                         && doors.behind_wall(
                             origin,
                             context.rigidbody_set.bodies[parent].translation(),

@@ -9,6 +9,26 @@ use bevy::camera::primitives::MeshAabb;
 use bevy::mesh::MeshTag;
 use blockloom_core::scene::Visual;
 
+impl RoomLinks {
+    pub(crate) fn surface_door(&self) -> Option<Doorway3> {
+        match self.links.as_slice() {
+            [link] if link.continuous => Some(link.door),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn split_surface(
+        mesh: &Mesh,
+        pose: &Transform,
+        door: Doorway3,
+        binding: Side,
+    ) -> Option<(Option<Mesh>, Mesh)> {
+        // Cloth retains jamb overhang in its binding chart. Both cameras give flush faces to A.
+        let opening = door.openings[binding as usize];
+        split::split_with_flush(mesh, pose, opening, Some(Side::A), binding == Side::A)
+    }
+}
+
 #[derive(PartialEq)]
 enum Look {
     Plain(Handle<InstancedMaterial>, MeshTag),
