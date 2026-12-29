@@ -82,7 +82,7 @@ fn elastic_energy(body: &SoftBody) -> f32 {
 }
 
 // The edge impulse is the last solver substep's impulse. Sum only edges crossing the pin cut.
-fn support(body: &SoftBody, inv_h: f32) -> f32 {
+pub(super) fn support(body: &SoftBody, inv_h: f32) -> f32 {
     body.edges()
         .iter()
         .map(|edge| {

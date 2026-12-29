@@ -62,6 +62,31 @@ impl DeformableSurface {
         self.grid.iter().all(|n| (6..=14).contains(n))
     }
 
+    /// Distances between neighbours in the unstressed grid.
+    pub fn spacing(&self) -> [f32; 2] {
+        std::array::from_fn(|i| self.size[i] / (self.grid[i].max(2) - 1) as f32)
+    }
+
+    /// Natural frequency in Hz. The default canvas has 9 intervals in 0.95 m.
+    pub fn edge_frequency(&self) -> f32 {
+        let [dx, dy] = self.spacing();
+        120. * ((0.95 / 9.) / dx.min(dy))
+    }
+
+    /// Maximum stable interval under the 32-iteration canvas calibration.
+    pub fn interval_limit(&self, tick_seconds: f32) -> Result<f32, &'static str> {
+        const BASE: f32 = 1. / 120.;
+        const MAX_CYCLES: f32 = 1.5;
+        let divisions = (self.edge_frequency() * BASE / MAX_CYCLES).ceil().max(1.);
+        let limit = BASE / divisions;
+        if tick_seconds > limit * (super::doorway3::MAX_EVENT_STEPS as f32 + 1e-5) {
+            return Err(
+                "Cloth springs exceed the event budget: enlarge the sheet, reduce the grid or raise the fixed rate",
+            );
+        }
+        Ok(limit)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("Unsupported cloth recipe: use version 1".into());
@@ -71,7 +96,7 @@ impl DeformableSurface {
         }
         let [cols, rows] = self.grid;
         let [width, height] = self.size;
-        let pitch = [width / (cols - 1) as f32, height / (rows - 1) as f32];
+        let pitch = self.spacing();
         if pitch.iter().any(|&d| d <= 0. || !(d * d).is_normal()) {
             return Err(
                 "Invalid cloth dimensions: use a positive finite width and height in metres".into(),
@@ -127,8 +152,7 @@ impl DeformableSurface {
         if !self.valid_grid() || particle >= cols * rows {
             return [0.; 3];
         }
-        let du = self.size[0] / (cols - 1) as f32;
-        let dv = self.size[1] / (rows - 1) as f32;
+        let [du, dv] = self.spacing();
         [
             -0.5 * self.size[0] + du * (particle / rows) as f32,
             -dv * (particle % rows) as f32,

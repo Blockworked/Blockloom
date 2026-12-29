@@ -303,6 +303,26 @@ fn duplicating_a_scene_rebinds_pins_to_the_copy_and_keeps_the_look() {
 }
 
 #[test]
+fn pack_and_clock_agree_at_the_smallest_affordable_spacing() {
+    let mut project = curtain_project();
+    project.world.fixed_rate = 30.;
+    let spec = surface_mut(&mut project);
+    spec.grid = [6, 14];
+    spec.size = [0.95, 0.077];
+    spec.pins = spec.top();
+    assert_eq!(spec.interval_limit(1. / 30.).unwrap(), (1. / 120.) / 12.);
+    validate_native_physics(&project).unwrap();
+    surface_mut(&mut project).size[1] = 0.07;
+    let message = validate_native_physics(&project).unwrap_err();
+    assert!(message.contains("Canvas") && message.contains("event budget"));
+    let pack = GamePack::new(project.clone());
+    let encoded = serde_json::to_string(&pack).unwrap();
+    assert!(GamePack::from_json(&encoded, "fine grid").is_err());
+    project.world.fixed_rate = 60.;
+    validate_native_physics(&project).unwrap();
+}
+
+#[test]
 fn only_native_cloth_packs_use_eight_and_incompatible_targets_fail_early() {
     let mut project = curtain_project();
     let mut pack = GamePack::new(project.clone());

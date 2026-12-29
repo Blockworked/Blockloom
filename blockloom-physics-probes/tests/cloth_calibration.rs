@@ -237,6 +237,8 @@ fn axial_load_converges_to_the_distributed_weight_solution() {
     );
 }
 
+#[path = "cloth_calibration/events.rs"]
+mod events;
 #[path = "cloth_calibration/moving.rs"]
 mod moving;
 #[path = "cloth_calibration/sheet.rs"]

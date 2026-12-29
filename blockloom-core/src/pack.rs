@@ -208,6 +208,9 @@ fn validate_cloth_scene(scene: &Scene) -> Result<(), String> {
     for actor in &scene.actors {
         if let Some(surface) = actor.components.deformable_surface() {
             surface.validate_owner(actor, &scene.actors, scene.world.mode)?;
+            surface
+                .interval_limit(scene.world.fixed_rate.recip())
+                .map_err(|message| format!("{}: {message}", actor.name))?;
         }
         if let Some(room) = actor.components.room()
             && room.doorway_3d.continuous.is_none()
