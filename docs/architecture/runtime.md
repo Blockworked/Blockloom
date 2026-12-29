@@ -500,6 +500,15 @@ does not identify that point. A zero ray budget returns untested distance
 falloff. Identical projected points share one answer inside that probe only.
 The per-voice envelopes, controls and playback cursors remain independent.
 
+For authored acoustic geometry, `blockloom-core/src/acoustics.rs` solves
+one frozen 3D snapshot. Only explicitly supplied boxes participate.
+It checks all segments, including between bounces, against up to 32 oriented
+boxes. Eight boxes can reflect. Pilot needs direct clearance and returns
+at most one first reflection. Full can return four reflected paths through
+second order, even around a direct blocker. An incomplete snapshot and a
+complete search with no path are different outcomes. Neither changes
+the fixed-step hearing policy.
+
 [Gameplay hearing](../audio-hearing.md) uses simulation time and a separate
 query budget for listener messages and captions. It never waits for a device
 or reads volume back from a mixer.
