@@ -669,6 +669,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     if app.is_plugin_added::<bevy::audio::AudioPlugin>() {
         use bevy::audio::AddAudioSource;
         app.add_audio_source::<sound_fx::FxSource>();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        app.add_audio_source::<sound::propagation::Cue>();
     } else {
         app.init_asset::<sound_fx::FxSource>();
     }

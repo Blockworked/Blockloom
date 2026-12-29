@@ -467,6 +467,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   For a moving body, send its own `incarnation` in addition to the scene
   epoch. A matching single body returns its fixed collider position and
   rotation. A pose update can invalidate a pick without replacing the shape.
+  Desktop audio can attach an authored acoustic box to a moving member.
+  `mesh_installation::acoustic_pose` reads the installed collider pose on
+  the local simulation thread. The tick, entity, incarnation, shape revision
+  and collider generation must agree, with no pending change. Missing or
+  remote members give no coverage. Audio never requests a mesh rebuild or
+  uses the display mesh as evidence of acoustic clearance.
 - **Display receipts**. Add `"display":{"count":2,"cover":"section/1"}`
   to a mesh installation request to check the draw independently.
   Count all mesh names, including non-colliders. The optional cover is a

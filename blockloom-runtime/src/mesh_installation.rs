@@ -9,6 +9,7 @@ use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 type Key = (String, String);
 
 struct Installed {
+    entity: Entity,
     tag: PluginMemberTag,
     handle: ColliderHandle,
 }
@@ -171,6 +172,7 @@ pub(crate) fn publish(
             r.installed.insert(
                 key.clone(),
                 Installed {
+                    entity: member.entity,
                     tag: *tag,
                     handle: handle.0,
                 },
@@ -191,4 +193,35 @@ pub(crate) fn publish(
                 });
         }
     });
+}
+
+/// Only moving members with an installed collider have a fixed-step pose here.
+pub(crate) fn acoustic_pose(
+    meshes: &PluginMeshes,
+    key: &Key,
+    incarnation: u64,
+    revision: u64,
+) -> Option<(Entity, u64, Transform)> {
+    RECEIPTS.with_borrow(|r| {
+        let member = meshes.members.get(key)?;
+        let installed = r.installed.get(key)?;
+        if r.tick == 0
+            || r.tick != meshes.tick
+            || r.pending.contains_key(key)
+            || installed.entity != member.entity
+            || member.incarnation != incarnation
+            || member.shape_revision != revision
+            || installed.tag.incarnation != incarnation
+            || installed.tag.shape_revision != revision
+            || installed.tag.collider_generation != member.collider_generation
+        {
+            return None;
+        }
+        let (position, rotation) = (*r.moving.get(key)?)?;
+        Some((
+            member.entity,
+            member.collider_generation,
+            Transform::from_translation(position.into()).with_rotation(Quat::from_array(rotation)),
+        ))
+    })
 }

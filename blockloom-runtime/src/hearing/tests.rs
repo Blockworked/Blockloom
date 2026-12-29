@@ -500,3 +500,65 @@ fn hearing_cost() {
             .unwrap();
     }
 }
+
+#[test]
+fn shortened_opening_drives_the_authoritative_radius_once() {
+    // The shortened route is 4.143 m. The probe beyond the obstacle was 4.181 m.
+    for (radius, accepted) in [(4.13, false), (4.16, true)] {
+        let mode = Mode::ThreeD;
+        let (mut p, guard) = room(mode, false);
+        p.world.soundscape.hearing[0].radius = radius;
+        for actor in &mut p.active_scene_mut().actors {
+            actor.components.placement_mut().position[0] =
+                if actor.name == "Ringer" { 4. } else { 0. };
+        }
+        for (name, x, z, width, depth) in [
+            ("Wall", 2.02, 0.26, 0.04, 1.48),
+            ("Post", 2.24, -0.60, 0.16, 0.10),
+        ] {
+            let mut wall = actor(name, x, mode, vec![]);
+            wall.components.placement_mut().position[2] = z;
+            let id = p.add_actor(wall);
+            let library = p.physics.materials.clone();
+            p.active_scene_mut()
+                .add_collider(
+                    &id,
+                    ColliderSpec::new(ColliderShape::Box {
+                        size: [width, 3., depth],
+                    }),
+                    &library,
+                )
+                .unwrap();
+        }
+        let mut server = JsonServer::new(mode, p.world.fixed_rate, |_| {});
+        for command in [
+            EditorMessage::Load {
+                project: Box::new(p),
+                dir: None,
+            },
+            EditorMessage::Start,
+        ] {
+            server
+                .editor(&blockloom_protocol::encode(&command))
+                .unwrap();
+        }
+        let mut counts = [0; 3];
+        for _ in 0..10 {
+            for row in server.step().unwrap() {
+                let tick: ServerTick = serde_json::from_str(&row).unwrap();
+                counts[0] += tick.captions.len();
+                for effect in tick.effects {
+                    match effect {
+                        Effect::PlaySound { .. } => counts[1] += 1,
+                        Effect::Say { actor, text } if text == "Investigate" => {
+                            assert_eq!(actor, guard);
+                            counts[2] += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, [usize::from(accepted); 3], "radius {radius}");
+    }
+}

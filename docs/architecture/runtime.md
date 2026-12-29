@@ -509,6 +509,24 @@ second order, even around a direct blocker. An incomplete snapshot and a
 complete search with no path are different outcomes. Neither changes
 the fixed-step hearing policy.
 
+On desktop, `sound/physical` reads the optional `assets/acoustics.json`
+for a 3D run and resolves every box before mixing. Actors supply local
+geometry. Installed engine members supply fixed-step poses. The listener
+and source use the same presentation update. Each eligible positional Sfx
+voice replaces its normal decoder once, after ordinary admission. Its
+single stereo player applies the bus and volume, with no second spatial
+pan. Missing coverage at admission keeps the ordinary decoder.
+
+`sound/propagation.rs` holds up to eight decoded mono clips with five
+taps each. Only the producer locks the pool or releases the last clip
+reference. It publishes coefficients and route identities through two
+atomic banks. The decoder reads once per stereo frame and silences a
+contested read. Removed routes lose history even across coalesced updates.
+World reset, stop and owner replacement revoke the decoder through the
+voice's control. The natural tail holds a slot without driving the playing
+reporter or ducking. No capture, network, caption or simulation events
+originate at the decoder.
+
 [Gameplay hearing](../audio-hearing.md) uses simulation time and a separate
 query budget for listener messages and captions. It never waits for a device
 or reads volume back from a mixer.
