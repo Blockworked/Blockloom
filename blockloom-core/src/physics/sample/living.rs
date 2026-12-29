@@ -382,8 +382,15 @@ pub(super) fn two_villages(name: &str, mode: Mode) -> Result<Project, String> {
 
     // Somewhere else: nothing of the villages is loaded here.
     let hills = project.add_scene("Hills", Some(mode));
-    ground(project.active_scene_mut(), "#6C8E68");
     let scene = project.active_scene_mut();
+    scene.add_actor(actor_at(
+        "Ground",
+        Visual::Plane {
+            color: "#6C8E68".into(),
+            size: [140.0, 80.0],
+        },
+        [0.0, 0.0, 0.0],
+    ));
     for (at, size) in [
         ([-9.0, 2.0, -9.0], 4.0),
         ([2.0, 3.0, -13.0], 6.0),

@@ -154,4 +154,28 @@ separate, slow world that walks every tick and shares nothing but the dice.
 The same worlds are stopped, saved and reopened between any two events, and
 replayed from their journals. Other tests cut a write short at each byte,
 damage each file, and kill the writing process. `LIVING_WORLDS=5000` looks
-harder. `cargo bench -p blockloom-core --bench living` measures it.
+harder, and `LIVING_WORLDS=5000..10000` shares that out. `cargo bench -p blockloom-core --bench living` measures it.
+
+## What it costs
+
+On a 4-core 2.8 GHz cloud Xeon, December 2026. One tick on one thread:
+
+| World | Due each tick | p50 | p95 |
+| --- | --- | --- | --- |
+| 256 regions, 2,000 people | 1% | 0.04 ms | 0.07 ms |
+| | 10% | 0.5 ms | 0.6 ms |
+| | all | 4 ms | 5 ms |
+| 1,024 regions, 20,000 people | 1% | 0.8 ms | 1.1 ms |
+| | 10% | 7 ms | 11 ms |
+| | all | 47 ms | 52 ms |
+
+A frame spends `step_micros` at most, 1.5 ms unless a project says otherwise,
+and overshoots by one event. What doesn't fit is worked off in the frames
+after, and the world is behind until then. A command waits its turn, so it is
+late as well. At 20 ticks a second that begins around 40,000
+events a second here. `what_a_frame_costs` in
+`blockloom-runtime/src/living/tests.rs` measures whole frames.
+
+A whole copy of the world is taken on the main thread, then packed and
+written off it. That is 1 ms for 2,000 people and 5 to 12 ms for 20,000, every
+two minutes or 4,000 journal lines.
