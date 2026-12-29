@@ -799,8 +799,10 @@ the live owner poses, joint graph and clipped contact manifolds. The driver
 checks the candidate trajectories before and after Rapier solves. Earlier
 impact or transfer bounds shorten the interval and discard tentative physics
 and contact messages. A joint correcting a pose can move nearly the same
-distance on the retry. When a contact rejects the retry, the next trial
-also halves the duration at minimum. A cast only cuts time. A new mapped impulse requires a
+distance on the retry. When the same pair rejects the shorter interval
+and its predicted travel falls by less than half the expected amount,
+the next trial lasts at most half as long. A cast only cuts time.
+A new mapped impulse requires a
 manifold at the accepted pose. After a solve, the next interval projects all
 candidates again, including previously stationary bodies.
 

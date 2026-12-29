@@ -128,8 +128,23 @@ struct Transfer {
     time: f32,
 }
 
+#[derive(Clone, Copy)]
+struct Impact {
+    colliders: [u128; 2],
+    range: f32,
+}
+
+impl Impact {
+    fn stalled(self, previous: Self, fraction: f32) -> bool {
+        // A joint correcting a pose error can move just as far on a shorter trial.
+        self.colliders == previous.colliders
+            && self.range >= previous.range * (0.5 + 0.5 * fraction)
+    }
+}
+
 #[derive(Default)]
 struct Events {
+    impact: Option<Impact>,
     transfers: Vec<Transfer>,
     limit: Option<f32>,
     denied: Option<(f32, &'static str)>,
@@ -137,7 +152,10 @@ struct Events {
 
 impl Events {
     fn shorten(&mut self, fraction: f32) {
-        self.limit = Some(self.limit.map_or(fraction, |old| old.min(fraction)));
+        if self.limit.is_none_or(|f| fraction < f) {
+            self.limit = Some(fraction);
+            self.impact = None;
+        }
     }
 
     fn deny(&mut self, fraction: f32, reason: &'static str) {
@@ -528,8 +546,15 @@ fn cut(
         // A near-zero nonlinear TOI can precede the fastest possible closure of this gap.
         let earliest = (distance - skin - CONTACT_TOLERANCE) / range;
         let f = refine(hit.time_of_impact.max(earliest), range).max(earliest);
-        if f < 1. && (dt * (1. - f) > TIME_TOLERANCE || range * (1. - f) > CONTACT_TOLERANCE) {
+        if f < 1.
+            && (dt * (1. - f) > TIME_TOLERANCE || range * (1. - f) > CONTACT_TOLERANCE)
+            && events.limit.is_none_or(|old| f < old)
+        {
             events.shorten(f);
+            events.impact = Some(Impact {
+                colliders: [ca.user_data, cb.user_data],
+                range,
+            });
         }
     }
     Ok(())
@@ -824,6 +849,7 @@ fn run(world: &mut World) {
     };
     let mut reason = "Physics event budget exhausted: increase the fixed rate";
     let mut prepare = true;
+    let mut retry = None;
     for step in 0..MAX_STEPS {
         if prepare && link.is_some() {
             if let Err(error) = moving::routes(world, &mut ctx) {
@@ -905,13 +931,7 @@ fn run(world: &mut World) {
         let result = (|| {
             let mut events = if link.is_some() {
                 let mut events = scan(world, &start, end, duration, gravity, elapsed, dt)?;
-                let initial = events.limit;
                 contacts(doors, &start, simulation, end, duration, &mut events)?;
-                if !prepare && events.limit != initial {
-                    // A joint correcting a pose error can move just as far on a shorter step.
-                    // Bisect on repeated impact rejections. Recast both paths from the checkpoint.
-                    events.shorten(0.5);
-                }
                 events
             } else {
                 Events::default()
@@ -945,6 +965,13 @@ fn run(world: &mut World) {
         trace!(step, elapsed, duration, limit = ?events.limit, "portal event");
         if let Some(f) = events.limit {
             start.finish(world, &mut ctx, false);
+            // Bisect only if the same cast lost less than half the expected travel.
+            let stalled = events
+                .impact
+                .zip(retry)
+                .is_some_and(|(impact, (prior, used))| impact.stalled(prior, used));
+            let f = if stalled { f.min(0.5) } else { f };
+            retry = events.impact.map(|impact| (impact, f));
             let shorter = duration * f;
             if !(0. < shorter && shorter < duration && elapsed + shorter > elapsed) {
                 reason = "Portal time precision exhausted: reduce speed or increase the fixed rate";
@@ -1091,6 +1118,7 @@ fn run(world: &mut World) {
         }
         duration = remaining;
         prepare = true;
+        retry = None;
     }
     cloth.publish(world);
     *world.resource_mut::<TimestepMode>() = saved;
