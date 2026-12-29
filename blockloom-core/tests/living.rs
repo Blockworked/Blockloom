@@ -11,7 +11,7 @@ use blockloom_core::living::calendar::Strategy;
 use blockloom_core::living::provider::{Call, Declared, Provider, Providers};
 use blockloom_core::living::rng::Dice;
 use blockloom_core::living::spec::*;
-use blockloom_core::living::state::{Holder, Outcome, Place};
+use blockloom_core::living::state::{Holder, Outcome, Place, Receipt};
 use blockloom_core::living::store::{self, Keeper, Store, Trouble};
 use blockloom_core::living::tx::Refusal;
 use blockloom_core::living::view::{Focus, Report};
@@ -218,12 +218,12 @@ fn assert_same(world: &mut World, reference: &Reference, spec: &Value, what: &st
     );
 }
 
-/// How many random worlds to try. LIVING_WORLDS=20000 looks harder.
-fn worlds() -> u64 {
-    std::env::var("LIVING_WORLDS")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(80)
+/// Which random worlds to try. LIVING_WORLDS=20000 looks harder, and
+/// LIVING_WORLDS=5000..10000 shares that out.
+fn worlds() -> std::ops::Range<u64> {
+    let asked = std::env::var("LIVING_WORLDS").unwrap_or_default();
+    let (from, to) = asked.split_once("..").unwrap_or(("0", &asked));
+    from.parse().unwrap_or(0)..to.parse().unwrap_or(80)
 }
 
 /// The engine and the slow world agree on everything a rule can see, tick by
@@ -232,17 +232,28 @@ fn worlds() -> u64 {
 fn it_lives_like_the_slow_world() {
     let mut events = 0;
     let mut refused = 0;
+    let (mut shut, mut full) = (0, 0);
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-    for seed in 0..worlds() {
+    for seed in worlds() {
         let value = worlds::random(seed);
         let mut slow = Reference::new(&value);
         let mut fast = world(&value);
         fast.use_strategy([Strategy::Wheel, Strategy::Heap, Strategy::Scan][seed as usize % 3]);
         let mut dice = Dice::new(seed, &[99]);
         let mut commands = 0;
-        while slow.w.tick < 400 {
-            let step = 1 + dice.below(40) as i64;
+        // Signals that breed signals are left once the slow world, which
+        // copies itself for every firing, can't keep up.
+        while slow.w.tick < 400 && slow.pending() < 2_000 {
+            let most = if slow.pending() > 200 { 2 } else { 40 };
+            let step = 1 + dice.below(most) as i64;
             slow.run(slow.w.tick + step);
+            for trip in slow.w.trips.iter().filter(|t| t.waits) {
+                *(if slow.w.open[trip.route] {
+                    &mut full
+                } else {
+                    &mut shut
+                }) += 1;
+            }
             fast.pass(step);
             events += fast.catch_up().events;
             assert_same(&mut fast, &slow, &value, &format!("world {seed}"));
@@ -280,8 +291,12 @@ fn it_lives_like_the_slow_world() {
         }
     }
     println!(
-        "{} worlds, {events} events, {refused} rules being refused, steps {kinds:?}",
-        worlds()
+        "{} worlds, {events} events, {refused} rules being refused, {shut} trips at a shut road and {full} at a full place, steps {kinds:?}",
+        worlds().count()
+    );
+    assert!(
+        shut > 100 && full > 100,
+        "too few trips had to wait: {shut} at a shut road, {full} at a full place"
     );
     assert!(
         events > 10_000,
@@ -306,7 +321,7 @@ fn command(value: &Value, dice: &mut Dice) -> CommandSpec {
 /// Asking for less than the calendar has got to gets nothing early.
 #[test]
 fn rules_can_change_in_the_middle_of_catching_up() {
-    for seed in 0..worlds() {
+    for seed in worlds() {
         let value = worlds::random(seed);
         let mut changed = value.clone();
         changed["rules"].as_array_mut().unwrap().truncate(1);
@@ -338,7 +353,7 @@ fn reopened(world: &mut World) -> World {
 #[test]
 fn stopping_and_reloading_change_nothing() {
     let mut reloads = 0;
-    for seed in 0..worlds() {
+    for seed in worlds() {
         let value = worlds::random(seed);
         let mut straight = world(&value);
         let mut broken = world(&value);
@@ -381,7 +396,7 @@ fn stopping_and_reloading_change_nothing() {
 /// when commands came in while it was behind.
 #[test]
 fn a_journal_leads_back_to_the_same_world() {
-    for seed in 0..worlds() {
+    for seed in worlds() {
         let value = worlds::random(seed);
         let mut live = world(&value);
         let mut dice = Dice::new(seed, &[8]);
@@ -551,6 +566,26 @@ fn a_refused_command_leaves_nothing_behind() {
         }
     );
     assert_eq!(seen(&mut w), before);
+    w.audit().unwrap();
+
+    // Ashford's harvest is only counted in when somebody looks at it, here
+    // halfway through a command that comes to nothing.
+    w.pass(30);
+    w.catch_up();
+    let answer = w.ask(CommandSpec {
+        region: "brook".into(),
+        ..ask(json!([
+            {"do": "make", "resource": "grain", "amount": "1"},
+            {"do": "use", "resource": "grain", "amount": "100 + stock.grain@ashford"},
+        ]))
+    });
+    assert!(matches!(
+        answer,
+        Answer::Did(Receipt {
+            outcome: Outcome::Refused { .. },
+            ..
+        })
+    ));
     w.audit().unwrap();
 }
 
@@ -903,6 +938,17 @@ fn damage_is_repaired_or_reported() {
     assert!(matches!(both, Err(Trouble::Broken(_))));
     let middle = damaged(&|dir| flip(newest(dir, "since-"), 120));
     assert!(matches!(middle, Err(Trouble::Broken(_))));
+    // Still a line that reads well, with another number in it.
+    let altered = damaged(&|dir| {
+        let path = newest(dir, "since-");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let line = bytes.windows(7).position(|w| w == b"\"clock\"").unwrap();
+        let end = line + bytes[line..].iter().position(|b| *b == b'\n').unwrap();
+        let digit = (line..end).rfind(|at| bytes[*at].is_ascii_digit()).unwrap();
+        bytes[digit] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+    });
+    assert!(matches!(altered, Err(Trouble::Broken(_))));
     let gone = damaged(&|dir| std::fs::remove_file(newest(dir, "since-")).unwrap());
     assert!(matches!(gone, Err(Trouble::Broken(_))));
     let alone = damaged(&|dir| {

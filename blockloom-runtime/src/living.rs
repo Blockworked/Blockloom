@@ -35,8 +35,6 @@ const MARK_EVERY: f32 = 5.0;
 /// Journal lines and seconds after which a whole new copy is due.
 const COPY_LINES: u64 = 4000;
 const COPY_EVERY: f32 = 120.0;
-/// Events between looks at the time while working.
-const LOOK_EVERY: u64 = 4;
 /// Answers kept, for actors that are long gone.
 const ANSWERS: usize = 4096;
 
@@ -303,7 +301,7 @@ impl Open {
         }
         let budget = std::time::Duration::from_micros(world.limits().step_micros.into());
         let start = Instant::now();
-        world.run(|done| done % LOOK_EVERY != 0 || done == 0 || start.elapsed() < budget);
+        world.run(|done| done == 0 || start.elapsed() < budget);
     }
 
     /// Tells the game one thing a step, so everything that hears it can ask

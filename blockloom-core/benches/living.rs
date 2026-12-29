@@ -138,12 +138,15 @@ fn run(name: &str, value: Value, warm: i64, ticks: i64) {
 /// a burst or an absence.
 fn drain(name: &str, value: Value, behind: i64, micros: u128) {
     let mut w = world(value);
+    // Once before, so the memory freed while building it is tidied up.
+    w.pass(behind);
+    w.catch_up();
     w.pass(behind);
     let mut times = Times(Vec::new());
     let mut events = 0;
     while w.behind() > 0 {
         let start = Instant::now();
-        let progress = w.run(|done| done % 8 != 0 || start.elapsed().as_micros() < micros);
+        let progress = w.run(|done| done == 0 || start.elapsed().as_micros() < micros);
         times.0.push(start.elapsed().as_nanos() as u64);
         events += progress.events;
     }

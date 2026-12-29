@@ -739,6 +739,18 @@ pub(super) fn put_field(
 }
 
 impl State {
+    /// What keeps a trip that got there from going in, as things stand. Its
+    /// own goods always fit back where they came from.
+    pub(super) fn held_up(&self, trip: &Trip) -> Option<Wait> {
+        if !self.routes[trip.route as usize].open {
+            return Some(Wait::Route);
+        }
+        let (resource, amount) = trip.cargo?;
+        let to = &self.regions[trip.to as usize];
+        let room = to.room[resource as usize] - to.stock[resource as usize];
+        (!trip.back && room < amount).then_some(Wait::Room)
+    }
+
     /// An entity, to change it.
     pub(super) fn change(&mut self, who: u32) -> &mut Entity {
         Arc::make_mut(&mut self.entities[who as usize])

@@ -306,6 +306,11 @@ impl Reference {
         self.go(timers, 0);
     }
 
+    /// How much is still to happen.
+    pub fn pending(&self) -> usize {
+        self.w.later.len()
+    }
+
     fn rounds(&mut self, from: u32) {
         self.go(Vec::new(), from);
     }
@@ -389,12 +394,7 @@ impl Reference {
                     return;
                 };
                 let trip = self.w.trips[at].clone();
-                let fits = trip.back
-                    || trip
-                        .cargo
-                        .as_ref()
-                        .is_none_or(|(resource, n)| self.space(trip.to, NONE, resource) >= *n);
-                if !self.w.open[trip.route] || !fits {
+                if !self.gets_in(&trip) {
                     self.w.trips[at].waits = true;
                     return;
                 }
@@ -597,12 +597,12 @@ impl Reference {
             }
         }
         for trip in &self.w.trips {
-            let queued = self.w.later.iter().any(|l| {
-                l.tick == f.tick
-                    && l.round == f.round + 1
-                    && matches!(l.what, Next::Trip(id) if id == trip.id)
-            });
-            if trip.waits && !queued {
+            let queued = self
+                .w
+                .later
+                .iter()
+                .any(|l| l.tick == f.tick && matches!(l.what, Next::Trip(id) if id == trip.id));
+            if trip.waits && !queued && self.gets_in(trip) {
                 self.w.later.push(Later {
                     tick: f.tick,
                     round: f.round + 1,
@@ -614,6 +614,11 @@ impl Reference {
                 });
             }
         }
+    }
+
+    fn gets_in(&self, trip: &Trip) -> bool {
+        let fits = |(resource, n): &(String, i64)| self.space(trip.to, NONE, resource) >= *n;
+        self.w.open[trip.route] && (trip.back || trip.cargo.as_ref().is_none_or(fits))
     }
 
     /// How much more fits.
@@ -1103,6 +1108,9 @@ impl Reference {
                     *at += 1;
                     if let Some(words) = p[*at].strip_prefix('"') {
                         *at += 1;
+                        if !live {
+                            return Ok(0);
+                        }
                         let value = self.field_at(p, from, f)?;
                         let same = value == words.trim_end_matches('"');
                         return Ok(i64::from(same == (op == "==")));

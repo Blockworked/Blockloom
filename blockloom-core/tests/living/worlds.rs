@@ -255,6 +255,8 @@ pub fn random(seed: u64) -> Value {
         people,
         routes,
     };
+    // Half the worlds are cramped: little room, and roads that open and close.
+    let cramped = routes > 0 && m.n(2) == 0;
     let places: Vec<Value> = (0..regions)
         .map(|at| {
             let mut stock = serde_json::Map::new();
@@ -263,7 +265,9 @@ pub fn random(seed: u64) -> Value {
                 if m.n(2) == 0 {
                     stock.insert(resource.into(), m.n(30).into());
                 }
-                if m.n(3) == 0 {
+                if cramped {
+                    room.insert(resource.into(), (30 + m.n(6)).into());
+                } else if m.n(3) == 0 {
                     room.insert(resource.into(), (30 + m.n(20)).into());
                 }
             }
@@ -291,7 +295,22 @@ pub fn random(seed: u64) -> Value {
         })
         .collect();
     let count = 2 + m.n(9) as usize;
-    let rules: Vec<Value> = (0..count).map(|at| m.rule(at)).collect();
+    let mut rules: Vec<Value> = (0..count).map(|at| m.rule(at)).collect();
+    if cramped {
+        for way in &ways {
+            let (from, to, id) = (&way["from"], &way["to"], &way["id"]);
+            rules.push(json!({"id": format!("cart_{}", rules.len()), "regions": [from],
+                "trigger": {"on": "every", "ticks": 3 + m.n(9)}, "steps": [
+                    {"do": "make", "resource": "grain", "amount": "4", "up_to": true},
+                    {"do": "send", "resource": "grain", "amount": (1 + m.n(9)).to_string(), "to": to}]}));
+            rules.push(
+                json!({"id": format!("gate_{}", rules.len()), "regions": [from],
+                "trigger": {"on": "every", "ticks": 11 + m.n(30)}, "if": "chance(1, 2)",
+                "steps": [{"do": "route", "route": id, "open": false}],
+                "else": [{"do": "route", "route": id, "open": true}]}),
+            );
+        }
+    }
     json!({
         "enabled": true,
         "clock": {"seed": seed + 1, "day_ticks": 24},

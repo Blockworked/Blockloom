@@ -172,6 +172,8 @@ impl From<MathFault> for Refusal {
 enum Undo {
     Stock(Holder, u32, i64),
     Field(Holder, u32, Option<Datum>),
+    /// How much, not what the books said before: steady rules may have been
+    /// counted in since, and that stands.
     Made(u32, i64),
     Used(u32, i64),
     Added(u32),
@@ -580,8 +582,8 @@ impl<'w> Tx<'w> {
         let made = amount.min(self.room(of, resource));
         self.short = amount - made;
         let before = self.s.ledger.made[resource as usize];
-        self.b.undo.push(Undo::Made(resource, before));
         self.s.ledger.made[resource as usize] = before.checked_add(made).ok_or(Refusal::TooBig)?;
+        self.b.undo.push(Undo::Made(resource, made));
         let has = self.stock(of, resource);
         self.put(of, resource, has.checked_add(made).ok_or(Refusal::TooBig)?);
         Ok(made)
@@ -619,8 +621,8 @@ impl<'w> Tx<'w> {
     ) -> Result<(), Refusal> {
         let taken = self.take(of, resource, amount, up_to)?;
         let before = self.s.ledger.used[resource as usize];
-        self.b.undo.push(Undo::Used(resource, before));
         self.s.ledger.used[resource as usize] = before.checked_add(taken).ok_or(Refusal::TooBig)?;
+        self.b.undo.push(Undo::Used(resource, taken));
         Ok(())
     }
 
@@ -1197,22 +1199,21 @@ impl<'w> Tx<'w> {
         });
     }
 
-    /// A trip gets where it was going. False when it has to wait at the gate.
+    /// A trip gets where it was going, or says what it has to wait for.
     pub(super) fn arrive(&mut self, slot: u32) -> Option<Wait> {
         let event = self.s.events.at(slot).expect("due events exist");
         let id = event.id;
         let What::Trip(trip) = event.what.clone() else {
             return None;
         };
-        if !self.s.routes[trip.route as usize].open {
-            return Some(Wait::Route);
-        }
         let to = Holder::Region(trip.to);
+        if let Some((resource, _)) = trip.cargo {
+            self.stock(to, resource); // Counts steady rules up to now.
+        }
+        if let Some(wait) = self.s.held_up(&trip) {
+            return Some(wait);
+        }
         if let Some((resource, amount)) = trip.cargo {
-            // Its own goods always fit back where they came from.
-            if !trip.back && self.room(to, resource) < amount {
-                return Some(Wait::Room);
-            }
             let has = self.stock(to, resource);
             self.put(to, resource, has.saturating_add(amount));
         }
@@ -1249,8 +1250,8 @@ impl<'w> Tx<'w> {
                     };
                     put_field(fields, field, was);
                 }
-                Undo::Made(resource, was) => self.s.ledger.made[resource as usize] = was,
-                Undo::Used(resource, was) => self.s.ledger.used[resource as usize] = was,
+                Undo::Made(resource, much) => self.s.ledger.made[resource as usize] -= much,
+                Undo::Used(resource, much) => self.s.ledger.used[resource as usize] -= much,
                 Undo::Added(slot) => {
                     self.s.events.take(slot);
                     self.s.events.release(slot);

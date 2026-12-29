@@ -538,7 +538,16 @@ impl World {
         // A gate may have more room than it did.
         for region in 0..self.s.regions.len() {
             let ids = std::mem::take(&mut self.s.regions[region].gate);
-            self.wake(ids, (self.s.tick, self.s.last.1));
+            let now = Key {
+                tick: self.s.tick,
+                round: self.s.last.1,
+                phase: Phase::Tell,
+                region: region as u32,
+                class: u8::MAX,
+                from: 0,
+                number: 0,
+            };
+            self.wake(ids, &now);
         }
         Ok(true)
     }
@@ -845,18 +854,31 @@ impl World {
         }
     }
 
-    /// Lets trips at a gate try again, right after `at`.
-    fn wake(&mut self, trips: Vec<EventId>, at: (i64, u32)) {
+    /// Lets the trips that can get in now do so, right after `at`. The rest
+    /// stay where they are held up: a look that leads nowhere is not a round
+    /// of its own.
+    fn wake(&mut self, trips: Vec<EventId>, at: &Key) {
         for id in trips {
             let Some(slot) = self.s.events.slot_of_trip(id) else {
                 continue;
             };
+            let event = self.s.events.at(slot).expect("a trip has a slot");
+            let What::Trip(trip) = event.what.clone() else {
+                continue;
+            };
+            if let Some((resource, _)) = trip.cargo {
+                settle(&mut self.s, trip.to, resource, at);
+            }
+            if let Some(wait) = self.s.held_up(&trip) {
+                self.hold(slot, wait);
+                continue;
+            }
             let gen_ = self.s.events.slots[slot as usize].gen_;
             let event = self.s.events.at_mut(slot).expect("a trip has a slot");
             if let What::Trip(trip) = &mut event.what {
                 trip.waits = None;
             }
-            (event.key.tick, event.key.round) = (at.0, at.1 + 1);
+            (event.key.tick, event.key.round) = (at.tick, at.round + 1);
             self.calendar.push(Due {
                 key: event.key,
                 slot,
@@ -1108,7 +1130,7 @@ impl World {
         for route in b.routes.drain(..) {
             if self.s.routes[route as usize].open {
                 let ids = std::mem::take(&mut self.s.routes[route as usize].gate);
-                self.wake(ids, at);
+                self.wake(ids, &start.key);
             }
         }
         for (region, resource, was) in b.watched.drain(..) {
@@ -1119,7 +1141,7 @@ impl World {
             here.revision += 1;
             if !here.gate.is_empty() {
                 let ids = std::mem::take(&mut here.gate);
-                self.wake(ids, at);
+                self.wake(ids, &start.key);
             }
             for i in 0..self.rates[region as usize].len() {
                 let wait = self.rates[region as usize][i];
