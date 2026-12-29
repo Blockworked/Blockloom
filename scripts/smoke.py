@@ -478,6 +478,15 @@ def flow_living(shell, work, env, args):
     river = watch(lambda r: r["overview"]["trips"], "no water left the high field", "high_field")
     check(river["region"]["id"] == "high_field", "no field up close")
     shell.run("stop-project")
+    # Only the server side of a game sees its world, so it has to say what is wrong itself.
+    snow = next(a["id"] for a in shell.run("sync-status")["state"]["project"]["actors"] if a["name"] == "Snow")
+    shell.run(f"remove-actor actorId={snow}")
+    shell.run("run-project")
+    deadline = time.monotonic() + args.timeout
+    while not any("Snow" in str(e) for e in errors(shell.run("sync-status")["state"])):
+        check(time.monotonic() < deadline, "nobody said that Snow is missing")
+        time.sleep(0.25)
+    shell.run("stop-project")
     shell.run("close-project")
 
     shell.run(f'create-project name="Villages" location="{work}" mode=ThreeD sample=two-villages')

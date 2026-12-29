@@ -160,7 +160,9 @@ Nothing new is asked of the disk while it is still busy with the last. With
 save slot has a world of its own, and deleting the slot deletes it. In a
 browser it goes into `localStorage` (`living/kept.rs`), 500 journal lines at
 most before a new copy. A web build plays in a worker, and the page answers
-whether each write was really kept.
+whether each write was really kept. A browser puts its storage on disk in its own
+time, so one that is killed comes back to an older moment, never to a broken
+one. Closing the page loses nothing.
 
 **The editor** hears about it only while the panel is open: `WatchLiving` says
 which region or person to put up close, and `Status.living` is a

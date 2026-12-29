@@ -227,7 +227,7 @@ impl Drop for Living {
 }
 
 fn report(actor: &str, message: &str) {
-    bridge::send(&RuntimeMessage::Error {
+    bridge::send_here(&RuntimeMessage::Error {
         actor: actor.to_string(),
         message: message.to_string(),
     });

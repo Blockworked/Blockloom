@@ -149,4 +149,6 @@ server runs it with nobody on.
 
 Loom's hosted web copy doesn't run a living world yet, and publishing there
 says so. A web build does, and keeps its saves in the browser. Open in two
-tabs, the last one opened has the world, and the other says it stopped saving.
+tabs, the last one opened has the world, and the other stops saving and says
+so in the browser's console. A browser that crashes can lose the last moments,
+because it puts its storage on disk when it likes.
