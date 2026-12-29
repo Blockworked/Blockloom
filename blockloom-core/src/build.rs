@@ -698,6 +698,7 @@ pub fn build(
     parent: &Path,
     options: BuildOptions,
 ) -> Result<Build, String> {
+    pack::validate_continuous_portal_target(project, !target.is_web() && !target.is_android())?;
     if options.dedicated {
         check_dedicated(project, target)?;
         if options.plugins.iter().any(|p| p.entry.tier == "adapter") {

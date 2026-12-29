@@ -84,13 +84,27 @@ impl Change {
             && self.whole.is_none()
     }
 
-    /// Whether `project.blockloom` (the index) needs writing: the header, the
-    /// scene list, or a scene's name, path or mode moved.
+    /// The index also guards older editors when a room opts into continuous physics.
     pub fn touches_index(&self) -> bool {
+        let portal = |actor: &Actor| {
+            actor
+                .components
+                .room()
+                .is_some_and(|r| r.doorway_3d.continuous.is_some())
+        };
         self.whole.is_some()
             || self.header.is_some()
             || self.scene_order.is_some()
-            || self.scenes.iter().any(|s| s.settings.is_some())
+            || self.scenes.iter().any(|s| {
+                s.settings.is_some()
+                    || s.actors.iter().any(|a| {
+                        a.before.as_deref().is_some_and(portal)
+                            != a.after.as_deref().is_some_and(portal)
+                    })
+                    || s.all_actors.as_ref().is_some_and(|swap| {
+                        swap.before.iter().any(portal) != swap.after.iter().any(portal)
+                    })
+            })
     }
 
     /// Scenes whose files need writing, by id. `None` means all of them.

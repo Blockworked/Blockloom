@@ -1181,12 +1181,58 @@ fn find_scene_file(dir: &Path, scene_id: &str) -> Option<String> {
     out
 }
 
+// Guard the old index before an older editor could encounter a new portal scene.
+// Keep its references until every scene in the new index is on disk.
+fn guard_portal_index(dir: &Path) -> Result<(), String> {
+    let path = project_file(dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let invalid = || {
+        format!(
+            "{} has an invalid index: restore the project file",
+            path.display()
+        )
+    };
+    let physics = index
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .entry("physics")
+        .or_insert_with(|| serde_json::json!({}));
+    let settings = crate::physics::PhysicsSettings::deserialize(&*physics)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    settings.check_version()?;
+    if settings.portal_base_schema.is_some() {
+        return Ok(());
+    }
+    let fields = physics.as_object_mut().ok_or_else(invalid)?;
+    fields.insert(
+        "schema_version".into(),
+        settings.for_document(true).schema_version.into(),
+    );
+    fields.insert("portal_base_schema".into(), settings.schema_version.into());
+    let guarded = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
+    crate::files::write_atomic(&path, guarded)
+}
+
 /// Writes one scene asset file, making the scenes dir as needed. Answers its
 /// project-relative path.
 pub fn save_scene_file(dir: &Path, scene: &Scene) -> Result<String, String> {
     let relative = scene.asset_path();
     let full = dir.join(&relative);
     let json = serde_json::to_string_pretty(&scene.to_file()).map_err(|e| e.to_string())?;
+    if scene.actors.iter().any(|actor| {
+        actor
+            .components
+            .room()
+            .is_some_and(|room| room.doorway_3d.continuous.is_some())
+    }) {
+        guard_portal_index(dir)?;
+    }
     crate::files::write_atomic(&full, json)?;
     Ok(relative)
 }
@@ -1323,8 +1369,11 @@ impl Project {
         if !self.plugin_resources.is_empty() {
             s.serialize_field("plugin_resources", &self.plugin_resources)?;
         }
-        if !self.physics.is_default() {
-            s.serialize_field("physics", &self.physics)?;
+        let physics = self
+            .physics
+            .for_document(scene_actors && crate::pack::has_continuous_portals(self));
+        if !physics.is_default() {
+            s.serialize_field("physics", &physics)?;
         }
         if !self.multiplayer.is_default() {
             s.serialize_field("multiplayer", &self.multiplayer)?;
@@ -1387,8 +1436,9 @@ impl<'de> Deserialize<'de> for Project {
             settings: Option<crate::settings::GameSettings>,
         }
         let de = ProjectDe::deserialize(deserializer)?;
-        de.physics
-            .check_version()
+        let physics = de
+            .physics
+            .into_project()
             .map_err(<D::Error as serde::de::Error>::custom)?;
         let mut scenes = de.scenes.unwrap_or_default();
         if scenes.is_empty() {
@@ -1426,7 +1476,7 @@ impl<'de> Deserialize<'de> for Project {
             global_lists: de.global_lists,
             global_dicts: de.global_dicts,
             plugin_resources: de.plugin_resources,
-            physics: de.physics,
+            physics,
             multiplayer: de.multiplayer,
             workbench: de.workbench,
             localization: de.localization,
@@ -2802,8 +2852,9 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
     }
     let file: ProjectFile =
         serde_json::from_value(value).map_err(|e| format!("{}: {e}", path.display()))?;
-    file.physics
-        .check_version()
+    let physics = file
+        .physics
+        .into_project()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut scenes = Vec::with_capacity(file.scenes.len());
     for scene_ref in &file.scenes {
@@ -2860,7 +2911,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         global_lists: file.global_lists,
         global_dicts: file.global_dicts,
         plugin_resources: file.plugin_resources,
-        physics: file.physics,
+        physics,
         multiplayer: file.multiplayer,
         workbench: file.workbench,
         localization: file.localization,
@@ -2896,7 +2947,10 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         global_lists: project.global_lists.clone(),
         global_dicts: project.global_dicts.clone(),
         plugin_resources: project.plugin_resources.clone(),
-        physics: project.physics.clone(),
+        physics: project
+            .physics
+            .for_document(crate::pack::has_continuous_portals(project))
+            .into_owned(),
         multiplayer: project.multiplayer.clone(),
         workbench: project.workbench.clone(),
         localization: project.localization.clone(),
@@ -2912,8 +2966,8 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
 /// [`export_project`].
 ///
 /// Each file is replaced atomically (see [`crate::files::write_atomic`]), so
-/// a crash leaves every file whole. Scenes go first and the index last, so
-/// the index never names a scene that isn't on disk yet.
+/// a crash leaves every file whole. New scene references go in the index
+/// last, after all of the referenced files exist.
 pub fn save_project(project: &Project, dir: &Path) -> Result<u64, String> {
     save_project_parts(project, dir, true, |_| true).map(|r| r.unwrap_or_default())
 }
@@ -3733,6 +3787,131 @@ mod tests {
         save_project(&project, &dir).unwrap();
 
         assert_eq!(read_project_dir(&dir).unwrap(), project);
+    }
+
+    #[test]
+    fn continuous_portal_schema_follows_the_last_portal_on_autosave_and_export() {
+        use crate::tilemap::{ContinuousPortal, RoomSpec};
+        for base in [0, crate::physics::SCHEMA_VERSION] {
+            let temp = TempDir::new();
+            let mut project = Project::starter("Menu", Mode::TwoD);
+            if base != 0 {
+                project.physics.stamp();
+                project.physics.profile = crate::physics::CompatibilityProfile::Unity;
+            }
+            let menu = project.active_scene.clone();
+            let scene = project.add_scene("Hall", Some(Mode::ThreeD));
+            let mut room = RoomSpec {
+                size: [4.; 2],
+                depth: 4.,
+                ..Default::default()
+            };
+            let mut target = Actor::blank("Exit", Mode::ThreeD);
+            target.components.placement_mut().position[0] = 10.;
+            target
+                .components
+                .insert(ActorComponent::Room { room: room.clone() });
+            room.doorway_3d.to = project.add_actor(target);
+            let mut source = Actor::blank("Entry", Mode::ThreeD);
+            source.components.insert(ActorComponent::Room { room });
+            let source = project.add_actor(source);
+            project.set_active_scene(&menu).unwrap();
+            let dir = create_project(&project, &temp.0).unwrap();
+            let original = std::fs::read(project_file(&dir)).unwrap();
+            let embedded = serde_json::to_string(&project).unwrap();
+            assert!(!embedded.contains("portal_base_schema"));
+
+            let edit = |before: &Project, continuous: Option<ContinuousPortal>, index| {
+                let mut after = before.clone();
+                let actor = after.scene_mut(&scene).unwrap().actor_mut(&source).unwrap();
+                let Some(ActorComponent::Room { room }) = actor.components.get_mut("Room") else {
+                    panic!("missing entry room");
+                };
+                room.doorway_3d.continuous = continuous;
+                let change = crate::change::diff(before, &after);
+                assert_eq!(change.touches_index(), index);
+                let touched = change.touched_scenes().unwrap();
+                save_project_parts(&after, &dir, change.touches_index(), |s| {
+                    touched.contains(&s.id)
+                })
+                .unwrap();
+                let loaded = read_project_dir(&dir).unwrap();
+                assert_eq!(loaded, after);
+                loaded
+            };
+            let enabled = edit(&project, Some(ContinuousPortal::default()), true);
+            let turned = edit(
+                &enabled,
+                Some(ContinuousPortal {
+                    rotation: [12., 17., -4.],
+                    ..Default::default()
+                }),
+                false,
+            );
+            let export = temp.0.join("export.blockloom");
+            export_project(&turned, &export).unwrap();
+            assert_eq!(read_project(&export).unwrap(), turned);
+            for file in [project_file(&dir), export] {
+                let json: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+                assert_eq!(json["physics"]["schema_version"], 2);
+                assert_eq!(json["physics"]["portal_base_schema"], base);
+            }
+            let restored = edit(&turned, None, true);
+            assert_eq!(restored, project);
+            assert_eq!(std::fs::read(project_file(&dir)).unwrap(), original);
+            assert_eq!(serde_json::to_string(&restored).unwrap(), embedded);
+        }
+    }
+
+    #[test]
+    fn interrupted_continuous_portal_save_guards_only_the_original_index() {
+        for stamped in [false, true] {
+            let temp = TempDir::new();
+            let mut project =
+                crate::physics::sample::build("doorways", "Hall", Mode::ThreeD).unwrap();
+            project.physics = Default::default();
+            if stamped {
+                project.physics.stamp();
+            }
+            let dir = create_project(&project, &temp.0).unwrap();
+            let path = project_file(&dir);
+            let read_index = || {
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()
+            };
+            let mut expected = read_index();
+            expected["physics"]["schema_version"] = 2.into();
+            expected["physics"]["portal_base_schema"] = project.physics.schema_version.into();
+
+            let hall = project
+                .actors
+                .iter_mut()
+                .find(|a| a.name == "Hall")
+                .unwrap();
+            let Some(ActorComponent::Room { room }) = hall.components.get_mut("Room") else {
+                panic!("missing hall");
+            };
+            room.doorway_3d.continuous = Some(Default::default());
+            // Fail after saving the first scene, before the new references can be published.
+            project.add_scene("Unwritten", None);
+            let blocked = dir.join(project.active_scene().asset_path());
+            std::fs::create_dir_all(blocked.join("block rename")).unwrap();
+            assert!(save_project(&project, &dir).is_err());
+            assert_eq!(read_index(), expected);
+            let recovered = read_project_dir(&dir).unwrap();
+            assert_eq!(recovered.scenes.len(), 1);
+            assert!(crate::pack::has_continuous_portals(&recovered));
+            assert_eq!(recovered.physics, project.physics);
+
+            // Retrying an interrupted save leaves an existing guard alone.
+            let guarded = serde_json::to_vec(&expected).unwrap();
+            std::fs::write(&path, &guarded).unwrap();
+            assert!(save_project(&project, &dir).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), guarded);
+            std::fs::remove_dir_all(blocked).unwrap();
+            save_project(&project, &dir).unwrap();
+            assert_eq!(read_project_dir(&dir).unwrap().scenes.len(), 2);
+        }
     }
 
     #[test]

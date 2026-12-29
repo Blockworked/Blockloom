@@ -4,7 +4,7 @@ The saved document: resources, prefabs, linked assets, game settings, components
 
 ## Saving
 
-`project::save_project` writes every scene file, then the index, each through
+`project::save_project` writes every scene file, then the new index, each through
 `files::write_atomic` (temp file, fsync, rename), so a crash leaves each file
 whole; a document writer should use it rather than `std::fs::write`.
 Bookkeeping that is rebuilt if lost (revision, owner lock) uses
@@ -324,3 +324,20 @@ The local-position reporters (`my local x position`, `<actor>'s local x
 position`, and the matching script reads) answer that frame live: the
 parent's world transform inverted onto the child's world position, or the
 world position itself for an actor hanging off nothing.
+
+### Native portal fixtures
+
+`RoomDoorway3.continuous` is an optional versioned extension of the
+single source room's two-way link. Omission preserves the legacy document,
+face fitting and crossing policy. The pilot stays out of the generic property
+inspector. The native example generator writes separate game packs. Opening
+the existing Doorways project never upgrades it.
+
+An opted-in scene makes the project index and embedded exports use physics
+schema 2, so older editors refuse the project before dropping the setting.
+`portal_base_schema` records the original 0 or 1 for loading. Adding or
+removing a portal marks the index for autosave. Before saving the first
+portal scene in an existing folder, the writer atomically adds the guard
+to the old index. A failed save still has the original scene references
+and the older editor still refuses to open it. Removing the last portal
+restores the ordinary schema, including an omitted default physics section.
