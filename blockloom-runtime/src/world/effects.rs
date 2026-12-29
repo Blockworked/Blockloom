@@ -852,19 +852,20 @@ pub fn interpolate_poses(
     // Writes only what differs: an assignment through `DerefMut` marks the
     // transform changed, and a frame of that on every actor makes Bevy
     // propagate, re-bound and re-extract the whole scene.
+    use blockloom_core::physics::Interpolation;
+    let alpha = fixed.overstep_fraction();
+    let frozen = !engine.running || engine.paused;
+    let shared_mode = rooms
+        .as_deref_mut()
+        .and_then(|views| views.history.sample_clock(alpha, frozen));
     let mut crossings = rooms
         .as_deref_mut()
         .and_then(|views| views.history.begin_frame().then_some(&mut views.history));
-    if !engine.running || engine.paused {
+    if frozen || shared_mode == Some(Interpolation::None) {
         // Frozen: put each actor back exactly where its last step left it.
         for (entity, mut transform, current, _, _) in &mut posed {
             if let Some(history) = &mut crossings {
-                let _ = history.sample(
-                    entity,
-                    blockloom_core::physics::Interpolation::None,
-                    current.0,
-                    1.,
-                );
+                let _ = history.sample(entity, Interpolation::None, current.0, 1.);
             }
             if *transform != current.0 {
                 *transform = current.0;
@@ -872,10 +873,9 @@ pub fn interpolate_poses(
         }
         return;
     }
-    let alpha = fixed.overstep_fraction();
     for (entity, mut transform, current, previous, smoothing) in &mut posed {
-        use blockloom_core::physics::Interpolation;
-        let mode = smoothing.map_or(Interpolation::Interpolate, |s| s.0);
+        let mode =
+            shared_mode.unwrap_or_else(|| smoothing.map_or(Interpolation::Interpolate, |s| s.0));
         let next = crossings
             .as_deref_mut()
             .and_then(|history| history.sample(entity, mode, current.0, alpha))

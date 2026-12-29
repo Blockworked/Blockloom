@@ -281,7 +281,13 @@ pub fn pose_3d(
             let wanted = rig.distance.max(0.01);
             let hit = spec
                 .collision
-                .then(|| first_contact(engine, queries, spec, actor, pivot, back, wanted))
+                .then(|| {
+                    queries.camera_scope(
+                        engine.contact_ticks,
+                        rooms.and_then(RoomViews::moving_geometry),
+                        || first_contact(spec, actor, pivot, back, wanted),
+                    )
+                })
                 .flatten();
             let distance = spec.clear_distance(wanted, hit);
             let eye = pivot + back * distance;
@@ -322,8 +328,6 @@ pub fn pose_3d(
 /// How far along `direction` from `pivot` a swept ball gets before touching
 /// the world, ignoring the camera's own actor.
 fn first_contact(
-    engine: &Engine,
-    queries: &QueryAccess,
     spec: &PlayerCameraSpec,
     actor: &str,
     pivot: Vec3,
@@ -342,9 +346,7 @@ fn first_contact(
         exclude_actors: vec![actor.to_string()],
         ..QueryFilter::default()
     };
-    let outcome = queries.scope(engine.contact_ticks, || {
-        query::dispatch(&request, &filter, 1)
-    });
+    let outcome = query::dispatch(&request, &filter, 1);
     if outcome.error.is_some() {
         return None;
     }

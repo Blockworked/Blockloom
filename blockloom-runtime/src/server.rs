@@ -3,7 +3,7 @@
 //! seat's input; the server answers each fixed tick with that tick's effects
 //! and the settled pose of every actor. Nothing here draws.
 
-use crate::doorways3::camera::CrossingPose;
+use crate::doorways3::camera::{CrossingPose, PortalInterval};
 use crate::engine::{ActorId, Engine, PendingEffects, PhysicsPose, PrevPose};
 use crate::motor::SeatStep;
 use crate::simulation::SimStep;
@@ -118,6 +118,9 @@ pub struct ServerTick {
     /// Segment anchors travel with their settled poses on the integrated link.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) crossings: Vec<(String, CrossingPose)>,
+    /// Present even on ticks without crossings if the mouths move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) portal_interval: Option<PortalInterval>,
     /// `poses` holds only who changed since the last tick, not everyone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
@@ -797,6 +800,7 @@ fn send_tick(
         }
     });
     let mut crossings = Vec::new();
+    let mut portal_interval = None;
     if !engine.running || engine.rebuild || scene.is_some() {
         link.last_view_turn = 0;
     }
@@ -804,6 +808,7 @@ fn send_tick(
         && !engine.rebuild
         && let Some(doors) = doors
     {
+        portal_interval = doors.presentation_interval(engine.paused);
         let mut ordered: Vec<_> = doors.receipts.iter().collect();
         ordered.sort_unstable_by_key(|(_, receipt)| receipt.ordinal);
         for (&entity, receipt) in ordered {
@@ -842,6 +847,7 @@ fn send_tick(
         captions,
         poses,
         crossings,
+        portal_interval,
         partial,
         roster: None,
         scene,
@@ -883,6 +889,7 @@ pub struct Following {
     pub(crate) poses: Poses,
     pub(crate) crossings: Vec<(String, CrossingPose)>,
     pub(crate) crossing_batch: bool,
+    pub(crate) portal_interval: Option<PortalInterval>,
     pub last_tick: u64,
     #[cfg(test)]
     pub trace: Option<Vec<(Instant, ServerTick)>>,
@@ -958,6 +965,7 @@ impl Following {
             poses: Poses::default(),
             crossings: Vec::new(),
             crossing_batch: false,
+            portal_interval: None,
             last_tick: 0,
             #[cfg(test)]
             trace: None,
@@ -1389,12 +1397,19 @@ fn take_ticks(
             }
         }
         following.poses.everyone = true;
+        following.portal_interval = None;
         following.prediction = Default::default();
         following.presses.clear();
         return;
     }
     let seat = following.seat();
     let remote = following.remote();
+    // An idle tick has no new interval to interpolate. Keep the accepted end.
+    following.portal_interval = if remote {
+        None
+    } else {
+        following.portal_interval.map(PortalInterval::hold)
+    };
     following.prediction.set_seat(seat, remote);
     own.set_if_neq(crate::vr_player::OwnSeat(seat));
     let now = time.elapsed_secs_f64();
@@ -1420,6 +1435,7 @@ fn take_ticks(
             // otherwise hit the incoming interface before its own effects.
             effects.0.clear();
             following.crossings.clear();
+            following.portal_interval = None;
             following.presses.clear();
             crate::world::apply_remote_scene_switch(
                 &mut engine,
@@ -1450,11 +1466,24 @@ fn take_ticks(
             following.poses.take(tick.poses, tick.partial);
         }
         if !remote {
+            following.portal_interval = if let Some(next) = tick.portal_interval {
+                following.crossing_batch =
+                    following.crossing_batch || !next.follows(following.portal_interval);
+                Some(if following.crossing_batch {
+                    next.hold()
+                } else {
+                    next
+                })
+            } else {
+                None
+            };
             following.crossings.extend(tick.crossings);
         }
         if let Some(mut seat) = tick.seat {
             // Never rewind an interpolated crossing to the final chart during preview.
-            if following.crossings.iter().any(|(id, _)| id == &seat.actor) {
+            if following.portal_interval.is_some()
+                || following.crossings.iter().any(|(id, _)| id == &seat.actor)
+            {
                 seat.motor.clear();
             }
             following.prediction.acknowledge(seat);

@@ -404,15 +404,20 @@ fn a_cut_reuses_both_meshes_and_restores_the_active_look_when_the_opening_closes
 
 #[test]
 fn an_integrated_crossing_is_drawn_from_the_servers_two_segments() {
-    replay_crossing(false);
+    replay_crossing(false, false);
 }
 
 #[test]
 fn a_stopped_prefix_publishes_its_one_accepted_view_turn_once() {
-    replay_crossing(true);
+    replay_crossing(true, false);
 }
 
-fn replay_crossing(stop: bool) {
+#[test]
+fn an_integrated_translating_portal_samples_the_authoritative_interval_even_on_idle_frames() {
+    replay_crossing(false, true);
+}
+
+fn replay_crossing(stop: bool, moving: bool) {
     use crate::server::{ClientInput, JsonServer, ServerLink, ServerTick};
     use blockloom_core::tilemap::ContinuousPortal;
     use blockloom_protocol::EditorMessage;
@@ -421,8 +426,14 @@ fn replay_crossing(stop: bool) {
     let mut project = rooms(RoomFace::Back);
     let hall = project.actor_mut("hall").unwrap();
     let mut room = hall.components.room().unwrap().clone();
+    let turn = Quat::from_euler(EulerRot::XYZ, 0., 37_f32.to_radians(), 23_f32.to_radians());
     room.doorway_3d.continuous = Some(ContinuousPortal {
         to_rotation: [0., 37., 23.],
+        motion: moving.then(|| blockloom_core::tilemap::PortalMotion {
+            velocity: [0., 0.8, 0.],
+            to_velocity: (turn * Vec3::NEG_Y * 0.4).to_array(),
+            ..default()
+        }),
         ..default()
     });
     hall.components.insert(ActorComponent::Room { room });
@@ -491,6 +502,16 @@ fn replay_crossing(stop: bool) {
         .expect("missing receipt");
     assert_eq!(ticks.iter().map(|t| t.crossings.len()).sum::<usize>(), 1);
     assert_eq!(ticks[at].crossings[0].0, "cube");
+    if moving {
+        for pair in ticks[at - 1..=at + 1].windows(2) {
+            let a = pair[0].portal_interval.unwrap();
+            let b = pair[1].portal_interval.unwrap();
+            assert!(b.follows(Some(a)));
+            assert!((b.end - b.start - 1. / 60.).abs() < 0.000001);
+        }
+    } else {
+        assert!(ticks.iter().all(|tick| tick.portal_interval.is_none()));
+    }
 
     struct Replay(VecDeque<Vec<ServerTick>>);
     impl ServerLink for Replay {
@@ -510,9 +531,49 @@ fn replay_crossing(stop: bool) {
         let frames = [ticks[..at].to_vec(), ticks[at..=last].to_vec()];
         crate::server::follow(&mut client, Replay(VecDeque::from(frames)));
         crate::doorways3::camera::register_history(&mut client);
-        client.add_systems(Update, crate::world::interpolate_poses);
+        client.add_systems(
+            Update,
+            (
+                crate::world::interpolate_poses,
+                crate::doorways3::camera::read_rooms,
+            )
+                .chain(),
+        );
+        if moving {
+            client
+                .world_mut()
+                .entity_mut(cube)
+                .insert(crate::physics_install::PoseSmoothing(
+                    blockloom_core::physics::Interpolation::Extrapolate,
+                ));
+        }
         client.update();
         client.update();
+        let target = |z: f32, time: f64| {
+            Vec3::new(20., 0., 0.) + turn * Vec3::new(0., -1.2 * time as f32, z)
+        };
+        let check_eye = |app: &mut App, time: f64| {
+            let mut views = app
+                .world_mut()
+                .resource_mut::<crate::doorways3::camera::RoomViews>();
+            let eye = views.route_eye(Vec3::NEG_X, Transform::from_xyz(0.2, 0., 0.));
+            let expected = target(0.2, time);
+            assert!(
+                eye.translation.abs_diff_eq(expected, 0.00001),
+                "{eye:?} vs {expected:?}"
+            );
+        };
+        let interval = ticks[last].portal_interval;
+        if let Some(interval) = interval {
+            check_eye(
+                &mut client,
+                if coalesced {
+                    interval.end
+                } else {
+                    interval.start
+                },
+            );
+        }
         let draw = |app: &App| app.world().get::<Transform>(cube).unwrap().translation;
         let settled = pos(&client, "cube");
         assert!(settled.x > 19.);
@@ -532,6 +593,9 @@ fn replay_crossing(stop: bool) {
             assert_eq!(draw(&client), settled);
             assert!(turned(&client));
             client.update();
+            if let Some(interval) = interval {
+                check_eye(&mut client, interval.end);
+            }
             assert!(!turned(&client));
             assert_eq!(draw(&client), settled);
             continue;
@@ -546,15 +610,22 @@ fn replay_crossing(stop: bool) {
             0.75 / 60.,
         )));
         client.update();
-        let normal =
-            Quat::from_euler(EulerRot::XYZ, 0., 37_f32.to_radians(), 23_f32.to_radians()) * Vec3::Z;
-        let expected = Vec3::new(20., 0., 0.) + normal * 0.05;
+        let time = interval.map_or(0., |i| i.start + 0.75 * (i.end - i.start));
+        if moving {
+            check_eye(&mut client, time);
+        }
+        let expected = target(0.05, time);
         assert!(
             draw(&client).abs_diff_eq(expected, 0.0001),
             "{:?} vs {expected:?}",
             draw(&client)
         );
         assert_eq!(pos(&client, "cube"), settled);
+        if let Some(interval) = interval {
+            client.update();
+            check_eye(&mut client, interval.end);
+            assert_eq!(draw(&client), settled);
+        }
     }
 }
 
@@ -731,4 +802,208 @@ fn test_oblique_window(
             }
         }
     }
+
+    // Keep a world-fixed marker in B. Its apparent motion in A includes both mouth velocities.
+    app.init_resource::<crate::doorways3::Doorways3>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1. / 30.,
+        )))
+        .add_systems(Update, crate::world::interpolate_poses);
+    let world = app.world_mut();
+    world.non_send_mut::<Engine>().running = true;
+    world.non_send_mut::<Engine>().rebuild = false;
+    world
+        .resource_mut::<crate::tiles::Level>()
+        .rooms
+        .get_mut("oblique-a")
+        .unwrap()
+        .doorway_3d
+        .continuous
+        .as_mut()
+        .unwrap()
+        .motion = Some(blockloom_core::tilemap::PortalMotion {
+        velocity: (a * Vec3::X * 0.3).to_array(),
+        to_velocity: (b * Vec3::NEG_X * 0.2).to_array(),
+        ..default()
+    });
+    world
+        .run_system_once(crate::doorways3::before_motor)
+        .unwrap();
+    let fixed = Transform::from_translation(destination + b * offset).with_rotation(b);
+    let green = marker(
+        world,
+        fixed,
+        Vec3::new(0.55, 0.45, 0.04),
+        Color::srgb(0., 1., 0.),
+    );
+    for (label, t, displacement) in [("leg", 0.5, 0.5), ("turn", 2., 1.5)] {
+        let world = app.world_mut();
+        {
+            let mut doors = world.resource_mut::<crate::doorways3::Doorways3>();
+            doors.elapsed = t;
+            doors.previous_elapsed = t;
+        }
+        *world.get_mut::<Transform>(camera).unwrap() = eye;
+        *world.get_mut::<Transform>(green).unwrap() = fixed;
+        let projected = centroid(&read(app, &format!("moving-{label}")));
+        let shift = Vec3::X * 100.;
+        let world = app.world_mut();
+        *world.get_mut::<Transform>(camera).unwrap() =
+            eye.with_translation(eye.translation + shift);
+        *world.get_mut::<Transform>(green).unwrap() = Transform::from_translation(
+            source + shift + a * (offset + Vec3::X * 0.5 * displacement),
+        )
+        .with_rotation(a);
+        let reference = centroid(&read(app, &format!("moving-{label}-unfolded")));
+        assert!(
+            projected.distance(reference) <= 0.5,
+            "{label}: projected {projected:?} vs unfolded {reference:?}"
+        );
+    }
+}
+
+#[test]
+fn a_translating_mouth_recuts_a_stationary_mesh_at_the_same_time_as_a_moving_actor() {
+    use crate::batching::InstancedMaterial;
+    use crate::doorways3::camera;
+    use crate::engine::ActorId;
+    use bevy::mesh::MeshTag;
+    use blockloom_core::tilemap::{ContinuousPortal, PortalMotion};
+    let mut project = rooms(RoomFace::Back);
+    let hall = project.actor_mut("hall").unwrap();
+    let mut room = hall.components.room().unwrap().clone();
+    room.doorway_3d.continuous = Some(ContinuousPortal {
+        motion: Some(PortalMotion {
+            velocity: [-1., 0.3, 0.],
+            to_velocity: [0., -0.2, 0.4],
+            ..default()
+        }),
+        ..default()
+    });
+    hall.components.insert(ActorComponent::Room { room });
+    project.add_actor(cuboid("cube", [-0.2, 0., 0.], [1.; 3], BodyKind::Dynamic));
+    project.add_actor(cuboid("marker", [-2., 0., 3.], [0.2; 3], BodyKind::Dynamic));
+    let mut app = run(project);
+    let cube = id(&app, "cube");
+    let marker = id(&app, "marker");
+    let world = app.world_mut();
+    let original = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(1., 1., 1.));
+    world.entity_mut(cube).insert((
+        Mesh3d(original),
+        MeshMaterial3d::<InstancedMaterial>::default(),
+        MeshTag::new(11),
+        InheritedVisibility::VISIBLE,
+    ));
+    world
+        .entity_mut(marker)
+        .insert(crate::physics_install::PoseSmoothing(
+            blockloom_core::physics::Interpolation::None,
+        ));
+    world.get_mut::<rp::Velocity>(marker).unwrap().linear = 3. * Vec3::X;
+    let mut other = world.query_filtered::<Entity, (With<Mesh3d>, Without<ActorId>)>();
+    camera::register_history(&mut app);
+    app.add_systems(
+        Update,
+        (
+            crate::world::interpolate_poses,
+            camera::read_rooms,
+            crate::doorways3::draw,
+        )
+            .chain(),
+    );
+    let mut retained = None;
+    for (step, time) in [(1., 0.), (0.25, 0.25), (0.5, 0.75), (0.5, 1.25)] {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            step / 60.,
+        )));
+        app.update();
+        let world = app.world();
+        let t = time / 60_f32;
+        let far = other.single(world).unwrap();
+        assert_eq!(*retained.get_or_insert(far), far);
+        let remote = world.get::<Transform>(far).unwrap().translation;
+        let target = Vec3::new(20., -0.5 * t, -0.2 + 1.4 * t);
+        assert!(
+            remote.abs_diff_eq(target, 0.00001),
+            "{remote:?} vs {target:?}"
+        );
+        let local = world.get::<Mesh3d>(cube).unwrap();
+        let cut = world.resource::<Assets<Mesh>>().get(&local.0).unwrap();
+        let edge = cut
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap()
+            .iter()
+            .map(|point| point[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (edge - (0.2 - t)).abs() < 0.00001,
+            "cut at {edge} at time {t}"
+        );
+        let on_screen = world.get::<Transform>(marker).unwrap().translation.x;
+        assert!(
+            (on_screen - (-2. + 3. * t)).abs() < 0.00001,
+            "{on_screen} at {t}"
+        );
+        assert_eq!(pos(&app, "cube"), Vec3::new(-0.2, 0., 0.));
+        assert!(pos(&app, "marker").x > on_screen);
+    }
+}
+
+#[test]
+fn a_camera_cast_uses_the_translating_exit_without_changing_gameplay_queries() {
+    use crate::doorways3::camera;
+    use crate::queries::QueryAccess;
+    use blockloom_core::tilemap::{ContinuousPortal, PortalMotion};
+
+    let mut project = rooms(RoomFace::Back);
+    let hall = project.actor_mut("hall").unwrap();
+    let mut room = hall.components.room().unwrap().clone();
+    room.doorway_3d.continuous = Some(ContinuousPortal {
+        motion: Some(PortalMotion {
+            period: 2.,
+            to_velocity: [0., 6., 0.],
+            ..default()
+        }),
+        ..default()
+    });
+    hall.components.insert(ActorComponent::Room { room });
+    project.add_actor(cuboid(
+        "beam",
+        [20., 0.6, 1.],
+        [1., 0.04, 0.2],
+        BodyKind::Static,
+    ));
+    let mut app = run(project);
+    camera::register_history(&mut app);
+    app.add_systems(
+        Update,
+        (crate::world::interpolate_poses, camera::read_rooms).chain(),
+    );
+    // Display time is 0.1 s. Physics is one step ahead, with the exit 0.1 m higher.
+    for _ in 0..7 {
+        app.update();
+    }
+    let cast = QueryRequest::Cast {
+        shape: QueryShape::Ball { radius: 0.01 },
+        from: [-0.5, 0., 0.],
+        to: [1.5, 0., 0.],
+    };
+    assert!(ask(&mut app, cast.clone(), default()).hits.is_empty());
+    let display = app
+        .world_mut()
+        .run_system_once(
+            move |queries: QueryAccess, rooms: Res<camera::RoomViews>, engine: NonSend<Engine>| {
+                queries.camera_scope(engine.contact_ticks, rooms.moving_geometry(), || {
+                    blockloom_core::physics::query::dispatch(&cast, &default(), 1)
+                })
+            },
+        )
+        .unwrap();
+    assert_eq!(display.hits.len(), 1, "{display:?}");
+    assert_eq!(display.hits[0].actor, "beam");
+    assert!((display.hits[0].distance - 1.39).abs() < 0.001);
 }

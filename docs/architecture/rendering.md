@@ -98,10 +98,19 @@ player camera's full orientation and smoothed eye at the same sample as
 the body. Head offsets and trailing booms can pass through the opening
 independently. Motor input uses the settled body's tangent frame throughout.
 
+For a moving pair, the renderer evaluates both openings from their rest
+poses at the interpolated simulation time. Eye routing, panel cropping,
+mesh clipping and exit markers all read those same openings. A moving
+lip recuts a stationary object even while its body sleeps. The camera
+turns at the accepted crossing using the map at that event. Third-person
+boom casts use the local Rapier query service with openings sampled
+at display time. Gameplay queries keep the settled openings.
+
 Set `BLOCKLOOM_DOORWAY_VIEWS` to an existing directory to save the GPU
 test's views from both rooms, the sideways shift, the crossing and the
 foreground occlusion check. The same test compares an oblique opening
-with an unfolded marker under the same projection. It switches the owner
+with an unfolded marker under the same projection, including a moving
+pair on its straight leg and at the turnaround. It switches the owner
 of a stationary crate with a jamb overhang or a coplanar face and compares
 the pixels from both rooms. Run the ignored `doorways3::view` test on a
 machine with a graphics adapter.

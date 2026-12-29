@@ -10,7 +10,7 @@ use bevy_rapier3d::rapier::{
 use blockloom_core::physics::doorway::MAX_CROSSINGS;
 
 impl RoomLinks {
-    pub(super) fn exit(
+    pub(super) fn eye_exit(
         &self,
         origin: Vec3,
         dir: Vec3,
@@ -42,8 +42,18 @@ impl RoomLinks {
 
 impl Doorways3 {
     pub fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
-        self.rooms
-            .exit(origin, dir, length)
+        self.rooms.exit(origin, dir, length)
+    }
+
+    pub(crate) fn query_links(&self) -> Option<&RoomLinks> {
+        self.active().then_some(&self.rooms)
+    }
+}
+
+// The simulation and the camera use the same queries at their respective aperture times.
+impl RoomLinks {
+    pub(crate) fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
+        self.eye_exit(origin, dir, length)
             .map(|(distance, map, _)| (distance, map))
     }
 
@@ -56,7 +66,7 @@ impl Doorways3 {
         reach: f32,
         mut report: impl FnMut(Entity, bool, rp::RayIntersection),
     ) {
-        for link in &self.rooms.links {
+        for link in &self.links {
             for (side, _) in link.sides() {
                 if !link.contains(side, origin) {
                     continue;
@@ -88,7 +98,7 @@ impl Doorways3 {
     }
 
     fn local_anchor(&self, origin: Vec3, p: Vec3) -> bool {
-        self.rooms.links.iter().all(|link| {
+        self.links.iter().all(|link| {
             link.sides().into_iter().all(|(side, _)| {
                 !link.contains(side, origin)
                     || link.door.openings[side as usize].keep_anchor(false, p.to_array().into())
@@ -105,7 +115,7 @@ impl Doorways3 {
 
     // The part past the wall now occupies the other room.
     pub fn behind_wall(&self, origin: Vec3, body: Vec3, collider: &Collider) -> bool {
-        self.rooms.links.iter().any(|link| {
+        self.links.iter().any(|link| {
             link.sides().into_iter().any(|(side, _)| {
                 let opening = link.door.openings[side as usize];
                 link.contains(side, body)
@@ -131,7 +141,7 @@ impl Doorways3 {
         mut visit: impl FnMut(Entity, &Collider, Pose, &dyn Fn(Vec3, Vec3) -> bool),
     ) {
         let world = &pipeline.query_pipeline;
-        for link in &self.rooms.links {
+        for link in &self.links {
             for (side, _) in link.sides() {
                 let opening = link.door.openings[side as usize];
                 if !link.contains(side, origin) {

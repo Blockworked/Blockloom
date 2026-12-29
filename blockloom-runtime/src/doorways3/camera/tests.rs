@@ -28,6 +28,8 @@ fn link(face: RoomFace, to_face: RoomFace) -> Link {
     .unwrap();
     Link {
         rooms: [a, b],
+        rest: door,
+        motion: None,
         door,
         continuous: false,
     }
@@ -439,6 +441,7 @@ fn crossing_rig(view: blockloom_core::components::CameraView, link: Link, player
         register_history(&mut app);
         let before = start.with_translation(face);
         let receipt = CrossingReceipt {
+            transport_work: 0.,
             ordinal: 0,
             incoming: default(),
             outgoing: default(),
@@ -587,6 +590,7 @@ pub(super) fn oblique() -> Link {
         },
     )
     .unwrap();
+    link.rest = link.door;
     link
 }
 
@@ -694,4 +698,56 @@ fn continuous_views_release_incompatible_target_histories() {
         .revision += 1;
     show(&mut app, Side::B);
     assert_ne!(reverse, cameras.single(app.world()).unwrap());
+}
+
+#[test]
+fn translating_panels_lenses_and_exit_markers_share_the_shuttle_turn() {
+    let (mut app, viewer) = scene();
+    let mut pair = oblique();
+    let [v, w] = [Vec3::new(-0.12, 0.23, 0.1), Vec3::new(0.31, -0.24, 0.07)];
+    pair.motion = Some(PortalMotion {
+        velocity: v.to_array(),
+        to_velocity: w.to_array(),
+        ..default()
+    });
+    let [a, b] = pair.rest.openings;
+    let from = Vec3::from_array(a.centre.to_array());
+    let to = Vec3::from_array(b.centre.to_array());
+    let axes = window::basis(a);
+    let eye = from + 2.5 * axes.z_axis;
+    *app.world_mut().get_mut::<Transform>(viewer).unwrap() =
+        Transform::from_translation(eye).looking_at(from, axes.y_axis);
+    app.world_mut().resource_mut::<RoomViews>().geometry.links = vec![pair];
+    let mut cameras = app.world_mut().query_filtered::<Entity, With<DoorCamera>>();
+    let mut panels = app.world_mut().query_filtered::<Entity, With<DoorPanel>>();
+    let mut ids = None;
+    for t in [1., 1.25, 1.5, 2., 2.5, 2.75, 3.] {
+        let offset = t - 2_f64;
+        let displacement = (1.5 - offset * offset * 0.5) as f32;
+        let rate = -offset as f32;
+        let source = from + v * displacement;
+        let target = to + w * displacement;
+        app.world_mut()
+            .resource_mut::<RoomViews>()
+            .geometry
+            .sample(t);
+        app.update();
+        let world = app.world();
+        let camera = cameras.single(world).unwrap();
+        let panel = panels.single(world).unwrap();
+        assert_eq!(*ids.get_or_insert([camera, panel]), [camera, panel]);
+        let view = world.resource::<RoomViews>();
+        assert_eq!(view.exits.len(), 1);
+        assert!(view.exits[0].abs_diff_eq(target, 0.00001));
+        let panel = world.get::<Transform>(panel).unwrap();
+        let depth = axes.z_axis.dot(source - panel.translation);
+        assert!((depth - 2. * PLANE_EPSILON).abs() < 0.00001);
+        let mapped = world.get::<Transform>(camera).unwrap();
+        let expected = target + rotate(pair.rest.map(Side::A), eye - source);
+        assert!(mapped.translation.abs_diff_eq(expected, 0.00001));
+        let sample = pair.rest.sample(pair.motion, t);
+        assert_eq!(view.geometry.links[0].door, sample.door);
+        let velocity = Vec3::from_array(sample.drift(Side::A).linear.to_array());
+        assert!(velocity.abs_diff_eq(rate * (w - rotate(pair.rest.map(Side::A), v)), 0.00001));
+    }
 }

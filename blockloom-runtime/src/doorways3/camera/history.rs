@@ -3,6 +3,40 @@ use super::*;
 use crate::server::transform_wire;
 use blockloom_core::physics::Interpolation;
 
+/// Seconds accepted by the solver at the two pose endpoints.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PortalInterval {
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+}
+
+impl Doorways3 {
+    pub(crate) fn presentation_interval(&self, paused: bool) -> Option<PortalInterval> {
+        self.pair()?.motion?;
+        Some(PortalInterval {
+            start: if paused {
+                self.elapsed
+            } else {
+                self.previous_elapsed
+            },
+            end: self.elapsed,
+        })
+    }
+}
+
+impl PortalInterval {
+    pub(crate) fn hold(self) -> Self {
+        Self {
+            start: self.end,
+            ..self
+        }
+    }
+
+    pub(crate) fn follows(self, prior: Option<Self>) -> bool {
+        prior.is_some_and(|p| p.end == self.start) && self.start < self.end
+    }
+}
+
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Sample(f32, #[serde(with = "transform_wire")] Transform);
 
@@ -90,6 +124,8 @@ struct Event {
 
 #[derive(Default)]
 pub(crate) struct History {
+    interval: Option<PortalInterval>,
+    pub(super) display_time: f64,
     current: EntityHashMap<Event>,
     pending: EntityHashMap<Frame3>,
     turns: EntityHashMap<Frame3>,
@@ -109,6 +145,21 @@ fn append(turns: &mut EntityHashMap<Frame3>, entity: Entity, next: Frame3) {
 }
 
 impl History {
+    // All poses and both apertures must share the same instant on moving links.
+    pub(crate) fn sample_clock(&mut self, alpha: f32, frozen: bool) -> Option<Interpolation> {
+        self.display_time = 0.;
+        let interval = self.interval.as_mut()?;
+        if frozen || !(0.0..=1.0).contains(&alpha) {
+            *interval = interval.hold();
+        }
+        if interval.start >= interval.end {
+            self.display_time = interval.end;
+            return Some(Interpolation::None);
+        }
+        self.display_time = interval.start + (interval.end - interval.start) * f64::from(alpha);
+        Some(Interpolation::Interpolate)
+    }
+
     fn advance(&mut self) {
         for (entity, event) in self.current.drain() {
             if !event.shown {
@@ -184,6 +235,13 @@ pub(super) fn capture(
         return;
     }
     history.advance();
+    history.interval = if engine.authority {
+        doors
+            .as_deref()
+            .and_then(|d| d.presentation_interval(engine.paused))
+    } else {
+        following.as_deref().and_then(|f| f.portal_interval)
+    };
     if engine.authority {
         if let Some(doors) = doors {
             for (&entity, receipt) in &doors.receipts {
@@ -229,6 +287,48 @@ mod tests {
             after: mapped(before, map),
             samples: vec![],
         }
+    }
+
+    #[test]
+    fn translating_pair_uses_only_consecutive_accepted_times_and_never_rewinds_a_pause() {
+        let mut pair = super::super::tests::oblique();
+        let mut doors = Doorways3 {
+            previous_elapsed: 1.375,
+            elapsed: 1.5,
+            ..default()
+        };
+        doors.rooms.links = vec![pair];
+        assert!(doors.presentation_interval(false).is_none());
+        pair.motion = Some(PortalMotion {
+            velocity: [0.2, 0.3, 0.4],
+            ..default()
+        });
+        doors.rooms.links = vec![pair];
+        let interval = doors.presentation_interval(false).unwrap();
+        let held = interval.hold();
+        assert_eq!(doors.presentation_interval(true), Some(held));
+        assert!(!interval.follows(None));
+        assert!(!interval.follows(Some(held)));
+        assert!(!held.follows(Some(interval)));
+        assert!(interval.follows(Some(PortalInterval {
+            start: 1.25,
+            end: 1.375
+        })));
+        let mut history = History::default();
+        assert_eq!(history.sample_clock(0.25, false), None);
+        history.interval = Some(interval);
+        assert_eq!(
+            history.sample_clock(0.25, false),
+            Some(Interpolation::Interpolate)
+        );
+        assert_eq!(history.display_time, 1.40625);
+        assert_eq!(history.sample_clock(0.5, true), Some(Interpolation::None));
+        assert_eq!(history.display_time, 1.5);
+        assert_eq!(history.sample_clock(0.75, false), Some(Interpolation::None));
+        assert_eq!(history.display_time, 1.5);
+        history.interval = None;
+        assert_eq!(history.sample_clock(0.75, false), None);
+        assert_eq!(history.display_time, 0.);
     }
 
     #[test]

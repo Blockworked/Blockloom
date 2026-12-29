@@ -1,6 +1,6 @@
 //! One live view for each visible opening. Only the world camera sees the panels.
 mod history;
-pub(crate) use history::CrossingPose;
+pub(crate) use history::{CrossingPose, PortalInterval};
 #[cfg(test)]
 mod tests;
 mod window;
@@ -55,6 +55,7 @@ pub(crate) fn register(app: &mut App) {
 #[derive(Resource, Default)]
 pub(crate) struct RoomViews {
     pub geometry: RoomLinks,
+    motion_scene: Option<u64>,
     pub(crate) history: history::History,
     pub eye_room: Option<RoomBounds>,
     pub exits: Vec<Vec3>,
@@ -63,6 +64,10 @@ pub(crate) struct RoomViews {
 impl RoomViews {
     pub(crate) fn turn(&self, entity: Entity) -> Option<Frame3> {
         self.history.turn(entity)
+    }
+
+    pub(crate) fn moving_geometry(&self) -> Option<&RoomLinks> {
+        self.motion_scene.map(|_| &self.geometry)
     }
 
     pub(crate) fn continuous(&self) -> bool {
@@ -78,7 +83,8 @@ impl RoomViews {
         let delta = eye.translation - anchor;
         let length = delta.length();
         if length > 0.
-            && let Some((distance, map, exit)) = self.geometry.exit(anchor, delta / length, length)
+            && let Some((distance, map, exit)) =
+                self.geometry.eye_exit(anchor, delta / length, length)
             && distance < length
         {
             self.eye_room = Some(*exit);
@@ -145,12 +151,22 @@ pub(crate) fn read_rooms(
     poses: Query<&Transform>,
 ) {
     views.eye_room = None;
-    let rooms = &mut views.geometry;
-    if dimension.0.is_3d() {
-        rooms.refresh(&level, &engine, &poses);
-    } else if !rooms.inputs.is_empty() {
-        *rooms = default();
+    if !dimension.0.is_3d() {
+        if !views.geometry.inputs.is_empty() {
+            views.geometry = default();
+        }
+        views.motion_scene = None;
+        return;
     }
+    let live = engine.running && !engine.rebuild;
+    let time = if live { views.history.display_time } else { 0. };
+    if !live || views.motion_scene != Some(engine.scene_serial) {
+        views.geometry.refresh(&level, &engine, &poses);
+        // Physics pins a moving pair's rest poses until the scene restarts.
+        let moving = matches!(views.geometry.links.as_slice(), [link] if link.motion.is_some());
+        views.motion_scene = (live && moving).then_some(engine.scene_serial);
+    }
+    views.geometry.sample(time);
 }
 
 #[derive(Component)]
