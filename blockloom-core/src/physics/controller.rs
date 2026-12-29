@@ -368,6 +368,12 @@ pub struct MoveResult {
     /// Velocity of each moving image in this move's chart. Empty for ordinary casts.
     #[serde(skip)]
     pub surface_velocities: Vec<[f32; 3]>,
+    /// A timed exterior leg ended in free flight. Velocity is its endpoint derivative.
+    #[serde(skip)]
+    pub flight_up: Option<[f32; 3]>,
+    /// Fraction and incoming pivot velocity of a timed exterior transfer.
+    #[serde(skip)]
+    pub flight_turn: Option<(f32, [f32; 3])>,
     pub overflow: bool,
     /// World units a second: the effective displacement over the step.
     pub velocity: [f32; 3],
@@ -387,6 +393,15 @@ pub struct StepRequest<'a> {
     /// has not yet had applied.
     pub pending: [f32; 3],
     pub dt: f32,
+    pub flight: Option<Flight>,
+}
+
+/// One motor plan, after input and any jump, before the world applies gravity.
+#[derive(Debug, Clone, Copy)]
+pub struct Flight {
+    pub velocity: [f32; 3],
+    pub gravity: [f32; 3],
+    pub support_normal: Option<[f32; 3]>,
 }
 
 /// An obstacle the sweep met, before core classifies it.
@@ -409,6 +424,9 @@ pub struct StepOutcome {
     pub stepped: bool,
     pub hits: Vec<RawHit>,
     pub surface_velocities: Vec<[f32; 3]>,
+    /// End velocity in the starting chart for an accepted, unobstructed flight.
+    pub flight_velocity: Option<[f32; 3]>,
+    pub flight_turn: Option<(f32, [f32; 3])>,
     /// Absolute pivot samples in the starting chart, including the end of a timed move.
     pub waypoints: Vec<(f32, [f32; 3])>,
 }
@@ -437,6 +455,10 @@ pub trait ControllerService {
     }
     /// The world's gravity as a vector, world units a second squared.
     fn gravity(&self) -> [f32; 3];
+    /// An exterior motor stands against world gravity even when its capsule is tilted.
+    fn exterior_up(&self, _actor: &str) -> Option<[f32; 3]> {
+        None
+    }
     /// The fixed step, in seconds.
     fn timestep(&self) -> f32;
     fn mode(&self) -> Mode;
@@ -774,7 +796,14 @@ pub fn cross_portal(actor: &str, map: super::doorway3::Frame3, bias: [f32; 3]) {
                 hit.applied = turn(hit.applied);
             }
         }
-        super::motor::cross_portal(actor, map, bias, prior_up, t.spec.up_unit(Mode::ThreeD));
+        super::motor::cross_portal(
+            actor,
+            map,
+            bias,
+            prior_up,
+            t.spec.up_unit(Mode::ThreeD),
+            t.last.as_ref().and_then(|m| m.flight_up),
+        );
     });
 }
 
@@ -817,6 +846,12 @@ pub fn service_info() -> Option<([f32; 3], f32, Mode, u64)> {
     Some((service.gravity(), service.timestep(), service.mode(), tick))
 }
 
+pub(super) fn exterior_up(actor: &str) -> Option<[f32; 3]> {
+    let (service, _) = SERVICE.with(|slot| slot.get())?;
+    // SAFETY: the service is borrowed only inside its with_service scope.
+    unsafe { &*service }.exterior_up(actor)
+}
+
 /// How far a move would get, without making it: the sweep of `vector` from
 /// where the capsule stands now. Used for headroom before standing up.
 pub fn probe_move(actor: &str, vector: [f32; 3]) -> Option<[f32; 3]> {
@@ -839,6 +874,7 @@ pub(super) fn probe(actor: &str, vector: [f32; 3]) -> Option<StepOutcome> {
         lift: None,
         pending,
         dt: service.timestep(),
+        flight: None,
     };
     service.step(&request).ok()
 }
@@ -859,7 +895,9 @@ pub(super) fn ground_snap(actor: &str, base: &MoveResult, reach: f32) -> GroundS
         return GroundSnap::Unavailable;
     };
     let dt = service.timestep();
-    let up = spec.up_unit(service.mode());
+    let up = service
+        .exterior_up(actor)
+        .unwrap_or_else(|| spec.up_unit(service.mode()));
     if !spec.enabled || !reach.is_finite() || reach < spec.min_move_distance {
         return GroundSnap::NoFloor;
     }
@@ -870,6 +908,7 @@ pub(super) fn ground_snap(actor: &str, base: &MoveResult, reach: f32) -> GroundS
         lift: None,
         pending,
         dt,
+        flight: None,
     });
     let GroundSnap::Floor {
         distance, normal, ..
@@ -938,7 +977,7 @@ pub fn take_paths() -> HashMap<String, Vec<(f32, [f32; 3])>> {
 /// Moves `actor`'s controller. The answer is also filed for the reporters.
 /// Without a service (no world yet) or a controller, the result carries why.
 pub fn move_call(actor: &str, mode: MoveMode, vector: [f32; 3]) -> MoveResult {
-    sweep(actor, mode, vector, None)
+    sweep(actor, mode, vector, None, None)
 }
 
 pub(super) fn sweep(
@@ -946,6 +985,7 @@ pub(super) fn sweep(
     mode: MoveMode,
     vector: [f32; 3],
     lift: Option<&str>,
+    flight: Option<Flight>,
 ) -> MoveResult {
     let (service, tick) = match SERVICE.with(|slot| slot.get()) {
         Some(found) => found,
@@ -974,7 +1014,9 @@ pub(super) fn sweep(
     };
     let dt = service.timestep();
     let world_mode = service.mode();
-    let up = spec.up_unit(world_mode);
+    let up = service
+        .exterior_up(actor)
+        .unwrap_or_else(|| spec.up_unit(world_mode));
 
     // What to set out to do.
     let (requested, mut fall) = match mode {
@@ -1023,6 +1065,7 @@ pub(super) fn sweep(
         lift,
         pending,
         dt,
+        flight: if skipped { None } else { flight },
     };
     let outcome = match service.step(&request) {
         Ok(outcome) => outcome,
@@ -1086,6 +1129,12 @@ pub(super) fn sweep(
             result.effective[1] / dt,
             result.effective[2] / dt,
         ];
+    }
+    if let Some(velocity) = outcome.flight_velocity {
+        result.velocity = velocity;
+        result.flight_up = Some(up);
+        result.flight_turn = outcome.flight_turn;
+        result.grounded = false;
     }
     // A floor holds the fall; a ceiling kills a rise.
     if result.grounded || (result.flags.above && fall < 0.0) {

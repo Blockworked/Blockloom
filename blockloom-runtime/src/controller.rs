@@ -36,6 +36,24 @@ pub struct ControllerCapsule;
 #[derive(Component)]
 pub(crate) struct KinematicPath(pub Vec<(f32, Vec3)>);
 
+/// A KCC chord's mean velocity differs from the derivative at the crossing.
+pub(crate) fn crossing_velocity(world: &World, entity: Entity, fraction: f32) -> Option<Vec3> {
+    let actor = world.get::<crate::engine::ActorId>(entity)?;
+    if world
+        .get_resource::<ControllerEntities>()?
+        .actors
+        .get(&actor.0)
+        != Some(&entity)
+    {
+        return None;
+    }
+    let result = blockloom_core::physics::controller::last_move(&actor.0)?;
+    let (planned, incoming) = result.flight_turn?;
+    (result.tick == world.non_send::<crate::engine::Engine>().contact_ticks
+        && (planned - fraction).abs() <= 1e-4)
+        .then(|| Vec3::from(incoming))
+}
+
 /// The id a controller's capsule goes by in contacts and queries.
 pub fn capsule_id(actor: &str) -> ColliderId {
     ColliderId::from(format!("{actor}#controller").as_str())
@@ -176,18 +194,27 @@ impl ControllerAccess<'_, '_> {
 
     /// During replay, sweep from the end of the previous input tick.
     pub fn scope_at<R>(&self, tick: u64, at: Option<Vec3>, f: impl FnOnce() -> R) -> R {
-        self.run_at(tick, at, false, f)
+        self.run_at(tick, at, false, None, f)
     }
 
     pub fn predict_at<R>(&self, tick: u64, at: Vec3, f: impl FnOnce() -> R) -> R {
-        self.run_at(tick, Some(at), true, f)
+        self.run_at(tick, Some(at), true, None, f)
     }
 
-    fn run_at<R>(&self, tick: u64, at: Option<Vec3>, predict: bool, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn run_at<R>(
+        &self,
+        tick: u64,
+        at: Option<Vec3>,
+        predict: bool,
+        support: Option<&d3::portal::Anchor>,
+        f: impl FnOnce() -> R,
+    ) -> R {
         use blockloom_core::physics::controller::with_service;
         match self.layers.as_ref().and_then(|layers| layers.mode) {
             Some(Mode::TwoD) => with_service(&self.two.service(at, predict), tick, f),
-            Some(Mode::ThreeD) => with_service(&self.three.service(at, predict, tick), tick, f),
+            Some(Mode::ThreeD) => {
+                with_service(&self.three.service(at, predict, tick, support), tick, f)
+            }
             None => f(),
         }
     }
@@ -441,13 +468,14 @@ pub mod d3 {
         time: Option<Res<'w, Time<Fixed>>>,
     }
 
-    impl Access3<'_, '_> {
-        pub(super) fn service(
-            &self,
+    impl<'w, 's> Access3<'w, 's> {
+        pub(super) fn service<'a>(
+            &'a self,
             at: Option<Vec3>,
             predict: bool,
             tick: u64,
-        ) -> View3<'_, '_, '_> {
+            support: Option<&'a portal::Anchor>,
+        ) -> View3<'a, 'w, 's> {
             // The initial gravity effect runs after the first motor pass.
             let gravity =
                 if tick == 0 && self.doors.as_ref().is_some_and(|d| d.has_continuous_pair()) {
@@ -455,11 +483,23 @@ pub mod d3 {
                 } else {
                     None
                 };
-            View3(self, at, predict, gravity)
+            View3 {
+                world: self,
+                at,
+                predict,
+                initial_gravity: gravity,
+                support,
+            }
         }
     }
 
-    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>, Option<Vec3>, bool, Option<[f32; 3]>);
+    pub struct View3<'a, 'w, 's> {
+        world: &'a Access3<'w, 's>,
+        at: Option<Vec3>,
+        predict: bool,
+        initial_gravity: Option<[f32; 3]>,
+        support: Option<&'a portal::Anchor>,
+    }
 
     recover_player!(bevy_rapier3d, Vec3);
 
@@ -540,7 +580,7 @@ pub mod d3 {
 
     impl ControllerService for View3<'_, '_, '_> {
         fn step(&self, r: &StepRequest) -> Result<StepOutcome, String> {
-            let world = self.0;
+            let world = self.world;
             let context = world
                 .context
                 .single()
@@ -556,13 +596,35 @@ pub mod d3 {
                 .get(entity)
                 .map_err(|_| "this actor has no transform".to_string())?;
             let spec = r.spec;
-            let up = Vec3::from(spec.up_unit(Mode::ThreeD));
+            let axis = Vec3::from(spec.up_unit(Mode::ThreeD));
+            let up = self.exterior_up(r.actor).map(Vec3::from).unwrap_or(axis);
             let shape = Capsule::new_y(spec.half_segment(), spec.radius);
-            let tilt = Quat::from_rotation_arc(Vec3::Y, up);
+            let tilt = Quat::from_rotation_arc(Vec3::Y, axis);
             let centre = transform.rotation * Vec3::from(spec.center);
-            let owner = self.1.unwrap_or(transform.translation);
+            let owner = self.at.unwrap_or(transform.translation);
             let start = owner + Vec3::from(r.pending) + centre;
-            let displacement = Vec3::from(r.displacement);
+            let flight = if let Some(doors) = &world.doors
+                && r.flight.is_some()
+                && spec.detect_collisions
+            {
+                portal::gravity::Path::plan(doors, owner, r, up)?
+            } else {
+                None
+            };
+            if let Some(path) = flight
+                && let Some(normal) = r.flight.and_then(|f| f.support_normal)
+                && !path.supported(
+                    self,
+                    Pose::from_parts(start, tilt),
+                    &shape,
+                    normal.into(),
+                    spec.skin_width,
+                )
+            {
+                return Err("Support ends before the gravity turn: jump clear of the edge".into());
+            }
+            let displacement =
+                flight.map_or_else(|| Vec3::from(r.displacement), |path| path.displacement());
             let transit = portal::Transit::near(world, owner, start, displacement, spec);
             if transit.is_some_and(|t| !t.ready(r.actor, start, displacement, spec)) {
                 return Err(
@@ -610,11 +672,24 @@ pub mod d3 {
                 let index =
                     transit.map(|t| portal::Unfolded::new(t, start, &pipeline.query_pipeline));
                 let queries = &index.as_ref().map_or(local, |index| index.view(local));
+                if let Some(path) = flight
+                    && let Some(result) = path.cast(
+                        transit,
+                        &controller,
+                        queries,
+                        &shape,
+                        centre,
+                        tilt,
+                        spec.skin_width,
+                    )?
+                {
+                    return Ok(result);
+                }
                 let mut outcome = StepOutcome::default();
                 let mut pose = Pose::from_parts(start, tilt);
                 let mut recovered = Vec3::ZERO;
                 if spec.overlap_recovery {
-                    if self.2
+                    if self.predict
                         && spec.detect_collisions
                         && index.is_none()
                         && let Some(players) = &world.entities
@@ -771,7 +846,7 @@ pub mod d3 {
             use bevy_rapier3d::rapier::parry::query::{ShapeCastOptions, contact};
             use blockloom_core::physics::controller::GroundSnap;
 
-            let world = self.0;
+            let world = self.world;
             let Some(&entity) = world
                 .entities
                 .as_ref()
@@ -784,8 +859,9 @@ pub mod d3 {
                 return GroundSnap::Unavailable;
             };
             let spec = r.spec;
-            let up = Vec3::from(spec.up_unit(Mode::ThreeD));
-            let owner = self.1.unwrap_or(transform.translation);
+            let axis = Vec3::from(spec.up_unit(Mode::ThreeD));
+            let up = self.exterior_up(r.actor).map(Vec3::from).unwrap_or(axis);
+            let owner = self.at.unwrap_or(transform.translation);
             let centre = transform.rotation * Vec3::from(spec.center);
             let start = owner + Vec3::from(r.pending) + centre;
             let delta = Vec3::from(r.displacement);
@@ -813,7 +889,7 @@ pub mod d3 {
             };
             context.with_query_pipeline(rp::QueryFilter::default().predicate(&admits), |pipeline| {
                 let shape = Capsule::new_y(spec.half_segment(), spec.radius);
-                let tilt = Quat::from_rotation_arc(Vec3::Y, up);
+                let tilt = Quat::from_rotation_arc(Vec3::Y, axis);
                 let options = ShapeCastOptions {
                     target_distance: spec.skin_width,
                     max_time_of_impact: delta.length(),
@@ -887,18 +963,30 @@ pub mod d3 {
             })
         }
 
+        fn exterior_up(&self, actor: &str) -> Option<[f32; 3]> {
+            let doors = self.world.doors.as_deref()?;
+            if !doors.has_continuous_pair() {
+                return None;
+            }
+            let entity = self.world.entities.as_ref()?.actors.get(actor)?;
+            let position = self
+                .at
+                .unwrap_or(self.world.poses.get(*entity).ok()?.translation);
+            Some(portal::gravity::up(doors, position, self.gravity().into())?.to_array())
+        }
+
         fn gravity(&self) -> [f32; 3] {
-            if let Some(initial) = self.3 {
+            if let Some(initial) = self.initial_gravity {
                 return initial;
             }
-            self.0
+            self.world
                 .config
                 .single()
                 .map_or([0.0, -9.81, 0.0], |config| config.gravity.to_array())
         }
 
         fn timestep(&self) -> f32 {
-            self.0
+            self.world
                 .time
                 .as_ref()
                 .map_or(1.0 / 60.0, |time| time.timestep().as_secs_f32())

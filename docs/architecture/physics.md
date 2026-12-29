@@ -830,8 +830,13 @@ incoming COM velocity relative to the sending surface and adds the
 receiving surface velocity at the mapped COM. It does the same for spin.
 The camera and the capsule use the accepted pivot time. The rider samples
 its support velocity at the foot, even when the deck crossed first.
-Controller gravity must agree after rotation. Conflicting blocking
-contacts on the two sides stop the transfer.
+At a static opening the capsule can launch into a different gravity
+direction. The controller splits the flight at the plane, maps the
+instantaneous velocity and integrates the remainder under world gravity.
+A deck that becomes a wall can release a rider after a support check at
+the lip. The capsule retains its orientation through the turn. Grounding
+uses the new floor normal. Moving openings currently require matching
+gravity directions. Blocking contacts on both sides can stop a transfer.
 
 Contact casts factor out the motion of each opening. A bound on the COM
 chord and angular travel splits curved sweeps, and the original motions

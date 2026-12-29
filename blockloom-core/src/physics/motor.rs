@@ -1029,7 +1029,7 @@ pub fn carry_idle(actor: &str, carry: [f32; 3]) {
     let lift = state
         .as_ref()
         .and_then(|m| lift_for(m, carry, spec.up_unit(mode)));
-    controller::sweep(actor, controller::MoveMode::Move, carry, lift);
+    controller::sweep(actor, controller::MoveMode::Move, carry, lift, None);
 }
 
 /// The actor that holds the motor up, for platform carry.
@@ -1048,6 +1048,7 @@ pub(super) fn cross_portal(
     bias: [f32; 3],
     before: [f32; 3],
     up: [f32; 3],
+    flight_up: Option<[f32; 3]>,
 ) {
     use glam::{Quat, Vec3};
     let turn = |v: [f32; 3]| (map.rotation * Vec3::from(v)).to_array();
@@ -1067,8 +1068,8 @@ pub(super) fn cross_portal(
         if !s.grounded {
             s.carrier = add(s.carrier, bias);
         }
-        s.vertical = dot(s.velocity, up);
-        s.ground_normal = turn(s.ground_normal);
+        s.vertical = dot(s.velocity, flight_up.unwrap_or(up));
+        s.ground_normal = flight_up.unwrap_or_else(|| turn(s.ground_normal));
         s.steep = s.steep.map(turn);
         s.wall = s.wall.map(turn);
         s.face = s.face.map(|yaw| {
@@ -1520,7 +1521,9 @@ fn drive_inner(
     let Some(controller_spec) = controller::spec_of(actor) else {
         return Err("a CharacterMotor needs a CharacterController on the same actor".to_string());
     };
-    let up = controller_spec.up_unit(mode);
+    let exterior = continuous.then(|| controller::exterior_up(actor)).flatten();
+    let axis = controller_spec.up_unit(mode);
+    let up = exterior.unwrap_or(axis);
     // Take the motor out so the controller calls below can borrow the registry.
     let Some(mut t) = REGISTRY.with(|registry| registry.borrow_mut().motors.remove(actor)) else {
         return Err("this actor has no CharacterMotor".to_string());
@@ -1537,8 +1540,8 @@ fn drive_inner(
         // Headroom for standing: a sweep up by the height the stance gives back.
         let headroom = if t.state.crouching {
             let extra = (standing - controller_spec.height).max(0.0);
-            controller::probe_move(actor, scale(up, extra))
-                .is_none_or(|got| dot(got, up) >= extra - 1e-3)
+            controller::probe_move(actor, scale(axis, extra))
+                .map_or(exterior.is_none(), |got| dot(got, axis) >= extra - 1e-3)
         } else {
             true
         };
@@ -1577,6 +1580,8 @@ fn drive_inner(
         let pressed = intent.crouch;
         intent.crouch |= t.stature.is_some_and(|s| s.crouched);
         t.intent.jump_pressed = false;
+        let before_vertical = dot(t.state.velocity, up);
+        let cutting = t.state.jumping && !intent.jump_held;
         let mut plan = t.state.plan(&t.spec, &intent, &env);
         if let Some(tilt) = t.tilt
             && t.spec.turn_speed > 0.
@@ -1606,7 +1611,7 @@ fn drive_inner(
             let body = t.stature.map_or(stance, |s| s.height.min(stance));
             // Following every tremor would remake the capsule every tick.
             let slack = if t.stature.is_some() { 0.03 } else { 1e-4 };
-            let fits = fit(actor, controller_spec.radius, body, slack, up, mode);
+            let fits = fit(actor, controller_spec.radius, body, slack, axis, mode);
             t.fitted = t.stature.is_some() || !fits;
         }
         let mut events = std::mem::take(&mut plan.events);
@@ -1620,8 +1625,47 @@ fn drive_inner(
         } else {
             None
         };
-        let result = controller::sweep(actor, MoveMode::Move, plan.displacement, lift);
+        let carrier = if t.state.grounded {
+            support_sample.map_or([0.; 3], |s| s.velocity)
+        } else {
+            t.state.carrier
+        };
+        let flight = exterior.and_then(|_| {
+            if plan.height.is_some()
+                || t.fitted
+                || t.stature.is_some()
+                || t.state.grounded && !t.state.support_continuous
+            {
+                return None;
+            }
+            // Spend control and drag once. The cast integrates gravity over the
+            // actual free intervals, starting with the launch or pre-fall speed.
+            let mut initial = t.state.velocity;
+            if !t.state.grounded && !events.contains(&MotorEvent::Jump) {
+                let vertical = if cutting && t.state.vertical > 0. {
+                    before_vertical * t.spec.jump_cut
+                } else {
+                    before_vertical
+                };
+                initial = add(initial, scale(up, vertical - dot(initial, up)));
+            }
+            let velocity = add(add(initial, t.state.external), carrier);
+            let acceleration = scale(gravity, t.spec.gravity_scale);
+            if dot(add(velocity, scale(acceleration, dt)), up) < -t.spec.terminal_fall_speed {
+                return None;
+            }
+            Some(controller::Flight {
+                velocity,
+                gravity: acceleration,
+                support_normal: t.state.grounded.then_some(t.state.ground_normal),
+            })
+        });
+        let result = controller::sweep(actor, MoveMode::Move, plan.displacement, lift, flight);
         if result.error.is_none() {
+            if result.flight_up.is_some() {
+                t.state.velocity = sub(sub(result.velocity, carrier), t.state.external);
+                t.state.vertical = dot(t.state.velocity, up);
+            }
             let (more, snap) = t.state.settle(&t.spec, &result, &env, dt);
             events.extend(more);
             // Rapier can report grounded inside the skin without naming the floor.
@@ -1644,7 +1688,7 @@ fn drive_inner(
                 t.state.ground_normal = floor.normal;
                 t.state.slope = dot(floor.normal, up).clamp(-1., 1.).acos().to_degrees();
             }
-            if let Some(distance) = snap {
+            if let Some(distance) = snap.filter(|_| result.flight_up.is_none()) {
                 use controller::GroundSnap;
                 let floor = match controller::ground_snap(actor, &result, distance) {
                     GroundSnap::Floor { actor, normal, .. } => {

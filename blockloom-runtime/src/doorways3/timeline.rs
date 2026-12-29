@@ -597,6 +597,7 @@ fn commit(
         .get::<Transform>(entity)
         .map_or(Vec3::ONE, |t| t.scale);
     let controller = is_controller(world, entity);
+    let derivative = crate::controller::crossing_velocity(world, entity, fraction);
     let (mut sim, mut shapes, mut joints, mut bodies) = ctx.single_mut(world).unwrap();
     let body = &mut bodies.bodies[handle];
     let before = Transform {
@@ -607,7 +608,7 @@ fn commit(
     let after = mapped(before, map);
     let lift = as_pose(map);
     let incoming = rp::Velocity {
-        linear: body.linvel(),
+        linear: derivative.unwrap_or_else(|| body.linvel()),
         angular: body.angvel(),
     };
     // Dynamic velocity belongs to the COM, even when the pivot crosses first.

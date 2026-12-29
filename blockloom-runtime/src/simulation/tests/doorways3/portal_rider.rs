@@ -9,6 +9,7 @@ use blockloom_core::{
     tilemap::{ContinuousPortal, PortalMotion},
 };
 
+mod gravity;
 mod moving;
 
 const DT: f32 = 1. / 60.;

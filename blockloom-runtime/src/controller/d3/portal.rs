@@ -1,4 +1,5 @@
 //! Rapier KCC casts near a finite portal, in the rider's chart.
+pub(super) mod gravity;
 mod moving;
 
 use super::*;
@@ -375,6 +376,11 @@ impl ControllerAccess<'_, '_> {
         self.three.doors.as_deref()
     }
 
+    pub(crate) fn exterior_up(&self, at: Vec3) -> Option<Vec3> {
+        let config = self.three.config.single().ok()?;
+        gravity::up(self.doors()?, at, config.gravity)
+    }
+
     pub(crate) fn valid_anchor(&self, anchor: &Anchor) -> bool {
         let Ok(context) = self.three.context.single() else {
             return false;
@@ -432,8 +438,9 @@ impl ControllerAccess<'_, '_> {
             return None;
         }
         let context = world.context.single().ok()?;
-        let up = Vec3::from(spec.up_unit(Mode::ThreeD));
-        let tilt = Quat::from_rotation_arc(Vec3::Y, up);
+        let axis = Vec3::from(spec.up_unit(Mode::ThreeD));
+        let up = self.exterior_up(at.translation).unwrap_or(axis);
+        let tilt = Quat::from_rotation_arc(Vec3::Y, axis);
         let shape = Capsule::new_y(spec.half_segment(), spec.radius);
         let end = at.translation
             + Vec3::from(controller::pending_of(actor)?)

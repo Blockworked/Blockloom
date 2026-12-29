@@ -295,6 +295,7 @@ struct CarryInfo {
     carry: [f32; 3],
     yaw: f32,
     sample: Option<blockloom_core::physics::motor::SupportSample>,
+    anchor: Option<crate::controller::d3::portal::Anchor>,
 }
 
 /// Intermediate positions when a seated player catches up in one host tick.
@@ -422,9 +423,13 @@ pub fn drive_motors(
         let driven = match steps {
             // The game moves this headset player, not their actions.
             Some(_) if reads == Reads::Nothing => {
-                access.scope(tick, || drive(&actor, yaw, info.carry, info.sample))
+                access.run_at(tick, None, false, info.anchor.as_ref(), || {
+                    drive(&actor, yaw, info.carry, info.sample)
+                })
             }
-            None => access.scope(tick, || drive(&actor, yaw, info.carry, info.sample)),
+            None => access.run_at(tick, None, false, info.anchor.as_ref(), || {
+                drive(&actor, yaw, info.carry, info.sample)
+            }),
             Some(steps) => {
                 let mut last = None;
                 let mut carry = info.carry;
@@ -462,9 +467,13 @@ pub fn drive_motors(
                         }
                         _ => yaw,
                     };
-                    last = Some(
-                        access.scope_at(tick, Some(position), || drive(&actor, yaw, carry, sample)),
-                    );
+                    last = Some(access.run_at(
+                        tick,
+                        Some(position),
+                        false,
+                        info.anchor.as_ref(),
+                        || drive(&actor, yaw, carry, sample),
+                    ));
                     if i + 1 < steps.len() {
                         position += Vec3::from(
                             blockloom_core::physics::controller::take_pending_of(&actor),
@@ -515,7 +524,10 @@ pub fn drive_motors(
                 floor.up.to_array(),
             );
         } else if verify && let Some(spec) = blockloom_core::physics::controller::spec_of(&actor) {
-            motor::lost_support(&actor, info.sample, spec.up_unit(mode));
+            let up = access
+                .exterior_up(transform.translation)
+                .map_or_else(|| spec.up_unit(mode), |up| up.to_array());
+            motor::lost_support(&actor, info.sample, up);
         }
         let after_support = motor::support_of(&actor);
         if after_support != before_support {
@@ -666,7 +678,7 @@ fn carry_of(
     let mut point_velocity = None;
     let continuous = if let Some(access) = portal {
         if let Some(before) = &mut previous
-            && let Some(anchor) = &before.anchor
+            && let Some(anchor) = &mut before.anchor
             && access.valid_anchor(anchor)
             && let Some(doors) = access.doors()
             && let Some((door, rider)) = doors.continuous(at)
@@ -731,6 +743,7 @@ fn carry_of(
                     point_velocity.map(|v| crate::doorways3::rotate(map, v) + bias(foot));
             }
             at = before.position + before.rotation * anchor.local;
+            anchor.side = current;
             true
         } else {
             false
@@ -748,7 +761,7 @@ fn carry_of(
     let mut info = CarryInfo::default();
     let mut delta = Vec3::ZERO;
     if same {
-        let before = previous.as_ref().unwrap();
+        let before = previous.as_mut().unwrap();
         let (step, yaw) = carry_through(
             (before.position, before.rotation),
             (now_pose.position, now_pose.rotation),
@@ -789,6 +802,7 @@ fn carry_of(
         } else {
             delta = step;
             info.yaw = yaw;
+            info.anchor = before.anchor.take();
             let point_velocity = point_velocity.unwrap_or_else(|| {
                 support_velocity(before.position, now_pose.position, at + step, omega, dt)
             });
