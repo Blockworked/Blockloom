@@ -1,3 +1,4 @@
+mod loaded;
 use super::*;
 use std::time::Instant;
 

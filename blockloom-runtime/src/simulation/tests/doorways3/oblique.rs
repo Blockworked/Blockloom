@@ -12,7 +12,7 @@ const SKIN: f32 = 0.001;
 const RELATIVE_ENERGY: f32 = 1e-3;
 
 // Construct the independent hall-to-vault placement from the authored face turn.
-fn scene(angles: Option<[f32; 3]>) -> (Project, Transform) {
+pub(super) fn scene(angles: Option<[f32; 3]>) -> (Project, Transform) {
     let mut project = rooms(RoomFace::Back);
     let vault = Vec3::new(5., 0., 0.);
     project
@@ -53,7 +53,7 @@ fn crate_at(name: &str, at: Vec3, rotation: Quat, mass: f32, lock: bool) -> Acto
 }
 
 // Apply the same contact stiffness and iteration budget in the two Rapier worlds.
-fn impact(project: Project) -> App {
+pub(super) fn impact(project: Project) -> App {
     let room = project.actor("hall").unwrap().components.room().unwrap();
     if room.doorway_3d.continuous.is_some() {
         return run(project);
