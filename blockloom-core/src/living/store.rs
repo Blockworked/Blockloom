@@ -297,7 +297,10 @@ impl Store {
             })
             .map_err(|e| disk(&path, e))?;
         if let Err(why) = files::write_atomic(&self.copy_path(next), copy_bytes(saved)?) {
-            drop(journal);
+            // Windows deletes no file that is still open.
+            {
+                let _closed = journal;
+            }
             let _ = std::fs::remove_file(&path);
             return Err(Trouble::Disk(why));
         }
