@@ -108,20 +108,36 @@ impl<'a> Fabric<'a> {
     }
 
     fn triangles(&self) -> &[Path] {
-        self.paths.get_or_init(|| {
-            self.faces
-                .iter()
-                .map(|indices| {
-                    let start = indices.map(|i| self.start[i as usize]);
-                    let end = indices.map(|i| self.end[i as usize]);
-                    Path {
-                        bounds: Bounds::new(&start, &end),
-                        start: start.map(|v| v.as_dvec3()),
-                        end: end.map(|v| v.as_dvec3()),
-                    }
-                })
-                .collect()
-        })
+        self.paths.get_or_init(|| self.paths(self.faces))
+    }
+
+    fn paths(&self, faces: &[[u32; 3]]) -> Vec<Path> {
+        faces
+            .iter()
+            .map(|indices| {
+                let start = indices.map(|i| self.start[i as usize]);
+                let end = indices.map(|i| self.end[i as usize]);
+                Path {
+                    bounds: Bounds::new(&start, &end),
+                    start: start.map(|v| v.as_dvec3()),
+                    end: end.map(|v| v.as_dvec3()),
+                }
+            })
+            .collect()
+    }
+
+    pub fn blocked(
+        &self,
+        other: &Self,
+        left: &[[u32; 3]],
+        right: &[[u32; 3]],
+        margin: f32,
+    ) -> bool {
+        if left.is_empty() || right.is_empty() {
+            return false;
+        }
+        let skin = margin * 0.9 + self.padding + other.padding;
+        self.inspect_paths(other, skin, &self.paths(left), &other.paths(right)) != Outcome::Clear
     }
 
     pub fn relative_travel(&self, other: &Self) -> f32 {
@@ -145,13 +161,18 @@ impl<'a> Fabric<'a> {
         if !self.bounds.overlaps(other.bounds, skin) {
             return Outcome::Clear;
         }
+        self.inspect_paths(other, skin, self.triangles(), other.triangles())
+    }
+
+    fn inspect_paths(&self, other: &Self, skin: f32, left: &[Path], right: &[Path]) -> Outcome {
+        let padding = self.padding + other.padding;
         let mut hit = 1.;
         let mut result = Outcome::Clear;
-        for a in self.triangles() {
+        for a in left {
             if !a.bounds.overlaps(other.bounds, skin) {
                 continue;
             }
-            for b in other.triangles() {
+            for b in right {
                 if !b.bounds.overlaps(a.bounds, skin) {
                     continue;
                 }

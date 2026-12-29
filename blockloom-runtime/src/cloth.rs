@@ -103,10 +103,32 @@ pub(crate) struct Body {
     owner: Entity,
     target: Option<Entity>,
     target_side: Option<Side>,
+    accepted_target: Transform,
     anchors: Vec<(u32, Vec3)>,
     dynamic: bool,
     revision: u64,
-    faces: Vec<[u32; 3]>,
+    faces: Arc<[[u32; 3]]>,
+    prescribed: Arc<[[u32; 3]]>,
+}
+
+// A face has zero mobility on the convex hull of its prescribed vertices.
+// Repeat an index to cast a point or edge with the same swept triangle query.
+fn prescribed_features(faces: &[[u32; 3]], anchors: &[(u32, Vec3)]) -> Arc<[[u32; 3]]> {
+    let mut features = Vec::new();
+    for face in faces {
+        let mut pinned = face
+            .iter()
+            .copied()
+            .filter(|i| anchors.binary_search_by_key(i, |a| a.0).is_ok());
+        if let Some(a) = pinned.next() {
+            let b = pinned.next().unwrap_or(a);
+            let c = pinned.next().unwrap_or(b);
+            features.push([a, b, c]);
+        }
+    }
+    features.sort_unstable();
+    features.dedup();
+    features.into()
 }
 
 pub(crate) fn spawn(commands: &mut Commands, actor: &Actor) -> Option<Entity> {
@@ -235,7 +257,7 @@ pub(crate) fn bind(
         let map = start
             .and_then(|(door, side)| (target_side == Some(side.other())).then(|| door.map(side)));
         let local = socket.map(|t| t.compute_affine().inverse());
-        let anchors = spec
+        let mut anchors: Vec<_> = spec
             .pins
             .iter()
             .map(|&i| {
@@ -244,10 +266,23 @@ pub(crate) fn bind(
                 (i, local.map_or(p, |m| m.transform_point3(p)))
             })
             .collect();
+        // Bevy Rapier attaches particles in ID order. Keep the author's brush order in the recipe.
+        anchors.sort_unstable_by_key(|a| a.0);
+        let faces = spec.triangles();
+        let prescribed = if dynamic || anchors.is_empty() {
+            Arc::default()
+        } else {
+            prescribed_features(&faces, &anchors)
+        };
+        let mut hooks =
+            rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
+        if start.is_some() {
+            hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        }
         let collider = || {
             (
                 rp::ActiveEvents::COLLISION_EVENTS | rp::ActiveEvents::CONTACT_FORCE_EVENTS,
-                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+                hooks,
                 rp::CollisionGroups::new(
                     rp::Group::from_bits_retain(1 << spec.layer),
                     rp::Group::from_bits_retain(spec.mask),
@@ -280,11 +315,13 @@ pub(crate) fn bind(
             owner,
             target,
             target_side,
+            accepted_target: socket.unwrap_or_default(),
             anchors,
             dynamic,
             portal,
             revision: spec.revision(),
-            faces: spec.triangles(),
+            faces: faces.into(),
+            prescribed,
         });
         if dynamic && let Some(body) = target {
             entity.insert(rp::SoftBodyAttachments(

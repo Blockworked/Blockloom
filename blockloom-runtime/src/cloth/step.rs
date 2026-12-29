@@ -3,6 +3,7 @@ mod curve;
 mod lining;
 mod motion;
 mod socket;
+mod visibility;
 mod witness;
 use super::*;
 use crate::doorways3::{Doorways3, short_spin};
@@ -15,6 +16,7 @@ use bevy_rapier3d::rapier::{
 use motion::Chords;
 use rp::{RapierContextColliders as Shapes, RapierRigidBodySet as Bodies};
 use socket::Sockets;
+use visibility::Window;
 pub(crate) use witness::Witnesses;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -22,6 +24,10 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 pub(crate) struct Admission {
     active: HashSet<ColliderHandle>,
+    openings: bevy::platform::collections::HashMap<
+        ColliderHandle,
+        blockloom_core::physics::doorway3::Opening3,
+    >,
     touching: HashSet<(ColliderHandle, ColliderHandle)>,
 }
 
@@ -52,10 +58,12 @@ struct Sheet {
     revision: u64,
     start: Vec<Vec3>,
     sockets: Sockets,
+    pin_bend: f32,
     acceleration: Vec3,
     damping: f32,
     margin: f32,
-    faces: Vec<[u32; 3]>,
+    faces: Arc<[[u32; 3]]>,
+    prescribed: Arc<[[u32; 3]]>,
     ignored: HashSet<ColliderHandle>,
     initial: bool,
 }
@@ -100,7 +108,7 @@ impl Tick {
             if !sb.is_enabled()
                 || surface.generation != Some(generation)
                 || sb.num_particles() != (spec.grid[0] * spec.grid[1]) as usize
-                || sb.boundary() != b.faces
+                || sb.boundary() != b.faces.as_ref()
                 || sb.particle_attachments().len() != if b.dynamic { b.anchors.len() } else { 0 }
             {
                 return Err(LOST);
@@ -133,10 +141,12 @@ impl Tick {
                 revision: b.revision,
                 start: sb.particle_positions().collect(),
                 sockets,
+                pin_bend: 0.,
                 acceleration: spec.wind.into(),
                 damping: spec.damping,
                 margin: spec.margin,
                 faces: b.faces.clone(),
+                prescribed: b.prescribed.clone(),
             });
         }
         sheets.sort_by_key(|s| s.owner);
@@ -156,7 +166,7 @@ impl Tick {
 
     pub(crate) fn drive(&mut self, bodies: &mut Bodies, slice: Slice) -> Result<()> {
         for sheet in &mut self.sheets {
-            sheet.sockets(bodies, slice)?;
+            sheet.pin_bend = sheet.sockets(bodies, slice)?;
             sheet.forces(&mut bodies.soft_bodies[sheet.handle], slice)?;
         }
         Ok(())
@@ -177,19 +187,40 @@ impl Tick {
                 Chords::new(sheet, &bodies.soft_bodies[sheet.handle], doors.elapsed).observer();
             observe(&mut start, observer, doors.elapsed);
             let bounds = Envelope::new(&start, &start, sheet.margin);
+            let window = Window::new(sheet.route, observer, doors.elapsed, 0.);
             admission.active.insert(sheet.collider);
             if let Some(route) = sheet.route {
                 admission.active.insert(route.image);
+                let p = route.binding;
+                let lips = p.rest.sample(p.motion, doors.elapsed).door.openings;
+                admission
+                    .openings
+                    .insert(sheet.collider, lips[p.side as usize]);
+                admission
+                    .openings
+                    .insert(route.image, lips[p.side.other() as usize]);
             }
             for (h, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let at = obstacle_pose(obstacle, bodies);
-                let at = relative(observer, side).map_or(at, |r| r.lift(doors.elapsed, at));
-                if bounds.overlaps(obstacle, at, at, 0.)
-                    && matches!(
-                        sheet.inspect(&start, &start, obstacle, at, at),
-                        sweep::Outcome::Touching
-                    )
-                {
+                let relative = relative(observer, side);
+                let at = relative.map_or(at, |r| r.lift(doors.elapsed, at));
+                if !bounds.overlaps(obstacle, at, at, 0., window, relative.is_some()) {
+                    continue;
+                }
+                let view =
+                    Window::trim(window, relative.is_some(), &start, &start, &sheet.faces, 0.);
+                if matches!(
+                    sweep::inspect(
+                        &view.start,
+                        &view.end,
+                        &view.faces,
+                        sheet.margin + obstacle.contact_skin(),
+                        obstacle.shape(),
+                        at,
+                        at
+                    ),
+                    sweep::Outcome::Touching
+                ) {
                     admission
                         .touching
                         .insert((side.map_or(sheet.collider, |r| r.image), h));
@@ -242,7 +273,7 @@ impl Tick {
                     &start,
                     &next,
                     &sheet.faces,
-                    sheet.margin,
+                    sheet.margin + sheet.pin_bend,
                     binding.rest,
                     binding.motion,
                     binding.side,
@@ -252,6 +283,9 @@ impl Tick {
                     |i| chords.far(i),
                 ) {
                     aperture::Outcome::Clear => {}
+                    aperture::Outcome::Blocked(_) if sheet.pin_bend > curve::RESOLUTION => {
+                        fraction = fraction.min(0.9 * (curve::RESOLUTION / sheet.pin_bend).sqrt());
+                    }
                     aperture::Outcome::Blocked(f) => {
                         if f * dt <= 1e-6 {
                             return Err(
@@ -269,21 +303,24 @@ impl Tick {
                 }
             }
             let observer = chords.observer();
-            let bend = sheet.route.map_or(0., |r| {
-                curve::particles(
-                    r,
-                    &chords,
-                    observer.is_some(),
-                    doors.elapsed,
-                    dt,
-                    &start,
-                    &next,
-                )
-            });
+            let bend = sheet.pin_bend
+                + sheet.route.map_or(0., |r| {
+                    curve::particles(
+                        r,
+                        &chords,
+                        observer.is_some(),
+                        doors.elapsed,
+                        dt,
+                        &start,
+                        &next,
+                    )
+                });
             observe(&mut start, observer, doors.elapsed);
             observe(&mut next, observer, doors.elapsed + f64::from(dt));
+            let window = Window::new(sheet.route, observer, doors.elapsed, dt);
             let bounds = Envelope::new(&start, &next, sheet.margin);
-            for (_, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
+            for (h, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
+                let peer = side.map_or(sheet.collider, |r| r.image);
                 let side = relative(observer, side);
                 let from = obstacle_pose(obstacle, bodies);
                 let to = obstacle_pose(obstacle, solved);
@@ -295,15 +332,16 @@ impl Tick {
                 }
                 let from = side.map_or(from, |r| r.lift(doors.elapsed, from));
                 let to = side.map_or(to, |r| r.lift(doors.elapsed + f64::from(dt), to));
-                if !bounds.overlaps(obstacle, from, to, pad) {
+                if !bounds.overlaps(obstacle, from, to, pad, window, side.is_some()) {
                     continue;
                 }
                 use sweep::Outcome;
                 let margin = sheet.margin + obstacle.contact_skin();
+                let view = Window::trim(window, side.is_some(), &start, &next, &sheet.faces, pad);
                 match sweep::padded(
-                    &start,
-                    &next,
-                    &sheet.faces,
+                    &view.start,
+                    &view.end,
+                    &view.faces,
                     margin,
                     obstacle.shape(),
                     from,
@@ -324,21 +362,31 @@ impl Tick {
                     }
                     Outcome::Refine(f) => fraction = fraction.min(f),
                     Outcome::Touching => {
-                        if sheet.initial
-                            && sheet.report.segments == 0
-                            && matches!(
-                                sweep::inspect(
-                                    &start,
-                                    &start,
-                                    &sheet.faces,
-                                    margin * 0.9,
-                                    obstacle.shape(),
-                                    from,
-                                    from
-                                ),
-                                Outcome::Touching
-                            )
-                        {
+                        // Tangential exposure can precede a geometric contact root.
+                        if view.motion > curve::RESOLUTION && !doors.admission.allows(peer, h) {
+                            fraction = fraction.min(0.5);
+                            continue;
+                        }
+                        if sheet.initial && sheet.report.segments == 0 && {
+                            let initial = Window::new(sheet.route, observer, doors.elapsed, 0.);
+                            let view = Window::trim(
+                                initial,
+                                side.is_some(),
+                                &start,
+                                &start,
+                                &sheet.faces,
+                                0.,
+                            );
+                            sweep::inspect(
+                                &view.start,
+                                &view.end,
+                                &view.faces,
+                                margin * 0.9,
+                                obstacle.shape(),
+                                from,
+                                from,
+                            ) == Outcome::Touching
+                        } {
                             return Err(
                                 "Cloth starts inside an obstacle: separate it from the surface",
                             );
@@ -346,15 +394,26 @@ impl Tick {
                         if obstacle
                             .parent()
                             .is_none_or(|h| !bodies.bodies[h].is_dynamic())
-                            && sweep::blocked(
-                                sheet.sockets.prescribed(),
-                                &start,
-                                &next,
-                                margin + pad / 0.9,
-                                obstacle.shape(),
-                                from,
-                                to,
-                            )
+                            && !sheet.prescribed.is_empty()
+                            && {
+                                let pins = Window::trim(
+                                    window,
+                                    side.is_some(),
+                                    &start,
+                                    &next,
+                                    &sheet.prescribed,
+                                    pad,
+                                );
+                                sweep::blocked(
+                                    &pins.faces,
+                                    &pins.start,
+                                    &pins.end,
+                                    margin + pad / 0.9,
+                                    obstacle.shape(),
+                                    from,
+                                    to,
+                                )
+                            }
                         {
                             return Err(
                                 "Cloth pins trapped in an obstacle: change the pin path or the collision layers",
@@ -422,7 +481,7 @@ impl Tick {
         }
     }
 
-    pub(crate) fn publish(self, world: &mut World) {
+    pub(crate) fn publish(self, world: &mut World, fraction: f32) {
         if self.sheets.is_empty() {
             return;
         }
@@ -431,7 +490,7 @@ impl Tick {
         doors.material = self.witnesses;
         let mut query = world.query::<&Bodies>();
         for sheet in self.sheets {
-            sheet.sockets.publish(world);
+            sheet.sockets.publish(world, fraction);
             world.entity_mut(sheet.owner).insert(sheet.report);
             let current = query.single(world).unwrap().soft_bodies[sheet.handle]
                 .particle_positions()
@@ -509,22 +568,11 @@ impl Sheet {
                 Some((h, co, side))
             })
     }
-
-    fn inspect(
-        &self,
-        start: &[Vec3],
-        end: &[Vec3],
-        obstacle: &Collider,
-        from: Pose,
-        to: Pose,
-    ) -> sweep::Outcome {
-        let margin = self.margin + obstacle.contact_skin();
-        sweep::inspect(start, end, &self.faces, margin, obstacle.shape(), from, to)
-    }
 }
 
 // Enclose every linear node trajectory before checking individual faces.
 struct Envelope {
+    margin: f32,
     lo: Vec3,
     hi: Vec3,
 }
@@ -537,14 +585,22 @@ impl Envelope {
             lo = lo.min(p);
             hi = hi.max(p);
         }
-        let pad = Vec3::splat(margin + 0.0001);
         Self {
-            lo: lo - pad,
-            hi: hi + pad,
+            lo,
+            hi,
+            margin: margin + 0.0001,
         }
     }
 
-    fn overlaps(&self, co: &Collider, a: Pose, b: Pose, pad: f32) -> bool {
+    fn overlaps(
+        &self,
+        co: &Collider,
+        a: Pose,
+        b: Pose,
+        pad: f32,
+        window: Option<Window>,
+        other: bool,
+    ) -> bool {
         let bound = co.shape().compute_aabb(&a);
         let (lo, hi) = if a.rotation == b.rotation {
             let velocity = b.translation - a.translation;
@@ -560,7 +616,9 @@ impl Envelope {
                 a.translation.max(b.translation) + r,
             )
         };
-        let skin = Vec3::splat(co.contact_skin() + pad);
-        (lo - skin).cmple(self.hi).all() && (hi + skin).cmpge(self.lo).all()
+        let skin = Vec3::splat(co.contact_skin() + pad + self.margin);
+        let lo = (lo - skin).max(self.lo);
+        let hi = (hi + skin).min(self.hi);
+        lo.cmple(hi).all() && !window.is_some_and(|w| w.hidden(lo, hi, other))
     }
 }

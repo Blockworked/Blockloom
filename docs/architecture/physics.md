@@ -839,8 +839,12 @@ The capsule can launch into a different gravity direction at a static
 or moving opening. The controller splits the flight at the plane, maps the
 instantaneous velocity and integrates the remainder under world gravity.
 A deck that becomes a wall can release a rider after a support check at
-the lip. The capsule retains its orientation through the turn. Grounding
-uses the new floor normal. A moving opening checks the ballistic arc
+the lip. The capsule retains its orientation through the turn. A high
+launch can leave both room boxes. The trajectory still follows world
+gravity through its apex and back into the receiving room. Landing
+cancels the inward component of the total velocity relative to the deck.
+Only the tangential part of a spent external push can survive into the
+next jump. Grounding uses the new floor normal. A moving opening checks the ballistic arc
 and the solver chords against the rim. Both rooms can block a transfer.
 The motor stops an obstructed gravity turn before changing rooms. Rotating
 supports and supports in a different room require jumping clear first.
@@ -848,7 +852,13 @@ supports and supports in a different room require jumping clear first.
 Kinematic bodies sample the pivot speed over each complete motion leg.
 Rapier gets the COM velocity, spin and exact target pose together, even
 when an event splits off only the last fraction of a microsecond.
-Controllers can push the fabric. It cannot act as a walkable platform.
+The collision image starts at the last accepted pose, even when the
+target is beyond a jamb. Offset colliders follow the pivot's arc.
+A separated point on a driven collider or moving image waits for
+the sweep. A predicted collision along the current tangent could
+otherwise push a neighbour before the curved path reaches it.
+At transfer the same image represents the trailing cap on the sending
+side. Controllers can push the fabric. It cannot act as a walkable platform.
 
 Local casts stay in the room containing the Rapier manifold. Cross-room
 casts factor out the motion of each opening. A bound on the COM
@@ -957,7 +967,12 @@ has one Rapier soft body with the same alternating triangle diagonals,
 one set of structural, shear and bending springs and one cluster frame.
 Pinned particles follow prescribed motion. Rapier gets each socket's
 point velocity in material coordinates and its exact end position.
-Pins on a dynamic actor use
+The previous accepted socket pose survives a script edit. An offset
+pin follows the rotating arm, even when its chord misses a wall.
+The maximum arc deviation also bounds its contribution to a face or
+edge sweep against the rim or a second sheet.
+Runtime sockets follow particle ID order. The saved recipe keeps the
+creator's pin order. Pins on a dynamic actor use
 Rapier's two-way attachment rows at the actor's local sockets. A stale
 socket stops that binding, including its drawing on the local client.
 Reset constructs fresh particles from the authored rest grid.
@@ -969,15 +984,21 @@ frame, which can change when a stationary sheet is seen through a moving
 opening. The pilot disables those extra steps. The admission test checks
 the swept material faces against spheres, boxes and capsules, including
 strikes that miss every vertex. Only Rapier resolves contact. Start with
-clearance. A pin forced through solid scenery cannot yield. Separate the
-paths or edit the collision layers. The pilot does not model self-contact,
+clearance. A pin forced through solid scenery cannot yield. Two pinned
+vertices also constrain their shared edge. Three constrain the entire face.
+A prescribed obstacle cannot cross any of these features, even if it
+misses every vertex. The same check protects two prescribed hems. Separate
+the paths or edit the collision layers. The pilot does not model self-contact,
 cutting, tearing or player support. A folded sheet can pass through itself.
 
 For a continuous doorway, the rest grid stays in its original room's
 coordinates. Both contact meshes bind directly to those same particles.
 The rigid owner selects the contact frame. Rapier evaluates the
 barycentric point and its velocity there and rotates each impulse back
-to the particles. The contact thickness stays on the mesh. This keeps
+to the particles. A projected point behind the wall is eligible only
+within the finite opening. The cut applies to the triangle witnesses and
+to Rapier's additional predictive vertex contacts. The contact thickness
+stays on the mesh. This keeps
 the friction lever arm on the rigid surface even when a handoff reverses
 the collider order. A second sheet can press on the first through a single
 pair of collision meshes. Vertex-face and edge-edge rows act on the two

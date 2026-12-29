@@ -676,9 +676,43 @@ fn moving_images_of_static_surfaces_supply_the_witness_velocity_and_work() {
             let doors = app.world().resource::<Doorways3>();
             assert_eq!(doors.stopped, None);
             assert!(doors.receipts.is_empty());
-            let expected = -0.25 - turn_speed.to_radians() * point.y;
-            close(speed(&app, "ball").linear, expected * Vec3::X, SPEED);
-            energy(doors.contact_work, expected * expected);
+            // A turning wall can keep pushing. Project onto its instantaneous normal,
+            // closing the small gap or penetration from the last tangent step.
+            use bevy::math::DVec3;
+            let mut at = point.as_dvec3() - 0.25 * DVec3::X;
+            let mut velocity = DVec3::ZERO;
+            let mut work = 0.;
+            let mut t = 0.;
+            let omega = f64::from(turn_speed).to_radians();
+            let drive = -0.25 * DVec3::X;
+            for &step in &doors.accepted_intervals {
+                let (s, c) = (omega * t).sin_cos();
+                let axis = DVec3::new(c, s, 0.);
+                let wall = drive + omega * DVec3::Z.cross(at - t * drive);
+                let gap = -0.125 - (at - t * drive).dot(axis);
+                let impulse = ((wall - velocity).dot(axis) + gap / f64::from(step)).min(0.);
+                work += impulse * wall.dot(axis);
+                velocity += impulse * axis;
+                at += f64::from(step) * velocity;
+                t += f64::from(step);
+            }
+            assert!((t - f64::from(rate).recip()).abs() < 1e-7);
+            eprintln!(
+                "wall {rate} {turn_speed}, intervals {:?}, measured {:?}, work {} expected {work}",
+                doors.accepted_intervals,
+                speed(&app, "ball").linear,
+                doors.contact_work
+            );
+            close(speed(&app, "ball").linear, velocity.as_vec3(), SPEED);
+            close(pos(&app, "ball"), at.as_vec3(), SPEED);
+            energy(doors.contact_work, work as f32);
+            // In the moving basis the tangent coordinate obeys y'' = omega^2 y.
+            let angle = omega * t;
+            let tangent = 0.5 * angle.cosh() + 0.125 * angle.sinh();
+            let (s, c) = angle.sin_cos();
+            let exact =
+                t * drive + DVec3::new(-0.125 * c - tangent * s, -0.125 * s + tangent * c, 0.);
+            close(pos(&app, "ball"), exact.as_vec3(), 0.0001);
             close(pos(&app, "wall"), wall_centre, POSITION);
             assert!(
                 app.world()

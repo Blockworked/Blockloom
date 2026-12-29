@@ -8,7 +8,7 @@ pub(super) struct Sockets {
     rigid: Option<RigidBodyHandle>,
     dynamic: bool,
     side: Option<Side>,
-    from: Option<Pose>,
+    from: Pose,
     to: Pose,
     anchors: Vec<(usize, Vec3)>,
 }
@@ -28,13 +28,10 @@ impl Sockets {
         let rigid = owner
             .target
             .and_then(|e| bodies.entity2body().get(&e).copied());
-        let mut from = None;
+        let from = pose(owner.accepted_target);
         let mut to = Pose::IDENTITY;
         if let Some(entity) = owner.target {
             to = pose(*world.get::<Transform>(entity).ok_or(LOST)?);
-            if let Some(p) = world.get::<crate::engine::PhysicsPose>(entity) {
-                from = Some(pose(p.0));
-            }
             if owner.dynamic && rigid.is_none() {
                 return Err(LOST);
             }
@@ -64,21 +61,26 @@ impl Sockets {
         })
     }
 
-    pub(super) fn prescribed(&self) -> &[(usize, Vec3)] {
-        if self.dynamic { &[] } else { &self.anchors }
+    pub(super) fn image(&self, route: Option<portal::Route>) -> Option<portal::Route> {
+        route.filter(|r| self.side == Some(r.binding.side.other()))
     }
 
-    pub(super) fn publish(&self, world: &mut World) {
-        if let Some(mut owner) = world.get_mut::<Body>(self.root)
-            && owner.target_side != self.side
-        {
-            owner.target_side = self.side;
+    pub(super) fn publish(&self, world: &mut World, fraction: f32) {
+        if let Some(mut owner) = world.get_mut::<Body>(self.root) {
+            if owner.target_side != self.side {
+                owner.target_side = self.side;
+            }
+            if self.target.is_some() && self.rigid.is_none() {
+                let pose = self.from.lerp(&self.to, fraction);
+                owner.accepted_target.translation = pose.translation;
+                owner.accepted_target.rotation = pose.rotation;
+            }
         }
     }
 }
 
 impl Sheet {
-    pub(super) fn sockets(&self, bodies: &mut Bodies, slice: Slice) -> Result<()> {
+    pub(super) fn sockets(&self, bodies: &mut Bodies, slice: Slice) -> Result<f32> {
         let Slice {
             start,
             fraction,
@@ -88,9 +90,8 @@ impl Sheet {
             ..
         } = slice;
         let sockets = &self.sockets;
-        let image = self
-            .route
-            .filter(|r| sockets.side == Some(r.binding.side.other()));
+        let image = sockets.image(self.route);
+        let mut bend = 0_f32;
         let sb = &mut bodies.soft_bodies[self.handle];
         if sockets.dynamic {
             let frame = image.map(|route| route.frame(clock));
@@ -103,24 +104,32 @@ impl Sheet {
             let end = clock + f64::from(duration);
             let pose = match sockets.rigid {
                 Some(h) => *bodies.bodies[h].next_position(),
-                None => sockets
-                    .from
-                    .map_or(sockets.to, |start| start.lerp(&sockets.to, fraction)),
+                None => sockets.from.lerp(&sockets.to, fraction),
             };
             let lift = image.map_or(Pose::IDENTITY, |r| r.frame(end).pose.inverse());
             let source = image.map_or(Pose::IDENTITY, |r| r.frame(start).pose);
             let current = image.map(|r| r.frame(clock));
-            let initial = sockets.from.unwrap_or(sockets.to);
+            let initial = sockets.from;
             let t = (clock - start) as f32 / tick_length;
             let spin = crate::doorways3::short_spin(initial.rotation, sockets.to.rotation);
             let orientation = initial.rotation.slerp(sockets.to.rotation, t);
+            let turn = match sockets.rigid {
+                Some(h) => bodies.bodies[h].angvel() * duration,
+                None => spin * (duration / tick_length),
+            };
+            let rotation = sockets
+                .rigid
+                .map_or(orientation, |h| *bodies.bodies[h].rotation());
             for &(i, local) in &sockets.anchors {
+                // The pivot and correction translate linearly. Only the offset arm bends.
+                let arm = rotation * local;
+                bend = bend.max(turn.cross(turn.cross(arm)).length() / 8.);
                 let mut p = pose * local;
                 let mut v = if let Some(h) = sockets.rigid {
                     let body = &bodies.bodies[h];
                     body.velocity_at_point(*body.position() * local)
                 } else {
-                    // A script can replace the actor's previous pose before the tick.
+                    // Keep the first point coincident after a map or resync.
                     let correction = source * self.start[i] - initial * local;
                     p += correction * (1. - fraction);
                     (sockets.to.translation - initial.translation - correction
@@ -134,7 +143,7 @@ impl Sheet {
                 sb.set_particle_kinematic_target_with_velocity(i, lift * p, v);
             }
         }
-        Ok(())
+        Ok(bend)
     }
 }
 

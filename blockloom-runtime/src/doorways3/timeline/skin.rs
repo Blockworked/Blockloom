@@ -123,7 +123,7 @@ mod tests {
                             (&orbit, &a, &pole, &b)
                         };
                         let mut events = Events::default();
-                        cut(ma, ca, mb, cb, 1. / 60., &mut events, |f, _| f).unwrap();
+                        casts::cut(ma, ca, mb, cb, 1. / 60., &mut events, |f, _| f).unwrap();
                         assert_eq!(
                             events.limit.is_some(),
                             contact,

@@ -1,8 +1,10 @@
 //! One clock for the whole resident Rapier context. Only the physics step can retry.
+mod casts;
 mod checkpoint;
 mod kinematic;
 mod moving;
 mod skin;
+use self::casts::contacts;
 use self::checkpoint::Checkpoint;
 use self::kinematic::KinematicTarget;
 use super::*;
@@ -335,230 +337,6 @@ fn scan(
     Ok(events)
 }
 
-// Bound both the original trajectory and motion acquired in the tentative solve.
-// A TOI only cuts time. The next pass must find a clipped manifold to apply a row.
-fn contacts(
-    doors: &Doorways3,
-    start: &Checkpoint,
-    simulation: &RapierContextSimulation,
-    end: &RapierRigidBodySet,
-    dt: f32,
-    events: &mut Events,
-) -> Result<(), &'static str> {
-    let link = doors.pair().unwrap();
-    let bodies = &start.bodies.bodies;
-    let colliders = &start.colliders;
-    let frame = moving::SweptFrame::new(link, doors.elapsed, dt);
-    // A local row can already have arrested the free path. Always certify the solved path.
-    let resolved = |a, b| {
-        simulation
-            .narrow_phase
-            .contact_pair(a, b)
-            .is_some_and(|pair| {
-                pair.has_any_active_contact() && pair.total_impulse_magnitude() > 0.
-            })
-    };
-    let mut all = Vec::new();
-    for (k, sources) in doors.sources[0].iter().enumerate() {
-        for src in sources {
-            let Some(&handle) = colliders.entity2collider().get(&src.entity) else {
-                continue;
-            };
-            let c = &colliders.colliders[handle];
-            let Some(h) = c.parent() else { continue };
-            if !src.dynamic || !c.is_enabled() || c.is_sensor() {
-                continue;
-            }
-            let map = if k == 0 {
-                Pose::IDENTITY
-            } else {
-                as_pose(link.door.map(Side::B))
-            };
-            let body = &bodies[h];
-            let local = c.position_wrt_parent().copied().unwrap_or_default();
-            let lift = |p: Pose| {
-                if k != 0 && link.motion.is_some() {
-                    Pose::from_parts(
-                        link.contact_point(Side::B, p.translation),
-                        map.rotation * p.rotation,
-                    )
-                } else {
-                    map * p
-                }
-            };
-            let origin = *body.position() * local;
-            let centre = local.inverse_transform_point(body.local_center_of_mass());
-            let motion = |start: Pose, finish: Pose| {
-                NonlinearRigidMotion::new(
-                    start,
-                    centre,
-                    finish * centre - start * centre,
-                    short_spin(start.rotation, finish.rotation),
-                )
-            };
-            let endpoints = [
-                body.predict_position_using_velocity(dt) * local,
-                *end.bodies[h].position() * local,
-            ];
-            // Same-room casts use the exact coordinates of Rapier's local manifold.
-            let paths = endpoints.map(|to| motion(origin, to));
-            for (other_handle, other) in colliders.colliders.iter() {
-                if !other.is_enabled()
-                    || other.is_sensor()
-                    || other.parent().is_some_and(|p| bodies[p].is_dynamic())
-                    || !c.collision_groups().test(other.collision_groups())
-                    || !c.solver_groups().test(other.solver_groups())
-                {
-                    continue;
-                }
-                let pose = |set: &RapierRigidBodySet| {
-                    other.parent().map_or(*other.position(), |p| {
-                        *set.bodies[p].position()
-                            * other.position_wrt_parent().copied().unwrap_or_default()
-                    })
-                };
-                let (a, b) = (pose(&start.bodies), pose(end));
-                let fixed = NonlinearRigidMotion::new(
-                    a,
-                    Vec3::ZERO,
-                    b.translation - a.translation,
-                    short_spin(a.rotation, b.rotation),
-                );
-                let first = usize::from(resolved(handle, other_handle));
-                for path in &paths[first..] {
-                    cut(path, c, &fixed, other, dt, events, |t, _| t)?;
-                }
-            }
-            let across = if k == 0 {
-                paths
-            } else {
-                endpoints.map(|to| motion(lift(origin), lift(to)))
-            };
-            all.push((k, h, handle, c, paths, across));
-        }
-    }
-    for (i, &(a, ha, ia, ca, local_a, across_a)) in all.iter().enumerate() {
-        for &(b, hb, ib, cb, local_b, across_b) in &all[i + 1..] {
-            if ha == hb
-                || !ca.collision_groups().test(cb.collision_groups())
-                || !ca.solver_groups().test(cb.solver_groups())
-            {
-                continue;
-            }
-            let first = usize::from(a == b && resolved(ia, ib));
-            let (ma, mb) = if a == b {
-                (local_a, local_b)
-            } else {
-                (across_a, across_b)
-            };
-            for (mut left, mut right) in ma.into_iter().zip(mb).skip(first) {
-                // Every cross-chart cast sees a stationary A lip. Local paths remain inertial.
-                let (raw_a, raw_b) = (left, right);
-                let moving = frame.as_ref().filter(|_| a != b);
-                if let Some(frame) = moving {
-                    let distance =
-                        (left.start * left.local_center).distance(right.start * right.local_center);
-                    if distance
-                        > frame.reach(a, &left, ca) + frame.reach(b, &right, cb) + CONTACT_TOLERANCE
-                    {
-                        continue;
-                    }
-                    frame.freeze(a, &mut left, ca, events);
-                    frame.freeze(b, &mut right, cb, events);
-                }
-                cut(&left, ca, &right, cb, dt, events, |t, range| {
-                    // Sources are grouped by side, so every cross pair starts in A.
-                    let Some(frame) = moving else { return t };
-                    debug_assert_eq!((a, b), (0, 1));
-                    frame.refine((&raw_a, ca), (&raw_b, cb), t, range)
-                })?;
-                if a != b
-                    && let Some(f) =
-                        sweep::prism_entry(link.door.openings[0], &left, ca, &right, cb)?
-                {
-                    events.shorten(f);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn cut(
-    left: &NonlinearRigidMotion,
-    ca: &bevy_rapier3d::rapier::geometry::Collider,
-    right: &NonlinearRigidMotion,
-    cb: &bevy_rapier3d::rapier::geometry::Collider,
-    dt: f32,
-    events: &mut Events,
-    refine: impl Fn(f32, f32) -> f32,
-) -> Result<(), &'static str> {
-    let skin = ca.contact_skin() + cb.contact_skin();
-    let travel = |m: &NonlinearRigidMotion,
-                  shape: &dyn bevy_rapier3d::rapier::parry::shape::Shape| {
-        let bounds = shape.compute_local_aabb();
-        let radius = (bounds.center() - m.local_center).length() + bounds.half_extents().length();
-        m.angvel.length() * radius
-    };
-    let range = (left.linvel - right.linvel).length()
-        + travel(left, ca.shape())
-        + travel(right, cb.shape());
-    if range <= CONTACT_TOLERANCE {
-        return Ok(());
-    }
-    let a = ca.shape().compute_aabb(&left.start);
-    let b = cb.shape().compute_aabb(&right.start);
-    if ((a.center() - b.center()).abs() - a.half_extents() - b.half_extents()).max_element()
-        > range + skin
-    {
-        return Ok(());
-    }
-    let distance = query::distance(&left.start, ca.shape(), &right.start, cb.shape())
-        .map_err(|_| "Unsupported portal contact: use convex primitives")?
-        .distance;
-    if distance <= skin + CONTACT_TOLERANCE || distance > range + skin {
-        return Ok(());
-    }
-    let time = if left.angvel.length_squared() + right.angvel.length_squared() < 1e-12 {
-        let options = query::ShapeCastOptions {
-            max_time_of_impact: 1.,
-            target_distance: skin,
-            ..default()
-        };
-        query::cast_shapes(
-            &left.start,
-            left.linvel,
-            ca.shape(),
-            &right.start,
-            right.linvel,
-            cb.shape(),
-            options,
-        )
-        .map_err(|_| "Unsupported portal sweep: use convex primitives")?
-    } else {
-        skin::cast(left, ca.shape(), right, cb.shape(), skin)?
-    };
-    if let Some(hit) = time {
-        if !hit.time_of_impact.is_finite() || hit.time_of_impact < 0. {
-            return Err("Unresolved portal contact: reduce speed or increase the fixed rate");
-        }
-        // A near-zero nonlinear TOI can precede the fastest possible closure of this gap.
-        let earliest = (distance - skin - CONTACT_TOLERANCE) / range;
-        let f = refine(hit.time_of_impact.max(earliest), range).max(earliest);
-        if f < 1.
-            && (dt * (1. - f) > TIME_TOLERANCE || range * (1. - f) > CONTACT_TOLERANCE)
-            && events.limit.is_none_or(|old| f < old)
-        {
-            events.shorten(f);
-            events.impact = Some(Impact {
-                colliders: [ca.user_data, cb.user_data],
-                range,
-            });
-        }
-    }
-    Ok(())
-}
-
 // Limit the deviation of a linear sweep from a mouth's actual path to 0.025 mm.
 fn interval(link: Link, time: f64, dt: f32) -> f32 {
     let Some(motion) = link.motion else { return dt };
@@ -808,13 +586,17 @@ fn run(world: &mut World) {
         .collect();
     let doors = world.resource::<Doorways3>();
     let link = doors.pair();
-    let copies: Vec<_> = doors
+    let mut copies: Vec<_> = doors
         .copies
         .iter()
         .filter_map(|(proxy, copy)| {
-            link?.motion?;
+            link?;
+            let body = *set.entity2body().get(&copy.entity)?;
+            if !set.bodies[body].is_kinematic() {
+                return None;
+            }
             Some(moving::Mirror {
-                body: *set.entity2body().get(&copy.entity)?,
+                body,
                 source: *shapes.entity2collider().get(&proxy.source)?,
                 side: proxy.region.other(),
             })
@@ -913,7 +695,7 @@ fn run(world: &mut World) {
             let sample = link.rest.sample(link.motion, clock + f64::from(duration));
             let (_, mut shapes, _, mut bodies) = ctx.single_mut(world).unwrap();
             for copy in &copies {
-                copy.place(&start, &mut bodies.bodies, sample);
+                copy.place(&start.colliders, &mut bodies.bodies, sample);
             }
             bodies.propagate_modified_body_positions_to_colliders(&mut shapes);
         }
@@ -930,7 +712,15 @@ fn run(world: &mut World) {
         let result = (|| {
             let mut events = if link.is_some() {
                 let mut events = scan(world, &start, end, duration, gravity, elapsed, dt)?;
-                contacts(doors, &start, simulation, end, duration, &mut events)?;
+                contacts(
+                    doors,
+                    &start,
+                    simulation,
+                    end,
+                    &copies,
+                    duration,
+                    &mut events,
+                )?;
                 events
             } else {
                 Events::default()
@@ -991,6 +781,7 @@ fn run(world: &mut World) {
             break;
         }
         if let Some(link) = link
+            && link.motion.is_some()
             && !copies.is_empty()
         {
             let (sim, shapes, _, end) = ctx.single(world).unwrap();
@@ -1025,6 +816,8 @@ fn run(world: &mut World) {
                     }
                 }
             }
+            #[cfg(test)]
+            doors.accepted_intervals.push(duration);
             let time = (elapsed + duration) / dt;
             if link.is_some() && time < 1. {
                 // Only accepted poses can bend a rendered trajectory. Receipts own the cut itself.
@@ -1104,6 +897,9 @@ fn run(world: &mut World) {
                 dt,
                 &mut targets,
             );
+            if !copies.is_empty() {
+                moving::handoff(world, &mut ctx, &mut copies, transfer, instant);
+            }
             cloth.handoff(transfer.entity, transfer.side);
         }
         elapsed += duration;
@@ -1119,7 +915,7 @@ fn run(world: &mut World) {
         prepare = true;
         retry = None;
     }
-    cloth.publish(world);
+    cloth.publish(world, (elapsed / dt).min(1.));
     *world.resource_mut::<TimestepMode>() = saved;
     ctx.single_mut(world).unwrap().0.integration_parameters = original;
     ctx.single_mut(world)

@@ -593,3 +593,187 @@ fn unsupported_contact_shape_refuses_the_trial_without_mutating_state() {
     assert_eq!(f.current, f.previous);
     assert_eq!(measurement(&app).segments, 0);
 }
+
+#[test]
+fn narrow_probe_cannot_pass_through_prescribed_edges_or_faces() {
+    for pins in [vec![44, 54, 55], vec![44, 55], vec![54, 55]] {
+        let spec = DeformableSurface {
+            pins: pins.clone(),
+            ..default()
+        };
+        let aim = pins.iter().map(|&i| Vec3::from(spec.rest(i))).sum::<Vec3>() / pins.len() as f32;
+        let radius = 0.016;
+        for &i in &pins {
+            assert!(aim.distance(spec.rest(i).into()) > radius + spec.margin);
+        }
+        for sign in [-1_f32, 1.] {
+            let mut p = one(spec.clone());
+            p.world.gravity = [0.; 3];
+            let mut app = play(p);
+            let pose = |z: f32| Transform::from_translation(aim + Vec3::Z * (sign * z));
+            let sphere = app
+                .world_mut()
+                .spawn((
+                    rp::Collider::ball(radius),
+                    rp::RigidBody::KinematicPositionBased,
+                    pose(-0.04),
+                ))
+                .id();
+            advance(&mut app);
+            *app.world_mut().get_mut::<Transform>(sphere).unwrap() = pose(0.04);
+            app.update();
+            let reason = app.world().resource::<Doorways3>().stopped;
+            let set = physical(&mut app);
+            let at = set.bodies[set.entity2body()[&sphere]].translation();
+            assert!(
+                reason.is_some_and(|r| r.contains("trapped")),
+                "pins {pins:?}, sphere {at:?}, {reason:?}"
+            );
+            assert!(-sign * at.z >= radius, "probe crossed the sheet at {at:?}");
+            assert_eq!(measurement(&app).normal_impulse, 0.);
+        }
+    }
+}
+
+#[test]
+fn dynamic_socket_identity_is_independent_of_brush_order() {
+    let run = |pins: Vec<u32>| {
+        let spec = DeformableSurface {
+            target: "ball".into(),
+            pins: pins.clone(),
+            ..free_sheet()
+        };
+        let mut p = one(spec);
+        p.world.gravity = [0.; 3];
+        p.add_actor(ball("ball", Vec3::Y * 0.12, 0.06, 0.22));
+        let mut app = play(p);
+        let v = Vec3::Z * 0.3;
+        launch(&mut app, "ball", v);
+        for _ in 0..30 {
+            advance(&mut app);
+            assert_eq!(surface(&app, "cloth").spec.pins, pins);
+            let (s, body) = dynamics(&mut app, "ball");
+            assert_eq!(s.particle_attachments().len(), 2);
+            for pin in s.particle_attachments() {
+                let socket = *body.position() * pin.local_anchor;
+                assert!(s.particle_position(pin.particle as usize).distance(socket) < 0.001);
+            }
+            assert!((momentum(s) + body.linvel() * body.mass()).distance(v * 0.22) < 1e-4);
+        }
+        frame(&app, "cloth").current.clone()
+    };
+    let forward = run(vec![0, 90]);
+    let reverse = run(vec![90, 0]);
+    for (a, b) in forward.iter().zip(reverse.iter()) {
+        assert!(a.distance(*b) < 1e-5);
+    }
+}
+
+#[test]
+fn two_prescribed_hems_cannot_be_forced_through_each_other() {
+    let mut p = one(default());
+    p.world.gravity = [0.; 3];
+    let mut rail = Actor::blank("Rail", Mode::ThreeD);
+    rail.id = "rail".into();
+    p.add_actor(rail);
+    let mut other = curtain(DeformableSurface {
+        target: "rail".into(),
+        ..default()
+    });
+    other.id = "lining".into();
+    other.name = "Lining".into();
+    other.components.placement_mut().position[2] = 0.025;
+    p.add_actor(other);
+    let mut app = play(p);
+    advance(&mut app);
+    let rail = who(&app, "rail");
+    app.world_mut()
+        .get_mut::<PhysicsPose>(rail)
+        .unwrap()
+        .0
+        .translation
+        .z = -0.04;
+    app.update();
+    let reason = app.world().resource::<Doorways3>().stopped;
+    assert!(reason.is_some_and(|r| r.contains("trapped")), "{reason:?}");
+    let z = frame(&app, "lining").current[0].z;
+    assert!(z >= 0.009, "prescribed gap {z}");
+}
+
+#[test]
+fn a_revolving_pin_checks_the_arc_between_samples() {
+    use blockloom_core::scene::{BodyKind, Physics};
+    let pivot = Vec3::new(-0.525, 0., 0.);
+    let turn = 16_f32.to_radians();
+    let radius = 0.0015;
+    let radial = |t: f32| Quat::from_rotation_y(turn * t) * Vec3::X;
+    for (kinematic, prewritten) in [(false, false), (false, true), (true, false)] {
+        for clearance in [0.009, 0.003] {
+            let spec = DeformableSurface {
+                target: "rail".into(),
+                ..default()
+            };
+            let gap = radius + spec.margin;
+            let centre = pivot + (1. + clearance) * radial(0.5);
+            let chord = pivot + (radial(0.) + radial(1.)) * 0.5;
+            assert!(chord.distance(centre) > gap);
+            let tip = *spec.pins.last().unwrap() as usize;
+            let mut p = one(spec);
+            p.world.gravity = [0.; 3];
+            p.world.fixed_rate = 120.;
+            let mut rail = Actor::blank("Rail", Mode::ThreeD);
+            rail.id = "rail".into();
+            rail.components.placement_mut().position = pivot.to_array();
+            if kinematic {
+                rail = ball("rail", pivot, 0.01, 1.);
+                rail.components.set_physics(Physics {
+                    body: BodyKind::Kinematic,
+                    mass: None,
+                    ..rail.physics()
+                });
+            }
+            p.add_actor(rail);
+            let mut app = play(p);
+            app.world_mut().spawn((
+                rp::Collider::ball(radius),
+                Transform::from_translation(centre),
+            ));
+            advance(&mut app);
+            let rail = who(&app, "rail");
+            assert!(frame(&app, "cloth").current[tip].distance(pivot + radial(0.)) < 2e-6);
+            if prewritten {
+                // A script can replace the pose before the simulation schedule.
+                app.world_mut()
+                    .get_mut::<PhysicsPose>(rail)
+                    .unwrap()
+                    .0
+                    .rotation = Quat::from_rotation_y(turn);
+            }
+            app.add_systems(
+                FixedUpdate,
+                (move |mut poses: Query<&mut Transform>| {
+                    poses.get_mut(rail).unwrap().rotation = Quat::from_rotation_y(turn);
+                })
+                .after(SimStep::Animation)
+                .before(SimStep::ClearEffects),
+            );
+            app.update();
+            let reason = app.world().resource::<Doorways3>().stopped;
+            let at = frame(&app, "cloth").current[tip];
+            let report = measurement(&app);
+            eprintln!(
+                "kinematic {kinematic}, prewritten {prewritten}, radial gap {clearance}, tip {at:?}, segments {}, {reason:?}",
+                report.segments
+            );
+            if clearance > gap {
+                assert!(reason.is_none());
+                assert!(at.distance(pivot + radial(1.)) < 2e-6);
+            } else {
+                assert!(reason.is_some_and(|r| r.contains("trapped")));
+                assert!(at.z > centre.z && at.distance(centre) >= 0.9 * gap);
+                assert!((at.distance(pivot) - 1.).abs() < 2e-6);
+                assert_eq!(report.normal_impulse, 0.);
+            }
+        }
+    }
+}

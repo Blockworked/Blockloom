@@ -43,10 +43,11 @@ impl Plane {
 }
 
 // A free node follows a chord in the room that supplied its forces.
-// Kinematic targets are solved as chords in the binding coordinates.
+// A prescribed pin follows its socket in the socket's room, plus the arm sweep.
 pub(super) struct Chords<'a> {
     body: &'a SoftBody,
     plane: Option<Plane>,
+    pins_far: bool,
     route: Option<portal::Route>,
 }
 
@@ -54,15 +55,23 @@ impl<'a> Chords<'a> {
     pub(super) fn new(sheet: &Sheet, body: &'a SoftBody, clock: f64) -> Self {
         let route = sheet.route.filter(|r| r.binding.motion.is_some());
         let plane = route.map(|r| Plane::at(r.binding, clock));
-        Self { body, plane, route }
+        let pins_far = sheet.sockets.image(route).is_some();
+        Self {
+            body,
+            plane,
+            route,
+            pins_far,
+        }
     }
 
     pub(super) fn far(&self, i: usize) -> bool {
         let p = &self.body.particles()[i];
-        !p.is_pinned()
-            && self
-                .plane
+        if p.is_pinned() {
+            self.pins_far
+        } else {
+            self.plane
                 .is_some_and(|s| s.far(p.position(), p.velocity()))
+        }
     }
 
     pub(super) fn observer(&self) -> Option<portal::Route> {

@@ -41,7 +41,8 @@ impl<'a> Path<'a> {
                     }
                 }
             }
-            Fabric::new(a, b, &sheet.faces, pad)
+            let bend = if dt > 0. { sheet.pin_bend } else { 0. };
+            Fabric::new(a, b, &sheet.faces, pad + bend)
         });
         (handle, nodes)
     }
@@ -106,6 +107,11 @@ impl Tick {
                         {
                             return Err(
                                 "Cloth surfaces overlap at rest: separate the sheets or change layers",
+                            );
+                        }
+                        if a.blocked(b, &l.sheet.prescribed, &r.sheet.prescribed, margin) {
+                            return Err(
+                                "Cloth pins trapped against another sheet: separate the pin paths or change layers",
                             );
                         }
                         let travel = a.relative_travel(b) + 2. * pad;

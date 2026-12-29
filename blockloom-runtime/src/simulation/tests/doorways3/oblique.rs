@@ -861,3 +861,219 @@ fn rotating_skin_loads_an_oblique_pair_at_the_unfolded_time() {
         }
     }
 }
+
+#[test]
+fn kinematic_sweep_uses_both_endpoints_at_a_finite_opening() {
+    let ball = Vec3::new(-0.015, 1.42, 0.);
+    let below = Vec3::new(0.03, 1.35, 0.);
+    let above = Vec3::new(0.03, 1.55, 0.);
+    // The third chord crosses at 1/4 of the tick and hits on its trailing cap.
+    for (ball, from, to, crosses) in [
+        (ball, below, above, false),
+        (ball, above, below, false),
+        (
+            Vec3::new(-0.015, 0., 0.),
+            Vec3::new(-0.01, 0., -0.1),
+            Vec3::new(0.03, 0., 0.),
+            true,
+        ),
+    ] {
+        let (mut p, map) = scene(Some([0.; 3]));
+        p.world.fixed_rate = 60.;
+        let place = |p| if crosses { p } else { map.transform_point(p) };
+        for (name, at, radius, kind) in [
+            ("ball", ball, 0.03, BodyKind::Dynamic),
+            ("probe", place(from), 0.02, BodyKind::Kinematic),
+        ] {
+            let mut a = cuboid(name, at.to_array(), [radius * 2.; 3], kind);
+            a.components.set_visual(Visual::Sphere {
+                radius,
+                color: "#ffffff".into(),
+            });
+            a.components.set_physics(Physics {
+                mass: Some(1.),
+                ..a.physics()
+            });
+            p.add_actor(a);
+        }
+        let mut app = run(p);
+        app.update();
+        check(speed(&app, "ball").linear, Vec3::ZERO, SINGLE);
+        let probe = id(&app, "probe");
+        app.world_mut()
+            .get_mut::<PhysicsPose>(probe)
+            .unwrap()
+            .0
+            .translation = place(to);
+        app.update();
+        let doors = app.world().resource::<Doorways3>();
+        assert_eq!(doors.stopped, None);
+        // Unfold the two frictionless spheres. The probe stays on its prescribed chord.
+        let velocity = (to - from) / DT;
+        let offset = ball - from;
+        let approach = velocity.dot(offset);
+        let discriminant = approach.powi(2)
+            - velocity.length_squared() * (offset.length_squared() - 0.05_f32.powi(2));
+        let toi = (approach - discriminant.sqrt()) / velocity.length_squared();
+        assert!((0.0..DT).contains(&toi));
+        assert_eq!(doors.receipts.contains_key(&probe), crosses);
+        if crosses {
+            let crossed = doors.receipts[&probe].fraction;
+            assert!((crossed - 0.25).abs() < 0.0001 && crossed * DT < toi);
+        }
+        let normal = (ball - from - toi * velocity).normalize();
+        let outgoing = velocity.dot(normal) * normal;
+        check(speed(&app, "ball").linear, outgoing, COUPLED);
+        check(pos(&app, "ball"), ball + (DT - toi) * outgoing, SKIN);
+        check(pos(&app, "probe"), map.transform_point(to), SINGLE);
+    }
+}
+
+#[test]
+fn revolving_kinematic_child_contacts_on_its_arc_even_when_the_chord_misses() {
+    use blockloom_core::physics::{BodyType, ColliderShape, ColliderSpec, RigidbodySpec};
+    let arm = 0.58_f32;
+    let angle = 20_f32.to_radians();
+    for distance in [0.608_f32, 0.618] {
+        let mut plain = None;
+        for (remote, turning) in [(false, false), (true, false), (true, true)] {
+            let (mut p, map) = scene(Some([0.; 3]));
+            p.world.fixed_rate = 60.;
+            let spin = Vec3::new(0., 20., 30.);
+            let mut pivot = Vec3::X * if remote { -0.60 } else { -2. };
+            if turning {
+                pivot.y = 0.73;
+                let hall = p.actor_mut("hall").unwrap();
+                let mut room = hall.components.room().unwrap().clone();
+                room.doorway_3d.continuous.as_mut().unwrap().motion =
+                    Some(blockloom_core::tilemap::PortalMotion {
+                        period: 4.,
+                        angular_velocity: spin.to_array(),
+                        ..default()
+                    });
+                hall.components.insert(ActorComponent::Room { room });
+            }
+            let frame = if remote { map } else { Transform::IDENTITY };
+            let mut carrier = cuboid("driver", pivot.to_array(), [0.1; 3], BodyKind::None);
+            carrier.components.placement_mut().rotation[2] = -20.;
+            p.add_actor(carrier);
+            let library = p.physics.materials.clone();
+            let s = p.active_scene_mut();
+            s.set_rigidbody(
+                "driver",
+                RigidbodySpec {
+                    body_type: BodyType::Kinematic,
+                    max_angular_velocity: 60.,
+                    ..default()
+                },
+                &library,
+            )
+            .unwrap();
+            let mut tip = ColliderSpec::new(ColliderShape::Sphere { radius: 0.03 });
+            tip.center[0] = arm;
+            tip.contact_offset = Some(0.);
+            s.add_collider("driver", tip, &library).unwrap();
+            let start = frame.transform_point(pivot + distance * Vec3::X);
+            let mut ball = cuboid("ball", start.to_array(), [0.04; 3], BodyKind::Dynamic);
+            ball.components.set_visual(Visual::Sphere {
+                radius: 0.02,
+                color: "#ffffff".into(),
+            });
+            ball.components.set_physics(Physics {
+                mass: Some(1.),
+                ..ball.physics()
+            });
+            p.add_actor(ball);
+            let mut app = run(p);
+            app.update();
+            let clock = app.world().resource::<Doorways3>().elapsed;
+            let driver = id(&app, "driver");
+            app.world_mut()
+                .get_mut::<PhysicsPose>(driver)
+                .unwrap()
+                .0
+                .rotation = Quat::from_rotation_z(angle);
+            app.update();
+            let doors = app.world().resource::<Doorways3>();
+            assert_eq!(doors.stopped, None);
+            assert!(doors.receipts.is_empty());
+            assert!(distance - arm * angle.cos() > 0.05);
+            let omega = 2. * angle / DT;
+            if turning {
+                use bevy::math::{DQuat, DVec3};
+                // Evaluate both independent world rotations before projecting onto the normal.
+                let speed_axis = spin.as_dvec3() * std::f64::consts::PI / 180.;
+                let centre = pivot.as_dvec3() + DVec3::X * f64::from(distance);
+                let tip_at = |t: f64| {
+                    let unwind = DQuat::from_scaled_axis(-speed_axis * (clock + t));
+                    let arm_point = DQuat::from_rotation_z(f64::from(omega) * t - f64::from(angle))
+                        * (DVec3::X * f64::from(arm));
+                    let p = pivot.as_dvec3() + arm_point;
+                    let v = (DVec3::Z * f64::from(omega)).cross(arm_point) - speed_axis.cross(p);
+                    (unwind * p, unwind * v)
+                };
+                let mut lo = 0.;
+                let mut hi = f64::from(DT) * 0.5;
+                assert!(
+                    tip_at(lo).0.distance(centre) > 0.05 && tip_at(hi).0.distance(centre) < 0.05
+                );
+                for _ in 0..50 {
+                    let t = (lo + hi) * 0.5;
+                    if tip_at(t).0.distance(centre) > 0.05 {
+                        lo = t;
+                    } else {
+                        hi = t;
+                    }
+                }
+                let mut elapsed = 0.;
+                assert!(doors.accepted_intervals.iter().any(|&step| {
+                    elapsed += f64::from(step);
+                    (elapsed - hi).abs() < 1e-6
+                }));
+                let (hit, tip_v) = tip_at(hi);
+                let normal = (centre - hit).normalize();
+                let expected = normal.dot(tip_v) as f32;
+                let v = frame.rotation.inverse() * speed(&app, "ball").linear;
+                let actual = normal.as_vec3().dot(v);
+                assert!(
+                    (actual - expected).abs() < COUPLED,
+                    "turning {actual} vs {expected} at {hi} s, {v:?}"
+                );
+                // Solid sphere inertia is 2mr^2/5. The required friction is inside the disk.
+                let driver_spin = DQuat::from_scaled_axis(-speed_axis * (clock + hi))
+                    * (DVec3::Z * f64::from(omega) - speed_axis);
+                let contact = tip_v + driver_spin.cross(0.03 * normal);
+                let outward = normal * normal.dot(contact);
+                let tangent = (contact - outward) / 3.5;
+                assert!(tangent.length() < 0.3 * outward.length());
+                check(v, (outward + tangent).as_vec3(), COUPLED);
+                let spin = frame.rotation.inverse() * speed(&app, "ball").angular;
+                check(
+                    spin * 0.02,
+                    (-2.5 * normal.cross(tangent)).as_vec3(),
+                    COUPLED,
+                );
+                let delta = frame.rotation.inverse() * (pos(&app, "ball") - start);
+                check(delta, v * (DT - hi as f32), SKIN);
+                continue;
+            }
+            let hit = -((arm * arm + distance * distance - 0.05_f32.powi(2))
+                / (2. * arm * distance))
+                .acos();
+            let r = Quat::from_rotation_z(hit) * (Vec3::X * arm);
+            let normal = (Vec3::X * distance - r).normalize();
+            let normal_speed = normal.dot(omega * Vec3::Z.cross(r));
+            let v = frame.rotation.inverse() * speed(&app, "ball").linear;
+            assert!(
+                (v.dot(normal) - normal_speed).abs() < COUPLED,
+                "remote {remote}, {v:?} vs {normal_speed}"
+            );
+            let delta = frame.rotation.inverse() * (pos(&app, "ball") - start);
+            check(delta, v * ((angle - hit) / omega), SKIN);
+            if let Some(w) = plain {
+                check(v, w, COUPLED);
+            }
+            plain = Some(v);
+        }
+    }
+}

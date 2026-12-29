@@ -175,12 +175,64 @@ impl Mirror {
         mirror.set_angvel(angular, true);
     }
 
-    pub fn place(&self, start: &Checkpoint, bodies: &mut RigidBodySet, at: DoorSample3) {
-        let source = &start.colliders.colliders[self.source];
+    pub fn place(
+        &self,
+        shapes: &RapierContextColliders,
+        bodies: &mut RigidBodySet,
+        at: DoorSample3,
+    ) {
+        let source = &shapes.colliders[self.source];
         let pose = source.parent().map_or(*source.position(), |h| {
             *bodies[h].position() * source.position_wrt_parent().copied().unwrap_or_default()
         });
         bodies[self.body].set_position(as_pose(at.door.map(self.side)) * pose, true);
+    }
+}
+
+// The trailing cap stays in the sending room after the kinematic owner changes sides.
+pub(super) fn handoff(
+    world: &mut World,
+    ctx: &mut QueryState<Context>,
+    copies: &mut [Mirror],
+    transfer: Transfer,
+    instant: f64,
+) {
+    let link = world.resource::<Doorways3>().pair().unwrap();
+    let sample = link.rest.sample(link.motion, instant);
+    let (mut sim, mut shapes, _, mut set) = ctx.single_mut(world).unwrap();
+    if !set.bodies[transfer.handle].is_kinematic() {
+        return;
+    }
+    let mut changed = Vec::new();
+    for copy in copies {
+        if copy.side != transfer.side
+            || shapes.colliders[copy.source].parent() != Some(transfer.handle)
+        {
+            continue;
+        }
+        copy.side = transfer.side.other();
+        copy.place(&shapes, &mut set.bodies, sample);
+        changed.push((copy.body, set.rigid_body_entity(copy.body).unwrap()));
+    }
+    if changed.is_empty() {
+        return;
+    }
+    set.propagate_modified_body_positions_to_colliders(&mut shapes);
+    let params = sim.integration_parameters;
+    for &(h, _) in &changed {
+        for &handle in set.bodies[h].colliders() {
+            let aabb = shapes.colliders[handle].compute_broad_phase_aabb(&params, &set.bodies);
+            sim.broad_phase.set_aabb(&params, handle, aabb);
+        }
+    }
+    for (_, entity) in changed {
+        let mut key = world.get_mut::<DoorProxy>(entity).unwrap();
+        let old = *key;
+        key.region = transfer.side;
+        let new = *key;
+        let mut doors = world.resource_mut::<Doorways3>();
+        let state = doors.copies.remove(&old).unwrap();
+        doors.copies.insert(new, state);
     }
 }
 

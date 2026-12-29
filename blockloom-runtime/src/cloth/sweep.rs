@@ -278,9 +278,9 @@ trait Cast {
     }
 }
 
-// No impulse can free a hard pin from a prescribed wall.
+// Rapier cannot separate two prescribed features. Stop before they interpenetrate.
 pub(super) fn blocked(
-    pins: &[(usize, Vec3)],
+    features: &[[u32; 3]],
     current: &[Vec3],
     next: &[Vec3],
     margin: f32,
@@ -288,24 +288,13 @@ pub(super) fn blocked(
     from: Pose,
     to: Pose,
 ) -> bool {
+    if features.is_empty() {
+        return false;
+    }
     let Some(obstacle) = Obstacle::new(shape, from, to, margin * 0.9) else {
         return true;
     };
-    pins.iter().any(|&(id, _)| {
-        let start = (current[id] - from.translation).as_dvec3();
-        let end = (next[id] - to.translation).as_dvec3();
-        if start.min(end).cmpgt(obstacle.bounds).any()
-            || start.max(end).cmplt(-obstacle.bounds).any()
-        {
-            return false;
-        }
-        let path = Sweep {
-            obstacle: &obstacle,
-            start: [start; 3],
-            end: [end; 3],
-        };
-        path.first(1., BUDGET) != Outcome::Clear
-    })
+    first(current, next, features, obstacle, from, to) != Outcome::Clear
 }
 
 /// Vertices move on their chords. The obstacle origin translates linearly and
@@ -344,6 +333,17 @@ pub(super) fn padded(
     {
         return Outcome::Unsupported;
     }
+    first(vertices, next, triangles, obstacle, from, to)
+}
+
+fn first(
+    vertices: &[Vec3],
+    next: &[Vec3],
+    triangles: &[[u32; 3]],
+    obstacle: Obstacle,
+    from: Pose,
+    to: Pose,
+) -> Outcome {
     let mut hit = f32::INFINITY;
     let mut refine = f32::INFINITY;
     let origin = from.translation.as_dvec3();

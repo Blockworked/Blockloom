@@ -584,3 +584,132 @@ fn material_missing_the_finite_opening_never_receives_a_rim_impulse() {
     let f = frame(&app, "cloth");
     assert_eq!(f.current, f.previous);
 }
+
+// A sphere can overhang a wall beside a finite portal without entering the other room.
+#[test]
+fn material_contact_across_the_plane_needs_an_open_aperture() {
+    for (height, inside) in [(0.475, true), (2.475, false)] {
+        let (mut p, map) = rooms(&free_sheet(), 60, 0., Some(0.));
+        let placement = p.actor_mut("cloth").unwrap().components.placement_mut();
+        placement.position = [-0.04, height, 0.];
+        placement.rotation = [0., 90., 0.];
+        let origin = map.transform_point(Vec3::new(0.065, height - 0.475, 0.));
+        p.add_actor(ball("ball", origin, RADIUS, MASS));
+        let mut app = play(p);
+        let velocity = -Vec3::Z * SPEED;
+        launch(&mut app, "ball", velocity);
+        let mut impulse = 0.;
+        for _ in 0..3 {
+            advance(&mut app);
+            impulse += measurement(&app).normal_impulse;
+        }
+        let center = pose(&app, "ball").translation;
+        assert!(center.z > 0.);
+        if inside {
+            assert!(impulse > 1e-4, "missing material contact {center:?}");
+        } else {
+            assert_eq!(impulse, 0., "phantom material load {center:?}");
+            assert!(center.distance(origin + velocity * (3. / 60.)) < 1e-5);
+        }
+    }
+}
+
+// The same mesh can be struck inside the opening and overlap a hidden image above it.
+#[test]
+fn a_loaded_sheet_can_overlap_a_hidden_probe_above_the_jamb() {
+    let (mut p, map) = rooms(&free_sheet(), 60, 0., Some(0.));
+    let placement = p.actor_mut("cloth").unwrap().components.placement_mut();
+    placement.position = [-0.04, 2., 0.];
+    placement.rotation[1] = 90.;
+    // The lower hidden sphere projects inside the opening, but its chord there misses.
+    for (name, y, z) in [
+        ("ball", 1.23, 0.065),
+        ("hidden", 1.8, 0.012),
+        ("corner", 1.559, 0.012),
+    ] {
+        let mut actor = ball(name, map.transform_point(Vec3::new(z, y, 0.)), RADIUS, MASS);
+        crate::contacts::listen_for_stays(&mut actor);
+        p.add_actor(actor);
+    }
+    let mut app = play(p);
+    launch(&mut app, "ball", -Vec3::Z * SPEED);
+    let mut impulse = 0.;
+    for _ in 0..3 {
+        advance(&mut app);
+        impulse += measurement(&app).normal_impulse;
+        assert!(
+            !app.world()
+                .non_send::<Engine>()
+                .contacts
+                .active_pairs()
+                .any(|(a, b, _)| matches!(a.actor.as_str(), "hidden" | "corner")
+                    || matches!(b.actor.as_str(), "hidden" | "corner"))
+        );
+        for name in ["hidden", "corner"] {
+            let (_, body) = dynamics(&mut app, name);
+            assert!(body.linvel().length() < 1e-6);
+        }
+    }
+    assert!(impulse > 1e-4);
+}
+
+// One plate spans both the opening and the solid area above it.
+fn wide_plate(body: BodyKind) -> App {
+    let mut spec = free_sheet();
+    if body == BodyKind::Static {
+        spec.wind = [15., 0., 0.];
+    }
+    let (mut p, map) = rooms(&spec, 60, 0., Some(0.));
+    let placement = p.actor_mut("cloth").unwrap().components.placement_mut();
+    placement.position = [-0.04, 2., 0.];
+    placement.rotation[1] = 90.;
+    let mut plate = ball(
+        "plate",
+        map.transform_point(Vec3::new(0.065, 1.5, 0.)),
+        0.095,
+        MASS,
+    );
+    plate.components.set_visual(Visual::Cuboid {
+        size: [0.5, 0.60, 0.19],
+        color: "#df8434".into(),
+    });
+    plate.components.set_physics(Physics {
+        body,
+        ..plate.physics()
+    });
+    p.add_actor(plate);
+    play(p)
+}
+
+#[test]
+fn one_pair_clips_only_the_hidden_rows_of_a_loaded_plate() {
+    let mut app = wide_plate(BodyKind::Static);
+    let mut inside = 0.;
+    for _ in 0..3 {
+        advance(&mut app);
+        let mut q = app.world_mut().query::<&rp::RapierContextSimulation>();
+        let pipeline = q.single(app.world()).unwrap();
+        for pair in pipeline.narrow_phase.contact_pairs() {
+            for row in pair.soft_contact_impulses() {
+                assert!(row.point.y <= 1.5002, "hidden contact at {:?}", row.point);
+                inside += row.normal_impulse;
+            }
+        }
+    }
+    assert!(inside > 1e-5, "no exposed contact reached the solver");
+}
+
+#[test]
+fn a_moving_plate_that_straddles_the_jamb_stops_before_loading_the_sheet() {
+    let mut app = wide_plate(BodyKind::Dynamic);
+    launch(&mut app, "plate", -Vec3::Z * 0.8);
+    app.update();
+    let doors = app.world().resource::<Doorways3>();
+    assert!(
+        doors.stopped.is_some_and(|why| why.contains("rim")),
+        "{:?}",
+        doors.stopped
+    );
+    assert!(doors.receipts.is_empty());
+    assert_eq!(measurement(&app).normal_impulse, 0.);
+}
