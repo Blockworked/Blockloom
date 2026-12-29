@@ -148,6 +148,32 @@ fn create(backend: &Backend, dir: &Path) -> Value {
 
 fn stale_requests(backend: &Backend, dir: &Path, accepted: &Value) {
     let original = bytes(dir, accepted);
+    let status = run(backend, "layout_status", json!({}));
+    let mut draft = json!({"spec":status["spec"], "expectedRevision":status["revision"]});
+    assert!(
+        backend
+            .dispatch("layout_preview", draft.clone())
+            .unwrap_err()
+            .contains("sourceFingerprint")
+    );
+    draft["sourceFingerprint"] = status["sourceFingerprint"].clone();
+    let mut external: Value = serde_json::from_slice(&original[RECIPE]).unwrap();
+    for key in ["spec", "resolved"] {
+        room(&mut external["record"][key], "orchard")["pinned"] = json!(true);
+    }
+    let pinned = serde_json::to_vec(&external).unwrap();
+    fs::write(dir.join(RECIPE), &pinned).unwrap();
+    let now = run(backend, "layout_status", json!({}));
+    assert_eq!(now["revision"], status["revision"]);
+    assert_ne!(now["sourceFingerprint"], status["sourceFingerprint"]);
+    assert!(
+        backend
+            .dispatch("layout_preview", draft)
+            .unwrap_err()
+            .contains("expired")
+    );
+    assert_eq!(fs::read(dir.join(RECIPE)).unwrap(), pinned);
+    fs::write(dir.join(RECIPE), &original[RECIPE]).unwrap();
     let actor = read_record(dir)["ids"]["room/entry/floor"].clone();
     let proposed = preview(backend, json!({}));
     run(
@@ -308,7 +334,11 @@ fn creator_edits(backend: &Backend, dir: &Path, accepted: &Value) {
     let mut spec = status["spec"].clone();
     assert_eq!(spec["revision"], 2);
     room(&mut spec, "entry")["style"] = json!("stone");
-    let pinned = run(backend, "layout_preview", json!({"spec":spec}));
+    let pinned = run(
+        backend,
+        "layout_preview",
+        json!({"spec":spec, "sourceFingerprint":status["sourceFingerprint"]}),
+    );
     assert!(pinned["token"].is_null(), "{pinned}");
     assert!(original == bytes(dir, accepted));
     spec = status["spec"].clone();
@@ -321,7 +351,8 @@ fn creator_edits(backend: &Backend, dir: &Path, accepted: &Value) {
     let proposal = preview(
         backend,
         json!({
-            "spec":spec, "name":"Garden redux", "expectedProject":dir, "expectedRevision":status["revision"]
+            "spec":spec, "name":"Garden redux", "expectedProject":dir, "expectedRevision":status["revision"],
+            "sourceFingerprint":status["sourceFingerprint"]
         }),
     );
     assert!(!proposal["report"]["changed"].as_array().unwrap().is_empty());
@@ -369,6 +400,41 @@ fn creator_edits(backend: &Backend, dir: &Path, accepted: &Value) {
     assert_eq!(read_record(&third)["spec"]["revision"], 2);
     run(backend, "redo", json!({}));
     assert_eq!(read_record(&third)["spec"]["revision"], 3);
+    let prior = read_record(&third);
+    let status = run(backend, "layout_status", json!({}));
+    let mut spatial = status["spec"].clone();
+    spatial["arrange"] = json!(true);
+    spatial["seed"] = json!(2);
+    let fourth = dir.with_file_name("West garden");
+    let proposal = preview(
+        backend,
+        json!({"name": "West garden", "spec": spatial, "sourceFingerprint":status["sourceFingerprint"]}),
+    );
+    assert_eq!(proposal["report"]["retired"].as_object().unwrap().len(), 2);
+    assert_eq!(proposal["report"]["added"].as_array().unwrap().len(), 2);
+    assert!(!fourth.exists());
+    run(backend, "layout_apply", approve(&proposal));
+    let next = read_record(&fourth);
+    assert_eq!(next["ids"]["room/orchard/floor"], orchard);
+    let moved = project::read_project_dir(&fourth).unwrap();
+    let mint = moved.actor(orchard).unwrap();
+    assert_eq!(mint.placement().position, [-320., 0., -6.]);
+    assert_eq!(mint.visual(), after.visual());
+    assert_eq!(moved.actor(extra), edited.actor(extra));
+    assert!(blockloom_core::change::same_actor(
+        edited.actor(floor).unwrap(),
+        moved.actor(floor).unwrap()
+    ));
+    run(backend, "undo", json!({}));
+    assert_eq!(read_record(&fourth)["ids"], prior["ids"]);
+    assert!(run(backend, "layout_analyze", json!({}))["issue"].is_null());
+    run(backend, "redo", json!({}));
+    assert_eq!(read_record(&fourth), next);
+    assert_eq!(read_record(&third), prior);
+    run(backend, "close_project", json!({}));
+    run(backend, "open_project", json!({"path":fourth}));
+    let report = run(backend, "layout_analyze", json!({}));
+    assert_eq!(report["report"]["digest"], proposal["report"]["digest"]);
     run(backend, "close_project", json!({}));
     fs::remove_file(copy.join(RECIPE)).unwrap();
     run(backend, "open_project", json!({"path":copy}));

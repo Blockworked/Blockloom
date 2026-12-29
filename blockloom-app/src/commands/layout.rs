@@ -85,6 +85,7 @@ struct Proposal {
     request_id: Option<String>,
     expected_project: Option<String>,
     expected_revision: Option<u64>,
+    source_fingerprint: Option<String>,
     spec: Option<Spec>,
     name: Option<String>,
     location: Option<PathBuf>,
@@ -238,6 +239,7 @@ pub(crate) fn status(state: &SharedState, args: Value) -> Result<Value, String> 
         "name": source.name(),
         "source": source.stamp.path.as_deref().unwrap_or_else(|| std::path::Path::new("")),
         "revision": source.stamp.revision,
+        "sourceFingerprint": source.stamp.digest,
         "spec": source.next()?,
         "resolved": archive.and_then(|a| a.record.as_ref()).map(|r| &r.resolved),
         "operation": archive.map(|a| &a.operation),
@@ -308,9 +310,19 @@ pub(crate) fn preview(state: &SharedState, args: Value) -> Result<Value, String>
             Ok(source) => source,
             Err(issue) => return Ok(rejected(issue)),
         };
+        if source.project.is_some()
+            && request.spec.is_some()
+            && request.source_fingerprint.is_none()
+        {
+            return Err("Missing source fingerprint: use sourceFingerprint from layout-status with this spec".into());
+        }
         if request
             .expected_revision
             .is_some_and(|rev| rev != source.stamp.revision)
+            || request
+                .source_fingerprint
+                .as_ref()
+                .is_some_and(|digest| digest != &source.stamp.digest)
         {
             return Err(stale());
         }

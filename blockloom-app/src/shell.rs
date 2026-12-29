@@ -162,7 +162,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "layout-preview",
         cmd: "layout_preview",
         aliases: &["layout_preview"],
-        summary: "Review a new project or a regenerated copy. Use the spec from layout-status. Only a verified preview returns a token.",
+        summary: "Review a new project or a regenerated copy. Send sourceFingerprint from layout-status with a revised spec. Only a verified preview returns a token.",
         args: &[
             ArgSpec {
                 name: "requestId",
@@ -192,6 +192,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "expectedRevision",
                 ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "sourceFingerprint",
+                ty: "string",
                 required: false,
             },
         ],

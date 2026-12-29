@@ -761,6 +761,9 @@ pub fn preview_cancellable(
             "Preview again to start a new search",
         ));
     }
+    if let Some(saved) = base {
+        kit::relocate::verify_ownership(project, saved, &next, &record)?;
+    }
     report.optimal = Some(optimal);
     report.previous_traversal = previous_traversal;
     report.retained.clear();

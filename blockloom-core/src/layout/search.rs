@@ -49,7 +49,7 @@ struct Grid<'a> {
     spec: &'a Spec,
     cells: Vec<Option<Cell>>,
     hops: Vec<Vec<i32>>,
-    pinned_ports: Vec<Option<Vec<Cell>>>,
+    pinned_ports: Vec<Option<kit::Entrances>>,
 }
 
 impl<'a> Grid<'a> {
@@ -97,10 +97,16 @@ impl<'a> Grid<'a> {
             pinned_ports,
         }
     }
-    fn face(&self, i: usize, from: Cell, to: Cell) -> bool {
-        self.pinned_ports[i]
-            .as_ref()
-            .is_none_or(|steps| steps.contains(&[to[0] - from[0], to[1] - from[1]]))
+    fn face(&self, i: usize, j: usize, from: Cell, to: Cell) -> bool {
+        let Some(ports) = &self.pinned_ports[i] else {
+            return true;
+        };
+        let step = [to[0] - from[0], to[1] - from[1]];
+        let (a, b) = (&self.spec.rooms[i].id, &self.spec.rooms[j].id);
+        self.spec.links.iter().any(|link| {
+            ((&link.a == a && &link.b == b) || (&link.a == b && &link.b == a))
+                && ports.get(&step) == Some(&link.gate)
+        })
     }
     fn fits(&self, i: usize, c: Cell) -> bool {
         c.iter().all(|v| (-32..=32).contains(v))
@@ -113,7 +119,7 @@ impl<'a> Grid<'a> {
                             && d <= self.hops[i][j]
                             && d % 2 == self.hops[i][j] % 2
                             && (self.hops[i][j] != 1
-                                || (self.face(i, c, other) && self.face(j, other, c)))
+                                || (self.face(i, j, c, other) && self.face(j, i, other, c)))
                     })
             })
     }

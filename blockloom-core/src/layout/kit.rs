@@ -50,11 +50,22 @@ fn ports(spec: &Spec, r: &Room) -> [bool; 4] {
     })
 }
 
-pub(super) fn entrances(spec: &Spec, r: &Room) -> Vec<[i32; 2]> {
-    ports(spec, r)
-        .into_iter()
-        .zip(SIDES)
-        .filter_map(|(open, (_, step))| open.then_some(step))
+pub(super) type Entrances = BTreeMap<[i32; 2], bool>;
+
+pub(super) fn entrances(spec: &Spec, r: &Room) -> Entrances {
+    spec.links
+        .iter()
+        .filter_map(|link| {
+            let other = if link.a == r.id {
+                &link.b
+            } else if link.b == r.id {
+                &link.a
+            } else {
+                return None;
+            };
+            let n = spec.rooms.iter().find(|room| &room.id == other)?;
+            Some(([n.cell[0] - r.cell[0], n.cell[1] - r.cell[1]], link.gate))
+        })
         .collect()
 }
 

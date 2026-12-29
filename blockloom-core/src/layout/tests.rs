@@ -476,3 +476,144 @@ fn refuse_to_retire_authored_or_referenced_walls() {
     let issue = preview(&project, dir.path(), &spec, Some(&first.record)).unwrap_err();
     assert_eq!(issue.subject, "entry");
 }
+
+#[test]
+fn a_pinned_room_keeps_the_locked_side_of_each_opening() {
+    let dir = tempdir().unwrap();
+    let mut spec = Spec::default();
+    spec.pickups = vec!["gallery".into()];
+    spec.optional.clear();
+    spec.protected.push("orchard".into());
+    spec.links[0].gate = true;
+    let first = preview(&blank(), dir.path(), &spec, None).unwrap();
+    let project = publish(&first, dir.path());
+    let original = &first.record.resolved;
+    spec.arrange = true;
+    spec.revision += 1;
+    spec.seed = 2;
+    let next = preview(&project, dir.path(), &spec, Some(&first.record)).unwrap();
+    let cell = |s: &Spec, id: &str| s.rooms.iter().find(|r| r.id == id).unwrap().cell;
+    assert_eq!(
+        cell(&next.record.resolved, "orchard"),
+        cell(original, "orchard")
+    );
+    let mut forged = next.record.clone();
+    for r in &mut forged.resolved.rooms {
+        if r.id == "gallery" {
+            r.cell = cell(original, "orchard");
+        } else if r.id == "orchard" {
+            r.cell = cell(original, "gallery");
+        }
+    }
+    let issue = kit::relocate::verify_ownership(&project, &first.record, &next.project, &forged)
+        .unwrap_err();
+    assert_eq!(issue.subject, "entry");
+}
+
+#[test]
+fn a_new_wall_cannot_take_a_creator_name_or_get_a_suffix() {
+    let dir = tempdir().unwrap();
+    let first = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let mut project = publish(&first, dir.path());
+    let name = "orchard east-1";
+    let id = project.add_actor(Actor::new(
+        name,
+        Visual::Circle {
+            color: "#ffffff".into(),
+            radius: 4.,
+        },
+    ));
+    project
+        .actor_mut(&id)
+        .unwrap()
+        .components
+        .placement_mut()
+        .position = [80., 80., -3.];
+    let mut spec = first.record.resolved.clone();
+    spec.revision += 1;
+    spec.arrange = true;
+    spec.seed = 2;
+    let original = project.clone();
+    let issue = preview(&project, dir.path(), &spec, Some(&first.record)).unwrap_err();
+    assert_eq!(issue.subject, name, "{issue}");
+    assert!(issue.message.contains("rename"));
+    assert_eq!(project, original);
+}
+
+#[test]
+fn a_turning_gate_keeps_its_color_graph_and_actor_id() {
+    let dir = tempdir().unwrap();
+    let mut draft = Spec::default();
+    draft.rooms.iter_mut().for_each(|r| r.pinned = false);
+    let first = preview(&blank(), dir.path(), &draft, None).unwrap();
+    let mut project = publish(&first, dir.path());
+    let id = &first.record.ids["gate/bell/entry"];
+    let gate = project.actor_mut(id).unwrap();
+    gate.name = "Copper".into();
+    gate.components.set_visual(Visual::Rect {
+        size: [24., 112.],
+        color: "#EA9550".into(),
+    });
+    let script = serde_json::to_value(&gate.graph).unwrap();
+    draft.arrange = true;
+    draft.revision += 1;
+    let next = preview(&project, dir.path(), &draft, Some(&first.record)).unwrap();
+    let movement = next
+        .report
+        .moved
+        .iter()
+        .find(|m| m.actor == "Copper")
+        .unwrap();
+    assert_eq!(movement.resized, Some([[24., 112.], [112., 24.]]));
+    assert_eq!(movement.to, [0., 160.]);
+    let reopened = publish(&next, dir.path());
+    let gate = reopened.actor(id).unwrap();
+    assert_eq!(gate.name, "Copper");
+    assert_eq!(gate.visual().unwrap().color(), Some("#EA9550"));
+    assert_eq!(serde_json::to_value(&gate.graph).unwrap(), script);
+}
+
+#[test]
+fn identity_checks_reject_content_changes_even_with_a_traversable_route() {
+    let dir = tempdir().unwrap();
+    let first = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let mut project = publish(&first, dir.path());
+    let pebble = project.add_actor(Actor::new(
+        "My stone",
+        Visual::Circle {
+            color: "#ffffff".into(),
+            radius: 4.,
+        },
+    ));
+    let record = &first.record;
+    let verify_ids = |candidate: &Project, proposed: &Record| {
+        kit::relocate::verify_ownership(&project, record, candidate, proposed)
+    };
+    verify_ids(&project, record).unwrap();
+    for id in [&pebble, &record.ids["room/entry/floor"]] {
+        let mut altered = project.clone();
+        altered.actor_mut(id).unwrap().name = "Replaced".into();
+        assert!(verify_ids(&altered, record).is_err());
+    }
+    let mut missing = project.clone();
+    missing.remove_actor(&pebble);
+    assert!(verify_ids(&missing, record).is_err());
+    let mut unrelated = project.clone();
+    unrelated.name = "Changed".into();
+    assert!(verify_ids(&unrelated, record).is_err());
+    let mut remapped = record.clone();
+    remapped.ids.insert("room/orchard/floor".into(), pebble);
+    assert!(verify_ids(&project, &remapped).is_err());
+    for key in ["room/entry/floor", "room/bell/corner-0"] {
+        let mut hidden = project.clone();
+        hidden
+            .actor_mut(&record.ids[key])
+            .unwrap()
+            .components
+            .placement_mut()
+            .position[2] = 25.;
+        let issue = verify(&hidden, dir.path(), record).unwrap_err();
+        assert_eq!(issue.status, Status::Unknown, "{issue}");
+        assert!(issue.message.contains("hide"), "{issue}");
+    }
+}

@@ -522,6 +522,48 @@ fn visible_shape(actor: &Actor) -> bool {
         }
 }
 
+// Physics alone cannot rule out an invisible player or art covering the scene.
+fn cue_fits(role: &str, actor: &Actor, project: &Project) -> bool {
+    let place = actor.placement();
+    if !visible_shape(actor) || place.rotation != [0.; 3] || place.scale3() != [1.; 3] {
+        return false;
+    }
+    let [x, y, z] = place.position;
+    let shape = actor.visual();
+    let disc = |r| matches!(shape, Some(Visual::Circle { radius, .. }) if *radius == r);
+    let box_of = |w, h| matches!(shape, Some(Visual::Rect { size, .. }) if *size == [w,h]);
+    if !role.starts_with("art/") {
+        return match role {
+            "player" => disc(16.) && z == 8.,
+            "bell" => box_of(32., 32.) && z == 4.,
+            _ if role.starts_with("pickup/") => disc(12.) && z == 4.,
+            _ if role.starts_with("gate/") => {
+                z == 2. && (box_of(OPENING, 2. * WALL) || box_of(2. * WALL, OPENING))
+            }
+            _ => false,
+        };
+    }
+    let Some(parent) = actor.parent().and_then(|id| project.actor(id)) else {
+        return false;
+    };
+    let [u, v, w] = parent.placement().position;
+    let offset = [x - u, y - v, z - w];
+    match role {
+        "art/player/left eye" => disc(2.5) && offset == [-5., 3., 1.],
+        "art/player/right eye" => disc(2.5) && offset == [5., 3., 1.],
+        "art/player/scarf" => box_of(30., 6.) && offset == [0., -8., 1.],
+        "art/bell/crown" => disc(16.) && offset == [0., 10., -1.],
+        "art/bell/clapper" => disc(6.) && offset == [0., -17., -1.],
+        "art/bell/rim" => box_of(42., 7.) && offset == [0., -13., 1.],
+        _ => role
+            .rsplit_once("/petal ")
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| PETALS.get(i))
+            .is_some_and(|&[dx, dy]| disc(9.) && offset == [dx, dy, -1.]),
+    }
+}
+
 /// Validate the finite rule grammar at the common lowering boundary.
 /// Other canvases remain editable, but cannot inherit this evidence.
 pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Issue> {
@@ -542,7 +584,11 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
             "Game roles changed: restore the original actor links",
         ));
     }
-    let assigned: BTreeSet<_> = ids.values().collect();
+    let assigned: BTreeSet<_> = ids
+        .iter()
+        .filter(|(k, _)| !k.starts_with("room/"))
+        .map(|(_, id)| id)
+        .collect();
     for actor in &project.actors {
         if !assigned.contains(&actor.id)
             && actor.visible()
@@ -590,10 +636,10 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
             .get(role)
             .and_then(|id| project.actor(id))
             .ok_or_else(|| Issue::invalid(role, "Missing game actor: restore the original role"))?;
-        if !visible_shape(actor) {
+        if !cue_fits(role, actor, project) {
             return Err(Issue::unknown(
                 role,
-                "A game cue may be hidden: show an opaque shape on layer 0",
+                "A game cue may be hidden: restore its shape and position and show it on layer 0",
             ));
         }
         if uuid::Uuid::parse_str(&actor.id).is_err()
@@ -985,6 +1031,25 @@ mod tests {
                         name: "flowers".into(),
                         value: Evaluated::Number(99.),
                     });
+            },
+            Status::Unknown,
+        );
+        reject(
+            |p, ids| {
+                p.actor_mut(&ids["art/player/scarf"])
+                    .unwrap()
+                    .components
+                    .set_visual(rect("#000000", 2000., 2000.));
+            },
+            Status::Unknown,
+        );
+        reject(
+            |p, ids| {
+                p.actor_mut(&ids["player"])
+                    .unwrap()
+                    .components
+                    .placement_mut()
+                    .position[2] = -100.;
             },
             Status::Unknown,
         );

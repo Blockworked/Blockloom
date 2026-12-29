@@ -95,6 +95,12 @@ pub(super) fn room(
             *actor = next;
         } else {
             fresh.name = format!("{} {}", room.id, m.actor.id);
+            if project.unique_actor_name(&fresh.name) != fresh.name {
+                return Err(Issue::invalid(
+                    &fresh.name,
+                    "An actor already uses this wall name: rename it or keep the current arrangement",
+                ));
+            }
             fresh.components.placement_mut().position = to;
             prefab::link_mut(&mut fresh)
                 .ok_or_else(|| conflict(&role))?
@@ -224,6 +230,95 @@ pub(in crate::layout) fn delta(
     }
     if !crate::change::same_actor(&allowed, after) {
         report.edits.push(super::delta(&allowed, after)?);
+    }
+    Ok(())
+}
+
+/// Check provenance independently of the placement pass and its change list.
+pub(in crate::layout) fn verify_ownership(
+    before: &Project,
+    saved: &Record,
+    after: &Project,
+    proposed: &Record,
+) -> Result<(), Issue> {
+    let conflict = |subject: &str| {
+        Issue::invalid(
+            subject,
+            "This arrangement changes protected content: keep the original room or start a new layout",
+        )
+    };
+    let mut restored = after.clone();
+    restored.actors.clone_from(&before.actors);
+    if &restored != before
+        || saved
+            .sources
+            .iter()
+            .any(|(k, v)| proposed.sources.get(k) != Some(v))
+    {
+        return Err(conflict("Project settings or assets"));
+    }
+    let mut protected = BTreeSet::new();
+    for old in saved.resolved.rooms.iter().filter(|room| room.pinned) {
+        let new = proposed
+            .resolved
+            .rooms
+            .iter()
+            .find(|r| r.id == old.id)
+            .ok_or_else(|| conflict(&old.id))?;
+        if old.cell != new.cell
+            || old.style != new.style
+            || entrances(&saved.resolved, old) != entrances(&proposed.resolved, new)
+        {
+            return Err(conflict(&old.id));
+        }
+        protected.insert(old.id.as_str());
+    }
+    let fixed = |role: &str| {
+        role.strip_prefix("room/")
+            .and_then(|key| key.split_once('/'))
+            .is_some_and(|(id, _)| protected.contains(id))
+    };
+    let replaceable = |role: &str| {
+        proposed.spec.arrange
+            && !fixed(role)
+            && role
+                .strip_prefix("room/")
+                .and_then(|key| key.split_once('/'))
+                .is_some_and(|(_, part)| {
+                    matches!(part, "north-1" | "east-1" | "south-1" | "west-1")
+                })
+    };
+
+    let assigned: BTreeSet<_> = saved.ids.values().collect();
+    for actor in &before.actors {
+        if !assigned.contains(&actor.id)
+            && !after
+                .actor(&actor.id)
+                .is_some_and(|a| crate::change::same_actor(actor, a))
+        {
+            return Err(conflict(&actor.name));
+        }
+    }
+    for (role, id) in &saved.ids {
+        let Some(new) = proposed.ids.get(role) else {
+            if !replaceable(role) || after.actor(id).is_some() {
+                return Err(conflict(role));
+            }
+            continue;
+        };
+        let original = before.actor(id).ok_or_else(|| conflict(role))?;
+        let result = after.actor(new).ok_or_else(|| conflict(role))?;
+        if new != id || (fixed(role) && !crate::change::same_actor(original, result)) {
+            return Err(conflict(role));
+        }
+    }
+    for (role, id) in &proposed.ids {
+        if !saved.ids.contains_key(role) && (!replaceable(role) || before.actor(id).is_some()) {
+            return Err(conflict(role));
+        }
+    }
+    if after.actors.len() + saved.ids.len() != before.actors.len() + proposed.ids.len() {
+        return Err(conflict("Scene membership"));
     }
     Ok(())
 }
