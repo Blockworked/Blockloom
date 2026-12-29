@@ -587,6 +587,18 @@ pub fn spec_of(actor: &str) -> Option<CharacterControllerSpec> {
     })
 }
 
+/// The accepted capsule basis stays mapped even outside the destination room bounds.
+pub fn has_mapped_up(actor: &str) -> bool {
+    REGISTRY.with(|registry| {
+        registry.borrow().controllers.get(actor).is_some_and(|t| {
+            let local = glam::Vec3::from(t.local_up)
+                .try_normalize()
+                .unwrap_or(glam::Vec3::Y);
+            !local.abs_diff_eq(t.spec.up_unit(Mode::ThreeD).into(), 1e-6)
+        })
+    })
+}
+
 /// Suspend movement while a seat owns the pose. Script writes still set the return state.
 pub fn set_suspended(actor: &str, suspended: bool) -> Result<(), String> {
     REGISTRY.with(|registry| {
@@ -1438,8 +1450,8 @@ mod tests {
         let state = motor::state_of("pilot").unwrap();
         assert_eq!(state.support.as_deref(), Some("elevator"));
         assert_eq!(state.carrier, [0.; 3]);
-        assert_eq!(state.velocity, [3., -4., 0.]);
-        assert_eq!(state.external, [3., 4., 0.]);
+        assert_eq!(state.velocity, [3., 0., 0.]);
+        assert_eq!(state.external, [3., 0., 0.]);
         assert_eq!(state.fall_speed, 2.);
         motor::reset();
     }

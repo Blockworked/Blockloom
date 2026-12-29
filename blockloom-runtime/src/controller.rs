@@ -987,7 +987,13 @@ pub mod d3 {
             let position = self
                 .at
                 .unwrap_or(self.world.poses.get(*entity).ok()?.translation);
-            Some(portal::gravity::up(doors, position, self.gravity().into())?.to_array())
+            let gravity = Vec3::from(self.gravity());
+            if doors.continuous(position).is_none()
+                && blockloom_core::physics::controller::has_mapped_up(actor)
+            {
+                return (-gravity).try_normalize().map(|up| up.to_array());
+            }
+            Some(portal::gravity::up(doors, position, gravity)?.to_array())
         }
 
         fn gravity(&self) -> [f32; 3] {

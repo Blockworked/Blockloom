@@ -73,9 +73,6 @@ impl Path {
         let Some(flight) = request.flight else {
             return Ok(None);
         };
-        let Some((door, side)) = doors.continuous(start) else {
-            return Ok(None);
-        };
         if request.pending != [0.; 3] {
             return Ok(None);
         }
@@ -93,6 +90,9 @@ impl Path {
             acceleration: if supported { Vec3::ZERO } else { gravity },
             crossing: None,
             dt,
+        };
+        let Some((door, side)) = doors.continuous(start) else {
+            return Ok((!supported).then_some(path));
         };
         let lip = door.openings[side as usize];
         let normal = Vec3::from_array(lip.normal.to_array());

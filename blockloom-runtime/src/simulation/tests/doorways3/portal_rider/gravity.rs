@@ -5,12 +5,21 @@ const G: Vec3 = Vec3::new(0., -9.81, 0.);
 #[test]
 fn sideways_landing_rebases_onto_the_receiving_deck_before_a_second_jump() {
     for hz in [30, 60, 120] {
-        landing(hz, false);
-        landing(hz, true);
+        landing(hz, false, None);
+        landing(hz, true, None);
     }
 }
 
-fn landing(hz: u32, jumped: bool) {
+#[test]
+fn landing_and_jumping_cannot_recover_spent_portal_momentum() {
+    for hz in [30, 60, 120] {
+        for idle in [0, 2] {
+            landing(hz, false, Some(idle));
+        }
+    }
+}
+
+fn landing(hz: u32, jumped: bool, idle: Option<u32>) {
     let dt = 1. / hz as f32;
     let (mut p, _) = scene(Some([0., 0., 90.]), 4.5, Vec3::new(-0.317, 0.62, 0.));
     p.world.gravity = G.to_array();
@@ -41,6 +50,10 @@ fn landing(hz: u32, jumped: bool) {
     } else {
         0.
     };
+    if idle.is_some() {
+        // A push towards -Z leaves the turn pointing straight up.
+        motor::run_op("rider", "push", [0., 0., -1.]).unwrap();
+    }
     let mut crossed = false;
     let mut landed = false;
     for i in 0..hz {
@@ -66,7 +79,11 @@ fn landing(hz: u32, jumped: bool) {
             assert_eq!(state.support.as_deref(), Some("landing"));
             close(state.ground_normal.into(), Vec3::Y, 0.001);
             close(state.carrier.into(), Vec3::ZERO, 0.001);
-            close(state.velocity.into(), Vec3::new(sideways, 0., 3.), 0.01);
+            close(
+                Vec3::from(state.velocity) + Vec3::from(state.external),
+                Vec3::new(sideways, 0., 3.),
+                0.01,
+            );
             close(
                 controller::spec_of("rider").unwrap().up.into(),
                 Vec3::NEG_X,
@@ -85,6 +102,15 @@ fn landing(hz: u32, jumped: bool) {
         }
     }
     assert!(landed);
+    for _ in 0..idle.unwrap_or_default() {
+        assert!(!tick(&mut app));
+        let s = motor::state_of("rider").unwrap();
+        assert!(s.grounded && s.last_events.is_empty(), "{hz} Hz idle {s:?}");
+        assert!(
+            (s.velocity[1] + s.carrier[1] + s.external[1]).abs() < 0.01,
+            "{hz} Hz idle {s:?}"
+        );
+    }
     let speed = Vec3::X * 1.25;
     drive_deck(&mut app, destination, speed * dt);
     motor::run_op("rider", "jump", [0.; 3]).unwrap();
@@ -97,7 +123,10 @@ fn landing(hz: u32, jumped: bool) {
     );
     close(state.carrier.into(), speed, 0.01);
     let vy = takeoff + G.y * dt;
-    assert!((state.velocity[1] - vy).abs() < 0.01, "{hz} Hz {state:?}");
+    assert!(
+        (state.velocity[1] + state.external[1] - vy).abs() < 0.01,
+        "{hz} Hz {state:?}"
+    );
     assert!(!tick(&mut app));
     close(
         motor::state_of("rider").unwrap().carrier.into(),
@@ -705,5 +734,66 @@ fn a_support_turning_into_a_wall_accounts_for_both_mouth_velocities() {
             }
         }
         assert!(released);
+    }
+}
+
+#[test]
+fn high_launch_keeps_world_gravity_outside_the_receiving_room() {
+    for hz in [30, 60, 120] {
+        for turn in [0., 12.] {
+            let (mut p, _) = floor(hz, [0.; 3], Vec3::new(-0.15, 0.57, 0.));
+            if turn != 0. {
+                set_motion(
+                    &mut p,
+                    PortalMotion {
+                        to_angular_velocity: [0., turn, 0.],
+                        period: 4.,
+                        ..default()
+                    },
+                );
+            }
+            let mut app = run(p);
+            assert!(!tick(&mut app));
+            let v = Vec3::X * 16.;
+            let initial = motor::state_of("rider").unwrap();
+            motor::run_op(
+                "rider",
+                "push",
+                (v - Vec3::from(initial.velocity)).to_array(),
+            )
+            .unwrap();
+            let mut launch = None;
+            let mut descending = false;
+            let mut high = false;
+            for i in 1..=3 * hz {
+                if tick(&mut app) {
+                    assert!(launch.is_none());
+                    let event = app.world().resource::<Doorways3>().receipts[&id(&app, "rider")];
+                    launch = Some((
+                        (i as f32 - 1. + event.fraction) / hz as f32,
+                        event.after.translation,
+                        event.outgoing.linear,
+                    ));
+                }
+                let Some((t0, start, speed)) = launch else {
+                    continue;
+                };
+                let dt = i as f32 / hz as f32 - t0;
+                let expected = start + speed * dt + G * (0.5 * dt * dt);
+                let state = motor::state_of("rider").unwrap();
+                assert!(
+                    !state.grounded && state.warning.is_none(),
+                    "{hz} Hz step {i} {state:?}"
+                );
+                let velocity = Vec3::from(state.velocity)
+                    + Vec3::from(state.carrier)
+                    + Vec3::from(state.external);
+                close(velocity, speed + G * dt, 0.01);
+                close(pos(&app, "rider"), expected, 0.001);
+                high |= expected.y > 12.;
+                descending |= high && expected.y < 8. && velocity.y < 0.;
+            }
+            assert!(descending);
+        }
     }
 }

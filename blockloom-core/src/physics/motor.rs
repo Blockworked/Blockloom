@@ -1119,6 +1119,10 @@ pub fn settle_support(
                 s.fall_speed = -into;
             }
             let clipped = sub(relative, scale(normal, into));
+            // A later jump replaces steering. It must not uncover a spent normal push.
+            if into < 0. {
+                s.external = sub(s.external, scale(normal, dot(s.external, normal)));
+            }
             s.velocity = sub(clipped, s.external);
             s.vertical = dot(s.velocity, up);
             s.carrier = [0.; 3];

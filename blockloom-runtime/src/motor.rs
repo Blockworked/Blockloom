@@ -391,7 +391,12 @@ pub fn drive_motors(
         };
         let before_support = motor::support_of(&actor);
         let riding = !portal || motor::state_of(&actor).is_some_and(|state| state.grounded);
-        let drive = if portal {
+        // A high arc can leave both rooms while the capsule still carries a turn.
+        let mapped = access
+            .doors()
+            .is_some_and(|doors| doors.has_continuous_pair())
+            && blockloom_core::physics::controller::has_mapped_up(&actor);
+        let drive = if portal || mapped {
             motor::drive_continuous
         } else {
             motor::drive
