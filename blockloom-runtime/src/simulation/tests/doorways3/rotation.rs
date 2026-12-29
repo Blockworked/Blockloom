@@ -704,3 +704,19 @@ fn moving_images_of_static_surfaces_supply_the_witness_velocity_and_work() {
         }
     }
 }
+
+#[test]
+fn a_change_of_quaternion_sign_does_not_add_a_revolution_to_a_sweep() {
+    use crate::doorways3::short_spin;
+    let expected = Vec3::Y * (3.5_f32 / 120.).to_radians();
+    for yaw in [-180_f32, -90., 0., 90., 180.] {
+        let from = Quat::from_rotation_y(yaw.to_radians() - expected.y * 0.5);
+        let to = Quat::from_scaled_axis(expected) * from;
+        for a in [from, -from] {
+            for b in [to, -to] {
+                assert!(short_spin(a, b).distance(expected) < 5e-7);
+                assert!(short_spin(b, a).distance(-expected) < 5e-7);
+            }
+        }
+    }
+}

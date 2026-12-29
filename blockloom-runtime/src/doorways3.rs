@@ -175,6 +175,12 @@ pub fn rotate(map: Frame3, v: Vec3) -> Vec3 {
     Mat3::from_cols_array(&map.rotation.to_cols_array()) * v
 }
 
+// Equivalent antipodal quaternions can appear as the sampled frame crosses a basis branch.
+pub(crate) fn short_spin(from: Quat, to: Quat) -> Vec3 {
+    let delta = to * from.inverse();
+    if delta.w < 0. { -delta } else { delta }.to_scaled_axis()
+}
+
 pub(crate) fn as_pose(map: Frame3) -> Pose {
     let rotation = Mat3::from_cols_array(&map.rotation.to_cols_array());
     Pose::from_parts(

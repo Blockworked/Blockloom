@@ -5,6 +5,10 @@ const YAW: f32 = 37.;
 struct Run {
     app: App,
     map: Transform,
+    drift: Vec3,
+    work: f32,
+    initial: f32,
+    residual: f32,
     vault: bool,
     crossing: usize,
     peak: f32,
@@ -18,6 +22,10 @@ struct Run {
 
 impl Run {
     fn new(i: u32, offset: Vec3, velocity: Vec3, paired: bool, mask: u32) -> Self {
+        Self::shuttle(i, offset, velocity, paired, mask, Vec3::ZERO)
+    }
+
+    fn shuttle(i: u32, offset: Vec3, velocity: Vec3, paired: bool, mask: u32, drift: Vec3) -> Self {
         let spec = DeformableSurface {
             target: "ball".into(),
             pins: vec![i],
@@ -25,6 +33,16 @@ impl Run {
             ..free_sheet()
         };
         let (mut project, map) = rooms(&spec, 60, 0., paired.then_some(YAW));
+        if drift != Vec3::ZERO {
+            moving::moving(
+                &mut project,
+                blockloom_core::tilemap::PortalMotion {
+                    period: 5.,
+                    to_velocity: drift.to_array(),
+                    ..default()
+                },
+            );
+        }
         let at = ORIGIN + Vec3::from(spec.rest(i)) + offset;
         let vault = paired && at.x > 0.;
         let mut ball = ball(
@@ -40,7 +58,7 @@ impl Run {
             &mut app,
             "ball",
             if vault {
-                map.rotation * velocity
+                map.rotation * velocity + drift
             } else {
                 velocity
             },
@@ -48,6 +66,24 @@ impl Run {
         Self {
             app,
             map,
+            drift,
+            work: 0.,
+            initial: {
+                // Nodes authored beyond the lip already have outlet velocity at time zero.
+                let count = spec.grid[0] * spec.grid[1];
+                let across = (0..count)
+                    .filter(|&j| ORIGIN.x + spec.rest(j)[0] > 0.)
+                    .count() as f32;
+                let mass = spec.size[0] * spec.size[1] * spec.density * across / count as f32;
+                let kinetic = 0.5 * mass * drift.length_squared();
+                if vault {
+                    let u = map.rotation * velocity;
+                    kinetic + 0.5 * 0.42 * ((u + drift).length_squared() - u.length_squared())
+                } else {
+                    kinetic
+                }
+            },
+            residual: 0.,
             vault,
             velocity,
             crossing: 0,
@@ -65,16 +101,22 @@ impl Run {
         let entity = who(&self.app, "ball");
         let doors = self.app.world().resource::<Doorways3>();
         if let Some(cut) = doors.receipts.get(&entity) {
+            self.work += cut.transport_work;
             self.crossing += 1;
             assert_eq!(cut.side, if self.vault { Side::B } else { Side::A });
             self.vault = !self.vault;
         }
         let map = if self.vault {
-            self.map
+            Transform {
+                translation: self.map.translation + self.drift * doors.elapsed as f32,
+                ..self.map
+            }
         } else {
             Transform::IDENTITY
         };
-        self.contact += measurement(&self.app).normal_impulse;
+        let m = measurement(&self.app);
+        self.work += m.frame_work + m.transport_work;
+        self.contact += m.normal_impulse;
         let load = measurement(&self.app).anchor_impulse;
         self.load = self.load.max(load.length());
         let set = physical(&mut self.app);
@@ -90,7 +132,26 @@ impl Run {
         let inv = map.rotation.inverse();
         let angular = inv * rb.angvel();
         self.spin = self.spin.max(angular.length());
-        let total = momentum(sheet) + inv * rb.linvel() * rb.mass();
+        let relative = rb.linvel() - if self.vault { self.drift } else { Vec3::ZERO };
+        let total = momentum(sheet) + inv * relative * rb.mass();
+        if self.drift != Vec3::ZERO {
+            let energy = |v: Vec3, m: f32| {
+                0.5 * m * ((v + self.drift).length_squared() - v.length_squared())
+            };
+            let mut expected = if self.vault {
+                energy(relative, rb.mass())
+            } else {
+                0.
+            };
+            for particle in sheet.particles() {
+                if particle.position().x > 0. {
+                    expected += energy(self.map.rotation * particle.velocity(), particle.mass());
+                }
+            }
+            self.residual = self
+                .residual
+                .max((self.work + self.initial - expected).abs());
+        }
         self.balance = self.balance.max(total.distance(self.velocity * rb.mass()));
         (load, angular)
     }
@@ -208,4 +269,46 @@ fn kinematic_rail_hands_each_pin_off_without_a_target_jump() {
     eprintln!("kinematic rail transfers {seen}, max error {peak} m, max speed {speed} m/s");
     assert_eq!(seen, 2);
     assert!(peak < 0.001 && speed < 0.3);
+}
+
+#[test]
+fn through_a_translating_exit_the_rotating_pin_exchanges_load_and_work_once() {
+    let offset = Vec3::Y * 0.11;
+    let velocity = Vec3::X * 0.38;
+    let mut reference = Run::new(50, offset, velocity, false, u32::MAX);
+    let mut moving = Run::shuttle(
+        50,
+        offset,
+        velocity,
+        true,
+        u32::MAX,
+        Vec3::new(-0.19, 0.17, 0.35),
+    );
+    let mut error = 0_f32;
+    for _ in 0..30 {
+        reference.advance();
+        moving.advance();
+        for (a, b) in frame(&reference.app, "cloth")
+            .current
+            .iter()
+            .zip(&frame(&moving.app, "cloth").current)
+        {
+            error = error.max(a.distance(*b));
+        }
+    }
+    eprintln!(
+        "moving socket: path {error} m, anchor {} m, balance {} N s, contact {} vs {}, spin {}, work {} J, residual {} J",
+        moving.peak,
+        moving.balance,
+        moving.contact,
+        reference.contact,
+        moving.spin,
+        moving.work,
+        moving.residual
+    );
+    assert_eq!(moving.crossing, 1);
+    assert!(moving.peak < 0.001 && error < 0.001 && moving.balance < 1e-4);
+    assert!(moving.load > 1e-5 && moving.spin > 0.01 && reference.contact > 0.);
+    assert!((moving.contact - reference.contact).abs() < reference.contact * 0.02);
+    assert!(moving.work.abs() > 0.001 && moving.residual < 0.0001);
 }

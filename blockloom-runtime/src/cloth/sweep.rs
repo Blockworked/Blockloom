@@ -27,6 +27,7 @@ pub(super) enum Outcome {
 struct Obstacle {
     core: Core,
     skin: f64,
+    padding: f64,
     initial: DQuat,
     spin: DVec3,
     radius: f64,
@@ -87,6 +88,7 @@ impl Obstacle {
         Some(Self {
             core,
             skin,
+            padding: 0.,
             initial,
             spin,
             radius,
@@ -146,8 +148,11 @@ impl Sweep<'_> {
 
     fn first(&self, limit: f64, budget: usize) -> Outcome {
         let mut lo = self.at(0.);
-        if lo.gap <= CONTACT {
+        if lo.gap + self.obstacle.padding <= CONTACT {
             return Outcome::Touching;
+        }
+        if lo.gap <= WITNESS {
+            return Outcome::Refine(0.5);
         }
         let travel = (0..3)
             .map(|i| self.start[i].distance(self.end[i]))
@@ -280,9 +285,23 @@ pub(super) fn inspect(
     from: Pose,
     to: Pose,
 ) -> Outcome {
-    let Some(obstacle) = Obstacle::new(obstacle, from, to, margin) else {
+    padded(vertices, next, triangles, margin, obstacle, from, to, 0.)
+}
+
+pub(super) fn padded(
+    vertices: &[Vec3],
+    next: &[Vec3],
+    triangles: &[[u32; 3]],
+    margin: f32,
+    obstacle: &dyn Shape,
+    from: Pose,
+    to: Pose,
+    padding: f32,
+) -> Outcome {
+    let Some(mut obstacle) = Obstacle::new(obstacle, from, to, margin + padding) else {
         return Outcome::Unsupported;
     };
+    obstacle.padding = f64::from(padding);
     if vertices.len() != next.len()
         || vertices.iter().chain(next).any(|v| !v.is_finite())
         || triangles.iter().any(|&[i, j, k]| {

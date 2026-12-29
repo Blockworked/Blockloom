@@ -317,6 +317,13 @@ pub(crate) struct Measurement {
     pub normal_impulse: f32,
     pub peak_strain: f32,
     pub anchor_impulse: Vec3,
+    pub surface_impulse: Vec3,
     pub pin_work: f32,
+    pub gravity_work: f32,
+    pub wind_work: f32,
+    pub contact_work: f32,
+    pub frame_work: f32,
+    pub transport_work: f32,
+    pub crossings: u32,
     pub segments: u32,
 }

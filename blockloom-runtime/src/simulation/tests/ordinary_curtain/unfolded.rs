@@ -23,6 +23,7 @@ fn move_ball(target: Res<Target>, engine: NonSend<Engine>, mut poses: Query<&mut
     poses.get_mut(engine.entities["ball"]).unwrap().translation = target.0;
 }
 
+mod moving;
 mod pins;
 mod press;
 

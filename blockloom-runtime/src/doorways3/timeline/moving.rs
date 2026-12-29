@@ -82,7 +82,10 @@ impl SweptFrame {
             events.shorten((CONTACT_TOLERANCE * 0.24 / error).sqrt());
         }
         path.linvel = inverse * (r + path.linvel) - r;
-        path.angvel = (inverse * Quat::from_scaled_axis(path.angvel)).to_scaled_axis();
+        path.angvel = short_spin(
+            Quat::IDENTITY,
+            inverse * Quat::from_scaled_axis(path.angvel),
+        );
     }
 }
 
@@ -165,7 +168,7 @@ impl Mirror {
             if src.body_type() == RigidBodyType::KinematicPositionBased {
                 let (a, b) = (src.position(), src.next_position());
                 let com = src.local_center_of_mass();
-                let w = (b.rotation * a.rotation.inverse()).to_scaled_axis() / dt;
+                let w = short_spin(a.rotation, b.rotation) / dt;
                 let v = (*b * com - *a * com) / dt + w.cross(p - *a * com);
                 linear += lift.rotation * v;
                 angular += lift.rotation * w;

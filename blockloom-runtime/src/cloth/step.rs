@@ -1,7 +1,9 @@
 //! Pin targets, contact admission and particle samples share the rigid event clock.
+mod curve;
+mod motion;
 mod socket;
 use super::*;
-use crate::doorways3::Doorways3;
+use crate::doorways3::{Doorways3, short_spin};
 use bevy::platform::collections::HashSet;
 use bevy_rapier3d::rapier::{
     dynamics::SoftBodyHandle,
@@ -44,6 +46,8 @@ struct Sheet {
     start: Vec<Vec3>,
     sockets: Sockets,
     acceleration: Vec3,
+    damping: f32,
+    transport: motion::Transport,
     margin: f32,
     faces: Vec<[u32; 3]>,
     ignored: HashSet<ColliderHandle>,
@@ -122,6 +126,8 @@ impl Tick {
                 start: sb.particle_positions().collect(),
                 sockets,
                 acceleration: spec.wind.into(),
+                damping: spec.damping,
+                transport: motion::Transport::default(),
                 margin: spec.margin,
                 faces: b.faces.clone(),
             });
@@ -138,37 +144,10 @@ impl Tick {
         }
     }
 
-    pub(crate) fn drive(&self, bodies: &mut Bodies, slice: Slice) -> Result<()> {
-        let Slice { clock, gravity, .. } = slice;
-        for sheet in &self.sheets {
+    pub(crate) fn drive(&mut self, bodies: &mut Bodies, slice: Slice) -> Result<()> {
+        for sheet in &mut self.sheets {
             sheet.sockets(bodies, slice)?;
-            let sb = &mut bodies.soft_bodies[sheet.handle];
-            sb.reset_forces(false);
-            if let Some(route) = sheet.route {
-                let frame = route.frame(clock);
-                if !sb.set_mesh_frame(route.image, Some(frame)) {
-                    return Err(LOST);
-                }
-                let link = route.binding;
-                let lip = link.rest.sample(link.motion, clock).door.openings[link.side as usize];
-                let other =
-                    frame.pose.rotation.inverse() * (sheet.acceleration + gravity) - gravity;
-                if sheet.acceleration != Vec3::ZERO || other != Vec3::ZERO {
-                    for i in 0..sb.num_particles() {
-                        let p = &sb.particles()[i];
-                        let a = if lip.depth(p.position().to_array().into()) > 0. {
-                            other
-                        } else {
-                            sheet.acceleration
-                        };
-                        sb.add_particle_force(i, a * p.mass(), false);
-                    }
-                }
-            } else if sheet.acceleration != Vec3::ZERO {
-                for i in 0..sb.num_particles() {
-                    sb.add_particle_force(i, sheet.acceleration * sb.particles()[i].mass(), false);
-                }
-            }
+            sheet.forces(&mut bodies.soft_bodies[sheet.handle], slice)?;
         }
         Ok(())
     }
@@ -192,7 +171,7 @@ impl Tick {
             for (h, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let at = obstacle_pose(obstacle, bodies);
                 let at = side.map_or(at, |r| r.lift(doors.elapsed, at));
-                if bounds.overlaps(obstacle, at, at)
+                if bounds.overlaps(obstacle, at, at, 0.)
                     && matches!(
                         sheet.inspect(&start, &start, obstacle, at, at),
                         sweep::Outcome::Touching
@@ -269,14 +248,34 @@ impl Tick {
             for (_, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let from = obstacle_pose(obstacle, bodies);
                 let to = obstacle_pose(obstacle, solved);
+                let pad =
+                    curve::deviation(obstacle, bodies, solved, from, to, side, doors.elapsed, dt);
+                if !pad.is_finite() {
+                    fraction = fraction.min(0.5);
+                    continue;
+                }
                 let from = side.map_or(from, |r| r.lift(doors.elapsed, from));
                 let to = side.map_or(to, |r| r.lift(doors.elapsed + f64::from(dt), to));
-                if !bounds.overlaps(obstacle, from, to) {
+                if !bounds.overlaps(obstacle, from, to, pad) {
                     continue;
                 }
                 use sweep::Outcome;
-                match sheet.inspect(&start, &next, obstacle, from, to) {
+                let margin = sheet.margin + obstacle.contact_skin();
+                match sweep::padded(
+                    &start,
+                    &next,
+                    &sheet.faces,
+                    margin,
+                    obstacle.shape(),
+                    from,
+                    to,
+                    pad,
+                ) {
                     Outcome::Clear => {}
+                    Outcome::Unsupported => return Err(UNSUPPORTED),
+                    _ if pad > curve::RESOLUTION => {
+                        fraction = fraction.min(0.9 * (curve::RESOLUTION / pad).sqrt());
+                    }
                     Outcome::Hit(f) => {
                         // An entry on the right boundary belongs to the next interval.
                         if f < 1. - 2e-6 {
@@ -284,9 +283,7 @@ impl Tick {
                         }
                     }
                     Outcome::Refine(f) => fraction = fraction.min(f),
-                    Outcome::Unsupported => return Err(UNSUPPORTED),
                     Outcome::Touching => {
-                        let margin = sheet.margin + obstacle.contact_skin();
                         if sheet.initial
                             && sheet.report.segments == 0
                             && matches!(
@@ -313,7 +310,7 @@ impl Tick {
                                 sheet.sockets.prescribed(),
                                 &start,
                                 &next,
-                                margin,
+                                margin + pad / 0.9,
                                 obstacle.shape(),
                                 from,
                                 to,
@@ -325,11 +322,13 @@ impl Tick {
                         }
                         let bounds = obstacle.shape().compute_local_aabb();
                         let half = bounds.half_extents();
-                        let turn = (from.rotation * to.rotation.inverse())
-                            .to_scaled_axis()
-                            .length();
-                        let travel = from.translation.distance(to.translation)
-                            + turn * (bounds.center().length() + half.length());
+                        let angular = if obstacle.shape().as_ball().is_some() {
+                            0.
+                        } else {
+                            short_spin(from.rotation, to.rotation).length()
+                                * (bounds.center().length() + half.length())
+                        };
+                        let travel = from.translation.distance(to.translation) + angular;
                         let step = 0.5 * half.min_element().max(sheet.margin);
                         if travel > step * 1.001 {
                             fraction = fraction.min(step / travel);
@@ -344,26 +343,22 @@ impl Tick {
     pub(crate) fn accepted(
         &mut self,
         elapsed: f32,
+        slice: Slice,
+        start: &Bodies,
         bodies: &Bodies,
         simulation: &rp::RapierContextSimulation,
     ) {
         for sheet in &mut self.sheets {
             let sb = &bodies.soft_bodies[sheet.handle];
+            sheet.measure(
+                elapsed,
+                slice,
+                &start.soft_bodies[sheet.handle],
+                sb,
+                simulation,
+            );
             let report = &mut sheet.report;
             report.segments += 1;
-            for pair in sb
-                .meshes()
-                .flat_map(|m| simulation.narrow_phase.contact_pairs_with(m.collider()))
-            {
-                let impulse = pair.total_impulse_magnitude();
-                if impulse > 0. {
-                    report.first_contact.get_or_insert(elapsed);
-                    report.normal_impulse += impulse;
-                }
-            }
-            for pin in sb.particle_attachments() {
-                report.anchor_impulse += pin.particle_impulse();
-            }
             for edge in sb.edges() {
                 let [a, b] = edge.vertices.map(|i| &sb.particles()[i as usize]);
                 let d = b.position() - a.position();
@@ -482,7 +477,7 @@ impl Envelope {
         }
     }
 
-    fn overlaps(&self, co: &Collider, a: Pose, b: Pose) -> bool {
+    fn overlaps(&self, co: &Collider, a: Pose, b: Pose, pad: f32) -> bool {
         let bound = co.shape().compute_aabb(&a);
         let (lo, hi) = if a.rotation == b.rotation {
             let velocity = b.translation - a.translation;
@@ -498,7 +493,7 @@ impl Envelope {
                 a.translation.max(b.translation) + r,
             )
         };
-        let skin = Vec3::splat(co.contact_skin());
+        let skin = Vec3::splat(co.contact_skin() + pad);
         (lo - skin).cmple(self.hi).all() && (hi + skin).cmpge(self.lo).all()
     }
 }

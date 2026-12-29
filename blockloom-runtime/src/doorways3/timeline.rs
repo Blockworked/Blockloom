@@ -209,10 +209,7 @@ fn scan(
             travel = travel.max(
                 from.translation.distance(to.translation)
                     + mouth_travel
-                    + (to.rotation * from.rotation.inverse())
-                        .to_scaled_axis()
-                        .length()
-                        * orbit,
+                    + short_spin(from.rotation, to.rotation).length() * orbit,
             );
             if depth(from).max(depth(to)) + orbit + mouth_travel < 0. {
                 continue;
@@ -371,7 +368,7 @@ fn contacts(
                     origin,
                     centre,
                     finish * centre - origin * centre,
-                    (finish.rotation * origin.rotation.inverse()).to_scaled_axis(),
+                    short_spin(origin.rotation, finish.rotation),
                 )
             };
             let paths = [
@@ -398,7 +395,7 @@ fn contacts(
                     a,
                     Vec3::ZERO,
                     b.translation - a.translation,
-                    (b.rotation * a.rotation.inverse()).to_scaled_axis(),
+                    short_spin(a.rotation, b.rotation),
                 );
                 let first = usize::from(resolved(handle, other_handle));
                 for path in &paths[first..] {
@@ -849,6 +846,7 @@ fn run(world: &mut World) {
         };
         world.resource_mut::<Doorways3>().segment_dt = Some(duration);
         world.run_schedule(Advance);
+        cloth.finish_trial(&mut ctx.single_mut(world).unwrap().3);
         world.resource_mut::<Doorways3>().segment_dt = None;
         if let Some(link) = link
             && !copies.is_empty()
@@ -935,7 +933,7 @@ fn run(world: &mut World) {
             world.resource_mut::<Doorways3>().contact_work += work;
         }
         let (simulation, _, _, set) = ctx.single(world).unwrap();
-        cloth.accepted(elapsed, set, simulation);
+        cloth.accepted(elapsed, slice, &start.bodies, set, simulation);
         start.finish(world, &mut ctx, true);
         world.resource_scope(|world, mut doors: Mut<Doorways3>| {
             let (sim, shapes, joints, bodies) = ctx.single(world).unwrap();
