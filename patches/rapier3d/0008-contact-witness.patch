@@ -1,0 +1,29 @@
+--- a/src/dynamics/joint/generic_joint.rs
++++ b/src/dynamics/joint/generic_joint.rs
+@@ -304,6 +304,10 @@
+     pub impact_time: Real,
+     /// Local anchor offsets and separation speed at impact.
+     pub points: [(Vector, Vector, Real); 4],
++    /// Signed surface gaps including skin, measured at the event in a common chart.
++    /// Use only on the first solve at that same pose.
++    #[cfg_attr(feature = "serde-serialize", serde(default))]
++    pub gaps: Option<[Real; 4]>,
+     /// Number of populated points.
+     pub len: u8,
+ }
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -270,6 +270,13 @@
+                 // Extrapolate the impact tangent back to the start of this substep.
+                 let gap = (second.translation - first.translation).dot(n) - angular * ahead;
+                 if self.joint.event_time_contact {
++                    // Mapping two anchors from distant rooms loses the low bits of the gap.
++                    // A short segment would amplify this error by 1 / dt.
++                    let gap = if substep_id == 0 && contact.impact_time == 0.0 {
++                        contact.gaps.map_or(gap, |gaps| gaps[i])
++                    } else {
++                        gap
++                    };
+                     let softness = if self.body1 == u32::MAX || self.body2 == u32::MAX {
+                         &params.static_contact_softness
+                     } else {

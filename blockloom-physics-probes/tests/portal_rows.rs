@@ -32,6 +32,7 @@ fn row(
         .position()
         .inverse_transform_point(map.inverse_transform_point(point));
     let mut contact = MappedContact {
+        gaps: None,
         normal,
         friction,
         max_correction: 0.,
@@ -866,5 +867,48 @@ fn prescribed_hinge_counts_motor_and_stop_reactions_once() {
             near(turn * w.bodies[b].angvel(), (-load / 0.3) * Vector::Z);
             assert!((solved.mapped_work - 2. * load).abs() < EPS);
         }
+    }
+}
+
+#[test]
+fn a_short_step_uses_the_clipped_gap_before_roundtripping_world_anchors() {
+    let frame = Pose::from_parts(
+        Vector::new(256., -140., 73.),
+        Rotation::from_rotation_y(0.731),
+    );
+    for (gap, expected) in [(0.0_f32, 0.75_f32), (0.00025, 0.375), (0.00075, 0.)] {
+        let mut w = world();
+        w.integration_parameters.dt = 0.0005;
+        let body = RigidBodyBuilder::dynamic().lock_rotations();
+        let a = w
+            .insert(
+                body.clone().translation(-0.5 * Vector::X),
+                ColliderBuilder::ball(0.5).mass(1.),
+            )
+            .0;
+        let b = w
+            .insert(
+                body.translation(frame.inverse_transform_point((0.5 + gap) * Vector::X)),
+                ColliderBuilder::ball(0.5).mass(3.),
+            )
+            .0;
+        let id = row(&mut w, [a, b], frame, 0.5 * gap * Vector::X, Vector::X, 0.);
+        let data = &mut w.impulse_joints.get_mut(id, false).unwrap().data;
+        data.event_time_contact = true;
+        data.second_to_first_motion = Some(MappedMotion {
+            linear: -Vector::X,
+            ..Default::default()
+        });
+        let contact = data.mapped_contact.as_mut().unwrap();
+        contact.points[0].0 -= 0.5 * gap * Vector::X;
+        contact.points[0].1 += frame.rotation.inverse() * (0.5 * gap * Vector::X);
+        contact.gaps = Some([gap, 0., 0., 0.]);
+        w.step();
+        near(w.bodies[a].linvel(), -expected * Vector::X);
+        near(
+            frame.rotation * w.bodies[b].linvel(),
+            (expected / 3.) * Vector::X,
+        );
+        assert!((w.impulse_joints.get(id).unwrap().mapped_work - expected).abs() < EPS);
     }
 }

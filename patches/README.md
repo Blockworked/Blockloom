@@ -87,6 +87,10 @@ with both ordinary and positional playback. Also run the runtime's
   drift at the mapped center of mass and angular velocity onto the final
   lock, motor and limit rows. The receipt includes work by the moving map
   against these loads. Account for the motor's own drive separately.
+  Patch 0008 preserves the signed gap measured by the clipped manifold
+  for the first solve at that pose. Mapping the two world anchors again
+  can lose micrometres of separation. Short event intervals would amplify
+  this cancellation into a visible impulse error.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
   locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate
