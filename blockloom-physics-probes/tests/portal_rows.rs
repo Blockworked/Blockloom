@@ -1028,3 +1028,68 @@ fn constant_twist_preserves_the_com_arc_when_events_split_a_tick() {
         }
     }
 }
+
+#[test]
+fn a_powered_hinge_reaches_both_stops_without_overrun_or_an_early_brake() {
+    for turn in turns() {
+        for sign in [-1., 1.] {
+            for (hz, speed, swept) in [
+                (64., 6., false),
+                (30., 6., true),
+                (64., 0.5, true),
+                (64., 6., true),
+                (120., 6., true),
+                (240., 0.5, true),
+            ] {
+                let mut w = joint_world();
+                w.integration_parameters.dt = 1. / hz;
+                w.bodies.set_exact_angular_integration(swept);
+                let f = map(turn);
+                let ball = ColliderBuilder::ball(0.5);
+                let a = w
+                    .insert(RigidBodyBuilder::dynamic(), ball.clone().mass(1.))
+                    .0;
+                let b = w
+                    .insert(RigidBodyBuilder::dynamic().pose(f.inverse()), ball.mass(3.))
+                    .0;
+                // Starting closer to the opposite stop still permits exactly 1 rad/s toward the target.
+                let h = w.integration_parameters.dt;
+                let limits = if sign > 0. {
+                    [-0.25 * h, h]
+                } else {
+                    [-h, 0.25 * h]
+                };
+                let mut j: GenericJoint = RevoluteJointBuilder::new(Vector::Z)
+                    .motor_velocity(sign * speed, 1e9)
+                    .motor_max_force(1e5)
+                    .limits(limits)
+                    .into();
+                j.set_contacts_enabled(false);
+                j.softness.natural_frequency = 1e6;
+                j.second_to_first = Some(f);
+                j.second_to_first_motion = Some(MappedMotion {
+                    angular: Vector::Z * 0.25 * sign,
+                    ..Default::default()
+                });
+                let edge = w.insert_impulse_joint(a, b, j);
+                w.step();
+                let axis = JointAxis::AngX as usize;
+                let joint = w.impulse_joints.get(edge).unwrap();
+                let aa = w.bodies[a].angvel();
+                let ab = turn * w.bodies[b].angvel();
+                let relative = (ab - aa).z + 0.25 * sign;
+                let stop = joint.data.limits[axis].impulse;
+                let load = joint.data.motors[axis].impulse + stop;
+                let expected = sign * if swept { speed.min(1.) } else { speed };
+                assert!(
+                    (relative - expected).abs() < EPS,
+                    "{relative} vs {expected}, stop {stop}"
+                );
+                assert_eq!(stop.abs() > EPS, swept && speed > 1.);
+                near(aa + 3. * ab, Vector::ZERO);
+                near(aa, Vector::Z * (load / 0.1));
+                assert!((joint.mapped_work - 0.25 * sign * load).abs() < EPS);
+            }
+        }
+    }
+}

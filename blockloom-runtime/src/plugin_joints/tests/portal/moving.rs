@@ -247,7 +247,11 @@ fn moving_spindle_matches_the_unfolded_load_turns_reversal_and_signed_work() {
         assert!(error.abs() < 1.5, "tick {tick}, {a:?} vs {b:?}");
         assert!((a.speed - 60. * delta).abs() < 0.01, "tick {tick}, {a:?}");
         if tick < 32 {
-            assert!((a.angle - 25.).abs() < 1., "{a:?}");
+            for sample in [&a, &b] {
+                assert!((sample.angle - 25.).abs() < 0.05, "tick {tick}, {sample:?}");
+                assert!(sample.speed.abs() < 0.5, "tick {tick}, {sample:?}");
+                assert!(sample.limit > 0., "tick {tick}, {sample:?}");
+            }
             load[0] += a.limit.abs();
             load[1] += b.limit.abs();
         }

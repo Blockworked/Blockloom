@@ -866,7 +866,11 @@ in kinetic energy in joules. Each accepted interval adds the drive work
 at the actual contact points and the work of the mapped joint rows to
 separate totals. A joint follows its original route until an endpoint
 crosses. Its motor can also supply power independent of the portal.
-The event clock keeps a motor driving against a stop awake. An inactive
+The event clock keeps a motor driving against a stop awake. A powered
+hinge has a single signed limit row. Inside its range the angle left
+to each stop divided by the trial duration bounds the relative speed.
+The row includes the mapped velocity and charges only the reaction
+needed when one of those speeds would be exceeded. An inactive
 stop or motor has zero load even when Rapier still holds its warm start
 value. A powered plugin socket stays in its own room. Both
 socket paths must remain inside the moving rectangle for the full step.

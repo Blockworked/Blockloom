@@ -115,6 +115,9 @@ with both ordinary and positional playback. Also run the runtime's
   Patch 0017 lets the staged solver integrate the same COM arc as
   Parry's sweep. Only the event clock enables it on the active body set.
   A saved set loads with the default linearized rotation step.
+  Patch 0018 uses that setting on driven 3D hinges. Inside the angle
+  range, one signed limit row projects onto the speeds that reach either
+  stop within this interval. An existing violation keeps Rapier's bias.
   Run the native `cloth` and `cloth_calibration` probes, then the runtime
   `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
