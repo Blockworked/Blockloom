@@ -2,6 +2,8 @@
 //! to itself: stopped, saved, reloaded, asked twice and worked out in any
 //! number of goes, it has to come to the same thing.
 
+#[path = "living/hour.rs"]
+mod hour;
 #[path = "living/reference.rs"]
 mod reference;
 #[path = "living/worlds.rs"]
@@ -10,8 +12,9 @@ mod worlds;
 use blockloom_core::living::calendar::Strategy;
 use blockloom_core::living::provider::{Call, Declared, Provider, Providers};
 use blockloom_core::living::rng::Dice;
+use blockloom_core::living::shelf::{self, Shelf, TextStore};
 use blockloom_core::living::spec::*;
-use blockloom_core::living::state::{Holder, Outcome, Place, Receipt};
+use blockloom_core::living::state::{Holder, Outcome, Place, Receipt, Wait};
 use blockloom_core::living::store::{self, Keeper, Store, Trouble};
 use blockloom_core::living::tx::Refusal;
 use blockloom_core::living::view::{Focus, Report};
@@ -66,12 +69,12 @@ fn seen(world: &mut World) -> Value {
                 e.id.number,
                 region(t.from),
                 region(t.to),
-                t.left,
-                t.arrives,
+                t.ahead(s.tick),
+                t.stopped(s.tick),
                 t.who.map(who),
                 t.cargo.map(|(r, n)| (resource(r), n)),
                 t.back,
-                t.waits.is_some()
+                matches!(t.waits, Some(Wait::Route | Wait::Room))
             ])
         })
         .collect();
@@ -129,8 +132,8 @@ fn expected(reference: &Reference, spec: &Value) -> Value {
                 t.id.1,
                 region(t.from),
                 region(t.to),
-                t.left,
-                t.arrives,
+                t.ahead,
+                t.held.is_some_and(|until| until > w.tick),
                 (t.who != reference::NONE).then(|| w.people[t.who].id.clone()),
                 t.cargo,
                 t.back,
@@ -232,7 +235,7 @@ fn worlds() -> std::ops::Range<u64> {
 fn it_lives_like_the_slow_world() {
     let mut events = 0;
     let mut refused = 0;
-    let (mut shut, mut full) = (0, 0);
+    let (mut shut, mut full, mut held) = (0, 0, 0);
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     for seed in worlds() {
         let value = worlds::random(seed);
@@ -244,7 +247,7 @@ fn it_lives_like_the_slow_world() {
         // Signals that breed signals are left once the slow world, which
         // copies itself for every firing, can't keep up.
         while slow.w.tick < 400 && slow.pending() < 2_000 {
-            let most = if slow.pending() > 200 { 2 } else { 40 };
+            let most = if slow.pending() > 60 { 3 } else { 40 };
             let step = 1 + dice.below(most) as i64;
             slow.run(slow.w.tick + step);
             for trip in slow.w.trips.iter().filter(|t| t.waits) {
@@ -254,6 +257,7 @@ fn it_lives_like_the_slow_world() {
                     &mut shut
                 }) += 1;
             }
+            held += slow.w.trips.iter().filter(|t| t.held.is_some()).count();
             fast.pass(step);
             events += fast.catch_up().events;
             assert_same(&mut fast, &slow, &value, &format!("world {seed}"));
@@ -291,12 +295,12 @@ fn it_lives_like_the_slow_world() {
         }
     }
     println!(
-        "{} worlds, {events} events, {refused} rules being refused, {shut} trips at a shut road and {full} at a full place, steps {kinds:?}",
+        "{} worlds, {events} events, {refused} rules being refused, {shut} trips at a shut road and {full} at a full place, {held} held, steps {kinds:?}",
         worlds().count()
     );
     assert!(
-        shut > 100 && full > 100,
-        "too few trips had to wait: {shut} at a shut road, {full} at a full place"
+        shut > 100 && full > 100 && held > 20,
+        "too few trips had to wait: {shut} at a shut road, {full} at a full place, {held} held"
     );
     assert!(
         events > 10_000,
@@ -342,6 +346,46 @@ fn rules_can_change_in_the_middle_of_catching_up() {
     }
 }
 
+/// The study's own hour, once as the game would live it, once in the fewest
+/// goes with a reload now and then, and once by the slow world.
+#[test]
+fn an_hour_of_two_settlements() {
+    let value = hour::world();
+    let mut slow = Reference::new(&value);
+    let mut near = world(&value);
+    let mut far = world(&value);
+    let mut on_the_road = usize::MAX;
+    for minute in 1..=hour::TICKS / 60 {
+        for _ in 0..60 {
+            assert_eq!(near.pass(1), 1);
+            near.catch_up();
+        }
+        assert_eq!(far.pass(60), 60);
+        if minute % 5 == 0 {
+            far.catch_up();
+            far = reopened(&mut far);
+        }
+        slow.run(minute * 60);
+        assert_same(&mut near, &slow, &value, "the hour");
+        if minute > 2 {
+            on_the_road = on_the_road.min(slow.w.trips.len());
+        }
+        if far.behind() == 0 {
+            assert_eq!(near.digest(), far.digest(), "minute {minute}");
+        }
+    }
+    near.audit().unwrap();
+    assert!(near.state().refused.values().all(|r| !r.why.is_fault()));
+    let people = near.state().entities.iter().filter(|e| e.died.is_none());
+    println!(
+        "{} people, at least {on_the_road} on the road, {} events, {} KiB of calendar",
+        people.count(),
+        near.state().done,
+        near.queue_bytes() / 1024
+    );
+    assert!(on_the_road >= 128, "{on_the_road}");
+}
+
 /// Through the bytes a save has on disk.
 fn reopened(world: &mut World) -> World {
     let saved: Saved = store::copy_from(&store::copy_bytes(&world.save()).unwrap()).unwrap();
@@ -353,8 +397,12 @@ fn reopened(world: &mut World) -> World {
 #[test]
 fn stopping_and_reloading_change_nothing() {
     let mut reloads = 0;
-    for seed in worlds() {
-        let value = worlds::random(seed);
+    // In 288 somebody is sent off and stopped in one go, then finds a gate
+    // shut.
+    for seed in worlds().chain([288]) {
+        let mut value = worlds::random(seed);
+        // Signals that breed signals fill it up and are turned down.
+        value["limits"]["pending"] = 300.into();
         let mut straight = world(&value);
         let mut broken = world(&value);
         let mut dice = Dice::new(seed, &[7]);
@@ -397,7 +445,8 @@ fn stopping_and_reloading_change_nothing() {
 #[test]
 fn a_journal_leads_back_to_the_same_world() {
     for seed in worlds() {
-        let value = worlds::random(seed);
+        let mut value = worlds::random(seed);
+        value["limits"]["pending"] = 300.into();
         let mut live = world(&value);
         let mut dice = Dice::new(seed, &[8]);
         let mut from = live.save();
@@ -428,6 +477,42 @@ fn a_journal_leads_back_to_the_same_world() {
             }
         }
     }
+}
+
+/// Behind its clock, a world does what it is asked at the moment it has got
+/// to, and its journal says so.
+#[test]
+fn a_command_doesnt_wait_for_the_clock() {
+    let mut w = world(&villages());
+    let from = w.save();
+    w.pass(80);
+    w.run(|done| done < 5);
+    assert!(w.behind() > 40, "{}", w.behind());
+    let had = stock(&mut w, "ashford", "seeds");
+    let at = w.tick();
+    let answer = w.ask(ask(
+        json!([{"do": "make", "resource": "seeds", "amount": "1"}]),
+    ));
+    let Answer::Did(receipt) = answer else {
+        panic!("{answer:?}")
+    };
+    let Outcome::Done { tick } = receipt.outcome else {
+        panic!("it waits: {receipt:?}")
+    };
+    assert!((at..=at + 1).contains(&tick), "{tick} and it was {at}");
+    assert_eq!(stock(&mut w, "ashford", "seeds"), had + 1);
+    w.catch_up();
+    let mut lines = w.take_log();
+    lines.push(w.mark(true));
+    let mut again = World::open(from, &Providers::default()).unwrap();
+    again.replay(&lines).unwrap();
+    assert_eq!(again.digest(), w.digest());
+
+    // The clock waits for a world that can't keep up, and says so.
+    assert_eq!(w.pass(1_000), 100);
+    assert_eq!((w.pass(5), w.held()), (0, 905));
+    w.catch_up();
+    assert_eq!(w.pass(5), 5);
 }
 
 /// Two villages, the people in them, and what they do for each other.
@@ -710,8 +795,10 @@ fn a_changing_rate_keeps_the_odds() {
                         "phase": "tell", "steps": [{"do": "set", "field": "rate", "value": "40000"}]}],
             });
             let mut w = world(&value);
-            w.pass(2000);
-            w.catch_up();
+            for _ in 0..20 {
+                w.pass(100);
+                w.catch_up();
+            }
             w.notices_since(0).0[0].tick
         })
         .collect();
@@ -806,7 +893,7 @@ fn kept(dir: &std::path::Path) -> (World, Vec<Logged>) {
     let mut w = world(&value);
     let (mut store, none) = Store::open(dir, &Providers::default()).unwrap();
     assert!(none.is_none());
-    store.keep(&[], &w.save()).unwrap();
+    store.keep(vec![], &w.save()).unwrap();
     let mut last = Vec::new();
     for round in 0..2 {
         for _ in 0..5 {
@@ -817,10 +904,10 @@ fn kept(dir: &std::path::Path) -> (World, Vec<Logged>) {
             ));
             last = w.take_log();
             last.push(w.mark(true));
-            store.append(&last).unwrap();
+            store.append(last.clone()).unwrap();
         }
         if round == 0 {
-            store.keep(&[], &w.save()).unwrap();
+            store.keep(vec![], &w.save()).unwrap();
         }
     }
     (w, last)
@@ -957,15 +1044,102 @@ fn damage_is_repaired_or_reported() {
     });
     assert!(matches!(alone, Err(Trouble::Broken(_))));
 
-    // Setting it aside keeps every file and makes room for a new one.
+    // Starting over keeps every file of it and never clears it away.
     let copy = dir.path().join("copy");
-    let aside = store::set_aside(&copy).unwrap();
-    assert!(aside.join("since-2").exists());
-    assert!(
-        Store::open(&copy, &Providers::default())
-            .unwrap()
-            .1
-            .is_none()
+    for _ in 0..6 {
+        let mut store = Store::start_over(&copy).unwrap();
+        store.keep(vec![], &world(&villages()).save()).unwrap();
+    }
+    assert!(dir.path().join("copy.damaged-1/since-2").exists());
+    assert_eq!(
+        beside(&copy, "copy.aside-"),
+        ["copy.aside-3", "copy.aside-4", "copy.aside-5"]
+    );
+    assert!(store::delete(&copy).unwrap());
+    assert_eq!(beside(&copy, "copy.aside-").len(), 0);
+}
+
+fn beside(dir: &std::path::Path, kind: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(kind))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A world that is started over is where it was until the new one is kept,
+/// and nobody else gets in between.
+#[test]
+fn starting_over_loses_nothing_until_it_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().join("world");
+    let (mut w, _) = kept(&dir);
+    // Turned back before anything was saved.
+    let store = Store::start_over(&dir).unwrap();
+    assert!(matches!(open(&dir), Err(Trouble::Taken)));
+    assert!(matches!(Store::start_over(&dir), Err(Trouble::Taken)));
+    drop(store);
+    let (store, mut again, _) = open(&dir).unwrap();
+    assert_eq!(again.digest(), w.digest());
+    assert!(matches!(Store::start_over(&dir), Err(Trouble::Taken)));
+    assert_eq!(beside(&dir, "world.aside-").len(), 0);
+    drop(store);
+
+    // Lines of the new one never end up in the journal of the old.
+    let mut store = Store::start_over(&dir).unwrap();
+    let mut new = world(&villages());
+    new.pass(50);
+    new.catch_up();
+    let line = new.mark(true);
+    assert!(store.append(vec![line]).is_err());
+    assert!(store.needs_copy());
+    store.keep(vec![], &new.save()).unwrap();
+    // The folder was moved, and it is still this one's.
+    assert!(matches!(open(&dir), Err(Trouble::Taken)));
+    drop(store);
+    let (_, mut again, _) = open(&dir).unwrap();
+    assert_eq!(again.digest(), new.digest());
+    let (_, mut old, _) = open(&dir.with_file_name("world.aside-1")).unwrap();
+    assert_eq!(old.digest(), w.digest());
+
+    // Deleted under the run, it begins again where it is.
+    let (mut store, mut live, _) = open(&dir).unwrap();
+    store::delete(&dir).unwrap();
+    live.pass(5);
+    live.catch_up();
+    store.keep(vec![], &live.save()).unwrap();
+    drop(store);
+    let (_, mut again, _) = open(&dir).unwrap();
+    assert_eq!(again.digest(), live.digest());
+}
+
+/// The oldest one goes, also when an earlier clearing was cut short.
+#[test]
+fn the_oldest_world_put_aside_goes_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().join("world");
+    let over = || {
+        let mut store = Store::start_over(&dir).unwrap();
+        store.keep(vec![], &world(&villages()).save()).unwrap();
+    };
+    (0..5).for_each(|_| over());
+    assert_eq!(
+        beside(&dir, "world.aside-"),
+        ["world.aside-2", "world.aside-3", "world.aside-4"]
+    );
+    std::fs::remove_dir_all(dir.with_file_name("world.aside-3")).unwrap();
+    over();
+    assert_eq!(
+        beside(&dir, "world.aside-"),
+        ["world.aside-2", "world.aside-4", "world.aside-5"]
+    );
+    over();
+    assert_eq!(
+        beside(&dir, "world.aside-"),
+        ["world.aside-4", "world.aside-5", "world.aside-6"]
     );
 }
 
@@ -976,7 +1150,7 @@ fn a_full_disk_is_survived() {
     let dir = dir.path().join("world");
     let mut w = world(&villages());
     let (mut store, _) = Store::open(&dir, &Providers::default()).unwrap();
-    store.keep(&[], &w.save()).unwrap();
+    store.keep(vec![], &w.save()).unwrap();
     let mut keeper = Keeper::new(store).unwrap();
     // Nothing can be renamed over a folder with something in it.
     std::fs::create_dir_all(dir.join("world-2/in the way")).unwrap();
@@ -1007,6 +1181,183 @@ fn a_full_disk_is_survived() {
     assert_eq!(again.digest(), w.digest());
 }
 
+/// A copy that can't be written leaves its journal right: what was asked
+/// stands in it once.
+#[test]
+fn a_copy_that_fails_repeats_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().join("world");
+    let mut w = world(&villages());
+    let (mut store, _) = Store::open(&dir, &Providers::default()).unwrap();
+    store.keep(vec![], &w.save()).unwrap();
+    let mut keeper = Keeper::new(store).unwrap();
+    std::fs::create_dir_all(dir.join("world-2/in the way")).unwrap();
+    let sow = |w: &mut World| {
+        w.pass(7);
+        w.catch_up();
+        w.ask(ask(
+            json!([{"do": "make", "resource": "seeds", "amount": "1"}]),
+        ));
+        w.take_log()
+    };
+    let lines = sow(&mut w);
+    keeper.keep(lines, w.save());
+    let lines = sow(&mut w);
+    keeper.append(lines);
+    let mut lines = sow(&mut w);
+    lines.push(w.mark(true));
+    keeper.append(lines);
+    keeper.finish().unwrap();
+    std::fs::remove_dir_all(dir.join("world-2")).unwrap();
+    let (_, mut again, repaired) = open(&dir).unwrap();
+    assert_eq!(repaired, None);
+    assert_eq!(again.digest(), w.digest());
+}
+
+/// After a repair the copy to fall back on is a good one again.
+#[test]
+fn a_repaired_world_can_be_repaired_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().join("world");
+    let (mut w, _) = kept(&dir);
+    for _ in 0..3 {
+        let path = newest(&dir, "world-");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[200] ^= 4;
+        std::fs::write(path, bytes).unwrap();
+        let (_, mut again, repaired) = open(&dir).unwrap();
+        assert!(repaired.unwrap().contains("worked out again"));
+        assert_eq!(again.digest(), w.digest());
+    }
+}
+
+/// A browser's storage: names, and a write that fails at some point.
+#[derive(Clone, Default)]
+struct Names(std::rc::Rc<std::cell::RefCell<(BTreeMap<String, String>, usize)>>);
+
+impl Names {
+    /// Writes that go well before one doesn't.
+    fn fail_after(&self, writes: usize) {
+        self.0.borrow_mut().1 = writes + 1;
+    }
+
+    fn turn(&self) -> Result<(), String> {
+        let left = &mut self.0.borrow_mut().1;
+        match *left {
+            0 => Ok(()),
+            1 => Err("no room".to_string()),
+            _ => {
+                *left -= 1;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Shelf for Names {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.0.borrow().0.get(name).cloned())
+    }
+    fn set(&self, name: &str, text: &str) -> Result<(), String> {
+        self.turn()?;
+        self.0.borrow_mut().0.insert(name.into(), text.into());
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.turn()?;
+        self.0.borrow_mut().0.remove(name);
+        Ok(())
+    }
+}
+
+/// In a browser too, what was said to be saved is there, wherever the page
+/// was closed or the storage ran full.
+#[test]
+fn a_browser_keeps_a_world_as_well() {
+    let none = Providers::default();
+    let mut turn = 0;
+    for fail in 0..40 {
+        let names = Names::default();
+        let (mut store, there) = TextStore::open(names.clone(), "a", "one", &none).unwrap();
+        assert!(there.is_none());
+        let mut w = world(&villages());
+        store.keep(&w.save()).unwrap();
+        let mut safe = w.digest();
+        names.fail_after(fail);
+        for round in 0..20 {
+            w.pass(9);
+            w.catch_up();
+            w.ask(ask(
+                json!([{"do": "make", "resource": "seeds", "amount": "1"}]),
+            ));
+            let mut lines = w.take_log();
+            lines.push(w.mark(true));
+            let kept = if round % 5 == 4 {
+                store.keep(&w.save())
+            } else {
+                store.append(&lines)
+            };
+            if kept.is_err() {
+                assert!(store.needs_copy());
+                break;
+            }
+            safe = w.digest();
+            turn += 1;
+        }
+        names.0.borrow_mut().1 = 0;
+        let (_, opened) = TextStore::open(names, "a", "two", &none).unwrap();
+        assert_eq!(opened.unwrap().world.digest(), safe, "failed at {fail}");
+    }
+    assert!(turn > 100, "{turn}");
+}
+
+/// The tab that opened a world last has it. The one before is told, and
+/// writes nothing over it.
+#[test]
+fn a_second_tab_takes_the_world_over() {
+    let none = Providers::default();
+    let names = Names::default();
+    let (mut one, _) = TextStore::open(names.clone(), "a", "one", &none).unwrap();
+    let mut w = world(&villages());
+    one.keep(&w.save()).unwrap();
+    w.pass(9);
+    w.catch_up();
+    let line = w.mark(true);
+    one.append(&[line]).unwrap();
+
+    let (mut two, opened) = TextStore::open(names.clone(), "a", "two", &none).unwrap();
+    let mut other = opened.unwrap().world;
+    assert_eq!(other.digest(), w.digest());
+    w.pass(9);
+    w.catch_up();
+    let line = w.mark(true);
+    assert_eq!(one.append(&[line]), Err(Trouble::Elsewhere));
+    assert_eq!(one.keep(&w.save()), Err(Trouble::Elsewhere));
+    other.pass(20);
+    other.catch_up();
+    let line = other.mark(true);
+    two.append(&[line]).unwrap();
+
+    // Started over, the old one is put aside, not lost.
+    let mut three = TextStore::start_over(names.clone(), "a", "three");
+    let old = names.get("blockloom-living:a").unwrap();
+    three.keep(&world(&villages()).save()).unwrap();
+    assert_eq!(names.get("blockloom-living-aside:a").unwrap(), old);
+    let (_, opened) = TextStore::open(names.clone(), "a", "four", &none).unwrap();
+    assert_eq!(opened.unwrap().world.tick(), 0);
+
+    // Damage is said, and stays as it is.
+    names
+        .set("blockloom-living:a", "four 00000000 AAAA")
+        .unwrap();
+    assert!(matches!(
+        TextStore::open(names.clone(), "a", "five", &none),
+        Err(Trouble::Broken(_))
+    ));
+    shelf::delete(&names, "a");
+    assert!(names.0.borrow().0.is_empty());
+}
+
 const CHILD: &str = "BLOCKLOOM_LIVING_CHILD";
 
 /// Not a test of its own: what [`killed_at_any_moment`] kills. Lives on and
@@ -1021,7 +1372,7 @@ fn a_world_to_kill() {
     let mut w = opened.map_or_else(|| world(&villages()), |o| o.world);
     let mut store = store;
     if fresh {
-        store.keep(&[], &w.save()).unwrap();
+        store.keep(vec![], &w.save()).unwrap();
     }
     let mut keeper = Keeper::new(store).unwrap();
     let mut said = Vec::new();

@@ -14,6 +14,8 @@ pub struct Overview {
     pub tick: i64,
     /// Ticks it still has to work out.
     pub behind: i64,
+    /// Ticks its clock waited for it since it was opened.
+    pub held: i64,
     pub day_ticks: i64,
     /// Events done, ever.
     pub done: u64,
@@ -231,6 +233,11 @@ impl Words<'_> {
         match place {
             Place::In(at) => self.region(at),
             Place::Road(trip) => match self.s.events.trip(trip) {
+                Some((_, trip)) if trip.stopped(self.s.tick) => format!(
+                    "held between {} and {}",
+                    self.region(trip.from),
+                    self.region(trip.to)
+                ),
                 Some((_, trip)) if trip.waits.is_some() => {
                     format!("at the gate of {}", self.region(trip.to))
                 }
@@ -268,7 +275,12 @@ impl Words<'_> {
             arrives: trip.arrives,
             back: trip.back,
             waits: match trip.waits {
+                None if trip.stopped(self.s.tick) => format!(
+                    "Held until {}",
+                    trip.held.and_then(|held| held.until).unwrap_or_default()
+                ),
                 None => String::new(),
+                Some(Wait::Held) => "Held until somebody lets them go".to_string(),
                 Some(Wait::Route) => format!(
                     "The route {} is closed",
                     self.s.tables.routes.get(trip.route).readable()
@@ -330,6 +342,11 @@ impl Words<'_> {
             Change::TurnedBack { arrives, .. } => {
                 format!("turned back, home at {arrives}")
             }
+            Change::Held { until: None, .. } => "held on the road".to_string(),
+            Change::Held {
+                until: Some(until), ..
+            } => format!("held on the road until {until}"),
+            Change::LetGo { arrives, .. } => format!("let go, there at {arrives}"),
             Change::Field { of, field, value } => {
                 format!("{} is {value}{}", self.word(*field), at(*of))
             }
@@ -438,6 +455,7 @@ impl World {
         let overview = Overview {
             tick: w.s.tick,
             behind,
+            held: self.held(),
             day_ticks: self.rules().day,
             done: w.s.done,
             waiting: w.s.events.len(),
@@ -580,14 +598,20 @@ impl World {
             .collect()
     }
 
-    /// How much of the way a trip still has to go, 1 to 0, at `tick` and
-    /// `part` of the next one.
+    /// How much of the way a trip still has to go, 1 to 0, now and `part`
+    /// of a tick later. While the world is behind, that is where it has got
+    /// to, not where its clock is.
     pub fn way_left(&self, trip: &Trip, part: f64) -> f64 {
-        if trip.waits.is_some() {
+        if matches!(trip.waits, Some(Wait::Route | Wait::Room)) {
             return 0.0;
         }
-        let ticks = self.state().routes[trip.route as usize].ticks.max(1) as f64;
-        ((trip.arrives as f64 - self.state().clock as f64 - part) / ticks).clamp(0.0, 1.0)
+        let s = self.state();
+        let ahead = if s.tick < s.clock || trip.stopped(s.tick) {
+            trip.ahead(s.tick) as f64
+        } else {
+            trip.ahead(s.tick) as f64 - part
+        };
+        (ahead / s.routes[trip.route as usize].ticks.max(1) as f64).clamp(0.0, 1.0)
     }
 }
 

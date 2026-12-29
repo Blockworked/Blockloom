@@ -184,9 +184,50 @@ pub struct Trip {
     /// Turned around on the way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub back: bool,
-    /// Got there and has to wait: what for.
+    /// Got there and has to wait, or can't go on: what for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits: Option<Wait>,
+    /// Stopped on the road, or was: `arrives` counts it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+}
+
+/// A stop on the road.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub since: i64,
+    /// Nothing is until somebody lets them go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// Ticks they had left to go when they stopped.
+    pub rest: i64,
+}
+
+impl Trip {
+    /// Ticks of road still ahead at `tick`.
+    pub fn ahead(&self, tick: i64) -> i64 {
+        match self.held {
+            Some(held) if held.until.is_none_or(|until| tick < until) => held.rest,
+            _ => (self.arrives - tick).max(0),
+        }
+    }
+
+    /// Whether it stands still at `tick`, somewhere on the way.
+    pub fn stopped(&self, tick: i64) -> bool {
+        self.held
+            .is_some_and(|held| held.until.is_none_or(|until| tick < until))
+    }
+
+    /// Lets it go on at `tick`, as if it had set out later by as long as it
+    /// stood.
+    pub(super) fn go_on(&mut self, tick: i64) {
+        if self.stopped(tick) {
+            self.arrives = tick + self.ahead(tick);
+        }
+        if let Some(held) = self.held.take() {
+            self.left += tick.min(held.until.unwrap_or(tick)) - held.since;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +235,8 @@ pub struct Trip {
 pub enum Wait {
     Route,
     Room,
+    /// Held on the way there, until somebody lets it go.
+    Held,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -325,7 +368,7 @@ pub struct Entry {
     pub event: Option<EventId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<EventId>,
-    pub changes: Vec<Change>,
+    pub changes: Box<[Change]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,6 +406,15 @@ pub enum Change {
         trip: EventId,
         arrives: i64,
     },
+    /// Stopped on the road, until a tick or for as long as it takes.
+    Held {
+        trip: EventId,
+        until: Option<i64>,
+    },
+    LetGo {
+        trip: EventId,
+        arrives: i64,
+    },
     Field {
         of: Holder,
         field: u32,
@@ -385,7 +437,7 @@ pub enum Change {
     },
     /// A rule stopped trying again.
     GaveUp {
-        why: super::tx::Refusal,
+        why: Box<super::tx::Refusal>,
     },
     Route {
         route: u32,
@@ -458,8 +510,8 @@ pub struct Events {
     free: Vec<u32>,
     count: usize,
     trips: FxHashMap<EventId, u32>,
-    /// Waiting signals by region and name.
-    signals: FxHashMap<(u32, u32), Vec<(EventId, u32)>>,
+    /// Waiting signals by region and name. A city can have thousands of one.
+    signals: FxHashMap<(u32, u32), BTreeMap<EventId, u32>>,
 }
 
 impl Events {
@@ -512,13 +564,10 @@ impl Events {
 
     /// Waiting signals by this name in a region, oldest first.
     pub(super) fn signals(&self, region: u32, signal: u32) -> Vec<u32> {
-        let mut found: Vec<(EventId, u32)> = self
-            .signals
-            .get(&(region, signal))
-            .cloned()
-            .unwrap_or_default();
-        found.sort_unstable();
-        found.into_iter().map(|(_, slot)| slot).collect()
+        let waiting = self.signals.get(&(region, signal));
+        waiting
+            .map(|list| list.values().copied().collect())
+            .unwrap_or_default()
     }
 
     pub(super) fn add(&mut self, event: Event) -> (u32, u32) {
@@ -543,7 +592,7 @@ impl Events {
                 self.signals
                     .entry((event.key.region, *signal))
                     .or_default()
-                    .push((event.id, slot));
+                    .insert(event.id, slot);
             }
             _ => {}
         }
@@ -562,7 +611,7 @@ impl Events {
             What::Signal { signal, .. } => {
                 let key = (event.key.region, *signal);
                 if let Some(list) = self.signals.get_mut(&key) {
-                    list.retain(|(id, _)| *id != event.id);
+                    list.remove(&event.id);
                     if list.is_empty() {
                         self.signals.remove(&key);
                     }
@@ -607,7 +656,7 @@ impl Events {
             + self
                 .signals
                 .values()
-                .map(|list| list.capacity() * size_of::<(EventId, u32)>() + 40)
+                .map(|list| list.len() * size_of::<(EventId, u32)>() * 3 / 2 + 40)
                 .sum::<usize>()
     }
 }

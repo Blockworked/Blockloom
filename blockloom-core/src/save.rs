@@ -277,19 +277,12 @@ pub fn list_slots(project_id: &str) -> Vec<String> {
 /// Deletes one named slot's file in `branch`. Answers whether a file was there.
 pub fn delete_slot_in(project_id: &str, branch: Option<&str>, slot: &str) -> Result<bool, String> {
     let file = slot_path_in(project_id, branch, slot)?;
-    let gone = |path: &Path, result: std::io::Result<()>| {
-        result.map_err(|e| format!("{}: {e}", path.display()))
-    };
     // Its living world is part of the save.
-    let world = crate::living::store::dir_for(&file);
-    let had_world = world.is_dir();
-    if had_world {
-        gone(&world, std::fs::remove_dir_all(&world))?;
-    }
+    let had_world = crate::living::store::delete(&crate::living::store::dir_for(&file))?;
     if !file.is_file() {
         return Ok(had_world);
     }
-    gone(&file, std::fs::remove_file(&file))?;
+    std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(true)
 }
 

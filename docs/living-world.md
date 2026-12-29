@@ -4,9 +4,9 @@ A game can have a world that goes on by itself: villages that grow food and
 trade, people with names who travel and remember, herds that spread and
 starve. It goes on when the player is in another scene, when nobody is near,
 and, if you want, while the game is closed. It is off until you turn it on,
-and it doesn't decide what your game is about. Two samples show how
-different it can be: **Two villages** and **Wild meadows**, both in the New
-project list.
+and it doesn't decide what your game is about. Three samples show how
+different it can be: **Two villages**, **Wild meadows** and **Thaw valley**, a
+river with a dam, all in the New project list.
 
 ## The Living world panel
 
@@ -21,8 +21,9 @@ world stays in the panel, with what to fix at the top, until it is right.
 **While playing** is the running world: the time, what each region holds, who
 is where, what is on the road, and everything that wants to happen and can't,
 with the reason. Pick a region or a person to see what is due there and what
-happened, each line with the rule behind it. **Start over** begins a new world
-and puts the old one aside in the save's folder.
+happened, each line with the rule behind it. **Start over** begins a new world.
+The old one is put aside next to the save once the new one is saved, and the
+last three stay there.
 
 ## What a world is made of
 
@@ -62,6 +63,14 @@ then making, using, leaving, arriving, interruptions, finishing and telling.
 A rule set off by a signal, an arrival or a stock gets one go. Set **Try again
 after** if it should keep trying, like a trader waiting for a road to open.
 
+### On the road
+
+**Send** and **Travel** set out by the shortest open route. **Hold on the road**
+stops somebody where they are, for some ticks or, left empty, until **Let go
+on**.
+They keep what they carry and what was left of the way. A robber, a flat tire
+or a chat with the player is one of these.
+
 ### Formulas
 
 Amounts, conditions and values are formulas over whole numbers.
@@ -96,6 +105,9 @@ actor for each kind and hide it. Clones are shown.
 A block on that actor can ask who it is with **who (me) is** and look things
 up with **(name) of (me)**.
 
+Actors come a few at a time, the nearest first, up to **Most people on
+screen**.
+
 ## Blocks
 
 They are in **World**, under Living world. The ones that read work
@@ -112,8 +124,19 @@ A world is kept beside the save it belongs to, one for each save slot.
 back the older world.
 
 **Time away counts** lets the time the game was closed go by, up to a limit.
-It catches up a bit each frame after you open the game, and the panel shows
-how far behind it still is.
+So does a computer that slept with the game open. It catches up a bit each
+frame after you open the game, the panel shows how far behind it still is, and
+people appear once it is done.
+
+## Big worlds
+
+A world does a little work each frame, set by **Work per step**. Too much
+happening at once makes it fall behind for a moment, which the panel shows.
+Past **Clock waits when behind by**, time in the world slows down until it has
+caught up, and nothing is skipped. If that happens a lot, let rules run less
+often, or turn on **Leave out of history** for simple ones, so they can be
+worked out in one go. **History per person** is most of what a world with thousands of
+people weighs.
 
 Changing the rules doesn't rewrite what happened. A saved world takes new
 rules up from where it is, or goes on with its own if you choose that.
@@ -125,4 +148,5 @@ regions near by being there, and are sent nothing else of it. A dedicated
 server runs it with nobody on.
 
 Loom's hosted web copy doesn't run a living world yet, and publishing there
-says so. A web build does, and keeps its saves in the browser.
+says so. A web build does, and keeps its saves in the browser. Open in two
+tabs, the last one opened has the world, and the other says it stopped saving.

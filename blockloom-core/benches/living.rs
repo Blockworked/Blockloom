@@ -5,7 +5,8 @@
 //! come up on their own time, with none, 1, 10 and all of them due every
 //! tick, a crowd that comes due at once, and regions that send each other
 //! something every tick so nothing can be worked out ahead. Each runs with
-//! the three ways of keeping the calendar, which have to agree.
+//! the three ways of keeping the calendar, which have to agree. `hour` is the
+//! study's own: two settlements, 128 people, 128 shipments and 64 regions.
 
 use blockloom_core::living::World;
 use blockloom_core::living::calendar::Strategy;
@@ -13,9 +14,40 @@ use blockloom_core::living::provider::Providers;
 use blockloom_core::living::spec::*;
 use blockloom_core::living::store;
 use serde_json::{Value, json};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-fn world(value: Value) -> World {
+#[path = "../tests/living/hour.rs"]
+mod hour;
+
+/// Counts what is in use, for saying how big a world is.
+struct Counted;
+
+static IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        IN_USE.fetch_add(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static MEMORY: Counted = Counted;
+
+fn in_use() -> usize {
+    IN_USE.load(Ordering::Relaxed)
+}
+
+fn world(mut value: Value) -> World {
+    // The cases say themselves how far behind they get.
+    value["limits"]["behind"] = 1_000_000.into();
     let spec: LivingSpec = serde_json::from_value(value).unwrap();
     World::new(&spec, &Providers::default()).unwrap_or_else(|problems| {
         panic!(
@@ -39,7 +71,7 @@ fn busy(regions: usize, people: usize, period: i64, history: usize) -> Value {
         "kinds": [{"id": "person"}],
         "regions": (0..regions).map(|r| json!({"id": format!("r{r}"), "stock": {"food": 1000}})).collect::<Vec<_>>(),
         "routes": (0..regions).map(|r| json!({"id": format!("w{r}"), "from": format!("r{r}"),
-            "to": format!("r{}", (r + 1) % regions), "ticks": 30})).collect::<Vec<_>>(),
+            "to": format!("r{}", (r + 1) % regions), "ticks": 30})).filter(|_| regions > 1).collect::<Vec<_>>(),
         "entities": (0..people).map(|p| json!({"id": format!("p{p}"), "kind": "person",
             "home": format!("r{}", p % regions)})).collect::<Vec<_>>(),
         "rules": if period == 0 { json!([]) } else { json!([
@@ -93,6 +125,7 @@ impl Times {
 fn run(name: &str, value: Value, warm: i64, ticks: i64) {
     let mut digests = Vec::new();
     for strategy in [Strategy::Wheel, Strategy::Heap, Strategy::Scan] {
+        let before = in_use();
         let mut w = world(value.clone());
         // The list is only timed once it is warm: warming it up with it
         // would take longer than everything else together.
@@ -117,7 +150,7 @@ fn run(name: &str, value: Value, warm: i64, ticks: i64) {
             digests.push(w.digest());
         }
         println!(
-            "{name:<34} {:<6} {:>9} events {:>7.0} ns each   per tick p50 {:>8.1} p95 {:>8.1} p99 {:>8.1} max {:>8.1} us   {:>6} KiB queue",
+            "{name:<34} {:<6} {:>9} events {:>7.0} ns each   per tick p50 {:>8.1} p95 {:>8.1} p99 {:>8.1} max {:>8.1} us   {:>6} KiB queue of {:>6} KiB",
             format!("{strategy:?}"),
             events,
             whole.as_nanos() as f64 / events.max(1) as f64,
@@ -126,6 +159,7 @@ fn run(name: &str, value: Value, warm: i64, ticks: i64) {
             times.at(0.99),
             times.at(1.0),
             w.queue_bytes() / 1024,
+            in_use().saturating_sub(before) / 1024,
         );
     }
     assert!(
@@ -195,12 +229,7 @@ fn main() {
         .collect();
     let wanted = |name: &str| only.is_empty() || only.iter().any(|o| name.contains(o));
     if wanted("hour") {
-        run(
-            "hour, 64 regions, 128 people",
-            busy(64, 128, 60, 64),
-            100,
-            3600,
-        );
+        run("hour of two settlements", hour::world(), 0, hour::TICKS);
     }
     for (regions, people) in [(256, 2_000), (1_024, 20_000)] {
         for (part, period) in [("0%", 0), ("1%", 100), ("10%", 10), ("100%", 1)] {
@@ -209,6 +238,11 @@ fn main() {
                 let ticks = if period == 1 { 100 } else { 600 };
                 run(&name, busy(regions, people, period, 64), 210, ticks);
             }
+        }
+        if wanted("city") {
+            // Everybody in one place, waiting for the same signal.
+            let name = format!("one city, {people}, 1% due");
+            run(&name, busy(1, people, 100, 64), 210, 600);
         }
         if wanted("burst") {
             run(

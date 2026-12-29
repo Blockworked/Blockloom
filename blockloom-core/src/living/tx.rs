@@ -746,6 +746,7 @@ impl<'w> Tx<'w> {
                 arrives: left.saturating_add(ticks),
                 back: false,
                 waits: None,
+                held: None,
             }),
         )?;
         if let Some(who) = who {
@@ -919,6 +920,15 @@ impl<'w> Tx<'w> {
                 let who = self.somebody(who)?;
                 self.recall(who)?;
             }
+            Step::Hold { who, ticks } => {
+                let who = self.somebody(who)?;
+                let ticks = self.eval(ticks)?;
+                self.hold(who, ticks)?;
+            }
+            Step::Release { who } => {
+                let who = self.somebody(who)?;
+                self.release(who)?;
+            }
             Step::Route { route, open } => {
                 let was = self.s.routes[*route as usize].open;
                 if was != *open {
@@ -1052,7 +1062,12 @@ impl<'w> Tx<'w> {
         Ok(())
     }
 
-    fn recall(&mut self, who: u32) -> Result<(), Refusal> {
+    /// Changes somebody's trip. `change` answers what to call it.
+    fn reroute(
+        &mut self,
+        who: u32,
+        change: impl FnOnce(&mut Trip, EventId, i64) -> Result<Change, Refusal>,
+    ) -> Result<(), Refusal> {
         let Place::Road(id) = self.s.entities[who as usize].place else {
             return Err(Refusal::NotTravelling { who });
         };
@@ -1067,38 +1082,81 @@ impl<'w> Tx<'w> {
         let What::Trip(trip) = &mut event.what else {
             return Err(Refusal::NotTravelling { who });
         };
-        if trip.back {
-            return Err(Refusal::Said(
-                "They are on the way back already".to_string(),
-            ));
-        }
         let was = trip.clone();
-        // It takes as long to go back as it took to get this far.
-        let far = (now - trip.left).clamp(1, (trip.arrives - trip.left).max(1));
-        std::mem::swap(&mut trip.from, &mut trip.to);
-        trip.back = true;
-        trip.left = now;
-        trip.arrives = now.saturating_add(far);
-        trip.waits = None;
-        let (arrives, home) = (trip.arrives, trip.to);
+        let change = change(trip, id, now)?;
+        let to = trip.to;
         event.key = Key {
-            tick: arrives,
+            tick: trip.arrives,
             round: 0,
             phase: Phase::Arrive,
-            region: home,
+            region: to,
             ..old
         };
-        if was.waits.is_some() {
+        if matches!(was.waits, Some(Wait::Route | Wait::Room)) {
             self.b.ungate.push((id, was.clone()));
         }
         self.b.undo.push(Undo::Trip(slot, old, was));
         self.b.moved.push(slot);
-        self.b
-            .changes
-            .push(Change::TurnedBack { trip: id, arrives });
+        self.b.changes.push(change);
         self.touch(Holder::Entity(who));
-        self.touch(Holder::Region(home));
+        self.touch(Holder::Region(to));
         Ok(())
+    }
+
+    fn recall(&mut self, who: u32) -> Result<(), Refusal> {
+        self.reroute(who, |trip, id, now| {
+            if trip.back {
+                return Err(Refusal::Said(
+                    "They are on the way back already".to_string(),
+                ));
+            }
+            // It takes as long to go back as it took to get this far.
+            trip.go_on(now);
+            let far = (now - trip.left).clamp(1, (trip.arrives - trip.left).max(1));
+            std::mem::swap(&mut trip.from, &mut trip.to);
+            trip.back = true;
+            trip.left = now;
+            trip.arrives = now.saturating_add(far);
+            trip.waits = None;
+            Ok(Change::TurnedBack {
+                trip: id,
+                arrives: trip.arrives,
+            })
+        })
+    }
+
+    /// Stops a traveller where they are. Held again, it counts from now.
+    fn hold(&mut self, who: u32, ticks: i64) -> Result<(), Refusal> {
+        self.reroute(who, |trip, id, now| {
+            let rest = trip.ahead(now);
+            if rest == 0 {
+                return Err(Refusal::Said("They got there already".to_string()));
+            }
+            trip.go_on(now);
+            let until = (ticks > 0).then(|| now.saturating_add(ticks));
+            trip.held = Some(Held {
+                since: now,
+                until,
+                rest,
+            });
+            trip.waits = until.is_none().then_some(Wait::Held);
+            trip.arrives = until.unwrap_or(now).saturating_add(rest);
+            Ok(Change::Held { trip: id, until })
+        })
+    }
+
+    fn release(&mut self, who: u32) -> Result<(), Refusal> {
+        self.reroute(who, |trip, id, now| {
+            if !trip.stopped(now) {
+                return Err(Refusal::Said("Nobody is holding them".to_string()));
+            }
+            trip.go_on(now);
+            trip.waits = None;
+            Ok(Change::LetGo {
+                trip: id,
+                arrives: trip.arrives,
+            })
+        })
     }
 
     fn spawn(&mut self, kind: u32, id: Option<&Id>, name: &str) -> Result<(), Refusal> {

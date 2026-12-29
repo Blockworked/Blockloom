@@ -161,7 +161,7 @@ pub fn read_about(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
         };
         Ok(match what.as_str() {
             "going to" => trip.map_or(text(""), |trip| region(trip.to)),
-            "ticks to go" => number(trip.map_or(0, |trip| (trip.arrives - s.clock).max(0))),
+            "ticks to go" => number(trip.map_or(0, |trip| trip.ahead(s.tick))),
             "home" => region(e.home),
             "name" => text(e.name.clone()),
             "kind" => text(s.tables.kinds.get(e.kind).short()),
@@ -265,6 +265,8 @@ pub const ASKS: &[&str] = &[
     "living_set",
     "living_signal",
     "living_cancel",
+    "living_hold",
+    "living_release",
     "living_route",
     "living_retire",
     "living_ask",
@@ -376,6 +378,20 @@ pub fn asked(
             command.steps = vec![StepSpec::Travel {
                 who: "them".to_string(),
                 to: word(1),
+            }];
+        }
+        "living_hold" | "living_release" => {
+            let who = somebody(world, me, &word(0))?;
+            command.region = region(region_of(Holder::Entity(who)));
+            command.who = s.entities[who as usize].id.to_string();
+            let who = "them".to_string();
+            command.steps = vec![if verb == "living_hold" {
+                StepSpec::Hold {
+                    who,
+                    ticks: whole(&args[1])?.max(0).to_string(),
+                }
+            } else {
+                StepSpec::Release { who }
             }];
         }
         "living_set" => {

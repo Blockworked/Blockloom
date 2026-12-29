@@ -116,6 +116,13 @@ pub enum Step {
     Recall {
         who: Whom,
     },
+    Hold {
+        who: Whom,
+        ticks: Formula,
+    },
+    Release {
+        who: Whom,
+    },
     Route {
         route: u32,
         open: bool,
@@ -524,6 +531,13 @@ impl Scope<'_> {
                 about: self.about(about)?,
             },
             StepSpec::Recall { who } => Step::Recall {
+                who: self.somebody(who)?,
+            },
+            StepSpec::Hold { who, ticks } => Step::Hold {
+                who: self.somebody(who)?,
+                ticks: self.formula(if ticks.trim().is_empty() { "0" } else { ticks })?,
+            },
+            StepSpec::Release { who } => Step::Release {
                 who: self.somebody(who)?,
             },
             StepSpec::Route { route, open } => {

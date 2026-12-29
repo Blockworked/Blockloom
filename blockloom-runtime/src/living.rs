@@ -31,10 +31,14 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Seconds between notes of where the world has got to.
-const MARK_EVERY: f32 = 5.0;
-/// Journal lines and seconds after which a whole new copy is due.
-const COPY_LINES: u64 = 4000;
-const COPY_EVERY: f32 = 120.0;
+const MARK_EVERY: f64 = 5.0;
+/// Seconds after which a whole new copy is due.
+const COPY_EVERY: f64 = 120.0;
+/// Seconds before another try when only a whole copy will do.
+const RETRY: f64 = 10.0;
+/// A step this many seconds after the one before means the machine slept or
+/// the game was put away: that is time away, not play.
+const ASLEEP: u64 = 30;
 /// Answers kept, for actors that are long gone.
 const ANSWERS: usize = 4096;
 
@@ -102,19 +106,30 @@ struct Open {
     /// Fixed steps in a thousand seconds.
     rate: u64,
     near: Near,
-    /// Time on the wall at the last step.
-    last_real: Option<std::time::Duration>,
+    /// The machine's time and the time on the wall at the last step.
+    last: Option<(std::time::Duration, i64)>,
     /// The last notice taken from the world.
     heard: u64,
     news: VecDeque<Notice>,
-    since_mark: f32,
-    since_copy: f32,
+    since_mark: f64,
+    since_copy: f64,
     /// The clock at the last mark: a world nothing happened to isn't noted.
     marked: i64,
 }
 
 pub(crate) fn lock(world: &Mutex<LivingWorld>) -> MutexGuard<'_, LivingWorld> {
     world.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The machine's own clock, for a server: its engine counts steps, and the
+/// ones it was too busy or asleep for never come.
+#[derive(Resource)]
+pub(crate) struct MachineClock(Instant);
+
+impl Default for MachineClock {
+    fn default() -> Self {
+        Self(Instant::now())
+    }
 }
 
 /// The clock on the wall, in seconds.
@@ -150,6 +165,12 @@ impl Living {
     #[cfg(test)]
     fn near(&self) -> Option<&Near> {
         self.open.as_ref().map(|open| &open.near)
+    }
+
+    #[cfg(test)]
+    fn look_again(&mut self) {
+        let open = self.open.as_mut().expect("it runs");
+        open.near = Near::new(&lock(&open.world), false);
     }
 
     /// Writes the world down and lets go of it.
@@ -212,6 +233,10 @@ fn report(actor: &str, message: &str) {
     });
 }
 
+fn ticks_in(seconds: u64, tick_millis: u64) -> i64 {
+    (seconds.saturating_mul(1000) / tick_millis).min(i64::MAX as u64) as i64
+}
+
 /// Opens the save's living world, or begins one where there is none.
 fn open(engine: &Engine, providers: &Providers, fresh: bool) -> Result<(Open, String), String> {
     let spec = &engine.project.living;
@@ -242,7 +267,7 @@ fn open(engine: &Engine, providers: &Providers, fresh: bool) -> Result<(Open, St
     }
     let tick_millis = u64::from(world.spec().clock.tick_millis.max(1));
     let gone = world.see(wall());
-    world.away((gone as u64).saturating_mul(1000).div_euclid(tick_millis) as i64);
+    world.away(ticks_in(gone as u64, tick_millis));
     let saves = spec.saves;
     if saves == SavePolicy::Always {
         // The first copy, or one that holds the new rules and time away.
@@ -266,7 +291,7 @@ fn open(engine: &Engine, providers: &Providers, fresh: bool) -> Result<(Open, St
             tick: tick_millis * rate,
             rate,
             near,
-            last_real: None,
+            last: None,
             news: VecDeque::new(),
             since_mark: 0.0,
             since_copy: 0.0,
@@ -285,6 +310,23 @@ impl Open {
         self.since_copy = 0.0;
         self.since_mark = 0.0;
         self.marked = world.clock();
+    }
+
+    /// The time since the last step, however many steps a frame has. The
+    /// frame's own length would count once for each of them.
+    fn since(&mut self, now: std::time::Duration, wall: i64) -> std::time::Duration {
+        let (last, last_wall) = self.last.replace((now, wall)).unwrap_or((now, wall));
+        let passed = now.saturating_sub(last);
+        // Some machines stop their clock while they sleep.
+        let gone = passed.as_secs().max((wall - last_wall).max(0) as u64);
+        if gone < ASLEEP {
+            return passed;
+        }
+        let mut world = lock(&self.world);
+        let tick_millis = u64::from(world.spec().clock.tick_millis.max(1));
+        world.see(wall);
+        world.away(ticks_in(gone, tick_millis));
+        std::time::Duration::ZERO
     }
 
     /// Moves the clock and does what there is time for.
@@ -334,29 +376,32 @@ impl Open {
 
     /// Writes down what was accepted at once, and where the world is now
     /// and then.
-    fn write(&mut self, seconds: f32) {
+    fn write(&mut self, passed: std::time::Duration) {
         if self.saves != SavePolicy::Always {
             // Nobody will ever read it.
             lock(&self.world).take_log();
             return;
         }
-        self.since_mark += seconds;
-        self.since_copy += seconds;
+        self.since_mark += passed.as_secs_f64();
+        self.since_copy += passed.as_secs_f64();
         let mut world = lock(&self.world);
         let mut lines = world.take_log();
-        if self.since_mark >= MARK_EVERY && world.clock() != self.marked {
+        // A slow disk is given time rather than more to do.
+        let ready = !self.kept.busy();
+        if ready && self.since_mark >= MARK_EVERY && world.clock() != self.marked {
             world.see(wall());
             lines.push(world.mark(false));
             self.marked = world.clock();
             self.since_mark = 0.0;
         }
-        let due = self.since_copy >= COPY_EVERY || self.kept.lines() >= COPY_LINES;
-        if due && !(lines.is_empty() && self.kept.lines() == 0) {
+        let old = self.since_copy >= COPY_EVERY && (self.kept.noted() || !lines.is_empty());
+        let again = self.since_copy >= RETRY && self.kept.needs_copy();
+        if ready && old || again || self.kept.full() {
             world.see(wall());
             self.kept.copy(lines, &mut world);
             self.since_copy = 0.0;
         } else if !lines.is_empty() {
-            self.kept.note(lines, &mut world);
+            self.kept.note(lines);
         }
     }
 
@@ -427,6 +472,7 @@ fn ready(providers: Res<LivingProviders>, mut living: ResMut<Living>, engine: No
 /// One fixed step of the living world.
 fn step(
     real: Res<Time<Real>>,
+    machine: Option<Res<MachineClock>>,
     providers: Res<LivingProviders>,
     mut living: ResMut<Living>,
     mut engine: NonSendMut<Engine>,
@@ -434,19 +480,19 @@ fn step(
     transforms: Query<&Transform>,
     mut rebuilt: MessageReader<crate::module::WorldRebuilt>,
 ) {
-    let real_now = real.elapsed();
+    let now = machine.map_or_else(|| real.elapsed(), |clock| clock.0.elapsed());
     let paused = engine.paused;
     let mut over = std::mem::take(&mut engine.living_restart);
     if let Some(open) = &mut living.open {
         over |= open.ask(&effects);
-        let host = real_now - open.last_real.replace(real_now).unwrap_or(real_now);
+        let since = open.since(now, wall());
         let passed = match engine.project.living.clock.policy {
-            TimePolicy::Host => (host.as_nanos() * u128::from(open.rate) / 1_000_000) as u64,
+            TimePolicy::Host => (since.as_nanos() * u128::from(open.rate) / 1_000_000) as u64,
             TimePolicy::Play if paused => 0,
             TimePolicy::Play => 1_000_000,
         };
         open.go(passed);
-        open.write(real.delta_secs());
+        open.write(since);
         if rebuilt.read().count() > 0 {
             open.near.forget();
         }
@@ -461,9 +507,8 @@ fn step(
     if over {
         if let Some(open) = &mut living.open {
             open.near.leave(&mut engine, &mut effects);
-            // Whatever it was is over: it isn't written down again first.
-            open.saves = SavePolicy::Asked;
         }
+        // What is put aside is the world as it was to the last moment.
         living.close();
         living.start(&engine, &providers.0, true);
         return;

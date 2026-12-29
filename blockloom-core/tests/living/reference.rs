@@ -44,8 +44,11 @@ pub struct Trip {
     pub route: usize,
     pub who: usize,
     pub cargo: Option<(String, i64)>,
-    pub left: i64,
-    pub arrives: i64,
+    /// Ticks of road behind and ahead.
+    pub walked: i64,
+    pub ahead: i64,
+    /// Stands still up to and with this tick.
+    pub held: Option<i64>,
     pub back: bool,
     pub waits: bool,
 }
@@ -265,6 +268,12 @@ impl Reference {
 
     fn tick(&mut self) {
         let tick = self.w.tick;
+        for trip in &mut self.w.trips {
+            if trip.ahead > 0 && trip.held.is_none_or(|until| tick > until) {
+                trip.walked += 1;
+                trip.ahead -= 1;
+            }
+        }
         // What each random wait has left once this tick's share is gone.
         let mut up = Vec::new();
         for (rule, region) in self.w.waits.keys().copied().collect::<Vec<_>>() {
@@ -616,6 +625,24 @@ impl Reference {
         }
     }
 
+    /// Puts a trip's end where it is now, or nowhere while nobody knows.
+    fn expect(&mut self, trip: &Trip, tick: i64) {
+        self.w
+            .later
+            .retain(|l| !matches!(l.what, Next::Trip(id) if id == trip.id));
+        if trip.held != Some(i64::MAX) {
+            self.w.later.push(Later {
+                tick: trip.held.unwrap_or(tick) + trip.ahead,
+                round: 0,
+                phase: 4,
+                region: trip.to,
+                id: trip.id,
+                depth: 0,
+                what: Next::Trip(trip.id),
+            });
+        }
+    }
+
     fn gets_in(&self, trip: &Trip) -> bool {
         let fits = |(resource, n): &(String, i64)| self.space(trip.to, NONE, resource) >= *n;
         self.w.open[trip.route] && (trip.back || trip.cargo.as_ref().is_none_or(fits))
@@ -863,25 +890,39 @@ impl Reference {
                 if trip.back {
                     return Err(No);
                 }
-                let far = (f.tick - trip.left).clamp(1, (trip.arrives - trip.left).max(1));
+                let far = trip.walked.clamp(1, (trip.walked + trip.ahead).max(1));
                 std::mem::swap(&mut trip.from, &mut trip.to);
                 trip.back = true;
                 trip.waits = false;
-                trip.left = f.tick;
-                trip.arrives = f.tick + far;
+                trip.walked = 0;
+                trip.ahead = far;
+                trip.held = None;
                 let trip = trip.clone();
-                self.w
-                    .later
-                    .retain(|l| !matches!(l.what, Next::Trip(id) if id == trip.id));
-                self.w.later.push(Later {
-                    tick: trip.arrives,
-                    round: 0,
-                    phase: 4,
-                    region: trip.to,
-                    id: trip.id,
-                    depth: 0,
-                    what: Next::Trip(trip.id),
-                });
+                self.expect(&trip, f.tick);
+            }
+            "hold" => {
+                let ticks = match step["ticks"].as_str() {
+                    Some(ticks) => self.eval(ticks, f)?,
+                    None => 0,
+                };
+                let (_, who) = self.holder(step["who"].as_str().unwrap_or("them"), f)?;
+                let trip = self.w.trips.iter_mut().find(|t| t.who == who).ok_or(No)?;
+                if trip.ahead == 0 {
+                    return Err(No);
+                }
+                trip.held = Some(if ticks > 0 { f.tick + ticks } else { i64::MAX });
+                let trip = trip.clone();
+                self.expect(&trip, f.tick);
+            }
+            "release" => {
+                let (_, who) = self.holder(step["who"].as_str().unwrap_or("them"), f)?;
+                let trip = self.w.trips.iter_mut().find(|t| t.who == who).ok_or(No)?;
+                if trip.held.is_none_or(|until| f.tick >= until) {
+                    return Err(No);
+                }
+                trip.held = None;
+                let trip = trip.clone();
+                self.expect(&trip, f.tick);
             }
             "route" => {
                 let at = self
@@ -1001,8 +1042,9 @@ impl Reference {
             route,
             who,
             cargo,
-            left: f.tick,
-            arrives: f.tick + ticks,
+            walked: 0,
+            ahead: ticks,
+            held: None,
             back: false,
             waits: false,
         });

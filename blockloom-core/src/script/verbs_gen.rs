@@ -432,6 +432,16 @@ impl Actor {
         self.verb("living_route", &[PluginArg::from(state), PluginArg::from(route)]);
     }
 
+    /// Stops a traveller of the living world where they are on the road, like one a player talks to or blocks. They go on by themselves after so many world ticks, or with 0 when they are let go. It holds near or far.
+    pub fn living_hold(&self, person: &str, ticks: f64) {
+        self.verb("living_hold", &[PluginArg::from(person), PluginArg::from(ticks)]);
+    }
+
+    /// Lets a held traveller of the living world go on from where they are.
+    pub fn living_release(&self, person: &str) {
+        self.verb("living_release", &[PluginArg::from(person)]);
+    }
+
     /// Somebody in the living world is gone for good. What they held stays in their region.
     pub fn living_retire(&self, person: &str, reason: &str) {
         self.verb("living_retire", &[PluginArg::from(person), PluginArg::from(reason)]);

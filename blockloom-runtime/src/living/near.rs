@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Fixed steps between looks at who is near.
 const EVERY: u64 = 6;
+/// Actors made in one look. A whole village coming into sight arrives over a
+/// few frames.
+const AT_ONCE: usize = 8;
 /// Somebody stays until this much further away than they came at.
 const LINGER: f32 = 1.15;
 
@@ -66,6 +69,9 @@ pub(crate) struct Near {
     regions: BTreeSet<u32>,
     /// Wanted and past the limit.
     pub left_out: usize,
+    /// The world is still working out the time it was away. Nobody is shown
+    /// until it has: they would only be where they used to be.
+    waiting: bool,
     steps: u64,
     /// Actors that couldn't be found, said once each.
     missing: HashSet<String>,
@@ -131,6 +137,7 @@ impl Near {
             leases: BTreeMap::new(),
             regions: BTreeSet::new(),
             left_out: 0,
+            waiting: true,
             steps: 0,
             missing: HashSet::new(),
         }
@@ -171,6 +178,10 @@ impl Near {
         transforms: &Query<&Transform>,
     ) {
         if self.looks.iter().all(String::is_empty) && self.crowds.is_empty() {
+            return;
+        }
+        self.waiting &= world.behind() > world.limits().behind;
+        if self.waiting {
             return;
         }
         self.steps += 1;
@@ -276,14 +287,23 @@ impl Near {
                 wanted.insert(Part::Person(who), (at, true));
             }
         }
-        // Whoever is on screen already goes first, then in order.
-        self.left_out = wanted.len().saturating_sub(self.most);
-        if self.left_out > 0 {
-            let mut keep: Vec<Part> = wanted.keys().copied().collect();
-            keep.sort_by_key(|part| (!self.leases.contains_key(part), *part));
-            for part in keep.split_off(self.most) {
-                wanted.remove(&part);
-            }
+        // The nearest go first. Somebody on screen counts as a little nearer,
+        // so two at the edge don't take turns.
+        let mut order: Vec<(f32, Part)> = wanted
+            .iter()
+            .map(|(part, (at, _))| {
+                let far = eyes
+                    .iter()
+                    .map(|eye| eye.distance(*at))
+                    .fold(f32::INFINITY, f32::min);
+                let shown = self.leases.contains_key(part);
+                (if shown { far / LINGER } else { far }, *part)
+            })
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        self.left_out = order.len().saturating_sub(self.most);
+        for (_, part) in order.split_off(order.len() - self.left_out) {
+            wanted.remove(&part);
         }
 
         let mut asked = crate::script::Asked::default();
@@ -301,7 +321,9 @@ impl Near {
             }
             false
         });
-        for (part, (at, travelling)) in wanted {
+        let mut left = AT_ONCE;
+        for (_, part) in order {
+            let (at, travelling) = wanted[&part];
             let owner = match part {
                 Part::Person(who) => s.entities[who as usize].owner,
                 Part::Crowd(..) => 0,
@@ -316,6 +338,9 @@ impl Near {
                     lease.travelling = travelling;
                     continue;
                 }
+            }
+            if left == 0 {
+                continue;
             }
             let actor = match part {
                 Part::Person(who) => &self.looks[s.entities[who as usize].kind as usize],
@@ -343,6 +368,7 @@ impl Near {
                 }
                 continue;
             }
+            left -= 1;
             crate::world::script_lifetimes(engine, &mut made);
             for effect in made.effects {
                 let Effect::CreateClone { clone, .. } = &effect else {

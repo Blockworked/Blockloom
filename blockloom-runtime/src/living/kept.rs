@@ -19,6 +19,9 @@ mod native {
     use blockloom_core::living::store::{self, Keeper, Store};
     use std::path::PathBuf;
 
+    /// Journal lines after which a whole new copy is due.
+    const LINES: u64 = 4000;
+
     pub(crate) struct Kept(Option<Folder>);
 
     struct Folder {
@@ -27,6 +30,8 @@ mod native {
     }
 
     impl Kept {
+        /// `fresh` begins a new world. The one there stays where it is until
+        /// the new one is first kept.
         pub fn open(
             engine: &Engine,
             providers: &Providers,
@@ -36,45 +41,56 @@ mod native {
                 return Ok((Self(None), None));
             }
             let dir = store::dir_for(&engine.save_path);
-            if fresh && store::exists(&dir) {
-                // The creator or the player asked for it, and it still
-                // isn't thrown away.
-                clear_aside(&dir);
-                store::set_aside(&dir).map_err(|e| e.to_string())?;
+            let (store, opened) = if fresh {
+                Store::start_over(&dir).map(|store| (store, None))
+            } else {
+                Store::open(&dir, providers)
             }
-            let (store, opened) = Store::open(&dir, providers).map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?;
             let keeper = Keeper::new(store).map_err(|e| e.to_string())?;
             Ok((Self(Some(Folder { dir, keeper })), opened))
         }
 
         /// Adds to the journal.
-        pub fn note(&mut self, lines: Vec<Logged>, world: &mut World) {
-            let Some(folder) = &mut self.0 else {
-                return;
-            };
-            if !folder.dir.join("lock").exists() {
-                // The save was deleted under the run: it begins again here.
-                self.copy(lines, world);
-                return;
+        pub fn note(&mut self, lines: Vec<Logged>) {
+            if let Some(folder) = &mut self.0 {
+                folder.keeper.append(lines);
             }
-            folder.keeper.append(lines);
         }
 
         pub fn copy(&mut self, lines: Vec<Logged>, world: &mut World) {
-            let Some(folder) = &mut self.0 else {
-                return;
-            };
-            if !folder.dir.join("lock").exists()
-                && let Ok((store, _)) = Store::open(&folder.dir, &Providers::default())
-                && let Ok(keeper) = Keeper::new(store)
-            {
-                folder.keeper = keeper;
+            if let Some(folder) = &mut self.0 {
+                folder.keeper.keep(lines, world.save());
             }
-            folder.keeper.keep(lines, world.save());
         }
 
-        pub fn lines(&self) -> u64 {
-            self.0.as_ref().map_or(0, |folder| folder.keeper.lines())
+        /// The disk is still busy with what it was given.
+        pub fn busy(&self) -> bool {
+            self.0.as_ref().is_some_and(|folder| folder.keeper.busy())
+        }
+
+        /// The journal is long enough for a whole copy, unless one is on
+        /// its way.
+        pub fn full(&self) -> bool {
+            self.0
+                .as_ref()
+                .is_some_and(|folder| folder.keeper.lines() >= LINES && !folder.keeper.copying())
+        }
+
+        /// Nothing more can be noted until a whole copy is kept.
+        pub fn needs_copy(&self) -> bool {
+            self.0.as_ref().is_some_and(|folder| {
+                folder.keeper.needs_copy()
+                    // The save was deleted under the run: it begins again here.
+                    || !folder.keeper.busy() && !folder.dir.exists()
+            })
+        }
+
+        /// Something was noted since the last copy.
+        pub fn noted(&self) -> bool {
+            self.0
+                .as_ref()
+                .is_some_and(|folder| folder.keeper.lines() > 0)
         }
 
         pub fn trouble(&self) -> String {
@@ -92,36 +108,18 @@ mod native {
             })
         }
     }
-
-    /// Keeps only the last few worlds that were started over.
-    fn clear_aside(dir: &std::path::Path) {
-        const LAST: usize = 3;
-        let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            return;
-        };
-        let aside = |n: usize| dir.with_file_name(format!("{name}.aside-{n}"));
-        if (1..=LAST).all(|n| aside(n).exists()) {
-            let _ = std::fs::remove_dir_all(aside(1));
-            for n in 2..=LAST {
-                let _ = std::fs::rename(aside(n), aside(n - 1));
-            }
-        }
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::*;
-    use blockloom_core::living::store;
+    use blockloom_core::living::shelf::TextStore;
+    use blockloom_core::living::store::Trouble;
 
-    /// Browser storage is small and slow to write, so there is only the
-    /// whole copy, written less often.
     pub(crate) struct Kept {
-        project: String,
-        branch: Option<String>,
-        slot: String,
-        lines: u64,
-        trouble: String,
+        store: TextStore<crate::web::LivingShelf>,
+        trouble: Option<Trouble>,
+        noted: bool,
     }
 
     impl Kept {
@@ -130,74 +128,67 @@ mod web {
             providers: &Providers,
             fresh: bool,
         ) -> Result<(Self, Option<Opened>), String> {
-            let kept = Self {
-                project: engine.project.id.clone(),
-                branch: engine.save_branch.clone(),
-                slot: engine.save_slot.clone(),
-                lines: 0,
-                trouble: String::new(),
+            let save = crate::web::save_name(
+                &engine.project.id,
+                engine.save_branch.as_deref(),
+                &engine.save_slot,
+            )?;
+            let owner = blockloom_core::living::shelf::somebody();
+            let shelf = crate::web::LivingShelf;
+            let (store, opened) = if fresh {
+                (TextStore::start_over(shelf, &save, &owner), None)
+            } else {
+                TextStore::open(shelf, &save, &owner, providers).map_err(|e| e.to_string())?
             };
-            if fresh {
-                return Ok((kept, None));
-            }
-            // Storage that is off means a world for this visit only, which
-            // the first copy will say.
-            let found =
-                crate::web::load_living_in(&kept.project, kept.branch.as_deref(), &kept.slot)
-                    .unwrap_or_default();
-            let opened = found
-                .map(|text| {
-                    store::copy_from_text(&text)
-                        .and_then(|saved| World::open(saved, providers))
-                        .map(|world| Opened {
-                            world,
-                            repaired: None,
-                        })
-                        .map_err(|why| store::Trouble::Broken(why).to_string())
-                })
-                .transpose()?;
+            let kept = Self {
+                store,
+                trouble: None,
+                noted: false,
+            };
             Ok((kept, opened))
         }
 
-        /// Lines worth a copy: every few seconds one is made of them.
-        pub fn note(&mut self, lines: Vec<Logged>, world: &mut World) {
-            self.lines += lines.len() as u64;
-            let asked = lines
-                .iter()
-                .any(|line| matches!(line, Logged::Command { .. }));
-            if asked || self.lines >= 6 {
-                self.copy(Vec::new(), world);
+        pub fn note(&mut self, lines: Vec<Logged>) {
+            self.noted = true;
+            if !self.store.needs_copy() {
+                self.trouble = self.store.append(&lines).err();
             }
         }
 
         pub fn copy(&mut self, _: Vec<Logged>, world: &mut World) {
-            self.lines = 0;
-            let written = store::copy_text(&world.save())
-                .map_err(|e| e.to_string())
-                .and_then(|text| {
-                    crate::web::store_living_in(
-                        &self.project,
-                        self.branch.as_deref(),
-                        &self.slot,
-                        &text,
-                    )
-                });
-            self.trouble = written
-                .err()
-                .map(|why| format!("The living world can't be saved: {why}"))
-                .unwrap_or_default();
+            self.trouble = self.store.keep(&world.save()).err();
+            self.noted = self.trouble.is_some();
         }
 
-        pub fn lines(&self) -> u64 {
-            self.lines
+        pub fn busy(&self) -> bool {
+            false
+        }
+
+        pub fn full(&self) -> bool {
+            self.store.full()
+        }
+
+        /// A world another tab took is not this one's to write any more.
+        pub fn needs_copy(&self) -> bool {
+            let unsaved = crate::web::unsaved_living().is_some();
+            self.trouble != Some(Trouble::Elsewhere) && (self.store.needs_copy() || unsaved)
+        }
+
+        pub fn noted(&self) -> bool {
+            self.noted
         }
 
         pub fn trouble(&self) -> String {
-            self.trouble.clone()
+            // What the page couldn't keep for its worker comes back later.
+            self.trouble
+                .as_ref()
+                .map(ToString::to_string)
+                .or_else(crate::web::unsaved_living)
+                .unwrap_or_default()
         }
 
         pub fn finish(self) -> Result<(), String> {
-            Ok(())
+            self.trouble.map_or(Ok(()), |why| Err(why.to_string()))
         }
     }
 }

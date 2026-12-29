@@ -117,13 +117,17 @@ impl Default for Clock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
-    /// History kept per region and per named entity. Older entries go, and
-    /// the inspector says from when it is complete.
+    /// History kept per region. Older entries go, and the inspector says
+    /// from when it is complete.
     pub history: usize,
+    /// History kept per named entity. There can be thousands of them, so
+    /// this is most of what a big world weighs.
+    pub life: usize,
     /// How far the world may fall behind its clock, in ticks, before the
-    /// clock waits for it.
+    /// clock waits for it. Time away has its own limit.
     pub behind: i64,
-    /// Events that may wait at once.
+    /// Events that may wait at once. Rules that keep setting off more than
+    /// they finish run into this, some 40 MB on, and are told so.
     pub pending: usize,
     /// Command receipts kept per sender for answering a repeat.
     pub receipts: usize,
@@ -137,8 +141,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             history: 64,
-            behind: 1_000_000,
-            pending: 1_000_000,
+            life: 16,
+            behind: 100,
+            pending: 100_000,
             receipts: 1024,
             step_micros: 1500,
             near: 64,
@@ -475,6 +480,20 @@ pub enum StepSpec {
     },
     /// Turns a traveller or their shipment around.
     Recall {
+        who: String,
+    },
+    /// Stops a traveller where they are on the road, for some ticks or until
+    /// they are let go.
+    Hold {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
+        who: String,
+        /// 0 is until somebody lets them go.
+        #[serde(default = "zero", skip_serializing_if = "is_zero_text")]
+        ticks: String,
+    },
+    /// Lets somebody who was held go on from where they are.
+    Release {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
         who: String,
     },
     Route {

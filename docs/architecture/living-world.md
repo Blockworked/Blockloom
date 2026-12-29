@@ -7,9 +7,9 @@ knows nothing about any one kind of game. `blockloom-core/src/living/` holds
 all of it that isn't on screen. It has no actors, cameras, frames or files in
 it, so it runs the same in the player, a dedicated server and a test.
 `blockloom-runtime/src/living.rs` runs it in a game, and `blockloom-gpui/src/living.rs`
-is the panel it is made and looked into with. The samples `two-villages` and
-`wild-meadows` (`blockloom-core/src/physics/sample/living.rs`) are the two to
-start from.
+is the panel it is made and looked into with. The samples `two-villages`,
+`wild-meadows` and `thaw-valley` (`blockloom-core/src/physics/sample/living.rs`)
+are the ones to start from.
 
 ## What it is made of
 
@@ -64,8 +64,18 @@ owner number it was worked out from (`seen_region`, `seen_owner`) and is
 turned down when the world moved on. The owner number goes up on every move,
 also back to where somebody was.
 
-When the world is behind its clock a command waits at the time on the clock.
-It is never put in the past.
+A command happens where the world has got to, not where its clock is, because
+that is what whoever asks can see. So it doesn't wait for a world that is
+behind: what is due before it in the same moment is worked out on the spot, up
+to 256 events, and only a moment more crowded than that makes it wait.
+
+## On the road
+
+A trip counts the ticks it still has to go. `hold` stops it where it is, until
+a tick or until `release`, and it goes on with what it had left. A shut route
+stops nobody halfway: who comes to the end of it waits there. Somebody on the
+road can be sent back, and their old arrival is gone with the trip that made
+it.
 
 ## Rules that change
 
@@ -81,14 +91,26 @@ journal of what was accepted since, one checked line each. Writing happens on
 its own thread (`Keeper`). The game thread only copies what changed since the
 last time, because entities and history are shared until they do.
 
-- Half a line at the end never counts. A bad line in the middle, a missing
-  file or a copy that comes out differently is reported, and the files are
-  left as they are. A new world is never made in place of a broken one: that
-  takes `set_aside`, which keeps everything.
-- The copy before the newest stays with its journal, so a bad newest copy is
-  worked out again and checked against its digest.
-- A disk that says no is reported and tried again with the next write.
-- One game at a time holds the folder.
+- Half a line at the end never counts and is cut off before the next one is
+  written. A bad line in the middle, a missing file or a copy that comes out
+  differently is reported, and the files are left as they are.
+- The copy before the newest stays with its journal. A bad newest copy is
+  worked out again from it, checked against its digest and written anew, so
+  the older one is still good for the next time.
+- A disk that says no is reported and tried again. The lines wait in the
+  store, which knows which of them were written, so none is written twice.
+- One game at a time has the world. The lock is a file beside the folder and
+  not in it, so it holds while the folder itself is moved.
+- A new world never takes the place of an old one by itself. **Starting over**
+  (`Store::start_over`) puts the old folder aside only once the new world is
+  kept, and until then a crash comes back to the old one. The last three put
+  aside that way stay, numbered upwards. One that couldn't be read is put
+  aside as damaged and never cleared away.
+
+A browser has no folders, so `shelf.rs` keeps the same copy and journal as text
+under names. The journal says which copy it follows. Each tab signs what it
+writes, and one whose world was taken over by another tab stops writing and
+says so.
 
 `World::digest` names everything rules can see and everything still to come.
 Two worlds with one digest go on the same.
@@ -103,13 +125,21 @@ Two systems run it each fixed step. `ready` has the save's world open before
 the first block reads it. `step` hands over what blocks asked, moves the
 clock, and works for at most `step_micros`. Time is counted in whole fixed
 steps, so frame rate and camera never come into it. With `policy: host` it
-goes on while the game is paused, and with `away` it catches up on the time
-the game was closed, up to a limit, a bit each step. What is left to do is
-the debt the panel shows.
+goes on while the game is paused, by the machine's own clock. With `away` it
+catches up on the time the game was closed, up to a limit, a bit each step. A
+computer that slept for more than 30 seconds with the game open counts as
+closed. A clock set back counts as no time at all.
+
+What is left to do is the debt the panel shows. A world that can't keep up is
+never more than `limits.behind` ticks late: its clock waits, and the panel says
+for how long. Time away has its own limit and isn't held to this one.
 
 **Near and far** (`living/near.rs`) are one world. When a player is within a
 region's radius its people get actors: clones of their kind's actor, placed
-around the center or along the road they are on, up to `limits.near`. An actor
+around the center or along the road they are on, up to `limits.near`, the
+nearest first. At most eight appear in one look, ten looks a second, so
+walking into a town is no hitch. After time away nobody appears until the
+world knows where they are now. An actor
 is lent to a person and owns nothing. It can fall over, be deleted or be left
 behind with its scene, and the person goes on. `forget` and `leave` give the
 actors back. Crowds are the same for a count: twelve deer on screen for
@@ -123,9 +153,14 @@ the actor that runs them, answered by the next step in `living answer`.
 A rule's `tell` step is a broadcast.
 
 **Saving**: with `saves: always` the journal is marked every 5 seconds and the
-world copied every two minutes. With `asked` it is only written when the game
-saves, so loading goes back. Every save slot has a world of its own. In a
-browser the whole copy goes into `localStorage` instead (`living/kept.rs`).
+world copied every two minutes, or sooner once the journal is long. Those are
+seconds of real time, measured once a frame however many fixed steps it had.
+Nothing new is asked of the disk while it is still busy with the last. With
+`asked` it is only written when the game saves, so loading goes back. Every
+save slot has a world of its own, and deleting the slot deletes it. In a
+browser it goes into `localStorage` (`living/kept.rs`), 500 journal lines at
+most before a new copy. A web build plays in a worker, and the page answers
+whether each write was really kept.
 
 **The editor** hears about it only while the panel is open: `WatchLiving` says
 which region or person to put up close, and `Status.living` is a
@@ -152,7 +187,10 @@ what was used (`World::audit`).
 `tests/living.rs` runs random worlds against `tests/living/reference.rs`, a
 separate, slow world that walks every tick and shares nothing but the dice.
 The same worlds are stopped, saved and reopened between any two events, and
-replayed from their journals. Other tests cut a write short at each byte,
+replayed from their journals. `tests/living/hour.rs` is the hour study 466
+measures by, two settlements with 128 people and 128 shipments, lived tick by
+tick, in one-minute goes with reloads, and by the slow world, to the same end.
+Other tests cut a write short at each byte,
 damage each file, and kill the writing process. `LIVING_WORLDS=5000` looks
 harder, and `LIVING_WORLDS=5000..10000` shares that out. `cargo bench -p blockloom-core --bench living` measures it.
 

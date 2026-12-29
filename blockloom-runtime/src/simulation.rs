@@ -467,6 +467,7 @@ pub(crate) fn headless_server(
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / rate,
     )));
+    app.init_resource::<crate::living::MachineClock>();
     add_simulation(&mut app, mode, engine);
     // Dedicated and integrated hosts both own pause and interface state.
     app.add_systems(

@@ -50,10 +50,15 @@ pub(crate) fn connect(worker: web_sys::Worker) {
                         arrived.extend(ticks.iter().filter_map(|tick| tick.as_string()))
                     });
                 }
-                Some("store") => crate::web::keep_save(
-                    &field(&data, "key").as_string().unwrap_or_default(),
-                    field(&data, "value").as_string().as_deref(),
-                ),
+                Some("store") => {
+                    let kept = crate::web::keep_save(
+                        &field(&data, "key").as_string().unwrap_or_default(),
+                        field(&data, "value").as_string().as_deref(),
+                    );
+                    if let Some(why) = kept {
+                        post(&message("kept", &[("why", why.into())]));
+                    }
+                }
                 // The first word of a stopping server is the one worth showing.
                 Some("error") if ALIVE.replace(false) => {
                     let text = field(&data, "message")
@@ -204,6 +209,11 @@ pub fn server_input(json: &str) -> Result<(), JsValue> {
         Some(server) => server.input(json).map_err(|e| JsValue::from_str(&e)),
         None => Ok(()),
     })
+}
+
+#[wasm_bindgen]
+pub fn server_kept(why: &str) {
+    crate::web::set_unsaved(why);
 }
 
 #[wasm_bindgen]

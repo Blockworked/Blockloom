@@ -5,10 +5,16 @@
 //! One folder per world:
 //! - `world-<n>` is a whole copy.
 //! - `since-<n>` is everything accepted after it, one checked line each.
-//! - `lock` is held by the one game that may write here.
 //!
 //! The copy before the newest stays with its journal, so a copy that went
 //! bad can be worked out again.
+//!
+//! Beside the folder:
+//! - `<name>.lock` is held by the one game that may write here. It is not
+//!   inside, so it stays held while the folder itself is moved.
+//! - `<name>.aside-<n>` are the last few worlds that were started over.
+//! - `<name>.damaged-<n>` are worlds that couldn't be read when they were.
+//!   Those are never cleared away.
 
 use super::provider::Providers;
 use super::world::{Logged, Saved, World, mark_of};
@@ -20,12 +26,19 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 const HEADER: &str = "blockloom living world 1";
+/// Worlds that were started over and are still kept.
+const ASIDE: usize = 3;
+/// Lines the disk wouldn't take that are held on to. Past this only a whole
+/// copy will do.
+const OWED: usize = 20_000;
 
 /// Why a kept world can't be used. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
     /// Another game has it open.
     Taken,
+    /// Another tab of this browser took it over.
+    Elsewhere,
     /// What is there is damaged or can't be continued: what is wrong.
     Broken(String),
     /// The disk said no.
@@ -38,6 +51,10 @@ impl std::fmt::Display for Trouble {
             Trouble::Taken => write!(
                 f,
                 "Another running game has this living world open: close that one first"
+            ),
+            Trouble::Elsewhere => write!(
+                f,
+                "Another tab opened this save's living world, so it isn't saved from here any more: close one of them and start the game again"
             ),
             Trouble::Broken(why) => write!(
                 f,
@@ -55,12 +72,16 @@ pub struct Store {
     /// Held for as long as this is.
     _lock: File,
     number: u64,
-    /// None until the first copy is kept.
+    /// None while nothing can be added to: before the first copy, and when
+    /// the last write left it in a state nobody knows.
     journal: Option<File>,
     lines: u64,
     size: u64,
-    /// Lines went missing on the way to this journal's end.
-    gap: bool,
+    /// Lines the disk turned down. They go first next time.
+    owed: Vec<Logged>,
+    /// What is in the folder is another world, which goes aside the moment
+    /// this one is first kept.
+    over: bool,
 }
 
 /// A world out of a folder.
@@ -71,20 +92,26 @@ pub struct Opened {
 }
 
 impl Store {
-    /// Opens a folder and the world in it, if there is one.
-    pub fn open(dir: &Path, providers: &Providers) -> Result<(Self, Option<Opened>), Trouble> {
-        std::fs::create_dir_all(dir).map_err(|e| disk(dir, e))?;
-        let lock = lock(dir)?;
-        files::sweep_temp_files(dir);
-        let mut store = Self {
+    fn locked(dir: &Path) -> Result<Self, Trouble> {
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| disk(parent, e))?;
+        }
+        Ok(Self {
+            _lock: lock(dir)?,
             dir: dir.to_path_buf(),
-            _lock: lock,
             number: 0,
             journal: None,
             lines: 0,
             size: 0,
-            gap: false,
-        };
+            owed: Vec::new(),
+            over: false,
+        })
+    }
+
+    /// Opens a folder and the world in it, if there is one.
+    pub fn open(dir: &Path, providers: &Providers) -> Result<(Self, Option<Opened>), Trouble> {
+        let mut store = Self::locked(dir)?;
+        files::sweep_temp_files(dir);
         let copies = numbered(dir, "world-")?;
         let Some(&newest) = copies.last() else {
             for number in numbered(dir, "since-")? {
@@ -109,38 +136,52 @@ impl Store {
             Err(why) => {
                 // The copy before it and all that came between come to the
                 // same world.
-                let world = store
+                let mut world = store
                     .work_out(copies.iter().rev().nth(1).copied(), &since, providers)
                     .map_err(|second| Trouble::Broken(format!("{why}, and {second}")))?;
-                repaired = Some(format!(
-                    "The newest copy couldn't be used ({why}). It was worked out again from the one before"
-                ));
+                repaired = Some((why, world.save()));
                 world
             }
         };
         world.replay(&since.lines).map_err(Trouble::Broken)?;
-        if since.torn {
-            repaired.get_or_insert_with(|| {
+        let repaired = match repaired {
+            // It goes back where it was, so it can be fallen back on again.
+            Some((why, saved)) => {
+                files::write_atomic(&store.copy_path(newest), copy_bytes(&saved)?)
+                    .map_err(Trouble::Disk)?;
+                Some(format!(
+                    "The newest copy couldn't be used ({why}). It was worked out again from the one before"
+                ))
+            }
+            None => since.torn.then(|| {
                 "The game stopped in the middle of saving. What wasn't saved yet didn't happen"
                     .to_string()
-            });
-        }
+            }),
+        };
         // Go on right after the last whole line.
         let mut file = OpenOptions::new()
             .write(true)
             .open(&path)
             .map_err(|e| disk(&path, e))?;
-        file.set_len(since.size)
-            .and_then(|()| file.seek(SeekFrom::End(0)))
-            .map_err(|e| disk(&path, e))?;
+        if since.torn {
+            file.set_len(since.size)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| disk(&path, e))?;
+        }
+        file.seek(SeekFrom::End(0)).map_err(|e| disk(&path, e))?;
         store.number = newest;
         store.journal = Some(file);
         store.lines = since.lines.len() as u64;
         store.size = since.size;
-        if repaired.is_some() {
-            store.keep(&[], &world.save())?;
-        }
         Ok((store, Some(Opened { world, repaired })))
+    }
+
+    /// Takes a folder for a new world, whatever is in it. That stays as it
+    /// is until the new one is first kept, and is put aside then.
+    pub fn start_over(dir: &Path) -> Result<Self, Trouble> {
+        let mut store = Self::locked(dir)?;
+        store.over = exists(dir);
+        Ok(store)
     }
 
     fn work_out(
@@ -164,13 +205,35 @@ impl Store {
     }
 
     /// Writes down what the world accepted. Once this answers, a crash
-    /// can't lose it.
-    pub fn append(&mut self, lines: &[Logged]) -> Result<(), Trouble> {
-        if lines.is_empty() {
+    /// can't lose it. When it can't, the lines are kept for the next write,
+    /// unless [`Store::needs_copy`].
+    pub fn append(&mut self, lines: Vec<Logged>) -> Result<(), Trouble> {
+        if self.needs_copy() {
+            // The next copy holds all of it.
+            return Err(Trouble::Disk("no whole copy could be kept yet".to_string()));
+        }
+        self.owed.extend(lines);
+        let result = self.write_owed();
+        if self.owed.len() > OWED {
+            self.journal = None;
+        }
+        if self.journal.is_none() {
+            self.owed = Vec::new();
+        }
+        result
+    }
+
+    /// Nothing can be added until a whole copy is kept.
+    pub fn needs_copy(&self) -> bool {
+        self.journal.is_none() || self.over
+    }
+
+    fn write_owed(&mut self) -> Result<(), Trouble> {
+        if self.owed.is_empty() {
             return Ok(());
         }
         let mut text = String::new();
-        for (i, line) in lines.iter().enumerate() {
+        for (i, line) in self.owed.iter().enumerate() {
             let json = serde_json::to_string(line)
                 .map_err(|e| Trouble::Disk(format!("a line couldn't be written: {e}")))?;
             text.push_str(&framed(self.lines + 1 + i as u64, &json));
@@ -184,31 +247,47 @@ impl Store {
             .and_then(|()| journal.sync_data());
         if let Err(e) = wrote {
             // Half a line must not end up in the middle.
-            let _ = journal.set_len(self.size);
-            let _ = journal.seek(SeekFrom::End(0));
+            let back = journal
+                .set_len(self.size)
+                .and_then(|()| journal.seek(SeekFrom::End(0)));
+            if back.is_err() {
+                self.journal = None;
+            }
             return Err(disk(&path, e));
         }
         self.size += text.len() as u64;
-        self.lines += lines.len() as u64;
+        self.lines += self.owed.len() as u64;
+        self.owed.clear();
         Ok(())
     }
 
     /// Keeps a whole new copy with a new journal after it. `lines` are what
     /// led up to it since the last call. The copy before stays until the
-    /// next one.
-    pub fn keep(&mut self, lines: &[Logged], saved: &Saved) -> Result<(), Trouble> {
-        // The old journal ends with exactly what the copy has to come to.
-        let mut gap = self.journal.is_none() || self.gap;
-        if !gap {
-            let mut lines = lines.to_vec();
-            lines.push(mark_of(&saved.state));
-            gap = self.append(&lines).is_err();
+    /// next one. When it can't, the old journal goes on.
+    pub fn keep(&mut self, lines: Vec<Logged>, saved: &Saved) -> Result<(), Trouble> {
+        let over = self.over;
+        if over {
+            put_aside(&self.dir)?;
+            self.over = false;
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| disk(&self.dir, e))?;
+        // The old journal ends with exactly what the copy has to come to. A
+        // save deleted under the run has none any more.
+        if self.journal.is_some() && !self.since_path(self.number).exists() {
+            self.journal = None;
+        }
+        let mut follows = None;
+        if self.journal.is_some() {
+            self.owed.extend(lines);
+            self.owed.push(mark_of(&saved.state));
+            if self.write_owed().is_ok() {
+                follows = Some(self.lines);
+            }
         }
         let next = self.number + 1;
         // The copy's own name is what makes it count, so its journal is
         // ready first.
         let path = self.since_path(next);
-        let follows = (!gap).then_some(self.lines);
         let header = framed(0, &serde_json::to_string(&follows).unwrap_or_default());
         let journal = File::create(&path)
             .and_then(|mut file| {
@@ -220,14 +299,13 @@ impl Store {
         if let Err(why) = files::write_atomic(&self.copy_path(next), copy_bytes(saved)?) {
             drop(journal);
             let _ = std::fs::remove_file(&path);
-            self.gap = gap;
             return Err(Trouble::Disk(why));
         }
         self.number = next;
         self.journal = Some(journal);
         self.lines = 0;
         self.size = header.len() as u64;
-        self.gap = false;
+        self.owed.clear();
         // What nothing needs any more. Failing only leaves a file behind.
         for kind in ["world-", "since-"] {
             for old in numbered(&self.dir, kind).unwrap_or_default() {
@@ -235,6 +313,9 @@ impl Store {
                     let _ = std::fs::remove_file(self.dir.join(format!("{kind}{old}")));
                 }
             }
+        }
+        if over {
+            clear_aside(&self.dir);
         }
         Ok(())
     }
@@ -257,20 +338,67 @@ impl Store {
     }
 }
 
-/// Moves a world nobody can open out of the way, so a new one can start.
-/// Everything in it is kept, under a name this answers.
-pub fn set_aside(dir: &Path) -> Result<PathBuf, Trouble> {
-    drop(lock(dir)?);
+/// A name beside the folder: `game.living.lock`.
+fn beside(dir: &Path, what: &str) -> PathBuf {
     let name = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let free = (1..)
-        .map(|n| dir.with_file_name(format!("{name}.aside-{n}")))
-        .find(|path| !path.exists())
-        .expect("some name is free");
+    dir.with_file_name(format!("{name}.{what}"))
+}
+
+/// Moves a world out of the way in one go, so a new one can start.
+/// Everything in it is kept, under a name this answers.
+fn put_aside(dir: &Path) -> Result<PathBuf, Trouble> {
+    if !dir.is_dir() {
+        return Ok(dir.to_path_buf());
+    }
+    let kind = if readable(dir) { "aside-" } else { "damaged-" };
+    let next = beside_numbers(dir, kind)?.last().map_or(1, |last| last + 1);
+    let free = beside(dir, &format!("{kind}{next}"));
     std::fs::rename(dir, &free).map_err(|e| disk(dir, e))?;
     Ok(free)
+}
+
+/// Whether the newest copy and what came after it are whole.
+fn readable(dir: &Path) -> bool {
+    numbered(dir, "world-").is_ok_and(|copies| {
+        copies.last().is_some_and(|newest| {
+            read_copy(&dir.join(format!("world-{newest}"))).is_ok()
+                && Journal::read(&dir.join(format!("since-{newest}"))).is_ok()
+        })
+    })
+}
+
+fn beside_numbers(dir: &Path, kind: &str) -> Result<Vec<u64>, Trouble> {
+    let name = beside(dir, kind);
+    let name = name.file_name().unwrap_or_default().to_string_lossy();
+    numbered(dir.parent().unwrap_or(dir), &name)
+}
+
+/// Lets go of the oldest worlds that were started over. The numbers only go
+/// up, so the oldest is the lowest however an earlier try ended.
+fn clear_aside(dir: &Path) {
+    let numbers = beside_numbers(dir, "aside-").unwrap_or_default();
+    for old in &numbers[..numbers.len().saturating_sub(ASIDE)] {
+        let _ = std::fs::remove_dir_all(beside(dir, &format!("aside-{old}")));
+    }
+}
+
+/// Deletes a save's living world and every one put aside from it. Answers
+/// whether there was one.
+pub fn delete(dir: &Path) -> Result<bool, String> {
+    let there = dir.is_dir();
+    let mut all = vec![dir.to_path_buf()];
+    for kind in ["aside-", "damaged-"] {
+        for n in beside_numbers(dir, kind).map_err(|e| e.to_string())? {
+            all.push(beside(dir, &format!("{kind}{n}")));
+        }
+    }
+    for path in all.iter().filter(|path| path.is_dir()) {
+        std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(there)
 }
 
 /// Whether there is a world in this folder at all.
@@ -281,7 +409,7 @@ pub fn exists(dir: &Path) -> bool {
 }
 
 fn lock(dir: &Path) -> Result<File, Trouble> {
-    let path = dir.join("lock");
+    let path = beside(dir, "lock");
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -320,7 +448,7 @@ fn numbered(dir: &Path, kind: &str) -> Result<Vec<u64>, Trouble> {
 }
 
 /// One journal line: its checksum, its number and what it says.
-fn framed(number: u64, json: &str) -> String {
+pub(super) fn framed(number: u64, json: &str) -> String {
     let said = format!("{number} {json}");
     format!("{:08x} {said}\n", crc32fast::hash(said.as_bytes()))
 }
@@ -335,31 +463,33 @@ fn unframed(line: &str) -> Option<(u64, &str)> {
 }
 
 #[derive(Debug, Default)]
-struct Journal {
-    /// How many lines the journal before this one ended with.
-    follows: Option<u64>,
-    lines: Vec<Logged>,
+pub(super) struct Journal {
+    /// What it follows: how many lines the journal before this one ended
+    /// with.
+    pub follows: Option<u64>,
+    pub lines: Vec<Logged>,
     /// Bytes that hold whole lines.
     size: u64,
     /// There was half a line after them.
-    torn: bool,
+    pub torn: bool,
 }
 
 impl Journal {
     fn read(path: &Path) -> Result<Self, Trouble> {
-        let mut bytes = Vec::new();
-        File::open(path)
-            .and_then(|mut file| file.read_to_end(&mut bytes))
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Trouble::Broken("the journal that goes with it is missing".to_string())
-                } else {
-                    disk(path, e)
-                }
-            })?;
+        let bytes = std::fs::read(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Trouble::Broken("the journal that goes with it is missing".to_string())
+            } else {
+                disk(path, e)
+            }
+        })?;
+        Self::parse(&bytes)
+    }
+
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, Trouble> {
         let mut journal = Self::default();
         let mut next = 0;
-        let mut rest = &bytes[..];
+        let mut rest = bytes;
         while !rest.is_empty() {
             let end = rest.iter().position(|b| *b == b'\n');
             let line = end
@@ -437,20 +567,6 @@ pub fn copy_from(bytes: &[u8]) -> Result<Saved, String> {
     serde_json::from_slice(&json).map_err(|e| format!("the file makes no sense: {e}"))
 }
 
-/// A copy as plain text, for a browser's storage.
-pub fn copy_text(saved: &Saved) -> Result<String, Trouble> {
-    use base64::Engine;
-    Ok(base64::engine::general_purpose::STANDARD.encode(copy_bytes(saved)?))
-}
-
-pub fn copy_from_text(text: &str) -> Result<Saved, String> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .map_err(|e| format!("the save is damaged: {e}"))?;
-    copy_from(&bytes)
-}
-
 fn read_copy(path: &Path) -> Result<Saved, String> {
     copy_from(&std::fs::read(path).map_err(|e| e.to_string())?)
 }
@@ -464,9 +580,12 @@ enum Job {
 
 #[derive(Debug, Default)]
 struct Written {
+    /// Everything up to here is safe.
     ticket: u64,
+    /// Everything up to here was tried.
+    tried: u64,
     trouble: Option<Trouble>,
-    lines: u64,
+    needs_copy: bool,
 }
 
 /// Does the writing on its own thread, in order, and says how far it is.
@@ -474,14 +593,18 @@ struct Written {
 pub struct Keeper {
     jobs: Option<mpsc::Sender<Job>>,
     given: u64,
+    /// The last whole copy given, and the lines given after it.
+    copy: u64,
+    lines: u64,
     written: Arc<Mutex<Written>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Keeper {
     pub fn new(mut store: Store) -> Result<Self, Trouble> {
+        let lines = store.lines();
         let written = Arc::new(Mutex::new(Written {
-            lines: store.lines(),
+            needs_copy: store.needs_copy(),
             ..Default::default()
         }));
         let (jobs, todo) = mpsc::channel::<Job>();
@@ -489,35 +612,48 @@ impl Keeper {
         let thread = std::thread::Builder::new()
             .name("living world".to_string())
             .spawn(move || {
-                // Lines the disk turned down go first next time.
-                let mut owed: Vec<Logged> = Vec::new();
-                while let Ok(job) = todo.recv() {
+                let mut next = None;
+                while let Some(job) = next.take().or_else(|| todo.recv().ok()) {
                     let (ticket, result) = match job {
-                        Job::Append(ticket, lines) => {
-                            owed.extend(lines);
-                            (ticket, store.append(&owed))
+                        Job::Append(mut ticket, mut lines) => {
+                            // What came in meanwhile goes in the same write.
+                            while let Ok(job) = todo.try_recv() {
+                                match job {
+                                    Job::Append(later, more) => {
+                                        ticket = later;
+                                        lines.extend(more);
+                                    }
+                                    keep => {
+                                        next = Some(keep);
+                                        break;
+                                    }
+                                }
+                            }
+                            (ticket, store.append(lines))
                         }
-                        Job::Keep(ticket, lines, saved) => {
-                            owed.extend(lines);
-                            (ticket, store.keep(&owed, &saved))
-                        }
+                        Job::Keep(ticket, lines, saved) => (ticket, store.keep(lines, &saved)),
                     };
                     let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+                    said.tried = ticket;
+                    said.needs_copy = store.needs_copy();
                     match result {
                         Ok(()) => {
-                            owed.clear();
                             said.ticket = ticket;
                             said.trouble = None;
                         }
+                        // Why no copy could be kept says more than that
+                        // there is none.
+                        Err(_) if said.needs_copy && said.trouble.is_some() => {}
                         Err(trouble) => said.trouble = Some(trouble),
                     }
-                    said.lines = store.lines();
                 }
             })
             .map_err(|e| Trouble::Disk(e.to_string()))?;
         Ok(Self {
             jobs: Some(jobs),
             given: 0,
+            copy: 0,
+            lines,
             written,
             thread: Some(thread),
         })
@@ -533,11 +669,14 @@ impl Keeper {
 
     /// Answers a ticket: once [`Keeper::written`] reaches it, it is safe.
     pub fn append(&mut self, lines: Vec<Logged>) -> u64 {
+        self.lines += lines.len() as u64;
         self.give(|ticket| Job::Append(ticket, lines))
     }
 
     pub fn keep(&mut self, lines: Vec<Logged>, saved: Saved) -> u64 {
-        self.give(|ticket| Job::Keep(ticket, lines, Box::new(saved)))
+        self.lines = 0;
+        self.copy = self.give(|ticket| Job::Keep(ticket, lines, Box::new(saved)));
+        self.copy
     }
 
     fn look<T>(&self, read: impl FnOnce(&Written) -> T) -> T {
@@ -552,8 +691,24 @@ impl Keeper {
         self.given
     }
 
+    /// Lines given since the last whole copy, written yet or not.
     pub fn lines(&self) -> u64 {
-        self.look(|w| w.lines)
+        self.lines
+    }
+
+    /// It still has something to do.
+    pub fn busy(&self) -> bool {
+        self.look(|w| w.tried) < self.given
+    }
+
+    /// A whole copy is on its way to the disk.
+    pub fn copying(&self) -> bool {
+        self.look(|w| w.tried) < self.copy
+    }
+
+    /// Only a whole copy will do, and none is on its way.
+    pub fn needs_copy(&self) -> bool {
+        self.look(|w| w.needs_copy && w.tried >= self.copy)
     }
 
     /// What is keeping it from writing, until a write works again.

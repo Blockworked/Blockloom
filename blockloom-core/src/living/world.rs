@@ -20,6 +20,8 @@ use std::sync::Arc;
 const NOTICES: usize = 256;
 /// The most often a random rule can come up, per million ticks.
 const MOST_RATE: i64 = 1_000_000_000;
+/// Events done on the spot to answer a command.
+const AT_ONCE: usize = 256;
 /// One unit of an exponential wait, in what a rate of one uses per tick.
 const PER_MILLION: u64 = 1_000_000;
 
@@ -47,6 +49,9 @@ pub enum Logged {
     Clock {
         clock: i64,
         tick: i64,
+        /// Something in `tick` was still to be done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        half: bool,
         /// [`World::digest`] at the end of `tick`, when it was worked out.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         digest: String,
@@ -58,12 +63,12 @@ pub enum Logged {
         tick: i64,
         ticks: i64,
         dropped: i64,
+        /// As in `clock`, so the same time away can't count twice.
+        #[serde(default)]
+        seen: i64,
     },
     /// The project's rules changed once `tick` was over.
-    Rules {
-        tick: i64,
-        spec: Box<LivingSpec>,
-    },
+    Rules { tick: i64, spec: Box<LivingSpec> },
 }
 
 /// What the world says to a command.
@@ -103,6 +108,8 @@ pub struct World {
     rates: Vec<Vec<u32>>,
     scratch: Scratch,
     log: Vec<Logged>,
+    /// Ticks the clock didn't take because the world was too far behind.
+    held: i64,
 }
 
 impl World {
@@ -220,6 +227,7 @@ impl World {
             rates: Vec::new(),
             scratch: Scratch::default(),
             log: Vec::new(),
+            held: 0,
         }
     }
 
@@ -578,22 +586,30 @@ impl World {
         let room = (self.limits.behind - self.behind()).max(0);
         let taken = ticks.clamp(0, room).min(i64::MAX / 4 - self.s.clock);
         self.s.clock += taken;
+        self.held += (ticks - taken).max(0);
         taken
     }
 
-    /// Counts time spent away, as far as the project lets it.
+    /// How many ticks the clock waited for the world since it was opened.
+    pub fn held(&self) -> i64 {
+        self.held
+    }
+
+    /// Counts time spent away, as far as the project lets it. Tell it the
+    /// time on the wall first, with [`World::see`].
     pub fn away(&mut self, ticks: i64) -> i64 {
         let clock = &self.spec.clock;
         if !clock.away || ticks <= 0 {
             return 0;
         }
-        let taken = ticks.min(clock.away_limit).min(self.limits.behind);
+        let taken = ticks.min(clock.away_limit);
         let dropped = ticks - taken;
         self.go_away(self.s.tick, taken, dropped);
         self.log.push(Logged::Away {
             tick: self.s.tick,
             ticks: taken,
             dropped,
+            seen: self.s.seen,
         });
         taken
     }
@@ -766,7 +782,7 @@ impl World {
                             them: None,
                             event: Some(id),
                             cause: None,
-                            changes: vec![Change::TooLate { signal, who }],
+                            changes: [Change::TooLate { signal, who }].into(),
                         },
                         &[who],
                     );
@@ -851,6 +867,8 @@ impl World {
         match wait {
             Wait::Route => self.s.routes[trip.route as usize].gate.push(id),
             Wait::Room => self.s.regions[trip.to as usize].gate.push(id),
+            // Only a step does that, and only a step undoes it.
+            Wait::Held => {}
         }
     }
 
@@ -1021,7 +1039,7 @@ impl World {
                 them: start.them,
                 event: start.cause,
                 cause: None,
-                changes: vec![Change::GaveUp { why }],
+                changes: [Change::GaveUp { why: why.into() }].into(),
             },
             &them,
         );
@@ -1054,9 +1072,14 @@ impl World {
             *gen_ = gen_.wrapping_add(1);
             b.fresh.push(slot);
         }
+        // Somebody sent off, stopped and let go in one go sets out once.
+        b.fresh.sort_unstable();
+        b.fresh.dedup();
         for slot in b.fresh.drain(..) {
             // A step may have called off what an earlier one scheduled.
-            if let Some(event) = self.s.events.at(slot) {
+            if let Some(event) = self.s.events.at(slot)
+                && !matches!(&event.what, What::Trip(trip) if trip.waits.is_some())
+            {
                 self.calendar.push(Due {
                     key: event.key,
                     slot,
@@ -1122,7 +1145,7 @@ impl World {
                     them: start.them,
                     event: start.cause,
                     cause: None,
-                    changes: std::mem::take(&mut b.changes),
+                    changes: b.changes.drain(..).collect(),
                 },
                 &about,
             );
@@ -1283,21 +1306,21 @@ impl World {
     }
 
     fn remember(&mut self, entry: Entry, about: &[u32]) {
-        let limit = self.limits.history;
+        let (limit, lives) = (self.limits.history, self.limits.life);
         if limit == 0 {
             return;
         }
         let entry = Arc::new(entry);
         let region = entry.region as usize;
-        for who in about {
+        for who in about.iter().filter(|_| lives > 0) {
             let life = &mut self.s.change(*who).life;
-            if life.len() >= limit {
+            while life.len() >= lives {
                 life.pop_front();
             }
             life.push_back(entry.clone());
         }
         let history = Arc::make_mut(&mut self.s.history[region]);
-        if history.len() >= limit {
+        while history.len() >= limit {
             history.pop_front();
             self.s.forgotten[region] += 1;
         }
@@ -1306,8 +1329,9 @@ impl World {
 
     // ── Commands ────────────────────────────────────────────────────────
 
-    /// Asks the world for something. Caught up, it happens now; behind, it
-    /// waits its turn at the time on the clock, never in the past.
+    /// Asks the world for something. It happens at the moment the world has
+    /// got to, which is what whoever asks can see, however far ahead the
+    /// clock is. Only in the middle of a crowded tick does it wait a turn.
     pub fn ask(&mut self, mut command: CommandSpec) -> Answer {
         command.from = command.from.trim().to_string();
         command.once = command.once.trim().to_string();
@@ -1339,14 +1363,9 @@ impl World {
         if let Err(message) = self.check(&command) {
             return Answer::Invalid(message);
         }
-        let (tick, round) = (
-            self.s.clock,
-            if self.s.last.0 == self.s.clock {
-                self.s.last.1 + 1
-            } else {
-                1
-            },
-        );
+        let (last, round) = self.s.last;
+        let tick = self.s.tick.max(last);
+        let round = if last == tick { round + 1 } else { 1 };
         let number = self.s.commands + 1;
         let caught_up = self.s.tick >= self.s.clock;
         self.log.push(Logged::Command {
@@ -1357,15 +1376,19 @@ impl World {
         });
         let (from, seq, once) = (command.from.clone(), command.number, command.once.clone());
         self.queue(tick, round, number, command);
-        if caught_up {
-            // Whatever the last command set off this tick comes first.
-            while let Some(due) = self.calendar.pop(self.s.clock) {
-                let mine = due.key.from == COMMANDS && due.key.number == number;
-                self.handle(due);
-                if mine {
-                    break;
-                }
+        // Whatever is left of the round before comes first, as far as an
+        // answer right now is worth.
+        for _ in 0..AT_ONCE {
+            let Some(due) = self.calendar.pop(tick) else {
+                break;
+            };
+            let mine = due.key.from == COMMANDS && due.key.number == number;
+            self.handle(due);
+            if mine {
+                break;
             }
+        }
+        if caught_up {
             self.s.tick = self.s.clock;
         }
         let receipt = if once.is_empty() {
@@ -1557,6 +1580,7 @@ impl World {
         Logged::Clock {
             clock: self.s.clock,
             tick: self.s.tick,
+            half: self.calendar.waits(self.s.tick),
             digest: if digest && self.settled() {
                 self.digest()
             } else {
@@ -1590,7 +1614,11 @@ impl World {
                     tick,
                     ticks,
                     dropped,
-                } => self.go_away(*tick, *ticks, *dropped),
+                    seen,
+                } => {
+                    self.go_away(*tick, *ticks, *dropped);
+                    self.s.seen = *seen;
+                }
                 Logged::Rules { tick, spec } => {
                     self.run_to(*tick);
                     self.adopt(spec).map_err(|_| {
@@ -1601,13 +1629,18 @@ impl World {
                 Logged::Clock {
                     clock,
                     tick,
+                    half,
                     digest,
                     seen,
                 } => {
                     if *clock < self.s.clock || tick > clock || *tick < self.s.tick {
                         return Err("its clock runs backwards".to_string());
                     }
-                    self.run_to(*tick);
+                    // What comes next may belong in the rest of that tick.
+                    let over = tick - i64::from(*half);
+                    if over > self.s.tick || !half {
+                        self.run_to(over);
+                    }
                     self.s.clock = *clock;
                     self.s.seen = *seen;
                     if !digest.is_empty() && *digest != self.digest() {
@@ -1756,6 +1789,7 @@ pub fn mark_of(s: &State) -> Logged {
     Logged::Clock {
         clock: s.clock,
         tick: s.tick,
+        half: waiting,
         digest: if s.clock == s.tick && !waiting {
             digest_of(s)
         } else {

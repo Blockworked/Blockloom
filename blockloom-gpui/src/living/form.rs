@@ -183,6 +183,8 @@ pub(super) const STEPS: &[(&str, &str)] = &[
     ("signal", "Signal"),
     ("cancel", "Call off a signal"),
     ("recall", "Turn around"),
+    ("hold", "Hold on the road"),
+    ("release", "Let go on"),
     ("route", "Open or close a route"),
     ("spawn", "New person"),
     ("retire", "Gone for good"),
@@ -211,8 +213,14 @@ const WORLD: &[Slot] = &[
         Kind::Number,
         "",
     ),
-    slot("limits.history", "History kept", Kind::Number, ""),
-    slot("limits.behind", "Most ticks behind", Kind::Number, ""),
+    slot("limits.history", "History per region", Kind::Number, ""),
+    slot("limits.life", "History per person", Kind::Number, ""),
+    slot(
+        "limits.behind",
+        "Clock waits when behind by",
+        Kind::Number,
+        "",
+    ),
     slot("limits.pending", "Most events waiting", Kind::Number, ""),
     slot("limits.receipts", "Answers kept", Kind::Number, ""),
 ];
@@ -339,6 +347,8 @@ pub(super) fn step(does: &str) -> &'static [Slot] {
             }
         }
         "recall" => &const { [slot("who", "Who", Kind::Text, "")] },
+        "hold" => &const { [WHO, slot("ticks", "For ticks", Kind::Text, "Until let go")] },
+        "release" => &const { [WHO] },
         "route" => {
             &const {
                 [
@@ -664,6 +674,7 @@ pub(super) fn new_step(does: &str, spec: &Value) -> Value {
         "set" => json!({"do": does, "field": "mood", "value": "1"}),
         "signal" | "cancel" => json!({"do": does, "signal": "go"}),
         "recall" => json!({"do": does, "who": first(Group::People)}),
+        "hold" => json!({"do": does, "ticks": "10"}),
         "route" => json!({"do": does, "route": first(Group::Routes), "open": false}),
         "spawn" => json!({"do": does, "kind": first(Group::Kinds)}),
         "retire" => json!({"do": does}),

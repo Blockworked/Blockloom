@@ -111,7 +111,7 @@ impl Maker {
             _ => String::new(),
         };
         let somebody = !who.is_empty();
-        match self.n(22) {
+        match self.n(25) {
             0..=3 => json!({"do": "make", "resource": resource, "amount": amount, "to": holder}),
             4..=6 => {
                 json!({"do": "use", "resource": resource, "amount": amount, "from": holder, "up_to": up_to})
@@ -155,6 +155,10 @@ impl Maker {
             }
             17 => json!({"do": "cancel", "signal": pick(&mut self.dice, &SIGNALS)}),
             18 if somebody => json!({"do": "recall", "who": who}),
+            22 | 23 if somebody => {
+                json!({"do": "hold", "who": who, "ticks": (self.n(12) - 2).max(0).to_string()})
+            }
+            24 if somebody => json!({"do": "release", "who": who}),
             19 if self.routes > 0 => {
                 json!({"do": "route", "route": format!("way_{}", self.n(self.routes as u64)), "open": self.n(3) != 0})
             }
@@ -309,6 +313,34 @@ pub fn random(seed: u64) -> Value {
                 "steps": [{"do": "route", "route": id, "open": false}],
                 "else": [{"do": "route", "route": id, "open": true}]}),
             );
+        }
+    }
+    // In half of the rest people wander, and are stopped, let go and turned
+    // around on the way.
+    if people > 0 && routes > 0 && m.n(2) == 0 {
+        for _ in 0..2 {
+            let who = m.person();
+            let way = &ways[m.n(routes as u64) as usize];
+            for (from, to) in [("from", "to"), ("to", "from")] {
+                rules.push(
+                    json!({"id": format!("roam_{}", rules.len()), "regions": [way[from]],
+                    "trigger": {"on": "every", "ticks": 2 + m.n(7)},
+                    "steps": [{"do": "travel", "who": who, "to": way[to]}]}),
+                );
+            }
+            for (often, step) in [
+                (
+                    3,
+                    json!({"do": "hold", "who": who, "ticks": (m.n(12) - 2).max(0).to_string()}),
+                ),
+                (4, json!({"do": "release", "who": who})),
+                (30, json!({"do": "recall", "who": who})),
+            ] {
+                rules.push(
+                    json!({"id": format!("road_{}", rules.len()), "regions": ["place_0"],
+                    "trigger": {"on": "every", "ticks": often + m.n(9)}, "steps": [step]}),
+                );
+            }
         }
     }
     json!({

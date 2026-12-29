@@ -286,16 +286,19 @@ impl LivingPanel {
                     n => format!("{} ticks", count(n)),
                 },
             ),
-            self.pair(
-                "Events",
-                format!(
-                    "{} done, {} waiting in {} KB",
-                    count(all.done as i64),
-                    count(all.waiting as i64),
-                    count(all.queue_bytes.div_ceil(1024) as i64)
-                ),
-            ),
         ];
+        if all.held > 0 {
+            out.push(self.pair("Clock waited", format!("{} ticks", count(all.held))));
+        }
+        out.push(self.pair(
+            "Events",
+            format!(
+                "{} done, {} waiting in {} KB",
+                count(all.done as i64),
+                count(all.waiting as i64),
+                count(all.queue_bytes.div_ceil(1024) as i64)
+            ),
+        ));
         for region in &all.regions {
             out.push(self.pair(
                 region.name.clone(),

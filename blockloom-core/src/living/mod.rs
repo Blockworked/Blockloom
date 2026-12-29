@@ -10,6 +10,7 @@
 //! - [`rules`] checks it and makes it ready to run.
 //! - [`world`] runs it: one order of events, each all or nothing.
 //! - [`store`] keeps it on disk, so that a crash loses nothing it promised.
+//! - [`shelf`] does the same where there are no files, in a browser.
 //! - [`provider`] lets an engine plugin add rules of its own in Rust.
 //! - [`view`] says what is going on, and why something isn't.
 //!
@@ -22,6 +23,7 @@ pub mod provider;
 pub mod rng;
 pub mod rules;
 pub mod sense;
+pub mod shelf;
 pub mod spec;
 pub mod state;
 pub mod store;

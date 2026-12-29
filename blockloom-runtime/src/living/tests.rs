@@ -133,8 +133,10 @@ fn digest(app: &App) -> String {
 fn alone(living: Value, ticks: i64) -> LivingWorld {
     let spec: LivingSpec = serde_json::from_value(living).unwrap();
     let mut world = LivingWorld::new(&spec, &Providers::default()).unwrap();
-    world.pass(ticks);
-    world.catch_up();
+    for _ in 0..ticks {
+        world.pass(1);
+        world.catch_up();
+    }
     world
 }
 
@@ -237,6 +239,111 @@ fn a_traveller_walks_the_road_as_one_actor() {
     }
     assert!(furthest > 45.0, "went past the bend: {furthest}");
     assert!(last.distance(Vec3::new(200.0, 0.0, 0.0)) <= 15.0, "{last}");
+}
+
+/// A traveller is stopped where they stand, by a block on the one who stands
+/// in for them, and goes on from there. Nobody has to be near for that.
+#[test]
+fn a_traveller_can_be_stopped_on_the_road() {
+    let mut app = game(project(villages()), None);
+    run(&mut app, 10);
+    let tobin = |app: &App| {
+        on_screen(app)
+            .into_iter()
+            .find_map(|(who, at)| (who == "tobin").then_some(at))
+    };
+    assert!(tobin(&app).is_some());
+    let actor = sense::update(|sense| {
+        let mut standing = sense.standing.iter();
+        let found = standing.find(|(_, s)| s.who.short() == "tobin");
+        found.unwrap().0.clone()
+    });
+    verb(&mut app, &actor, "living_hold", json!(["me", 0]));
+    assert_eq!(answer(&actor), "");
+    app.update();
+    let there = tobin(&app).unwrap();
+    run(&mut app, 30);
+    assert!(tobin(&app).unwrap().distance(there) < 0.01);
+    // The player leaves, and he is still held.
+    move_player(&mut app, Vec3::new(0.0, 0.0, 900.0));
+    run(&mut app, 30);
+    assert_eq!(tobin(&app), None);
+    let ahead = |app: &App| {
+        world(app, |w| {
+            let now = w.tick();
+            let mut trips = w.state().events.iter().filter_map(|e| match &e.what {
+                blockloom_core::living::state::What::Trip(trip) => Some(trip.ahead(now)),
+                _ => None,
+            });
+            trips.next().unwrap()
+        })
+    };
+    let left = ahead(&app);
+    assert!((10..20).contains(&left), "{left}");
+    verb(&mut app, "p", "living_release", json!(["tobin"]));
+    assert_eq!(answer("p"), "");
+    run(&mut app, 4);
+    assert!((left - 5..=left - 3).contains(&ahead(&app)));
+    world(&app, |w| w.audit()).unwrap();
+}
+
+/// A crowded place comes into sight a few actors at a time, the nearest
+/// first, and never more than the limit.
+#[test]
+fn a_crowded_place_appears_bit_by_bit() {
+    let shown = |most: usize| {
+        let mut value = villages();
+        value["limits"] = json!({"near": most});
+        value["entities"] = (0..60)
+            .map(|n| json!({"id": format!("p{n}"), "kind": "farmer", "home": "ashford"}))
+            .collect();
+        value["regions"][0]["spread"] = 25.into();
+        value["crowds"] = json!([]);
+        value["rules"] = json!([]);
+        let mut app = game(project(value), None);
+        let mut before = 0;
+        for _ in 0..90 {
+            app.update();
+            let now = on_screen(&app).len();
+            assert!(now <= before + 8, "{} at once", now - before);
+            before = now;
+        }
+        let mut far: Vec<f32> = on_screen(&app).iter().map(|(_, at)| at.length()).collect();
+        far.sort_by(f32::total_cmp);
+        far
+    };
+    let (some, all) = (shown(20), shown(100));
+    assert_eq!((some.len(), all.len()), (20, 60));
+    assert_eq!(some, all[..20]);
+}
+
+/// People are shown once the world knows where they are now, not where they
+/// were before the time away.
+#[test]
+fn nobody_is_shown_where_they_used_to_be() {
+    let mut value = villages();
+    value["clock"]["away"] = true.into();
+    value["clock"]["away_limit"] = 200_000.into();
+    // Slow enough to see it catch up.
+    value["limits"] = json!({"step_micros": 1});
+    let mut app = game(project(value.clone()), None);
+    run(&mut app, 1);
+    frames_of(&mut app, 60_000.0);
+    app.update();
+    frames_of(&mut app, 1.0 / 60.0);
+    // As if it had just been opened.
+    app.world_mut().resource_mut::<Living>().look_again();
+    let mut waited = 0;
+    while world(&app, |w| w.behind()) > 100 {
+        assert!(on_screen(&app).is_empty());
+        app.update();
+        waited += 1;
+    }
+    assert!(waited > 100, "{waited}");
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(!on_screen(&app).is_empty());
 }
 
 /// Leaving takes the actors away, coming back brings the same people, and
@@ -454,12 +561,131 @@ fn time_passes_as_the_project_says() {
         let mut world = opened.unwrap().world;
         let now = wall();
         world.see(now - 3600);
-        store.keep(&[], &world.save()).unwrap();
+        store.keep(vec![], &world.save()).unwrap();
     }
     let mut app = game(project(value.clone()), Some(&save));
     app.update();
     assert_eq!(world(&app, |w| (w.tick(), w.behind())), (54, 0));
     assert_eq!(digest(&app), alone(value, 54).digest());
+}
+
+/// How long a frame lasts from here on.
+fn frames_of(app: &mut App, seconds: f64) {
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f64(seconds),
+    ));
+}
+
+/// The number of the newest whole copy in a save's folder.
+fn copies(save: &Path) -> u64 {
+    let folder = blockloom_core::living::store::dir_for(save);
+    std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .filter_map(|file| {
+            let name = file.file_name();
+            name.to_str()?.strip_prefix("world-")?.parse().ok()
+        })
+        .max()
+        .unwrap()
+}
+
+/// Saving goes by the time that passed, whatever a frame is long: with
+/// several steps in each frame it isn't sooner, and with a step only every
+/// few frames it isn't later.
+#[test]
+fn saving_keeps_its_own_time() {
+    for (name, frame) in [
+        ("slow", 4.0 / 60.0),
+        ("even", 1.0 / 60.0),
+        ("fast", 1.0 / 240.0),
+    ] {
+        let dir = Dir::new();
+        let save = dir.0.join("game.json");
+        let mut app = game(project(villages()), Some(&save));
+        frames_of(&mut app, frame);
+        let after = |app: &mut App, seconds: f64| {
+            for _ in 0..(seconds / frame) as usize {
+                app.update();
+            }
+            // The disk is on its own thread.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            copies(&save)
+        };
+        assert_eq!(after(&mut app, 110.0), 1, "{name}: before two minutes");
+        let ticks = world(&app, |w| w.tick());
+        assert!((430..=441).contains(&ticks), "{name}: {ticks} ticks");
+        // What is written down is never more than a few seconds old.
+        let folder = blockloom_core::living::store::dir_for(&save);
+        let journal = std::fs::read_to_string(folder.join("since-1")).unwrap();
+        let marks = journal.lines().count() - 1;
+        assert!((18..=23).contains(&marks), "{name}: {marks} marks");
+        assert_eq!(after(&mut app, 20.0), 2, "{name}: after two minutes");
+        assert_eq!(after(&mut app, 100.0), 2, "{name}: and not again so soon");
+    }
+}
+
+/// A full journal asks for one whole copy, not for one each step until the
+/// disk is done.
+#[test]
+fn a_full_journal_makes_one_copy() {
+    let dir = Dir::new();
+    let save = dir.0.join("game.json");
+    let mut app = game(project(villages()), Some(&save));
+    let asks: Vec<Effect> = (0..100)
+        .map(|_| Effect::Verb {
+            actor: "p".into(),
+            verb: "living_change".into(),
+            args: vec![json!("tools"), json!("brook"), json!(1)],
+        })
+        .collect();
+    for _ in 0..45 {
+        app.world_mut()
+            .resource_mut::<PendingEffects>()
+            .0
+            .extend(asks.iter().cloned());
+        app.update();
+    }
+    for _ in 0..20 {
+        app.update();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(copies(&save), 2);
+    drop(app);
+    let mut app = game(project(villages()), Some(&save));
+    app.update();
+    let brook = |w: &mut LivingWorld| w.stock(Holder::Region(1), 1);
+    assert_eq!(world(&app, brook), 4506);
+}
+
+/// A machine that slept with the game open was away: that counts where time
+/// away does, up to its limit, and nowhere else.
+#[test]
+fn sleeping_is_time_away() {
+    let slept = |policy: &str, away: bool| {
+        let mut value = villages();
+        value["clock"]["policy"] = policy.into();
+        value["clock"]["away"] = away.into();
+        value["clock"]["away_limit"] = 50.into();
+        let mut app = game(project(value.clone()), None);
+        run(&mut app, 4);
+        frames_of(&mut app, 3600.0);
+        app.update();
+        frames_of(&mut app, 1.0 / 60.0);
+        for _ in 0..30 {
+            app.update();
+        }
+        let (tick, behind) = world(&app, |w| (w.tick(), w.behind()));
+        assert_eq!(behind, 0);
+        assert_eq!(digest(&app), alone(value, tick).digest());
+        tick
+    };
+    // What the steps themselves add is under two seconds.
+    for policy in ["play", "host"] {
+        let (counted, not) = (slept(policy, true), slept(policy, false));
+        assert!((54..62).contains(&counted), "{policy}: {counted}");
+        assert!((4..12).contains(&not), "{policy}: {not}");
+    }
 }
 
 /// Each save slot has its own world. Starting over begins a new one and
@@ -485,8 +711,13 @@ fn each_save_has_its_own_world() {
     verb(&mut app, "p", "living_restart", json!([]));
     run(&mut app, 2);
     assert_eq!(world(&app, |w| w.tick()), 2);
-    assert!(dir.0.join("game.living.aside-1").exists());
     drop(app);
+    // The old one is all there, to the last tick.
+    let old = blockloom_core::living::store::Store::open(
+        &dir.0.join("game.living.aside-1"),
+        &Providers::default(),
+    );
+    assert_eq!(old.unwrap().1.unwrap().world.tick(), 11);
 
     let mut value = villages();
     value["saves"] = "asked".into();
@@ -497,9 +728,23 @@ fn each_save_has_its_own_world() {
         verb(&mut app, "p", "living_save", json!([]));
         run(&mut app, 20);
     }
-    let mut app = game(project(value), Some(&save));
+    // Starting over without saving after it leaves the save alone.
+    {
+        let mut app = game(project(value.clone()), Some(&save));
+        verb(&mut app, "p", "living_restart", json!([]));
+        run(&mut app, 3);
+        assert_eq!(world(&app, |w| w.tick()), 3);
+    }
+    let mut app = game(project(value.clone()), Some(&save));
     app.update();
     assert_eq!(world(&app, |w| w.tick()), 6);
+    verb(&mut app, "p", "living_restart", json!([]));
+    run(&mut app, 2);
+    verb(&mut app, "p", "living_save", json!([]));
+    drop(app);
+    let mut app = game(project(value), Some(&save));
+    app.update();
+    assert_eq!(world(&app, |w| w.tick()), 2);
 }
 
 /// A damaged save stops the living world and says so. The game goes on and
@@ -740,10 +985,19 @@ fn what_a_frame_costs() {
                 &times,
                 &waits,
             );
-            let behind = world(&app, |w| w.behind());
+            let (behind, held) = world(&app, |w| (w.behind(), w.held()));
             if behind > 1 {
-                println!("{:<34} {behind} ticks behind after 1,320 frames", "");
+                println!(
+                    "{:<34} {behind} ticks behind, its clock waited {held} of {}",
+                    "",
+                    world(&app, |w| w.clock()) + held
+                );
             }
+            // The frame a whole copy is taken in.
+            let start = Instant::now();
+            verb(&mut app, "player", "living_save", json!([]));
+            let copied = start.elapsed().as_secs_f64() * 1000.0;
+            println!("{:<34} {copied:.2} ms the frame it is saved in", "");
         }
     }
 }

@@ -1501,6 +1501,41 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "living_hold",
+        label: "hold {person} on the road for {ticks} ticks",
+        category: "world",
+        section: "Living world",
+        purpose: "Stops a traveller of the living world where they are on the road, like one a player talks to or blocks. They go on by themselves after so many world ticks, or with 0 when they are let go. It holds near or far.",
+        icon: "hand",
+        args: &[
+            VerbArg {
+                name: "person",
+                ty: ArgType::Text,
+                default: "me",
+            },
+            VerbArg {
+                name: "ticks",
+                ty: ArgType::Number,
+                default: "10",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "living_release",
+        label: "let {person} go on",
+        category: "world",
+        section: "Living world",
+        purpose: "Lets a held traveller of the living world go on from where they are.",
+        icon: "footprints",
+        args: &[VerbArg {
+            name: "person",
+            ty: ArgType::Text,
+            default: "me",
+        }],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "living_retire",
         label: "{person} is gone because {reason}",
         category: "world",

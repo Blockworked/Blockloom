@@ -367,6 +367,8 @@ function handle(message) {
     player.server_input(message.json);
   } else if (message.kind === "editor") {
     player.server_editor(message.json);
+  } else if (message.kind === "kept") {
+    player.server_kept(message.why);
   }
 }
 onmessage = async (event) => {
