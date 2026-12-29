@@ -555,3 +555,316 @@ fn translating_work_excludes_speculative_gap_and_resets_on_the_next_solve() {
         assert_eq!(w.impulse_joints.get(edge).unwrap().mapped_work, 0.);
     }
 }
+
+#[test]
+fn rotating_portal_drives_both_tangents_at_the_second_witness() {
+    for turn in turns() {
+        for lead in [0., 1.] {
+            let mut w = world();
+            let params = &mut w.integration_parameters;
+            params.dt = 1. / 64.;
+            params.num_internal_pgs_iterations = 32;
+            params.num_internal_stabilization_iterations = 0;
+            params.contact_softness.natural_frequency = 1e6;
+            let gap = lead * params.dt;
+            let frame = map(turn);
+            let center = (0.5 + gap) * Vector::X;
+            let incoming = (2. + lead) * Vector::X;
+            let body = RigidBodyBuilder::dynamic().lock_rotations();
+            let ball = ColliderBuilder::ball(0.5);
+            let a = w
+                .insert(
+                    body.clone().translation(-0.5 * Vector::X).linvel(incoming),
+                    ball.clone().mass(1.),
+                )
+                .0;
+            let b = w
+                .insert(
+                    body.translation(frame.inverse_transform_point(center)),
+                    ball.mass(3.),
+                )
+                .0;
+            let edge = row(&mut w, [a, b], frame, Vector::ZERO, Vector::X, 0.5);
+            let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+            data.event_time_contact = true;
+            data.mapped_contact.as_mut().unwrap().points[0].1 = turn.inverse() * (-0.5 * Vector::X);
+            data.second_to_first_motion = Some(MappedMotion {
+                origin: center,
+                linear: Vector::ZERO,
+                angular: Vector::new(0., -8., -6.),
+            });
+            w.step();
+            // The center is still. The second witness slips at (0, 3, -4) m/s even across a gap.
+            let impulse = Vector::new(1.5, -0.45, 0.6);
+            near(w.bodies[a].linvel(), incoming - impulse);
+            near(turn * w.bodies[b].linvel(), impulse / 3.);
+            let work = w.impulse_joints.get(edge).unwrap().mapped_work;
+            assert!(
+                (work - 3.75).abs() < EPS,
+                "gap {gap}, work {work}, turn {turn:?}"
+            );
+        }
+    }
+}
+
+// Compare the instantaneous response with the same box spinning in an ordinary room.
+fn spinning_box(link: Option<Pose>) -> ([Vector; 3], f32) {
+    let mut w = world();
+    let params = &mut w.integration_parameters;
+    params.num_internal_pgs_iterations = 32;
+    params.num_internal_stabilization_iterations = 0;
+    params.contact_softness.natural_frequency = 1e6;
+    let frame = link.unwrap_or_default();
+    let face = Rotation::from_scaled_axis(Vector::new(0.31, -0.4, 0.6));
+    let offset = Vector::new(-0.5, 0.25, 0.125);
+    let local = Pose::from_parts(Vector::new(0.1, 0.2, -0.3), Rotation::from_rotation_y(0.37));
+    let spin = face * (8. * Vector::Z);
+    let a = w
+        .insert(
+            RigidBodyBuilder::dynamic().translation(face * (offset - 0.25 * Vector::X)),
+            ColliderBuilder::ball(0.25).mass(1.).friction(0.),
+        )
+        .0;
+    let b = w
+        .insert(
+            RigidBodyBuilder::dynamic()
+                .pose(frame.inverse() * Pose::from_parts(Vector::ZERO, face) * local.inverse())
+                .angvel(if link.is_none() { spin } else { Vector::ZERO }),
+            ColliderBuilder::cuboid(0.5, 0.375, 0.25)
+                .position(local)
+                .mass(3.)
+                .friction(0.),
+        )
+        .0;
+    let edge = link.map(|link| {
+        let edge = row(&mut w, [a, b], link, face * offset, face * Vector::X, 0.);
+        let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+        data.event_time_contact = true;
+        data.second_to_first_motion = Some(MappedMotion {
+            angular: spin,
+            ..Default::default()
+        });
+        edge
+    });
+    let initial = w.bodies[b].angvel();
+    w.step();
+    let to_face = face.inverse() * frame.rotation;
+    let state = [
+        face.inverse() * w.bodies[a].linvel(),
+        to_face * w.bodies[b].linvel(),
+        to_face * (w.bodies[b].angvel() - initial),
+    ];
+    let work = edge.map_or(0., |edge| w.impulse_joints.get(edge).unwrap().mapped_work);
+    (state, work)
+}
+
+#[test]
+fn rotating_portal_matches_an_unfolded_off_center_box_and_its_angular_work() {
+    // A 3 kg cuboid has I_y = 0.3125 and I_z = 0.390625 about its center.
+    let inv_mass = 1. + 1. / 3. + 0.125 * 0.125 / 0.3125 + 0.25 * 0.25 / 0.390625;
+    let load = 2. / inv_mass;
+    let (reference, _) = spinning_box(None);
+    near(reference[0], -load * Vector::X);
+    near(reference[1], (load / 3.) * Vector::X);
+    near(
+        reference[2],
+        load * Vector::new(0., 0.125 / 0.3125, -0.25 / 0.390625),
+    );
+    for turn in turns() {
+        let (actual, work) = spinning_box(Some(map(turn)));
+        for i in 0..3 {
+            near(actual[i], reference[i]);
+        }
+        let [a, b, omega] = actual;
+        let kinetic = 0.5
+            * (a.length_squared()
+                + 3. * b.length_squared()
+                + 0.3125 * omega.y.powi(2)
+                + 0.390625 * omega.z.powi(2));
+        assert!((work - 2. * load).abs() < EPS, "work {work}, load {load}");
+        assert!(
+            (work - kinetic - load).abs() < EPS,
+            "kinetic {kinetic}, work {work}"
+        );
+    }
+}
+
+fn joint_world() -> PhysicsWorld {
+    let mut w = world();
+    let p = &mut w.integration_parameters;
+    p.dt = 1. / 64.;
+    p.num_internal_pgs_iterations = 32;
+    p.num_internal_stabilization_iterations = 2;
+    p.warmstart_joints = true;
+    w
+}
+
+#[test]
+fn translating_weld_tracks_signed_work_under_reversing_loads() {
+    for turn in turns() {
+        let mut w = joint_world();
+        let dt = w.integration_parameters.dt;
+        let mut frame = Pose::from_parts(Vector::ZERO, turn);
+        let ball = ColliderBuilder::ball(0.5);
+        let a = w
+            .insert(RigidBodyBuilder::dynamic(), ball.clone().mass(1.))
+            .0;
+        let b = w
+            .insert(
+                RigidBodyBuilder::dynamic().pose(frame.inverse()),
+                ball.mass(3.),
+            )
+            .0;
+        let mut data = GenericJoint::new(JointAxesMask::LOCKED_FIXED_AXES);
+        data.set_contacts_enabled(false);
+        data.softness.natural_frequency = 1e6;
+        let edge = w.insert_impulse_joint(a, b, data);
+        // The pose starts coincident. The velocity constraint already sees the moving map.
+        for (speed, force) in [(1., 0.), (1., 192.), (1., -64.), (-1., 0.), (0., 64.)] {
+            let drift = speed * Vector::X;
+            let data = &mut w.impulse_joints.get_mut(edge, true).unwrap().data;
+            data.second_to_first = Some(frame);
+            data.second_to_first_motion = (speed != 0.).then_some(MappedMotion {
+                linear: drift,
+                ..Default::default()
+            });
+            w.bodies[a].reset_forces(true);
+            w.bodies[a].add_force(force * Vector::X, true);
+            let free = w.bodies[a].linvel() + force * dt * Vector::X;
+            let other = turn * w.bodies[b].linvel();
+            let load = 0.75 * (other + drift - free);
+            w.step();
+            let solved = w.impulse_joints.get(edge).unwrap();
+            near(w.bodies[a].linvel(), free + load);
+            near(turn * w.bodies[b].linvel(), other - load / 3.);
+            assert!((solved.impulses[0] - load.x).abs() < EPS);
+            assert!((solved.mapped_work - drift.dot(load)).abs() < EPS);
+            frame.translation += drift * dt;
+            near(
+                frame.transform_point(w.bodies[b].center_of_mass()),
+                w.bodies[a].center_of_mass(),
+            );
+        }
+    }
+}
+
+fn moving_weld(link: Option<Pose>, motion: MappedMotion) -> ([Vector; 4], f32) {
+    let mut w = joint_world();
+    let frame = link.unwrap_or_default();
+    let centers = [Vector::new(-0.4, 0.2, 0.1), Vector::new(0.35, -0.25, 0.1)];
+    let k = motion.linear + motion.angular.cross(centers[1] - motion.origin);
+    let axis = Rotation::from_scaled_axis(Vector::new(0.2, -0.8, 0.4));
+    let ids = [0, 1].map(|i| {
+        let pose = Pose::from_parts(centers[i], Rotation::IDENTITY);
+        let mut body =
+            RigidBodyBuilder::dynamic().pose(if i == 0 { pose } else { frame.inverse() * pose });
+        if i == 1 && link.is_none() {
+            body = body.linvel(k).angvel(motion.angular);
+        }
+        w.insert(body, ColliderBuilder::ball(0.5).mass([1., 3.][i]))
+            .0
+    });
+    let mut data = GenericJoint::new(JointAxesMask::LOCKED_FIXED_AXES);
+    data.set_contacts_enabled(false);
+    data.set_local_frame1(Pose::from_parts(-centers[0], axis));
+    data.set_local_frame2(Pose::from_parts(-centers[1], axis));
+    data.second_to_first = link;
+    data.second_to_first_motion = link.map(|_| motion);
+    let [a, b] = ids;
+    let edge = w.insert_impulse_joint(a, b, data);
+    let before = (w.bodies[b].linvel(), w.bodies[b].angvel());
+    w.step();
+    let state = [
+        w.bodies[a].linvel(),
+        w.bodies[a].angvel(),
+        frame.rotation * (w.bodies[b].linvel() - before.0),
+        frame.rotation * (w.bodies[b].angvel() - before.1),
+    ];
+    (state, w.impulse_joints.get(edge).unwrap().mapped_work)
+}
+
+#[test]
+fn prescribed_weld_matches_an_unfolded_off_center_twist() {
+    let motion = MappedMotion {
+        origin: Vector::new(-0.25, 0.12, -0.5),
+        linear: Vector::new(0.25, -0.4, 0.6),
+        angular: Vector::new(1.1, -0.7, 1.3),
+    };
+    let reference = moving_weld(None, motion).0;
+    for turn in turns() {
+        let (state, work) = moving_weld(Some(map(turn)), motion);
+        for i in 0..4 {
+            near(state[i], reference[i]);
+        }
+        // Sphere two has mass 3 kg and moment of inertia 0.3 kg m^2.
+        let k = Vector::new(0.311, -0.28, 0.613);
+        let expected = -3. * k.dot(state[2]) - 0.3 * motion.angular.dot(state[3]);
+        assert!(
+            expected > 0.1 && (work - expected).abs() < EPS,
+            "work {work}, expected {expected}"
+        );
+        near(state[0] + 3. * state[2], Vector::ZERO);
+        near(state[1] - state[3], motion.angular);
+    }
+}
+
+#[test]
+fn prescribed_hinge_counts_motor_and_stop_reactions_once() {
+    for turn in turns() {
+        for (target, stopped, substeps) in [(0., false, 1), (4., false, 4), (4., true, 1)] {
+            let mut w = joint_world();
+            w.integration_parameters.num_solver_iterations = substeps;
+            let frame = map(turn);
+            let ball = ColliderBuilder::ball(0.5);
+            let a = w
+                .insert(RigidBodyBuilder::dynamic(), ball.clone().mass(1.))
+                .0;
+            let b = w
+                .insert(
+                    RigidBodyBuilder::dynamic().pose(frame.inverse()),
+                    ball.mass(3.),
+                )
+                .0;
+            let mut hinge = RevoluteJointBuilder::new(Vector::Z)
+                .motor_velocity(target, 1e3)
+                .motor_max_force(3.);
+            if stopped {
+                hinge = hinge.limits([-0.5, -0.05]);
+            }
+            let mut data: GenericJoint = hinge.into();
+            data.set_contacts_enabled(false);
+            data.softness.natural_frequency = 1e6;
+            data.second_to_first = Some(frame);
+            data.second_to_first_motion = Some(MappedMotion {
+                angular: 2. * Vector::Z,
+                ..Default::default()
+            });
+            let edge = w.insert_impulse_joint(a, b, data);
+            w.step();
+            let solved = w.impulse_joints.get(edge).unwrap();
+            let axis = JointAxis::AngX as usize;
+            let motor = solved.data.motors[axis].impulse;
+            let stop = solved.data.limits[axis].impulse;
+            let cap = 3. * w.integration_parameters.dt;
+            let requested = if target > 2. { -cap } else { cap };
+            // Raw motor and stop impulses describe the last substep. Work spans the solve.
+            assert!(
+                (motor * substeps as f32 - requested).abs() < EPS,
+                "motor {motor}, cap {cap}"
+            );
+            // At the stop the full reaction cancels 2 rad/s of prescribed angular drift.
+            let load = if stopped {
+                2. / (1. / 0.1 + 1. / 0.3)
+            } else {
+                requested
+            };
+            assert!(
+                ((motor + stop) * substeps as f32 - load).abs() < EPS,
+                "motor {motor}, stop {stop}, load {load}"
+            );
+            near(w.bodies[a].angvel(), (load / 0.1) * Vector::Z);
+            near(turn * w.bodies[b].angvel(), (-load / 0.3) * Vector::Z);
+            assert!((solved.mapped_work - 2. * load).abs() < EPS);
+        }
+    }
+}

@@ -1,0 +1,182 @@
+--- a/src/dynamics/joint/generic_joint.rs
++++ b/src/dynamics/joint/generic_joint.rs
+@@ -328,5 +328,6 @@
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+     pub event_time_contact: bool,
+-    /// Prescribed drift for event-time contacts only. Refresh with the map each segment.
++    /// Prescribed drift for mapped impulse joints and event-time contacts.
++    /// Refresh the map and drift together each segment.
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+     pub second_to_first_motion: Option<MappedMotion>,
+--- a/src/dynamics/joint/impulse_joint/impulse_joint.rs
++++ b/src/dynamics/joint/impulse_joint/impulse_joint.rs
+@@ -23,5 +23,6 @@
+     pub impulses: SpatialVector,
+ 
+-    /// Work in joules by prescribed motion at the last active contact solve, including friction.
++    /// Work in joules by prescribed motion at the last active mapped solve.
++    /// Includes friction and joint reaction loads, excluding the motor's own drive work.
+     #[cfg_attr(feature = "serde-serialize", serde(skip))]
+     pub mapped_work: crate::math::Real,
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -6,5 +6,5 @@
+ use crate::dynamics::solver::{joint_data_num_constraints, joint_num_constraints};
+ use crate::dynamics::{GenericJoint, ImpulseJoint, IntegrationParameters, JointIndex};
+-use crate::math::{ANG_DIM, Matrix, Real, SPATIAL_DIM};
++use crate::math::{ANG_DIM, Matrix, Real, SPATIAL_DIM, Vector};
+ use crate::prelude::RigidBodySet;
+ 
+@@ -28,4 +28,26 @@
+ }
+ 
++#[derive(Copy, Clone)]
++enum RowDrift {
++    None,
++    Contact([Real; 4]),
++    Joint { linear: Vector, angular: Vector },
++}
++
++impl RowDrift {
++    fn project(&self, row: &JointConstraint<Real, 1>) -> Real {
++        match self {
++            Self::None => 0.0,
++            Self::Contact(normal) => match row.writeback_id {
++                WritebackId::Dof(i) => normal[i],
++                WritebackId::Friction(_) => row.rhs_wo_bias,
++                _ => unreachable!(),
++            },
++            // Finalized rows can mix linear and angular components after orthogonalization.
++            Self::Joint { linear, angular } => row.lin_jac.dot(*linear) + row.ang_jac2.dot(*angular),
++        }
++    }
++}
++
+ pub struct JointConstraintBuilder {
+     body1: u32,
+@@ -35,5 +57,5 @@
+     prior_normal: Real,
+     prior_work: Real,
+-    normal_drift: [Real; 4],
++    drift: RowDrift,
+     /// The limited angular axes' limits, in the form the rows consume. Pre-computed here so
+     /// the per-substep row rebuild never calls `sin`/`cos`.
+@@ -65,5 +87,5 @@
+             prior_normal: 0.0,
+             prior_work: 0.0,
+-            normal_drift: [0.0; 4],
++            drift: RowDrift::None,
+             ang_limits: core::array::from_fn(|ang_axis| {
+                 let limits = &joint.data.limits[crate::math::DIM + ang_axis];
+@@ -97,5 +119,5 @@
+ 
+     fn substep_work(&self, rows: &[JointConstraint<Real, 1>]) -> Real {
+-        if !self.joint.event_time_contact || self.joint.second_to_first_motion.is_none() {
++        if matches!(self.drift, RowDrift::None) {
+             return 0.0;
+         }
+@@ -103,23 +125,18 @@
+         rows[..joint_data_num_constraints(&self.joint)]
+             .iter()
+-            .map(|row| {
+-                let drift = match row.writeback_id {
+-                    WritebackId::Dof(i) => self.normal_drift[i],
+-                    WritebackId::Friction(_) => row.rhs_wo_bias,
+-                    _ => unreachable!(),
+-                };
+-                row.impulse * drift
+-            })
++            .map(|row| row.impulse * self.drift.project(row))
+             .sum()
+     }
+ 
+-    pub fn writeback_contact(
++    pub fn writeback_mapped(
+         &self,
+         joints: &mut [crate::dynamics::JointGraphEdge],
+         rows: &[JointConstraint<Real, 1>],
+     ) {
+-        if self.joint.mapped_contact.is_some() && self.joint.second_to_first.is_some() {
++        if self.joint.second_to_first.is_some() {
+             let joint = &mut joints[self.joint_id].weight;
+-            joint.impulses[0] += self.prior_normal;
++            if self.joint.mapped_contact.is_some() {
++                joint.impulses[0] += self.prior_normal;
++            }
+             joint.mapped_work = self.prior_work + self.substep_work(&rows[self.constraint_id..]);
+         }
+@@ -171,4 +188,10 @@
+         let out_rows = &mut out[self.constraint_id..];
+ 
++        if substep_id == 0 {
++            self.prior_work = 0.0;
++        } else {
++            self.prior_work += self.substep_work(out_rows);
++        }
++        self.drift = RowDrift::None;
+         if let (Some(contact), Some(map)) = (&self.joint.mapped_contact, self.joint.second_to_first) {
+             use super::JointConstraintHelper;
+@@ -177,9 +200,9 @@
+             if substep_id == 0 {
+                 self.prior_normal = 0.0;
+-                self.prior_work = 0.0;
+             } else {
+                 self.prior_normal += out_rows[..normals].iter().map(|r| r.impulse).sum::<Real>();
+-                self.prior_work += self.substep_work(out_rows);
+-            }
++            }
++            let motion = self.joint.second_to_first_motion.filter(|_| self.joint.event_time_contact);
++            let mut normal_drift = [0.0; 4];
+             let n = contact.normal;
+             let t = n.any_orthonormal_vector();
+@@ -217,7 +240,5 @@
+                     mobility(&joint_body1, first.translation) + mobility(&joint_body2, second.translation)
+                 );
+-                let drift = self.joint.second_to_first_motion
+-                    .filter(|_| self.joint.event_time_contact)
+-                    .map(|motion| motion.velocity_at(second.translation));
++                let drift = motion.map(|motion| motion.velocity_at(second.translation));
+                 let make_row = |axis, id| {
+                     let mut row = helper.lock_linear(
+@@ -257,5 +278,5 @@
+                     let cap = contact.max_correction.min(params.max_corrective_velocity());
+                     // Keep speculative separation and position repair out of the work receipt.
+-                    self.normal_drift[i] = row.rhs_wo_bias;
++                    normal_drift[i] = row.rhs_wo_bias;
+                     row.rhs_wo_bias += gap.max(0.0) * params.inv_dt();
+                     row.rhs = row.rhs_wo_bias + (gap * softness.erp_inv_dt(params.dt)).clamp(-cap, 0.0);
+@@ -283,4 +304,7 @@
+                 }
+             }
++            if motion.is_some() {
++                self.drift = RowDrift::Contact(normal_drift);
++            }
+             return;
+         }
+@@ -310,4 +334,17 @@
+             out_rows,
+         );
++
++        if let (Some(_), Some(motion)) = (self.joint.second_to_first, self.joint.second_to_first_motion) {
++            // The angular Jacobian already includes the second anchor's lever arm.
++            self.drift = RowDrift::Joint {
++                linear: motion.velocity_at(world_com2),
++                angular: pullback.map_or(motion.angular, |rt| rt * motion.angular),
++            };
++            for row in &mut out_rows[..len] {
++                let speed = self.drift.project(row);
++                row.rhs += speed;
++                row.rhs_wo_bias += speed;
++            }
++        }
+ 
+         if let Some(coeff) = warmstart {
+--- a/src/dynamics/solver/joint_constraint/joint_constraints_set.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraints_set.rs
+@@ -147,5 +147,5 @@
+         }
+         for builder in &self.velocity_constraints_builder {
+-            builder.writeback_contact(joints_all, &self.velocity_constraints);
++            builder.writeback_mapped(joints_all, &self.velocity_constraints);
+         }
+     }

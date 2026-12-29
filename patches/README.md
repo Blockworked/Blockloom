@@ -83,6 +83,10 @@ with both ordinary and positional playback. Also run the runtime's
   Read `ImpulseJoint.mapped_work` once per accepted active solve. It sums
   minus the drift dotted with the impulse on the second owner in the first
   room, including projected friction. Discard receipts from rejected trials.
+  Patch 0007 accepts the same motion on a mapped impulse joint. It projects
+  drift at the mapped center of mass and angular velocity onto the final
+  lock, motor and limit rows. The receipt includes work by the moving map
+  against these loads. Account for the motor's own drive separately.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
   locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate
