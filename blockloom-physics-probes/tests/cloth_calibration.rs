@@ -145,6 +145,26 @@ fn warm_elements_balance_the_chain_in_both_particle_orders() {
                 worst = worst.max((stretch / expected - 1.).abs());
             }
         }
+        // An unrelated collision can split a later tick at any fraction.
+        let dt = w.integration_parameters.dt;
+        let mut speed = 0_f32;
+        for cut in [0.5, 0.25, 0.01, 0.0001, 0.9999] {
+            for _ in 0..120 {
+                for part in [cut, 1. - cut] {
+                    w.integration_parameters.dt = part * dt;
+                    w.step();
+                    let chain = &w.soft_bodies[id];
+                    check_state(chain);
+                    let stretch =
+                        chain.particle_position(pin).y - chain.particle_position(end).y - length;
+                    worst = worst.max((stretch / expected - 1.).abs());
+                    for p in chain.particles() {
+                        speed = speed.max(p.velocity().length());
+                    }
+                }
+            }
+        }
+        assert!(speed < 0.001, "chain pin={pin} speed={speed} m/s");
         println!("chain pin={pin} extension_m={expected} worst_rel_error={worst}");
         assert!(worst < 0.005);
         assert!(w.soft_bodies.set_preload_elements(false));

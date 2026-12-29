@@ -131,6 +131,11 @@ with both ordinary and positional playback. Also run the runtime's
   needs the balancing load from later rows as well. The event clock opts
   in with a bounded timestep and restores the prior setting afterwards.
   The setting defaults to off and is excluded from saved state.
+  Patch 0023 keeps a force estimate for preloading distance springs.
+  Short substeps contribute in proportion to the spring's angular
+  frequency times the elapsed time. Their damping spikes would otherwise
+  seed large impulses on the next long interval. Reaction readback
+  keeps the exact solved impulse.
   Run the native `cloth` and `cloth_calibration` probes, then the runtime
   `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
