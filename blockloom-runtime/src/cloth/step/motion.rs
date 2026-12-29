@@ -1,16 +1,7 @@
 //! Environmental loads and velocity coordinates for a material point in the far room.
 use super::*;
 use bevy_rapier3d::rapier::dynamics::{SoftBody, SoftMeshFrame};
-use blockloom_core::physics::{
-    doorway::PLANE_EPSILON,
-    doorway3::{FrameLoad3, FrameStep3},
-};
-
-#[derive(Default)]
-pub(super) struct Transport {
-    step: Option<FrameStep3>,
-    loads: Vec<(usize, FrameLoad3)>,
-}
+use blockloom_core::physics::{doorway::PLANE_EPSILON, doorway3::FrameStep3};
 
 #[derive(Clone, Copy)]
 struct Plane {
@@ -52,6 +43,16 @@ impl Plane {
 }
 
 impl Sheet {
+    // After the last free particle emerges, its room is the inertial chart for casts.
+    pub(super) fn observer(&self, sb: &SoftBody, clock: f64) -> Option<portal::Route> {
+        let route = self.route.filter(|route| route.binding.motion.is_some())?;
+        let plane = Plane::at(route.binding, clock);
+        sb.particles()
+            .iter()
+            .all(|p| !p.is_pinned() && plane.far(p.position(), p.velocity()))
+            .then_some(route)
+    }
+
     pub(super) fn forces(&mut self, sb: &mut SoftBody, slice: Slice) -> Result<()> {
         let Slice {
             clock,
@@ -59,8 +60,7 @@ impl Sheet {
             gravity,
             ..
         } = slice;
-        self.transport.loads.clear();
-        self.transport.step = None;
+        let mut step = None;
         sb.reset_forces(false);
         let mut plane = None;
         let mut far = self.acceleration;
@@ -76,14 +76,14 @@ impl Sheet {
                 if !sb.set_next_mesh_frame(route.image, end) {
                     return Err(LOST);
                 }
-                self.transport.step = Some(FrameStep3::new(
+                step = Some(FrameStep3::new(
                     link.rest, motion, link.side, clock, duration,
                 ));
             }
             plane = Some(Plane::at(link, clock));
             far = frame.pose.rotation.inverse() * external - gravity;
         }
-        if self.transport.step.is_none() && self.acceleration == Vec3::ZERO && far == Vec3::ZERO {
+        if step.is_none() && self.acceleration == Vec3::ZERO && far == Vec3::ZERO {
             return Ok(());
         }
         for i in 0..sb.num_particles() {
@@ -91,18 +91,29 @@ impl Sheet {
             if p.is_pinned() {
                 continue;
             }
+            let mass = p.mass();
             let x = p.position();
             let v = p.velocity();
             let a = if !plane.is_some_and(|s| s.far(x, v)) {
                 self.acceleration
-            } else if let Some(step) = self.transport.step {
+            } else if let Some(step) = step {
                 let load = step.load(
                     x.to_array().into(),
-                    v.to_array().into(),
                     external.to_array().into(),
                     self.damping,
                 );
-                self.transport.loads.push((i, load));
+                let origin = Vec3::from_array(load.destination.to_array());
+                let frame = SoftMeshFrame {
+                    pose: Pose::from_parts(origin, Quat::from_array(load.rotation.to_array())),
+                    motion: bevy_rapier3d::rapier::dynamics::MappedMotion {
+                        origin,
+                        linear: load.linear.to_array().into(),
+                        angular: load.angular.to_array().into(),
+                    },
+                };
+                if !sb.transport_particle(i, frame) {
+                    return Err(BAD_STATE);
+                }
                 Vec3::from_array(load.acceleration.to_array()) - gravity
             } else {
                 far
@@ -110,29 +121,9 @@ impl Sheet {
             if !a.is_finite() {
                 return Err(BAD_STATE);
             }
-            sb.add_particle_force(i, a * p.mass(), false);
+            sb.add_particle_force(i, a * mass, false);
         }
         Ok(())
-    }
-}
-
-impl Tick {
-    pub(crate) fn finish_trial(&self, bodies: &mut Bodies) {
-        for sheet in &self.sheets {
-            let Some(step) = sheet.transport.step else {
-                continue;
-            };
-            let sb = &mut bodies.soft_bodies[sheet.handle];
-            for &(i, load) in &sheet.transport.loads {
-                let p = &sb.particles()[i];
-                let velocity = step.velocity(
-                    load,
-                    p.position().to_array().into(),
-                    p.velocity().to_array().into(),
-                );
-                sb.set_particle_velocity(i, velocity.to_array().into());
-            }
-        }
     }
 }
 

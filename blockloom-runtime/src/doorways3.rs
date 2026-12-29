@@ -259,6 +259,7 @@ pub struct Doorways3 {
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
     pub(crate) impulses: HashMap<(Entity, Entity), f32>,
+    pub(crate) material: crate::cloth::Witnesses,
     pub triggers: crate::contacts::TriggerPairs,
     pub previous_triggers: crate::contacts::TriggerPairs,
     sources: Vec<[Vec<dynamics::Source>; 2]>,
@@ -569,6 +570,7 @@ pub fn sync(
     doors.samples.clear();
     doors.joint_impulses.clear();
     doors.impulses.clear();
+    doors.material.clear();
     let has_sensors = !sensors.is_empty();
     if moving || doors.links_changed || doors.had_sensors != has_sensors {
         doors.scenery.clear();

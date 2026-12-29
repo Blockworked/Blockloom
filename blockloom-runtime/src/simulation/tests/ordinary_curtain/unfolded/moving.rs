@@ -250,3 +250,139 @@ fn the_outlet_carries_fabric_onto_a_stationary_ball_with_one_measured_load() {
         assert!(work > 0. && k.length() > 0.005 && j.distance(k) < 0.02 * k.length());
     }
 }
+
+#[test]
+fn a_turning_exit_launches_a_sheet_against_a_finite_mass_sphere() {
+    for hz in [30, 60, 120] {
+        for rate in [24_f32, -21.] {
+            let spec = free_sheet();
+            let target = VAULT + Vec3::new(0.083, -0.401, 0.153);
+            let mut probe = ball("ball", target, RADIUS, MASS);
+            crate::contacts::listen_for_stays(&mut probe);
+            let (mut p, _) = rooms(&spec, hz, 0., Some(0.));
+            p.actor_mut("cloth")
+                .unwrap()
+                .components
+                .placement_mut()
+                .rotation[1] = 90.;
+            p.add_actor(probe.clone());
+            moving(
+                &mut p,
+                PortalMotion {
+                    velocity: [-0.6, 0., 0.],
+                    to_angular_velocity: [0., rate, 0.],
+                    period: 2.,
+                    ..default()
+                },
+            );
+            let mut linked = play(p);
+            let mut crossed = 0;
+            for _ in 0..hz / 5 {
+                advance(&mut linked);
+                let m = measurement(&linked);
+                crossed += m.crossings;
+                assert!(m.first_contact.is_none());
+            }
+            assert_eq!(crossed, 100);
+            let mut f = one(spec.clone());
+            f.world.fixed_rate = hz as f32;
+            f.world.gravity = [0.; 3];
+            f.add_actor(probe);
+            let mut flat = play(f);
+            advance(&mut flat);
+            let turn = rate.to_radians() * 0.2;
+            let v = Quat::from_rotation_y(turn) * Vec3::Z * 0.6;
+            let spin = Vec3::Y * rate.to_radians();
+            position(&mut flat, VAULT, turn, |x| v + spin.cross(x - VAULT));
+            let initial = momentum(dynamics(&mut flat, "ball").0);
+            let mut impulses = [0.; 2];
+            let mut first = [None; 2];
+            let (mut peak, mut depth, mut stretch, mut balance, mut reaction) =
+                (0_f32, 0_f32, 0_f32, 0_f32, 0_f32);
+            let mut delivered = false;
+            for t in 0..hz / 3 {
+                for (i, app) in [&mut linked, &mut flat].into_iter().enumerate() {
+                    advance(app);
+                    let m = measurement(app);
+                    if let Some(when) = m.first_contact {
+                        first[i].get_or_insert(t as f32 / hz as f32 + when);
+                    }
+                    impulses[i] += m.normal_impulse;
+                }
+                let (px, vx) = check_image(&mut linked);
+                let (sheet, actual) = dynamics(&mut linked, "ball");
+                let (reference, expected) = dynamics(&mut flat, "ball");
+                let mut sum = actual.linvel() * actual.mass();
+                let mut plain = Vec::new();
+                for (i, p) in reference.particles().iter().enumerate() {
+                    peak = peak.max(p.position().distance(px[i]));
+                    plain.push(p.position());
+                    sum += p.mass() * vx[i];
+                }
+                balance = balance.max(sum.distance(initial));
+                depth = depth.max(sphere_depth(
+                    sheet.boundary(),
+                    &px,
+                    actual.translation(),
+                    RADIUS,
+                ));
+                stretch = stretch.max((strain(&spec, &px) - strain(&spec, &plain)).abs());
+                peak = peak.max(actual.translation().distance(expected.translation()));
+                reaction = reaction.max(actual.linvel().distance(expected.linvel()));
+                let events = linked
+                    .world_mut()
+                    .non_send_mut::<Engine>()
+                    .contacts
+                    .deliver(u64::MAX);
+                for e in events {
+                    use blockloom_core::physics::ContactPhase;
+                    if e.phase == ContactPhase::Exit {
+                        continue;
+                    }
+                    let payload = e.seen_by("ball").unwrap().payload.unwrap();
+                    assert!(payload.other_frame_3d.is_some());
+                    assert!((payload.impulse - measurement(&linked).normal_impulse).abs() < 1e-5);
+                    if !delivered {
+                        let p = Vec3::from(payload.points[0].point);
+                        let n = Vec3::from(payload.normal);
+                        let rel = Vec3::from(payload.relative_velocity);
+                        assert!(
+                            n.z < -0.9 && (p.distance(target) - RADIUS).abs() < 1e-4,
+                            "{p} {n}"
+                        );
+                        // The free sheet has already left the moving pivot and can deform.
+                        let before = flat
+                            .world_mut()
+                            .non_send_mut::<Engine>()
+                            .contacts
+                            .deliver(u64::MAX)
+                            .into_iter()
+                            .find(|hit| hit.phase == ContactPhase::Enter)
+                            .unwrap()
+                            .seen_by("ball")
+                            .unwrap()
+                            .payload
+                            .unwrap();
+                        let u = Vec3::from(before.relative_velocity);
+                        assert!(rel.distance(u) < 0.001, "{p} {rel} vs {u}");
+                        assert!(n.distance(Vec3::from(before.normal)) < 0.001);
+                        assert!(p.distance(Vec3::from(before.points[0].point)) < 1e-4);
+                        delivered = true;
+                    }
+                }
+            }
+            eprintln!(
+                "turning impact {hz} Hz, {rate} deg/s, peak {peak} m, penetration {depth} m, strain {stretch}, reaction {reaction} m/s, balance {balance} N s, impulses {impulses:?}, times {first:?}"
+            );
+            assert!(delivered && (first[0].unwrap() - first[1].unwrap()).abs() < 0.0001);
+            assert!(
+                peak < 0.001
+                    && depth < 0.001
+                    && stretch < 0.01
+                    && balance < 1e-4
+                    && reaction < 0.005
+            );
+            assert!(impulses[1] > 0.001 && (impulses[0] - impulses[1]).abs() < 0.02 * impulses[1]);
+        }
+    }
+}

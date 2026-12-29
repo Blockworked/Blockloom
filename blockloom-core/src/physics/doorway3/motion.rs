@@ -335,28 +335,21 @@ mod tests {
                     let end = rest.sample(Some(m), t + f64::from(h));
                     let finish = end.door.map(side);
                     for damping in [0., 2.4] {
-                        let load = step.load(p, v, external, damping);
+                        let load = step.load(p, external, damping);
                         let scale = 1. + h * damping;
                         for j in [Vec3::ZERO, Vec3::new(0.3, -0.6, 0.21)] {
                             let u = v + h * load.acceleration + j;
-                            let next = p + h * u;
-                            let y = step.velocity(load, next, u / scale);
+                            let next = load.destination + load.rotation * (h * u);
+                            let y = load.rotation * (u / scale)
+                                + load.linear
+                                + load.angular.cross(next - load.destination);
                             let velocity =
                                 finish.rotation * y + end.drift(side).at(finish.point(next));
                             let want = world_v + h * external + start.rotation * j;
                             let err = velocity.distance(want / scale);
                             worst = worst.max(err);
                             assert!(err < 0.00001, "velocity error {err}");
-                            if j == Vec3::ZERO {
-                                assert!(finish.point(next).distance(x + h * want) < 0.00001);
-                            } else {
-                                // An impulse acts in the instantaneous start basis.
-                                assert!(
-                                    (finish.point(next) - h * finish.rotation * j)
-                                        .distance(x + h * (world_v + h * external))
-                                        < 0.00001
-                                );
-                            }
+                            assert!(finish.point(next).distance(x + h * want) < 0.00001);
                         }
                     }
                 }
@@ -396,9 +389,10 @@ mod tests {
                 let mut prev = f32::MAX;
                 for h in [1. / 30_f32, 1. / 60., 1. / 120., 1. / 240.] {
                     let f = FrameStep3::new(rest, m, side, time, h);
-                    let l = f.load(p, u, external, 0.);
+                    let l = f.load(p, external, 0.);
                     let v = u + h * l.acceleration;
-                    let actual = (f.velocity(l, p + h * v, v) - u) / h;
+                    let actual =
+                        (l.rotation * v + l.linear + l.angular.cross(l.rotation * (h * v)) - u) / h;
                     let error = actual.distance(expected);
                     assert!(
                         error < prev * 0.65,

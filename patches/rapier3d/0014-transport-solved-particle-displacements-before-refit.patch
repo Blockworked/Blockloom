@@ -1,0 +1,77 @@
+--- a/src/dynamics/soft_body/soft_body.rs
++++ b/src/dynamics/soft_body/soft_body.rs
+@@ -51,6 +51,9 @@
+     /// are updated at the start of the next step so the narrow phase sees the new geometry.
+     #[cfg_attr(feature = "serde-serialize", serde(skip))]
+     pub(crate) positions_modified: bool,
++    /// Changes of frame for solved particle displacements, consumed before the mesh refit.
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) transport: Vec<Option<(Vector, super::SoftMeshFrame)>>,
+     /// Set when the attachments changed since the last step: the island links are updated at
+     /// the start of the next step.
+     #[cfg_attr(feature = "serde-serialize", serde(skip))]
+--- a/src/dynamics/soft_body/soft_body_accessors.rs
++++ b/src/dynamics/soft_body/soft_body_accessors.rs
+@@ -43,6 +43,25 @@
+         self.particles[i].velocity
+     }
+ 
++    /// Express the next solved displacement and velocity in another moving frame.
++    /// The pose maps displacement from this particle's current point to an endpoint.
++    pub fn transport_particle(
++        &mut self,
++        i: usize,
++        frame: super::SoftMeshFrame,
++    ) -> bool {
++        let Some(p) = self.particles.get(i) else {
++            return false;
++        };
++        if p.inv_mass == 0.0 || !frame.is_valid() || self.uses_fem() {
++            return false;
++        }
++        self.transport.resize(self.particles.len(), None);
++        self.transport[i] = Some((p.position, frame));
++        self.modified = true;
++        true
++    }
++
+     /// The world-space velocities of every particle.
+     pub fn particle_velocities(&self) -> impl ExactSizeIterator<Item = Vector> + '_ {
+         self.particles.iter().map(|p| p.velocity)
+--- a/src/dynamics/soft_body/soft_body_builder/soft_body_build.rs
++++ b/src/dynamics/soft_body/soft_body_builder/soft_body_build.rs
+@@ -216,6 +216,7 @@
+             sleeping: false,
+             enabled: true,
+             positions_modified: false,
++            transport: Vec::new(),
+             attachments_modified: false,
+             edges,
+             #[cfg(feature = "dim3")]
+--- a/src/dynamics/soft_body/soft_body_set/soft_body_set_insert_remove.rs
++++ b/src/dynamics/soft_body/soft_body_set/soft_body_set_insert_remove.rs
+@@ -36,6 +36,7 @@
+             sleeping: false,
+             enabled: true,
+             positions_modified: false,
++            transport: Vec::new(),
+             attachments_modified: false,
+             edges: Vec::new(),
+             #[cfg(feature = "dim3")]
+--- a/src/dynamics/soft_body/soft_body_set/soft_body_set_proxies.rs
++++ b/src/dynamics/soft_body/soft_body_set/soft_body_set_proxies.rs
+@@ -218,6 +218,14 @@
+ ) -> SyncOutcome {
+     // The coming step's length: the margin and the impact substeps predict its travel.
+     let dt = params.dt;
++    for (p, transport) in sb.particles.iter_mut().zip(sb.transport.drain(..)) {
++        if let Some((start, frame)) = transport
++            && !inactive
++        {
++            p.position = frame.pose * (p.position - start);
++            p.velocity = frame.pose.rotation * p.velocity + frame.motion.velocity_at(p.position);
++        }
++    }
+     for mesh in sb.meshes_mut() {
+         if let Some(end) = mesh.next_frame.take() {
+             mesh.frame = Some(end);

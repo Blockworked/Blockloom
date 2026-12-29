@@ -3,6 +3,7 @@ mod curve;
 mod lining;
 mod motion;
 mod socket;
+mod witness;
 use super::*;
 use crate::doorways3::{Doorways3, short_spin};
 use bevy::platform::collections::HashSet;
@@ -13,6 +14,7 @@ use bevy_rapier3d::rapier::{
 };
 use rp::{RapierContextColliders as Shapes, RapierRigidBodySet as Bodies};
 use socket::Sockets;
+pub(crate) use witness::Witnesses;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -51,7 +53,6 @@ struct Sheet {
     sockets: Sockets,
     acceleration: Vec3,
     damping: f32,
-    transport: motion::Transport,
     margin: f32,
     faces: Vec<[u32; 3]>,
     ignored: HashSet<ColliderHandle>,
@@ -70,6 +71,7 @@ pub(crate) struct Slice {
 #[derive(Default)]
 pub(crate) struct Tick {
     sheets: Vec<Sheet>,
+    witnesses: Witnesses,
 }
 
 const LOST: &str = "Cloth binding changed: reset and rebind the surface";
@@ -131,13 +133,15 @@ impl Tick {
                 sockets,
                 acceleration: spec.wind.into(),
                 damping: spec.damping,
-                transport: motion::Transport::default(),
                 margin: spec.margin,
                 faces: b.faces.clone(),
             });
         }
         sheets.sort_by_key(|s| s.owner);
-        Ok(Self { sheets })
+        Ok(Self {
+            sheets,
+            witnesses: default(),
+        })
     }
 
     pub(crate) fn interval(&self, duration: f32) -> f32 {
@@ -164,9 +168,11 @@ impl Tick {
         let mut admission = Admission::default();
         let doors = world.resource::<Doorways3>();
         for sheet in &self.sheets {
-            let start: Vec<_> = bodies.soft_bodies[sheet.handle]
+            let mut start: Vec<_> = bodies.soft_bodies[sheet.handle]
                 .particle_positions()
                 .collect();
+            let observer = sheet.observer(&bodies.soft_bodies[sheet.handle], doors.elapsed);
+            observe(&mut start, observer, doors.elapsed);
             let bounds = Envelope::new(&start, &start, sheet.margin);
             admission.active.insert(sheet.collider);
             if let Some(route) = sheet.route {
@@ -174,7 +180,7 @@ impl Tick {
             }
             for (h, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let at = obstacle_pose(obstacle, bodies);
-                let at = side.map_or(at, |r| r.lift(doors.elapsed, at));
+                let at = relative(observer, side).map_or(at, |r| r.lift(doors.elapsed, at));
                 if bounds.overlaps(obstacle, at, at, 0.)
                     && matches!(
                         sheet.inspect(&start, &start, obstacle, at, at),
@@ -210,18 +216,17 @@ impl Tick {
     ) -> Result<Option<f32>> {
         let mut fraction = 1_f32;
         for sheet in &self.sheets {
-            let start: Vec<_> = bodies.soft_bodies[sheet.handle]
+            let mut start: Vec<_> = bodies.soft_bodies[sheet.handle]
                 .particle_positions()
                 .collect();
             let end = &solved.soft_bodies[sheet.handle];
-            let next: Vec<_> = end.particle_positions().collect();
+            let mut next: Vec<_> = end.particle_positions().collect();
             if !end.is_enabled()
                 || !next.iter().all(|p| p.is_finite())
                 || !end.particle_velocities().all(|v| v.is_finite())
             {
                 return Err(BAD_STATE);
             }
-            let bounds = Envelope::new(&start, &next, sheet.margin);
             if let Some(route) = sheet.route {
                 let binding = route.binding;
                 // A static isometry preserving acceleration changes no particle equation.
@@ -258,7 +263,12 @@ impl Tick {
                     aperture::Outcome::Refine(f) => fraction = fraction.min(f),
                 }
             }
+            let observer = sheet.observer(&bodies.soft_bodies[sheet.handle], doors.elapsed);
+            observe(&mut start, observer, doors.elapsed);
+            observe(&mut next, observer, doors.elapsed + f64::from(dt));
+            let bounds = Envelope::new(&start, &next, sheet.margin);
             for (_, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
+                let side = relative(observer, side);
                 let from = obstacle_pose(obstacle, bodies);
                 let to = obstacle_pose(obstacle, solved);
                 let pad =
@@ -286,7 +296,8 @@ impl Tick {
                 ) {
                     Outcome::Clear => {}
                     Outcome::Unsupported => return Err(UNSUPPORTED),
-                    _ if pad > curve::RESOLUTION => {
+                    // A real touch at the left endpoint has no earlier root to refine.
+                    Outcome::Hit(_) | Outcome::Refine(_) if pad > curve::RESOLUTION => {
                         fraction = fraction.min(0.9 * (curve::RESOLUTION / pad).sqrt());
                     }
                     Outcome::Hit(f) => {
@@ -341,7 +352,8 @@ impl Tick {
                             short_spin(from.rotation, to.rotation).length()
                                 * (bounds.center().length() + half.length())
                         };
-                        let travel = from.translation.distance(to.translation) + angular;
+                        // Keep path curvature in the travel budget even for an active row.
+                        let travel = from.translation.distance(to.translation) + angular + 2. * pad;
                         let step = 0.5 * half.min_element().max(sheet.margin);
                         if travel > step * 1.001 {
                             fraction = fraction.min(step / travel);
@@ -360,8 +372,10 @@ impl Tick {
         slice: Slice,
         start: &Bodies,
         bodies: &Bodies,
+        shapes: &Shapes,
         simulation: &rp::RapierContextSimulation,
     ) {
+        self.capture(slice.clock, start, bodies, shapes, simulation);
         for sheet in &mut self.sheets {
             let sb = &bodies.soft_bodies[sheet.handle];
             sheet.measure(
@@ -397,6 +411,7 @@ impl Tick {
             return;
         }
         *world.resource_mut::<Admission>() = Admission::default();
+        world.resource_mut::<Doorways3>().material = self.witnesses;
         let mut query = world.query::<&Bodies>();
         for sheet in self.sheets {
             sheet.sockets.publish(world);
@@ -417,6 +432,27 @@ impl Tick {
                     generation: sheet.generation,
                 }));
             }
+        }
+    }
+}
+
+fn observe(points: &mut [Vec3], observer: Option<portal::Route>, time: f64) {
+    if let Some(route) = observer {
+        let pose = route.frame(time).pose;
+        for point in points {
+            *point = pose * *point;
+        }
+    }
+}
+
+// Reversing the cast changes no collider or solver identity.
+fn relative(observer: Option<portal::Route>, side: Option<portal::Route>) -> Option<portal::Route> {
+    match (observer, side) {
+        (None, _) => side,
+        (Some(_), Some(_)) => None,
+        (Some(mut route), None) => {
+            route.binding.side = route.binding.side.other();
+            Some(route)
         }
     }
 }

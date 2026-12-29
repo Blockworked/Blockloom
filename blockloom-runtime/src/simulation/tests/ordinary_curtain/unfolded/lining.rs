@@ -64,6 +64,7 @@ fn check(hz: u32, at: Vec3, drive: Vec3) {
     let mut balance = 0_f32;
     let mut hits = [0.; 2];
     let mut first = None;
+    let mut heard = 0;
     let mut joined = 0;
     let mut measured = [Vec3::ZERO; 2];
     for tick in 0..hz / 5 {
@@ -113,6 +114,41 @@ fn check(hz: u32, at: Vec3, drive: Vec3) {
         }
         hits[0] += measurement(&linked).normal_impulse;
         hits[1] += measurement(&plain).normal_impulse;
+        let delivered = linked
+            .world_mut()
+            .non_send_mut::<Engine>()
+            .contacts
+            .deliver(u64::MAX);
+        for event in delivered {
+            use blockloom_core::physics::ContactPhase;
+            if event.phase == ContactPhase::Exit {
+                continue;
+            }
+            let a = event.seen_by("cloth").unwrap().payload.unwrap();
+            let b = event.seen_by("lining").unwrap().payload.unwrap();
+            assert!(!a.points.is_empty() && a.points.len() == b.points.len());
+            assert_eq!(a.other_frame_3d.is_some(), at.x > 0.);
+            let v = Vec3::from(a.relative_velocity);
+            let normal = Vec3::from(a.normal);
+            assert!(normal.length() > 0.99 && normal.is_finite());
+            assert!(normal.distance(-(inv * Vec3::from(b.normal))) < 1e-5);
+            assert!(v.distance(-(inv * Vec3::from(b.relative_velocity))) < 1e-5);
+            if heard == 0 {
+                assert!(matches!(event.phase, ContactPhase::Enter));
+                assert!(v.distance(Vec3::Z * SPEED_IN) < 1e-4, "relative {v}");
+                assert!(normal.dot(Vec3::NEG_Z) > 0.99, "normal {normal}");
+                let t = first.unwrap() + 1. / hz as f32;
+                let p = Vec3::from(a.points[0].point);
+                let q = Vec3::from(b.points[0].point);
+                assert!(
+                    q.distance(map.transform_point(p) + drive * t) < 1e-4,
+                    "{p} -> {q}, contact {t}"
+                );
+                assert!((p.z + 0.005).abs() < 1e-4);
+            }
+            assert!((a.impulse - measurement(&linked).normal_impulse).abs() < 1e-5);
+            heard += 1;
+        }
         let set = physical(&mut linked);
         assert_eq!(set.soft_bodies.len(), 2);
         let mut sums = [Vec3::ZERO; 2];
@@ -132,7 +168,7 @@ fn check(hz: u32, at: Vec3, drive: Vec3) {
     eprintln!(
         "lining {hz} Hz, at {at}, drift {drive}: peak {error} m, balance {balance} N s, impulses {hits:?}, {joined} ticks joined, first {first:?}"
     );
-    assert!(joined > 0);
+    assert!(joined > 0 && heard >= joined);
     assert!((first.unwrap() * SPEED_IN - (GAP - 0.01)).abs() < 0.0001);
     assert!(error < 0.001 && balance < 1e-4);
     assert!(hits[1] > 0.001 && (hits[0] - hits[1]).abs() < 0.02 * hits[1]);

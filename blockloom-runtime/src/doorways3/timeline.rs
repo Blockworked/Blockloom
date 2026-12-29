@@ -739,6 +739,9 @@ fn run(world: &mut World) {
         let mut simulation = ctx.single_mut(world).unwrap().0;
         let params = &mut simulation.integration_parameters;
         params.num_solver_iterations = 1;
+        // Adaptive island splits use lift speed, which changes with the observer.
+        // The event clock cuts the swept faces and resamples frames instead.
+        params.soft_bodies.max_extra_substeps = 0;
         params.num_internal_pgs_iterations = 32;
         params.num_internal_stabilization_iterations = 0;
         params.contact_recycling = false;
@@ -851,7 +854,6 @@ fn run(world: &mut World) {
         };
         world.resource_mut::<Doorways3>().segment_dt = Some(duration);
         world.run_schedule(Advance);
-        cloth.finish_trial(&mut ctx.single_mut(world).unwrap().3);
         world.resource_mut::<Doorways3>().segment_dt = None;
         if let Some(link) = link
             && !copies.is_empty()
@@ -938,7 +940,14 @@ fn run(world: &mut World) {
             world.resource_mut::<Doorways3>().contact_work += work;
         }
         let (simulation, _, _, set) = ctx.single(world).unwrap();
-        cloth.accepted(elapsed, slice, &start.bodies, set, simulation);
+        cloth.accepted(
+            elapsed,
+            slice,
+            &start.bodies,
+            set,
+            &start.colliders,
+            simulation,
+        );
         start.finish(world, &mut ctx, true);
         world.resource_scope(|world, mut doors: Mut<Doorways3>| {
             let (sim, shapes, joints, bodies) = ctx.single(world).unwrap();
@@ -999,8 +1008,13 @@ fn run(world: &mut World) {
                     )
                 };
                 if let (Some(a), Some(b)) = (source(pair.collider1), source(pair.collider2)) {
-                    *doors.impulses.entry((a.min(b), a.max(b))).or_default() +=
-                        pair.total_impulse_magnitude();
+                    let rows = pair.soft_contact_impulses();
+                    let impulse = if rows.is_empty() {
+                        pair.total_impulse_magnitude()
+                    } else {
+                        rows.iter().map(|r| r.normal_impulse).sum()
+                    };
+                    *doors.impulses.entry((a.min(b), a.max(b))).or_default() += impulse;
                 }
             }
             doors

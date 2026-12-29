@@ -1,7 +1,7 @@
 //! A finite change of coordinates for a mass integrated in the binding room.
 use super::{Doorway3, Side};
 use crate::tilemap::PortalMotion;
-use glam::{DQuat, DVec3, Vec3};
+use glam::{DQuat, DVec3, Quat, Vec3};
 
 #[derive(Debug, Clone, Copy)]
 struct Sample {
@@ -52,11 +52,14 @@ pub struct FrameStep3 {
     h: f64,
 }
 
-/// The force per unit mass and the change of velocity coordinates for a solver row.
+/// The physical force per unit mass and the map for a solved displacement.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameLoad3 {
     pub acceleration: Vec3,
-    offset: DVec3,
+    pub destination: Vec3,
+    pub rotation: Quat,
+    pub linear: Vec3,
+    pub angular: Vec3,
 }
 
 impl FrameStep3 {
@@ -70,27 +73,21 @@ impl FrameStep3 {
         }
     }
 
-    /// Express the room's semi-implicit drift in the lift, including both moving origins.
-    /// Take the difference in f64 before converting back to the backend precision.
-    pub fn load(self, p: Vec3, v: Vec3, external: Vec3, damping: f32) -> FrameLoad3 {
+    /// Solve at the starting pose. Map the entire displacement, including every
+    /// impulse, to the new basis before the solver refits its collision meshes.
+    pub fn load(self, p: Vec3, external: Vec3, damping: f32) -> FrameLoad3 {
         let (a, b, h) = (self.start, self.end, self.h);
-        let r = a.turn * (p.as_dvec3() - a.from);
-        let moving = a.turn * v.as_dvec3() + a.drift(r) + h * external.as_dvec3();
-        let chord = (b.from - a.from + b.turn.inverse() * (a.to - b.to + r + h * moving)
-            - (p.as_dvec3() - a.from))
-            / h;
+        let offset = a.turn * (p.as_dvec3() - a.from);
+        let drift = a.drift(offset);
+        let end_offset = a.to - b.to + offset + h * drift;
+        let into = b.turn.inverse();
+        let moving = drift / (1. + h * f64::from(damping));
         FrameLoad3 {
-            acceleration: ((chord - v.as_dvec3()) / h).as_vec3(),
-            offset: (moving - a.turn * chord) / (1. + h * f64::from(damping)),
+            acceleration: (a.turn.inverse() * external.as_dvec3()).as_vec3(),
+            destination: (b.from + into * end_offset).as_vec3(),
+            rotation: (into * a.turn).as_quat(),
+            linear: (into * (moving - b.drift(end_offset))).as_vec3(),
+            angular: (into * (-b.omega)).as_vec3(),
         }
-    }
-
-    /// Convert a solved secant to instantaneous velocity at its actual end witness.
-    /// Keep all impulses Rapier applied in the start basis, including damping.
-    pub fn velocity(self, load: FrameLoad3, point: Vec3, solved: Vec3) -> Vec3 {
-        let b = self.end;
-        let r = b.turn * (point.as_dvec3() - b.from);
-        let v = self.start.turn * solved.as_dvec3() + load.offset;
-        (b.turn.inverse() * (v - b.drift(r))).as_vec3()
     }
 }

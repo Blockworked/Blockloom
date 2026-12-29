@@ -91,6 +91,23 @@ with both ordinary and positional playback. Also run the runtime's
   for the first solve at that pose. Mapping the two world anchors again
   can lose micrometres of separation. Short event intervals would amplify
   this cancellation into a visible impulse error.
+  Patch 0009 allows two direct collision meshes on a single soft body to
+  observe the same material particles in different frames. The mapped mesh
+  supplies the transformed point, velocity and impulse axes to contact rows.
+  Patch 0010 applies the same map to particle attachments. Update the socket
+  frame when its rigid owner changes rooms, keeping the local anchor.
+  Patch 0011 advances the witness during internal impact substeps and
+  refits the meshes at the accepted end pose. Read the integrated impulses
+  on particles and their two-way attachments before the next solve.
+  Patch 0012 handles vertex-face and edge-edge contact between two such
+  meshes. The caller must admit exactly one pair of images.
+  Patch 0013 retains the material normal and signed separation for contact
+  events. The clock discards these records whenever it retries an interval.
+  Patch 0014 maps each free particle's solved displacement and velocity
+  into the end frame before refitting either mesh. This consumes the
+  map once. Resample it for each step, including a shorter retry.
+  Run the native `cloth` and `cloth_calibration` probes, then the runtime
+  `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
   locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate

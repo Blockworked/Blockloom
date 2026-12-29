@@ -15,7 +15,7 @@ use blockloom_core::physics::doorway::Side;
 use blockloom_core::project::Actor;
 pub(crate) use portal::Chart;
 use std::sync::Arc;
-pub(crate) use step::{Admission, Slice, Tick};
+pub(crate) use step::{Admission, Slice, Tick, Witnesses};
 
 #[derive(Component)]
 pub(crate) struct Surface {

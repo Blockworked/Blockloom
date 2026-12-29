@@ -955,6 +955,7 @@ pub fn apply_effects(
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
     charts: Query<&crate::cloth::Chart>,
+    sheets: Query<(), With<crate::cloth::Surface>>,
     doors: Option<Res<crate::doorways3::Doorways3>>,
     proxies: Query<&crate::doorways::DoorProxy>,
     mut messages: MessageReader<rp::CollisionEvent>,
@@ -992,9 +993,10 @@ pub fn track_contacts(
             owner,
             actor: actors.get(owner).ok().map(|id| id.0.as_str()),
             planned: planned_collider,
-            moving: bodies
-                .get(owner)
-                .is_ok_and(|(body, _)| !matches!(body, rp::RigidBody::Fixed)),
+            moving: sheets.contains(owner)
+                || bodies
+                    .get(owner)
+                    .is_ok_and(|(body, _)| !matches!(body, rp::RigidBody::Fixed)),
             disabled: disabled.contains(entity),
         })
     };
@@ -1030,8 +1032,27 @@ pub fn track_contacts(
         |e| disabled.contains(e),
     );
     let rapier = context.single().ok();
+    let material = |a: Entity, b: Entity| {
+        let d = doors.as_ref()?;
+        let mut hit = d.material.get(a, b)?;
+        let (a, b) = (source(a), source(b));
+        hit.impulse = d
+            .impulses
+            .get(&(a.min(b), a.max(b)))
+            .copied()
+            .unwrap_or_default();
+        Some(hit)
+    };
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
+        if let Some(hit) = pair
+            .collider1()
+            .zip(pair.collider2())
+            .and_then(|(a, b)| material(a, b))
+        {
+            *out = hit;
+            return;
+        }
         // Keep both allocations while refreshing the pair in its current room.
         let mut points = std::mem::take(&mut out.points);
         let old_frame = out.other_frame_3d.take();
@@ -1088,6 +1109,9 @@ pub fn track_contacts(
         }
     };
     let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
+        if let Some(hit) = material(a, b) {
+            return Some(hit);
+        }
         if let Some(hit) = doors.as_ref().and_then(|d| d.contacts.get(a, b)) {
             return Some(hit);
         }
@@ -1119,9 +1143,11 @@ pub fn track_contacts(
                 let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
                     continue;
                 };
-                let quiet = pair
-                    .manifolds()
-                    .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
+                let quiet = pair.raw.soft().is_none()
+                    && pair.raw.soft_contact_impulses().is_empty()
+                    && pair
+                        .manifolds()
+                        .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
                 each.pair(a, b, quiet, |out| read(&pair, out));
             }
         }
@@ -1137,9 +1163,10 @@ pub fn track_contacts(
             .as_ref()
             .and_then(|actor| engine.entities.get(actor))
             .is_some_and(|entity| {
-                bodies
-                    .get(*entity)
-                    .is_ok_and(|(_, sleeping)| !sleeping.is_some_and(|s| s.sleeping))
+                sheets.contains(*entity)
+                    || bodies
+                        .get(*entity)
+                        .is_ok_and(|(_, sleeping)| !sleeping.is_some_and(|s| s.sleeping))
             })
     };
     crate::contacts::track(&mut engine, &seen, who, payload, refresh, awake);

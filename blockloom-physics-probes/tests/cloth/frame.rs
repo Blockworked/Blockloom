@@ -354,3 +354,96 @@ fn translating_gauge_changes_neither_the_impulse_nor_the_sheet() {
     eprintln!("translating gauge {ja} vs {jb} N s, peak {peak} m");
     assert!(ja > 0.01 && (ja - jb).abs() < 0.02 * ja && peak < 0.001);
 }
+
+// The view turns while the laboratory and its unforced sheet stay inertial.
+#[test]
+fn turning_observer_preserves_an_off_center_impact_and_the_refitted_mesh() {
+    let origin = Vector::new(-3., 2., 4.);
+    let omega = Vector::new(0.24, -0.37, 0.33);
+    let initial = Rotation::from_scaled_axis(Vector::new(0.41, -0.54, 0.21));
+    let h = 1. / 120.;
+    let at = |i: usize| SoftMeshFrame {
+        pose: Pose::from_parts(
+            origin,
+            Rotation::from_scaled_axis(omega * (h * i as f32)) * initial,
+        ),
+        motion: MappedMotion {
+            origin,
+            angular: omega,
+            linear: Vector::ZERO,
+        },
+    };
+    let (mut control, mut turn) = (Scene::new(None), Scene::new(Some(at(0).pose)));
+    for scene in [&mut control, &mut turn] {
+        let params = &mut scene.w.integration_parameters;
+        params.dt = h;
+        params.num_solver_iterations = 1;
+        params.soft_bodies.max_extra_substeps = 0;
+        params.num_internal_pgs_iterations = 32;
+        params.num_internal_stabilization_iterations = 0;
+        params.contact_recycling = false;
+    }
+    let s = &mut turn.w.soft_bodies[turn.handle];
+    for k in 0..s.num_particles() {
+        let x = initial * s.particle_position(k);
+        s.set_particle_velocity(k, initial.inverse() * (-omega.cross(x)));
+    }
+    let (mut error, mut balance, mut impulse, mut ordinary) = (0_f32, 0_f32, 0_f32, 0_f32);
+    for i in 0..40 {
+        let (a, b) = (at(i), at(i + 1));
+        let into = b.pose.rotation.inverse();
+        let s = &mut turn.w.soft_bodies[turn.handle];
+        let revision = s.topology_version();
+        assert!(s.set_mesh_frame(turn.active, Some(a)));
+        assert!(s.set_next_mesh_frame(turn.active, b));
+        for k in 0..s.num_particles() {
+            let r = a.pose.rotation * s.particle_position(k);
+            let delta = h * omega.cross(r);
+            let target = into * (r + delta);
+            assert!(s.transport_particle(
+                k,
+                SoftMeshFrame {
+                    pose: Pose::from_parts(target, into * a.pose.rotation),
+                    motion: MappedMotion {
+                        origin: target,
+                        linear: into * (-omega.cross(delta)),
+                        angular: into * (-omega),
+                    }
+                }
+            ));
+        }
+        ordinary += control.step();
+        turn.w.step();
+        impulse += turn
+            .w
+            .contact_pair(turn.ball, turn.active)
+            .map_or(0., |p| p.total_impulse_magnitude());
+        let s = &turn.w.soft_bodies[turn.handle];
+        assert_eq!(s.topology_version(), revision);
+        let mesh = s.mesh_of(turn.active).unwrap();
+        let co = &turn.w.colliders[turn.active];
+        let vertices = co.shape().as_trimesh().unwrap().vertices();
+        let body = &turn.w.bodies[turn.rigid];
+        let mut total = body.mass() * body.linvel();
+        for (k, p) in control.w.soft_bodies[control.handle]
+            .particles()
+            .iter()
+            .enumerate()
+        {
+            let point = mesh.vertex(s, k);
+            assert!(point.distance(*co.position() * vertices[k]) < 1e-5);
+            error = error.max(point.distance(origin + initial * p.position()));
+            total += p.mass() * mesh.vertex_velocity(s, k);
+        }
+        balance = balance.max(total.distance(0.18 * (initial * Scene::velocity())));
+    }
+    eprintln!(
+        "turning observer, impact {impulse} vs {ordinary} N s, peak {error} m, balance {balance} N s"
+    );
+    assert!(
+        error < 0.001
+            && balance < 0.0001
+            && ordinary > 0.01
+            && (impulse - ordinary).abs() < 0.02 * ordinary
+    );
+}
