@@ -1,4 +1,5 @@
 //! Pin targets, contact admission and particle samples share the rigid event clock.
+mod socket;
 use super::*;
 use crate::doorways3::Doorways3;
 use bevy::platform::collections::HashSet;
@@ -8,6 +9,7 @@ use bevy_rapier3d::rapier::{
     math::Pose,
 };
 use rp::{RapierContextColliders as Shapes, RapierRigidBodySet as Bodies};
+use socket::Sockets;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -40,12 +42,21 @@ struct Sheet {
     report: Measurement,
     revision: u64,
     start: Vec<Vec3>,
-    pins: Vec<(usize, Vec3)>,
+    sockets: Sockets,
     acceleration: Vec3,
     margin: f32,
     faces: Vec<[u32; 3]>,
     ignored: HashSet<ColliderHandle>,
     initial: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Slice {
+    pub start: f64,
+    pub clock: f64,
+    pub duration: f32,
+    pub fraction: f32,
+    pub gravity: Vec3,
 }
 
 #[derive(Default)]
@@ -82,20 +93,7 @@ impl Tick {
             {
                 return Err(LOST);
             }
-            let target = match b.target {
-                Some(t) => *world.get::<Transform>(t).ok_or(LOST)?,
-                None => Transform::IDENTITY,
-            };
-            let mut pins = Vec::new();
-            if !b.dynamic {
-                for &(i, local) in &b.anchors {
-                    let point = target.transform_point(local);
-                    if !point.is_finite() {
-                        return Err(BAD_STATE);
-                    }
-                    pins.push((i as usize, point));
-                }
-            }
+            let sockets = Sockets::begin(world, entity, b, bodies, sb)?;
             let collider = sb.meshes().next().ok_or(LOST)?.collider();
             let mut ignored = HashSet::new();
             let layers = world.resource::<crate::physics_install::PhysicsLayers>();
@@ -122,7 +120,7 @@ impl Tick {
                 report: Measurement::default(),
                 revision: b.revision,
                 start: sb.particle_positions().collect(),
-                pins,
+                sockets,
                 acceleration: spec.wind.into(),
                 margin: spec.margin,
                 faces: b.faces.clone(),
@@ -140,17 +138,17 @@ impl Tick {
         }
     }
 
-    pub(crate) fn drive(&self, bodies: &mut Bodies, fraction: f32, clock: f64, gravity: Vec3) {
+    pub(crate) fn drive(&self, bodies: &mut Bodies, slice: Slice) -> Result<()> {
+        let Slice { clock, gravity, .. } = slice;
         for sheet in &self.sheets {
+            sheet.sockets(bodies, slice)?;
             let sb = &mut bodies.soft_bodies[sheet.handle];
-            for &(i, end) in &sheet.pins {
-                sb.set_particle_kinematic_target(i, sheet.start[i].lerp(end, fraction));
-            }
             sb.reset_forces(false);
             if let Some(route) = sheet.route {
                 let frame = route.frame(clock);
-                let ok = sb.set_mesh_frame(route.image, Some(frame));
-                debug_assert!(ok);
+                if !sb.set_mesh_frame(route.image, Some(frame)) {
+                    return Err(LOST);
+                }
                 let link = route.binding;
                 let lip = link.rest.sample(link.motion, clock).door.openings[link.side as usize];
                 let other =
@@ -172,6 +170,7 @@ impl Tick {
                 }
             }
         }
+        Ok(())
     }
 
     // Hold out speculative hits. The solved free path decides when a separated pair enters.
@@ -311,7 +310,7 @@ impl Tick {
                             .parent()
                             .is_none_or(|h| !bodies.bodies[h].is_dynamic())
                             && sweep::blocked(
-                                &sheet.pins,
+                                sheet.sockets.prescribed(),
                                 &start,
                                 &next,
                                 margin,
@@ -363,7 +362,7 @@ impl Tick {
                 }
             }
             for pin in sb.particle_attachments() {
-                report.anchor_impulse += pin.impulse();
+                report.anchor_impulse += pin.particle_impulse();
             }
             for edge in sb.edges() {
                 let [a, b] = edge.vertices.map(|i| &sb.particles()[i as usize]);
@@ -391,6 +390,7 @@ impl Tick {
         *world.resource_mut::<Admission>() = Admission::default();
         let mut query = world.query::<&Bodies>();
         for sheet in self.sheets {
+            sheet.sockets.publish(world);
             world.entity_mut(sheet.owner).insert(sheet.report);
             let current = query.single(world).unwrap().soft_bodies[sheet.handle]
                 .particle_positions()

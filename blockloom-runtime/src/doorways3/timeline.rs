@@ -831,12 +831,18 @@ fn run(world: &mut World) {
                 copy.drive(&start, bodies, sample, duration);
             }
         }
-        cloth.drive(
-            &mut ctx.single_mut(world).unwrap().3,
-            ((elapsed + duration) / dt).min(1.),
+        let slice = crate::cloth::Slice {
+            start: tick_start,
             clock,
+            duration,
+            fraction: ((elapsed + duration) / dt).min(1.),
             gravity,
-        );
+        };
+        if let Err(error) = cloth.drive(&mut ctx.single_mut(world).unwrap().3, slice) {
+            start.finish(world, &mut ctx, false);
+            reason = error;
+            break;
+        }
         *world.resource_mut::<TimestepMode>() = TimestepMode::Fixed {
             dt: duration,
             substeps: 1,
@@ -980,6 +986,9 @@ fn run(world: &mut World) {
             {
                 let source = |h| {
                     let entity = shapes.collider_entity(h)?;
+                    if let Some(chart) = world.get::<crate::cloth::Chart>(entity) {
+                        return Some(chart.root);
+                    }
                     Some(
                         world
                             .get::<DoorProxy>(entity)
@@ -1019,6 +1028,7 @@ fn run(world: &mut World) {
                 dt,
                 &mut targets,
             );
+            cloth.handoff(transfer.entity, transfer.side);
         }
         elapsed += duration;
         let mut doors = world.resource_mut::<Doorways3>();

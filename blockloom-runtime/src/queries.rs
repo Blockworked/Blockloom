@@ -323,7 +323,7 @@ pub mod d3 {
                 |entity: Entity, raw: &bevy_rapier3d::rapier::geometry::Collider| -> bool {
                     if let Some(doors) = doors
                         && let Ok(chart) = world.charts.get(entity)
-                        && doors.behind_chart(origin, chart.0)
+                        && doors.behind_chart(origin, chart.side)
                     {
                         return false;
                     }

@@ -28,7 +28,10 @@ pub(super) struct Route {
 }
 
 #[derive(Component)]
-pub(crate) struct Chart(pub Side);
+pub(crate) struct Chart {
+    pub side: Side,
+    pub root: Entity,
+}
 
 impl Binding {
     pub fn new(
@@ -50,13 +53,16 @@ impl Binding {
         let image = commands
             .spawn((
                 SheetOf(root),
-                Chart(side.other()),
+                Chart {
+                    side: side.other(),
+                    root,
+                },
                 Transform::default(),
                 mesh,
                 rp::DeformableCollider::new(root, SoftMeshBinding::direct((0..count).collect())),
             ))
             .id();
-        commands.entity(root).insert(Chart(side));
+        commands.entity(root).insert(Chart { side, root });
         let (rest, motion) = doors
             .motion()
             .map_or((door, None), |(rest, motion)| (rest, Some(motion)));

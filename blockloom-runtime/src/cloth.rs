@@ -15,7 +15,7 @@ use blockloom_core::physics::doorway::Side;
 use blockloom_core::project::Actor;
 pub(crate) use portal::Chart;
 use std::sync::Arc;
-pub(crate) use step::{Admission, Tick};
+pub(crate) use step::{Admission, Slice, Tick};
 
 #[derive(Component)]
 pub(crate) struct Surface {
@@ -102,6 +102,7 @@ pub(crate) struct Body {
     portal: Option<portal::Binding>,
     owner: Entity,
     target: Option<Entity>,
+    target_side: Option<Side>,
     anchors: Vec<(u32, Vec3)>,
     dynamic: bool,
     revision: u64,
@@ -227,14 +228,19 @@ pub(crate) fn bind(
             );
             continue;
         }
-        let local = engine
-            .actor(&spec.target)
-            .map(|a| crate::world::transform_for(a).compute_affine().inverse());
+        let start = doors.continuous(surface.start.translation);
+        let socket = engine.actor(&spec.target).map(crate::world::transform_for);
+        let target_side =
+            socket.and_then(|t| doors.continuous(t.translation).map(|(_, side)| side));
+        let map = start
+            .and_then(|(door, side)| (target_side == Some(side.other())).then(|| door.map(side)));
+        let local = socket.map(|t| t.compute_affine().inverse());
         let anchors = spec
             .pins
             .iter()
             .map(|&i| {
                 let p = surface.start.transform_point(spec.rest(i).into());
+                let p = map.map_or(p, |m| crate::doorways3::map_point(m, p));
                 (i, local.map_or(p, |m| m.transform_point3(p)))
             })
             .collect();
@@ -264,18 +270,16 @@ pub(crate) fn bind(
                 collider(),
             ))
             .id();
-        let portal = doors
-            .continuous(surface.start.translation)
-            .map(|(door, side)| {
-                let binding =
-                    portal::Binding::new(&mut commands, &doors, root, &surface, side, door);
-                commands.entity(binding.image).insert(collider());
-                binding
-            });
+        let portal = start.map(|(door, side)| {
+            let binding = portal::Binding::new(&mut commands, &doors, root, &surface, side, door);
+            commands.entity(binding.image).insert(collider());
+            binding
+        });
         let mut entity = commands.entity(root);
         entity.insert(Body {
             owner,
             target,
+            target_side,
             anchors,
             dynamic,
             portal,

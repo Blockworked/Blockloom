@@ -23,13 +23,15 @@ fn move_ball(target: Res<Target>, engine: NonSend<Engine>, mut poses: Query<&mut
     poses.get_mut(engine.entities["ball"]).unwrap().translation = target.0;
 }
 
-fn scene(
+mod pins;
+mod press;
+
+fn rooms(
     recipe: &DeformableSurface,
     hz: u32,
     gravity: f32,
     yaw: Option<f32>,
-    start: Vec3,
-) -> (App, Transform) {
+) -> (Project, Transform) {
     let mut project = one(recipe.clone());
     project.world.fixed_rate = hz as f32;
     project.world.gravity = [0., gravity, 0.];
@@ -71,6 +73,17 @@ fn scene(
         Transform::from_translation(VAULT)
             .with_rotation(Quat::from_rotation_y((angle - 90.).to_radians()))
     });
+    (project, map)
+}
+
+fn scene(
+    recipe: &DeformableSurface,
+    hz: u32,
+    gravity: f32,
+    yaw: Option<f32>,
+    start: Vec3,
+) -> (App, Transform) {
+    let (mut project, map) = rooms(recipe, hz, gravity, yaw);
     let initial = map.transform_point(start);
     let mut probe = ball("ball", initial, RADIUS, MASS);
     let free = recipe.pins.is_empty();

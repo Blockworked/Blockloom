@@ -389,6 +389,15 @@ impl Doorways3 {
         None
     }
 
+    pub(crate) fn cloth_frame(
+        &self,
+        chart: &crate::cloth::Chart,
+        entity: Entity,
+    ) -> Option<Frame3> {
+        let pair = self.pair()?;
+        (entity != chart.root).then(|| pair.door.map(chart.side))
+    }
+
     pub fn source_frame(&self, proxy: &DoorProxy) -> Frame3 {
         self.rooms.links[proxy.link].door.map(proxy.region)
     }

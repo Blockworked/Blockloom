@@ -954,6 +954,7 @@ pub fn apply_effects(
 /// tracker, which makes the tick's events for the next one to hear.
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
+    charts: Query<&crate::cloth::Chart>,
     doors: Option<Res<crate::doorways3::Doorways3>>,
     proxies: Query<&crate::doorways::DoorProxy>,
     mut messages: MessageReader<rp::CollisionEvent>,
@@ -975,6 +976,7 @@ pub fn track_contacts(
             .get(entity)
             .ok()
             .map(|p| p.source)
+            .or_else(|| charts.get(entity).ok().map(|chart| chart.root))
             .or_else(|| doors.as_ref()?.retired.get(&entity).copied())
             .unwrap_or(entity)
     };
@@ -1065,17 +1067,22 @@ pub fn track_contacts(
             {
                 out.impulse = total;
             }
-            let mapped = |proxy| {
-                let map = doors.source_frame(proxy);
-                let mut frame = old_frame.unwrap_or_else(|| Box::new(map));
+            let mut old_frame = old_frame;
+            let mut mapped = |entity| {
+                let map = proxies
+                    .get(entity)
+                    .ok()
+                    .map(|p| doors.source_frame(p))
+                    .or_else(|| doors.cloth_frame(charts.get(entity).ok()?, entity))?;
+                let mut frame = old_frame.take().unwrap_or_else(|| Box::new(map));
                 *frame = map;
                 Some(frame)
             };
-            if let Some(proxy) = pair.collider2().and_then(|e| proxies.get(e).ok()) {
-                out.other_frame_3d = mapped(proxy);
-            } else if let Some(proxy) = pair.collider1().and_then(|e| proxies.get(e).ok()) {
+            if let Some(frame) = pair.collider2().and_then(&mut mapped) {
+                out.other_frame_3d = Some(frame);
+            } else if let Some(frame) = pair.collider1().and_then(mapped) {
                 out.reverse();
-                out.other_frame_3d = mapped(proxy);
+                out.other_frame_3d = Some(frame);
                 out.reverse();
             }
         }
