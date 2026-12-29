@@ -324,3 +324,31 @@ The local-position reporters (`my local x position`, `<actor>'s local x
 position`, and the matching script reads) answer that frame live: the
 parent's world transform inverted onto the child's world position, or the
 world position itself for an actor hanging off nothing.
+
+## Optional simulation graph
+
+A project can store one decorative simulation. In an index or a single-file
+export, `systems` then holds `scripts` and `simulation` so a list-only reader
+cannot open and strip the graph. Without a graph it stays a list or absent.
+The editor and runtime exchange the two fields separately. The header diff carries the entire
+graph through undo, partial save, the editor stream and runtime reload.
+The graph travels with the project and uses no external shader files.
+Game pack 7 carries the same typed source and its executable digest.
+Build and pack opening compile it and compare the digest. Generated code
+and live buffer contents are never deserialized as executable input.
+
+Graph version 1 uses stable positive node IDs. Each node defines one
+immutable version of a densely packed array of 32-bit words. The order
+of IDs in an input list is the binding order. A Delay defines the previous
+version from its initializer or the preceding accepted step. Its one input
+specifies what to retain for the next step. Every other edge orders the
+producer before its consumer. IDs break scheduling ties. The compiler
+checks the entire graph, including connections to Delay, before building
+initial data or generating one checked WGSL file per operation.
+
+The revision digest covers the profile, output, policies, ordered
+operations, inputs and generated kernels. Moving a node leaves the
+executable unchanged. Positions still belong to the saved document.
+The editor submits both the original and proposed graph. The backend
+compiles the proposal and compares the original, project path and scene
+under the edit lock before adding a single undo step.

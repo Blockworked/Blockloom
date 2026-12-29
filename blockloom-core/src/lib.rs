@@ -112,6 +112,7 @@ pub mod sense;
 pub mod settings;
 pub mod settle;
 pub mod shader_lib;
+pub mod simulation;
 pub mod skeleton;
 pub mod sky;
 pub mod sound;

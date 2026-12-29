@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 6;
+pub const PACK_VERSION: u32 = 7;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -43,6 +43,9 @@ const PACK_MULTIPLAYER: u32 = 5;
 
 /// A pack with a living world, which older players would leave standing still.
 const PACK_LIVING: u32 = 6;
+
+/// The player compiles the embedded graph from its typed source.
+const PACK_SIMULATION: u32 = 7;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -86,6 +89,8 @@ pub struct GamePack {
     pub plugins: Vec<PackedPlugin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiplayer_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation_revision: Option<String>,
 }
 
 fn yes() -> bool {
@@ -122,6 +127,14 @@ impl GamePack {
         if project.workbench.is_enabled() || project_has_encounter_zones(&project) {
             pack = pack.max(PACK_WORKBENCH);
         }
+        let simulation_revision = project
+            .simulation
+            .as_ref()
+            .and_then(|graph| graph.compile().ok())
+            .map(|plan| plan.revision.clone());
+        if project.simulation.is_some() {
+            pack = pack.max(PACK_SIMULATION);
+        }
         if project.living.enabled {
             pack = pack.max(PACK_LIVING);
         }
@@ -132,6 +145,7 @@ impl GamePack {
             hdr: true,
             plugins: Vec::new(),
             multiplayer_content: None,
+            simulation_revision,
         }
     }
 
@@ -201,6 +215,8 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        pack.check_simulation()
+            .map_err(|e| format!("{origin}: {e}"))?;
         // Later packs may be games for one player.
         if pack.pack == PACK_MULTIPLAYER
             || pack.pack > PACK_MULTIPLAYER
@@ -221,7 +237,25 @@ impl GamePack {
         Ok(pack)
     }
 
+    fn check_simulation(&self) -> Result<(), String> {
+        let Some(graph) = &self.project.simulation else {
+            if self.pack == PACK_SIMULATION || self.simulation_revision.is_some() {
+                return Err("Missing simulation: rebuild the game".into());
+            }
+            return Ok(());
+        };
+        let plan = graph.compile()?;
+        if self.pack < PACK_SIMULATION || self.simulation_revision.as_ref() != Some(&plan.revision)
+        {
+            return Err(
+                "Simulation revision mismatch: rebuild the game and player together".into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn write(&self, path: &Path) -> Result<(), String> {
+        self.check_simulation()?;
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
     }

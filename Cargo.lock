@@ -2913,6 +2913,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-plugin-api",
+ "blockloom-plugin-gpu",
  "blockloom-schema-derive",
  "blockstitch-core",
  "crc32fast",
