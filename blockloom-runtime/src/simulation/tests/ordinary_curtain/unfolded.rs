@@ -27,6 +27,7 @@ mod lining;
 mod moving;
 mod pins;
 mod press;
+mod zones;
 
 fn rooms(
     recipe: &DeformableSurface,

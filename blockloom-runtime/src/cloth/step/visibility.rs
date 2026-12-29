@@ -3,6 +3,72 @@ use super::*;
 use blockloom_core::physics::{doorway::PLANE_EPSILON, doorway3::Opening3};
 
 impl Admission {
+    // Sensors do not generate solver rows. Test the visible triangles before
+    // letting Rapier report an overlap with the complete material mesh.
+    pub(crate) fn sensor(
+        &self,
+        doors: &Doorways3,
+        ctx: &rp::PairFilterContextView,
+    ) -> Option<bool> {
+        use bevy_rapier3d::rapier::parry::{query::intersection_test, shape::Triangle};
+        if self.openings.is_empty() {
+            return None;
+        }
+        let raw = ctx.raw;
+        let (a, b) = (raw.collider1, raw.collider2);
+        let (surface, sensor, &(side, lip)) = [(a, b), (b, a)].into_iter().find_map(|(h, t)| {
+            self.openings
+                .get(&h)
+                .map(|entry| (&raw.colliders[h], &raw.colliders[t], entry))
+        })?;
+        let origin = sensor
+            .parent()
+            .map_or(sensor.translation(), |h| raw.bodies[h].translation());
+        if doors.continuous(origin).is_none_or(|(_, s)| s != side)
+            || (lip.depth(origin.to_array().into()) > PLANE_EPSILON
+                && lip.overlaps(origin.to_array().into(), default()))
+        {
+            return Some(false);
+        }
+        let area = sensor.compute_aabb();
+        let centre = area.center().to_array().into();
+        let half = area.half_extents().to_array().into();
+        if lip.depth(centre) + lip.normal.abs().dot(half) <= PLANE_EPSILON
+            || lip.overlaps(centre, -half)
+        {
+            return Some(true);
+        }
+        let mesh = surface.shape().as_trimesh().expect("direct cloth mesh");
+        let positions = mesh
+            .vertices()
+            .iter()
+            .map(|&p| *surface.position() * p)
+            .collect::<Vec<_>>();
+        let window = Window {
+            lip,
+            linear: 0.,
+            turn: 0.,
+        };
+        let view = Window::trim(
+            Some(window),
+            false,
+            &positions,
+            &positions,
+            mesh.indices(),
+            0.,
+        );
+        Some(view.faces.iter().any(|face| {
+            let [a, b, c] = face.map(|i| view.start[i as usize]);
+            intersection_test(
+                sensor.position(),
+                sensor.shape(),
+                &Pose::IDENTITY,
+                &Triangle::new(a, b, c),
+            )
+            .is_ok_and(|hit| hit.intersecting)
+        }))
+    }
+
     pub(crate) fn clip(&self, ctx: &mut rp::ContactModificationContextView) -> bool {
         if self.openings.is_empty() {
             return false;
@@ -10,7 +76,7 @@ impl Admission {
         let raw = &mut *ctx.raw;
         let Some((h, lip)) = [raw.collider1, raw.collider2]
             .into_iter()
-            .find_map(|h| self.openings.get(&h).map(|lip| (h, lip)))
+            .find_map(|h| self.openings.get(&h).map(|(_, lip)| (h, lip)))
         else {
             return false;
         };

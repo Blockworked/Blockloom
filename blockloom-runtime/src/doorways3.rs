@@ -428,6 +428,9 @@ impl Doorways3 {
 
     // A local sensor behind the open face must not see the part in the other room.
     pub fn local_intersection(&self, ctx: &rp::PairFilterContextView) -> bool {
+        if let Some(visible) = self.admission.sensor(self, ctx) {
+            return visible;
+        }
         let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
         let Some((link, side)) = span(ctx.rigid_body1()).or_else(|| span(ctx.rigid_body2())) else {
             return true;

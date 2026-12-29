@@ -25,7 +25,7 @@ pub(crate) struct Admission {
     active: HashSet<ColliderHandle>,
     openings: bevy::platform::collections::HashMap<
         ColliderHandle,
-        blockloom_core::physics::doorway3::Opening3,
+        (Side, blockloom_core::physics::doorway3::Opening3),
     >,
     touching: HashSet<(ColliderHandle, ColliderHandle)>,
 }
@@ -197,10 +197,10 @@ impl Tick {
                 let lips = p.rest.sample(p.motion, doors.elapsed).door.openings;
                 admission
                     .openings
-                    .insert(sheet.collider, lips[p.side as usize]);
+                    .insert(sheet.collider, (p.side, lips[p.side as usize]));
                 admission
                     .openings
-                    .insert(route.image, lips[p.side.other() as usize]);
+                    .insert(route.image, (p.side.other(), lips[p.side.other() as usize]));
             }
             for (h, obstacle, side) in sheet.obstacles(doors, bodies, shapes) {
                 let at = obstacle_pose(obstacle, bodies);

@@ -215,9 +215,15 @@ fn scan(
         }
         let mut crossing = None;
         let mut travel = from.translation.distance(to.translation) + mouth_travel;
+        // A trigger-only body still has an owner. Extra sensors on a solid
+        // body must not enlarge the hull that admits or blocks its crossing.
+        let has_solid = body.colliders().iter().any(|&c| {
+            let shape = &start.colliders.colliders[c];
+            shape.is_enabled() && !shape.is_sensor()
+        });
         for &c in body.colliders() {
             let shape = &start.colliders.colliders[c];
-            if shape.is_sensor() || !shape.is_enabled() {
+            if !shape.is_enabled() || (shape.is_sensor() && has_solid) {
                 continue;
             }
             let local = shape.position_wrt_parent().copied().unwrap_or_default();
