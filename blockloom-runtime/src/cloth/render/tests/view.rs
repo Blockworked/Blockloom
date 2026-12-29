@@ -5,7 +5,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
 
-fn capture(app: &mut App, target: &Handle<Image>, name: &str) -> image::RgbImage {
+pub(super) fn capture(app: &mut App, target: &Handle<Image>, name: &str) -> image::RgbImage {
     for _ in 0..5 {
         app.update();
     }
@@ -37,7 +37,7 @@ fn blue([r, g, b]: [u8; 3]) -> bool {
     b > r.saturating_add(35) && g > r.saturating_add(12)
 }
 
-fn coverage(view: &image::RgbImage) -> [usize; 2] {
+pub(super) fn coverage(view: &image::RgbImage) -> [usize; 2] {
     let mut counts = [0; 2];
     for (x, _, p) in view.enumerate_pixels() {
         if blue(p.0) {
@@ -47,15 +47,68 @@ fn coverage(view: &image::RgbImage) -> [usize; 2] {
     counts
 }
 
-fn eye(sign: f32) -> Transform {
+pub(super) fn eye(sign: f32) -> Transform {
     Transform::from_xyz(0., 0., 2.4 * sign).looking_at(Vec3::ZERO, Vec3::Y)
 }
-fn sun(sign: f32) -> Transform {
+pub(super) fn sun(sign: f32) -> Transform {
     Transform::from_xyz(-1.7, 2.7, 2.7 * sign).looking_at(Vec3::ZERO, Vec3::Y)
 }
 
+pub(super) fn check_fragments(
+    whole: &image::RgbImage,
+    near: &image::RgbImage,
+    far: &image::RgbImage,
+) -> [usize; 2] {
+    let mut errors = [0usize; 2];
+    for (x, y, p) in whole.enumerate_pixels() {
+        let a = near.get_pixel(x, y).0;
+        let b = far.get_pixel(x, y).0;
+        if usize::from(blue(a)) + usize::from(blue(b)) != usize::from(blue(p.0)) {
+            errors[0] += 1;
+        } else if blue(p.0) && p.0[2].abs_diff(if blue(a) { a[2] } else { b[2] }) > 8 {
+            errors[1] += 1;
+        }
+    }
+    assert!(
+        errors[0] < 64 && errors[1] < 300,
+        "silhouette and dye errors {errors:?}"
+    );
+    errors
+}
+
+pub(super) fn check_window(
+    app: &mut App,
+    reference: &image::RgbImage,
+    joined: &image::RgbImage,
+) -> [usize; 2] {
+    use crate::doorways3::camera::DoorPanel;
+    let world = app.world_mut();
+    let mut windows = world.query_filtered::<Entity, With<DoorPanel>>();
+    assert_eq!(windows.iter(world).count(), 1);
+    let mut difference = 0;
+    let mut interior = 0;
+    for (x, y, p) in reference.enumerate_pixels() {
+        if blue(p.0) == blue(joined.get_pixel(x, y).0) {
+            continue;
+        }
+        difference += 1;
+        if (x.saturating_sub(2)..=(x + 2).min(639)).all(|u| {
+            (y.saturating_sub(2)..=(y + 2).min(359))
+                .all(|v| blue(reference.get_pixel(u, v).0) == blue(p.0))
+        }) {
+            interior += 1;
+        }
+    }
+    let count = reference.pixels().filter(|p| blue(p.0)).count();
+    assert!(
+        count > 12_000 && difference < count / 20 && interior < 32,
+        "window full {count}, changed {difference}, inside {interior}"
+    );
+    [difference, interior]
+}
+
 fn rig(rooms: bool) -> (App, Handle<Image>, Entity, Entity) {
-    let mut app = crate::plugin_arrays::tests::offscreen(|app| {
+    with_world(|app| {
         if rooms {
             crate::doorways3::camera::register(app);
         }
@@ -63,7 +116,14 @@ fn rig(rooms: bool) -> (App, Handle<Image>, Entity, Entity) {
         let mut engine = Engine::new(rx, Mode::ThreeD);
         engine.running = true;
         engine.paused = true;
-        app.insert_engine(engine).add_systems(
+        app.insert_engine(engine);
+    })
+}
+
+pub(super) fn with_world(setup: impl FnOnce(&mut App)) -> (App, Handle<Image>, Entity, Entity) {
+    let mut app = crate::plugin_arrays::tests::offscreen(|app| {
+        setup(app);
+        app.add_systems(
             PostUpdate,
             draw.after(bevy::transform::TransformSystems::Propagate)
                 .after(VisibilitySystems::VisibilityPropagate)
@@ -182,10 +242,7 @@ fn paired_canvas_front_back_fold_and_shadow() {
 #[test]
 #[ignore = "needs a graphics adapter"]
 fn portal_canvas_matches_an_unfolded_sheet_in_both_rooms_and_both_windows() {
-    use crate::doorways3::{
-        as_pose,
-        camera::{DoorPanel, world_layers},
-    };
+    use crate::doorways3::{as_pose, camera::world_layers};
     use crate::world::WorldCamera;
     use bevy::light::NotShadowCaster;
     use blockloom_core::physics::doorway::Side;
@@ -225,20 +282,7 @@ fn portal_canvas_matches_an_unfolded_sheet_in_both_rooms_and_both_windows() {
     app.world_mut().entity_mut(camera).insert(at(1, eye(1.)));
     app.world_mut().entity_mut(light).insert(at(1, sun(1.)));
     let far = capture(&mut app, &target, "chart-b");
-    let mut errors = [0; 2];
-    for (x, y, p) in whole.enumerate_pixels() {
-        let a = near.get_pixel(x, y).0;
-        let b = far.get_pixel(x, y).0;
-        if usize::from(blue(a)) + usize::from(blue(b)) != usize::from(blue(p.0)) {
-            errors[0] += 1;
-        } else if blue(p.0) && p.0[2].abs_diff(if blue(a) { a[2] } else { b[2] }) > 8 {
-            errors[1] += 1;
-        }
-    }
-    assert!(
-        errors[0] < 64 && errors[1] < 300,
-        "silhouette and dye errors {errors:?}"
-    );
+    check_fragments(&whole, &near, &far);
     let [a, b] = [coverage(&near), coverage(&far)];
     assert!(
         a[0] > 7_000 && b[1] > 7_000 && a[1] < 32 && b[0] < 32,
@@ -304,28 +348,7 @@ fn portal_canvas_matches_an_unfolded_sheet_in_both_rooms_and_both_windows() {
             .entity_mut(camera)
             .insert((WorldCamera, world_layers(), at(i, oblique)));
         let joined = capture(&mut app, &target, &format!("room-{i}-window"));
-        let world = app.world_mut();
-        let mut windows = world.query_filtered::<Entity, With<DoorPanel>>();
-        assert_eq!(windows.iter(world).count(), 1);
-        let mut difference = 0;
-        let mut interior = 0;
-        for (x, y, p) in reference.enumerate_pixels() {
-            if blue(p.0) == blue(joined.get_pixel(x, y).0) {
-                continue;
-            }
-            difference += 1;
-            if (x.saturating_sub(2)..=(x + 2).min(639)).all(|u| {
-                (y.saturating_sub(2)..=(y + 2).min(359))
-                    .all(|v| blue(reference.get_pixel(u, v).0) == blue(p.0))
-            }) {
-                interior += 1;
-            }
-        }
-        let count = reference.pixels().filter(|p| blue(p.0)).count();
-        assert!(
-            count > 12_000 && difference < count / 20 && interior < 32,
-            "room {i} full {count}, changed {difference}, inside {interior}"
-        );
+        check_window(&mut app, &reference, &joined);
     }
 
     // A flush triangle belongs to A even for a sheet originally bound in B.

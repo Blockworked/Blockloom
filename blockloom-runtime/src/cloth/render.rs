@@ -108,6 +108,8 @@ pub(crate) fn draw(
         }
     }
     let overstep = fixed.overstep_fraction();
+    // The camera clock also overrides pose smoothing for rods outside either room.
+    let shared = views.as_deref().filter(|v| v.moving_geometry().is_some());
     let scratch = &mut *scratch;
     for (actor, surface, rest, visible, parts) in &actors {
         let old = parts
@@ -152,8 +154,8 @@ pub(crate) fn draw(
             .and_then(|&e| smoothing.get(e).ok());
         let alpha = match mode.map(|m| m.0) {
             _ if !engine.running || engine.paused => 1.,
-            _ if chart.is_some() && views.as_ref().is_some_and(|v| v.history.held()) => 1.,
-            _ if chart.is_some() => overstep.clamp(0., 1.),
+            _ if shared.is_some_and(|v| v.history.held()) => 1.,
+            _ if shared.is_some() || chart.is_some() => overstep.clamp(0., 1.),
             Some(Interpolation::None) => 1.,
             Some(Interpolation::Extrapolate) => 1. + overstep,
             _ => overstep,

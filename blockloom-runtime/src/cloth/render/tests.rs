@@ -362,4 +362,6 @@ fn late_samples_cannot_restore_a_retired_sheet_or_replace_a_newer_binding() {
     assert!(app.world().get_entity(original).is_err());
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod moving;
 mod portal;

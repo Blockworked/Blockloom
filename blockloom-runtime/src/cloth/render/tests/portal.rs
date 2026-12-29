@@ -73,7 +73,7 @@ pub(super) fn parts(app: &App, actor: Entity) -> [Entity; 2] {
     [primary, far]
 }
 
-fn piece(app: &App, entity: Entity) -> &Mesh {
+pub(super) fn piece(app: &App, entity: Entity) -> &Mesh {
     let handle = &app.world().get::<Mesh3d>(entity).unwrap().0;
     app.world().resource::<Assets<Mesh>>().get(handle).unwrap()
 }
