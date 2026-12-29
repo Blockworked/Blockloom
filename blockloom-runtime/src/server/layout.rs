@@ -14,16 +14,20 @@ use std::path::{Path, PathBuf};
 mod district;
 
 const ENTRY: Vec2 = Vec2::ZERO;
-const FLOWER: Vec2 = Vec2::new(0., 320.);
+const NORTH: Vec2 = Vec2::new(0., 320.);
 const BELL: Vec2 = Vec2::new(320., 0.);
-const GALLERY: Vec2 = Vec2::new(-320., 0.);
+const WEST: Vec2 = Vec2::new(-320., 0.);
 
 fn garden() -> layout::Candidate {
+    bake(&Spec::default())
+}
+
+fn bake(spec: &Spec) -> layout::Candidate {
     let mut project = Project::starter("Garden", Mode::TwoD);
     project.actors.clear();
     let dir = std::env::temp_dir().join(format!("loom-layout-{}", sync::new_session()));
     std::fs::create_dir(&dir).unwrap();
-    let preview = layout::preview(&project, &dir, &Spec::default(), None);
+    let preview = layout::preview(&project, &dir, spec, None);
     std::fs::remove_dir(dir).expect("preview should not write files");
     preview.unwrap()
 }
@@ -36,6 +40,7 @@ struct Replay<'a> {
     record: &'a Record,
     tick: u64,
     position: Vec2,
+    expected_pickup: Vec2,
     flowers: f64,
     finished: f64,
     gate_contacts: usize,
@@ -82,6 +87,7 @@ impl<'a> Replay<'a> {
             record,
             tick: 0,
             position: ENTRY,
+            expected_pickup: NORTH,
             flowers: 0.,
             finished: 0.,
             gate_contacts: 0,
@@ -196,7 +202,10 @@ impl<'a> Replay<'a> {
         let finished = read("finished");
         if flowers != self.flowers {
             assert_eq!((self.flowers, flowers), (0., 1.));
-            assert!(next.distance(FLOWER) <= 35., "pickup at {next:?}");
+            assert!(
+                next.distance(self.expected_pickup) <= 35.,
+                "pickup at {next:?}"
+            );
         }
         if finished != self.finished {
             assert_eq!((self.finished, finished, flowers), (0., 1., 1.));
@@ -262,7 +271,7 @@ impl<'a> Replay<'a> {
     fn nav(&self, open: bool) -> u64 {
         let nav = self.server.app.world().resource::<crate::world::NavMesh>();
         let mesh = nav.mesh.as_ref().expect("no baked mesh");
-        for (goal, accessible) in [(FLOWER, true), (GALLERY, true), (BELL, open)] {
+        for (goal, accessible) in [(NORTH, true), (WEST, true), (BELL, open)] {
             for (start, end) in [(ENTRY, goal), (goal, ENTRY)] {
                 assert!(nav::contains_point(mesh, start.to_array()));
                 assert!(nav::contains_point(mesh, end.to_array()));
@@ -276,6 +285,10 @@ impl<'a> Replay<'a> {
 }
 
 fn exercise(project: &Project, record: &Record, game: Option<&Path>) {
+    exercise_orchard(project, record, game, NORTH);
+}
+
+fn exercise_orchard(project: &Project, record: &Record, game: Option<&Path>, flower: Vec2) {
     for (detour, [left, right, up, down]) in [
         (false, ["a", "d", "w", "s"]),
         (
@@ -284,6 +297,12 @@ fn exercise(project: &Project, record: &Record, game: Option<&Path>) {
         ),
     ] {
         let mut play = Replay::start(project, record, game);
+        play.expected_pickup = flower;
+        let (pick, back, visit, leave, gallery) = if flower == NORTH {
+            (up, down, left, right, WEST)
+        } else {
+            (left, right, up, down, NORTH)
+        };
         play.press("", 0);
         play.check(ENTRY, 0., 0.);
         let before = play.nav(false);
@@ -294,23 +313,34 @@ fn exercise(project: &Project, record: &Record, game: Option<&Path>) {
         play.press(left, 33);
         play.check(ENTRY, 0., 0.);
         if detour {
-            play.press(left, 80);
-            play.check(GALLERY, 0., 0.);
-            play.press(right, 80);
+            play.press(visit, 80);
+            play.check(gallery, 0., 0.);
+            play.press(leave, 80);
             play.check(ENTRY, 0., 0.);
+            // Cross the room and circle the flower without touching its trigger.
+            play.press(pick, 60);
+            play.press(visit, 18);
+            play.press(pick, 40);
+            play.check(flower * 1.25 + gallery * 0.225, 0., 0.);
+            play.press(leave, 36);
+            play.press(back, 40);
+            play.press(visit, 18);
+            play.press(back, 60);
+            play.check(ENTRY, 0., 0.);
+            assert_eq!(play.nav(false), before);
         }
-        play.press(up, 80);
-        play.check(FLOWER, 1., 0.);
+        play.press(pick, 80);
+        play.check(flower, 1., 0.);
         assert!(
             play.nav(true) > before,
             "gate removal did not rebake navigation"
         );
-        play.press(down, 80);
+        play.press(back, 80);
         play.check(ENTRY, 1., 0.);
         if detour {
-            play.press(up, 80);
-            play.check(FLOWER, 1., 0.);
-            play.press(down, 80);
+            play.press(pick, 80);
+            play.check(flower, 1., 0.);
+            play.press(back, 80);
             play.check(ENTRY, 1., 0.);
         }
         play.press(right, 80);
@@ -326,6 +356,20 @@ fn exercise(project: &Project, record: &Record, game: Option<&Path>) {
 fn both_keyboard_routes_collect_once_and_cross_every_opening_both_ways() {
     let candidate = garden();
     exercise(&candidate.project, &candidate.record, None);
+}
+
+#[test]
+fn the_orchard_west_of_the_start_is_also_skippable_and_collectible() {
+    let mut spec = Spec::default();
+    for room in &mut spec.rooms {
+        match room.id.as_str() {
+            "orchard" => room.cell = [-1, 0],
+            "gallery" => room.cell = [0, 1],
+            _ => {}
+        }
+    }
+    let candidate = bake(&spec);
+    exercise_orchard(&candidate.project, &candidate.record, None, WEST);
 }
 
 #[test]
@@ -438,6 +482,31 @@ fn reopened_garden_matches_the_built_game() {
     };
     replay(&project, &record, None);
     replay(&pack.project, &record, Some(game));
+    if let Some(west) = std::env::var_os("BLOCKLOOM_LAYOUT_MOVED") {
+        let west = PathBuf::from(west);
+        let copy = read_project_dir(&west).unwrap();
+        let sidecar = west.join(".blockloom/layout.json");
+        let before = std::fs::read(&sidecar).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        let moved: Record = serde_json::from_value(data["record"].clone()).unwrap();
+        assert_eq!(data["project"], copy.id);
+        assert_ne!(copy.id, project.id);
+        assert_eq!(moved.spec.revision, record.spec.revision + 1);
+        assert_eq!(moved.scene, record.scene);
+        for role in [
+            "player",
+            "pickup/orchard",
+            "gate/bell/entry",
+            "room/orchard/floor",
+        ] {
+            assert_eq!(moved.ids[role], record.ids[role]);
+        }
+        let report = layout::verify(&copy, &west, &moved).unwrap();
+        eprintln!("west digest={}", report.digest);
+        exercise_orchard(&copy, &moved, None, WEST);
+        assert!(copy == read_project_dir(&west).unwrap());
+        assert_eq!(before, std::fs::read(sidecar).unwrap());
+    }
     assert!(project == read_project_dir(&source).unwrap());
     assert_eq!(revision, sync::read_revision(&source));
     assert!(bytes == std::fs::read(&sidecar).unwrap());
