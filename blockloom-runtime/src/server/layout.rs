@@ -235,6 +235,9 @@ impl<'a> Replay<'a> {
             assert_eq!(node.role(), role);
             let text = crate::ui::text_of(ui.get(id).unwrap());
             assert_eq!(node.label(), Some(text.as_str()));
+            if role == Role::Label {
+                assert_eq!(node.value(), Some(text.as_str()));
+            }
             text
         };
         let controls = label("controls", Role::Label);

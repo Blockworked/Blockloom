@@ -133,7 +133,8 @@ bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
 # `raw_vulkan_init` lets it turn on. Versions match Bevy's own.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-bevy = { workspace = true, features = ["raw_vulkan_init"] }
+# Publish the player's UI tree to the Linux accessibility bus.
+bevy = { workspace = true, features = ["raw_vulkan_init", "accesskit_unix"] }
 ash = "0.38"
 
 # HDR10 metadata on the DX12 swap chain wgpu makes. Version matches wgpu-hal's.
