@@ -1,4 +1,7 @@
 //! Rectangular openings on axis-aligned room faces. The map preserves handedness.
+mod motion;
+pub use motion::{DoorSample3, FrameMotion3, ShuttleSegment};
+
 use super::doorway::{PLANE_EPSILON, Side};
 use crate::tilemap::{RoomBounds, RoomDoorway3, RoomFace};
 use glam::{Mat3, Vec2, Vec3};
@@ -125,7 +128,7 @@ impl Doorway3 {
         a.fit(half, link.offset);
         b.fit(half, link.to_offset);
         if let Some(spec) = link.continuous {
-            if spec.version != 1 {
+            if spec.version != 1 || spec.motion.is_some_and(|m| m.validate().is_err()) {
                 return None;
             }
             for (opening, angles) in [(&mut a, spec.rotation), (&mut b, spec.to_rotation)] {

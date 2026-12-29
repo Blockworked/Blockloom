@@ -15,7 +15,7 @@ use bevy_rapier3d::prelude as rp;
 use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{PLANE_EPSILON, Side};
 use blockloom_core::physics::doorway3::{Doorway3, Frame3};
-use blockloom_core::tilemap::{RoomBounds, RoomDoorway3, RoomSpec};
+use blockloom_core::tilemap::{PortalMotion, RoomBounds, RoomDoorway3, RoomSpec};
 pub(crate) use draw::draw;
 pub use dynamics::solve;
 pub(crate) use timeline::{CrossingReceipt, install, scheduled};
@@ -25,9 +25,18 @@ struct Link {
     rooms: [RoomBounds; 2],
     door: Doorway3,
     continuous: bool,
+    rest: Doorway3,
+    motion: Option<PortalMotion>,
 }
 
 impl Link {
+    fn at(mut self, time: f64) -> Self {
+        if self.motion.is_some() {
+            self.door = self.rest.sample(self.motion, time).door;
+        }
+        self
+    }
+
     fn contains(&self, side: Side, p: Vec3) -> bool {
         if self.rooms[side as usize].contains(p.to_array()) {
             return true;
@@ -54,6 +63,14 @@ pub(crate) struct RoomLinks {
 }
 
 impl RoomLinks {
+    fn sample(&mut self, time: f64) {
+        for link in &mut self.links {
+            if link.motion.is_some() {
+                *link = link.at(time);
+            }
+        }
+    }
+
     pub(crate) fn transition(&self, from: Vec3, to: Vec3) -> Option<Frame3> {
         if from == to {
             return None;
@@ -125,6 +142,8 @@ impl RoomLinks {
                 links.push(Link {
                     rooms: *rooms,
                     continuous: spec.continuous.is_some(),
+                    rest: door,
+                    motion: spec.continuous.and_then(|s| s.motion),
                     door,
                 });
             }
@@ -208,6 +227,9 @@ impl CopyState {
 #[derive(Resource, Default)]
 pub struct Doorways3 {
     rooms: RoomLinks,
+    pub(crate) elapsed: f64,
+    pub(crate) previous_elapsed: f64,
+    pub(crate) contact_work: f32,
     pub(crate) receipts: EntityHashMap<CrossingReceipt>,
     pub(crate) samples: EntityHashMap<Vec<(f32, Transform)>>,
     pub(crate) joint_impulses: EntityHashMap<rp::ImpulseJointImpulses>,
@@ -259,6 +281,8 @@ impl Doorways3 {
     fn refresh(&mut self, engine: &Engine, level: &Level, poses: &Query<&Transform>) {
         if self.epoch != Some(engine.scene_serial) {
             self.epoch = Some(engine.scene_serial);
+            self.elapsed = 0.;
+            self.previous_elapsed = 0.;
             self.rooms = RoomLinks {
                 revision: engine.scene_serial,
                 ..default()
@@ -270,7 +294,7 @@ impl Doorways3 {
             self.crossed.clear();
         }
         if self.pair().is_some() {
-            // Freeze both endpoints for the run. Editing either requires a restart.
+            // The rest poses and the authored trajectory stay fixed until restart.
             let mut next = RoomLinks::default();
             next.refresh(level, engine, poses);
             if next.inputs != self.rooms.inputs {
@@ -497,13 +521,16 @@ pub fn sync(
     std::mem::swap(&mut doors.spans, &mut doors.prior_spans);
     doors.spans.clear();
     doors.refresh(&engine, &level, &poses);
+    doors.previous_elapsed = doors.elapsed;
+    doors.contact_work = 0.;
+    let moving = doors.pair().is_some_and(|l| l.motion.is_some());
     doors.links_changed = std::mem::take(&mut doors.pending_refresh);
     doors.receipts.clear();
     doors.samples.clear();
     doors.joint_impulses.clear();
     doors.impulses.clear();
     let has_sensors = !sensors.is_empty();
-    if doors.links_changed || doors.had_sensors != has_sensors {
+    if moving || doors.links_changed || doors.had_sensors != has_sensors {
         doors.scenery.clear();
         doors.had_sensors = has_sensors;
     }
@@ -568,7 +595,7 @@ pub fn sync(
                 scale,
             };
             let proxy_kind = || match kind {
-                None | Some(rp::RigidBody::Fixed) => rp::RigidBody::Fixed,
+                None | Some(rp::RigidBody::Fixed) if !moving => rp::RigidBody::Fixed,
                 _ => rp::RigidBody::KinematicPositionBased,
             };
             let surface = |scale| {
@@ -648,7 +675,7 @@ pub fn sync(
                         });
                     }
                     // A coupled impulse can send a body into the opening later in this tick.
-                    if !(overlaps || dynamic && owned && link.continuous) {
+                    if !(overlaps || dynamic && owned && link.continuous || moving && scenery) {
                         continue;
                     }
                     let distance = opening.depth(centre);
@@ -673,8 +700,9 @@ pub fn sync(
                     }
                     if sensors.is_some()
                         || !scenery
-                        || distance > radius + PLANE_EPSILON
-                        || -distance > radius + 2. * opening.half.max_element()
+                        || !moving
+                            && (distance > radius + PLANE_EPSILON
+                                || -distance > radius + 2. * opening.half.max_element())
                     {
                         continue;
                     }

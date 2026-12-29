@@ -3,6 +3,7 @@ mod oblique;
 mod portal_lab;
 mod portal_rider;
 mod queries;
+mod translation;
 mod view;
 
 use super::*;

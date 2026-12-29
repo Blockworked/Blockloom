@@ -1048,6 +1048,8 @@ pub struct ContinuousPortal {
     pub version: u32,
     pub rotation: [f32; 3],
     pub to_rotation: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<PortalMotion>,
 }
 
 impl Default for ContinuousPortal {
@@ -1056,6 +1058,30 @@ impl Default for ContinuousPortal {
             version: 1,
             rotation: [0.; 3],
             to_rotation: [0.; 3],
+            motion: None,
+        }
+    }
+}
+
+/// Prescribed world-space rates at the centre of the shuttle, in m/s and degrees/s.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortalMotion {
+    pub period: f32,
+    pub velocity: [f32; 3],
+    pub to_velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+    pub to_angular_velocity: [f32; 3],
+}
+
+impl Default for PortalMotion {
+    fn default() -> Self {
+        Self {
+            period: 8.,
+            velocity: [0.; 3],
+            to_velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            to_angular_velocity: [0.; 3],
         }
     }
 }

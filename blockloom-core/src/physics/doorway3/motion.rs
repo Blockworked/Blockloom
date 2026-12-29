@@ -1,0 +1,243 @@
+//! The aperture, its derivative and the collision sweep share one simulation clock.
+use super::{Doorway3, Side};
+use crate::tilemap::PortalMotion;
+use glam::{Quat, Vec3};
+
+/// Scalar position and its derivatives until the next change in acceleration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShuttleSegment {
+    pub displacement: f64,
+    pub rate: f64,
+    pub acceleration: f64,
+    pub duration: f64,
+}
+
+impl PortalMotion {
+    pub(crate) fn validate(self) -> Result<(), &'static str> {
+        if !(0.5..=120.).contains(&self.period) {
+            return Err("Invalid portal period: choose 0.5 to 120 seconds");
+        }
+        if [Side::A, Side::B].into_iter().any(|side| {
+            !(0.0..=16.0 * 16.0).contains(&self.linear(side).as_dvec3().length_squared())
+        }) {
+            return Err("Invalid portal speed: keep each mouth at or below 16 m/s");
+        }
+        if self.angular_velocity != [0.; 3] || self.to_angular_velocity != [0.; 3] {
+            return Err("Rotating portals are unavailable: set both angular velocities to zero");
+        }
+        Ok(())
+    }
+
+    /// Signed world velocity at t = 0, before applying the shuttle rate.
+    pub fn linear(self, side: Side) -> Vec3 {
+        Vec3::from([self.velocity, self.to_velocity][side as usize])
+    }
+
+    pub(crate) fn excursion(self) -> f64 {
+        f64::from(self.period) * (3. / 16.)
+    }
+
+    /// Both mouths run the same bounded C1 shuttle. Straight legs span the half-cycle seams.
+    pub fn segment(self, seconds: f64) -> ShuttleSegment {
+        let quarter = f64::from(self.period) * 0.25;
+        let time = seconds.rem_euclid(4. * quarter);
+        let (t, sign) = if time < 2. * quarter {
+            (time, 1.)
+        } else {
+            (time - 2. * quarter, -1.)
+        };
+        if t < 0.5 * quarter {
+            ShuttleSegment {
+                displacement: sign * t,
+                rate: sign,
+                acceleration: 0.,
+                duration: 0.5 * quarter - t,
+            }
+        } else if t < 1.5 * quarter {
+            let delta = t - quarter;
+            ShuttleSegment {
+                displacement: sign * (self.excursion() - delta * delta / quarter),
+                rate: -2. * sign * delta / quarter,
+                acceleration: -2. * sign / quarter,
+                duration: 1.5 * quarter - t,
+            }
+        } else {
+            ShuttleSegment {
+                displacement: sign * (2. * quarter - t),
+                rate: -sign,
+                acceleration: 0.,
+                duration: 2.5 * quarter - t,
+            }
+        }
+    }
+}
+
+/// Both world-space mouth twists at one instant. Angular velocities use radians/s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorSample3 {
+    pub door: Doorway3,
+    pub linear: [Vec3; 2],
+    pub angular: [Vec3; 2],
+}
+
+impl Doorway3 {
+    /// Sample from the authored rest pose, never from a previous sample.
+    pub fn sample(self, motion: Option<PortalMotion>, seconds: f64) -> DoorSample3 {
+        let mut sample = DoorSample3 {
+            door: self,
+            linear: [Vec3::ZERO; 2],
+            angular: [Vec3::ZERO; 2],
+        };
+        let Some(motion) = motion else { return sample };
+        let segment = motion.segment(seconds);
+        let distance = segment.displacement as f32;
+        let rate = segment.rate as f32;
+        for side in [Side::A, Side::B] {
+            let i = side as usize;
+            let opening = &mut sample.door.openings[i];
+            let v = motion.linear(side);
+            let w = Vec3::from(
+                [motion.angular_velocity, motion.to_angular_velocity][i].map(f32::to_radians),
+            );
+            opening.centre += v * distance;
+            if w != Vec3::ZERO {
+                let turn = Quat::from_scaled_axis(w * distance);
+                opening.right = turn * opening.right;
+                opening.up = turn * opening.up;
+                opening.normal = turn * opening.normal;
+            }
+            sample.linear[i] = v * rate;
+            sample.angular[i] = w * rate;
+        }
+        sample
+    }
+}
+
+/// Velocity of the map itself, expressed about the destination centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FrameMotion3 {
+    pub origin: Vec3,
+    pub linear: Vec3,
+    pub angular: Vec3,
+}
+
+impl DoorSample3 {
+    pub fn drift(self, side: Side) -> FrameMotion3 {
+        let from = side as usize;
+        let to = side.other() as usize;
+        let turn = self.door.map(side).rotation;
+        FrameMotion3 {
+            origin: self.door.openings[to].centre,
+            linear: self.linear[to] - turn * self.linear[from],
+            angular: self.angular[to] - turn * self.angular[from],
+        }
+    }
+}
+
+impl FrameMotion3 {
+    /// Add once to the rotated absolute velocity at this mapped point.
+    pub fn at(self, mapped_point: Vec3) -> Vec3 {
+        self.linear + self.angular.cross(mapped_point - self.origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tilemap::{ContinuousPortal, RoomBounds, RoomDoorway3};
+
+    #[test]
+    fn shuttle_position_and_velocity_meet_at_every_change_of_acceleration() {
+        let motion = PortalMotion::default();
+        for (t, s, rate) in [
+            (0., 0., 1.),
+            (1., 1., 1.),
+            (1.5, 1.375, 0.5),
+            (2., 1.5, 0.),
+            (2.5, 1.375, -0.5),
+            (3., 1., -1.),
+            (4., 0., -1.),
+        ] {
+            let segment = motion.segment(t);
+            assert_eq!((segment.displacement, segment.rate), (s, rate));
+            let other = motion.segment(t + 4.);
+            assert_eq!((other.displacement, other.rate), (-s, -rate));
+            assert_eq!(motion.segment(t - 8.), segment);
+            assert_eq!(motion.segment(t + 8_000_000_000.), segment);
+        }
+        for period in [0.5, 8., 120.] {
+            let motion = PortalMotion {
+                period,
+                ..Default::default()
+            };
+            for i in 0..32 {
+                let t = f64::from(i) * f64::from(period) / 32.;
+                let start = motion.segment(t);
+                let dt = start.duration;
+                let end = motion.segment(t + dt);
+                assert!(dt > 0.);
+                assert!(start.displacement.abs() <= motion.excursion() && start.rate.abs() <= 1.);
+                assert_ne!(start.acceleration, end.acceleration);
+                let position =
+                    start.displacement + dt * (start.rate + 0.5 * start.acceleration * dt);
+                assert!((position - end.displacement).abs() < 1e-12);
+                assert!((start.rate + dt * start.acceleration - end.rate).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn translating_oblique_frames_match_point_derivatives_and_reverse_at_the_same_instant() {
+        let bounds = |x: f32| RoomBounds {
+            min: [x - 4., -3., -2.],
+            max: [x + 4., 3., 2.],
+        };
+        let motion = PortalMotion {
+            velocity: [0.75, -2., 0.25],
+            to_velocity: [1.25, 0.5, -0.75],
+            ..Default::default()
+        };
+        let link = RoomDoorway3 {
+            continuous: Some(ContinuousPortal {
+                rotation: [7., -12., 61.],
+                to_rotation: [-31., 14., 3.],
+                motion: Some(motion),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let rest = Doorway3::new(bounds(-4.), bounds(12.), &link).unwrap();
+        assert_eq!(rest.sample(None, 2.).door, rest);
+        let peak = rest.sample(Some(motion), 2.);
+        assert_eq!(peak.linear, [Vec3::ZERO; 2]);
+        for side in [Side::A, Side::B] {
+            let i = side as usize;
+            let mut opening = rest.openings[i];
+            opening.centre += motion.linear(side) * 1.5;
+            assert_eq!(peak.door.openings[i], opening);
+            for time in [0., 1.5, 2., 3.5, 4.5, 6.75] {
+                let sample = rest.sample(Some(motion), time);
+                let map = sample.door.map(side);
+                let point = sample.door.openings[i].centre + Vec3::new(0.7, -0.3, 0.4);
+                let velocity = Vec3::new(2., 0.5, -3.);
+                let mapped = map.point(point);
+                let v = map.rotation * velocity + sample.drift(side).at(mapped);
+                // Central differences are exact within each quadratic translation segment.
+                let leg = |dt: f32| {
+                    rest.sample(Some(motion), time + f64::from(dt))
+                        .door
+                        .map(side)
+                        .point(point + dt * velocity)
+                };
+                let derivative = (leg(0.125) - leg(-0.125)) / 0.25;
+                assert!(
+                    v.distance(derivative) < 3e-5,
+                    "{side:?} at {time}: {v} vs {derivative}"
+                );
+                let back = sample.door.map(side.other()).rotation * v
+                    + sample.drift(side.other()).at(point);
+                assert!(back.distance(velocity) < 1e-5);
+            }
+        }
+    }
+}

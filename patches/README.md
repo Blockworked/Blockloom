@@ -78,6 +78,11 @@ with both ordinary and positional playback. Also run the runtime's
   Patch 0005 uses the same contact stiffness and correction limits as
   ordinary Rapier rows for the event-time pilot. Legacy rows retain their
   original correction and restitution.
+  Patch 0006 adds prescribed map velocity at the second witness to each
+  event-time normal and tangent. Refresh the pose and velocity each segment.
+  Read `ImpulseJoint.mapped_work` once per accepted active solve. It sums
+  minus the drift dotted with the impulse on the second owner in the first
+  room, including projected friction. Discard receipts from rejected trials.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
   locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate

@@ -11,7 +11,10 @@ use bevy_rapier3d::rapier::{
         shape::Shape,
     },
 };
-use blockloom_core::physics::doorway3::Opening3;
+use blockloom_core::{
+    physics::{doorway::Side, doorway3::Opening3},
+    tilemap::PortalMotion,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Outcome {
@@ -55,6 +58,82 @@ pub(crate) fn crossing_com(
     sweep.first_event(256)
 }
 
+/// The opening is already sampled at the start of this segment.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn crossing_moving(
+    lip: Opening3,
+    motion: PortalMotion,
+    side: Side,
+    time: f64,
+    dt: f32,
+    start: Pose,
+    end: Pose,
+    shape: &dyn Shape,
+    local: Pose,
+    com: Vec3,
+) -> Outcome {
+    if !time.is_finite()
+        || !dt.is_finite()
+        || dt <= 0.
+        || !motion.period.is_finite()
+        || motion.period <= 0.
+        || motion.angular_velocity != [0.; 3]
+        || motion.to_angular_velocity != [0.; 3]
+    {
+        return Outcome::Unknown;
+    }
+    let Some(path) = Sweep::new(lip, start, end, shape, local, com) else {
+        return Outcome::Unknown;
+    };
+    let Some(frame) = basis(lip) else {
+        return Outcome::Unknown;
+    };
+    let velocity = frame * DVec3::from_array(motion.linear(side).to_array().map(f64::from));
+    if !velocity.is_finite() {
+        return Outcome::Unknown;
+    }
+    if velocity == DVec3::ZERO {
+        return path.first_event(256);
+    }
+
+    // Split at acceleration changes. The actor's spin stays about its own translating COM.
+    let dt = f64::from(dt);
+    let mut elapsed = 0.;
+    let mut from = path.from;
+    for _ in 0..8 {
+        let profile = motion.segment(time + elapsed);
+        let span = profile.duration.min(dt - elapsed);
+        if span <= 0. || elapsed + span <= elapsed {
+            return Outcome::Unknown;
+        }
+        let fraction = span / dt;
+        let turn = DQuat::from_scaled_axis(path.spin * (elapsed / dt));
+        let piece = Sweep {
+            from,
+            travel: path.travel * fraction - velocity * (profile.rate * span),
+            curve: -velocity * (0.5 * profile.acceleration * span * span),
+            spin: path.spin * fraction,
+            pivot: turn * path.pivot,
+            offset: turn * path.offset,
+            hull: path.hull.rotate(turn),
+            ..path
+        };
+        let at = |t: f32| ((elapsed + span * f64::from(t)) / dt) as f32;
+        match piece.first_event(256) {
+            Outcome::Clear => {}
+            Outcome::Cross(t) => return Outcome::Cross(at(t)),
+            Outcome::Blocked(t) => return Outcome::Blocked(at(t)),
+            Outcome::Unknown => return Outcome::Unknown,
+        }
+        elapsed += span;
+        if elapsed >= dt {
+            return Outcome::Clear;
+        }
+        from = piece.centre_at(1.);
+    }
+    Outcome::Unknown
+}
+
 // Endpoints and extrema of v*t + c*cos(angle*t) + d*sin(angle*t) for a shortest turn.
 pub(crate) fn orbit_extrema(angle: f64, c: f64, d: f64, v: f64) -> [f64; 4] {
     let mut cuts = [0., 1., 1., 1.];
@@ -66,6 +145,49 @@ pub(crate) fn orbit_extrema(angle: f64, c: f64, d: f64, v: f64) -> [f64; 4] {
             *slot = (root.rem_euclid(std::f64::consts::TAU) / angle).min(1.);
         }
         cuts[1..3].sort_unstable_by(f64::total_cmp);
+    }
+    cuts
+}
+
+// A translating mouth adds a quadratic term to the pivot's depth.
+fn depth_extrema(angle: f64, c: f64, d: f64, v: f64, curve: f64) -> [f64; 5] {
+    if curve == 0. {
+        let [a, b, c, d] = orbit_extrema(angle, c, d, v);
+        return [a, b, c, d, 1.];
+    }
+    if angle == 0. || (c == 0. && d == 0.) {
+        return [0., (-v / (2. * curve)).clamp(0., 1.), 1., 1., 1.];
+    }
+    // Find monotone pieces of the derivative, then bracket each sign change.
+    let rate = |t: f64| {
+        let (sin, cos) = (angle * t).sin_cos();
+        v + 2. * curve * t + angle * (d * cos - c * sin)
+    };
+    let mut cuts = [0., 1., 1., 1., 1.];
+    let mut next = 1;
+    let limits = orbit_extrema(angle, angle * d, -angle * c, 2. * curve);
+    for pair in limits.windows(2) {
+        let (mut lo, mut hi) = (pair[0], pair[1]);
+        if lo == hi {
+            continue;
+        }
+        let first = rate(lo);
+        let last = rate(hi);
+        if first == 0. && lo > 0. {
+            cuts[next] = lo;
+            next += 1;
+        } else if first * last < 0. {
+            for _ in 0..48 {
+                let mid = (lo + hi) * 0.5;
+                if rate(mid).is_sign_negative() == first.is_sign_negative() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            cuts[next] = hi;
+            next += 1;
+        }
     }
     cuts
 }
@@ -115,6 +237,7 @@ struct Sweep {
     half: DVec2,
     from: DVec3,
     travel: DVec3,
+    curve: DVec3,
     spin: DVec3,
     pivot: DVec3,
     offset: DVec3,
@@ -211,6 +334,7 @@ impl Sweep {
             half,
             from,
             travel,
+            curve: DVec3::ZERO,
             spin,
             pivot,
             offset,
@@ -221,20 +345,27 @@ impl Sweep {
         })
     }
 
+    fn centre_at(&self, t: f64) -> DVec3 {
+        self.from + (self.travel + self.curve * t) * t
+    }
+
     fn at(&self, t: f64) -> (DVec3, Hull) {
         let q = DQuat::from_scaled_axis(self.spin * t);
-        (
-            self.from + self.travel * t + q * self.offset,
-            self.hull.rotate(q),
-        )
+        (self.centre_at(t) + q * self.offset, self.hull.rotate(q))
+    }
+
+    fn translation_bound(&self) -> f64 {
+        self.travel
+            .length()
+            .max((self.travel + 2. * self.curve).length())
     }
 
     fn speed_bound(&self) -> f64 {
-        self.travel.length() + self.spin.length() * self.orbit
+        self.translation_bound() + self.spin.length() * self.orbit
     }
 
     fn pivot_at(&self, t: f64) -> DVec3 {
-        self.from + self.travel * t + DQuat::from_scaled_axis(self.spin * t) * self.pivot
+        self.centre_at(t) + DQuat::from_scaled_axis(self.spin * t) * self.pivot
     }
 
     fn pivot_crossing(&self, pad: f64) -> Option<f64> {
@@ -243,7 +374,7 @@ impl Sweep {
             p.x.abs() <= self.half.x && p.y.abs() <= self.half.y
         };
         let alpha = self.spin.length();
-        if alpha == 0. || self.pivot == DVec3::ZERO {
+        if self.curve.z == 0. && (alpha == 0. || self.pivot == DVec3::ZERO) {
             let start = self.from.z + self.pivot.z;
             let limit = self.tolerance.min(self.travel.z * pad);
             if self.travel.z <= 0. || start > limit || start + self.travel.z < -limit {
@@ -252,15 +383,14 @@ impl Sweep {
             let t = (-start / self.travel.z).clamp(0., 1.);
             return inside(t).then_some(t);
         }
-        // Depth derivative is v + alpha * (d cos(alpha t) - c sin(alpha t)).
-        let axis = self.spin / alpha;
+        let axis = self.spin.normalize_or_zero();
         let c = self.pivot.z - axis.z * axis.dot(self.pivot);
         let d = axis.cross(self.pivot).z;
-        let cuts = orbit_extrema(alpha, c, d, self.travel.z);
+        let cuts = depth_extrema(alpha, c, d, self.travel.z, self.curve.z);
 
-        // Shortest rotations have at most two extrema. Each piece is monotone.
-        let noise =
-            64. * f64::EPSILON * (self.from.z.abs() + self.travel.z.abs() + self.pivot.length());
+        let noise = 64.
+            * f64::EPSILON
+            * (self.from.z.abs() + self.travel.z.abs() + self.curve.z.abs() + self.pivot.length());
         for pair in cuts.windows(2) {
             let (mut lo, mut hi) = (pair[0], pair[1]);
             let low = self.pivot_at(lo).z;
@@ -304,7 +434,8 @@ impl Sweep {
             ] {
                 let s = self.slab(axis, self.tolerance);
                 misses |= s.c.abs() > half + s.h + s.growth + s.v.abs();
-                let turn = self.pivot.length() * self.spin.cross(axis).length();
+                let turn = self.pivot.length() * self.spin.cross(axis).length()
+                    + self.curve.dot(axis).abs();
                 pivot_misses |= (self.from + self.pivot).dot(axis).abs()
                     > half + turn + s.v.abs() + self.tolerance;
             }
@@ -314,7 +445,8 @@ impl Sweep {
                 Outcome::Unknown
             };
         }
-        let speed = self.travel.length() + self.spin.length() * self.orbit.max(self.pivot.length());
+        let speed =
+            self.translation_bound() + self.spin.length() * self.orbit.max(self.pivot.length());
         // Reserve half of 0.5 mm for converting the fraction back to Rapier's f32.
         if speed * f64::from(f32::EPSILON) > 0.00025 || self.tolerance > 0.00025 {
             return Outcome::Unknown;
@@ -382,6 +514,7 @@ impl Sweep {
 
     fn interval(&self, mid: f64, dt: f64) -> Test {
         let (centre, hull) = self.at(mid);
+        let velocity = self.travel + self.curve * (2. * mid);
         let mut result = Test::Outside;
         let (x, y) = (DVec3::X, DVec3::Y);
         for (side, along, width, length) in [
@@ -397,8 +530,10 @@ impl Sweep {
                         return false;
                     };
                     let gap = d.dot(n).abs() - hull.extent(n) - length * along.dot(n).abs();
-                    let reach =
-                        dt * (self.travel.dot(n).abs() + self.orbit * self.spin.cross(n).length());
+                    let reach = dt
+                        * (velocity.dot(n).abs()
+                            + dt * self.curve.dot(n).abs()
+                            + self.orbit * self.spin.cross(n).length());
                     overlap &= gap < -self.tolerance;
                     gap + self.tolerance >= reach
                 };
@@ -467,7 +602,7 @@ impl Sweep {
             c: n.dot(self.from + self.offset),
             v: n.dot(self.travel),
             h: self.hull.extent(n) + skin,
-            growth: self.orbit * self.spin.cross(n).length(),
+            growth: self.orbit * self.spin.cross(n).length() + self.curve.dot(n).abs(),
         }
     }
 
@@ -720,6 +855,137 @@ mod tests {
             panic!("{result:?}")
         };
         assert!((t - expected).abs() < 1e-5, "{t} vs {expected}");
+    }
+
+    fn shuttle(velocity: Vec3) -> PortalMotion {
+        PortalMotion {
+            period: 4.,
+            velocity: velocity.to_array(),
+            to_velocity: (-velocity).to_array(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tilted_lip_overtakes_a_stationary_actor_on_either_leg() {
+        let q = Quat::from_rotation_z(0.43) * Quat::from_rotation_y(-0.37);
+        let at = Vec3::new(3., -1., 2.);
+        let lip = Opening3 {
+            centre: at.to_array().into(),
+            right: (q * Vec3::X).to_array().into(),
+            up: (q * Vec3::Y).to_array().into(),
+            normal: (q * Vec3::Z).to_array().into(),
+            ..opening()
+        };
+        let velocity = q * (-2. * Vec3::Z);
+        let start = Pose::from_parts(at + velocity * 0.125, q);
+        let run = |side, time, end| {
+            crossing_moving(
+                lip,
+                shuttle(velocity),
+                side,
+                time,
+                0.25,
+                start,
+                end,
+                &Ball::new(0.1),
+                Pose::IDENTITY,
+                Vec3::ZERO,
+            )
+        };
+        for (side, time) in [(Side::A, 0.125), (Side::B, 2.125)] {
+            let Outcome::Cross(t) = run(side, time, start) else {
+                panic!()
+            };
+            assert!((t - 0.5).abs() < 1e-6, "{t}");
+            assert_eq!(run(side.other(), time, start), Outcome::Clear);
+            let together = Pose::from_parts(start.translation + velocity * 0.25, q);
+            assert_eq!(run(side, time, together), Outcome::Clear);
+        }
+    }
+
+    #[test]
+    fn reversing_lip_can_cross_and_return_even_within_the_chord_tolerance() {
+        let run = |time, dt, z| {
+            let pose = at(0., 0., z);
+            crossing_moving(
+                opening(),
+                shuttle(Vec3::NEG_Z),
+                Side::A,
+                time,
+                dt,
+                pose,
+                pose,
+                &Ball::new(0.1),
+                Pose::IDENTITY,
+                Vec3::ZERO,
+            )
+        };
+        // Same initial and final depth. Relative advance is dt² t (1 - t).
+        for dt in [0.5_f32, 1. / 128.] {
+            let start = 1. - f64::from(dt) * 0.5;
+            let peak = dt * dt * 0.25;
+            assert_eq!(run(start, dt, -peak * 0.75), Outcome::Cross(0.25));
+            assert_eq!(run(start, dt, -peak), Outcome::Clear);
+            assert_eq!(run(start, 0.5 * dt, -peak), Outcome::Clear);
+        }
+        // Straight motion gives way to braking at 0.5 seconds.
+        assert_eq!(run(0.375, 0.5, -0.3125), Outcome::Cross(0.75));
+    }
+
+    #[test]
+    fn translating_jamb_can_hit_and_retreat_against_a_still_capsule() {
+        let pose = at(0.828125, 0., 0.);
+        let outcome = crossing_moving(
+            opening(),
+            shuttle(Vec3::NEG_X),
+            Side::A,
+            0.75,
+            0.5,
+            pose,
+            pose,
+            &Capsule::new_y(0.2, 0.125),
+            Pose::IDENTITY,
+            Vec3::ZERO,
+        );
+        blocked(outcome, 0.25);
+    }
+
+    #[test]
+    fn accelerating_lip_and_spinning_offset_pivot_share_one_witness_time() {
+        let com = -0.25 * Vec3::Z;
+        let centre = -(0.25 * (FRAC_PI_4 * 0.5).cos() + 0.046875) * Vec3::Z;
+        let pose = |angle| {
+            let q = Quat::from_rotation_y(angle);
+            Pose::from_parts(centre - q * com, q)
+        };
+        let outcome = crossing_moving(
+            opening(),
+            shuttle(Vec3::NEG_Z),
+            Side::A,
+            0.75,
+            0.5,
+            pose(-FRAC_PI_4),
+            pose(FRAC_PI_4),
+            &Cuboid::new(Vec3::splat(0.15)),
+            Pose::from_translation(com),
+            com,
+        );
+        let Outcome::Cross(t) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!((t - 0.25).abs() < 1e-6, "{t}");
+    }
+
+    #[test]
+    fn a_turn_during_braking_can_have_three_depth_extrema() {
+        let pi = std::f64::consts::PI;
+        let [_, a, b, c, _] = depth_extrema(pi, 0., 1., -4., 4.);
+        assert!(a < 0.25 && (b - 0.5).abs() < 1e-12 && c > 0.75);
+        for t in [a, b, c] {
+            let slope = 8. * (t - 0.5) + pi * (pi * t).cos();
+            assert!(slope.abs() < 1e-12, "{t} gives {slope}");
+        }
     }
 
     #[test]

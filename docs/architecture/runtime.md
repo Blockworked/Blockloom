@@ -579,10 +579,18 @@ a controller can turn or stop during the same tick.
 
 For one consecutive tick the drawing world interpolates between neighbouring
 samples in the same room. The target room owns the sample at the event
-fraction. Skipped ticks, coalesced batches, paused steps, disabled
-interpolation and extrapolation snap to the settled pose. Each accepted
-turn reaches the camera once, in order, even if a later interval is
-rejected or several ticks finish between redraws.
+fraction. Skipped ticks, coalesced batches and paused steps snap to the
+settled pose. Each accepted turn reaches the camera once, in order, even
+if a later interval is rejected or several ticks finish between redraws.
+
+For a stationary pair, crossing actors with interpolation disabled or
+extrapolation selected snap to the settled pose. For a moving pair, the
+server also sends the accepted simulation times at both ends of every
+step. All poses share one interpolation fraction with the openings, and
+the local player preview stays off. On a fixed tick without a reply, or
+if the new interval does not start at the previous end, the drawing world
+holds the latest accepted endpoint until it has a consecutive interval.
+
 Prediction discards the seat's old movement baseline on a crossing. The
 server turns its cached view with the body. Until the client has seen
 that tick, later inputs still deliver their buttons and events but cannot

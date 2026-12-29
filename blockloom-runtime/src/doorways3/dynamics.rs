@@ -13,7 +13,7 @@ use bevy_rapier3d::rapier::parry::bounding_volume::Aabb;
 use bevy_rapier3d::rapier::{
     dynamics::{
         CoefficientCombineRule, GenericJoint, ImpulseJointHandle, ImpulseJointSet, JointAxesMask,
-        MappedContact, RigidBody, RigidBodyHandle, RigidBodySet, RigidBodyType,
+        MappedContact, MappedMotion, RigidBody, RigidBodyHandle, RigidBodySet, RigidBodyType,
     },
     parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher},
 };
@@ -271,6 +271,7 @@ impl Scratch {
 }
 
 struct ContactPair {
+    motion: Option<MappedMotion>,
     bodies: [ImpactBody; 2],
     door: Doorway3,
     pose_a: Pose,
@@ -333,7 +334,9 @@ impl ContactPair {
         }
         for &p in points.iter().take(contact.points.len()) {
             let at = p.truncate();
-            let v = rb.velocity(at) - ra.velocity(at);
+            let witness = at + normal * (0.5 * p.w);
+            let drift = self.motion.map_or(Vec3::ZERO, |m| m.velocity_at(witness));
+            let v = rb.velocity(at) - ra.velocity(at) + drift;
             let speed = v.dot(normal);
             if contact.len == 0 {
                 hit.normal = normal.to_array();
@@ -356,6 +359,7 @@ impl ContactPair {
         }
         let mut data = GenericJoint::new(JointAxesMask::empty());
         data.second_to_first = Some(as_pose(inverse));
+        data.second_to_first_motion = self.motion;
         data.mapped_contact = Some(contact);
         Some(data)
     }
@@ -423,6 +427,14 @@ pub fn solve(
         }
         let map = link.door.map(Side::A);
         let to_a = link.door.map(Side::B);
+        let motion = link.motion.map(|spec| {
+            let frame = link.rest.sample(Some(spec), doors.elapsed).drift(Side::B);
+            MappedMotion {
+                linear: frame.linear.to_array().into(),
+                angular: frame.angular.to_array().into(),
+                origin: frame.origin.to_array().into(),
+            }
+        });
         // Read velocity after SyncBackend has applied impulses and attached child colliders.
         for side in [Side::A, Side::B] {
             let k = side as usize;
@@ -561,6 +573,7 @@ pub fn solve(
                 ..default()
             };
             let contact = ContactPair {
+                motion,
                 bodies: [first.at(pose_a), second.at(pose_b)],
                 door: link.door,
                 pose_a,

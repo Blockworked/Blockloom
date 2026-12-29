@@ -437,3 +437,121 @@ fn event_time_contact_softness_is_opt_in() {
         );
     }
 }
+
+// Unfolding a translation adds the drift to body two's velocity in the reference room.
+fn translating_pair(link: Option<Pose>, incoming: Vector, drift: Vector) -> (Vector, Vector, f32) {
+    let mut w = world();
+    let params = &mut w.integration_parameters;
+    params.num_internal_pgs_iterations = 32;
+    params.num_internal_stabilization_iterations = 0;
+    params.contact_softness.natural_frequency = 1e6;
+    let frame = link.unwrap_or_default();
+    let body = RigidBodyBuilder::dynamic().lock_rotations();
+    let ball = ColliderBuilder::ball(0.5).friction(0.5);
+    let a = w
+        .insert(
+            body.clone().translation(-0.5 * Vector::X).linvel(incoming),
+            ball.clone().mass(1.),
+        )
+        .0;
+    let b = w
+        .insert(
+            body.translation(frame.inverse_transform_point(0.5 * Vector::X))
+                .linvel(if link.is_none() { drift } else { Vector::ZERO }),
+            ball.mass(3.),
+        )
+        .0;
+    let edge = link.map(|link| {
+        let edge = row(&mut w, [a, b], link, Vector::ZERO, Vector::X, 0.5);
+        let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+        assert!(data.second_to_first_motion.is_none());
+        data.event_time_contact = true;
+        data.second_to_first_motion = Some(MappedMotion {
+            origin: frame.translation,
+            linear: drift,
+            angular: Vector::ZERO,
+        });
+        edge
+    });
+    w.step();
+    let va = w.bodies[a].linvel();
+    let vb = frame.rotation * w.bodies[b].linvel();
+    if let Some(edge) = edge {
+        let work = w.impulse_joints.get(edge).unwrap().mapped_work;
+        (va, vb, work)
+    } else {
+        (va, vb - drift, 0.)
+    }
+}
+
+#[test]
+fn translating_portal_matches_unfolded_impact_and_accounts_for_sliding_work() {
+    let x = Vector::X;
+    let slip = Vector::new(0., 3., -4.);
+    // Reduced mass is 0.75 kg. Sliding slows from 5 to 4 m/s at the friction cap.
+    for (incoming, drift, impulse, loss) in [
+        (Vector::ZERO, -2. * x, 1.5 * x, 1.5),
+        (Vector::ZERO, 2. * x + slip, Vector::ZERO, 0.),
+        (Vector::ZERO, -2. * x + slip, 1.5 * x - 0.15 * slip, 4.875),
+        (3. * x, x, 1.5 * x, 1.5),
+        (2. * x, Vector::ZERO, 1.5 * x, 1.5),
+    ] {
+        let (ref_a, ref_b, _) = translating_pair(None, incoming, drift);
+        near(ref_a, incoming - impulse);
+        near(ref_b, impulse / 3.);
+        for turn in turns() {
+            let (a, b, work) = translating_pair(Some(map(turn)), incoming, drift);
+            near(a, ref_a);
+            near(b, ref_b);
+            near(a + 3. * b, incoming);
+            let measured = 3. * b;
+            let expected = -drift.dot(measured);
+            assert!((work - expected).abs() < EPS, "work {work} vs {expected}");
+            let delta =
+                0.5 * (a.length_squared() + 3. * b.length_squared() - incoming.length_squared());
+            assert!(
+                (delta + loss - work).abs() < EPS,
+                "kinetic change {delta}, loss {loss}, work {work}"
+            );
+        }
+    }
+}
+
+#[test]
+fn translating_work_excludes_speculative_gap_and_resets_on_the_next_solve() {
+    for event in [false, true] {
+        let mut w = world();
+        let frame = map(Rotation::IDENTITY);
+        let body = RigidBodyBuilder::dynamic().lock_rotations();
+        let ball = ColliderBuilder::ball(0.5);
+        let a = w
+            .insert(
+                body.clone().translation(-0.5 * Vector::X),
+                ball.clone().mass(1.),
+            )
+            .0;
+        let b = w
+            .insert(
+                body.translation(frame.inverse_transform_point(0.5 * Vector::X)),
+                ball.mass(3.),
+            )
+            .0;
+        let edge = row(&mut w, [a, b], frame, Vector::ZERO, Vector::X, 0.);
+        let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+        data.event_time_contact = event;
+        data.second_to_first_motion = Some(MappedMotion {
+            linear: -2. * Vector::X,
+            ..Default::default()
+        });
+        data.mapped_contact.as_mut().unwrap().points[0].1 +=
+            w.integration_parameters.dt * Vector::X;
+        w.step();
+        let expected = if event { 1.5 } else { 0. };
+        let work = w.impulse_joints.get(edge).unwrap().mapped_work;
+        assert!((work - expected).abs() < EPS, "event {event}, work {work}");
+        let data = &mut w.impulse_joints.get_mut(edge, false).unwrap().data;
+        data.second_to_first_motion = None;
+        w.step();
+        assert_eq!(w.impulse_joints.get(edge).unwrap().mapped_work, 0.);
+    }
+}

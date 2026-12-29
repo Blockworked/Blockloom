@@ -341,3 +341,17 @@ portal scene in an existing folder, the writer atomically adds the guard
 to the old index. A failed save still has the original scene references
 and the older editor still refuses to open it. Removing the last portal
 restores the ordinary schema, including an omitted default physics section.
+
+`continuous.motion` is optional. Omission keeps both mouths stationary and
+leaves existing portal documents unchanged. The two static room actors
+define the rest poses. The mouth centres follow `velocity` and `to_velocity`
+in world metres per second, each limited to 16 m/s. `period` defaults to
+8 seconds and must be between 0.5 and 120 seconds. Both angular velocity
+vectors use world degrees per second and currently must be zero.
+
+Both mouths start at rest position with the authored velocities. They
+travel at constant speed for the first eighth of the period and reverse
+smoothly around the quarter period. The maximum distance from rest is
+the speed times three sixteenths of the period. The second half mirrors
+the first. Admission checks separation over the full cycle, including
+between the turnarounds.

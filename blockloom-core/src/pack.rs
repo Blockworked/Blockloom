@@ -20,7 +20,7 @@ use crate::physics::doorway::PLANE_EPSILON;
 use crate::physics::doorway3::{Doorway3, Opening3};
 use crate::project::{Actor, Project, Scene};
 use crate::scene::BodyKind;
-use crate::tilemap::{RoomBounds, RoomFace, RoomSpec};
+use crate::tilemap::{PortalMotion, RoomBounds, RoomFace, RoomSpec};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ fn fits_face(bounds: RoomBounds, face: RoomFace, size: [f32; 2], offset: [f32; 2
     })
 }
 
-fn separate_openings([a, b]: [Opening3; 2]) -> bool {
+fn separate_openings([a, b]: [Opening3; 2], motion: Option<PortalMotion>) -> bool {
     // Separating axes for finite rectangles, including in-plane axes for coplanar lips.
     let axes = [
         a.normal,
@@ -193,14 +193,38 @@ fn separate_openings([a, b]: [Opening3; 2]) -> bool {
         a.up.cross(b.right),
         a.up.cross(b.up),
     ];
-    axes.into_iter()
-        .filter_map(glam::Vec3::try_normalize)
-        .any(|axis| {
-            let radius = |lip: Opening3| {
-                lip.right.dot(axis).abs() * lip.half.x + lip.up.dot(axis).abs() * lip.half.y
-            };
-            (b.centre - a.centre).dot(axis).abs() > radius(a) + radius(b) + PLANE_EPSILON
-        })
+    // Intersect the scalar displacement intervals where projections overlap.
+    // Empty intersection proves separation over the entire translating cycle.
+    let offset = b.centre.as_dvec3() - a.centre.as_dvec3();
+    let relative = motion.map_or(glam::DVec3::ZERO, |m| {
+        glam::Vec3::from(m.to_velocity).as_dvec3() - glam::Vec3::from(m.velocity).as_dvec3()
+    });
+    let mut last = motion.map_or(0., PortalMotion::excursion);
+    let mut first = -last;
+    for axis in axes.into_iter().filter_map(glam::Vec3::try_normalize) {
+        let axis = axis.as_dvec3();
+        let radius = |lip: Opening3| {
+            lip.right.as_dvec3().dot(axis).abs() * f64::from(lip.half.x)
+                + lip.up.as_dvec3().dot(axis).abs() * f64::from(lip.half.y)
+        };
+        let extent = radius(a) + radius(b) + f64::from(PLANE_EPSILON);
+        let gap = axis.dot(offset);
+        let slope = axis.dot(relative);
+        if slope == 0. {
+            if gap.abs() > extent {
+                return true;
+            }
+            continue;
+        }
+        let left = (-extent - gap) / slope;
+        let right = (extent - gap) / slope;
+        first = first.max(left.min(right));
+        last = last.min(left.max(right));
+        if first > last {
+            return true;
+        }
+    }
+    false
 }
 
 /// Play and Build must agree on every scene, including scenes entered later.
@@ -263,6 +287,12 @@ pub fn validate_continuous_portal_target(
                 source.name, target.name
             ));
         }
+        let motion = link.continuous.and_then(|spec| spec.motion);
+        if let Some(motion) = motion {
+            motion
+                .validate()
+                .map_err(|error| format!("{}: {error}", source.name))?;
+        }
         let Some(door) = Doorway3::new(a, b, link) else {
             return Err(format!(
                 "{} has an invalid continuous portal: use version 1, positive opening sizes and finite offsets and rotations",
@@ -277,9 +307,9 @@ pub fn validate_continuous_portal_target(
                 source.name
             ));
         }
-        if !separate_openings(door.openings) {
+        if !separate_openings(door.openings, motion) {
             return Err(format!(
-                "{} has intersecting openings: move the two portal mouths apart",
+                "{} has intersecting openings: move the mouths apart or reduce their travel",
                 source.name
             ));
         }
@@ -608,6 +638,98 @@ mod tests {
             ..Default::default()
         });
         project
+    }
+
+    #[test]
+    fn portal_motion_checks_the_whole_path_including_between_the_turnarounds() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        portal.to_face = RoomFace::Left;
+        portal.offset = [0.; 2];
+        portal.to_offset = [0.; 2];
+        portal.continuous = Some(ContinuousPortal::default());
+        let mut check = |velocity, to_velocity| {
+            let spec = link(&mut project, "Hall").continuous.as_mut().unwrap();
+            spec.motion = Some(PortalMotion {
+                velocity,
+                to_velocity,
+                ..Default::default()
+            });
+            validate_continuous_portals(&project)
+        };
+        // The mouths sit 2 m apart at rest. One travels 3 m in each direction.
+        let err = check([2., 0., 0.], [0.; 3]).unwrap_err();
+        assert!(err.contains("intersecting openings"), "{err}");
+        assert!(check([0.; 3], [2., 0., 0.]).is_err());
+        check([2., 0., 0.], [2., 0., 0.]).unwrap();
+        // Their X projections coincide only after their Y projections have separated.
+        check([2., 3., 0.], [0.; 3]).unwrap();
+    }
+
+    #[test]
+    fn portal_motion_preserves_static_documents_and_rejects_unsupported_rates() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        let old = serde_json::to_value(&*portal).unwrap();
+        assert!(old["continuous"].get("motion").is_none());
+        assert_eq!(
+            serde_json::from_value::<RoomDoorway3>(old).unwrap(),
+            *portal
+        );
+        let motion: PortalMotion = serde_json::from_str(r#"{"velocity":[1,0,0]}"#).unwrap();
+        assert_eq!(
+            motion,
+            PortalMotion {
+                velocity: [1., 0., 0.],
+                ..Default::default()
+            }
+        );
+        portal.continuous.as_mut().unwrap().motion = Some(motion);
+        let pack = GamePack::new(project.clone());
+        let text = serde_json::to_string(&pack).unwrap();
+        let mut read = GamePack::from_json(&text, "moving").unwrap();
+        assert_eq!(
+            link(&mut read.project, "Hall").continuous.unwrap().motion,
+            Some(motion)
+        );
+        for bad in [
+            PortalMotion {
+                period: 0.49,
+                ..motion
+            },
+            PortalMotion {
+                period: 120.01,
+                ..motion
+            },
+            PortalMotion {
+                period: f32::NAN,
+                ..motion
+            },
+            PortalMotion {
+                velocity: [12., 12., 0.],
+                ..motion
+            },
+            PortalMotion {
+                to_velocity: [f32::INFINITY, 0., 0.],
+                ..motion
+            },
+            PortalMotion {
+                velocity: [0., 0., f32::NAN],
+                ..motion
+            },
+            PortalMotion {
+                angular_velocity: [0., 1., 0.],
+                ..motion
+            },
+            PortalMotion {
+                to_angular_velocity: [1., 0., 0.],
+                ..motion
+            },
+        ] {
+            let spec = link(&mut project, "Hall").continuous.as_mut().unwrap();
+            spec.motion = Some(bad);
+            assert!(validate_continuous_portals(&project).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
