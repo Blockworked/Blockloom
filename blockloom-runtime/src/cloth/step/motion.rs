@@ -42,17 +42,36 @@ impl Plane {
     }
 }
 
-impl Sheet {
-    // After the last free particle emerges, its room is the inertial chart for casts.
-    pub(super) fn observer(&self, sb: &SoftBody, clock: f64) -> Option<portal::Route> {
-        let route = self.route.filter(|route| route.binding.motion.is_some())?;
-        let plane = Plane::at(route.binding, clock);
-        sb.particles()
-            .iter()
-            .all(|p| !p.is_pinned() && plane.far(p.position(), p.velocity()))
-            .then_some(route)
+// A free node follows a chord in the room that supplied its forces.
+// Kinematic targets are solved as chords in the binding coordinates.
+pub(super) struct Chords<'a> {
+    body: &'a SoftBody,
+    plane: Option<Plane>,
+    route: Option<portal::Route>,
+}
+
+impl<'a> Chords<'a> {
+    pub(super) fn new(sheet: &Sheet, body: &'a SoftBody, clock: f64) -> Self {
+        let route = sheet.route.filter(|r| r.binding.motion.is_some());
+        let plane = route.map(|r| Plane::at(r.binding, clock));
+        Self { body, plane, route }
     }
 
+    pub(super) fn far(&self, i: usize) -> bool {
+        let p = &self.body.particles()[i];
+        !p.is_pinned()
+            && self
+                .plane
+                .is_some_and(|s| s.far(p.position(), p.velocity()))
+    }
+
+    pub(super) fn observer(&self) -> Option<portal::Route> {
+        self.route
+            .filter(|_| (0..self.body.num_particles()).all(|i| self.far(i)))
+    }
+}
+
+impl Sheet {
     pub(super) fn forces(&mut self, sb: &mut SoftBody, slice: Slice) -> Result<()> {
         let Slice {
             clock,

@@ -45,20 +45,17 @@ struct Sample {
 }
 
 struct Rim<'a> {
-    mouth: &'a Mouth,
-    points: [Node; 3],
+    points: [Node<'a>; 3],
     along: DVec3,
     width: f64,
-    bend: f64,
     margin: f64,
     guard: f64,
 }
 
 impl Rim<'_> {
     fn at(&self, t: f64) -> Sample {
-        let frame = self.mouth.sample(t);
         let face = self.points.map(|p| {
-            let x = p.at(frame, t);
+            let x = p.at(t);
             DVec2::new(self.along.dot(x) - self.width, x.z)
         });
         let delta = closest(face);
@@ -74,7 +71,7 @@ impl Rim<'_> {
     // node's deviation from its chord and all material between them follows.
     fn separated(&self, a: Sample, b: Sample, n: DVec2) -> bool {
         let axis = self.along * n.x + DVec3::Z * n.y;
-        let bend = self.mouth.curvature(self.bend, axis);
+        let bend = curvature(&self.points, axis);
         let threshold = self.margin + self.guard + bend * (b.t - a.t).powi(2) / 8.;
         a.face.iter().chain(&b.face).all(|p| p.dot(n) > threshold)
     }
@@ -119,20 +116,26 @@ impl Rim<'_> {
     }
 }
 
+fn curvature(points: &[Node<'_>; 3], axis: DVec3) -> f64 {
+    points
+        .iter()
+        .map(|p| p.room.curvature(p.bend, axis))
+        .fold(0., f64::max)
+}
+
 pub(super) fn first(
     mouth: &Mouth,
-    points: [Node; 3],
+    points: [Node<'_>; 3],
     margin: f64,
     limit: f64,
 ) -> Result<Option<f64>, ()> {
-    let bend = points.iter().map(|p| p.bend).fold(0., f64::max);
     let travel = points.iter().map(|p| p.travel).fold(0., f64::max);
     let scale = points.iter().map(|p| p.start.length()).fold(1., f64::max);
     let guard = WITNESS + 256. * f64::EPSILON * (scale + travel + margin + mouth.half.length());
     if !guard.is_finite() || guard > 1e-5 {
         return Err(());
     }
-    let depth = margin + guard + mouth.curvature(bend, DVec3::Z) / 8.;
+    let depth = margin + guard + curvature(&points, DVec3::Z) / 8.;
     if points.iter().all(|p| p.start.z.min(p.end.z) > depth)
         || points.iter().all(|p| p.start.z.max(p.end.z) < -depth)
     {
@@ -147,7 +150,7 @@ pub(super) fn first(
         (DVec3::Y, mouth.half.y),
         (DVec3::NEG_Y, mouth.half.y),
     ] {
-        let inside = width - margin - guard - mouth.curvature(bend, along) / 8.;
+        let inside = width - margin - guard - curvature(&points, along) / 8.;
         if points
             .iter()
             .all(|p| along.dot(p.start).max(along.dot(p.end)) < inside)
@@ -155,11 +158,9 @@ pub(super) fn first(
             continue;
         }
         let rim = Rim {
-            mouth,
             points,
             along,
             width,
-            bend,
             margin,
             guard,
         };

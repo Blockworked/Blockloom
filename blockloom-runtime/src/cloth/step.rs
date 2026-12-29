@@ -12,6 +12,7 @@ use bevy_rapier3d::rapier::{
     geometry::{Collider, ColliderHandle},
     math::Pose,
 };
+use motion::Chords;
 use rp::{RapierContextColliders as Shapes, RapierRigidBodySet as Bodies};
 use socket::Sockets;
 pub(crate) use witness::Witnesses;
@@ -171,7 +172,8 @@ impl Tick {
             let mut start: Vec<_> = bodies.soft_bodies[sheet.handle]
                 .particle_positions()
                 .collect();
-            let observer = sheet.observer(&bodies.soft_bodies[sheet.handle], doors.elapsed);
+            let observer =
+                Chords::new(sheet, &bodies.soft_bodies[sheet.handle], doors.elapsed).observer();
             observe(&mut start, observer, doors.elapsed);
             let bounds = Envelope::new(&start, &start, sheet.margin);
             admission.active.insert(sheet.collider);
@@ -227,6 +229,7 @@ impl Tick {
             {
                 return Err(BAD_STATE);
             }
+            let chords = Chords::new(sheet, &bodies.soft_bodies[sheet.handle], doors.elapsed);
             if let Some(route) = sheet.route {
                 let binding = route.binding;
                 // A static isometry preserving acceleration changes no particle equation.
@@ -245,6 +248,7 @@ impl Tick {
                     doors.elapsed,
                     dt,
                     split_particles,
+                    |i| chords.far(i),
                 ) {
                     aperture::Outcome::Clear => {}
                     aperture::Outcome::Blocked(f) => {
@@ -263,7 +267,18 @@ impl Tick {
                     aperture::Outcome::Refine(f) => fraction = fraction.min(f),
                 }
             }
-            let observer = sheet.observer(&bodies.soft_bodies[sheet.handle], doors.elapsed);
+            let observer = chords.observer();
+            let bend = sheet.route.map_or(0., |r| {
+                curve::particles(
+                    r,
+                    &chords,
+                    observer.is_some(),
+                    doors.elapsed,
+                    dt,
+                    &start,
+                    &next,
+                )
+            });
             observe(&mut start, observer, doors.elapsed);
             observe(&mut next, observer, doors.elapsed + f64::from(dt));
             let bounds = Envelope::new(&start, &next, sheet.margin);
@@ -271,8 +286,8 @@ impl Tick {
                 let side = relative(observer, side);
                 let from = obstacle_pose(obstacle, bodies);
                 let to = obstacle_pose(obstacle, solved);
-                let pad =
-                    curve::deviation(obstacle, bodies, solved, from, to, side, doors.elapsed, dt);
+                let pad = bend
+                    + curve::deviation(obstacle, bodies, solved, from, to, side, doors.elapsed, dt);
                 if !pad.is_finite() {
                     fraction = fraction.min(0.5);
                     continue;

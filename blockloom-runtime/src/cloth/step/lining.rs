@@ -29,9 +29,11 @@ impl<'a> Path<'a> {
                 .particle_positions()
                 .collect();
             let mut b: Vec<_> = end.soft_bodies[sheet.handle].particle_positions().collect();
-            let mut pad = 0.;
+            let pad = sheet.route.map_or(0., |r| {
+                let chords = Chords::new(sheet, &bodies.soft_bodies[sheet.handle], time);
+                curve::particles(r, &chords, map.is_some(), time, dt, &a, &b)
+            });
             if let Some(r) = map {
-                pad = curve::particles(r.binding, time, dt, &a, &b);
                 for (points, t) in [(&mut a, time), (&mut b, time + f64::from(dt))] {
                     let pose = r.frame(t).pose;
                     for p in points {
@@ -87,7 +89,7 @@ impl Tick {
                 match a.inspect(b, margin) {
                     Outcome::Clear => {}
                     Outcome::Unsupported => return Err(BAD_STATE),
-                    _ if pad > curve::RESOLUTION => {
+                    Outcome::Hit(_) | Outcome::Refine(_) if pad > curve::RESOLUTION => {
                         fraction = fraction.min(0.9 * (curve::RESOLUTION / pad).sqrt());
                     }
                     Outcome::Hit(f) if f >= 1. - 2e-6 => {}
@@ -106,7 +108,7 @@ impl Tick {
                                 "Cloth surfaces overlap at rest: separate the sheets or change layers",
                             );
                         }
-                        let travel = a.relative_travel(b);
+                        let travel = a.relative_travel(b) + 2. * pad;
                         let stride = 0.75 * margin;
                         if travel > stride * 1.001 {
                             fraction = fraction.min(stride / travel);

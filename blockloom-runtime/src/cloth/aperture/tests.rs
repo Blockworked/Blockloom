@@ -55,6 +55,7 @@ fn fixed(a: [Vec3; 3], b: [Vec3; 3], margin: f32) -> Outcome {
         0.,
         1.,
         true,
+        |_| false,
     )
 }
 
@@ -70,6 +71,7 @@ fn moving(a: [Vec3; 3], motion: PortalMotion, time: f64, dt: f32, margin: f32) -
         time,
         dt,
         true,
+        |_| false,
     )
 }
 
@@ -110,6 +112,7 @@ fn either_direction_and_winding_in_either_material_lift() {
                         0.,
                         1.,
                         true,
+                        |_| false,
                     )
                 };
                 crossed(sweep(0.7), 0.25);
@@ -284,7 +287,73 @@ fn malformed_material_cannot_be_admitted() {
             0.,
             1.,
             true,
+            |_| false,
         ),
         0.,
     );
+}
+
+// Both endpoints in the binding room are identical. Only the far vertices
+// follow inertial chords in the exit, bending the edge in the binding room.
+#[test]
+fn reversing_exit_catches_a_mixed_edge_before_its_endpoints_return() {
+    let rest = door();
+    let run = |points: [Vec3; 3], velocity: [f32; 3], moving: bool| {
+        let motion = PortalMotion {
+            period: 4.,
+            to_velocity: velocity,
+            ..Default::default()
+        };
+        inspect(
+            &points,
+            &points,
+            &TRIANGLE,
+            0.,
+            rest,
+            Some(motion),
+            Side::A,
+            0.75,
+            0.5,
+            true,
+            |i| moving && points[i].z > 0.,
+        )
+    };
+    let velocity = rest.openings[1].right.to_array();
+    let face = straddling(0.9765625);
+    assert_eq!(run(face, velocity, false), Outcome::Clear);
+    blocked(run(face, velocity, true), 0.25);
+    let velocity = (-rest.openings[1].normal).to_array();
+    let sheet = flat(0.42, 0.046875);
+    assert_eq!(run(sheet, velocity, false), Outcome::Clear);
+    crossed(run(sheet, velocity, true), 0.25);
+}
+
+#[test]
+fn a_particle_in_the_turning_exit_traces_the_same_arc_in_either_chart() {
+    let rest = door();
+    let motion = PortalMotion {
+        period: 4.,
+        to_angular_velocity: (rest.openings[1].up * 180.).to_array(),
+        ..Default::default()
+    };
+    let angle = PI * 0.046875;
+    let a = flat(0.25, 0.25 * angle.tan());
+    // A line at rest in B sweeps to negative source depth as B turns away.
+    let result = inspect(
+        &a,
+        &a,
+        &TRIANGLE,
+        0.,
+        rest,
+        Some(PortalMotion {
+            to_angular_velocity: motion.to_angular_velocity.map(|v| -v),
+            ..motion
+        }),
+        Side::A,
+        0.75,
+        0.5,
+        true,
+        |_| true,
+    );
+    crossed(result, 0.25);
 }

@@ -46,7 +46,8 @@ struct Sample {
 }
 
 #[derive(Clone, Copy)]
-struct Node {
+struct Node<'a> {
+    room: &'a Mouth,
     start: DVec3,
     step: DVec3,
     end: DVec3,
@@ -54,8 +55,9 @@ struct Node {
     bend: f64,
 }
 
-impl Node {
-    fn at(self, frame: Sample, t: f64) -> DVec3 {
+impl Node<'_> {
+    fn at(self, t: f64) -> DVec3 {
+        let frame = self.room.sample(t);
         frame.inverse * (self.start + t * self.step - frame.shift)
     }
 }
@@ -137,17 +139,27 @@ impl Mouth {
         }
     }
 
-    fn node(&self, start: Vec3, end: Vec3, finish: Sample) -> Node {
-        let step = self.basis * (end.as_dvec3() - start.as_dvec3());
-        let start = self.basis * (start.as_dvec3() - self.origin);
+    // Both mouths use the source material axes, including the exit's half turn.
+    fn opposite(mut self) -> Self {
+        let flip = DVec3::new(-1., 1., -1.);
+        self.linear *= flip;
+        self.angular *= flip;
+        self
+    }
+
+    // Integrate the chord in this node's inertial room. Its endpoints are
+    // already expressed in the material axes of the two sampled mouths.
+    fn node(&self, start: DVec3, end: DVec3, finish: Sample) -> Node<'_> {
+        let step = finish.shift + finish.inverse.conjugate() * end - start;
         let travel = step.length() + self.speed * self.linear.length();
         let distance = start.length() + travel;
         let spin = self.angular.length();
         let w = spin * self.speed;
         Node {
+            room: self,
             start,
             step,
-            end: finish.inverse * (start + step - finish.shift),
+            end,
             travel: travel + w * distance,
             bend: 2. * w * travel + (self.acceleration * spin + w * w) * distance,
         }
@@ -165,7 +177,7 @@ impl Mouth {
         self.acceleration * shift + bend * radial
     }
 
-    fn depth_rate(&self, p: Node, t: f64) -> f64 {
+    fn depth_rate(&self, p: Node<'_>, t: f64) -> f64 {
         let frame = self.sample(t);
         let x = p.start + p.step * t - frame.shift;
         let relative = p.step + frame.rate * (self.angular.cross(x) - self.linear);
@@ -173,7 +185,7 @@ impl Mouth {
     }
 
     // A particle already in the seam band must leave it before another split can fire.
-    fn crossing(&self, p: Node) -> Result<Option<f64>, ()> {
+    fn crossing(&self, p: Node<'_>) -> Result<Option<f64>, ()> {
         let bend = self.curvature(p.bend, DVec3::Z);
         if bend == 0. {
             let a = p.start.z;
@@ -209,7 +221,7 @@ impl Mouth {
                         let (mut lo, mut hi) = (a.0, b.0);
                         for _ in 0..48 {
                             let mid = 0.5 * (lo + hi);
-                            if p.at(self.sample(mid), mid).z * sign > 0. {
+                            if p.at(mid).z * sign > 0. {
                                 lo = mid;
                             } else {
                                 hi = mid;
@@ -224,7 +236,7 @@ impl Mouth {
                     }
                     later[count] = b;
                     count += 1;
-                    b = (mid, p.at(self.sample(mid), mid).z);
+                    b = (mid, p.at(mid).z);
                     continue;
                 }
             }
@@ -252,6 +264,7 @@ pub(super) fn inspect(
     time: f64,
     dt: f32,
     split_particles: bool,
+    in_exit: impl Fn(usize) -> bool,
 ) -> Outcome {
     let Some(mouth) = Mouth::new(rest, motion, side, time, f64::from(dt)) else {
         return Outcome::Blocked(0.);
@@ -268,12 +281,27 @@ pub(super) fn inspect(
         return Outcome::Blocked(0.);
     }
     let finish = mouth.sample(1.);
+    let exit = if motion.is_some() {
+        let Some(other) = Mouth::new(rest, motion, side.other(), time, f64::from(dt)) else {
+            return Outcome::Blocked(0.);
+        };
+        let other = other.opposite();
+        let last = other.sample(1.);
+        Some((other, last))
+    } else {
+        None
+    };
     let mut crossing = f64::INFINITY;
     let mut nodes = Vec::with_capacity(vertices.len());
-    for (&start, &end) in vertices.iter().zip(next) {
-        let p = mouth.node(start, end, finish);
+    for (i, (&start, &end)) in vertices.iter().zip(next).enumerate() {
+        let a = mouth.basis * (start.as_dvec3() - mouth.origin);
+        let b = finish.inverse * (mouth.basis * (end.as_dvec3() - mouth.origin) - finish.shift);
+        let p = match &exit {
+            Some((other, last)) if in_exit(i) => other.node(a, b, *last),
+            _ => mouth.node(a, b, finish),
+        };
         if split_particles {
-            match mouth.crossing(p) {
+            match p.room.crossing(p) {
                 Ok(Some(t)) => crossing = crossing.min(t),
                 Ok(None) => {}
                 Err(()) => return Outcome::Refine(0.5),

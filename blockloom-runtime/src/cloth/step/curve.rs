@@ -95,22 +95,37 @@ impl Projection {
     }
 }
 
+// Only points seen outside their stepping room need a curved sweep.
+// Bound each excursion there before enclosing a whole material face.
 pub(super) fn particles(
-    link: portal::Binding,
+    route: portal::Route,
+    chords: &Chords,
+    mapped: bool,
     time: f64,
     dt: f32,
     start: &[Vec3],
     end: &[Vec3],
 ) -> f32 {
+    let link = route.binding;
     if link.motion.is_none() || dt == 0. {
         return 0.;
     }
-    let curve = Projection::new(link, link.side, time, dt);
+    let from = if mapped { link.side } else { link.side.other() };
+    let curve = Projection::new(link, from, time, dt);
+    let poses = (!mapped).then(|| {
+        (
+            route.frame(time).pose,
+            route.frame(time + f64::from(dt)).pose,
+        )
+    });
     start
         .iter()
         .zip(end)
-        .map(|(p, q)| {
-            let speed = p.distance(*q) + curve.travel;
+        .enumerate()
+        .filter(|(i, _)| chords.far(*i) != mapped)
+        .map(|(_, (&p, &q))| {
+            let (p, q) = poses.map_or((p, q), |(a, b)| (a * p, b * q));
+            let speed = p.distance(q) + curve.travel;
             curve.bend(speed, p.distance(curve.centre) + speed) / 8.
         })
         .fold(0., f32::max)
