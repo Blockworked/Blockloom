@@ -1,0 +1,239 @@
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh.rs
+@@ -59,12 +59,24 @@
+     },
+ }
+ 
++/// The prescribed rigid transform from particle space to a mesh's contact space.
++#[derive(Copy, Clone, Debug, PartialEq)]
++pub struct SoftMeshFrame {
++    /// Position map from the material lift to this mesh.
++    pub pose: crate::math::Pose,
++    /// Velocity field at the mapped witness, in mesh space.
++    pub motion: crate::dynamics::MappedMotion,
++}
++
+ /// A mesh a soft body collides through: a polyline (2D) or triangle mesh (3D) whose vertices
+ /// follow the body's particles, and the collider holding it. A skinned mesh carries thin features
+ /// the coarse cells cannot: its vertices are barycentric combinations of the particles.
+ #[derive(Clone, Debug)]
+ #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+ pub struct SoftCollisionMesh {
++    /// Transient collision chart. Positions and mass stay on the parent particles.
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) frame: Option<SoftMeshFrame>,
+     /// How the vertices follow the computational mesh.
+     pub(crate) binding: SoftMeshMapping,
+     /// The mesh's elements: segments in 2D, triangles in 3D.
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh_accessors.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh_accessors.rs
+@@ -163,10 +163,11 @@
+ 
+     /// The world position of the `i`-th vertex.
+     pub fn vertex(&self, body: &SoftBody, i: usize) -> Vector {
+-        match &self.binding {
++        let p = match &self.binding {
+             SoftMeshMapping::Direct { particles } => body.particles[particles[i] as usize].position,
+             SoftMeshMapping::Skinned { .. } => self.vertices[i],
+-        }
++        };
++        self.frame.map_or(p, |frame| frame.pose * p)
+     }
+ 
+     /// The `i`-th vertex as cached by [`Self::refresh_vertex_cache`] (the narrow-phase passes
+@@ -189,11 +190,16 @@
+                 self.vertex_cache.extend_from_slice(&self.vertices);
+             }
+         }
++        if let Some(frame) = self.frame {
++            for p in &mut self.vertex_cache {
++                *p = frame.pose * *p;
++            }
++        }
+     }
+ 
+     /// The world velocity of the `i`-th vertex: a skinned vertex moves with the cell holding it.
+     pub fn vertex_velocity(&self, body: &SoftBody, i: usize) -> Vector {
+-        match &self.binding {
++        let v = match &self.binding {
+             SoftMeshMapping::Direct { particles } => body.particles[particles[i] as usize].velocity,
+             SoftMeshMapping::Skinned { bindings } => {
+                 let binding = &bindings[i];
+@@ -206,7 +212,10 @@
+                 }
+                 velocity
+             }
+-        }
++        };
++        self.frame.map_or(v, |frame| {
++            frame.pose.rotation * v + frame.motion.velocity_at(self.vertex(body, i))
++        })
+     }
+ 
+     /// Whether the `i`-th vertex belongs to any element of this mesh.
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh_topology.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh_topology.rs
+@@ -61,6 +61,7 @@
+             orientation_unreliable: false,
+             oriented: false,
+             collision_enabled,
++            frame: None,
+             collider: ColliderHandle::invalid(),
+             self_contacts,
+             edge_contacts: Vec::new(),
+@@ -130,6 +131,7 @@
+             orientation_unreliable: false,
+             oriented: false,
+             collision_enabled: true,
++            frame: None,
+             collider: ColliderHandle::invalid(),
+             self_contacts,
+             edge_contacts: Vec::new(),
+@@ -216,6 +218,7 @@
+             orientation_unreliable: false,
+             oriented: false,
+             collision_enabled,
++            frame: None,
+             collider: ColliderHandle::invalid(),
+             self_contacts,
+             edge_contacts: Vec::new(),
+--- a/src/dynamics/soft_body/collision_mesh/mod.rs
++++ b/src/dynamics/soft_body/collision_mesh/mod.rs
+@@ -10,7 +10,7 @@
+ 
+ pub(crate) use self::collision_mesh::SoftTopologyRemap;
+ pub use self::collision_mesh::{
+-    SoftCollisionMesh, SoftMeshCellBinding, SoftMeshId, SoftMeshMapping, SoftMeshRef,
++    SoftCollisionMesh, SoftMeshCellBinding, SoftMeshFrame, SoftMeshId, SoftMeshMapping, SoftMeshRef,
+ };
+ pub(crate) use self::collision_mesh_binding::bind_to_cells;
+ pub use self::collision_mesh_binding::{SoftBindingError, SoftMeshBinding, SoftMeshBindingMode};
+--- a/src/dynamics/soft_body/mod.rs
++++ b/src/dynamics/soft_body/mod.rs
+@@ -3,7 +3,7 @@
+ 
+ pub use self::collision_mesh::{
+     SoftBindingError, SoftCollisionMesh, SoftMeshBinding, SoftMeshBindingMode, SoftMeshCellBinding,
+-    SoftMeshId, SoftMeshMapping, SoftMeshRef,
++    SoftMeshFrame, SoftMeshId, SoftMeshMapping, SoftMeshRef,
+ };
+ pub use self::soft_body::{SOFT_BODY_MAX_CONSTRAINT_PARTICLES, SoftBody};
+ pub use self::soft_body_builder::{SoftBodyBuilder, SoftBodyParticleSettings};
+--- a/src/dynamics/soft_body/soft_body_meshes.rs
++++ b/src/dynamics/soft_body/soft_body_meshes.rs
+@@ -4,6 +4,25 @@
+ use crate::math::{DIM, Vector};
+ 
+ impl SoftBody {
++    /// Set the contact frame of a direct shell. Refit it before collision detection.
++    pub fn set_mesh_frame(
++        &mut self,
++        collider: crate::geometry::ColliderHandle,
++        frame: Option<super::SoftMeshFrame>,
++    ) -> bool {
++        let Some(mesh) = self.mesh_of_mut(collider) else {
++            return false;
++        };
++        if mesh.is_skinned() || mesh.is_closed() || mesh.self_contacts_enabled() {
++            return false;
++        }
++        if mesh.frame != frame {
++            mesh.frame = frame;
++            self.positions_modified = true;
++        }
++        true
++    }
++
+     /// The meshes this soft body meets the world through, over all its clusters (and the ones
+     /// it is only drawn as: a mesh whose collision is disabled has no collider).
+     pub fn meshes(&self) -> impl Iterator<Item = &SoftCollisionMesh> {
+--- a/src/dynamics/soft_body/soft_body_set/soft_body_set_proxies.rs
++++ b/src/dynamics/soft_body/soft_body_set/soft_body_set_proxies.rs
+@@ -284,7 +284,10 @@
+         }
+     }
+     let radius = sb.particle_radius.max(1.0e-6);
+-    let needed = (speed * dt / radius).ceil().max(0.0) as usize;
++    // A proper turn can move an integral travel estimate a few ulps above the boundary.
++    // Use the same substep count for the same impact expressed in another frame.
++    let travel = speed * dt / radius;
++    let needed = (travel - 8.0 * Real::EPSILON * travel).ceil().max(0.0) as usize;
+     let impact_extra = needed.saturating_sub(params.num_solver_iterations);
+     // Load-adaptive substeps: +1 past 20 g of contact load per unit mass, +2 past 60 g (g taken
+     // as 10 length units/s^2), released with hysteresis at half those loads so the island's
+--- a/src/dynamics/solver/soft_constraint/soft_contact.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact.rs
+@@ -67,6 +67,7 @@
+ /// One contact point between a soft surface element and a solver body.
+ #[derive(Copy, Clone, Debug)]
+ pub(crate) struct SoftContact {
++    pub frame: Option<crate::dynamics::SoftMeshFrame>,
+     pub source: SoftContactSource,
+     /// Index of the surface's soft body in the solver's awake list, and the particle indices
+     /// holding the contact point in it (the FEM solver's load).
+@@ -143,7 +144,7 @@
+             };
+             p += x * self.weights[k];
+         }
+-        p
++        self.frame.map_or(p, |f| f.pose * p)
+     }
+ 
+     /// Current world position of the other side's contact point.
+@@ -301,6 +302,8 @@
+             }
+         }
+         if !support_fem {
++            // Pull only the particle impulse back. Rigid forces and torques stay local.
++            let dir = self.frame.map_or(dir, |f| f.pose.rotation.inverse() * dir);
+             for k in 0..CONTACT_ANCHORS {
+                 let id = self.particles[k];
+                 if id != u32::MAX && (id as usize) < bodies.len() {
+@@ -336,6 +339,9 @@
+             if id != u32::MAX {
+                 vs += bodies.get_vel(id).linear * self.weights[k];
+             }
++        }
++        if let Some(f) = self.frame {
++            vs = f.pose.rotation * vs + f.motion.velocity_at(self.surface_point0);
+         }
+         let mut dvel = dir.gdot(vs);
+         if let Some(e) = &self.element {
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_body_contacts.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_body_contacts.rs
+@@ -546,6 +546,7 @@
+                                 data.warmstart_tangent_world.dot(tangents[1]) * warm_share,
+                             ];
+                             let contact = SoftContact {
++                                frame: mesh.frame,
+                                 source: SoftContactSource {
+                                     collider1: pair.collider1,
+                                     collider2: pair.collider2,
+@@ -695,6 +696,7 @@
+                             dir,
+                         ));
+                         out.contacts.push(SoftContact {
++                            frame: mesh.frame,
+                             source: SoftContactSource {
+                                 collider1: pair.collider1,
+                                 collider2: pair.collider2,
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_edge_contacts.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_edge_contacts.rs
+@@ -210,6 +210,7 @@
+                         tangent_impulse: warm_tangent_world,
+                     });
+                     let contact = SoftContact {
++                        frame: None,
+                         source: SoftContactSource {
+                             collider1: surface_handle,
+                             collider2: other_surface_handle,
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_vertex_contacts.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_vertex_contacts.rs
+@@ -460,6 +460,7 @@
+                     tangent_impulse: warm_tangent_world,
+                 });
+                 out.contacts.push(SoftContact {
++                    frame: None,
+                     source: SoftContactSource {
+                         collider1: surface_handle,
+                         collider2: other_surface_handle,

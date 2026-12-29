@@ -2,6 +2,8 @@
 use rapier3d::parry::query;
 use rapier3d::prelude::*;
 
+#[path = "cloth/frame.rs"]
+mod frame;
 #[path = "cloth/oracle.rs"]
 mod oracle;
 
