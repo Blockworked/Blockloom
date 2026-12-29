@@ -142,3 +142,104 @@ fn direct_image_rows_match_one_unfolded_mass_and_impulse() {
         }
     }
 }
+
+struct Socket {
+    world: PhysicsWorld,
+    id: SoftBodyHandle,
+    body: RigidBodyHandle,
+    local: Vector,
+    initial: Vector,
+}
+
+impl Socket {
+    fn new(frame: Option<SoftMeshFrame>) -> Self {
+        let mut world = free_world();
+        let params = &mut world.integration_parameters;
+        params.dt = 1. / 120.;
+        params.num_solver_iterations = 1;
+        params.num_internal_pgs_iterations = 32;
+        params.num_internal_stabilization_iterations = 0;
+        let id = world.insert_soft_body(sheet().self_contacts(false));
+        let pose = Pose::from_parts(ORIGIN - Vector::X * 0.12, Rotation::from_rotation_y(0.61));
+        let local = pose.inverse_transform_point(ORIGIN);
+        let pose = frame.map_or(pose, |f| f.pose * pose);
+        let linear = Vector::Z * 0.3;
+        let angular = Vector::new(0., 0.17, 0.03);
+        let (body, _) = world.insert(
+            RigidBodyBuilder::dynamic()
+                .pose(pose)
+                .linvel(frame.map_or(linear, |f| f.pose.rotation * linear))
+                .angvel(frame.map_or(angular, |f| f.pose.rotation * angular)),
+            ColliderBuilder::ball(0.06).mass(0.22),
+        );
+        let initial = linear * world.bodies[body].mass();
+        let s = &mut world.soft_bodies[id];
+        s.attach_particle(0, body, &world.bodies);
+        assert!(s.set_particle_socket(0, local, frame));
+        assert!(!s.set_particle_socket(1, local, frame));
+        assert!(!s.set_particle_socket(0, Vector::NAN, frame));
+        Self {
+            world,
+            id,
+            body,
+            local,
+            initial,
+        }
+    }
+
+    fn step(&mut self) -> (Vector, Vector, Vector) {
+        let before = momentum(&self.world.soft_bodies[self.id]);
+        self.world.step();
+        let s = &self.world.soft_bodies[self.id];
+        let rb = &self.world.bodies[self.body];
+        let pin = &s.particle_attachments()[0];
+        assert_eq!(pin.local_anchor, self.local);
+        assert_eq!(pin.body, self.body);
+        let map = pin.frame().map_or(Pose::IDENTITY, |f| f.pose);
+        let inv = map.rotation.inverse();
+        let after = momentum(s);
+        let point = *rb.position() * self.local;
+        assert!((map * s.particle_position(0)).distance(point) < 0.001);
+        assert!(after.distance(before + pin.particle_impulse()) < 1e-5);
+        assert!(pin.particle_impulse().distance(inv * -pin.impulse()) < 1e-6);
+        assert!(self.initial.distance(after + inv * rb.linvel() * rb.mass()) < 1e-5);
+        (pin.particle_impulse(), inv * rb.linvel(), inv * rb.angvel())
+    }
+}
+
+#[test]
+fn mapped_two_way_socket_uses_rigid_lever_and_particle_momentum_once() {
+    let frame = SoftMeshFrame {
+        pose: Pose::from_parts(
+            Vector::new(4., 2., -3.),
+            Rotation::from_scaled_axis(Vector::new(-0.64, 0.58, 0.81)),
+        ),
+        motion: Default::default(),
+    };
+    let (mut a, mut b) = (Socket::new(None), Socket::new(Some(frame)));
+    let (mut peak, mut jump, mut turn) = (0_f32, 0_f32, 0_f32);
+    for _ in 0..60 {
+        let (j, v, w) = a.step();
+        let (q, u, r) = b.step();
+        assert!(v.distance(u) < 0.001);
+        jump = jump.max(j.distance(q));
+        turn = turn.max(w.distance(r));
+        let cloth = &b.world.soft_bodies[b.id];
+        for (p, x) in a.world.soft_bodies[a.id]
+            .particle_positions()
+            .zip(cloth.particle_positions())
+        {
+            peak = peak.max(p.distance(x));
+        }
+    }
+    eprintln!(
+        "mapped socket peak {peak} m, reaction difference {jump} N s, spin difference {turn} rad/s"
+    );
+    assert!(peak < 0.001 && turn < 0.01 && jump < 1e-4);
+    let s = &mut b.world.soft_bodies[b.id];
+    assert!(s.particle_attachments()[0].impulse().length() > 0.);
+    assert!(s.set_particle_socket(0, b.local, None));
+    assert_eq!(s.particle_attachments()[0].impulse(), Vector::ZERO);
+    assert!(s.detach_particle(0));
+    assert!(s.particle_attachments().is_empty());
+}
