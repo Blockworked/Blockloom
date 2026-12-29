@@ -1,5 +1,6 @@
 //! The shipped game VM, authored actors and the same fixed schedules as Play.
 mod cost;
+mod loads;
 mod ribbon_lab;
 mod unfolded;
 use super::*;

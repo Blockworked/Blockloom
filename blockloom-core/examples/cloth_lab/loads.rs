@@ -2,6 +2,15 @@
 use super::*;
 use std::path::Path;
 
+fn animate(actor: &mut Actor, [x, y, _]: [f32; 3]) {
+    // Drive rigid targets before Rapier sync. Parenting only moves a child after writeback.
+    let body = [glide([x, y, 0.06]), glide([x, y, -0.06])]
+        .into_iter()
+        .map(Instruction::new)
+        .collect();
+    script(actor, vec![K::WhenStarted, K::Forever { body }]);
+}
+
 pub(super) fn build(out: &Path) -> Result<(), String> {
     std::fs::create_dir(out)
         .map_err(|e| format!("Cannot create {} ({e}): choose a new folder", out.display()))?;
@@ -24,11 +33,7 @@ pub(super) fn build(out: &Path) -> Result<(), String> {
             scene.world.lighting.ambient_brightness = 370.;
             scene.world.post.exposure_ev = 9.35;
             let mut rail = bare("Rail", [0.; 3]);
-            let body = [glide([0., 0., 0.06]), glide([0., 0., -0.06])]
-                .into_iter()
-                .map(Instruction::new)
-                .collect();
-            script(&mut rail, vec![K::WhenStarted, K::Forever { body }]);
+            animate(&mut rail, [0.; 3]);
             let target = scene.add_actor(rail);
             for i in 0..count {
                 let x = (i % columns) as f32 - 0.5 * (columns - 1) as f32;
@@ -40,7 +45,7 @@ pub(super) fn build(out: &Path) -> Result<(), String> {
                     "flat" | "rigid" => {
                         let mut plate = block(&name, "#3180CB", [0.95, 0.95, 0.01], pos);
                         if mode == "rigid" {
-                            plate.components.set_parent(&target);
+                            animate(&mut plate, pos);
                         }
                         let id = scene.add_actor(plate);
                         if mode == "rigid" {
