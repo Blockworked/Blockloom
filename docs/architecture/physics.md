@@ -977,7 +977,9 @@ For a continuous doorway, the rest grid stays in its original room's
 coordinates. Both contact meshes bind directly to those same particles.
 The rigid owner selects the contact frame. Rapier evaluates the
 barycentric point and its velocity there and rotates each impulse back
-to the particles. A second sheet can press on the first through a single
+to the particles. The contact thickness stays on the mesh. This keeps
+the friction lever arm on the rigid surface even when a handoff reverses
+the collider order. A second sheet can press on the first through a single
 pair of collision meshes. Vertex-face and edge-edge rows act on the two
 original lattices. When a dynamic pin owner crosses, the original anchor
 and material index stay bound. A new frame for the attachment takes

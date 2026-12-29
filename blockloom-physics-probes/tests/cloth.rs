@@ -510,3 +510,51 @@ fn a_pin_can_drive_a_spring_before_its_rounded_position_changes() {
     assert!(stopped.1.distance(expected.1) > 1e-7);
     assert_eq!(run(2), expected);
 }
+
+#[test]
+fn rolling_contact_uses_the_rigid_surface_in_either_pair_order() {
+    let radius = 0.025;
+    let omega = Vector::Y * 10.;
+    let run = |cloth_first: bool, slip: f32| {
+        let incoming = Vector::Z - omega.cross(Vector::Z * radius) + Vector::X * slip;
+        let mut w = free_world();
+        w.integration_parameters.num_solver_iterations = 1;
+        w.integration_parameters.soft_bodies.max_extra_substeps = 0;
+        let insert_sheet =
+            |w: &mut PhysicsWorld| w.insert_soft_body(sheet().edges(vec![]).bend_edges(vec![]));
+        let first = cloth_first.then(|| insert_sheet(&mut w));
+        let (carrier, ball) = w.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(aim() - Vector::Z * (radius + SKIN))
+                .angvel(omega)
+                .linvel(incoming),
+            ColliderBuilder::ball(radius).mass(0.025),
+        );
+        let cloth = first.unwrap_or_else(|| insert_sheet(&mut w));
+        w.step();
+        let fabric = &w.soft_bodies[cloth];
+        let surface = collider(fabric);
+        let pair = w.contact_pair(surface, ball).unwrap();
+        assert_eq!(pair.collider1 == surface, cloth_first);
+        let spin = w.bodies[carrier].angvel();
+        let impulse = momentum(fabric);
+        assert!(impulse.z > 0.001);
+        let loss = (incoming - w.bodies[carrier].linvel()) * w.bodies[carrier].mass();
+        assert!(impulse.distance(loss) < 1e-6);
+        eprintln!("cloth first {cloth_first}, load {impulse:?}, spin {spin:?}");
+        (impulse, spin)
+    };
+    for slip in [0., 0.25, -0.25] {
+        let (j, a) = run(true, slip);
+        let (k, b) = run(false, slip);
+        assert!(j.distance(k) < 1e-6 && a.distance(b) < 1e-4);
+        if slip == 0. {
+            assert!(j.truncate().length() < 1e-6 && a.distance(omega) < 1e-4);
+        } else {
+            assert!(j.x * slip > 1e-6);
+            let inertia = 0.4 * 0.025 * radius * radius;
+            let angular_impulse = (Vector::Z * radius).cross(-j);
+            assert!(((a - omega) * inertia).distance(angular_impulse) < 1e-8);
+        }
+    }
+}
