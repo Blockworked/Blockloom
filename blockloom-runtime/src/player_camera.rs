@@ -3,7 +3,7 @@
 //! arithmetic (`blockloom_core::player_camera`); this supplies input, the
 //! target's pose and a swept ball.
 
-use crate::doorways3::{RoomLinks, map_point, rotate};
+use crate::doorways3::{camera::RoomViews, map_point, rotate};
 use crate::engine::Engine;
 use crate::queries::QueryAccess;
 use bevy::prelude::*;
@@ -22,8 +22,11 @@ pub struct BodyFacing(pub HashMap<String, f32>, pub Option<f32>);
 #[derive(Default)]
 pub struct RigState {
     actor: String,
+    owner: Option<Entity>,
     /// Degrees about up, independent of the body.
     yaw: f32,
+    /// Look input and pitch limits live in the transported camera frame.
+    frame: Quat,
     /// Where the target stood last frame, for its velocity.
     last: Option<Vec3>,
     ahead: [f32; 2],
@@ -34,19 +37,33 @@ impl RigState {
     // Smooth in the actor's room. Never blend positions across the gap between rooms.
     fn cross(
         &mut self,
-        rooms: &RoomLinks,
+        rooms: &RoomViews,
+        entity: Option<Entity>,
         to: Vec3,
         rig: &mut CameraAttach,
-        spec: &PlayerCameraSpec,
+        spec: Option<&PlayerCameraSpec>,
     ) {
         let Some(from) = self.last.replace(to) else {
             return;
         };
-        let Some(map) = rooms.transition(from, to) else {
+        if let Some(map) = entity.and_then(|e| rooms.turn(e)) {
+            self.eye = self.eye.map(|eye| map_point(map, eye));
+            self.frame = (crate::doorways3::as_pose(map).rotation * self.frame).normalize();
+            return;
+        }
+        let Some(map) = rooms.geometry.transition(from, to) else {
             return;
         };
+        if rooms.continuous() {
+            // A teleport with no receipt cannot authorize a turn.
+            self.eye = None;
+            return;
+        }
         self.eye = self.eye.map(|eye| map_point(map, eye));
-        if spec.look && rig.view != CameraView::Follow {
+        if let Some(spec) = spec
+            && spec.look
+            && rig.view != CameraView::Follow
+        {
             let sign = if rig.view == CameraView::ThirdPerson {
                 -1.
             } else {
@@ -167,7 +184,7 @@ pub fn follow_2d(
 pub fn pose_3d(
     engine: &Engine,
     queries: &QueryAccess,
-    rooms: Option<&RoomLinks>,
+    rooms: Option<&RoomViews>,
     spec: Option<&PlayerCameraSpec>,
     state: &mut RigState,
     rig: &mut CameraAttach,
@@ -179,21 +196,49 @@ pub fn pose_3d(
     facing: &mut BodyFacing,
 ) {
     let offset = Vec3::from(rig.offset);
-    let Some(spec) = spec else {
-        legacy_3d(engine, rig, target, offset, camera);
+    let continuous = rooms.is_some_and(RoomViews::continuous);
+    if spec.is_none() && !continuous {
+        legacy_3d(engine, rig, target, offset, Quat::IDENTITY, camera);
         return;
-    };
-    if state.actor != actor {
+    }
+    let entity = engine.entities.get(actor).copied();
+    if state.actor != actor || state.owner != entity {
         state.start(actor, yaw_of(target));
+        state.owner = entity;
+        if continuous {
+            state.frame = Quat::from_rotation_arc(Vec3::Y, target.rotation * Vec3::Y);
+            state.yaw = (state.frame.inverse() * target.rotation)
+                .to_euler(EulerRot::YXZ)
+                .0
+                .to_degrees();
+        }
     }
     if let Some(rooms) = rooms {
-        state.cross(rooms, target.translation, rig, spec);
+        state.cross(rooms, entity, target.translation, rig, spec);
     }
     let live = engine.running && !engine.paused;
     if !engine.running {
         // The next run starts from where the body faces.
         state.actor.clear();
     }
+    // Input goes to the settled body, even while drawing the pre-crossing segment.
+    let settled_yaw = |look: Quat| {
+        if !continuous || !live {
+            return None;
+        }
+        let turn = entity
+            .and_then(|e| rooms?.history.pending_turn(e))
+            .map_or(Quat::IDENTITY, |map| {
+                crate::doorways3::as_pose(map).rotation
+            });
+        let base = Quat::from_rotation_arc(Vec3::Y, turn * state.frame * Vec3::Y);
+        Some((base.inverse() * turn * look).to_euler(EulerRot::YXZ).0)
+    };
+    let Some(spec) = spec else {
+        legacy_3d(engine, rig, target, offset, state.frame, camera);
+        facing.1 = settled_yaw(camera.rotation);
+        return;
+    };
     if spec.look && live {
         let (mouse, stick) = blockloom_core::sense::read(|s| {
             let mouse = if s.mouse_locked {
@@ -212,12 +257,15 @@ pub fn pose_3d(
         state.yaw = yaw;
         rig.pitch = pitch;
     } else if !spec.look {
-        state.yaw = yaw_of(target);
+        state.yaw = (state.frame.inverse() * target.rotation)
+            .to_euler(EulerRot::YXZ)
+            .0
+            .to_degrees();
     }
     if live {
         rig.distance = spec.zoomed(rig.distance, scroll);
     }
-    let yaw = Quat::from_rotation_y(state.yaw.to_radians());
+    let yaw = state.frame * Quat::from_rotation_y(state.yaw.to_radians());
     let drop = if rig.view == CameraView::FirstPerson && spec.eye_follows_stance {
         crouch_drop(engine, actor)
     } else {
@@ -225,12 +273,7 @@ pub fn pose_3d(
     };
     let pivot = target.translation + target.rotation * (offset - Vec3::Y * drop);
     let (eye, rotation) = match rig.view {
-        CameraView::FirstPerson => {
-            if spec.turn_body && spec.look && live {
-                facing.0.insert(actor.to_string(), state.yaw.to_radians());
-            }
-            (pivot, yaw * Quat::from_rotation_x(rig.pitch.to_radians()))
-        }
+        CameraView::FirstPerson => (pivot, yaw * Quat::from_rotation_x(rig.pitch.to_radians())),
         CameraView::ThirdPerson => {
             let pitch = rig.pitch.to_radians();
             let heading = if spec.look { yaw } else { target.rotation };
@@ -242,17 +285,25 @@ pub fn pose_3d(
                 .flatten();
             let distance = spec.clear_distance(wanted, hit);
             let eye = pivot + back * distance;
-            let look = Transform::from_translation(eye).looking_at(pivot, Vec3::Y);
+            let look = Transform::from_translation(eye).looking_at(pivot, state.frame * Vec3::Y);
             (eye, look.rotation)
         }
         CameraView::Follow => {
             let settings = &engine.project.world.camera;
             let boom = Vec3::from(settings.position) - Vec3::from(settings.look_at);
-            let eye = target.translation + boom;
-            let look = Transform::from_translation(eye).looking_at(target.translation, Vec3::Y);
+            let eye = target.translation + state.frame * boom;
+            let look = Transform::from_translation(eye)
+                .looking_at(target.translation, state.frame * Vec3::Y);
             (eye, look.rotation)
         }
     };
+    facing.1 = settled_yaw(rotation);
+    if rig.view == CameraView::FirstPerson && spec.turn_body && spec.look && live {
+        facing.0.insert(
+            actor.to_string(),
+            facing.1.unwrap_or(state.yaw.to_radians()),
+        );
+    }
     // Smoothing trails the position; the view direction stays exact so
     // movement relative to it never lags the screen.
     let eye = match (state.eye, spec.smoothing > 0.0 && live) {
@@ -306,6 +357,7 @@ fn legacy_3d(
     rig: &CameraAttach,
     target: &Transform,
     offset: Vec3,
+    frame: Quat,
     camera: &mut Transform,
 ) {
     // The offset is in the actor's own frame, so an eye stays on its head
@@ -323,14 +375,14 @@ fn legacy_3d(
             let back = -crate::world::forward_of(target, blockloom_core::scene::Mode::ThreeD)
                 * rig.distance
                 * pitch.cos();
-            camera.translation = pivot + back + Vec3::Y * rig.distance * pitch.sin();
-            camera.look_at(pivot, Vec3::Y);
+            camera.translation = pivot + back + frame * Vec3::Y * rig.distance * pitch.sin();
+            camera.look_at(pivot, frame * Vec3::Y);
         }
         CameraView::Follow => {
             let settings = &engine.project.world.camera;
             let boom = Vec3::from(settings.position) - Vec3::from(settings.look_at);
-            camera.translation = target.translation + boom;
-            camera.look_at(target.translation, Vec3::Y);
+            camera.translation = target.translation + frame * boom;
+            camera.look_at(target.translation, frame * Vec3::Y);
         }
     }
 }

@@ -407,7 +407,12 @@ pub fn solve(
         }
         return;
     }
-    let dt = time.delta_secs();
+    // The event clock advances to the witness before a continuous row can act.
+    let dt = if doors.pair().is_some() {
+        0.
+    } else {
+        time.delta_secs()
+    };
     let mut tested = 0;
     let bodies = &world.rigidbody_set.bodies;
     let joints = &mut world.joints.impulse_joints;
@@ -506,7 +511,11 @@ pub fn solve(
             // A swept manifold is already at impact. Do not predict its travel twice.
             let prediction_dt = if impact == 0. { dt } else { 0. };
             let relative = rotate(to_a, rb.linvel()) - ra.linvel();
-            let prediction = skin + SLOP + relative.length() * prediction_dt;
+            let prediction = if link.continuous {
+                skin + timeline::CONTACT_TOLERANCE
+            } else {
+                skin + SLOP + relative.length() * prediction_dt
+            };
             let manifolds = scratch.manifold(
                 tested,
                 ca.shared_shape(),
@@ -558,12 +567,13 @@ pub fn solve(
                 skin,
                 impact_time: impact,
                 prediction_dt,
-                bounce,
+                bounce: if link.continuous { 0. } else { bounce },
                 friction,
                 cap,
             };
             for (index, manifold) in manifolds.iter().enumerate() {
                 if let Some(mut data) = contact.constraint(manifold, &mut hit, &mut polygon) {
+                    data.event_time_contact = link.continuous;
                     data.user_data = a.entity.to_bits() as u128;
                     doors.contacts.attach(joints, (pair, index), [ha, hb], data);
                 }

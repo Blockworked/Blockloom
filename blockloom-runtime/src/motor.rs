@@ -31,6 +31,59 @@ pub fn clear() {
     motor::reset();
 }
 
+/// The same accepted transfer that moved the Rapier body owns its controller.
+pub(crate) fn cross_portals(
+    engine: NonSend<Engine>,
+    doors: Res<crate::doorways3::Doorways3>,
+    actors: Query<&crate::engine::ActorId>,
+    mut facing: ResMut<crate::player_camera::BodyFacing>,
+    mut views: Option<ResMut<crate::server::SeatViews>>,
+    mut consumed: Local<Option<(u64, u64, u64)>>,
+) {
+    // A later refusal can pause this tick after Rapier accepted a crossing.
+    let Some(first) = doors.receipts.values().next() else {
+        return;
+    };
+    // Playing the same scene again reuses its serial and resets its tick.
+    let stamp = (engine.document, first.revision, first.tick);
+    if !engine.running || *consumed == Some(stamp) {
+        return;
+    }
+    *consumed = Some(stamp);
+    for (&entity, receipt) in &doors.receipts {
+        if let Ok(id) = actors.get(entity) {
+            // There may be several fixed steps before the next camera update.
+            if engine
+                .actor(&id.0)
+                .is_some_and(|a| a.components.camera().is_some())
+                && let Some(spec) = blockloom_core::physics::controller::spec_of(&id.0)
+            {
+                let up = Vec3::from(spec.up_unit(Mode::ThreeD));
+                let turn = crate::doorways3::as_pose(receipt.map).rotation;
+                let old = Quat::from_rotation_arc(Vec3::Y, up);
+                let new = Quat::from_rotation_arc(Vec3::Y, turn * up);
+                let yaw = |angle| {
+                    (new.inverse() * turn * old * Quat::from_rotation_y(angle))
+                        .to_euler(EulerRot::YXZ)
+                        .0
+                };
+                if let Some(pending) = facing.0.get_mut(&id.0) {
+                    *pending = yaw(*pending);
+                }
+                facing.1 = facing.1.map(yaw);
+                if let Some(views) = &mut views {
+                    views.transport(&id.0, yaw);
+                }
+            }
+            blockloom_core::physics::controller::cross_portal(
+                &id.0,
+                receipt.map,
+                receipt.linear_bias.to_array(),
+            );
+        }
+    }
+}
+
 /// The action's name for the nth local player.
 fn action_name(base: &str, player: u8) -> String {
     if player == 0 {
@@ -219,6 +272,7 @@ pub(crate) struct CarriedPose {
     rotation: Quat,
     tick: u64,
     episode: u64,
+    anchor: Option<crate::controller::d3::portal::Anchor>,
 }
 
 type Carried = HashMap<String, CarriedPose>;
@@ -304,24 +358,55 @@ pub fn drive_motors(
         let Ok((transform, global, _)) = transforms.get(entity) else {
             continue;
         };
-        let own_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
+        let tilt = motor::tilt_of(&actor)
+            .map(Quat::from_array)
+            .unwrap_or(Quat::IDENTITY);
+        let own_yaw = (tilt.inverse() * transform.rotation)
+            .to_euler(EulerRot::YXZ)
+            .0;
         // On a server, or a host with guests, the seat's own camera counts.
         let (seat_yaw, seat_facing) = views
             .as_ref()
             .map_or((None, None), |views| views.for_motor(spec.player, &actor));
+        let portal = access
+            .doors()
+            .and_then(|doors| doors.continuous(transform.translation))
+            .is_some();
+        // A headless first-person rig has no drawn camera to update its heading.
+        let camera_yaw = if portal
+            && engine
+                .actor(&actor)
+                .and_then(|a| a.components.camera())
+                .is_some_and(|rig| rig.view == blockloom_core::components::CameraView::FirstPerson)
+        {
+            Some(own_yaw)
+        } else {
+            camera_yaw
+        };
         let yaw = match spec.space {
             MoveSpace::World => 0.0,
             MoveSpace::Actor => own_yaw,
             MoveSpace::Camera => seat_yaw.or(facing.1).or(camera_yaw).unwrap_or(own_yaw),
         };
         let before_support = motor::support_of(&actor);
+        let riding = !portal || motor::state_of(&actor).is_some_and(|state| state.grounded);
+        let drive = if portal {
+            motor::drive_continuous
+        } else {
+            motor::drive
+        };
         // The rider may have picked up their platform since the last sweep.
         let info = carry_of(
             &actor,
             before_support
                 .as_deref()
-                .filter(|id| !access.holds(&actor, id)),
-            global.translation(),
+                .filter(|id| riding && !access.holds(&actor, id)),
+            if portal {
+                transform.translation
+            } else {
+                global.translation()
+            },
+            portal.then_some(&access),
             &engine,
             &transforms,
             &decks,
@@ -337,9 +422,9 @@ pub fn drive_motors(
         let driven = match steps {
             // The game moves this headset player, not their actions.
             Some(_) if reads == Reads::Nothing => {
-                access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample))
+                access.scope(tick, || drive(&actor, yaw, info.carry, info.sample))
             }
-            None => access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample)),
+            None => access.scope(tick, || drive(&actor, yaw, info.carry, info.sample)),
             Some(steps) => {
                 let mut last = None;
                 let mut carry = info.carry;
@@ -377,9 +462,9 @@ pub fn drive_motors(
                         }
                         _ => yaw,
                     };
-                    last = Some(access.scope_at(tick, Some(position), || {
-                        motor::drive(&actor, yaw, carry, sample)
-                    }));
+                    last = Some(
+                        access.scope_at(tick, Some(position), || drive(&actor, yaw, carry, sample)),
+                    );
                     if i + 1 < steps.len() {
                         position += Vec3::from(
                             blockloom_core::physics::controller::take_pending_of(&actor),
@@ -412,6 +497,26 @@ pub fn drive_motors(
                 last
             }
         };
+        let verify =
+            portal && driven.is_ok() && motor::state_of(&actor).is_some_and(|s| s.grounded);
+        let foot = if verify {
+            access.portal_foot(&actor, transform, before_support.as_deref())
+        } else {
+            None
+        };
+        if let Some(floor) = &foot {
+            motor::settle_support(
+                &actor,
+                before_support.as_deref(),
+                info.sample.map_or([0.; 3], |s| s.velocity),
+                &floor.actor,
+                floor.velocity.to_array(),
+                floor.normal.to_array(),
+                floor.up.to_array(),
+            );
+        } else if verify && let Some(spec) = blockloom_core::physics::controller::spec_of(&actor) {
+            motor::lost_support(&actor, info.sample, spec.up_unit(mode));
+        }
         let after_support = motor::support_of(&actor);
         if after_support != before_support {
             remember_support(
@@ -422,7 +527,11 @@ pub fn drive_motors(
                 &decks,
                 &mut carried,
                 sample_tick,
+                portal,
             );
+        }
+        if let Some(entry) = carried.get_mut(&actor) {
+            entry.anchor = foot.map(|f| f.anchor);
         }
         let carry_yaw = info.yaw;
         match driven {
@@ -452,7 +561,7 @@ pub fn drive_motors(
                         .entity(entity)
                         .queue(move |mut entity: EntityWorldMut| {
                             if let Some(mut transform) = entity.get_mut::<Transform>() {
-                                transform.rotation = rotation;
+                                transform.rotation = tilt * rotation;
                             }
                         });
                 }
@@ -487,6 +596,7 @@ fn support_pose(
         Option<&bevy_rapier3d::prelude::RigidBody>,
         Entity,
     )>,
+    portal: bool,
 ) -> Option<PoseSample> {
     if support.starts_with(crate::plugin_meshes::PluginBody::PREFIX) {
         decks
@@ -502,8 +612,12 @@ fn support_pose(
             })
     } else {
         let entity = engine.entities.get(support).copied()?;
-        let (_, global, _) = transforms.get(entity).ok()?;
-        let (_, rotation, position) = global.to_scale_rotation_translation();
+        let (transform, global, _) = transforms.get(entity).ok()?;
+        let (_, rotation, position) = if portal {
+            (transform.scale, transform.rotation, transform.translation)
+        } else {
+            global.to_scale_rotation_translation()
+        };
         Some(PoseSample {
             entity: Some(entity),
             position,
@@ -522,6 +636,7 @@ fn carry_of(
     actor: &str,
     support: Option<&str>,
     at: Vec3,
+    portal: Option<&ControllerAccess>,
     engine: &Engine,
     transforms: &Poses,
     decks: &Query<(
@@ -540,13 +655,57 @@ fn carry_of(
         carried.remove(actor);
         return CarryInfo::default();
     };
-    let Some(now_pose) = support_pose(support, engine, transforms, decks) else {
+    let Some(now_pose) = support_pose(support, engine, transforms, decks, portal.is_some()) else {
         carried.remove(actor);
         return CarryInfo::default();
     };
-    let previous = carried.get(actor).cloned();
+    let mut previous = carried.get(actor).cloned();
+    let raw_pose = (now_pose.position, now_pose.rotation);
+    let mut now_pose = now_pose;
+    let mut at = at;
+    let mut dynamic_velocity = None;
+    let continuous = if let Some(access) = portal {
+        if let Some(before) = &mut previous
+            && let Some(anchor) = &before.anchor
+            && access.valid_anchor(anchor)
+            && let Some(doors) = access.doors()
+            && let Some((door, rider)) = doors.continuous(at)
+        {
+            // The deck and rider may cross on different ticks. Compare both
+            // support poses in the rider's chart, including the stored anchor.
+            let current = now_pose
+                .entity
+                .and_then(|id| doors.receipts.get(&id))
+                .map_or(anchor.side, |event| event.side.other());
+            dynamic_velocity = access.dynamic_velocity(anchor);
+            if anchor.side != rider {
+                let map = door.map(anchor.side);
+                before.position = crate::doorways3::map_point(map, before.position);
+                before.rotation =
+                    (crate::doorways3::as_pose(map).rotation * before.rotation).normalize();
+            }
+            if current != rider {
+                let map = door.map(current);
+                now_pose.position = crate::doorways3::map_point(map, now_pose.position);
+                now_pose.rotation =
+                    (crate::doorways3::as_pose(map).rotation * now_pose.rotation).normalize();
+                now_pose.linear = now_pose.linear.map(|v| crate::doorways3::rotate(map, v));
+                now_pose.angular = now_pose.angular.map(|v| crate::doorways3::rotate(map, v));
+                dynamic_velocity = dynamic_velocity.map(|v| crate::doorways3::rotate(map, v));
+            }
+            at = before.position + before.rotation * anchor.local;
+            true
+        } else {
+            false
+        }
+    } else {
+        previous.as_ref().is_none_or(|p| p.anchor.is_none())
+    };
     let same = previous.as_ref().is_some_and(|was| {
-        was.support == support && was.entity == now_pose.entity && was.tick.wrapping_add(1) == tick
+        continuous
+            && was.support == support
+            && was.entity == now_pose.entity
+            && was.tick.wrapping_add(1) == tick
     });
     let mut episode = previous.as_ref().map_or(1, |was| was.episode);
     let mut info = CarryInfo::default();
@@ -593,8 +752,9 @@ fn carry_of(
         } else {
             delta = step;
             info.yaw = yaw;
-            let point_velocity =
-                support_velocity(before.position, now_pose.position, at + step, omega, dt);
+            let point_velocity = dynamic_velocity.unwrap_or_else(|| {
+                support_velocity(before.position, now_pose.position, at + step, omega, dt)
+            });
             info.sample = Some(blockloom_core::physics::motor::SupportSample {
                 episode,
                 tick,
@@ -630,10 +790,11 @@ fn carry_of(
         CarriedPose {
             support: support.to_owned(),
             entity: now_pose.entity,
-            position: now_pose.position,
-            rotation: now_pose.rotation,
+            position: raw_pose.0,
+            rotation: raw_pose.1,
             tick,
             episode,
+            anchor: None,
         },
     );
     info.carry = delta.to_array();
@@ -656,6 +817,7 @@ fn remember_support(
     )>,
     carried: &mut Carried,
     tick: u64,
+    portal: bool,
 ) {
     let Some(support) = support else {
         carried.remove(actor);
@@ -664,7 +826,7 @@ fn remember_support(
     if carried.get(actor).is_some_and(|was| was.support == support) {
         return;
     }
-    let Some(pose) = support_pose(&support, engine, transforms, decks) else {
+    let Some(pose) = support_pose(&support, engine, transforms, decks, portal) else {
         carried.remove(actor);
         return;
     };
@@ -681,6 +843,7 @@ fn remember_support(
             rotation: pose.rotation,
             tick,
             episode,
+            anchor: None,
         },
     );
 }

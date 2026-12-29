@@ -210,7 +210,8 @@ fn the_3d_template_keeps_the_crate_and_both_paddles_in_a_four_by_three_view() {
     *app.world_mut().get_mut::<Transform>(cube).unwrap() = Transform::from_xyz(-4.5, 0., 0.);
     *app.world_mut().get_mut::<Transform>(camera).unwrap() = Transform::from_xyz(0., 0., 6.);
     app.update();
-    test_window(&mut app, camera, capture);
+    test_window(&mut app, camera, &capture);
+    test_oblique_window(&mut app, camera, cube, capture);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -399,4 +400,335 @@ fn a_cut_reuses_both_meshes_and_restores_the_active_look_when_the_opening_closes
     world.despawn(cube);
     schedule.run(world);
     assert!(other.iter(world).next().is_none());
+}
+
+#[test]
+fn an_integrated_crossing_is_drawn_from_the_servers_two_segments() {
+    replay_crossing(false);
+}
+
+#[test]
+fn a_stopped_prefix_publishes_its_one_accepted_view_turn_once() {
+    replay_crossing(true);
+}
+
+fn replay_crossing(stop: bool) {
+    use crate::server::{ClientInput, JsonServer, ServerLink, ServerTick};
+    use blockloom_core::tilemap::ContinuousPortal;
+    use blockloom_protocol::EditorMessage;
+    use std::collections::VecDeque;
+
+    let mut project = rooms(RoomFace::Back);
+    let hall = project.actor_mut("hall").unwrap();
+    let mut room = hall.components.room().unwrap().clone();
+    room.doorway_3d.continuous = Some(ContinuousPortal {
+        to_rotation: [0., 37., 23.],
+        ..default()
+    });
+    hall.components.insert(ActorComponent::Room { room });
+    let mut body = cuboid("cube", [-0.5, 0., 0.], [0.2; 3], BodyKind::Dynamic);
+    body.graph.strands = vec![std::sync::Arc::new(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetVelocity {
+                x: Value::number(12.),
+                y: Value::number(0.),
+                z: Value::number(0.),
+            }),
+        ],
+    ))]
+    .into_iter()
+    .collect();
+    if stop {
+        // Cross the same plane a quarter tick later under an unsupported axis lock.
+        let mut blocked = body.clone();
+        blocked.id = "blocked".into();
+        blocked.name = "Blocked".into();
+        blocked.components.placement_mut().position = [-0.55, 0.7, 0.];
+        project.add_actor(blocked);
+    }
+    project.add_actor(body);
+
+    let mut server = JsonServer::new(Mode::ThreeD, 60., |app| {
+        if stop {
+            let lock = |engine: NonSend<Engine>, mut commands: Commands| {
+                if let Some(&entity) = engine.entities.get("blocked") {
+                    commands
+                        .entity(entity)
+                        .insert(rp::LockedAxes::TRANSLATION_LOCKED_Y);
+                }
+            };
+            app.add_systems(
+                FixedUpdate,
+                lock.after(crate::world::SimulationSet)
+                    .before(rp::PhysicsSet::SyncBackend),
+            );
+        }
+    });
+    let mut ticks = Vec::new();
+    for message in [
+        EditorMessage::Load {
+            project: Box::new(project.clone()),
+            dir: None,
+        },
+        EditorMessage::Start,
+    ] {
+        server
+            .editor(&blockloom_protocol::encode(&message))
+            .unwrap();
+    }
+    for _ in 0..10 {
+        for json in server.step().unwrap() {
+            ticks.push(serde_json::from_str::<ServerTick>(&json).unwrap());
+        }
+    }
+    drop(server);
+    let at = ticks
+        .iter()
+        .position(|t| !t.crossings.is_empty())
+        .expect("missing receipt");
+    assert_eq!(ticks.iter().map(|t| t.crossings.len()).sum::<usize>(), 1);
+    assert_eq!(ticks[at].crossings[0].0, "cube");
+
+    struct Replay(VecDeque<Vec<ServerTick>>);
+    impl ServerLink for Replay {
+        fn ticks(&mut self) -> Vec<ServerTick> {
+            self.0.pop_front().unwrap_or_default()
+        }
+        fn send(&mut self, _: ClientInput) {}
+        fn editor(&mut self, _: EditorMessage) {}
+        fn is_running(&self) -> bool {
+            true
+        }
+    }
+    for coalesced in [false, true] {
+        let mut client = run(project.clone());
+        let cube = id(&client, "cube");
+        let last = at + usize::from(coalesced);
+        let frames = [ticks[..at].to_vec(), ticks[at..=last].to_vec()];
+        crate::server::follow(&mut client, Replay(VecDeque::from(frames)));
+        crate::doorways3::camera::register_history(&mut client);
+        client.add_systems(Update, crate::world::interpolate_poses);
+        client.update();
+        client.update();
+        let draw = |app: &App| app.world().get::<Transform>(cube).unwrap().translation;
+        let settled = pos(&client, "cube");
+        assert!(settled.x > 19.);
+        if coalesced || stop {
+            let turned = |app: &App| {
+                app.world()
+                    .resource::<crate::doorways3::camera::RoomViews>()
+                    .turn(cube)
+                    .is_some()
+            };
+            if stop {
+                assert!(
+                    settled.abs_diff_eq(Vec3::new(20., 0., 0.), 0.0001),
+                    "{settled:?}"
+                );
+            }
+            assert_eq!(draw(&client), settled);
+            assert!(turned(&client));
+            client.update();
+            assert!(!turned(&client));
+            assert_eq!(draw(&client), settled);
+            continue;
+        }
+        // The authority is in B while the display still samples the start in A.
+        assert!(
+            draw(&client).abs_diff_eq(Vec3::new(-0.1, 0., 0.), 0.0001),
+            "{:?}",
+            draw(&client)
+        );
+        client.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            0.75 / 60.,
+        )));
+        client.update();
+        let normal =
+            Quat::from_euler(EulerRot::XYZ, 0., 37_f32.to_radians(), 23_f32.to_radians()) * Vec3::Z;
+        let expected = Vec3::new(20., 0., 0.) + normal * 0.05;
+        assert!(
+            draw(&client).abs_diff_eq(expected, 0.0001),
+            "{:?} vs {expected:?}",
+            draw(&client)
+        );
+        assert_eq!(pos(&client, "cube"), settled);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn test_oblique_window(
+    app: &mut App,
+    camera: Entity,
+    cube: Entity,
+    capture: impl Fn(&mut App) -> image::RgbImage,
+) {
+    use blockloom_core::tilemap::ContinuousPortal;
+    // Keep the other room and the original template out of both direct fields of view.
+    let source = Vec3::new(0., 48., 18.);
+    let destination = Vec3::new(26., -48., -8.);
+    let a = Quat::from_euler(EulerRot::XYZ, 0., 37_f32.to_radians(), 23_f32.to_radians())
+        * Quat::from_rotation_y(std::f32::consts::PI);
+    let b = Quat::from_euler(
+        EulerRot::XYZ,
+        -13_f32.to_radians(),
+        -21_f32.to_radians(),
+        17_f32.to_radians(),
+    ) * Quat::from_rotation_y(std::f32::consts::PI);
+    let world = app.world_mut();
+    for (id, at, to) in [
+        ("oblique-a", source - Vec3::Z * 4., "oblique-b"),
+        ("oblique-b", destination + Vec3::Z * 4., ""),
+    ] {
+        let entity = world.spawn(Transform::from_translation(at)).id();
+        world
+            .non_send_mut::<Engine>()
+            .entities
+            .insert(id.into(), entity);
+        world.resource_mut::<crate::tiles::Level>().rooms.insert(
+            id.into(),
+            RoomSpec {
+                size: [8.; 2],
+                depth: 8.,
+                doorway_3d: RoomDoorway3 {
+                    face: RoomFace::Front,
+                    to_face: RoomFace::Back,
+                    to: to.into(),
+                    continuous: (!to.is_empty()).then_some(ContinuousPortal {
+                        rotation: [0., 37., 23.],
+                        to_rotation: [-13., -21., 17.],
+                        ..default()
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+        );
+    }
+    let eye = Transform::from_translation(source + a * Vec3::Z * 2.5).with_rotation(a);
+    world.entity_mut(camera).insert((eye, Msaa::Off));
+    let marker = |world: &mut World, p: Transform, size: Vec3, color: Color| {
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::from_size(size));
+        let material = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: color,
+                unlit: true,
+                ..default()
+            });
+        world
+            .spawn((Mesh3d(mesh), MeshMaterial3d(material), p))
+            .id()
+    };
+    let offset = Vec3::new(0.17, 0.12, -1.4);
+    let green = marker(
+        world,
+        Transform::from_translation(destination + b * offset).with_rotation(b),
+        Vec3::new(0.55, 0.45, 0.04),
+        Color::srgb(0., 1., 0.),
+    );
+    let red = marker(
+        world,
+        Transform::from_translation(destination + b * Vec3::Z * 0.7).with_rotation(b),
+        Vec3::new(2., 2., 0.05),
+        Color::srgb(1., 0., 0.),
+    );
+    let read = |app: &mut App, name: &str| {
+        for _ in 0..6 {
+            app.update();
+        }
+        let frame = capture(app);
+        save_view(name, &frame);
+        frame
+    };
+    let centroid = |frame: &image::RgbImage| {
+        let mut center = Vec2::ZERO;
+        let mut count = 0;
+        for (x, y, pixel) in frame.enumerate_pixels() {
+            let [r, g, b] = pixel.0;
+            if g > 140 && g > r.saturating_add(65) && g > b.saturating_add(65) {
+                center += Vec2::new(x as f32, y as f32);
+                count += 1;
+            }
+            if (315..415).contains(&x) && (210..300).contains(&y) {
+                assert!(r < g.saturating_add(80), "wrong-side marker at ({x},{y})");
+            }
+        }
+        assert!(count > 500, "missing marker: {count} pixels");
+        center / count as f32
+    };
+    let through = centroid(&read(app, "tilted"));
+    app.world_mut().despawn(red);
+    let blocker = marker(
+        app.world_mut(),
+        Transform::from_translation(source + a * Vec3::Z).with_rotation(a),
+        Vec3::new(0.8, 0.8, 0.04),
+        Color::srgb(1., 0., 0.),
+    );
+    let occluded = read(app, "tilted-occlusion");
+    let [r, g, _] = occluded.get_pixel(through.x as u32, through.y as u32).0;
+    assert!(r > g.saturating_add(80));
+    app.world_mut().despawn(blocker);
+    let rooms = std::mem::take(&mut app.world_mut().resource_mut::<crate::tiles::Level>().rooms);
+    *app.world_mut().get_mut::<Transform>(green).unwrap() =
+        Transform::from_translation(source + a * offset).with_rotation(a);
+    let unfolded = centroid(&read(app, "tilted-unfolded"));
+    assert!(
+        through.distance(unfolded) <= 0.5,
+        "projected {through:?} vs unfolded {unfolded:?}"
+    );
+    app.world_mut().despawn(green);
+    app.world_mut().resource_mut::<crate::tiles::Level>().rooms = rooms;
+
+    // Force the same material pose under either owner. Its left edge overhangs the jamb.
+    let parked = *app.world().get::<Transform>(cube).unwrap();
+    let changed = |a: &image::RgbImage, b: &image::RgbImage| {
+        a.pixels()
+            .zip(b.pixels())
+            .filter(|(a, b)| (0..3).any(|i| a.0[i].abs_diff(b.0[i]) > 30))
+            .count()
+    };
+    for (side, centre, turn, eye) in [("a", source, a, 2.5), ("b", destination, b, -2.5)] {
+        let focus = Vec3::new(-0.8, 0., 0.);
+        *app.world_mut().get_mut::<Transform>(camera).unwrap() =
+            Transform::from_translation(centre + turn * (focus + Vec3::new(0., 0.35, eye)))
+                .looking_at(centre + turn * focus, turn * Vec3::Y);
+        *app.world_mut().get_mut::<Transform>(cube).unwrap() = parked;
+        let empty = read(app, &format!("tilted-{side}-empty"));
+        // The template crate is 0.86 metres deep. At -0.43 one face lies on the lip.
+        for (case, depth) in [("overhang", 0.), ("flush", -0.43)] {
+            let place = |app: &mut App, room, centre, turn: Quat| {
+                *app.world_mut().get_mut::<Transform>(cube).unwrap() =
+                    Transform::from_translation(centre + turn * (focus + Vec3::Z * depth))
+                        .with_rotation(turn);
+                read(app, &format!("tilted-{side}-{case}-{room}"))
+            };
+            let from_a = place(app, "a", source, a);
+            let from_b = place(app, "b", destination, b);
+            let visible = changed(&from_a, &empty);
+            let delta = changed(&from_a, &from_b);
+            assert!(
+                visible > 500 && delta * 50 < visible,
+                "{side} {case} changed {delta} of {visible} visible pixels on handover"
+            );
+            if side == "a" {
+                // Matching owners alone would miss a face lost to the panel in both frames.
+                let rooms = std::mem::take(
+                    &mut app.world_mut().resource_mut::<crate::tiles::Level>().rooms,
+                );
+                let direct = place(app, "unfolded", source, a);
+                app.world_mut().resource_mut::<crate::tiles::Level>().rooms = rooms;
+                let reference = changed(&direct, &empty);
+                let mismatch = changed(&direct, &from_a);
+                assert!(
+                    reference > 8000 && mismatch * 50 < reference,
+                    "{case} changed {mismatch} of {reference} pixels versus the unfolded face"
+                );
+            }
+        }
+    }
 }

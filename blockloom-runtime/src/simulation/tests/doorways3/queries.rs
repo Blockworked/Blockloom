@@ -396,3 +396,78 @@ fn protruding_triggers_keep_their_identity_and_obey_query_filters() {
         assert!(ask(&mut app, q, ignore.clone()).hits.is_empty());
     }
 }
+
+#[test]
+fn a_tilted_lip_reports_the_same_collider_on_each_side_of_a_transfer() {
+    use blockloom_core::tilemap::ContinuousPortal;
+    let mut p = rooms(RoomFace::Back);
+    let turn = [17_f32, 37., -11.];
+    let hall = p.actor_mut("hall").unwrap();
+    let mut room = hall.components.room().unwrap().clone();
+    room.doorway_3d.continuous = Some(ContinuousPortal {
+        to_rotation: turn,
+        ..default()
+    });
+    hall.components.insert(ActorComponent::Room { room });
+    p.add_actor(cuboid(
+        "cargo",
+        [-0.05, 0., 0.],
+        [0.5; 3],
+        BodyKind::Dynamic,
+    ));
+    let [x, y, z] = turn.map(f32::to_radians);
+    let n = Quat::from_euler(EulerRot::XYZ, x, y, z) * Vec3::Z;
+    let centre = Vec3::X * 20.;
+    let from = (centre + 1.5 * n).to_array();
+    let to = (centre - 1.5 * n).to_array();
+    let mut app = run(p);
+    let mut collider = None;
+    for (step, face) in [0.2, 0.3].into_iter().enumerate() {
+        launch(&mut app, "cargo", Vec3::X * (step as f32 * 6.));
+        app.update();
+        let doors = app.world().resource::<crate::doorways3::Doorways3>();
+        assert_eq!(doors.receipts.len(), step);
+        assert_eq!(doors.stopped, None);
+        for (query, radius) in [
+            (
+                QueryRequest::Ray {
+                    from,
+                    to,
+                    all: true,
+                },
+                0.,
+            ),
+            (
+                QueryRequest::Cast {
+                    shape: QueryShape::Ball { radius: 0.05 },
+                    from,
+                    to,
+                },
+                0.05,
+            ),
+        ] {
+            let result = ask(&mut app, query.clone(), default());
+            assert_eq!(result.hits.len(), 1, "{query:?} {result:?}");
+            let hit = &result.hits[0];
+            assert_eq!(hit.actor, "cargo");
+            assert_eq!(
+                collider.get_or_insert_with(|| hit.collider.clone()),
+                &hit.collider
+            );
+            assert!(
+                (hit.distance - (1.5 - face - radius)).abs() < 0.001,
+                "{hit:?}"
+            );
+            assert!(Vec3::from(hit.normal).dot(n) > 0.999, "{hit:?}");
+            assert!(
+                Vec3::from(hit.point).distance(centre + n * face) < 0.001,
+                "{hit:?}"
+            );
+            assert!(
+                ask(&mut app, query, QueryFilter::as_actor("cargo"))
+                    .hits
+                    .is_empty()
+            );
+        }
+    }
+}

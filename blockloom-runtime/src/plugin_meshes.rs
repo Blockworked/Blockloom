@@ -366,8 +366,14 @@ pub fn sync(
     mut buffers: Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
     mut caves: Option<ResMut<crate::culling::CaveCulling>>,
     mut joints: Option<ResMut<crate::plugin_joints::PluginJoints>>,
+    mut doors: Option<ResMut<crate::doorways3::Doorways3>>,
 ) {
     if engine.plugins.meshes.is_empty() {
+        return;
+    }
+    if let Some(joints) = joints.as_deref()
+        && crate::plugin_joints::blocks_edit(doors.as_deref_mut(), &engine, joints)
+    {
         return;
     }
     let operations = std::mem::take(&mut engine.plugins.meshes);
@@ -648,22 +654,24 @@ pub fn sync(
                     }
                 } else {
                     if let Some(body) = &mesh.body {
-                        commands.entity(entity).insert(Transform {
+                        let at = Transform {
                             translation: Vec3::from(mesh.origin),
                             rotation: Quat::from_array(body.rotation).normalize(),
                             ..default()
-                        });
+                        };
+                        commands.entity(entity).insert(at);
+                        if new_shape.is_some()
+                            && (body.kinematic
+                                || doors.as_ref().is_some_and(|d| d.has_continuous_pair()))
+                        {
+                            commands
+                                .entity(entity)
+                                .insert((PhysicsPose(at), PrevPose(at)));
+                        }
                     }
                     if let Some(shape) = new_shape {
                         if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
-                            let at = Transform {
-                                translation: Vec3::from(mesh.origin),
-                                rotation: Quat::from_array(body.rotation).normalize(),
-                                ..default()
-                            };
                             commands.entity(entity).insert((
-                                PhysicsPose(at),
-                                PrevPose(at),
                                 rp::RigidBody::KinematicPositionBased,
                                 shape,
                                 PluginBody::new(&plugin, &mesh.name),
@@ -974,7 +982,12 @@ fn pose_map(
 pub fn publish_poses(
     state: Res<PluginMeshes>,
     query: Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
+    doors: Res<crate::doorways3::Doorways3>,
 ) {
+    if doors.stopped.is_some() {
+        crate::plugin_services::publish_mesh_poses(default());
+        return;
+    }
     let poses = pose_map(&state, &query, state.tick, false);
     crate::plugin_services::publish_mesh_poses(poses);
 }
@@ -984,10 +997,15 @@ pub fn publish_poses(
 pub fn publish_fixed_poses(
     _engine: NonSend<Engine>,
     mut state: ResMut<PluginMeshes>,
+    doors: Res<crate::doorways3::Doorways3>,
     query: Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
     contexts: Query<&rp::RapierContextColliders>,
     shapes: Query<(&rp::Collider, &rp::RapierColliderHandle, &PluginMemberTag)>,
 ) {
+    if doors.stopped.is_some() {
+        crate::plugin_services::publish_mesh_poses(default());
+        return;
+    }
     state.tick = state.tick.wrapping_add(1);
     if let Ok(context) = contexts.single() {
         crate::mesh_installation::publish(&state, context, &shapes);

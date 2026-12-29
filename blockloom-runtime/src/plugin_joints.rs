@@ -7,6 +7,7 @@
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
+use blockloom_core::physics::doorway::Side;
 use blockloom_core::physics::joints::{
     self, ConstraintKind, ConstraintPlan, ConstraintSpec, Frames, Limit, Motor, MotorMode,
 };
@@ -22,12 +23,12 @@ use crate::engine::Engine;
 use crate::plugin_meshes::{PluginMember, PluginMeshes};
 use crate::plugins::{JointOp, MeshOp};
 
+mod aperture;
+pub(crate) use aperture::check_routes;
+
 /// Marks a joint entity created from a plugin joint effect.
 #[derive(Component, Clone, Debug)]
-pub struct PluginJointLink {
-    pub plugin: String,
-    pub name: String,
-}
+pub struct PluginJointLink;
 
 struct Endpoint {
     body: String,
@@ -43,6 +44,7 @@ struct Installed {
     name: String,
     a: Endpoint,
     b: Endpoint,
+    holder_side: Option<Side>,
     spec: ConstraintSpec,
     plan: ConstraintPlan,
     last_position: f32,
@@ -249,6 +251,7 @@ fn install(
     b: &MeshSocket,
     a_end: Endpoint,
     b_end: Endpoint,
+    holder_side: Option<Side>,
 ) -> Installed {
     let spec = make_spec(joint);
     let plan = make_plan(plugin, joint, &spec, a, b);
@@ -259,10 +262,7 @@ fn install(
     let mut entity = commands.spawn((
         Name::new(format!("plugin joint {plugin}/{}", joint.name)),
         rp::ImpulseJoint::new(b_end.entity, data),
-        PluginJointLink {
-            plugin: plugin.to_string(),
-            name: joint.name.clone(),
-        },
+        PluginJointLink,
         ChildOf(a_end.entity),
     ));
     if !spec.enabled {
@@ -274,6 +274,7 @@ fn install(
         name: joint.name.clone(),
         a: a_end,
         b: b_end,
+        holder_side,
         spec,
         plan,
         last_position: 0.0,
@@ -297,7 +298,7 @@ fn update_existing(
         item.b = b_end;
         return;
     }
-    let data = crate::constraints::d3::build(&plan, &spec);
+    let mut data = crate::constraints::d3::build(&plan, &spec);
     if spec.enable_collision != item.spec.enable_collision {
         refilter_contacts(commands, a_end.entity);
     }
@@ -314,6 +315,7 @@ fn update_existing(
         .entity(item.entity)
         .queue(move |mut entity: EntityWorldMut| {
             if let Some(mut installed) = entity.get_mut::<rp::ImpulseJoint>() {
+                data.raw.second_to_first = installed.data.as_ref().raw.second_to_first;
                 installed.data = data.into();
             }
         });
@@ -323,15 +325,71 @@ fn update_existing(
     item.plan = plan;
 }
 
+// Check both queues before either schedule can remove an occupied socket.
+pub(crate) fn blocks_edit(
+    doors: Option<&mut crate::doorways3::Doorways3>,
+    engine: &Engine,
+    joints: &PluginJoints,
+) -> bool {
+    let Some(doors) = doors.filter(|d| d.has_continuous_pair()) else {
+        return false;
+    };
+    let changes = &engine.plugins;
+    if changes.meshes.iter().any(|op| matches!(op, MeshOp::Clear)) {
+        return false;
+    }
+    let same = |a: &Endpoint, b: &MeshJointEnd| {
+        a.body == b.body
+            && a.socket == b.socket
+            && a.incarnation == b.incarnation
+            && a.shape_revision == b.shape_revision
+    };
+    for item in joints.items.values().filter(|j| j.holder_side.is_some()) {
+        let replaces = changes.meshes.iter().any(|op| {
+            let (plugin, name) = match op {
+                MeshOp::Put { plugin, mesh } => (plugin, &mesh.name),
+                MeshOp::Remove { plugin, name } => (plugin, name),
+                _ => return false,
+            };
+            *plugin == item.plugin && (*name == item.a.body || *name == item.b.body)
+        });
+        let detached = changes.joints.iter().any(|op| {
+            matches!(op, JointOp::Remove { plugin, name } if *plugin == item.plugin && *name == item.name)
+        });
+        let rebinds = changes
+            .joints
+            .iter()
+            .chain(joints.pending.iter().map(|p| &p.op))
+            .any(|op| {
+                matches!(op, JointOp::Set { plugin, joint }
+                if *plugin == item.plugin && joint.name == item.name
+                    && (detached || !same(&item.a, &joint.a) || !same(&item.b, &joint.b)
+                        || make_spec(joint).kind != item.spec.kind))
+            });
+        if replaces || rebinds {
+            doors.stopped.get_or_insert(
+                "Plugin joint spans a portal: restart and detach before editing either member",
+            );
+            return true;
+        }
+    }
+    false
+}
+
 /// Applies queued plugin joint effects before the fixed physics step.
 pub fn apply_ops(
     mut commands: Commands,
     mut engine: NonSendMut<Engine>,
     mut joints: ResMut<PluginJoints>,
     meshes: Res<PluginMeshes>,
+    mut doors: Option<ResMut<crate::doorways3::Doorways3>>,
     live: Query<Entity, With<PluginJointLink>>,
+    poses: Query<(&Transform, &rp::Collider), With<rp::RigidBody>>,
 ) {
     if engine.plugins.joints.is_empty() && joints.pending.is_empty() {
+        return;
+    }
+    if blocks_edit(doors.as_deref_mut(), &engine, &joints) {
         return;
     }
     let queued = std::mem::take(&mut engine.plugins.joints);
@@ -409,6 +467,19 @@ pub fn apply_ops(
                         b_end,
                     );
                 } else {
+                    let side = if let Some(d) =
+                        doors.as_deref_mut().filter(|d| d.has_continuous_pair())
+                    {
+                        match aperture::route(d, &poses, (&a_end, &a_socket), (&b_end, &b_socket)) {
+                            Ok(side) => side,
+                            Err(reason) => {
+                                d.stopped.get_or_insert(reason);
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     if let Some(old) = joints.items.remove(&key)
                         && live.contains(old.entity)
                     {
@@ -422,7 +493,17 @@ pub fn apply_ops(
                         &b_socket,
                         a_end,
                         b_end,
+                        side,
                     );
+                    if side.is_some() {
+                        // Use the authored joint route without creating another solver body.
+                        commands
+                            .entity(item.entity)
+                            .insert(crate::constraints::ConstraintLink {
+                                actor: item.plan.actor.clone(),
+                                handle: item.plan.handle.clone(),
+                            });
+                    }
                     joints.items.insert(key, item);
                 }
             }
@@ -462,13 +543,13 @@ pub fn clear(joints: &mut PluginJoints, commands: &mut Commands) {
     joints.pending.clear();
 }
 
-fn endpoint_json(end: &Endpoint, member: Option<&PluginMember>) -> serde_json::Value {
+fn endpoint_json(end: &Endpoint, member: &PluginMember) -> serde_json::Value {
     serde_json::json!({
         "body": end.body,
         "socket": end.socket,
         "incarnation": end.incarnation,
-        "shape_revision": member.map_or(end.shape_revision, |m| m.shape_revision),
-        "collider_generation": member.map(|m| m.collider_generation),
+        "shape_revision": member.shape_revision,
+        "collider_generation": member.collider_generation,
     })
 }
 
@@ -552,59 +633,72 @@ pub fn publish_fixed_joints(
     _engine: NonSend<Engine>,
     mut joints: ResMut<PluginJoints>,
     meshes: Res<PluginMeshes>,
+    doors: Res<crate::doorways3::Doorways3>,
     time: Res<Time<Fixed>>,
-    impulses: Query<(
-        &PluginJointLink,
-        &rp::ImpulseJointImpulses,
-        Option<&rp::ImpulseJointDisabled>,
-    )>,
+    impulses: Query<
+        (
+            &rp::ImpulseJoint,
+            &rp::ImpulseJointImpulses,
+            Has<rp::ImpulseJointDisabled>,
+        ),
+        With<PluginJointLink>,
+    >,
     poses: Query<(&Transform, Option<&rp::Velocity>)>,
     owners: Query<&crate::plugin_meshes::ColliderOwner>,
     context: rp::ReadRapierContext,
 ) {
-    let mut measured: HashMap<(String, String), (Vec3, Vec3, bool)> = HashMap::new();
-    for (link, impulses, disabled) in &impulses {
-        measured.insert(
-            (link.plugin.clone(), link.name.clone()),
-            (impulses.linear, impulses.angular, disabled.is_none()),
-        );
-    }
     let dt = time.timestep().as_secs_f32().max(1e-6);
     let tick = meshes.tick;
-    let physics = context.single().ok();
     let mut published = BTreeMap::new();
+    let Some(physics) = context.single().ok().filter(|_| doors.stopped.is_none()) else {
+        crate::plugin_services::publish_mesh_joints(published);
+        return;
+    };
     for item in joints.items.values_mut() {
         let (Ok((a_pose, _)), Ok((b_pose, _))) =
             (poses.get(item.a.entity), poses.get(item.b.entity))
         else {
             continue;
         };
+        let Ok((joint, load, disabled)) = impulses.get(item.entity) else {
+            continue;
+        };
+        if item.holder_side.is_some() && !doors.joint_impulses.contains_key(&item.entity) {
+            continue;
+        }
+        if !physics
+            .joints
+            .entity2impulse_joint()
+            .contains_key(&item.entity)
+        {
+            continue;
+        }
+        let member = |end: &Endpoint| {
+            meshes
+                .members
+                .get(&(item.plugin.clone(), end.body.clone()))
+                .filter(|m| m.entity == end.entity && m.incarnation == end.incarnation)
+        };
+        let (Some(a_member), Some(b_member)) = (member(&item.a), member(&item.b)) else {
+            continue;
+        };
+        let enabled = !disabled;
+        let holder = crate::constraints::d3::holder_in_target(
+            joint.data.as_ref(),
+            (a_pose.rotation.to_array(), a_pose.translation.to_array()),
+        );
         let position = joints::measure(
             &item.spec,
             &item.plan.frames,
-            (a_pose.rotation.to_array(), a_pose.translation.to_array()),
+            holder,
             (b_pose.rotation.to_array(), b_pose.translation.to_array()),
         );
-        let speed = (position - item.last_position) / dt;
+        let speed = crate::constraints::travel(item.spec.kind, position, item.last_position) / dt;
         item.last_position = position;
-        let (linear, angular, enabled) = measured
-            .get(&(item.plugin.clone(), item.name.clone()))
-            .copied()
-            .unwrap_or((Vec3::ZERO, Vec3::ZERO, item.spec.enabled));
-        let a_member = meshes
-            .members
-            .get(&(item.plugin.clone(), item.a.body.clone()))
-            .filter(|m| m.incarnation == item.a.incarnation);
-        let b_member = meshes
-            .members
-            .get(&(item.plugin.clone(), item.b.body.clone()))
-            .filter(|m| m.incarnation == item.b.incarnation);
-        let endpoint = |end: &Endpoint, member: Option<&PluginMember>| {
+        let endpoint = |end: &Endpoint, member: &PluginMember| {
             let mut result = endpoint_json(end, member);
             if item.spec.kind == ConstraintKind::Slider
                 && enabled
-                && member.is_some_and(|m| m.entity == end.entity)
-                && let Some(physics) = &physics
                 && let Some(support) = support_at(
                     end.entity,
                     &item.plugin,
@@ -618,25 +712,39 @@ pub fn publish_fixed_joints(
             }
             result
         };
-        published.insert(
-            (item.plugin.clone(), item.name.clone()),
-            serde_json::json!({
-                "tick": tick,
-                "enabled": enabled,
-                "position": position,
-                "speed": speed,
-                "force": linear.length() / dt,
-                "torque": angular.length() / dt,
-                "a": endpoint(&item.a, a_member),
-                "b": endpoint(&item.b, b_member),
-            }),
-        );
+        let mut status = serde_json::json!({
+            "tick": tick,
+            "enabled": enabled,
+            "position": position,
+            "speed": speed,
+            "force": load.linear.length() / dt,
+            "torque": load.angular.length() / dt,
+            "a": endpoint(&item.a, a_member),
+            "b": endpoint(&item.b, b_member),
+        });
+        if item.holder_side.is_some() {
+            status["portal_revision"] = doors.revision().into();
+            // Locked-axis reactions and motor impulses are different native rows.
+            match item.spec.kind {
+                ConstraintKind::Hinge => {
+                    status["motor_torque"] =
+                        (load.motors[rp::JointAxis::AngX as usize].abs() / dt).into()
+                }
+                ConstraintKind::Slider => {
+                    status["motor_force"] =
+                        (load.motors[rp::JointAxis::LinX as usize].abs() / dt).into()
+                }
+                _ => {}
+            }
+        }
+        published.insert((item.plugin.clone(), item.name.clone()), status);
     }
     crate::plugin_services::publish_mesh_joints(published);
 }
 
 #[cfg(test)]
 mod tests {
+    mod portal;
     use super::*;
     use crate::plugin_meshes::{MemberAuthority, PluginMeshes};
     use crate::plugins::{JointOp, MeshOp};
@@ -1337,6 +1445,7 @@ mod tests {
 
 #[cfg(all(test, feature = "plugins"))]
 mod voxel_integration_tests {
+    mod split;
     mod stepper;
 
     use super::*;

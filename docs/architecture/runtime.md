@@ -95,10 +95,11 @@ with the collision hooks), motors, controllers, constraints and the whole
 fixed-step simulation chain, plus `FixedPostUpdate`'s parenting, pose recording
 and contact tracking. In both dimensions the authority resolves live doorway
 links and joint frames before Rapier sync. It prepares dynamic contacts across
-openings after sync, then moves bodies across after writeback. Followers
-reset the previous pose on a room jump before interpolation. The drawing
-world resolves 3D room links from interpolated transforms before driving
-the camera. Both [doorway views](rendering.md#doorway-views) and split
+openings after sync. Legacy openings move bodies after writeback and
+followers reset the previous pose on a room jump before interpolation.
+[Continuous pairs](#continuous-doorway-steps) move bodies during the step.
+The drawing world resolves 3D room links from interpolated transforms
+before driving the camera. Both [doorway views](rendering.md#doorway-views) and split
 meshes use those links, including when the server runs on a web worker.
 See [doorway physics](physics.md#doorways-between-turned-rooms-study-027).
 The physics debug renderer stays with presentation. Each fixed-step simulation
@@ -565,3 +566,25 @@ prefab actions at tick N+1 through `EncounterEvaluator` and
 `ShadowRehearsalHost` and never mutates live doors, lights, cues, or claims.
 In integrated server mode, `ServerTick` mirrors encounter traces and Workbench
 status to the drawing world for editor `Status` reports (protocol 42).
+
+### Continuous doorway steps
+
+For an opted-in 3D pair only, the authority runs Rapier on bounded parts of
+the fixed step. The VM, plugin stages, input latch, force commands, ECS
+writeback and fixed pose recorder still run once. The integrated server
+sends the starting pose, the poses immediately before and after each
+crossing, the event fraction and frame map with the settled actor poses.
+A crossing actor also carries the accepted intermediate step poses, so
+a controller can turn or stop during the same tick.
+
+For one consecutive tick the drawing world interpolates between neighbouring
+samples in the same room. The target room owns the sample at the event
+fraction. Skipped ticks, coalesced batches, paused steps, disabled
+interpolation and extrapolation snap to the settled pose. Each accepted
+turn reaches the camera once, in order, even if a later interval is
+rejected or several ticks finish between redraws.
+Prediction discards the seat's old movement baseline on a crossing. The
+server turns its cached view with the body. Until the client has seen
+that tick, later inputs still deliver their buttons and events but cannot
+overwrite the turned camera angles. The drawing world never replays a
+contact. See [continuous 3D portals](physics.md#continuous-3d-portals-study-455).

@@ -1,4 +1,6 @@
 //! One live view for each visible opening. Only the world camera sees the panels.
+mod history;
+pub(crate) use history::CrossingPose;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -23,31 +25,50 @@ pub(crate) fn world_layers() -> RenderLayers {
     RenderLayers::layer(0).with(PANEL_LAYER)
 }
 
+pub(crate) fn register_history(app: &mut App) {
+    app.init_resource::<RoomViews>().add_systems(
+        FixedPostUpdate,
+        history::capture
+            .after(crate::dim3::record_poses)
+            .after(crate::doorways3::follow_crossings)
+            .run_if(crate::is_3d),
+    );
+}
+
 pub(crate) fn register(app: &mut App) {
-    app.init_resource::<RoomViews>()
-        .add_systems(
-            Update,
-            read_rooms
-                .after(crate::world::interpolate_poses)
-                .before(crate::world::drive_camera),
-        )
-        .add_systems(
-            Update,
-            render_windows
-                .after(read_rooms)
-                .after(crate::edit::apply_view)
-                .before(crate::streaming::update_streaming_cells),
-        );
+    register_history(app);
+    app.add_systems(
+        Update,
+        read_rooms
+            .after(crate::world::interpolate_poses)
+            .before(crate::world::drive_camera),
+    )
+    .add_systems(
+        Update,
+        render_windows
+            .after(read_rooms)
+            .after(crate::edit::apply_view)
+            .before(crate::streaming::update_streaming_cells),
+    );
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct RoomViews {
     pub geometry: RoomLinks,
+    pub(crate) history: history::History,
     pub eye_room: Option<RoomBounds>,
     pub exits: Vec<Vec3>,
 }
 
 impl RoomViews {
+    pub(crate) fn turn(&self, entity: Entity) -> Option<Frame3> {
+        self.history.turn(entity)
+    }
+
+    pub(crate) fn continuous(&self) -> bool {
+        self.geometry.links.iter().any(|link| link.continuous)
+    }
+
     // A boom or head offset can reach the next room before its actor.
     pub(crate) fn route_eye(&mut self, anchor: Vec3, eye: Transform) -> Transform {
         self.eye_room = None;
@@ -62,6 +83,15 @@ impl RoomViews {
         {
             self.eye_room = Some(*exit);
             return mapped(eye, map);
+        }
+        // An oblique mouth can extend past the room's axis-aligned bounds.
+        for link in self.geometry.links.iter().filter(|link| link.continuous) {
+            for (side, room) in link.sides() {
+                if !room.contains(anchor.to_array()) && link.contains(side, anchor) {
+                    self.eye_room = Some(room);
+                    return eye;
+                }
+            }
         }
         eye
     }
@@ -80,6 +110,19 @@ impl RoomViews {
                 let clearance = (Vec2::from_array(opening.half.to_array()) - local.xy().abs())
                     .min_element()
                     .clamp(0., margin);
+                if link.continuous {
+                    if clearance > 0.
+                        && local.z >= -PLANE_EPSILON
+                        && local.z <= opening.half.length()
+                    {
+                        // A tilted rim can lie past the original axis-aligned room wall.
+                        for axis in 0..3 {
+                            bounds.min[axis] = bounds.min[axis].min(eye[axis] - clearance);
+                            bounds.max[axis] = bounds.max[axis].max(eye[axis] + clearance);
+                        }
+                    }
+                    continue;
+                }
                 for (axis, n) in opening.normal.to_array().into_iter().enumerate() {
                     if n < 0. {
                         bounds.min[axis] = bounds.min[axis].min(room.min[axis] - clearance);
@@ -116,7 +159,17 @@ pub(crate) struct DoorCamera;
 #[derive(Component)]
 pub(crate) struct DoorPanel;
 
+// The link index is stable only within one topology revision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewKey {
+    viewer: Entity,
+    revision: u64,
+    link: usize,
+    side: Side,
+}
+
 struct Pass {
+    key: Option<ViewKey>,
     camera: Entity,
     panel: Entity,
     material: Handle<StandardMaterial>,
@@ -197,21 +250,30 @@ fn render_windows(
         {
             let mut lens = base.clone();
             lens.aspect_ratio = size.x as f32 / size.y as f32;
-            for link in &rooms.links {
-                for (side, room) in link.sides() {
-                    if room.contains(pose.translation.to_array())
-                        && let Some(window) = Window::new(link.door, side, *pose, &lens, size)
+            for (index, link) in rooms.links.iter().enumerate() {
+                for (side, _) in link.sides() {
+                    if link.contains(side, pose.translation)
+                        && let Some(mut window) = Window::new(link.door, side, *pose, &lens, size)
                     {
-                        windows.push(window);
+                        if link.continuous {
+                            window.show_flush_face(side, pose.translation);
+                        }
+                        let key = link.continuous.then_some(ViewKey {
+                            viewer: id,
+                            revision: rooms.revision,
+                            link: index,
+                            side,
+                        });
+                        windows.push((key, window));
                     }
                 }
             }
             if windows.len() > MAX_VIEWS {
-                windows.sort_by(|a, b| b.area.total_cmp(&a.area));
+                windows.sort_by(|(_, a), (_, b)| b.area.total_cmp(&a.area));
                 windows.truncate(MAX_VIEWS);
             }
         }
-        let near = windows.iter().fold(original, |n, w| n.min(w.near));
+        let near = windows.iter().fold(original, |n, (_, w)| n.min(w.near));
         if near != original {
             views.near = Some((id, original, near));
         }
@@ -225,14 +287,12 @@ fn render_windows(
         exposure = *light;
     }
     room_views.exits.clear();
-    room_views.exits.extend(windows.iter().map(|w| w.exit));
-    while views.live.len() > windows.len() {
-        let pass = views.live.pop().unwrap();
-        commands.entity(pass.camera).try_despawn();
-        commands.entity(pass.panel).try_despawn();
-    }
-    for (i, mut window) in windows.into_iter().enumerate() {
-        if let Some(pass) = views.live.get_mut(i) {
+    room_views.exits.extend(windows.iter().map(|(_, w)| w.exit));
+    let count = windows.len();
+    for (i, (key, mut window)) in windows.into_iter().enumerate() {
+        if let Some(index) = views.live[i..].iter().position(|pass| pass.key == key) {
+            views.live.swap(i, i + index);
+            let pass = &mut views.live[i];
             let mut camera = commands.entity(pass.camera);
             // Shrink a step late so small movements at a boundary reuse the texture.
             for axis in 0..2 {
@@ -322,14 +382,22 @@ fn render_windows(
                 Name::new("Doorway opening"),
             ))
             .id();
-        views.live.push(Pass {
-            camera,
-            panel,
-            material,
-            window,
-            exposure: exposure.ev100,
-            sky,
-            lit: lighting.is_some(),
-        });
+        views.live.insert(
+            i,
+            Pass {
+                key,
+                camera,
+                panel,
+                material,
+                window,
+                exposure: exposure.ev100,
+                sky,
+                lit: lighting.is_some(),
+            },
+        );
+    }
+    for pass in views.live.drain(count..) {
+        commands.entity(pass.camera).try_despawn();
+        commands.entity(pass.panel).try_despawn();
     }
 }

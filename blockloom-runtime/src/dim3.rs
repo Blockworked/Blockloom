@@ -1052,6 +1052,13 @@ pub fn track_contacts(
         }
         out.relative_velocity = speed.to_array();
         if let Some(doors) = &doors {
+            if !doors.impulses.is_empty()
+                && let (Some(a), Some(b)) = (pair.collider1(), pair.collider2())
+                && let (a, b) = (source(a), source(b))
+                && let Some(&total) = doors.impulses.get(&(a.min(b), a.max(b)))
+            {
+                out.impulse = total;
+            }
             let mapped = |proxy| {
                 let map = doors.source_frame(proxy);
                 let mut frame = old_frame.unwrap_or_else(|| Box::new(map));

@@ -48,9 +48,18 @@ UVs. `BatchPolicy` holds every threshold. Counts reach the profiler as
 After pose interpolation and LOD selection, `doorways3/draw.rs` checks
 dynamic and kinematic boxes, planes, spheres and capsules against the live
 room openings. A triangle past the face moves to the far room only where
-it lies inside the opening. Both pieces keep the original winding, normals
-and UVs. The far draw shares the surface and instance tag. It has no actor
-id, rigid body or collider. Animated model scenes and tilemaps stay whole.
+it lies inside the opening. Both pieces keep the original winding, normals,
+UVs and optional tangents. The far draw shares the surface and instance tag.
+It has no actor id, rigid body or collider. Animated model scenes and
+tilemaps stay whole.
+
+A continuous pair clips in the opening's local axes after subtracting its
+centre. Side A keeps coplanar faces and the material outside the four jambs.
+Side B gets the intersection of the other half-space and the rectangular
+aperture. Changing the actor's room swaps which piece is drawn locally
+without changing which room owns a triangle. To keep a flush face visible
+from A, the renderer moves the panel a fraction of a millimetre behind it
+along the eye rays. From B it admits that surface at the exit clip plane.
 
 The two meshes are private to a cut. The shared source mesh stays intact.
 The renderer reuses the pair while the actor moves and restores the current
@@ -81,11 +90,20 @@ Shrinking waits an extra step to prevent flicker at size boundaries.
 Each pass reuses its camera, panel and material. Linear HDR colour passes
 through the world camera's tone mapper once. Level of detail uses the
 nearer eye for objects visible through an exit. Looking away, closing a
-link or leaving a room releases unused passes.
+link or leaving a room releases unused passes. A continuous opening can
+reuse its target only for the same viewer, link, side and topology revision.
+
+The [accepted crossing](runtime.md#continuous-doorway-steps) turns the
+player camera's full orientation and smoothed eye at the same sample as
+the body. Head offsets and trailing booms can pass through the opening
+independently. Motor input uses the settled body's tangent frame throughout.
 
 Set `BLOCKLOOM_DOORWAY_VIEWS` to an existing directory to save the GPU
 test's views from both rooms, the sideways shift, the crossing and the
-foreground occlusion check. Run the ignored `doorways3::view` test on a
+foreground occlusion check. The same test compares an oblique opening
+with an unfolded marker under the same projection. It switches the owner
+of a stationary crate with a jamb overhang or a coplanar face and compares
+the pixels from both rooms. Run the ignored `doorways3::view` test on a
 machine with a graphics adapter.
 
 ## Plugin texture sampling

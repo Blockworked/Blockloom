@@ -427,6 +427,20 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and endpoint revisions to `world.mesh_joint`. A missing member waits up to
   600 fixed ticks; a newer set, removal, replacement or expiry cancels the
   old job so a stale endpoint cannot bind a late or reused member identity.
+
+  One static continuous portal can link two whole members. Place the two
+  sockets together in the opening and keep each member on its own side.
+  Motor updates keep the route. The host checks each socket's swept path,
+  measures both sockets in one frame, wraps hinge travel at 180 degrees
+  and sums accepted solver impulses for the fixed tick. Mapped joints
+  report `portal_revision` and a hinge's `motor_torque` or slider's
+  `motor_force` separately from the locked-axis reactions. A stopped trial
+  publishes no pose or load. Plugin bodies cannot cross or draw a clipped
+  mesh through it. Detach a spanning joint in a separate tick before
+  republishing, splitting, docking or replacing either member. A conflicting
+  batch stops Play before the host changes either endpoint. Restart the
+  scene because the plugin may already have changed its own state.
+
   `publish_fixed_poses`
   publishes `world.mesh_pose` with the fixed tick, incarnation, shape revision
   and collider generation before post-physics hooks run. Pilot seats use

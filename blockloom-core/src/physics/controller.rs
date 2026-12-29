@@ -405,6 +405,8 @@ pub struct StepOutcome {
     pub grounded: bool,
     pub stepped: bool,
     pub hits: Vec<RawHit>,
+    /// Absolute pivot samples in the starting chart, including the end of a timed move.
+    pub waypoints: Vec<(f32, [f32; 3])>,
 }
 
 /// A supplemental descent from the end of the ordinary motor sweep.
@@ -440,6 +442,8 @@ pub trait ControllerService {
 #[derive(Debug, Clone)]
 struct Tracked {
     spec: CharacterControllerSpec,
+    /// The capsule remains attached in actor space when a doorway rotates its world up.
+    local_up: [f32; 3],
     /// Game-owned enabled state while the host suspends movement.
     resume_enabled: Option<bool>,
     /// Downward speed SimpleMove has built up, along `-up`, world units a second.
@@ -458,6 +462,7 @@ struct Registry {
     /// Hits since the engine last collected them, to raise as events.
     outbox: Vec<(String, ControllerHit)>,
     moved: Vec<String>,
+    paths: HashMap<String, Vec<(f32, [f32; 3])>>,
 }
 
 thread_local! {
@@ -518,6 +523,7 @@ pub fn register(actor: &str, spec: CharacterControllerSpec) {
         registry.borrow_mut().controllers.insert(
             actor.to_string(),
             Tracked {
+                local_up: spec.up,
                 spec,
                 resume_enabled: None,
                 fall_speed: 0.0,
@@ -533,7 +539,9 @@ pub fn register(actor: &str, spec: CharacterControllerSpec) {
 /// Stops tracking `actor` (deleted, or its component detached).
 pub fn unregister(actor: &str) {
     REGISTRY.with(|registry| {
-        registry.borrow_mut().controllers.remove(actor);
+        let mut registry = registry.borrow_mut();
+        registry.controllers.remove(actor);
+        registry.paths.remove(actor);
     });
 }
 
@@ -649,7 +657,10 @@ pub fn set_property(
             }
             ControllerProperty::Radius => next.radius = value,
             ControllerProperty::Height => {
+                let world_up = next.up;
+                next.up = tracked.local_up;
                 let up = next.up_unit(mode);
+                next.up = world_up;
                 let grow = (value - next.height) * 0.5;
                 for (c, u) in next.center.iter_mut().zip(up) {
                     *c += grow * u;
@@ -687,10 +698,77 @@ pub fn take_reshaped() -> Vec<(String, CharacterControllerSpec)> {
             .filter(|(_, t)| t.reshaped)
             .map(|(actor, t)| {
                 t.reshaped = false;
-                (actor.clone(), t.spec.clone())
+                let mut spec = t.spec.clone();
+                spec.up = t.local_up;
+                (actor.clone(), spec)
             })
             .collect()
     })
+}
+
+/// Read the resolved position for a support query without spending this step's move.
+pub fn pending_of(actor: &str) -> Option<[f32; 3]> {
+    REGISTRY.with(|registry| Some(registry.borrow().controllers.get(actor)?.pending))
+}
+
+pub(super) fn lost_ground(actor: &str) {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        if let Some(t) = registry.controllers.get_mut(actor) {
+            t.grounded = Some(false);
+            if let Some(result) = &mut t.last {
+                result.grounded = false;
+            }
+        }
+    });
+}
+
+pub(super) struct Checkpoint(Tracked);
+
+pub(super) fn checkpoint(actor: &str) -> Option<Checkpoint> {
+    REGISTRY.with(|registry| {
+        let tracked = registry.borrow().controllers.get(actor)?.clone();
+        tracked.spec.enabled.then_some(Checkpoint(tracked))
+    })
+}
+
+/// Preserve the failure report while restoring the stance and previous support.
+pub(super) fn restore(actor: &str, mut checkpoint: Checkpoint) {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        if let Some(current) = registry.controllers.get_mut(actor) {
+            checkpoint.0.last = current.last.take();
+            *current = checkpoint.0;
+        }
+    });
+}
+
+/// Re-express movement in the accepted chart. A room gap is never part of a move.
+pub fn cross_portal(actor: &str, map: super::doorway3::Frame3, bias: [f32; 3]) {
+    use glam::Vec3;
+    let turn = |v: [f32; 3]| (map.rotation * Vec3::from(v)).to_array();
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.controllers.get_mut(actor) else {
+            return;
+        };
+        let prior_up = t.spec.up_unit(Mode::ThreeD);
+        t.spec.up = turn(prior_up);
+        t.pending = turn(t.pending);
+        if let Some(last) = &mut t.last {
+            last.requested = turn(last.requested);
+            last.effective = turn(last.effective);
+            last.recovered = turn(last.recovered);
+            last.velocity = (Vec3::from(turn(last.velocity)) + Vec3::from(bias)).to_array();
+            for hit in &mut last.hits {
+                hit.point = map.point(hit.point.into()).to_array();
+                hit.direction = turn(hit.direction);
+                hit.normal = turn(hit.normal);
+                hit.applied = turn(hit.applied);
+            }
+        }
+        super::motor::cross_portal(actor, map, bias, prior_up, t.spec.up_unit(Mode::ThreeD));
+    });
 }
 
 /// The displacement each controller moved this step, which the world applies
@@ -833,6 +911,23 @@ pub fn take_moved() -> Vec<String> {
     REGISTRY.with(|registry| std::mem::take(&mut registry.borrow_mut().moved))
 }
 
+/// Consecutive explicit moves share one tick. The final target already belongs to the body.
+pub fn take_paths() -> HashMap<String, Vec<(f32, [f32; 3])>> {
+    REGISTRY.with(|registry| {
+        let mut paths = std::mem::take(&mut registry.borrow_mut().paths);
+        paths.retain(|_, samples| {
+            let Some((duration, _)) = samples.pop() else {
+                return false;
+            };
+            for (time, _) in samples.iter_mut() {
+                *time /= duration;
+            }
+            !samples.is_empty()
+        });
+        paths
+    })
+}
+
 /// Moves `actor`'s controller. The answer is also filed for the reporters.
 /// Without a service (no world yet) or a controller, the result carries why.
 pub fn move_call(actor: &str, mode: MoveMode, vector: [f32; 3]) -> MoveResult {
@@ -933,6 +1028,19 @@ pub(super) fn sweep(
     result.effective = outcome.effective;
     result.recovered = outcome.recovered;
     result.stepped = outcome.stepped;
+    if !outcome.waypoints.is_empty() {
+        REGISTRY.with(|registry| {
+            let mut registry = registry.borrow_mut();
+            let path = registry.paths.entry(actor.to_owned()).or_default();
+            let offset = path.last().map_or(0., |&(t, _)| t);
+            path.extend(
+                outcome
+                    .waypoints
+                    .into_iter()
+                    .map(|(t, at)| (offset + t, at)),
+            );
+        });
+    }
     let direction = if length > 1e-9 {
         [
             requested[0] / length,
@@ -1202,6 +1310,80 @@ mod tests {
     fn run<R>(f: impl FnOnce() -> R) -> R {
         reset();
         with_service(&Flat, 7, f)
+    }
+
+    #[test]
+    fn portal_transports_airborne_channels_once_and_keeps_the_capsule_local() {
+        use crate::physics::{doorway3::Frame3, motor};
+        use glam::{Mat3, Vec3};
+        run(|| {
+            register("pilot", standing(1.));
+            motor::register("pilot", Default::default());
+            let initial = motor::MotorState {
+                velocity: [8., 2., -1.],
+                carrier: [3., 0., -2.],
+                external: [0., 1., 4.],
+                ground_normal: Vec3::Y.to_array(),
+                wall: Some(Vec3::NEG_X.to_array()),
+                face: Some(0.),
+                ..Default::default()
+            };
+            let mut bytes = Vec::new();
+            initial.encode(Some(2.), &mut bytes);
+            motor::restore_state("pilot", &bytes, Mode::ThreeD).unwrap();
+            let map = Frame3 {
+                rotation: Mat3::from_cols(Vec3::Y, Vec3::NEG_Z, Vec3::NEG_X),
+                translation: [100., 0., 0.].into(),
+            };
+            cross_portal("pilot", map, [2., -1., 0.]);
+            let state = motor::state_of("pilot").unwrap();
+            assert_eq!(state.velocity, [1., 8., -2.]);
+            assert_eq!(state.carrier, [4., 2., 0.]);
+            assert_eq!(state.external, [-4., 0., -1.]);
+            assert_eq!(state.vertical, 2.);
+            assert_eq!(state.wall, Some([0., -1., 0.]));
+            assert_eq!(state.ground_normal, [0., 0., -1.]);
+            assert_eq!(spec_of("pilot").unwrap().up, [0., 0., -1.]);
+            set_property("pilot", ControllerProperty::Height, 1.5, Mode::ThreeD).unwrap();
+            let (_, shape) = take_reshaped().pop().unwrap();
+            assert_eq!(shape.up, [0., 1., 0.]);
+            assert_eq!(shape.center, [0., 0.75, 0.]);
+            motor::reset();
+        });
+    }
+
+    #[test]
+    fn portal_landing_clips_the_relative_normal_after_combining_channels() {
+        use crate::physics::motor;
+        let initial = motor::MotorState {
+            landed: true,
+            grounded: true,
+            fall_speed: 3.,
+            velocity: [1., 0., 0.],
+            external: [3., 4., 0.],
+            carrier: [4., -1., 0.],
+            ..Default::default()
+        };
+        motor::register("pilot", Default::default());
+        let mut bytes = Vec::new();
+        initial.encode(Some(2.), &mut bytes);
+        motor::restore_state("pilot", &bytes, Mode::ThreeD).unwrap();
+        motor::settle_support(
+            "pilot",
+            None,
+            [0.; 3],
+            "elevator",
+            [2., 2., 0.],
+            [0., 1., 0.],
+            [0., 1., 0.],
+        );
+        let state = motor::state_of("pilot").unwrap();
+        assert_eq!(state.support.as_deref(), Some("elevator"));
+        assert_eq!(state.carrier, [0.; 3]);
+        assert_eq!(state.velocity, [3., -4., 0.]);
+        assert_eq!(state.external, [3., 4., 0.]);
+        assert_eq!(state.fall_speed, 2.);
+        motor::reset();
     }
 
     #[test]

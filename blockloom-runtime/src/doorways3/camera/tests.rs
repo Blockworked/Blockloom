@@ -29,6 +29,7 @@ fn link(face: RoomFace, to_face: RoomFace) -> Link {
     Link {
         rooms: [a, b],
         door,
+        continuous: false,
     }
 }
 
@@ -350,11 +351,20 @@ fn boom_and_head_offsets_cross_only_inside_the_opening() {
 fn a_player_camera_keeps_the_same_heading_and_smooths_in_the_new_room() {
     use blockloom_core::components::CameraView;
     for view in [CameraView::FirstPerson, CameraView::ThirdPerson] {
-        crossing_rig(view);
+        crossing_rig(view, link(Right, Front), true);
+    }
+    for view in [
+        CameraView::FirstPerson,
+        CameraView::ThirdPerson,
+        CameraView::Follow,
+    ] {
+        for player in [true, false] {
+            crossing_rig(view, oblique(), player);
+        }
     }
 }
 
-fn crossing_rig(view: blockloom_core::components::CameraView) {
+fn crossing_rig(view: blockloom_core::components::CameraView, link: Link, player: bool) {
     use crate::engine::{ActorId, CameraRig, InsertEngine};
     use crate::player_camera::BodyFacing;
     use bevy::input::mouse::MouseWheel;
@@ -362,20 +372,22 @@ fn crossing_rig(view: blockloom_core::components::CameraView) {
     use blockloom_core::player_camera::PlayerCameraSpec;
     use blockloom_core::project::Actor;
     use blockloom_core::scene::Mode;
-    let link = link(Right, Front);
     let map = link.door.map(Side::A);
     let face = Vec3::from_array(link.door.openings[0].centre.to_array());
     let start = Transform::from_translation(face - Vec3::X * 0.35).looking_to(Vec3::X, Vec3::Y);
     let mut app = App::new();
     let mut actor = Actor::blank("Player", Mode::ThreeD);
-    actor.components.insert(ActorComponent::PlayerCamera {
-        player_camera: PlayerCameraSpec {
-            smoothing: 0.5,
-            eye_follows_stance: false,
-            collision: false,
-            ..default()
-        },
-    });
+    if player {
+        actor.components.insert(ActorComponent::PlayerCamera {
+            player_camera: PlayerCameraSpec {
+                smoothing: 0.5,
+                turn_body: true,
+                eye_follows_stance: false,
+                collision: false,
+                ..default()
+            },
+        });
+    }
     let first = view == CameraView::FirstPerson;
     let rig = CameraRig(CameraAttach {
         view,
@@ -395,6 +407,9 @@ fn crossing_rig(view: blockloom_core::components::CameraView) {
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::ThreeD);
     engine.running = true;
+    engine.rebuild = false;
+    engine.project.world.camera.position = [-2., 0., 0.];
+    engine.project.world.camera.look_at = [0.; 3];
     engine.entities.insert(actor.id.clone(), body);
     engine.spawned.insert(actor.id.clone(), actor);
     app.insert_engine(engine);
@@ -409,7 +424,7 @@ fn crossing_rig(view: blockloom_core::components::CameraView) {
     let initial = pose(&app);
     // The head crosses before the body. The trailing boom stays in the hall.
     let (eye, direction) = if first {
-        (map_point(map, face + Vec3::X * 0.30), Vec3::NEG_Z)
+        (map_point(map, face + Vec3::X * 0.30), rotate(map, Vec3::X))
     } else {
         (start.translation - Vec3::X * 2., Vec3::X)
     };
@@ -419,17 +434,80 @@ fn crossing_rig(view: blockloom_core::components::CameraView) {
         translation: face + Vec3::X * 0.04,
         ..start
     };
-    *app.world_mut().get_mut::<Transform>(body).unwrap() = mapped(next, map);
-    app.world_mut()
-        .resource_mut::<Time>()
-        .advance_by(std::time::Duration::from_millis(16));
-    app.update();
-    let after = pose(&app);
-    assert!(after.forward().abs_diff_eq(*initial.forward(), 0.0001));
-    assert!(
-        after.translation.distance(initial.translation) < 0.1,
-        "{initial:?} to {after:?}"
-    );
+    let end = mapped(next, map);
+    if link.continuous {
+        register_history(&mut app);
+        let before = start.with_translation(face);
+        let receipt = CrossingReceipt {
+            ordinal: 0,
+            incoming: default(),
+            outgoing: default(),
+            tick: 9,
+            revision: 1,
+            side: Side::A,
+            fraction: 0.9,
+            map,
+            before,
+            after: mapped(before, map),
+            linear_bias: Vec3::ZERO,
+            angular_bias: Vec3::ZERO,
+        };
+        let mut doors = Doorways3::default();
+        doors.receipts.insert(body, receipt);
+        doors.samples.insert(body, vec![(0.2, start), (0.95, end)]);
+        app.insert_resource(doors);
+        app.world_mut().entity_mut(body).insert(PrevPose(start));
+        app.world_mut().run_schedule(FixedPostUpdate);
+    }
+    // Look and smoothing stay continuous even as the sampled body changes rooms.
+    for alpha in [0.2, 0.91, 0.98] {
+        let at = if link.continuous {
+            let mut rooms = app.world_mut().resource_mut::<RoomViews>();
+            rooms.history.begin_frame();
+            rooms
+                .history
+                .sample(
+                    body,
+                    blockloom_core::physics::Interpolation::Interpolate,
+                    end,
+                    alpha,
+                )
+                .unwrap()
+        } else {
+            end
+        };
+        *app.world_mut().get_mut::<Transform>(body).unwrap() = at;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(16));
+        app.update();
+        let after = pose(&app);
+        assert!(after.forward().abs_diff_eq(*initial.forward(), 0.0001));
+        assert!(after.up().abs_diff_eq(*initial.up(), 0.0001));
+        if player {
+            assert!(
+                after.translation.distance(initial.translation) < 0.1,
+                "{initial:?} to {after:?}"
+            );
+        } else {
+            let travel = 0.35 * ((alpha - 0.2) / 0.7).clamp(0., 1.)
+                + 0.04 * ((alpha - 0.9) / 0.05).clamp(0., 1.);
+            assert!(
+                after
+                    .translation
+                    .abs_diff_eq(eye + direction * travel, 0.0001)
+            );
+        }
+        if link.continuous {
+            let facing = app.world().resource::<BodyFacing>();
+            let heading = Quat::from_rotation_arc(Vec3::Y, end.rotation * Vec3::Y)
+                * Quat::from_rotation_y(facing.1.unwrap());
+            assert!((heading * Vec3::NEG_Z).abs_diff_eq(*end.forward(), 0.0001));
+            if first && player {
+                assert_eq!(facing.0.values().next().copied(), facing.1);
+            }
+        }
+    }
 }
 
 #[test]
@@ -489,4 +567,131 @@ fn default_room_confinement_preserves_the_opening_and_never_blends_across_the_ga
     assert!(update(ahead).abs_diff_eq(map_point(link.door.map(Side::A), ahead), 0.0001));
     assert!(update(at_rim).abs_diff_eq(at_rim, 0.0001));
     assert_eq!(update(face + Vec3::Y * 2.).x, 4.7);
+}
+
+pub(super) fn oblique() -> Link {
+    let mut link = link(Right, Back);
+    link.continuous = true;
+    link.door = Doorway3::new(
+        link.rooms[0],
+        link.rooms[1],
+        &RoomDoorway3 {
+            face: Right,
+            to_face: Back,
+            continuous: Some(blockloom_core::tilemap::ContinuousPortal {
+                rotation: [0., 37., 23.],
+                to_rotation: [-15., -8., 13.],
+                ..default()
+            }),
+            ..default()
+        },
+    )
+    .unwrap();
+    link
+}
+
+#[test]
+fn a_tilted_lip_extends_room_confinement_only_inside_the_opening() {
+    let pair = oblique();
+    let mut views = room_views(pair);
+    let opening = pair.door.openings[0];
+    let centre = Vec3::from(opening.centre.to_array());
+    let axes = window::basis(opening);
+    let room = pair.rooms[0];
+    let at = |offset| centre + axes * Vec3::new(offset, 0., 0.02);
+    let eye = at(0.6);
+    assert!(!room.contains(eye.to_array()));
+    views.route_eye(eye, Transform::from_translation(eye));
+    assert!(views.eye_room == Some(room));
+    let bounds = views.eye_bounds(room, eye, 0.3);
+    assert!(Vec3::from(bounds.confine(eye.to_array(), [0.3; 3])).abs_diff_eq(eye, 0.00001));
+    let wide = at(opening.half.x + 0.2);
+    views.route_eye(wide, Transform::from_translation(wide));
+    assert!(views.eye_room.is_none());
+    assert!(views.eye_bounds(room, wide, 0.3) == room);
+}
+
+#[test]
+fn a_tilted_lip_crops_in_its_own_basis_and_clips_the_wrong_side() {
+    let link = oblique();
+    let lens = PerspectiveProjection {
+        aspect_ratio: 4. / 3.,
+        ..default()
+    };
+    for (side, _) in link.sides() {
+        let a = link.door.openings[side as usize];
+        let b = link.door.openings[side.other() as usize];
+        let center = Vec3::from_array(a.centre.to_array());
+        let axes = window::basis(a);
+        let offset = Vec3::new(0.65, -0.43, 1.75);
+        let spectator = Transform::from_translation(center + axes * offset)
+            .looking_at(center + axes.x_axis, axes.y_axis);
+        let mut window = Window::new(link.door, side, spectator, &lens, SIZE).unwrap();
+        let optical = window.panel;
+        window.show_flush_face(side, spectator.translation);
+        let parent = lens.get_clip_from_view() * spectator.to_matrix().inverse();
+        if side == Side::A {
+            let front = axes
+                .z_axis
+                .dot(optical.translation - window.panel.translation);
+            assert!(front > PLANE_EPSILON);
+        }
+        let destination = |p: Vec3| {
+            Vec3::from_array((b.centre + b.right * p.x + b.up * p.y + b.normal * p.z).to_array())
+        };
+        let clip = window.lens.get_clip_from_view();
+        let view = window.eye.to_matrix().inverse();
+        for uv in [Vec2::ZERO, Vec2::new(0.3, -0.14), Vec2::new(-0.49, 0.47)] {
+            let lip = optical.transform_point(uv.extend(0.));
+            let fragment = window.panel.transform_point(uv.extend(0.));
+            let drift = parent.project_point3(fragment).xy() - parent.project_point3(lip).xy();
+            assert!(drift.length() * 512. < 0.05);
+            let hit = axes.transpose() * (lip - center);
+            if side == Side::B {
+                let at = view.transform_point3(destination(hit));
+                assert!(clip.project_point3(at).z < 1.);
+            }
+            for k in [0.82, 1.25, 2.3] {
+                let marker = destination(offset.lerp(hit, k));
+                let projected = clip.project_point3(view.transform_point3(marker));
+                assert_eq!(projected.z > 1., k < 1.);
+                let error = (projected.xy() - 2. * uv).length() * 512.;
+                assert!(error < 0.05, "off by {error} px for {side:?}");
+            }
+        }
+        let behind = spectator.with_translation(center - axes.z_axis * 0.05);
+        assert!(Window::new(link.door, side, behind, &lens, SIZE).is_none());
+    }
+}
+
+#[test]
+fn continuous_views_release_incompatible_target_histories() {
+    let (mut app, viewer) = scene();
+    let mut cameras = app.world_mut().query_filtered::<Entity, With<DoorCamera>>();
+    let initial = cameras.single(app.world()).unwrap();
+    let pair = oblique();
+    app.world_mut().resource_mut::<RoomViews>().geometry.links = vec![pair];
+    let show = |app: &mut App, side: Side| {
+        let face = pair.door.openings[side as usize];
+        let centre = Vec3::from_array(face.centre.to_array());
+        let basis = window::basis(face);
+        *app.world_mut().get_mut::<Transform>(viewer).unwrap() =
+            Transform::from_translation(centre + basis.z_axis * 2.)
+                .looking_at(centre, basis.y_axis);
+        app.update();
+    };
+    show(&mut app, Side::A);
+    let first = cameras.single(app.world()).unwrap();
+    assert_ne!(first, initial);
+    show(&mut app, Side::A);
+    assert_eq!(first, cameras.single(app.world()).unwrap());
+    show(&mut app, Side::B);
+    let reverse = cameras.single(app.world()).unwrap();
+    assert_ne!(first, reverse);
+    app.world_mut()
+        .resource_mut::<RoomViews>()
+        .geometry
+        .revision += 1;
+    show(&mut app, Side::B);
+    assert_ne!(reverse, cameras.single(app.world()).unwrap());
 }

@@ -381,6 +381,15 @@ corpus *args:
     cargo build -p blockloom-app --bin blockloom-shell -p blockloom-runtime --bin blockloom-runtime
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/corpus.py {{args}}
 
+# Create editable portal scenes in a new directory and play the matching native packs.
+portal-lab out: (_portal-lab (absolute_path(out)))
+
+_portal-lab $BLOCKLOOM_PORTAL_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example portal_lab
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib portal_lab -- --ignored --test-threads=1
+    just prune-target
+
 # Frame times of the templates on this machine's GPU, release build.
 perf *args: build
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/perf.py {{args}}

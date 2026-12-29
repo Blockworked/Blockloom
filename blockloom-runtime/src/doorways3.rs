@@ -3,6 +3,8 @@ pub(crate) mod camera;
 mod draw;
 mod dynamics;
 mod queries;
+pub(crate) mod sweep;
+mod timeline;
 use crate::doorways::DoorProxy;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
@@ -16,14 +18,29 @@ use blockloom_core::physics::doorway3::{Doorway3, Frame3};
 use blockloom_core::tilemap::{RoomBounds, RoomDoorway3, RoomSpec};
 pub(crate) use draw::draw;
 pub use dynamics::solve;
+pub(crate) use timeline::{CrossingReceipt, install, scheduled};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Link {
     rooms: [RoomBounds; 2],
     door: Doorway3,
+    continuous: bool,
 }
 
 impl Link {
+    fn contains(&self, side: Side, p: Vec3) -> bool {
+        if self.rooms[side as usize].contains(p.to_array()) {
+            return true;
+        }
+        if !self.continuous {
+            return false;
+        }
+        let opening = self.door.openings[side as usize];
+        let at = p.to_array().into();
+        let depth = opening.depth(at);
+        (-opening.half.length()..=PLANE_EPSILON).contains(&depth) && opening.overlaps(at, default())
+    }
+
     fn sides(&self) -> [(Side, RoomBounds); 2] {
         [(Side::A, self.rooms[0]), (Side::B, self.rooms[1])]
     }
@@ -33,6 +50,7 @@ impl Link {
 pub(crate) struct RoomLinks {
     inputs: Vec<(String, [RoomBounds; 2], RoomDoorway3)>,
     links: Vec<Link>,
+    revision: u64,
 }
 
 impl RoomLinks {
@@ -47,10 +65,10 @@ impl RoomLinks {
             .flat_map(|link| {
                 link.sides()
                     .into_iter()
-                    .filter(move |(side, room)| {
-                        room.contains(from.to_array())
-                            && !room.contains(to.to_array())
-                            && link.rooms[side.other() as usize].contains(to.to_array())
+                    .filter(move |(side, _)| {
+                        link.contains(*side, from)
+                            && !link.contains(*side, to)
+                            && link.contains(side.other(), to)
                     })
                     .map(|(side, _)| link.door.map(side))
             })
@@ -101,14 +119,20 @@ impl RoomLinks {
                 continue;
             };
             let [a, b] = door.openings;
-            if !door.is_plain() && !links.iter().any(|old| old.door.openings == [b, a]) {
+            if (spec.continuous.is_some() || !door.is_plain())
+                && !links.iter().any(|old| old.door.openings == [b, a])
+            {
                 links.push(Link {
                     rooms: *rooms,
+                    continuous: spec.continuous.is_some(),
                     door,
                 });
             }
         }
         let changed = self.links != links;
+        if changed {
+            self.revision += 1;
+        }
         self.links = links;
         changed
     }
@@ -122,7 +146,7 @@ pub fn rotate(map: Frame3, v: Vec3) -> Vec3 {
     Mat3::from_cols_array(&map.rotation.to_cols_array()) * v
 }
 
-fn as_pose(map: Frame3) -> Pose {
+pub(crate) fn as_pose(map: Frame3) -> Pose {
     let rotation = Mat3::from_cols_array(&map.rotation.to_cols_array());
     Pose::from_parts(
         map.translation.to_array().into(),
@@ -184,9 +208,17 @@ impl CopyState {
 #[derive(Resource, Default)]
 pub struct Doorways3 {
     rooms: RoomLinks,
+    pub(crate) receipts: EntityHashMap<CrossingReceipt>,
+    pub(crate) samples: EntityHashMap<Vec<(f32, Transform)>>,
+    pub(crate) joint_impulses: EntityHashMap<rp::ImpulseJointImpulses>,
+    pub(crate) segment_dt: Option<f32>,
+    epoch: Option<u64>,
+    pending_refresh: bool,
+    pub(crate) stopped: Option<&'static str>,
     links_changed: bool,
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
+    pub(crate) impulses: HashMap<(Entity, Entity), f32>,
     pub triggers: crate::contacts::TriggerPairs,
     pub previous_triggers: crate::contacts::TriggerPairs,
     sources: Vec<[Vec<dynamics::Source>; 2]>,
@@ -201,6 +233,54 @@ pub struct Doorways3 {
 }
 
 impl Doorways3 {
+    pub(crate) fn has_continuous_pair(&self) -> bool {
+        self.pair().is_some()
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.rooms.revision
+    }
+
+    pub(crate) fn continuous(&self, origin: Vec3) -> Option<(Doorway3, Side)> {
+        let link = self.pair()?;
+        let side = [Side::A, Side::B]
+            .into_iter()
+            .find(|&s| link.contains(s, origin))?;
+        Some((link.door, side))
+    }
+
+    fn pair(&self) -> Option<Link> {
+        match self.rooms.links.as_slice() {
+            [link] if link.continuous => Some(*link),
+            _ => None,
+        }
+    }
+
+    fn refresh(&mut self, engine: &Engine, level: &Level, poses: &Query<&Transform>) {
+        if self.epoch != Some(engine.scene_serial) {
+            self.epoch = Some(engine.scene_serial);
+            self.rooms = RoomLinks {
+                revision: engine.scene_serial,
+                ..default()
+            };
+            self.pending_refresh = true;
+            self.stopped = None;
+            self.receipts.clear();
+            self.samples.clear();
+            self.crossed.clear();
+        }
+        if self.pair().is_some() {
+            // Freeze both endpoints for the run. Editing either requires a restart.
+            let mut next = RoomLinks::default();
+            next.refresh(level, engine, poses);
+            if next.inputs != self.rooms.inputs {
+                self.stopped = Some("Portal attachment changed during Play: restart the scene");
+            }
+        } else {
+            self.pending_refresh |= self.rooms.refresh(level, engine, poses);
+        }
+    }
+
     fn retire_unseen(&mut self, commands: &mut Commands, hooks: &Query<&rp::ActiveHooks>) {
         self.copies.retain(|key, copy| {
             if std::mem::take(&mut copy.seen) {
@@ -227,6 +307,11 @@ impl Doorways3 {
 
     /// Initial joint route. Breadth first, with room id order breaking ties.
     pub fn between(&self, from: Vec3, to: Vec3) -> Option<Pose> {
+        if self.has_continuous_pair() {
+            let (door, side) = self.continuous(from)?;
+            let (_, other) = self.continuous(to)?;
+            return (side != other).then(|| as_pose(door.map(side)));
+        }
         let owner = |point: Vec3| {
             self.rooms
                 .links
@@ -302,6 +387,7 @@ impl Doorways3 {
             return false;
         };
         !self.links_changed
+            && !self.rooms.links[span.0].continuous
             && self.prior_spans.get(&body) == Some(span)
             && !support.is_some_and(|h| raw.bodies[h].is_dynamic() || raw.bodies[h].is_moving())
             && proxies
@@ -356,6 +442,21 @@ impl Doorways3 {
     }
 }
 
+pub(crate) fn before_motor(
+    engine: NonSend<Engine>,
+    level: Res<Level>,
+    mut doors: ResMut<Doorways3>,
+    poses: Query<&Transform>,
+) {
+    if level
+        .rooms
+        .values()
+        .any(|room| room.doorway_3d.continuous.is_some())
+    {
+        doors.refresh(&engine, &level, &poses);
+    }
+}
+
 pub fn sync(
     mut commands: Commands,
     engine: NonSend<Engine>,
@@ -395,7 +496,12 @@ pub fn sync(
     doors.retired.clear();
     std::mem::swap(&mut doors.spans, &mut doors.prior_spans);
     doors.spans.clear();
-    doors.links_changed = doors.rooms.refresh(&level, &engine, &poses);
+    doors.refresh(&engine, &level, &poses);
+    doors.links_changed = std::mem::take(&mut doors.pending_refresh);
+    doors.receipts.clear();
+    doors.samples.clear();
+    doors.joint_impulses.clear();
+    doors.impulses.clear();
     let has_sensors = !sensors.is_empty();
     if doors.links_changed || doors.had_sensors != has_sensors {
         doors.scenery.clear();
@@ -526,7 +632,7 @@ pub fn sync(
             for (index, link) in doors.rooms.links.iter().enumerate() {
                 for (side, room) in link.sides() {
                     let opening = link.door.openings[side as usize];
-                    let owned = room.contains(root.translation.to_array());
+                    let owned = link.contains(side, root.translation);
                     let scenery = !dynamic
                         && !(0..3).any(|axis| {
                             bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
@@ -541,13 +647,14 @@ pub fn sync(
                             dynamic,
                         });
                     }
-                    if !overlaps {
+                    // A coupled impulse can send a body into the opening later in this tick.
+                    if !(overlaps || dynamic && owned && link.continuous) {
                         continue;
                     }
                     let distance = opening.depth(centre);
                     let radius = opening.normal.abs().dot(half);
                     if dynamic {
-                        if owned && distance + radius > 0. {
+                        if owned && (link.continuous || distance + radius > 0.) {
                             doors.spans.entry(body).or_insert((index, side));
                             let flags = hooks.get(entity).copied().unwrap_or_default();
                             let required = modify
@@ -647,7 +754,7 @@ pub fn cross(
         Without<rp::RigidBodyDisabled>,
     >,
 ) {
-    if !engine.running || engine.paused || doors.rooms.links.is_empty() {
+    if !engine.running || engine.paused || doors.rooms.links.is_empty() || doors.pair().is_some() {
         return;
     }
     let Ok(mut world) = context.single_mut() else {

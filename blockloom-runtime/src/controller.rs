@@ -32,6 +32,10 @@ pub struct ControllerEntities {
 #[derive(Component, Debug, Clone)]
 pub struct ControllerCapsule;
 
+/// Intermediate pivot targets at cumulative tick fractions, in the initial chart.
+#[derive(Component)]
+pub(crate) struct KinematicPath(pub Vec<(f32, Vec3)>);
+
 /// The id a controller's capsule goes by in contacts and queries.
 pub fn capsule_id(actor: &str) -> ColliderId {
     ColliderId::from(format!("{actor}#controller").as_str())
@@ -183,7 +187,7 @@ impl ControllerAccess<'_, '_> {
         use blockloom_core::physics::controller::with_service;
         match self.layers.as_ref().and_then(|layers| layers.mode) {
             Some(Mode::TwoD) => with_service(&self.two.service(at, predict), tick, f),
-            Some(Mode::ThreeD) => with_service(&self.three.service(at, predict), tick, f),
+            Some(Mode::ThreeD) => with_service(&self.three.service(at, predict, tick), tick, f),
             None => f(),
         }
     }
@@ -220,6 +224,7 @@ pub fn apply_motion(
     entities: Option<Res<ControllerEntities>>,
     layers: Option<Res<PhysicsLayers>>,
     mut transforms: Query<(&mut Transform, &mut GlobalTransform)>,
+    paths: Query<Entity, With<KinematicPath>>,
 ) {
     use blockloom_core::physics::controller as core;
     let Some(entities) = entities else {
@@ -228,6 +233,18 @@ pub fn apply_motion(
     let mode = layers
         .and_then(|layers| layers.mode)
         .unwrap_or(Mode::ThreeD);
+    for entity in &paths {
+        commands.entity(entity).remove::<KinematicPath>();
+    }
+    for (actor, samples) in core::take_paths() {
+        if let Some(&entity) = entities.actors.get(&actor) {
+            let path = samples
+                .into_iter()
+                .map(|(t, p)| (t, Vec3::from(p)))
+                .collect();
+            commands.entity(entity).insert(KinematicPath(path));
+        }
+    }
     for (actor, delta) in core::take_pending() {
         let Some(&entity) = entities.actors.get(&actor) else {
             continue;
@@ -327,6 +344,8 @@ fn announce_hits(
 }
 
 pub mod d3 {
+    pub(crate) mod portal;
+
     use super::*;
     use bevy_rapier3d::prelude as rp;
     use bevy_rapier3d::rapier::control::{
@@ -406,6 +425,14 @@ pub mod d3 {
     #[derive(SystemParam)]
     pub struct Access3<'w, 's> {
         context: rp::ReadRapierContext<'w, 's>,
+        doors: Option<Res<'w, crate::doorways3::Doorways3>>,
+        document: Option<Res<'w, crate::engine::SceneDocument>>,
+        solids: Query<
+            'w,
+            's,
+            &'static rp::Collider,
+            (Without<rp::ColliderDisabled>, Without<rp::Sensor>),
+        >,
         pub(super) held: Option<Res<'w, crate::vr_player::HeldPairs>>,
         lookups: Lookups<'w, 's>,
         entities: Option<Res<'w, ControllerEntities>>,
@@ -415,12 +442,24 @@ pub mod d3 {
     }
 
     impl Access3<'_, '_> {
-        pub(super) fn service(&self, at: Option<Vec3>, predict: bool) -> View3<'_, '_, '_> {
-            View3(self, at, predict)
+        pub(super) fn service(
+            &self,
+            at: Option<Vec3>,
+            predict: bool,
+            tick: u64,
+        ) -> View3<'_, '_, '_> {
+            // The initial gravity effect runs after the first motor pass.
+            let gravity =
+                if tick == 0 && self.doors.as_ref().is_some_and(|d| d.has_continuous_pair()) {
+                    self.document.as_ref().map(|doc| doc.world.gravity)
+                } else {
+                    None
+                };
+            View3(self, at, predict, gravity)
         }
     }
 
-    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>, Option<Vec3>, bool);
+    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>, Option<Vec3>, bool, Option<[f32; 3]>);
 
     recover_player!(bevy_rapier3d, Vec3);
 
@@ -521,10 +560,23 @@ pub mod d3 {
             let shape = Capsule::new_y(spec.half_segment(), spec.radius);
             let tilt = Quat::from_rotation_arc(Vec3::Y, up);
             let centre = transform.rotation * Vec3::from(spec.center);
-            let start = self.1.unwrap_or(transform.translation) + Vec3::from(r.pending) + centre;
+            let owner = self.1.unwrap_or(transform.translation);
+            let start = owner + Vec3::from(r.pending) + centre;
+            let displacement = Vec3::from(r.displacement);
+            let transit = portal::Transit::near(world, owner, start, displacement, spec);
+            if transit.is_some_and(|t| !t.ready(r.actor, start, displacement, spec)) {
+                return Err(
+                    "Portal destination collision unavailable: load the receiving terrain".into(),
+                );
+            }
             if spec.detect_collisions
-                && !streamed_collision_ready(r.actor, start, Vec3::from(r.displacement), spec)
+                && !streamed_collision_ready(r.actor, start, displacement, spec)
             {
+                if transit.is_some() {
+                    return Err(
+                        "Portal source collision unavailable: load the approach terrain".into(),
+                    );
+                }
                 return Ok(StepOutcome {
                     grounded: true,
                     ..StepOutcome::default()
@@ -547,20 +599,24 @@ pub mod d3 {
                 }
             };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
-            Ok(context.with_query_pipeline(query_filter, |pipeline| {
+            context.with_query_pipeline(query_filter, |pipeline| {
                 // The motor carries riders on moving bodies itself; a sweep that also read
                 // body velocities would carry them twice, so it sees colliders only.
                 let still = bevy_rapier3d::rapier::dynamics::RigidBodySet::new();
-                let queries = &bevy_rapier3d::rapier::pipeline::QueryPipeline {
+                let local = bevy_rapier3d::rapier::pipeline::QueryPipeline {
                     bodies: &still,
                     ..pipeline.query_pipeline
                 };
+                let index =
+                    transit.map(|t| portal::Unfolded::new(t, start, &pipeline.query_pipeline));
+                let queries = &index.as_ref().map_or(local, |index| index.view(local));
                 let mut outcome = StepOutcome::default();
                 let mut pose = Pose::from_parts(start, tilt);
                 let mut recovered = Vec3::ZERO;
                 if spec.overlap_recovery {
                     if self.2
                         && spec.detect_collisions
+                        && index.is_none()
                         && let Some(players) = &world.entities
                         && players.capsules.len() > 1
                     {
@@ -579,15 +635,52 @@ pub mod d3 {
                     pose = Pose::from_parts(start + recovered, tilt);
                     outcome.grounded = fix.grounded;
                 }
-                let displacement = Vec3::from(r.displacement);
                 let mut collisions = Vec::new();
                 if displacement.length_squared() > 0.0 {
-                    let moved =
-                        controller.move_shape(dt, queries, &shape, &pose, displacement, |c| {
-                            collisions.push(c)
-                        });
+                    let mut hidden = Vec::new();
+                    let moved = loop {
+                        let visible = |id, _: &bevy_rapier3d::rapier::geometry::Collider| {
+                            !hidden.contains(&id)
+                        };
+                        let mut filtered = *queries;
+                        if !hidden.is_empty() {
+                            filtered.filter = filtered.filter.predicate(&visible);
+                        }
+                        collisions.clear();
+                        let step = controller.move_shape(
+                            dt,
+                            &filtered,
+                            &shape,
+                            &pose,
+                            displacement,
+                            |c| collisions.push(c),
+                        );
+                        let Some(index) = &index else { break step };
+                        let visible = |c: &bevy_rapier3d::rapier::control::CharacterCollision| {
+                            index.visible(
+                                c.handle,
+                                c.hit.witness1,
+                                c.character_pos.translation - centre,
+                            )
+                        };
+                        let Some(bad) = collisions.iter().find(|c| !visible(c)) else {
+                            break step;
+                        };
+                        if hidden.len() == 4
+                            || collisions
+                                .iter()
+                                .any(|c| c.handle == bad.handle && visible(c))
+                        {
+                            return Err(
+                                "Ambiguous portal contact: separate the colliders at the opening"
+                                    .into(),
+                            );
+                        }
+                        hidden.push(bad.handle);
+                    };
                     let mut effective = moved.translation;
                     if moved.grounded
+                        && index.is_none()
                         && recovered == Vec3::ZERO
                         && displacement.dot(up) < 0.
                         && displacement.cross(up).length_squared() > 1e-10
@@ -610,14 +703,31 @@ pub mod d3 {
                     outcome.grounded = probe.grounded;
                 }
                 outcome.recovered = recovered.to_array();
+                if let Some(t) = transit
+                    && t.trace(
+                        pose,
+                        centre,
+                        &shape,
+                        self.gravity().into(),
+                        &mut collisions,
+                        &mut outcome,
+                    )?
+                {
+                    let end =
+                        Pose::from_parts(pose.translation + Vec3::from(outcome.effective), tilt);
+                    outcome.grounded = controller
+                        .move_shape(dt, queries, &shape, &end, Vec3::ZERO, |_| {})
+                        .grounded;
+                }
                 for c in collisions {
-                    let Some(hit_entity) = context.colliders.collider_entity(c.handle) else {
+                    let original = portal::original(index.as_ref(), c.handle);
+                    let Some(hit_entity) = context.colliders.collider_entity(original) else {
                         continue;
                     };
                     let (sensor, carried) = context
                         .colliders
                         .colliders
-                        .get(c.handle)
+                        .get(original)
                         .map_or((false, false), |raw| {
                             (raw.is_sensor(), raw.parent().is_some())
                         });
@@ -632,8 +742,8 @@ pub mod d3 {
                         applied: c.translation_applied.to_array(),
                     });
                 }
-                outcome
-            }))
+                Ok(outcome)
+            })
         }
 
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -655,17 +765,26 @@ pub mod d3 {
             };
             let spec = r.spec;
             let up = Vec3::from(spec.up_unit(Mode::ThreeD));
-            let start = self.1.unwrap_or(transform.translation)
-                + Vec3::from(r.pending)
-                + transform.rotation * Vec3::from(spec.center);
+            let owner = self.1.unwrap_or(transform.translation);
+            let centre = transform.rotation * Vec3::from(spec.center);
+            let start = owner + Vec3::from(r.pending) + centre;
             let delta = Vec3::from(r.displacement);
-            if !streamed_collision_ready(r.actor, start, delta, spec) {
+            let transit = portal::Transit::near(world, owner, start, delta, spec);
+            if !streamed_collision_ready(r.actor, start, delta, spec)
+                || transit.is_some_and(|t| !t.ready(r.actor, start, delta, spec))
+            {
                 return GroundSnap::Unavailable;
             }
-            let filter = sweep_filter(r.actor);
+            let mut filter = sweep_filter(r.actor);
+            if transit.is_some()
+                && let Some(held) = &world.held
+            {
+                filter.exclude_actors.extend(held.items(r.actor).cloned());
+            }
             let admits = |entity, raw: &bevy_rapier3d::rapier::geometry::Collider| {
                 raw.is_enabled()
                     && !raw.is_sensor()
+                    && (transit.is_none() || !world.lookups.proxies.contains(entity))
                     && world.lookups.admits(
                         &world.lookups.ident(entity, false, raw.parent().is_some()),
                         true,
@@ -681,23 +800,38 @@ pub mod d3 {
                     stop_at_penetration: false,
                     ..Default::default()
                 };
-                let Some((handle, hit)) = pipeline.query_pipeline.cast_shape(
-                    &Pose::from_parts(start, tilt),
-                    -up,
-                    &shape,
-                    options,
-                ) else {
+                let real = pipeline.query_pipeline;
+                let index = transit.map(|t| portal::Unfolded::new(t, start, &real));
+                let queries = index.as_ref().map_or(real, |index| index.view(real));
+                let Some((handle, hit)) =
+                    queries.cast_shape(&Pose::from_parts(start, tilt), -up, &shape, options)
+                else {
                     return GroundSnap::NoFloor;
                 };
                 // Resolve the same generational handle at the final capsule pose.
-                let Some(collider) = context.colliders.colliders.get(handle) else {
+                let Some(collider) = queries.colliders.get(handle) else {
                     return GroundSnap::Unavailable;
                 };
-                let Some(entity) = context.colliders.collider_entity(handle) else {
+                let original = portal::original(index.as_ref(), handle);
+                let Some(entity) = context.colliders.collider_entity(original) else {
                     return GroundSnap::Unavailable;
                 };
                 let distance = hit.time_of_impact;
+                if let Some(t) = transit {
+                    let actual = -up * distance;
+                    if t.limit(start, actual, centre, &shape, tilt, self.gravity().into())
+                        != Ok(actual)
+                    {
+                        return GroundSnap::Unavailable;
+                    }
+                }
                 let end = Pose::from_parts(start - up * distance, tilt);
+                if index
+                    .as_ref()
+                    .is_some_and(|i| !i.visible(handle, hit.witness1, end.translation - centre))
+                {
+                    return GroundSnap::NoFloor;
+                }
                 let tolerance = 1e-4;
                 let Ok(Some(floor)) = contact(
                     collider.position(),
@@ -716,7 +850,7 @@ pub mod d3 {
                 }
                 let owner = world
                     .lookups
-                    .ident(entity, false, collider.parent().is_some())
+                    .ident(entity, false, real.colliders[original].parent().is_some())
                     .actor;
                 GroundSnap::Floor {
                     distance,
@@ -727,6 +861,9 @@ pub mod d3 {
         }
 
         fn gravity(&self) -> [f32; 3] {
+            if let Some(initial) = self.3 {
+                return initial;
+            }
             self.0
                 .config
                 .single()

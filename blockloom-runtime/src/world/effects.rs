@@ -746,7 +746,7 @@ pub fn drive_camera(
     crate::player_camera::pose_3d(
         &engine,
         &access,
-        rooms.as_ref().map(|v| &v.geometry),
+        rooms.as_deref(),
         spec.as_ref(),
         &mut state,
         &mut edited,
@@ -840,7 +840,9 @@ pub fn blend_pose(
 pub fn interpolate_poses(
     engine: NonSend<Engine>,
     fixed: Res<Time<Fixed>>,
+    mut rooms: Option<ResMut<crate::doorways3::camera::RoomViews>>,
     mut posed: Query<(
+        Entity,
         &mut Transform,
         &PhysicsPose,
         &PrevPose,
@@ -850,9 +852,20 @@ pub fn interpolate_poses(
     // Writes only what differs: an assignment through `DerefMut` marks the
     // transform changed, and a frame of that on every actor makes Bevy
     // propagate, re-bound and re-extract the whole scene.
+    let mut crossings = rooms
+        .as_deref_mut()
+        .and_then(|views| views.history.begin_frame().then_some(&mut views.history));
     if !engine.running || engine.paused {
         // Frozen: put each actor back exactly where its last step left it.
-        for (mut transform, current, _, _) in &mut posed {
+        for (entity, mut transform, current, _, _) in &mut posed {
+            if let Some(history) = &mut crossings {
+                let _ = history.sample(
+                    entity,
+                    blockloom_core::physics::Interpolation::None,
+                    current.0,
+                    1.,
+                );
+            }
             if *transform != current.0 {
                 *transform = current.0;
             }
@@ -860,10 +873,13 @@ pub fn interpolate_poses(
         return;
     }
     let alpha = fixed.overstep_fraction();
-    for (mut transform, current, previous, smoothing) in &mut posed {
+    for (entity, mut transform, current, previous, smoothing) in &mut posed {
         use blockloom_core::physics::Interpolation;
         let mode = smoothing.map_or(Interpolation::Interpolate, |s| s.0);
-        let next = blend_pose(mode, &previous.0, &current.0, alpha);
+        let next = crossings
+            .as_deref_mut()
+            .and_then(|history| history.sample(entity, mode, current.0, alpha))
+            .unwrap_or_else(|| blend_pose(mode, &previous.0, &current.0, alpha));
         if *transform != next {
             *transform = next;
         }

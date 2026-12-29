@@ -781,3 +781,68 @@ cargo test -p blockloom-runtime --lib doorways3
 cargo test -p blockloom-runtime --lib doorways3::view -- --ignored --test-threads=1
 cargo test --release -p blockloom-runtime --lib doorways3::cost:: -- --ignored --test-threads=1 --nocapture
 ```
+
+### Continuous 3D portals (study 455)
+
+The native pilot admits a single two-way link in a 3D scene. It uses the
+existing Room pair, with an optional versioned `continuous` record on the
+source. The rotation triples turn the two face bases about their own fitted
+centres in world XYZ degrees. They do not rotate either room's bounds.
+A coincident mouth can still turn a body. Leave a gap and author the actual
+jambs as solid colliders. A finite rim test can deny a handoff but cannot
+supply an impulse.
+
+The ordinary schedule still uses Rapier's StepSimulation once. For an active
+pair, `doorways3/timeline.rs` controls that same step between a single backend
+sync and writeback. All bodies share the clock. Each interval starts with
+the live owner poses, joint graph and clipped contact manifolds. The driver
+checks the candidate trajectories before and after Rapier solves. Earlier
+impact or transfer bounds shorten the interval and discard tentative physics
+and contact messages. A cast only cuts time. A new mapped impulse requires a
+manifold at the accepted pose. After a solve, the next interval projects all
+candidates again, including previously stationary bodies.
+
+The 3D Rapier patch pulls the second linear and angular rows into its owner's
+basis before applying inverse mass and inertia. A signed permutation keeps
+the diagonal fast path. A rotated translation lock generally cannot use it.
+The pilot uses inelastic contacts, including local rows on participating
+bodies. A single common pose and 32 projected Gauss-Seidel iterations
+precede motion. There is no post-integration relaxation pass on the new
+pose. Local and mapped rows use the same stiff contact law (1 MHz) and
+fresh witnesses on each segment. These settings are scoped to the pilot's
+fixed step and restored before returning to Bevy. The solver suppresses a normal
+with no effective mobility instead of amplifying roundoff. A full rotation
+lock survives transfer. A partial world-axis lock blocks transfer because
+the resulting tilted lock cannot be represented by Rapier's axis flags.
+
+One actor has one Rapier body. The accepted event changes its pose, twist,
+broad-phase placement and joint route, retaining entity and collider handles.
+The remainder uses world gravity in the receiving room. The controller and
+presentation read the same crossing receipt. The pilot permits one crossing
+per body per fixed tick. Unsupported sweeps, a second transfer or exhausting
+48 trials stop the context at its accepted prefix. Restart after editing
+attachments. Dynamic mounts, self-images and arbitrary topology are outside
+this contract.
+
+The native fixtures use metres, seconds and kilograms. The single-row
+velocity budget is 0.0001 m/s, the coupled budget 0.01 m/s and the support
+position budget 1 mm. The clock refines to 1 microsecond and 0.1 mm of
+surface travel. Compare against a single unfolded scene, including a
+separating far contact, a second impact acquired during the step, a locked
+crate, an off-centre strike and a solid jamb.
+
+```sh
+cargo test --locked -p blockloom-physics-probes --test portal_rows
+cargo test --locked -p blockloom-runtime --lib doorways3
+just portal-lab /tmp/portal-lab
+target/debug/blockloom-runtime --play /tmp/portal-lab/relay/game.pack
+target/debug/blockloom-runtime --play /tmp/portal-lab/rider/game.pack
+```
+
+Choose a fresh directory for the example. In the relay press D to push
+the 2 kg crate against the 1 kg cargo through a 37 degree turn. A retracts
+the paddle. S returns the crates and W retracts the second paddle. Allow
+three seconds per move. Keys 1, 2 and 3 switch views. In the rider scene,
+press E and leave the movement keys released for a timed deck launch.
+Walk backwards with S until back on the deck and press Q to ride home.
+Each pack has an editable project in the same directory.

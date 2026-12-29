@@ -234,3 +234,66 @@ fn doorway_3d_pair_cost() {
         eprintln!("{count} awake pairs, median 3D physics step {step:.2} us");
     }
 }
+
+/// Full fixed ticks. Reverse the velocity after each crossing to exercise both directions.
+#[test]
+#[ignore = "timing probe, run alone with --ignored --nocapture"]
+fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
+    use blockloom_core::tilemap::ContinuousPortal;
+    for count in [0, 128, 1024] {
+        for continuous in [false, true] {
+            let mut project = rooms(RoomFace::Back);
+            let hall = project.actor_mut("hall").unwrap();
+            let mut room = hall.components.room().unwrap().clone();
+            let forward = if continuous {
+                room.doorway_3d.continuous = Some(ContinuousPortal {
+                    to_rotation: [17., 37., -11.],
+                    ..default()
+                });
+                Quat::from_euler(
+                    EulerRot::XYZ,
+                    17_f32.to_radians(),
+                    37_f32.to_radians(),
+                    -11_f32.to_radians(),
+                ) * Vec3::Z
+            } else {
+                room.doorway_3d.to.clear();
+                Vec3::X
+            };
+            hall.components.insert(ActorComponent::Room { room });
+            add_boxes(&mut project, count);
+            project.add_actor(cuboid(
+                "probe",
+                [-0.025, 0., 0.],
+                [0.25; 3],
+                BodyKind::Dynamic,
+            ));
+            let mut app = run(project);
+            let owner = id(&app, "probe");
+            let mut samples = Vec::new();
+            for i in 0..544 {
+                let velocity = if i % 2 == 0 { Vec3::X } else { -forward };
+                launch(&mut app, "probe", velocity * 3.);
+                let start = Instant::now();
+                app.update();
+                let cost = start.elapsed().as_secs_f64() * 1e6;
+                if i >= 32 {
+                    samples.push(cost);
+                }
+                let doors = app.world().resource::<crate::doorways3::Doorways3>();
+                assert_eq!(doors.stopped, None, "tick {i}");
+                assert_eq!(doors.receipts.contains_key(&owner), continuous, "tick {i}");
+                if i % 2 == 1 {
+                    let at = pos(&app, "probe");
+                    assert!(at.distance(-0.025 * Vec3::X) < 0.001, "tick {i}: {at:?}");
+                }
+            }
+            samples.sort_by(f64::total_cmp);
+            let lane = if continuous { "crossing" } else { "ordinary" };
+            eprintln!(
+                "{lane}, {count} boxes, 512 headless ticks in us, p50 {:.1} p95 {:.1} p99 {:.1} peak {:.1}",
+                samples[255], samples[486], samples[506], samples[511]
+            );
+        }
+    }
+}

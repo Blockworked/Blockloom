@@ -19,8 +19,8 @@ impl RoomLinks {
         self.links
             .iter()
             .flat_map(|link| {
-                link.sides().into_iter().filter_map(move |(side, room)| {
-                    if !room.contains(origin.to_array()) {
+                link.sides().into_iter().filter_map(move |(side, _)| {
+                    if !link.contains(side, origin) {
                         return None;
                     }
                     let opening = link.door.openings[side as usize];
@@ -57,8 +57,8 @@ impl Doorways3 {
         mut report: impl FnMut(Entity, bool, rp::RayIntersection),
     ) {
         for link in &self.rooms.links {
-            for (side, room) in link.sides() {
-                if !room.contains(origin.to_array()) {
+            for (side, _) in link.sides() {
+                if !link.contains(side, origin) {
                     continue;
                 }
                 let map = link.door.map(side);
@@ -73,7 +73,7 @@ impl Doorways3 {
                     let body = &context.rigidbody_set.bodies[parent];
                     let point = hit.point.to_array().into();
                     if !body.is_dynamic()
-                        || !link.rooms[owner].contains(body.translation().to_array())
+                        || !link.contains(side.other(), body.translation())
                         || opening.depth(point) <= PLANE_EPSILON
                         || !opening.overlaps(point, Default::default())
                     {
@@ -89,8 +89,8 @@ impl Doorways3 {
 
     fn local_anchor(&self, origin: Vec3, p: Vec3) -> bool {
         self.rooms.links.iter().all(|link| {
-            link.sides().into_iter().all(|(side, room)| {
-                !room.contains(origin.to_array())
+            link.sides().into_iter().all(|(side, _)| {
+                !link.contains(side, origin)
                     || link.door.openings[side as usize].keep_anchor(false, p.to_array().into())
             })
         })
@@ -106,10 +106,10 @@ impl Doorways3 {
     // The part past the wall now occupies the other room.
     pub fn behind_wall(&self, origin: Vec3, body: Vec3, collider: &Collider) -> bool {
         self.rooms.links.iter().any(|link| {
-            link.sides().into_iter().any(|(side, room)| {
+            link.sides().into_iter().any(|(side, _)| {
                 let opening = link.door.openings[side as usize];
-                room.contains(body.to_array())
-                    && !link.rooms[side.other() as usize].contains(origin.to_array())
+                link.contains(side, body)
+                    && !link.contains(side.other(), origin)
                     && !opening.keep_anchor(false, origin.to_array().into())
                     && {
                         let hit = collider
@@ -132,20 +132,20 @@ impl Doorways3 {
     ) {
         let world = &pipeline.query_pipeline;
         for link in &self.rooms.links {
-            for (side, room) in link.sides() {
+            for (side, _) in link.sides() {
                 let opening = link.door.openings[side as usize];
-                if !room.contains(origin.to_array()) {
+                if !link.contains(side, origin) {
                     continue;
                 }
                 // Limit wide searches to the column through the opening.
                 let centre = Vec3::from_array(opening.centre.to_array());
-                let normal = Vec3::from_array(opening.normal.to_array()).abs();
+                let normal = Vec3::from_array(opening.normal.to_array());
                 let width =
                     opening.right.abs() * opening.half.x + opening.up.abs() * opening.half.y;
                 let window = Aabb::from_half_extents(
-                    centre + normal * (bounds.center() - centre),
+                    centre + normal * normal.dot(bounds.center() - centre),
                     Vec3::from_array(width.to_array())
-                        + normal * bounds.half_extents()
+                        + normal.abs() * normal.abs().dot(bounds.half_extents())
                         + Vec3::splat(PLANE_EPSILON),
                 );
                 let Some(region) = bounds.intersection(&window) else {
@@ -154,17 +154,19 @@ impl Doorways3 {
                 let map = link.door.map(side);
                 let back = map.inverse();
                 let rotation = as_pose(back).rotation;
-                let owner = link.rooms[side.other() as usize];
+
                 let area = Aabb::from_half_extents(
                     map_point(map, region.center()),
-                    rotate(map, region.half_extents()).abs() + Vec3::splat(PLANE_EPSILON),
+                    Mat3::from_cols_array(&map.rotation.to_cols_array()).abs()
+                        * region.half_extents()
+                        + Vec3::splat(PLANE_EPSILON),
                 );
                 for (handle, collider) in world.intersect_aabb_conservative(area) {
                     let body = collider.parent().map(|h| &world.bodies[h]);
                     let overhang = body.is_some_and(|b| b.is_dynamic());
                     if (!cross_plane && !overhang)
                         || body.is_some_and(|b| {
-                            b.is_dynamic() && !owner.contains(b.translation().to_array())
+                            b.is_dynamic() && !link.contains(side.other(), b.translation())
                         })
                     {
                         continue;

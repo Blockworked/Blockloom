@@ -27,6 +27,15 @@ pub struct ConstraintLink {
 
 type BodyPose = ([f32; 4], [f32; 3]);
 
+pub(crate) fn travel(kind: joints::ConstraintKind, position: f32, last: f32) -> f32 {
+    let delta = position - last;
+    if kind == joints::ConstraintKind::Hinge {
+        (delta + 180.).rem_euclid(360.) - 180.
+    } else {
+        delta
+    }
+}
+
 /// One installed constraint.
 struct Installed {
     entity: Entity,
@@ -388,11 +397,7 @@ macro_rules! dimension {
                     (Some(a), Some(b)) => measure(item, joint.data.as_ref(), a, b),
                     _ => item.last_position,
                 };
-                let mut delta = position - item.last_position;
-                if item.spec.kind == joints::ConstraintKind::Hinge {
-                    delta = (delta + 180.).rem_euclid(360.) - 180.;
-                }
-                let speed = delta / dt;
+                let speed = travel(item.spec.kind, position, item.last_position) / dt;
                 item.last_position = position;
                 joints::publish(
                     &item.actor,
@@ -451,12 +456,79 @@ pub mod d3 {
         map.rotation.w.abs() < 0.99999
     }
 
-    fn measure(item: &Installed, joint: &rp::GenericJoint, mut a: BodyPose, b: BodyPose) -> f32 {
+    // All four impulse channels live in the material joint basis, even through a turn.
+    pub(crate) fn accumulate(
+        doors: &mut Doorways,
+        joints: &rp::RapierContextJoints,
+        bodies: &rp::RapierRigidBodySet,
+    ) {
+        for (&entity, &handle) in joints.entity2impulse_joint() {
+            let Some(raw) = joints.impulse_joints.get(handle) else {
+                continue;
+            };
+            let total = doors.joint_impulses.entry(entity).or_default();
+            // Sleeping islands retain the last warm-start impulse but applied none this segment.
+            if !raw.data.is_enabled()
+                || ![raw.body1(), raw.body2()].into_iter().any(|id| {
+                    bodies.bodies.get(id).is_some_and(|body| {
+                        body.is_enabled() && body.is_dynamic() && !body.is_sleeping()
+                    })
+                })
+            {
+                continue;
+            }
+            let load = rp::ImpulseJointImpulses::from_rapier(raw);
+            total.linear += load.linear;
+            total.angular += load.angular;
+            for i in 0..load.limits.len() {
+                total.limits[i] += load.limits[i];
+                total.motors[i] += load.motors[i];
+            }
+        }
+    }
+
+    /// Expose accepted maps and complete fixed-tick loads before either joint reporter runs.
+    pub(crate) fn accept_routes(
+        mut doors: ResMut<Doorways>,
+        context: rp::ReadRapierContext,
+        mut joints: Query<(Entity, &mut rp::ImpulseJoint, &mut rp::ImpulseJointImpulses)>,
+    ) {
+        if !doors.has_continuous_pair() {
+            return;
+        }
+        let Ok(context) = context.single() else {
+            return;
+        };
+        for (entity, mut joint, mut impulses) in &mut joints {
+            if let Some(total) = doors.joint_impulses.get(&entity) {
+                impulses.set_if_neq(*total);
+            }
+            if !doors.crossed.is_empty()
+                && let Some(&handle) = context.joints.entity2impulse_joint().get(&entity)
+                && let Some(raw) = context.joints.impulse_joints.get(handle)
+            {
+                // The solver already owns this route. Don't invalidate the joint next sync.
+                joint
+                    .bypass_change_detection()
+                    .data
+                    .as_mut()
+                    .raw
+                    .second_to_first = raw.data.second_to_first;
+            }
+        }
+        doors.crossed.clear();
+    }
+
+    pub(crate) fn holder_in_target(joint: &rp::GenericJoint, mut a: BodyPose) -> BodyPose {
         if let Some(map) = joint.raw.second_to_first {
             a.0 = (map.rotation * Quat::from_array(a.0)).to_array();
             a.1 = (map * Vec3::from_array(a.1)).to_array();
         }
-        joints::measure(&item.spec, &item.plan.frames, a, b)
+        a
+    }
+
+    fn measure(item: &Installed, joint: &rp::GenericJoint, a: BodyPose, b: BodyPose) -> f32 {
+        joints::measure(&item.spec, &item.plan.frames, holder_in_target(joint, a), b)
     }
 
     fn axis_of(axis: JointAxis) -> rp::JointAxis {
