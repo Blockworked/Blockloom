@@ -458,12 +458,104 @@ blockloom::export!(event = event);
             invite.unlink(missing_ok=True)
 
 
+def flow_living(shell, work, env, args):
+    """Two villages going on between runs, over a restart, and on a server that is killed."""
+    shell.run(f'create-project name="Villages" location="{work}" mode=ThreeD sample=two-villages')
+
+    def watch(ready, message):
+        shell.run("run-project")
+        shell.run("watch-living-world on=true region=ashford")
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            state = shell.run("sync-status")["state"]
+            check(not errors(state), f"run logged errors: {errors(state)[:3]}")
+            report = (state.get("status") or {}).get("living")
+            if report and ready(report):
+                return report
+            time.sleep(0.25)
+        raise Failed(message)
+
+    first = watch(lambda r: r["overview"]["tick"] > 12, "the living world stood still")
+    check(first["region"]["id"] == "ashford" and first["region"]["rules"], "no region up close")
+    check([p["name"] for p in first["overview"]["people"]][:2] == ["Mara", "Odo"], "wrong people")
+    shell.run("stop-project")
+    again = watch(lambda r: True, "the living world didn't come back")
+    check(again["overview"]["tick"] >= first["overview"]["tick"], "the living world began again")
+    shell.run("restart-living-world")
+    deadline, now, last = time.monotonic() + args.timeout, again, again
+    while now["overview"]["tick"] >= last["overview"]["tick"]:
+        check(time.monotonic() < deadline, "the living world didn't start over")
+        time.sleep(0.1)
+        status = shell.run("sync-status")["state"].get("status") or {}
+        last, now = now, status.get("living") or now
+    shell.run("stop-project")
+
+    shell.run('set-multiplayer settings={"enabled":true,"max_guests":2,"port":0,"announce":false}')
+    out = work / "living-server"
+    host = shell.run(f'build-game path="{out}" dedicated=true fast=false')["result"]
+    shell.run("close-project")
+    binary, world = pathlib.Path(host["binary"]), work / "living data"
+    headless = {k: v for k, v in env.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "BLOCKLOOM_DATA_DIR")}
+
+    def serve(ticks, kill):
+        """Runs the server with nobody on for some world ticks and answers the first and last."""
+        with (work / "living-server.log").open("a") as log:
+            server = subprocess.Popen(
+                [str(binary), "--game", ".", "--data", str(world), "--bind", "127.0.0.1:0"],
+                cwd=binary.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                env=headless, text=True, bufsize=1)
+            seen = queue.Queue()
+
+            def read():
+                for line in server.stdout:
+                    with contextlib.suppress(ValueError):
+                        seen.put(json.loads(line))
+
+            threading.Thread(target=read, daemon=True).start()
+            try:
+                start, now, deadline = None, None, time.monotonic() + args.timeout
+                while start is None or now < start + ticks:
+                    check(server.poll() is None, "server stopped: check living-server.log")
+                    check(time.monotonic() < deadline, "the server's living world stood still")
+                    server.stdin.write("status\n")
+                    server.stdin.flush()
+                    time.sleep(0.3)
+                    while not seen.empty():
+                        living = seen.get().get("livingWorld")
+                        if living:
+                            check(not living["trouble"], living["trouble"])
+                            start = living["tick"] if start is None else start
+                            now = living["tick"]
+                if kill:
+                    server.kill()
+                    server.wait()
+                    # A clean stop does this itself.
+                    (world / "join.txt").unlink()
+                else:
+                    server.stdin.write("stop\n")
+                    server.stdin.flush()
+                    check(server.wait(timeout=30) == 0, "unclean server shutdown")
+                return start, now
+            finally:
+                if server.poll() is None:
+                    server.kill()
+                    server.wait()
+
+    # Marks are five seconds apart, so a killed server loses a few ticks and no more.
+    _, killed = serve(24, kill=True)
+    back, stopped = serve(6, kill=False)
+    check(killed - 14 <= back, f"killed at tick {killed} and back at {back}")
+    last, _ = serve(1, kill=False)
+    check(last >= stopped, f"stopped at tick {stopped} and back at {last}")
+
+
 FLOWS = {
     "playground-3d": lambda s, w, e, a: flow_playground(s, w, "ThreeD", e, a),
     "playground-2d": lambda s, w, e, a: flow_playground(s, w, "TwoD", e, a),
     "scripted-3d": lambda s, w, e, a: flow_scripted(s, w, "ThreeD", e, a),
     "blocks": flow_blocks,
     "lan": flow_lan,
+    "living": flow_living,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),
 }

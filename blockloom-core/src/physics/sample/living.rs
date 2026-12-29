@@ -166,13 +166,13 @@ fn board(elsewhere: &str) -> Vec<Strand> {
             id,
             join(vec![
                 Value::text(name),
-                Value::text(":  "),
+                Value::text(": "),
                 read("living_stock", &["grain", id]),
-                Value::text(" grain,  "),
+                Value::text(" grain, "),
                 read("living_stock", &["tools", id]),
-                Value::text(" tools,  "),
+                Value::text(" tools, "),
                 read("living_count", &["any", id]),
-                Value::text(" people,  sky "),
+                Value::text(" people, "),
                 read("living_field", &["sky", id]),
             ]),
         )
@@ -187,7 +187,7 @@ fn board(elsewhere: &str) -> Vec<Strand> {
             UiAnchor::TopLeft,
             16.0,
             16.0 + 44.0 * at as f64,
-            430.0,
+            500.0,
             38.0,
         ));
     }
@@ -215,17 +215,32 @@ fn board(elsewhere: &str) -> Vec<Strand> {
             ),
             village("ashford", "Ashford"),
             village("brook", "Brook"),
-            write(
-                "tobin",
-                join(vec![
-                    Value::text("Tobin is in "),
-                    read("living_about", &["region", "tobin"]),
-                    Value::text("  going to "),
-                    read("living_about", &["going to", "tobin"]),
-                    Value::text("  hours left "),
-                    read("living_about", &["ticks to go", "tobin"]),
-                ]),
-            ),
+            K::IfElse {
+                condition: op(
+                    Op::Eq,
+                    vec![
+                        read("living_about", &["going to", "tobin"]),
+                        Value::text(""),
+                    ],
+                ),
+                then_body: body(vec![write(
+                    "tobin",
+                    join(vec![
+                        Value::text("Tobin is in "),
+                        read("living_about", &["region", "tobin"]),
+                    ]),
+                )]),
+                else_body: body(vec![write(
+                    "tobin",
+                    join(vec![
+                        Value::text("Tobin reaches "),
+                        read("living_about", &["going to", "tobin"]),
+                        Value::text(" in "),
+                        read("living_about", &["ticks to go", "tobin"]),
+                        Value::text(" hours"),
+                    ]),
+                )]),
+            },
             K::Wait { duration: num(0.2) },
         ]),
     });

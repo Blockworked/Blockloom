@@ -651,6 +651,10 @@ pub struct Engine {
     /// What the editor wants to hear about the blocks, kept for the next
     /// integrated server this world starts.
     pub block_watch: blockloom_protocol::BlockWatch,
+    /// What the editor looks at in the living world.
+    pub living_watch: blockloom_protocol::LivingWatch,
+    /// The editor asked for a new living world.
+    pub living_restart: bool,
     /// The scene open in the editor before Play started switching scenes.
     pub play_origin: Option<String>,
     /// A `switch scene to` waiting to unload the current scene and load the
@@ -802,6 +806,8 @@ impl Engine {
             pause_after_tick: false,
             play_origin: None,
             block_watch: Default::default(),
+            living_watch: Default::default(),
+            living_restart: false,
             pending_scene: None,
             scene_start_pending: false,
             scene_serial: 0,

@@ -83,6 +83,13 @@ Three things move differently: an actor with a Character controller now walks
 its routes through it, triggers no longer block a route, and a top-down motor
 brakes when its steering stops.
 
+Editor protocol 48 carries a project's living world, what the Living world
+panel looks at (`WatchLiving`, `RestartLiving`) and what it sees. Rebuild the
+editor and runtime together. A built game with a living world is pack version
+6, which older players refuse rather than run without it. Games without one
+are packed as before. The world is saved beside the save file in a folder of
+its own and has its own format version.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

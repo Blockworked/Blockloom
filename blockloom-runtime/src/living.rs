@@ -11,6 +11,7 @@ mod kept;
 mod near;
 #[cfg(test)]
 mod tests;
+pub(crate) mod watch;
 
 use crate::bridge;
 use crate::engine::{Engine, PendingEffects};
@@ -127,23 +128,29 @@ fn wall() -> i64 {
 
 pub(crate) fn register_simulation(app: &mut App) {
     app.init_resource::<Living>()
+        .init_resource::<watch::LivingReport>()
         .init_resource::<LivingProviders>()
         .add_systems(
             FixedUpdate,
             (
                 ready.in_set(SimStep::Timestep).run_if(is_authority),
                 step.in_set(SimStep::Verbs).run_if(is_authority),
+                watch::report
+                    .in_set(SimStep::FinishStep)
+                    .run_if(is_authority),
             ),
         );
 }
 
 impl Living {
-    pub fn world(&self) -> Option<&Arc<Mutex<LivingWorld>>> {
+    #[cfg(test)]
+    pub(crate) fn world(&self) -> Option<&Arc<Mutex<LivingWorld>>> {
         self.open.as_ref().map(|open| &open.world)
     }
 
     /// Actors on screen, by who they stand in for, and how many had no room.
-    pub(crate) fn near(&self) -> Option<&Near> {
+    #[cfg(test)]
+    fn near(&self) -> Option<&Near> {
         self.open.as_ref().map(|open| &open.near)
     }
 
@@ -395,6 +402,18 @@ impl Open {
     }
 }
 
+/// How the living world is doing, for a dedicated server's status line.
+#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+pub(crate) fn summary(world: &World) -> Option<serde_json::Value> {
+    let living = world.get_resource::<Living>()?;
+    living.key.as_ref()?;
+    let (tick, behind) = living.open.as_ref().map_or((0, 0), |open| {
+        let world = lock(&open.world);
+        (world.tick(), world.behind())
+    });
+    Some(serde_json::json!({"tick": tick, "behind": behind, "trouble": living.trouble}))
+}
+
 /// Has the save's world open before the first block or script reads it.
 fn ready(providers: Res<LivingProviders>, mut living: ResMut<Living>, engine: NonSend<Engine>) {
     if !engine.running || !engine.project.living.enabled {
@@ -419,9 +438,9 @@ fn step(
 ) {
     let real_now = real.elapsed();
     let paused = engine.paused;
-    let mut over = false;
+    let mut over = std::mem::take(&mut engine.living_restart);
     if let Some(open) = &mut living.open {
-        over = open.ask(&effects);
+        over |= open.ask(&effects);
         let host = real_now - open.last_real.replace(real_now).unwrap_or(real_now);
         let passed = match engine.project.living.clock.policy {
             TimePolicy::Host => (host.as_nanos() * u128::from(open.rate) / 1_000_000) as u64,

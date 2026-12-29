@@ -63,6 +63,7 @@ pub struct TripLine {
     pub to: String,
     pub who: String,
     pub cargo: String,
+    /// When it set out, and when it gets there.
     pub left: i64,
     pub arrives: i64,
     pub back: bool,
@@ -644,6 +645,11 @@ fn region_view(w: &Words, at: u32, rules: Vec<RuleLine>) -> RegionView {
                     w.word(*signal),
                     e.key.tick,
                     about.map(|who| w.who(who)).unwrap_or_default(),
+                )),
+                What::Again { rule, them, .. } => Some((
+                    format!("{} again", w.rule(*rule)),
+                    e.key.tick,
+                    them.map(|who| w.who(who)).unwrap_or_default(),
                 )),
                 _ => None,
             })

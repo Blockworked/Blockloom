@@ -210,6 +210,14 @@ impl Backend {
                 app,
                 arg(&args, "world")?,
             )?),
+            "watch_living_world" => to_json(commands::watch_living_world(
+                state,
+                app,
+                arg(&args, "on")?,
+                arg(&args, "region").unwrap_or_default(),
+                arg(&args, "person").unwrap_or_default(),
+            )?),
+            "restart_living_world" => to_json(commands::restart_living_world(state)?),
             "check_living_world" => to_json(commands::check_living_world(
                 state,
                 arg(&args, "world").ok().flatten(),

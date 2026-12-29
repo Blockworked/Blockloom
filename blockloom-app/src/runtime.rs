@@ -71,6 +71,7 @@ pub(crate) struct RuntimeHandle {
     pub(crate) headset: bool,
     /// Which canvas it was last asked to report the blocks of.
     pub(crate) watching: blockloom_protocol::BlockWatch,
+    pub(crate) watching_living: blockloom_protocol::LivingWatch,
 }
 
 impl RuntimeHandle {
@@ -161,6 +162,7 @@ impl RuntimeHandle {
             in_view,
             headset,
             watching: Default::default(),
+            watching_living: Default::default(),
         })
     }
 
@@ -194,6 +196,7 @@ impl RuntimeHandle {
             in_view: true,
             headset: false,
             watching: Default::default(),
+            watching_living: Default::default(),
         })
     }
 
@@ -729,6 +732,7 @@ mod script_status_tests {
                 in_view: true,
                 headset: false,
                 watching: Default::default(),
+                watching_living: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -863,6 +867,7 @@ mod block_run_tests {
                 in_view: true,
                 headset: false,
                 watching: Default::default(),
+                watching_living: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -978,6 +983,7 @@ mod editor_phase4_tests {
                 in_view: true,
                 headset: false,
                 watching: Default::default(),
+                watching_living: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,

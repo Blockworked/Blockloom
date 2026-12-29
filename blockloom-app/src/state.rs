@@ -125,6 +125,8 @@ pub(crate) struct AppState {
     pub(crate) status: Option<blockloom_protocol::Status>,
     /// Whether the editor shows what a run's blocks are doing.
     pub(crate) watch_blocks: bool,
+    /// What the Living world panel looks at.
+    pub(crate) living_watch: blockloom_protocol::LivingWatch,
     pub(crate) block_run: BlockRun,
     /// What the window was last sent of [`Self::block_view`].
     pub(crate) block_run_sent: Option<BlockRun>,
@@ -237,6 +239,17 @@ impl AppState {
                 watch.clone(),
             ));
             runtime.watching = watch;
+        }
+    }
+
+    pub(crate) fn send_living_watch(&mut self) {
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.watching_living != self.living_watch
+        {
+            runtime.send(&blockloom_protocol::EditorMessage::WatchLiving(
+                self.living_watch.clone(),
+            ));
+            runtime.watching_living.clone_from(&self.living_watch);
         }
     }
 

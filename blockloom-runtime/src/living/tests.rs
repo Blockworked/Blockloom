@@ -1,6 +1,7 @@
 use super::*;
 use crate::simulation::headless;
 use blockloom_core::living::spec::LivingSpec;
+use blockloom_core::living::state::Holder;
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::scene::{Mode, Visual};
 use serde_json::{Value, json};
@@ -647,4 +648,102 @@ fn the_two_villages_go_on_without_the_player() {
     let ticks = world(&app, |w| w.tick());
     assert_eq!(digest(&app), alone(spec, ticks).digest());
     world(&app, |w| w.audit()).unwrap();
+}
+
+/// Everybody has something to do every `period` ticks, and there is a tick
+/// each fixed step or three.
+fn crowded(regions: usize, people: usize, period: usize) -> Value {
+    json!({
+        "enabled": true,
+        "clock": {"tick_millis": 50},
+        "resources": [{"id": "food"}, {"id": "goods"}],
+        "kinds": [{"id": "person"}],
+        "regions": (0..regions).map(|r| json!({"id": format!("r{r}"), "stock": {"food": 1000}}))
+            .collect::<Vec<_>>(),
+        "entities": (0..people).map(|p| json!({"id": format!("p{p}"), "kind": "person",
+            "home": format!("r{}", p % regions)})).collect::<Vec<_>>(),
+        "rules": [
+            {"id": "start", "trigger": {"on": "every", "ticks": 1_000_000_000, "offset": 1}, "each": "person",
+                "steps": [{"do": "signal", "signal": "up", "about": "them", "after": format!("1 + roll({period})")}]},
+            {"id": "live", "trigger": {"on": "signal", "signal": "up"}, "steps": [
+                {"do": "make", "resource": "goods", "amount": "1", "to": "them"},
+                {"do": "set", "field": "mood", "of": "them", "value": "stock.food"},
+                {"do": "signal", "signal": "up", "about": "them", "after": period.to_string()}]},
+        ],
+    })
+}
+
+/// What a living world adds to a frame, in a game that saves it, and how
+/// many frames a block waits for its answer while the world is at work.
+#[test]
+#[ignore = "a measurement; run with --nocapture and optimized"]
+fn what_a_frame_costs() {
+    let frames = |app: &mut App, n: usize, ask: bool| {
+        let (mut times, mut waits) = (vec![], vec![]);
+        let mut asked: Option<(usize, f64)> = None;
+        for frame in 0..n {
+            if ask && asked.is_none() && frame % 20 == 0 {
+                let before = world(app, |w| w.stock(Holder::Region(0), 0)) as f64;
+                app.world_mut()
+                    .resource_mut::<PendingEffects>()
+                    .0
+                    .push(Effect::Verb {
+                        actor: "player".into(),
+                        verb: "living_change".into(),
+                        args: vec![json!("food"), json!("r0"), json!(1)],
+                    });
+                asked = Some((frame, before));
+            }
+            let start = Instant::now();
+            app.update();
+            times.push(start.elapsed().as_nanos() as f64 / 1e6);
+            if let Some((since, before)) = asked
+                && world(app, |w| w.stock(Holder::Region(0), 0)) as f64 > before
+            {
+                waits.push((frame - since) as f64);
+                asked = None;
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        waits.sort_by(f64::total_cmp);
+        (times, waits)
+    };
+    let at = |list: &[f64], part: f64| {
+        list.get(((list.len() as f64 * part) as usize).min(list.len().max(1) - 1))
+            .copied()
+            .unwrap_or(f64::NAN)
+    };
+    let say = |name: &str, times: &[f64], waits: &[f64]| {
+        println!(
+            "{name:<34} p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} ms a frame, answers after {:.0} frames, p99 {:.0}",
+            at(times, 0.5),
+            at(times, 0.95),
+            at(times, 0.99),
+            at(times, 1.0),
+            at(waits, 0.5),
+            at(waits, 0.99),
+        );
+    };
+    let mut idle = game(project(json!({"enabled": false})), None);
+    frames(&mut idle, 120, false);
+    let (times, _) = frames(&mut idle, 1200, false);
+    say("no living world", &times, &[]);
+    for (regions, people) in [(64, 128), (256, 2_000), (1_024, 20_000)] {
+        for (due, period) in [("1%", 100), ("10%", 10), ("100%", 1)] {
+            let dir = Dir::new();
+            let save = dir.0.join("save.json");
+            let mut app = game(project(crowded(regions, people, period)), Some(&save));
+            frames(&mut app, 120, false);
+            let (times, waits) = frames(&mut app, 1200, true);
+            say(
+                &format!("{regions} regions, {people}, {due} a tick"),
+                &times,
+                &waits,
+            );
+            let behind = world(&app, |w| w.behind());
+            if behind > 1 {
+                println!("{:<34} {behind} ticks behind after 1,320 frames", "");
+            }
+        }
+    }
 }

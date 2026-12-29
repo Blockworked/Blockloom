@@ -217,7 +217,7 @@ and installs only the bridge beside the editor.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  47, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
+  48, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -382,7 +382,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.
-- `docs/architecture/living-world.md` (Living world): What it is made of, One order, Being asked twice, Rules that change, On disk, Rust rules, Looking, Checking it.
+- `docs/architecture/living-world.md` (Living world): What it is made of, One order, Being asked twice, Rules that change, On disk, In a game, Rust rules, Looking, Checking it.
 - `docs/architecture/runtime.md` (Runtime): Game view, Scene view, Simulation and presentation registration, Per-frame cost, Sound, Cinematics.
 - `docs/architecture/rendering.md` (Rendering): Instancing and batching, LOD and occlusion, Quality and scaling, GPU measurement, Loading and streaming, Shader library and pass plumbing, Import roles, probes and the atmosphere slot, Models, tilemaps and surface shaders.
 - `docs/architecture/vr.md` (VR): Running a game on a headset, How it draws, Controllers, Screens in the world, Standing as an actor, Getting around, Holding things, The real room, Other players, Checking it without a headset.

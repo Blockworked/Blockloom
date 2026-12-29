@@ -820,6 +820,8 @@ const EDIT_COMMANDS: &[&str] = &[
     "set-systems",
     "set-living-world",
     "check-living-world",
+    "watch-living-world",
+    "restart-living-world",
     "create-system",
     "add-script",
     "remove-script",

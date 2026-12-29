@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -297,6 +297,10 @@ pub enum EditorMessage {
     },
     /// Which canvas the editor shows blocks running on, if any.
     WatchBlocks(BlockWatch),
+    /// What the editor's Living world panel is looking at, if it is open.
+    WatchLiving(LivingWatch),
+    /// Puts the save's living world aside and begins a new one.
+    RestartLiving,
     /// Points the scene view's camera at the selected actor.
     FrameSelected,
     /// The cutscene open in the editor, shown in the scene view; `None` puts
@@ -340,6 +344,16 @@ pub struct BlockWatch {
     /// The authored actor whose canvas is on show. Failures are reported for
     /// every actor, and without one here nothing else is.
     pub actor: Option<String>,
+}
+
+/// What the editor wants to hear about the running living world. Off, the
+/// default, costs the game nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LivingWatch {
+    pub on: bool,
+    /// The region or person shown up close, by id.
+    pub focus: blockloom_core::living::view::Focus,
 }
 
 /// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
@@ -947,6 +961,10 @@ pub struct Status {
     /// What each character with a Brain, Job spot and Narrow passage is up to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub characters: Vec<NpcStatus>,
+    /// The living world, while the editor watches it. LAN guests never have
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub living: Option<Box<blockloom_core::living::view::Report>>,
 }
 
 /// A character as the editor shows it live: what it knows, never what it

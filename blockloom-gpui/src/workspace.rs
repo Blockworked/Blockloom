@@ -982,6 +982,7 @@ impl Editor {
             ("editor.profiler", PanelId::Profiler, "Profiler", "gauge"),
             ("editor.versionControl", PanelId::Git, "Git", "git-branch"),
             ("editor.cutscenes", PanelId::Cutscenes, "Cutscenes", "video"),
+            ("editor.living", PanelId::Living, "Living world", "sprout"),
         ] {
             let active = self.panel_visible_anywhere(&panel);
             let tone = if active { "accent" } else { "textDim" };

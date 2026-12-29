@@ -3678,6 +3678,36 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "watch-living-world",
+        cmd: "watch_living_world",
+        aliases: &["watch_living_world"],
+        summary: "Follow the running living world in state's `status.living`: its clock and what it still has to do, stock, people, trips and what can't happen and why. A region or person id adds its rules, signals and history.",
+        args: &[
+            ArgSpec {
+                name: "on",
+                ty: "bool",
+                required: true,
+            },
+            ArgSpec {
+                name: "region",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "person",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "restart-living-world",
+        cmd: "restart_living_world",
+        aliases: &["restart_living_world"],
+        summary: "Begin the running game's living world again. The old one is put aside in the save's folder.",
+        args: &[],
+    },
+    CommandSpec {
         name: "create-system",
         cmd: "create_system",
         aliases: &["create_system"],

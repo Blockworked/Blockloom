@@ -966,6 +966,45 @@ pub(crate) fn set_living_world(
     Ok(check)
 }
 
+/// Follows the running living world, or stops: the whole of it, and one
+/// region or person up close.
+pub(crate) fn watch_living_world(
+    state: &SharedState,
+    app: &AppHandle,
+    on: bool,
+    region: String,
+    person: String,
+) -> Result<(), String> {
+    let mut s = lock(state)?;
+    s.living_watch = blockloom_protocol::LivingWatch {
+        on,
+        focus: blockloom_core::living::view::Focus { region, person },
+    };
+    app.publish(&mut s);
+    Ok(())
+}
+
+/// Begins the running game's living world again. The old one is put aside
+/// in the save's folder, not deleted.
+pub(crate) fn restart_living_world(state: &SharedState) -> Result<(), String> {
+    let mut s = lock(state)?;
+    if !s.project().ok_or("Open a project first")?.living.enabled {
+        return Err("This project has no living world: turn it on first".to_string());
+    }
+    if !s.running {
+        return Err("Press Play first: the world starts over in the running game".to_string());
+    }
+    let sent = s
+        .runtime
+        .as_mut()
+        .is_some_and(|runtime| runtime.send(&blockloom_protocol::EditorMessage::RestartLiving));
+    if sent {
+        Ok(())
+    } else {
+        Err("The game isn't running: press Play first".to_string())
+    }
+}
+
 /// What is wrong with a living world, and what only looks odd.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LivingCheck {
