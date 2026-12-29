@@ -183,3 +183,179 @@ fn stale_sources_edits_and_deletions_stop_regeneration() {
     );
     assert_eq!(std::fs::read(path).unwrap(), b"edited");
 }
+
+#[test]
+fn shortcut_changes_real_ports_and_the_reopened_crossing_proof() {
+    let dir = tempdir().unwrap();
+    let link = |a: usize, b: usize| Link {
+        a: a.to_string(),
+        b: b.to_string(),
+        gate: b == 5 && a == 4,
+    };
+    let spec = Spec {
+        rooms: [[0, 0], [1, 0], [2, 0], [2, 1], [1, 1], [0, 1]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, cell)| Room {
+                id: i.to_string(),
+                cell,
+                pinned: true,
+                style: Style::Either,
+            })
+            .collect(),
+        links: (1..=5).map(|i| link(i - 1, i)).collect(),
+        start: "0".into(),
+        exit: "5".into(),
+        pickups: vec!["1".into()],
+        protected: vec!["5".into()],
+        optional: vec![],
+        intent: Some(Intent {
+            prefer: Style::Garden,
+            shortcuts: vec![link(1, 4), link(0, 5)],
+            max_steps: 3,
+            ..Intent::default()
+        }),
+        ..Spec::default()
+    };
+    let made = preview(&blank(), dir.path(), &spec, None).unwrap();
+    let project = publish(&made, dir.path());
+    let report = verify(&project, dir.path(), &made.record).unwrap();
+    assert_eq!(report.traversal.links, report.spec.links);
+    assert_eq!(report.traversal.opening, 112);
+    assert!(report.traversal.reserved_radius * 2 < report.traversal.opening);
+    assert_eq!(report.traversal.solids["gate/4/5"], [148, 264, 172, 376]);
+    assert_eq!(report.traversal.solids.len(), 6 * 4 + 6 * 2 + 1);
+    assert_eq!(report.decisions, 4);
+    assert_eq!(made.report.optimal, Some(true));
+    assert_eq!(report.optimal, None);
+    assert_eq!(report.route, ["0", "1", "4", "5"]);
+    assert_eq!(report.spec.links.len(), 6);
+    assert!(report.spec.links.contains(&link(1, 4)));
+    assert!(!report.spec.links.contains(&link(0, 5)));
+    assert_eq!(made.record.spec.intent.as_ref().unwrap().shortcuts.len(), 2);
+    assert!(report.spec.intent.unwrap().shortcuts.is_empty());
+    assert!(report.spec.rooms.iter().all(|r| r.style == Style::Garden));
+    let mut forged = made.record.clone();
+    forged
+        .spec
+        .intent
+        .as_mut()
+        .unwrap()
+        .shortcuts
+        .retain(|l| *l != link(1, 4));
+    assert_eq!(
+        verify(&project, dir.path(), &forged).unwrap_err().subject,
+        "Contract"
+    );
+    let mut forged = made.record;
+    forged.resolved.links.push(link(0, 5));
+    assert!(verify(&project, dir.path(), &forged).is_err());
+}
+
+#[test]
+fn worldgen_sites_constrain_every_baked_room_including_free_layouts() {
+    let dir = tempdir().unwrap();
+    let mut s = Spec::default();
+    s.intent.as_mut().unwrap().site = Some(Site {
+        scale: 3,
+        minimum: 74,
+    });
+    let candidate = preview(&blank(), dir.path(), &s, None).unwrap();
+    assert_eq!(
+        candidate.report.levels,
+        BTreeMap::from([
+            ("entry".into(), 84),
+            ("bell".into(), 74),
+            ("orchard".into(), 86),
+            ("gallery".into(), 90)
+        ])
+    );
+    let project = publish(&candidate, dir.path());
+    let mut false_claim = candidate.record;
+    for contract in [&mut false_claim.spec, &mut false_claim.resolved] {
+        contract
+            .intent
+            .as_mut()
+            .unwrap()
+            .site
+            .as_mut()
+            .unwrap()
+            .minimum = 75;
+    }
+    assert_eq!(
+        verify(&project, dir.path(), &false_claim)
+            .unwrap_err()
+            .subject,
+        "bell"
+    );
+    s.arrange = true;
+    let site = s.intent.as_mut().unwrap().site.as_mut().unwrap();
+    site.minimum = 75;
+    let issue = preview(&blank(), dir.path(), &s, None).unwrap_err();
+    assert_eq!(issue.status, Status::Impossible);
+    assert_eq!(issue.subject, "bell");
+    s.seed = 123;
+    s.intent.as_mut().unwrap().site.as_mut().unwrap().minimum = 56;
+    s.rooms.iter_mut().for_each(|r| r.pinned = false);
+    let free = preview(&blank(), dir.path(), &s, None).unwrap();
+    assert!(free.report.levels.values().all(|&level| level >= 56));
+    assert_ne!(
+        free.report
+            .spec
+            .rooms
+            .iter()
+            .find(|r| r.id == s.start)
+            .unwrap()
+            .cell,
+        [0, 0]
+    );
+    s.budget = 2;
+    assert_eq!(
+        preview(&blank(), dir.path(), &s, None).unwrap_err().status,
+        Status::Unknown
+    );
+    s.intent.as_mut().unwrap().site.as_mut().unwrap().scale = 0;
+    assert_eq!(
+        preview(&blank(), dir.path(), &s, None).unwrap_err().status,
+        Status::Invalid
+    );
+}
+
+#[test]
+fn plan_receipts_ignore_allocation_and_iteration_order_but_not_gameplay() {
+    let dir = tempdir().unwrap();
+    let mut spec = Spec {
+        arrange: true,
+        ..Default::default()
+    };
+    let first = preview(&blank(), dir.path(), &spec, None).unwrap().report;
+    spec.rooms.reverse();
+    spec.links.reverse();
+    for edge in &mut spec.links {
+        std::mem::swap(&mut edge.a, &mut edge.b);
+    }
+    let second = preview(&blank(), dir.path(), &spec, None).unwrap().report;
+    assert_eq!(first.request_digest, second.request_digest);
+    assert_eq!(first.plan_digest, second.plan_digest);
+    assert_ne!(first.actor_ids, second.actor_ids);
+    assert_ne!(first.digest, second.digest);
+    assert_eq!(
+        second
+            .witness
+            .iter()
+            .map(|s| (s.through_gate, s.collected, s.flowers))
+            .collect::<Vec<_>>(),
+        [
+            (false, false, 0),
+            (false, true, 1),
+            (false, false, 1),
+            (true, false, 1)
+        ]
+    );
+    spec.links.iter_mut().for_each(|l| l.gate = false);
+    spec.protected.clear();
+    let open = preview(&blank(), dir.path(), &spec, None).unwrap().report;
+    assert_ne!(second.request_digest, open.request_digest);
+    assert_ne!(second.plan_digest, open.plan_digest);
+    assert!(!open.witness.iter().any(|v| v.through_gate));
+}

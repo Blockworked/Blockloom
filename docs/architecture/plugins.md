@@ -1401,3 +1401,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `plugins/examples/com.example.health` is the sealed proof package;
   `plugins/examples/tally` is the SDK one, with code, and
   `plugins/examples/palette` the importer/build-hook one.
+
+### Shared worldgen field
+
+The VOXEL worldgen module re-exports the deterministic lattice functions
+from `blockloom_plugin_api::generation::lattice`. Baked 2D layout sites
+use the same rotated value field. The plugin still owns the biome, column,
+graph and terrain implementations. No plugin is installed or started to
+sample this field, and there is no change to the guest ABI.

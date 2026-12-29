@@ -378,3 +378,28 @@ rebuilds matching members through the normal override merger. Names, actor IDs,
 positions and supported visual overrides survive. Deleted or replaced members,
 source refreshes, pin conflicts and changes outside the checked domain require
 review. The original project stays editable independently of these checks.
+
+Creator intent is optional. Hard limits cover actor count, route length,
+the player target and control and text requirements. The native kit always
+supplies both controls and cues. A question with no accepted interpretation
+returns Unknown. Preferences weight style matches and shorter routes.
+The planner enumerates subsets of up to six suggested links. It checks the
+resource graph for each, then embeds a promising graph with a bounded search
+over neighboring cells, starting with the smallest domain. The two styles
+have identical footprints. Placement and decoration use separate stable
+room keys. A cutoff without a witness is Unknown. A checked incumbent at
+cutoff has no claim of optimality. The independent scene check reconstructs
+the accepted subset and tests the resulting geometry and behavior again.
+
+An optional terrain limit uses the worldgen value field shared with VOXEL.
+The seed, scale and minimum are part of the request. The field samples one
+cell per room center on the X and negative Z axes. The checker recomputes
+the levels at the accepted coordinates. With no pins the search has to try
+valid starting cells as well, since moving the plan can change its levels.
+This limit constrains the site of a flat room. It makes no claims about
+walking on a 3D terrain surface.
+
+Each review carries the normalized request digest, verifier version, scene
+digest, measured solid bounds, the actual crossing graph, reserved player
+radius and winning route. Reopening recomputes the evidence from the saved
+project. Only a live preview reports whether its preference search finished.

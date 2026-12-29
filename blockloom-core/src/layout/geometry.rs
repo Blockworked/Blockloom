@@ -532,7 +532,16 @@ fn crossings(
     Ok(links)
 }
 
-pub(super) fn inspect(spec: &Spec, project: &Project, ids: &Ids) -> Result<Vec<Link>, Issue> {
+#[cfg(test)]
+fn inspect(spec: &Spec, project: &Project, ids: &Ids) -> Result<Vec<Link>, Issue> {
+    measure(spec, project, ids).map(|e| e.links)
+}
+
+pub(super) fn measure(
+    spec: &Spec,
+    project: &Project,
+    ids: &Ids,
+) -> Result<super::Traversal, Issue> {
     if project.scenes.is_empty() || project.world.mode != Mode::TwoD {
         return Err(Issue::unknown(
             "world",
@@ -597,6 +606,19 @@ pub(super) fn inspect(spec: &Spec, project: &Project, ids: &Ids) -> Result<Vec<L
         Solid2::Cuboid { half: [16.0; 2] },
     )?;
 
+    // Only integral, bounded rectangles accepted by Rect::solid reach the review.
+    let solids = scene
+        .walls
+        .iter()
+        .map(|(key, rect)| (*key, rect))
+        .chain(scene.gates.iter().map(|(key, rect)| (*key, rect)))
+        .map(|(key, r)| {
+            (
+                key.to_owned(),
+                [r.lo.x as i32, r.lo.y as i32, r.hi.x as i32, r.hi.y as i32],
+            )
+        })
+        .collect();
     let links = crossings(&centers, &grid, &mut scene, margin)?;
     for link in &links {
         let request = spec.links.iter().find(|want| {
@@ -628,7 +650,12 @@ pub(super) fn inspect(spec: &Spec, project: &Project, ids: &Ids) -> Result<Vec<L
         opened.actors.retain(|actor| !gates.contains(&actor.id));
         check_navigation(&opened, &links, &centers, true)?;
     }
-    Ok(links)
+    Ok(super::Traversal {
+        solids,
+        links,
+        reserved_radius: margin.ceil() as u32,
+        opening: OPENING as u32,
+    })
 }
 
 #[cfg(test)]

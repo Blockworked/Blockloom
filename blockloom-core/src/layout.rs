@@ -11,6 +11,11 @@ mod game;
 mod geometry;
 mod kit;
 mod progress;
+#[cfg(test)]
+mod qualification;
+mod search;
+mod terrain;
+pub use terrain::Site;
 
 pub const SIZE: f32 = 320.;
 pub const WALL: f32 = 12.;
@@ -65,6 +70,8 @@ pub struct Intent {
     pub prefer_short: u16,
     #[serde(default)]
     pub shortcuts: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<Site>,
     pub questions: Vec<String>,
     pub target: String,
 }
@@ -90,9 +97,35 @@ pub struct Change {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Visit {
+    pub room: String,
+    pub through_gate: bool,
+    pub collected: bool,
+    pub flowers: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Traversal {
+    /// World-space bounds in pixels, keyed by the measured actor role.
+    pub solids: BTreeMap<String, [i32; 4]>,
+    pub links: Vec<Link>,
+    pub reserved_radius: u32,
+    pub opening: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
+    pub verifier: String,
+    pub request_digest: String,
+    pub plan_digest: String,
+    pub witness: Vec<Visit>,
+    pub traversal: Traversal,
+    pub levels: BTreeMap<String, u8>,
     pub digest: String,
-    pub optimal: bool,
+    /// Only the candidate preview has evidence of a completed search.
+    pub optimal: Option<bool>,
     pub decisions: u32,
     pub route: Vec<String>,
     pub reachable_before_unlock: Vec<String>,
@@ -127,6 +160,7 @@ impl Default for Intent {
             weight: 1,
             prefer_short: 1,
             shortcuts: vec![],
+            site: None,
             questions: vec![],
             target: "native".into(),
         }
@@ -263,10 +297,10 @@ fn canonical(spec: &Spec) -> Result<Spec, Issue> {
         ));
     }
     if let Some(i) = &spec.intent {
-        if !i.shortcuts.is_empty() {
-            return Err(Issue::unknown(
+        if i.shortcuts.len() > 6 || i.shortcuts.len() + spec.links.len() > 48 {
+            return Err(Issue::invalid(
                 "Passages",
-                "Choose the exact passages first",
+                "Choose up to six optional shortcuts and 48 links in total",
             ));
         }
         if i.questions.len() > 16
@@ -331,10 +365,14 @@ fn canonical(spec: &Spec) -> Result<Spec, Issue> {
     if usize::from(spec.required) > spec.pickups.len() {
         return Err(Issue::impossible(
             "Flowers",
-            format!(
-                "Only {} flowers exist: add flowers or lower the required count",
-                spec.pickups.len()
-            ),
+            if spec.pickups.len() == 1 {
+                "Only 1 flower exists: add flowers or lower the required count".into()
+            } else {
+                format!(
+                    "Only {} flowers exist: add flowers or lower the required count",
+                    spec.pickups.len()
+                )
+            },
         ));
     }
     if spec.required == 0 && (!spec.protected.is_empty() || spec.links.iter().any(|l| l.gate)) {
@@ -348,7 +386,12 @@ fn canonical(spec: &Spec) -> Result<Spec, Issue> {
     out.pickups.sort();
     out.protected.sort();
     out.optional.sort();
-    for edge in &mut out.links {
+    let mut pairs = BTreeSet::new();
+    for edge in out
+        .links
+        .iter_mut()
+        .chain(out.intent.iter_mut().flat_map(|i| &mut i.shortcuts))
+    {
         if edge.a == edge.b || !names.contains(&edge.a) || !names.contains(&edge.b) {
             return Err(Issue::invalid(
                 "Passage",
@@ -358,16 +401,24 @@ fn canonical(spec: &Spec) -> Result<Spec, Issue> {
         if edge.a > edge.b {
             std::mem::swap(&mut edge.a, &mut edge.b);
         }
-    }
-    out.links.sort();
-    for pair in out.links.windows(2) {
-        if pair[0].a == pair[1].a && pair[0].b == pair[1].b {
+        if edge.gate && spec.required == 0 {
             return Err(Issue::invalid(
-                &pair[0].a,
-                format!("Keep only one passage to {}", pair[0].b),
+                "Gate",
+                "Remove gates or set a positive flower threshold",
+            ));
+        }
+        if !pairs.insert((edge.a.clone(), edge.b.clone())) {
+            return Err(Issue::invalid(
+                &edge.a,
+                format!("Keep only one passage to {}", edge.b),
             ));
         }
     }
+    out.links.sort();
+    if let Some(i) = &mut out.intent {
+        i.shortcuts.sort();
+    }
+    terrain::check(&out)?;
     Ok(out)
 }
 
@@ -420,6 +471,7 @@ pub fn verify(project: &Project, dir: &Path, record: &Record) -> Result<Report, 
 fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Result<Report, Issue> {
     check_project(project)?;
     let mut request = canonical(&record.spec)?;
+    let request_bytes = serde_json::to_vec(&request).map_err(|e| Issue::unknown("Rules", e))?;
     let actual = canonical(&record.resolved)?;
     if actual.arrange
         || actual.rooms.len() != request.rooms.len()
@@ -448,6 +500,14 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         }
     }
     request.arrange = false;
+    if let Some(intent) = &mut request.intent {
+        for link in std::mem::take(&mut intent.shortcuts) {
+            if actual.links.contains(&link) {
+                request.links.push(link);
+            }
+        }
+        request.links.sort();
+    }
     if request != actual {
         return Err(Issue::invalid(
             "Contract",
@@ -455,12 +515,16 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         ));
     }
     check_cells(&actual)?;
-    let edges = geometry::inspect(&actual, project, &record.ids)?;
+    let traversal = geometry::measure(&actual, project, &record.ids)?;
     game::verify(&actual, project, &record.ids)?;
     kit::validate(project, dir, record, files)?;
-    let proof = progress::check(&actual, &edges)?;
+    let levels = terrain::check(&actual)?;
+    let proof = progress::check(&actual, &traversal.links)?;
     let score = assess(&actual, project.actors.len(), &proof)?;
-    let json = serde_json::to_value(("layout-v1", record, project, &edges))
+    let verifier = "baked-2d-native-v1";
+    let plan_bytes = serde_json::to_vec(&(verifier, &actual, &traversal, &proof.witness))
+        .map_err(|e| Issue::unknown("Plan", e))?;
+    let json = serde_json::to_value((verifier, record, project, &traversal))
         .map_err(|e| Issue::unknown("Snapshot", e))?;
     let actor_ids: Ids = project
         .actors
@@ -478,8 +542,14 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         "Reversible paths with permanent unlocks. Play and export require separate checks."
     );
     Ok(Report {
+        verifier: verifier.into(),
+        request_digest: digest(&request_bytes),
+        plan_digest: digest(&plan_bytes),
+        witness: proof.witness,
+        traversal,
+        levels,
         actor_ids,
-        optimal: true,
+        optimal: None,
         digest: digest(json.to_string().as_bytes()),
         decisions: record.decisions,
         route: proof.route,
@@ -544,6 +614,17 @@ fn prepare(
     if let Some(previous) = base {
         verify(project, dir, previous)?;
         let prior = &previous.resolved;
+        if request.arrange
+            || request
+                .intent
+                .as_ref()
+                .is_some_and(|i| !i.shortcuts.is_empty())
+        {
+            return Err(Issue::invalid(
+                "Regeneration",
+                "Keep the baked cells and links or arrange a fresh game",
+            ));
+        }
         if request.id != prior.id
             || prior.revision.checked_add(1) != Some(request.revision)
             || request.rooms.len() != prior.rooms.len()
@@ -615,18 +696,12 @@ pub fn preview_cancellable(
             "Preview again to start a new search",
         ));
     }
-    let mut resolved = prepare(project, dir, spec, base)?;
-    if resolved.arrange {
-        return Err(Issue::unknown("Placement", "Choose cells manually"));
-    }
-    check_cells(&resolved)?;
-    progress::check(&resolved, &resolved.links)?;
-    for r in &mut resolved.rooms {
-        if r.style == Style::Either {
-            r.style = Style::Garden;
-        }
-    }
-    let decisions = 0;
+    let request = prepare(project, dir, spec, base)?;
+    let search::Plan {
+        resolved,
+        decisions,
+        optimal,
+    } = search::solve(request, base.map(|_| project.actors.len()), cancel)?;
     let mut record = Record {
         spec: canonical(spec)?,
         resolved,
@@ -650,6 +725,13 @@ pub fn preview_cancellable(
         next.normalize();
     }
     let mut report = inspect(&next, dir, &record, &files)?;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Issue::unknown(
+            "Canceled",
+            "Preview again to start a new search",
+        ));
+    }
+    report.optimal = Some(optimal);
     report.retained.clear();
     for actor in &next.actors {
         match project.actor(&actor.id) {

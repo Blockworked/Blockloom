@@ -1,11 +1,12 @@
 //! Check progression on the measured, bidirectional room crossings.
 //! Each flower can be collected once. Open gates never close and play continues after a win.
 
-use super::{Issue, Link, Spec};
+use super::{Issue, Link, Spec, Visit};
 
 #[derive(Debug)]
 pub(super) struct Proof {
     pub route: Vec<String>,
+    pub witness: Vec<Visit>,
     pub reachable: Vec<String>,
     pub states: usize,
 }
@@ -26,10 +27,16 @@ struct Walk {
 }
 
 impl Walk {
-    fn route(&self, rooms: &[Room<'_>], mut state: State) -> Vec<String> {
+    fn witness(&self, rooms: &[Room<'_>], mut state: State) -> Vec<Visit> {
         let mut route = Vec::new();
         while let Some(previous) = self.parent[state.0][usize::from(state.1)] {
-            route.push(rooms[state.0].id.to_owned());
+            let room = &rooms[state.0];
+            route.push(Visit {
+                room: room.id.to_owned(),
+                through_gate: room.exits.contains(&(previous.0, true)),
+                collected: state.1 != previous.1,
+                flowers: state.1.count_ones() as u8,
+            });
             if previous == state {
                 break;
             }
@@ -134,7 +141,12 @@ pub(super) fn check(spec: &Spec, edges: &[Link]) -> Result<Proof, Issue> {
             ));
         }
         if before(i) {
-            let path = all.route(&rooms, (i, 0)).join(" -> ");
+            let path = all
+                .witness(&rooms, (i, 0))
+                .into_iter()
+                .map(|step| step.room)
+                .collect::<Vec<_>>()
+                .join(" -> ");
             return Err(Issue::impossible(
                 id,
                 format!(
@@ -187,7 +199,8 @@ pub(super) fn check(spec: &Spec, edges: &[Link]) -> Result<Proof, Issue> {
             format!("Winning requires a visit to {}: add a route with enough flowers that skips all optional rooms", spec.optional.join(" or ")),
         )
     })?;
-    let route = mandatory.route(&rooms, win);
+    let witness = mandatory.witness(&rooms, win);
+    let route: Vec<_> = witness.iter().map(|step| step.room.clone()).collect();
     if let Some(intent) = &spec.intent {
         let steps = route.len() - 1;
         if steps > intent.max_steps as usize {
@@ -201,6 +214,7 @@ pub(super) fn check(spec: &Spec, edges: &[Link]) -> Result<Proof, Issue> {
     }
     Ok(Proof {
         route,
+        witness,
         reachable,
         states,
     })
