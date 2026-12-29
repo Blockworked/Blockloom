@@ -32,7 +32,7 @@ struct Ticket {
 struct Request {
     ticket: Ticket,
     plan: Plan,
-    state: State,
+    state: Arc<State>,
 }
 
 struct Reply {
@@ -49,14 +49,14 @@ struct Mailbox {
 }
 
 impl Mailbox {
-    fn start(&mut self, ticket: Ticket, plan: &Plan, state: &State) {
+    fn start(&mut self, ticket: Ticket, plan: &Plan, state: &Arc<State>) {
         self.enabled = true;
         self.reply = None;
         self.active = Some(ticket.clone());
         self.request = Some(Request {
             ticket,
             plan: plan.clone(),
-            state: state.clone(),
+            state: Arc::clone(state),
         });
     }
 
@@ -157,7 +157,7 @@ struct Visual {
 
 struct Chain {
     plan: Plan,
-    state: State,
+    state: Arc<State>,
     gpu: bool,
     cpu: bool,
     waiting: u32,
@@ -192,7 +192,7 @@ impl Chain {
         }
         let plan = graph.compile()?;
         Ok(Some(Self {
-            state: plan.initial(),
+            state: Arc::new(plan.initial()),
             plan,
             gpu,
             cpu,
@@ -364,7 +364,7 @@ fn present(
             chain.plan.budget.storage_bytes
         ));
     }
-    chain.state = frame.next;
+    chain.state = Arc::new(frame.next);
     if !chain.plan.has_delay() {
         *link.0.lock().unwrap() = Mailbox::default();
     }
@@ -389,6 +389,10 @@ mod tests {
         let mut mailbox = Mailbox::default();
         let key = chain.ticket(10);
         mailbox.start(key.clone(), &chain.plan, &chain.state);
+        assert!(Arc::ptr_eq(
+            &mailbox.request.as_ref().unwrap().state,
+            &chain.state
+        ));
         let stale = chain.ticket(9);
         mailbox.finish(Reply {
             ticket: stale,
@@ -403,7 +407,7 @@ mod tests {
             ticket: key.clone(),
             result: Err("duplicate".into()),
         });
-        chain.state = chain.plan.reference(&chain.state).unwrap().next;
+        chain.state = Arc::new(chain.plan.reference(&chain.state).unwrap().next);
         assert!(mailbox.take(&chain.ticket(10)).is_none());
         assert!(mailbox.take(&key).unwrap().result.is_ok());
         assert!(mailbox.take(&key).is_none());
@@ -444,7 +448,7 @@ mod tests {
             graph.fallback = fallback;
             let link = Link::default();
             let mut chain = Chain::new(&graph, policy()).unwrap().unwrap();
-            chain.state = chain.plan.reference(&chain.state).unwrap().next;
+            chain.state = Arc::new(chain.plan.reference(&chain.state).unwrap().next);
             let expected = chain.plan.reference(&chain.state).unwrap();
             assert!(chain.advance(&link, 1, 1.).unwrap().is_none());
             let mut wrong = expected.output.clone();
@@ -495,7 +499,7 @@ mod tests {
         let link = Link::default();
         let frame = chain.advance(&link, 1, 0.).unwrap().unwrap();
         assert_eq!(chain.plan.reference(&chain.state).unwrap(), frame);
-        chain.state = frame.next;
+        chain.state = Arc::new(frame.next);
         assert!(chain.advance(&link, 1, 1.).unwrap().is_none());
         assert!(link.0.lock().unwrap().request.is_none());
         graph.fallback = Fallback::Hide;

@@ -498,7 +498,8 @@ impl ComputeEngine {
                 let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("plugin write"),
                     size: bytes,
-                    usage: wgpu::BufferUsages::COPY_SRC,
+                    // MAP_WRITE maps this staging buffer directly, avoiding a second upload copy.
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: true,
                 });
                 staging

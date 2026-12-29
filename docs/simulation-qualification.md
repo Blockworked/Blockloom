@@ -156,18 +156,18 @@ intervals above before comparing columns.
 
 | Device | Case | CPU | GPU batch | Submit | Readback | Accept |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| NVIDIA | Fireflies | 0.7 / 0.7 / 0.7 | 13.1 / 13.9 / 14.4 | 22.1 / 23.6 / 25.9 | 72.7 / 77.0 / 83.5 | 0.8 / 0.9 / 1.2 |
-| NVIDIA | Islands | 386.3 / 408.9 / 412.2 | 25.7 / 27.1 / 29.2 | 44.5 / 78.5 / 92.2 | 121.6 / 857.3 / 961.1 | 391.4 / 410.6 / 414.1 |
-| NVIDIA | Ink | 28.8 / 32.5 / 34.3 | 19.3 / 21.2 / 24.2 | 32.4 / 76.2 / 103.5 | 96.5 / 868.6 / 971.3 | 30.4 / 33.1 / 34.8 |
-| NVIDIA | Tail | 125.9 / 129.9 / 131.5 | 25.7 / 26.5 / 28.5 | 52.4 / 58.7 / 61.9 | 143.7 / 185.4 / 508.6 | 138.2 / 145.5 / 149.5 |
-| NVIDIA | Mix | 132.0 / 159.5 / 354.3 | 34.8 / 36.4 / 41.7 | 61.5 / 139.9 / 157.1 | 157.5 / 368.0 / 665.2 | 134.9 / 301.1 / 366.6 |
-| NVIDIA | Full | 687.3 / 937.4 / 1213.2 | 114.6 / 124.9 / 147.7 | 273.0 / 396.6 / 434.0 | 617.9 / 885.8 / 1096.9 | 732.9 / 874.9 / 1039.5 |
-| Intel | Fireflies | 0.7 / 0.7 / 1.9 | 51.8 / 52.0 / 52.3 | 30.6 / 40.4 / 91.7 | 304.6 / 320.4 / 327.2 | 0.8 / 0.8 / 1.2 |
-| Intel | Islands | 372.2 / 376.3 / 377.8 | 109.6 / 109.9 / 110.0 | 47.6 / 73.4 / 90.4 | 739.5 / 857.3 / 907.7 | 373.6 / 378.2 / 379.1 |
-| Intel | Ink | 29.2 / 29.6 / 30.8 | 78.0 / 78.4 / 78.5 | 42.8 / 63.2 / 78.6 | 449.4 / 474.9 / 505.5 | 30.0 / 30.6 / 32.5 |
-| Intel | Tail | 119.1 / 122.2 / 124.5 | 305.2 / 305.7 / 305.9 | 66.9 / 94.0 / 98.4 | 2413.8 / 2563.6 / 2589.4 | 131.8 / 139.3 / 142.6 |
-| Intel | Mix | 130.6 / 135.3 / 138.1 | 124.7 / 125.1 / 129.0 | 71.2 / 92.5 / 109.2 | 699.5 / 832.7 / 864.3 | 130.3 / 135.8 / 138.5 |
-| Intel | Full | 672.2 / 785.5 / 848.0 | 863.9 / 867.0 / 1052.5 | 518.0 / 671.3 / 796.6 | 9585.3 / 10567.5 / 11125.5 | 782.5 / 896.4 / 983.9 |
+| NVIDIA | Fireflies | 0.6 / 0.9 / 1.9 | 12.8 / 14.0 / 14.8 | 21.8 / 37.9 / 65.5 | 68.4 / 107.8 / 240.1 | 0.7 / 1.3 / 1.6 |
+| NVIDIA | Islands | 383.0 / 398.1 / 500.7 | 25.5 / 29.1 / 43.1 | 41.0 / 85.0 / 102.6 | 122.7 / 557.9 / 899.9 | 384.2 / 403.3 / 407.9 |
+| NVIDIA | Ink | 32.9 / 34.0 / 36.1 | 20.6 / 21.5 / 24.7 | 31.9 / 61.6 / 99.9 | 90.9 / 132.0 / 623.4 | 33.8 / 35.9 / 38.1 |
+| NVIDIA | Tail | 119.4 / 124.8 / 136.8 | 25.2 / 26.5 / 48.9 | 50.5 / 76.4 / 90.7 | 135.4 / 176.1 / 188.2 | 131.4 / 138.2 / 145.5 |
+| NVIDIA | Mix | 137.0 / 144.8 / 147.5 | 34.7 / 36.0 / 44.1 | 42.1 / 78.5 / 99.7 | 122.8 / 179.2 / 543.8 | 138.2 / 146.4 / 148.2 |
+| NVIDIA | Full | 786.5 / 874.9 / 967.0 | 117.1 / 138.1 / 143.2 | 330.5 / 451.5 / 486.5 | 654.4 / 1009.8 / 1254.9 | 906.0 / 1008.5 / 1202.4 |
+| Intel | Fireflies | 0.9 / 1.8 / 3.2 | 66.2 / 73.9 / 74.0 | 45.1 / 85.9 / 299.1 | 436.4 / 1028.8 / 1195.4 | 1.1 / 2.3 / 4.8 |
+| Intel | Islands | 388.8 / 417.8 / 428.3 | 121.6 / 134.5 / 135.4 | 59.6 / 111.2 / 128.6 | 826.1 / 1293.2 / 1404.0 | 391.3 / 420.4 / 427.4 |
+| Intel | Ink | 34.0 / 37.5 / 38.9 | 84.2 / 101.2 / 103.3 | 50.5 / 91.8 / 100.1 | 492.7 / 1060.3 / 1152.5 | 34.5 / 39.0 / 40.5 |
+| Intel | Tail | 120.6 / 145.7 / 162.4 | 309.8 / 340.2 / 340.5 | 65.4 / 129.3 / 158.1 | 2389.4 / 2934.8 / 3091.8 | 137.1 / 185.6 / 212.0 |
+| Intel | Mix | 136.9 / 146.0 / 149.9 | 130.3 / 142.5 / 142.8 | 57.8 / 103.1 / 138.3 | 681.8 / 788.9 / 831.6 | 138.8 / 148.8 / 150.2 |
+| Intel | Full | 851.3 / 981.3 / 1119.7 | 870.9 / 938.3 / 1012.1 | 661.1 / 1028.0 / 1320.5 | 9920.6 / 11242.5 / 11592.3 | 967.2 / 1085.0 / 1160.6 |
 
 One-time compile and pipeline times are milliseconds. Allocator figures
 are bytes across the whole probe device. The last sample followed a
@@ -176,22 +176,44 @@ in all twelve runs.
 
 | Device | Case | Compile | Pipeline | Before | Warm sample max | After |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| NVIDIA | Fireflies | 0.265 | 10.647 | 524,784 | 529,936 | 524,576 |
-| NVIDIA | Islands | 0.378 | 30.693 | 524,576 | 755,008 | 524,576 |
-| NVIDIA | Ink | 0.266 | 16.439 | 524,576 | 649,024 | 524,576 |
-| NVIDIA | Tail | 0.379 | 8.386 | 524,576 | 1,835,328 | 524,576 |
-| NVIDIA | Mix | 0.275 | 24.293 | 524,576 | 711,232 | 524,576 |
-| NVIDIA | Full | 1.698 | 32.244 | 524,576 | 7,864,640 | 524,576 |
-| Intel | Fireflies | 0.227 | 1.934 | 524,816 | 529,984 | 524,568 |
-| Intel | Islands | 0.353 | 41.718 | 524,568 | 755,008 | 524,568 |
-| Intel | Ink | 0.240 | 8.553 | 524,568 | 649,024 | 524,568 |
-| Intel | Tail | 0.351 | 34.249 | 524,568 | 1,835,324 | 524,568 |
-| Intel | Mix | 0.264 | 7.226 | 524,568 | 711,232 | 524,568 |
-| Intel | Full | 1.295 | 6.686 | 524,568 | 7,864,640 | 524,568 |
+| NVIDIA | Fireflies | 0.179 | 0.457 | 524,784 | 528,912 | 524,576 |
+| NVIDIA | Islands | 0.368 | 1.078 | 524,576 | 755,008 | 524,576 |
+| NVIDIA | Ink | 0.247 | 0.498 | 524,576 | 628,288 | 524,576 |
+| NVIDIA | Tail | 0.360 | 0.389 | 524,576 | 1,573,184 | 524,576 |
+| NVIDIA | Mix | 0.260 | 1.100 | 524,576 | 690,496 | 524,576 |
+| NVIDIA | Full | 1.343 | 1.541 | 524,576 | 6,816,064 | 524,576 |
+| Intel | Fireflies | 0.213 | 0.764 | 524,816 | 528,960 | 524,568 |
+| Intel | Islands | 0.387 | 4.387 | 524,568 | 755,008 | 524,568 |
+| Intel | Ink | 0.243 | 0.931 | 524,568 | 628,288 | 524,568 |
+| Intel | Tail | 0.369 | 0.720 | 524,568 | 1,573,180 | 524,568 |
+| Intel | Mix | 0.263 | 1.958 | 524,568 | 690,496 | 524,568 |
+| Intel | Full | 1.270 | 34.891 | 524,568 | 6,816,064 | 524,568 |
 
 The complete GPU path includes submission, readback and the CPU check.
 Keep CPU only selected when it meets the visual goal. No stock emitter,
 terrain generator or gameplay system switches to compute.
+
+## Upload and retirement
+
+The first Full run used a buffer mapped on creation with only COPY_SRC.
+On both devices, wgpu allocated a second copy of the whole upload. Adding
+MAP_WRITE lets the host fill the staging buffer directly. The render
+request also shares the immutable CPU checkpoint instead of cloning its
+payload when it enters the mailbox.
+
+The first three numeric columns compare live bytes above idle for Full.
+The last three show the size in MiB of wgpu's allocation pools across
+the entire six-case run after the change. The pools include free space
+for reuse and other device allocations.
+
+| Device | Old live | New live | Saved | Pool before | Largest pool | Pool after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NVIDIA | 7,340,064 | 6,291,488 | 1,048,576 | 192 | 256 | 256 |
+| Intel | 7,340,072 | 6,291,496 | 1,048,576 | 64 | 64 | 64 |
+
+The test checks that all live allocations retire and that the largest
+graph no longer incurs another full upload. It makes no promise that
+wgpu will give memory back to the OS at the same time.
 
 ## Correctness, reload and lifetime
 

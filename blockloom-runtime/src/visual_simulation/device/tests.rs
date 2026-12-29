@@ -41,12 +41,12 @@ fn summary(mut ns: Vec<u64>) -> [u64; 3] {
 
 fn measure(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, graph: &Graph) {
     wait(device);
-    let allocated = || {
+    let memory = || {
         device
             .generate_allocator_report()
-            .map(|r| r.total_allocated_bytes)
+            .map(|r| (r.total_allocated_bytes, r.total_reserved_bytes))
     };
-    let baseline = allocated();
+    let (baseline, reserved) = memory().unzip();
     let start = Instant::now();
     let plan = graph.compile().unwrap();
     let compile = start.elapsed();
@@ -59,7 +59,7 @@ fn measure(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, graph: &Grap
         count: 2,
     }));
     let mut state = plan.initial();
-    let mut peak = 0;
+    let (mut peak, mut pool) = (0, 0);
     let (mut cpu, mut gpu, mut latency, mut encode, mut acceptance) =
         (vec![], vec![], vec![], vec![], vec![]);
     for step in 0..105 {
@@ -75,7 +75,10 @@ fn measure(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, graph: &Grap
         batch.submit(ticket.clone(), &state).unwrap();
         let submit = start.elapsed();
         if step < 5 {
-            peak = peak.max(allocated().unwrap_or_default());
+            if let Some((used, capacity)) = memory() {
+                peak = peak.max(used);
+                pool = pool.max(capacity);
+            }
             assert!(batch.submit(ticket.clone(), &state).is_err());
         }
         wait(device);
@@ -103,7 +106,8 @@ fn measure(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, graph: &Grap
     drop(batch);
     queue.submit([]);
     wait(device);
-    let end = allocated();
+    let (end, retained) = memory().unzip();
+    eprintln!("{label}: reserved={reserved:?}/{pool}/{retained:?}");
     eprintln!(
         "{label}: compile={compile:?} pipeline={pipeline:?} allocator={baseline:?}/{peak}/{end:?} {:?} p50/95/99 ns CPU={:?} GPU={:?} submit={:?} readback={:?} accept={:?}",
         plan.budget,
@@ -116,6 +120,15 @@ fn measure(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, graph: &Grap
     if let (Some(before), Some(after)) = (baseline, end) {
         assert!(peak > before);
         assert!(after <= before, "live allocations remain after retirement");
+        if label == "full" {
+            let b = plan.budget;
+            let bytes = b.storage_bytes + b.upload_bytes + b.readback_bytes;
+            let extra = (peak - before).saturating_sub(bytes);
+            assert!(
+                extra < b.upload_bytes,
+                "unexpected second upload copy: {extra} extra bytes"
+            );
+        }
     }
 }
 #[test]
@@ -204,7 +217,7 @@ fn hardware_simulation() {
         step: 0,
     };
     let mut mailbox = Mailbox::default();
-    mailbox.start(current.clone(), &new, &new.initial());
+    mailbox.start(current.clone(), &new, &Arc::new(new.initial()));
     assert!(batch.engine.held_words(OWNER) > 0);
     wait(&device);
     let stale = batch.poll().unwrap();
@@ -246,7 +259,7 @@ fn failed_stage(device: &wgpu::Device, queue: &wgpu::Queue) {
         let link = Link::default();
         let mut chain = Chain {
             plan: plan.clone(),
-            state: before.clone(),
+            state: Arc::new(before.clone()),
             gpu: true,
             cpu: true,
             waiting: 0,
@@ -271,7 +284,7 @@ fn failed_stage(device: &wgpu::Device, queue: &wgpu::Queue) {
         link.0.lock().unwrap().finish(reply);
         assert_eq!(chain.advance(&link, 3, 1.).unwrap().unwrap(), expected);
         assert!(!chain.gpu);
-        assert_eq!(chain.state, before);
+        assert_eq!(*chain.state, before);
     }
     eprintln!("Partial dispatch and wrong values both retired and fell back from step 1");
 }
@@ -286,7 +299,7 @@ fn replace_device(instance: &wgpu::Instance, old: &wgpu::Device, queue: &wgpu::Q
     let (new, next_queue) = block_on(adapter.request_device(&Default::default())).unwrap();
     assert_ne!(old, &new);
     let plan = Graph::preset(Preset::Ink).compile().unwrap();
-    let state = plan.initial();
+    let state = Arc::new(plan.initial());
     let ticket = |epoch| Ticket {
         epoch,
         revision: plan.revision.clone(),
