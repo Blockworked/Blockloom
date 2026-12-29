@@ -110,6 +110,9 @@ pub struct PreviewState {
     pub port: Option<u16>,
     pub next_capture: Instant,
     pending: Option<Entity>,
+    /// Given up on, but Bevy may still finish them, and it panics when the
+    /// entity is gone by then.
+    late: Vec<(Instant, Entity)>,
     frames: LatestFrame,
     wake: Option<mpsc::SyncSender<()>>,
 }
@@ -123,6 +126,7 @@ impl Default for PreviewState {
             port: None,
             next_capture: Instant::now(),
             pending: None,
+            late: vec![],
             frames: LatestFrame::default(),
             wake: None,
         }
@@ -814,14 +818,21 @@ pub fn capture_preview_frame(
         return;
     }
     if let Some(id) = state.pending
-        && let Ok(mut capture) = commands.get_entity(id)
+        && commands.get_entity(id).is_ok()
     {
         // Bevy can skip a retired render target without a completion event.
         if state.next_capture.elapsed() < Duration::from_secs(1) {
             return;
         }
-        capture.try_despawn();
+        state.late.push((Instant::now(), id));
     }
+    state.late.retain(|&(since, id)| {
+        let wait = since.elapsed() < Duration::from_secs(60);
+        if !wait && let Ok(mut capture) = commands.get_entity(id) {
+            capture.try_despawn();
+        }
+        wait
+    });
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     eprintln!("092 request {}", crate::lan::remote::probe_time());
     // Count GPU readback and encoding toward the 66 ms budget.
@@ -1008,7 +1019,13 @@ mod tests {
         app.world_mut().resource_mut::<PreviewState>().next_capture =
             Instant::now() - Duration::from_secs(2);
         app.update();
-        assert_ne!(query.single(app.world()).unwrap(), second);
+        // The slow one stays, since its picture may still arrive.
+        let ids: Vec<_> = query.iter(app.world()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&second));
+        let state = app.world().resource::<PreviewState>();
+        assert_ne!(state.pending, Some(second));
+        assert_eq!(state.late[0].1, second);
     }
 
     #[test]
