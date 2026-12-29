@@ -19,7 +19,7 @@ pub(crate) use witness::Witnesses;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub(crate) struct Admission {
     active: HashSet<ColliderHandle>,
     touching: HashSet<(ColliderHandle, ColliderHandle)>,
@@ -204,7 +204,7 @@ impl Tick {
             0.,
             Some(&mut admission),
         )?;
-        world.insert_resource(admission);
+        world.resource_mut::<Doorways3>().admission = admission;
         Ok(())
     }
 
@@ -426,8 +426,9 @@ impl Tick {
         if self.sheets.is_empty() {
             return;
         }
-        *world.resource_mut::<Admission>() = Admission::default();
-        world.resource_mut::<Doorways3>().material = self.witnesses;
+        let mut doors = world.resource_mut::<Doorways3>();
+        doors.admission = Admission::default();
+        doors.material = self.witnesses;
         let mut query = world.query::<&Bodies>();
         for sheet in self.sheets {
             sheet.sockets.publish(world);

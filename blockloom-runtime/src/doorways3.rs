@@ -262,6 +262,7 @@ pub struct Doorways3 {
     pub contacts: dynamics::Contacts,
     pub(crate) impulses: HashMap<(Entity, Entity), f32>,
     pub(crate) material: crate::cloth::Witnesses,
+    pub(crate) admission: crate::cloth::Admission,
     pub triggers: crate::contacts::TriggerPairs,
     pub previous_triggers: crate::contacts::TriggerPairs,
     sources: Vec<[Vec<dynamics::Source>; 2]>,

@@ -55,26 +55,25 @@ pub(crate) fn scheduled(
 
 pub(crate) fn install(app: &mut App) {
     type Plugin = rp::RapierPhysicsPlugin<crate::physics_install::d3::Hooks3<'static, 'static>>;
-    app.init_resource::<crate::cloth::Admission>()
-        .add_plugins(
-            Plugin::default()
-                .in_fixed_schedule()
-                .with_physics_sets_systems(
-                    [PhysicsSet::SyncBackend, PhysicsSet::Writeback]
-                        .into_iter()
-                        .collect(),
-                ),
-        )
-        .add_systems(
-            FixedUpdate,
-            Plugin::get_systems(PhysicsSet::StepSimulation).run_if(not(scheduled)),
-        )
-        .add_systems(
-            FixedUpdate,
-            run.in_set(PhysicsSet::StepSimulation).run_if(scheduled),
-        )
-        .add_systems(Prepare, (refresh, dynamics::solve).chain())
-        .add_systems(Advance, Plugin::get_systems(PhysicsSet::StepSimulation));
+    app.add_plugins(
+        Plugin::default()
+            .in_fixed_schedule()
+            .with_physics_sets_systems(
+                [PhysicsSet::SyncBackend, PhysicsSet::Writeback]
+                    .into_iter()
+                    .collect(),
+            ),
+    )
+    .add_systems(
+        FixedUpdate,
+        Plugin::get_systems(PhysicsSet::StepSimulation).run_if(not(scheduled)),
+    )
+    .add_systems(
+        FixedUpdate,
+        run.in_set(PhysicsSet::StepSimulation).run_if(scheduled),
+    )
+    .add_systems(Prepare, (refresh, dynamics::solve).chain())
+    .add_systems(Advance, Plugin::get_systems(PhysicsSet::StepSimulation));
 }
 
 // Rebuild the two candidate lists at every accepted boundary, including newly moving bodies.

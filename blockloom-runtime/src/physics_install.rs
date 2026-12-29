@@ -529,7 +529,6 @@ pub mod d3 {
     #[derive(SystemParam)]
     pub struct Hooks3<'w, 's> {
         doors: Option<Res<'w, crate::doorways3::Doorways3>>,
-        cloth: Option<Res<'w, crate::cloth::Admission>>,
         proxies: Query<'w, 's, &'static crate::doorways::DoorProxy>,
         layers: Res<'w, PhysicsLayers>,
         colliders: Query<'w, 's, &'static PlannedCollider>,
@@ -560,11 +559,11 @@ pub mod d3 {
             &self,
             context: rp::PairFilterContextView,
         ) -> Option<rp::SolverFlags> {
-            if self
-                .cloth
-                .as_deref()
-                .is_some_and(|filter| !filter.allows(context.raw.collider1, context.raw.collider2))
-            {
+            if self.doors.as_deref().is_some_and(|doors| {
+                !doors
+                    .admission
+                    .allows(context.raw.collider1, context.raw.collider2)
+            }) {
                 return None;
             }
             if let Some(held) = &self.held
