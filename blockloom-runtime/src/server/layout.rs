@@ -326,6 +326,42 @@ fn both_keyboard_routes_collect_once_and_cross_every_opening_both_ways() {
 }
 
 #[test]
+fn changing_the_gate_blocks_can_strand_the_player_after_a_real_pickup() {
+    use blockloom_core::blocks::InstructionKind;
+    use blockloom_core::value::{Op, Value};
+
+    let mut candidate = garden();
+    let gate_id = &candidate.record.ids["gate/bell/entry"];
+    let gate = candidate.project.actor_mut(gate_id).unwrap();
+    let name = gate.name.clone();
+    gate.graph.strands_mut().next().unwrap().instructions[1].kind = InstructionKind::WaitUntil {
+        condition: Value::op(
+            Op::Gte,
+            vec![
+                Value::Var {
+                    name: "flowers".into(),
+                },
+                Value::number(2.),
+            ],
+        ),
+    };
+    let dir = std::env::temp_dir().join(sync::new_session());
+    let issue = layout::verify(&candidate.project, &dir, &candidate.record).unwrap_err();
+    assert_eq!(issue.status, layout::Status::Unknown);
+    assert_eq!(issue.subject, name);
+    assert!(!dir.exists());
+
+    let mut play = Replay::start(&candidate.project, &candidate.record, None);
+    play.press("w", 80);
+    play.press("s", 80);
+    play.press("d", 80);
+    assert_eq!((play.flowers, play.finished), (1., 0.));
+    assert!(play.engine().entities.contains_key(gate_id));
+    assert!(play.gate_contacts > 0 && (play.position.x - 130.).abs() < 1.);
+    play.nav(false);
+}
+
+#[test]
 fn changing_only_the_collision_geometry_breaks_the_route() {
     let mut candidate = garden();
     let mut bypass = candidate.project.clone();
@@ -392,8 +428,13 @@ fn reopened_garden_matches_the_built_game() {
         report.digest,
         path.display()
     );
-    exercise(&project, &record, None);
-    exercise(&pack.project, &record, Some(game));
+    let replay = if record.spec.id == "district" {
+        district::circuit
+    } else {
+        exercise
+    };
+    replay(&project, &record, None);
+    replay(&pack.project, &record, Some(game));
     assert!(project == read_project_dir(&source).unwrap());
     assert_eq!(revision, sync::read_revision(&source));
     assert!(bytes == std::fs::read(&sidecar).unwrap());

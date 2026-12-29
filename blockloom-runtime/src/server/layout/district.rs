@@ -1,6 +1,5 @@
 //! A fixed circuit with two approaches to a protected district. No solver route.
 use super::*;
-use blockloom_core::layout::{Room, Style};
 use std::collections::BTreeSet;
 
 const ROOMS: [(&str, [i32; 2]); 12] = [
@@ -47,33 +46,17 @@ fn center(id: &str) -> Vec2 {
 }
 
 fn district() -> layout::Candidate {
-    let spec = Spec {
-        id: "district".into(),
-        seed: 454,
-        rooms: ROOMS
-            .into_iter()
-            .map(|(id, cell)| Room {
-                id: id.into(),
-                cell,
-                pinned: true,
-                style: Style::Stone,
-            })
-            .collect(),
-        links: PORTS
-            .into_iter()
-            .map(|(a, b)| layout::Link {
-                a: a.into(),
-                b: b.into(),
-                gate: matches!((a, b), ("entry" | "glade", "hall")),
-            })
-            .collect(),
-        pickups: FLOWERS.map(|(id, _)| String::from(id)).into(),
-        required: 2,
-        protected: ["hall", "tower", "mint", "bell"].map(String::from).into(),
-        optional: ["patio", "glade"].map(String::from).into(),
-        intent: None,
-        ..Spec::default()
-    };
+    let spec = Spec::district();
+    assert_eq!(spec.rooms.len(), ROOMS.len());
+    for (id, cell) in ROOMS {
+        assert!(
+            spec.rooms
+                .iter()
+                .any(|room| room.id == id && room.cell == cell)
+        );
+    }
+    assert_eq!(spec.links.len(), PORTS.len());
+    assert!(spec.intent.is_none());
     let mut project = Project::starter("District", Mode::TwoD);
     project.actors.clear();
     let dir = std::env::temp_dir().join(format!("district-{}", sync::new_session()));
@@ -224,7 +207,11 @@ impl Replay<'_> {
 #[test]
 fn opens_both_gates_collects_again_and_wins_without_the_optional_branch() {
     let game = district();
-    let mut play = Replay::start(&game.project, &game.record, None);
+    circuit(&game.project, &game.record, None);
+}
+
+pub(super) fn circuit(project: &Project, record: &Record, game: Option<&Path>) {
+    let mut play = Replay::start(project, record, game);
     let mut traversed = BTreeSet::new();
     let mut here = "entry";
     // Revisit spent flowers. Visit the glade and patio only after winning.

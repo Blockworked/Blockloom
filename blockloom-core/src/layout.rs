@@ -167,6 +167,13 @@ impl Default for Intent {
     }
 }
 
+impl Spec {
+    /// The hand-built two-gate example is also a shell-ready authoring contract.
+    pub fn district() -> Self {
+        serde_json::from_str(include_str!("layout/district.json")).expect("built-in district")
+    }
+}
+
 impl Default for Spec {
     fn default() -> Self {
         let room = |id: &str, cell, pinned, style| Room {

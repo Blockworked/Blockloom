@@ -654,6 +654,8 @@ through keyboard bindings. Each acknowledged input is paired with the
 post-physics tick, controller contacts, player pose, counters and actor
 lifetimes. It checks the navigation rebake after a gate disappears and
 reads status labels from the accessibility adapter. Separate probes move
-the gate away and obstruct the flower path. The ignored replay reads a
-trusted local exported pack and compares it with its reopened project.
+the gate away, obstruct the flower path and change a gate to require an
+unavailable second flower. The two-gate district tape checks the 28
+directed crossings against a fixed list of room centers. The ignored
+replay reads a trusted local export and compares it with its reopened project.
 No solver, room loader or special garden logic runs in a shipped player.
