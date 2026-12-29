@@ -451,7 +451,11 @@ impl Trace<'_> {
             // half-space meets it only at the verified contact.
             let outward = |contact: Reflection, other: DVec3| {
                 let axis = usize::from(contact.face / 2);
-                let sign = if contact.face % 2 == 0 { -1. } else { 1. };
+                let sign = if contact.face.is_multiple_of(2) {
+                    -1.
+                } else {
+                    1.
+                };
                 contact.obstacle == solid.id && sign * other[axis] > solid.half[axis] + EPS
             };
             if from.is_some_and(|c| outward(c, end)) || to.is_some_and(|c| outward(c, start)) {

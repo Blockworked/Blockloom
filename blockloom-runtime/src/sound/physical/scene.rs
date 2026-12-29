@@ -71,10 +71,7 @@ fn read(root: &Path) -> Result<Option<Vec<u8>>, String> {
                         m.is_dir()
                     } else {
                         m.is_file() && m.len() <= MAX_BYTES
-                    }) =>
-            {
-                ()
-            }
+                    }) => {}
             _ => return Err("use a regular file of at most 64 KiB without links".into()),
         }
     }
@@ -366,5 +363,73 @@ mod tests {
         assert!(resolve(&scene).is_err());
         scene.update(true, |_| owner(3, 2, 1.25));
         assert!(resolve(&scene).unwrap().direct.is_some());
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn installed_deck_turns_an_offset_reflector_into_a_blocker() {
+        use crate::plugin_meshes::tests::{deck, push};
+        use crate::plugins::MeshOp;
+        use bevy::ecs::system::RunSystemOnce;
+        use blockloom_core::scene::Mode::ThreeD;
+        use blockloom_plugin_api::mesh::MeshPose;
+
+        let (_, rx) = std::sync::mpsc::channel();
+        let mut app = crate::simulation::headless(Engine::new(rx, ThreeD), ThreeD, false);
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<crate::tiles::Level>()
+            .add_systems(Update, crate::plugin_meshes::sync);
+        app.update();
+        crate::mesh_installation::begin();
+        let solve = |app: &mut App, revision: u64| {
+            app.world_mut().run_system_once(
+                move |env: Environment, engine: NonSend<Engine>,
+                      transforms: Query<&Transform, Without<VoiceTag>>| {
+                    let mut file = profile();
+                    file["scene"] = json!(engine.project.active_scene().id);
+                    file["surfaces"][0] = json!({
+                        "member":{"plugin":"p","name":"deck","incarnation":7,"shape_revision":revision},
+                        "offset":[0.,0.,1.], "half":[0.2,2.,0.6], "material":"wood"
+                    });
+                    let mut scene = Scene::parse(&serde_json::to_vec(&file).unwrap()).unwrap();
+                    scene.refresh(&engine, &transforms, &env);
+                    acoustics::solve(scene.snapshot(), acoustics::Vec3::NEG_X, acoustics::Vec3::X * 3., Mode::Full)
+                },
+            ).unwrap()
+        };
+        let unknown = Err(acoustics::Unavailable::Incomplete);
+        push(&mut app, vec![deck(1)]);
+        assert_eq!(solve(&mut app, 1), unknown);
+        app.update();
+        let open = solve(&mut app, 1).unwrap();
+        assert!(open.direct.is_some());
+        assert_eq!(open.reflected.len(), 1);
+        let contact = open.reflected[0].bounces[0].unwrap().point;
+        assert!(contact.abs_diff_eq([1., 0., 0.4].into(), 1e-5));
+        app.world_mut().non_send_mut::<Engine>().authority = false;
+        assert_eq!(solve(&mut app, 1), unknown);
+        app.world_mut().non_send_mut::<Engine>().authority = true;
+        push(
+            &mut app,
+            vec![MeshOp::Pose {
+                plugin: "p".into(),
+                pose: MeshPose {
+                    name: "deck".into(),
+                    position: [1., 0., 0.],
+                    rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+                    velocity: [0.; 3],
+                    angular_velocity: [0.; 3],
+                },
+            }],
+        );
+        app.update();
+        let closed = solve(&mut app, 1).unwrap();
+        assert!(closed.direct.is_none() && closed.reflected.is_empty());
+        push(&mut app, vec![deck(2)]);
+        assert_eq!(solve(&mut app, 1), unknown);
+        assert_eq!(solve(&mut app, 2), unknown);
+        app.update();
+        assert_eq!(solve(&mut app, 1), unknown);
+        assert!(solve(&mut app, 2).is_ok());
     }
 }

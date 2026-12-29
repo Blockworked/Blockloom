@@ -997,7 +997,7 @@ pub fn publish_fixed_poses(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::InsertEngine;
     use blockloom_core::scene::Mode;
@@ -1042,7 +1042,7 @@ mod tests {
         app
     }
 
-    pub(super) fn push(app: &mut App, ops: Vec<MeshOp>) {
+    pub(crate) fn push(app: &mut App, ops: Vec<MeshOp>) {
         app.world_mut()
             .non_send_mut::<Engine>()
             .plugins
@@ -1058,11 +1058,38 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "plugins")]
+    #[cfg(all(
+        feature = "plugins",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn deck(rev: u64) -> MeshOp {
+        use blockloom_plugin_api::mesh::{MeshBody, MeshMember};
+        let mut mesh = cube("deck", [1., 0., 0.], true);
+        mesh.body = Some(MeshBody {
+            mass: 0.,
+            velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            rotation: Quat::IDENTITY.to_array(),
+            kinematic: true,
+        });
+        mesh.member = Some(MeshMember {
+            incarnation: 7,
+            shape_revision: rev,
+            grid_origin: [0.; 3],
+            sockets: BTreeMap::new(),
+            center_of_mass: None,
+        });
+        put(mesh)
+    }
+
+    #[cfg(all(
+        feature = "plugins",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
     #[test]
     fn acoustic_pose_requires_the_installed_moving_member_and_current_revision() {
         use crate::mesh_installation::{acoustic_pose, begin};
-        use blockloom_plugin_api::mesh::{MeshBody, MeshMember, MeshPose};
+        use blockloom_plugin_api::mesh::MeshPose;
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut app =
             crate::simulation::headless(Engine::new(rx, Mode::ThreeD), Mode::ThreeD, false);
@@ -1073,24 +1100,6 @@ mod tests {
         let key = ("p".to_owned(), "deck".to_owned());
         let get = |app: &App, inc, revision| {
             acoustic_pose(app.world().resource::<PluginMeshes>(), &key, inc, revision)
-        };
-        let deck = |rev| {
-            let mut mesh = cube("deck", [1., 0., 0.], true);
-            mesh.body = Some(MeshBody {
-                mass: 0.,
-                velocity: [0.; 3],
-                angular_velocity: [0.; 3],
-                rotation: Quat::IDENTITY.to_array(),
-                kinematic: true,
-            });
-            mesh.member = Some(MeshMember {
-                incarnation: 7,
-                shape_revision: rev,
-                grid_origin: [0.; 3],
-                sockets: BTreeMap::new(),
-                center_of_mass: None,
-            });
-            put(mesh)
         };
         push(&mut app, vec![deck(1)]);
         assert!(get(&app, 7, 1).is_none());

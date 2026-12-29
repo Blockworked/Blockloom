@@ -9,6 +9,7 @@ use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 type Key = (String, String);
 
 struct Installed {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     entity: Entity,
     tag: PluginMemberTag,
     handle: ColliderHandle,
@@ -172,6 +173,7 @@ pub(crate) fn publish(
             r.installed.insert(
                 key.clone(),
                 Installed {
+                    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
                     entity: member.entity,
                     tag: *tag,
                     handle: handle.0,
@@ -196,6 +198,7 @@ pub(crate) fn publish(
 }
 
 /// Only moving members with an installed collider have a fixed-step pose here.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn acoustic_pose(
     meshes: &PluginMeshes,
     key: &Key,

@@ -470,7 +470,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Desktop audio can attach an authored acoustic box to a moving member.
   `mesh_installation::acoustic_pose` reads the installed collider pose on
   the local simulation thread. The tick, entity, incarnation, shape revision
-  and collider generation must agree, with no pending change. Missing or
+  and collider generation must agree, with no pending change. Rotation
+  applies to both the box and its centre offset. A deck can turn a
+  reflector into a blocker without a collider rebuild. Missing or
   remote members give no coverage. Audio never requests a mesh rebuild or
   uses the display mesh as evidence of acoustic clearance.
 - **Display receipts**. Add `"display":{"count":2,"cover":"section/1"}`
