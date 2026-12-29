@@ -73,6 +73,10 @@ with both ordinary and positional playback. Also run the runtime's
   The second patch lets a pair filter opt in to joining stationary rectangular
   supports and reusing uncut contacts. The third patch delays swept contacts
   until their impact substep and rotates the lever arms to the predicted hit.
+  Patch 0004 keeps the signed-axis fast path and pulls arbitrary proper
+  rotations into the second owner's coordinates before computing mobility.
+  Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
+  locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate
   with the runtime's `doorways3` tests and the release
   `doorway_3d` probe after an upgrade.
