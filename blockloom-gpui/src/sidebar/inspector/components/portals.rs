@@ -1,5 +1,5 @@
 //! The draft stays in the inspector. Only Apply replaces the Room's two-way link.
-use super::{Backend, Detail, Inspector, PropertyEvent, Spec, frame, picker};
+use super::{Backend, Detail, Inspector, PropertyEvent, Spec, StitchPropertyForm, frame, picker};
 use blockloom_core::{
     components::ActorComponent,
     pack::validate_continuous_portals,
@@ -7,6 +7,7 @@ use blockloom_core::{
     project::{Actor, Project},
     tilemap::{RoomDoorway3, RoomSpec},
 };
+use blockstitch_view::property_form::{Input, PropertyForm, Target, What};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 
@@ -17,6 +18,34 @@ pub(super) struct Portal {
     source: String,
     pub(super) draft: Option<Detail>,
     expired: bool,
+    invalid_number: bool,
+}
+
+// Apply can run before the focused field emits EditingFinished.
+fn finish_numbers(view: &mut StitchPropertyForm, cx: &mut Context<StitchPropertyForm>) -> bool {
+    for (_, target, _) in view.paint().controls {
+        if target.what == What::Number
+            && let Some(text) = view.control(&target.key()).and_then(|c| c.read(cx).text())
+            && !take_number(&mut view.form, &target, text)
+        {
+            return false;
+        }
+    }
+    cx.notify();
+    true
+}
+
+fn take_number(form: &mut PropertyForm, target: &Target, text: String) -> bool {
+    if text == PropertyForm::shown_text(target) {
+        return true;
+    }
+    if !text.trim().parse::<f32>().is_ok_and(f32::is_finite) {
+        return false;
+    }
+    if let Some(next) = form.input(target, Input::Text(text)) {
+        form.value = next;
+    }
+    true
 }
 
 pub(super) fn sync(current: &mut Option<Portal>, state: &Value) -> bool {
@@ -99,6 +128,7 @@ impl Portal {
             source,
             draft: None,
             expired,
+            invalid_number: false,
         })
     }
 
@@ -257,6 +287,13 @@ impl Portal {
         if let Err(error) = &check {
             body = body.child(div().text_color(kit.c("danger")).child(error.clone()));
         }
+        if self.draft.is_some() && self.invalid_number {
+            body = body.child(
+                div()
+                    .text_color(kit.c("danger"))
+                    .child("Invalid number: enter a finite value before applying the pair."),
+            );
+        }
         if self.source != self.actor {
             return body.child("Select Room A to edit both openings.");
         }
@@ -264,18 +301,23 @@ impl Portal {
             let form = draft.form.clone();
             let apply =
                 frame::action_button(kit, "portal-apply", "Apply pair", true, check.is_ok())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let Some(portal) = this.components.as_mut().and_then(|p| p.portal.as_mut())
                         else {
                             return;
                         };
-                        if portal.draft.as_ref().is_some_and(|d| d.form == form)
+                        if portal.draft.as_ref().is_none_or(|d| d.form != form) {
+                            return;
+                        }
+                        portal.invalid_number = !form.update(cx, finish_numbers);
+                        window.blur(cx);
+                        cx.notify();
+                        if !portal.invalid_number
                             && let Ok(link) = portal.edited(cx)
                             && let Ok(args) = portal.proposal(link)
                         {
                             portal.draft = None;
                             cx.emit(("set_actor_component", args));
-                            cx.notify();
                         }
                     }));
             let cancel =
@@ -336,10 +378,11 @@ impl Inspector {
         let width = (self.width - 24.).max(176.);
         let form = cx.new(|_| picker::form(&panel.picker, self.kit.clone(), fields, width));
         let edited = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
-            let Some(portal) = this.components.as_ref().and_then(|p| p.portal.as_ref()) else {
+            let Some(portal) = this.components.as_mut().and_then(|p| p.portal.as_mut()) else {
                 return;
             };
             if portal.draft.as_ref().is_some_and(|d| d.form == form) {
+                portal.invalid_number = false;
                 let PropertyEvent::Changed(value) = event;
                 form.update(cx, |form, cx| {
                     form.form.value = value.clone();
@@ -349,6 +392,7 @@ impl Inspector {
             }
         });
         portal.expired = false;
+        portal.invalid_number = false;
         portal.draft = Some(Detail {
             tag: "Room",
             schema,
@@ -362,8 +406,11 @@ impl Inspector {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActorComponent, Portal, RoomDoorway3, Spec, Value, json, legacy_fit, sync};
+    use super::{
+        ActorComponent, Portal, RoomDoorway3, Spec, Value, json, legacy_fit, sync, take_number,
+    };
     use blockloom_core::{physics::sample, project::FrontendView, scene::Mode, wire};
+    use blockstitch_view::property_form::{Step, Target, What};
 
     fn state() -> Value {
         let project = sample::build("doorways", "Relay", Mode::ThreeD).unwrap();
@@ -372,6 +419,29 @@ mod tests {
             "portal_revision":"a", "selected_actor":hall.id,
             "project":wire::to_wire(&FrontendView {project:&project,actors:true}).unwrap()
         })
+    }
+
+    #[test]
+    fn apply_reads_the_last_rotation_even_before_the_field_loses_focus() {
+        let p = Portal::read(&state(), "a", false).unwrap();
+        let spec = Spec::portal(&p.choices());
+        let mut draft = p.initial();
+        draft["link"]["continuous"]["rotation"][0] = json!(37.);
+        let mut form = spec.form(&draft);
+        let steps = ["continuous", "rotation", "0"].map(|name| Step::Field(json!({"name":name})));
+        let target = Target {
+            steps: steps.into(),
+            field: json!({"name":"0","type":"number"}),
+            value: json!(37.),
+            what: What::Number,
+        };
+        for invalid in ["", "-", "NaN", "1e50"] {
+            assert!(!take_number(&mut form, &target, invalid.into()));
+            assert_eq!(form.value["continuous"]["rotation"]["0"], 37.);
+        }
+        assert!(take_number(&mut form, &target, "42".into()));
+        let link = spec.record(&draft, form.value);
+        assert_eq!(link["link"]["continuous"]["rotation"][0], 42);
     }
 
     #[test]
