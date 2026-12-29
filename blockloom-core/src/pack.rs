@@ -207,10 +207,11 @@ fn validate_cloth_scene(scene: &Scene) -> Result<(), String> {
             surface.validate_owner(actor, &scene.actors, scene.world.mode)?;
         }
         if let Some(room) = actor.components.room()
-            && (room.doorway_3d.continuous.is_some() || !room.doorway_3d.to.trim().is_empty())
+            && room.doorway_3d.continuous.is_none()
+            && !room.doorway_3d.to.trim().is_empty()
         {
             return Err(format!(
-                "{} has cloth and a doorway: put the cloth in a scene without doorways",
+                "{} uses a legacy doorway with cloth: select a continuous portal or remove the doorway",
                 scene.name
             ));
         }

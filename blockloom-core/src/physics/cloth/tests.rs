@@ -341,7 +341,7 @@ fn only_native_cloth_packs_use_seven_and_incompatible_targets_fail_early() {
 }
 
 #[test]
-fn ordinary_cloth_cannot_enter_the_rigid_doorway_writer() {
+fn cloth_requires_a_continuous_doorway_and_uses_the_higher_guard() {
     let mut project = crate::physics::sample::build("doorways", "Hall", Mode::ThreeD).unwrap();
     project
         .actors
@@ -360,11 +360,9 @@ fn ordinary_cloth_cannot_enter_the_rigid_doorway_writer() {
         panic!("missing room");
     };
     room.doorway_3d.continuous = Some(Default::default());
-    assert!(
-        validate_native_physics(&project)
-            .unwrap_err()
-            .contains("doorway")
-    );
+    validate_native_physics(&project).unwrap();
+    assert!(crate::pack::has_continuous_portals(&project));
+    assert!(crate::pack::has_native_physics(&project));
 }
 
 #[test]

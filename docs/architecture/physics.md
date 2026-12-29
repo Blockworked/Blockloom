@@ -884,3 +884,57 @@ On the reverse crossing the moving mouth cancels the orb's velocity.
 The two transfers add and remove 4 J respectively. Only the decorative
 frame follows a block animation. The room's prescribed motion drives
 physics, and the native test compares the frame and lip every tick.
+
+### Authored fabric (studies 451 and 455)
+
+For the native single-player pilot, run the matching GPUI editor with
+`BLOCKLOOM_PORTAL_LAB=1`. Stop Play. Select an unparented 3D actor with
+unit scale and no physics. Add **Curtain**. Its position marks the top
+centre, local X runs across the sheet and negative local Y runs down it.
+The curtain replaces the actor's Look during Play. Removing the curtain
+restores that Look. A new sheet is 0.95 m square with ten rows and ten
+columns, mass per area 0.35 kg/m² and a 5 mm collision margin.
+
+Paint or erase pins by dragging across the lattice, or move the cursor
+with the arrow keys and press Space. Choose World or an unscaled actor
+in this scene. The pin group binds at rest in the chosen frame. Apply
+saves the whole recipe as one undoable change. If the grid changes,
+restore the old resolution to recover the brush selection or choose a
+new pin layout. Make a project copy before using the pilot. A cloth
+project needs physics schema 3 and a version 7 game pack. Older players
+reject it. Projects without these components keep their old formats.
+
+The authored data is a rest grid, material parameters and particle IDs.
+Index `column * rows + row` identifies a material point. Each instance
+has one Rapier soft body with the same alternating triangle diagonals,
+one set of structural, shear and bending springs and one cluster frame.
+Pinned particles follow prescribed motion. Pins on a dynamic actor use
+Rapier's two-way attachment rows at the actor's local sockets. A stale
+socket stops that binding, including its drawing on the local client.
+Reset constructs fresh particles from the authored rest grid.
+
+The scene can run at 30 through 120 Hz. Fabric uses the rigid event
+clock with intervals of at most 1/120 s. The contact admission test checks
+the swept material faces against spheres, boxes and capsules, including
+strikes that miss every vertex. Only Rapier resolves contact. Start with
+clearance. A pin forced through solid scenery cannot yield. Separate the
+paths or edit the collision layers. The pilot does not model self-contact,
+cutting, tearing or player support. A folded sheet can pass through itself.
+
+```sh
+just cloth-lab /tmp/canvas
+target/debug/blockloom-runtime --play /tmp/canvas/game.pack
+just ribbon-lab /tmp/ribbon
+target/debug/blockloom-runtime --play /tmp/ribbon/game.pack
+```
+
+Each recipe creates a fresh directory with an editable project and its
+pack. In **Canvas test**, P presses the orange ball into the left sheet,
+W withdraws it, M moves the left rail and R restores the starting
+positions. The second sheet is the control. Keys 1 through 4 change the
+camera. N and D switch the lighting.
+
+In **Ribbon test**, F feeds the curtain through a right-angle opening.
+P presses from the far room. W withdraws the probe. B brings the sheet
+back and R returns home. Use 1 for both rooms, 2 and 3 for the entry,
+4 and 5 for the exit, and 6 to see the contact from the side.

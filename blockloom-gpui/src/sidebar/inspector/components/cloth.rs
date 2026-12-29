@@ -100,12 +100,12 @@ pub(super) fn sync(current: &mut Option<Curtain>, state: &Value, parts: &[Value]
             continue;
         };
         if part(parts, "Room").is_some_and(|p| {
-            p["room"]["doorway_3d"]["to"]
-                .as_str()
-                .is_some_and(|to| !to.trim().is_empty())
+            p["room"]["doorway_3d"]["continuous"].is_null()
+                && p["room"]["doorway_3d"]["to"]
+                    .as_str()
+                    .is_some_and(|to| !to.trim().is_empty())
         }) {
-            blocked =
-                Some("This scene has a doorway: place the curtain in a scene without doorways.");
+            blocked = Some("Legacy doorway in this scene: choose a continuous portal first.");
         }
         if let Some(cloth) = part(parts, TAG) {
             if cloth["surface"]["target"] == actor {
