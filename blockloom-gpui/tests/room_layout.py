@@ -49,6 +49,8 @@ def launch(exe, out, player, scale):
             env.update(BLOCKLOOM_TEST_PLAY="1", OMP_THREAD_LIMIT="1", OPENBLAS_NUM_THREADS="1")
         if os.environ.get("BLOCKLOOM_TEST_DETACHED"):
             env.update(BLOCKLOOM_TEST_DETACHED="1")
+        if os.environ.get("BLOCKLOOM_TEST_REVISE"):
+            env.update(BLOCKLOOM_TEST_REVISE="1")
         if "VK_DRIVER_FILES" in os.environ:
             env["VK_DRIVER_FILES"] = os.environ["VK_DRIVER_FILES"]
         Path(env["ALSA_CONFIG_PATH"]).write_text("pcm.!default { type null }\n")
@@ -198,15 +200,69 @@ def exercise(app, bus, out, player, scale):
 
     def files():
         projects = Path(os.environ["BLOCKLOOM_DATA_DIR"]) / "blockloom/projects"
-        return set(projects.glob("Garden path*/.blockloom/layout.json"))
+        name = "Bell district" if os.environ.get("BLOCKLOOM_TEST_REVISE") else "Garden path"
+        return set(projects.glob(f"{name}*/.blockloom/layout.json"))
 
     def preview():
         press("Preview", True)
         see("Proposed project passed the layout checks")
 
+    def reopen_dialog():
+        key("ctrl+k")
+        see("Command palette")
+        key("r", "o", "o", "m", "space", "l", "a", "y", "o", "u", "t", "Return")
+        see("Check current project")
+
     see("Room layout")
     press("Room layout")
     see("Flowers needed")
+    if os.environ.get("BLOCKLOOM_TEST_REVISE"):
+        press("12-room district")
+        preview()
+        press("Create project", True)
+        see("All projects")
+        first, = wait(files, "Original district")
+        before = first.read_bytes()
+        reopen_dialog()
+        tab("Flowers needed")
+        key("ctrl+a", "3")
+        press("Preview", True)
+        see("Only 2 of 3 required flowers are reachable")
+        capture(out, bus, "01-trapped")
+        assert files() == {first} and first.read_bytes() == before
+        press("Rules")
+        tab("Flowers needed")
+        key("ctrl+a", "1")
+        preview()
+        see("Flowers needed will change from 2 to 1. This updates the objective and 4 blocks.")
+        see("Pick 1 flower to open the gates.")
+        see("Gate entry to hall checks for 1 flower")
+        see("Gate glade to hall checks for 1 flower")
+        capture(out, bus, "02-early")
+        press("Create copy", True)
+        wait(lambda: len(files()) == 2, "Published district")
+        copy, = files() - {first}
+        assert copy.parent.parent.name == "Bell district copy"
+        after = copy.read_bytes()
+        original = json.loads(before)["record"]
+        revised = json.loads(after)["record"]
+        assert original["ids"] == revised["ids"] and revised["resolved"]["required"] == 1
+        wait(lambda: any(n["name"] == "Blockloom" and n["focused"] for n in accessible(bus)),
+             "Return to project")
+        key("ctrl+z")
+        wait(lambda: json.loads(copy.read_text())["record"] == original, "Restore both conditions")
+        key("ctrl+y")
+        wait(lambda: copy.read_bytes() == after, "Reapply both conditions")
+        assert first.read_bytes() == before
+        reopen_dialog()
+        press("Check current project")
+        see("Current project passed the layout checks")
+        see("Winning route without optional rooms: entry to rose (pick flower 1) to entry to hall")
+        index = json.loads((first.parents[3] / "projects.json").read_text())
+        assert {Path(p["path"]) for p in index["projects"]} == {first.parents[1], copy.parents[1]}
+        assert not set(first.parents[2].glob(".layout-*"))
+        capture(out, bus, "03-rechecked")
+        return
     if os.environ.get("BLOCKLOOM_TEST_DETACHED"):
         preview()
         press("Create project", True)
@@ -245,10 +301,7 @@ def exercise(app, bus, out, player, scale):
         xdo("key", "--delay", 80, "ctrl+a", "2", "7")
         capture(out, bus, "01-pending")
         focus(window)
-        key("ctrl+k")
-        see("Command palette")
-        key("r", "o", "o", "m", "space", "l", "a", "y", "o", "u", "t", "Return")
-        see("Check current project")
+        reopen_dialog()
         wait(lambda: position() == 27, "Commit the detached field before review")
         focus(detached)
         xdo("key", "--delay", 80, "ctrl+a", "3", "4", "Return")
@@ -321,10 +374,7 @@ def exercise(app, bus, out, player, scale):
     assert record["spec"]["arrange"] and not record["resolved"]["arrange"]
     assert record["spec"]["intent"]["site"] == {"scale": 3, "minimum": 25}
 
-    key("ctrl+k")
-    see("Command palette")
-    key("r", "o", "o", "m", "space", "l", "a", "y", "o", "u", "t", "Return")
-    see("Check current project")
+    reopen_dialog()
     press("Check current project")
     see("Current project passed the layout checks")
     capture(out, bus, "05-checked")

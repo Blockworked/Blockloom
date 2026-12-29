@@ -107,6 +107,7 @@ fn create(backend: &Backend, dir: &Path) -> Value {
 
     let accepted = preview(backend, args);
     assert_eq!(accepted["destination"], json!(dir));
+    assert!(blockloom_core::library::list().is_empty());
     let mut modified = approve(&accepted);
     modified["name"] = json!("Substitute");
     assert!(backend.dispatch("layout_apply", modified).is_err());
@@ -119,6 +120,15 @@ fn create(backend: &Backend, dir: &Path) -> Value {
     assert_eq!(result["result"]["path"], json!(dir));
     assert_eq!(result["result"]["operation"], accepted["operation"]);
     refuse(backend, &accepted);
+    let published = blockloom_core::library::list();
+    assert_eq!(published.len(), 1);
+    assert!(published[0].available && published[0].path == dir);
+    assert!(
+        !fs::read_dir(dir.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| { entry.file_name().to_string_lossy().starts_with(".layout-") })
+    );
     assert!(checkout::validate(dir).is_empty());
     let actual = run(backend, "layout_analyze", json!({"expectedProject":dir}));
     assert_eq!(

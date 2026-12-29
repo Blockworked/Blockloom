@@ -389,6 +389,12 @@ opening gets a new ID for its extra wall. Review compares the original and
 candidate measurements and lists the position, source and membership
 changes. An incompatible override or potential reference blocks adoption.
 
+An explicit flower count change edits one original comparison in each
+gate, the player objective strand and the bell trigger, plus the label
+in the saved interface. The preview lists the original block IDs and both
+objectives. The source and target must each pass their own lowered program
+and reachability checks. No strand is regenerated.
+
 Creator intent is optional. Hard limits cover actor count, route length,
 the player target and control and text requirements. The native kit always
 supplies both controls and cues. A question with no accepted interpretation

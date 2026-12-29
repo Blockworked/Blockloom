@@ -104,7 +104,7 @@ impl Panel {
         let fields = row()
             .items_start()
             .child(self.fields.show(Name))
-            .when(fresh, |b| b.child(self.fields.show(Required)))
+            .child(self.fields.show(Required))
             .child(self.fields.show(Seed))
             .child(self.fields.show(Budget));
         let summary = format!(
@@ -151,7 +151,7 @@ impl Panel {
             "Leave off to keep your exact positions.".to_owned()
         } else {
             format!(
-                "{} required. Keeps connections, pickups and pinned openings.",
+                "Saved game needs {}. Keeps connections, pickups and pinned openings.",
                 count(s.required as usize, "flower")
             )
         };
@@ -214,9 +214,11 @@ impl Panel {
                             }
                         },
                         cx,
-                    )),
+                    ))
+                    .child(
+                        self.caption("Both kits include keyboard controls and text by default."),
+                    ),
             );
-            rows.push(self.caption("Both kits include keyboard controls and text cues. Select them to make them requirements."));
             if intent.site.is_some() {
                 rows.push(row().child(self.fields.show(Scale)).child(self.fields.show(Minimum))
                     .child(self.caption("Use a scale of 1 to 32 rooms. Keep every room at or above a level of 0 to 100.")));
@@ -521,6 +523,24 @@ impl Panel {
                 "Create and open a new local project in {path}"
             )));
         }
+        if let Some(rule) = &report.requirement {
+            let summary = format!(
+                "Flowers needed will change from {} to {}. This updates the objective and {}.",
+                rule.from,
+                rule.to,
+                count(rule.blocks.len(), "block")
+            );
+            rows.push(
+                div().child(
+                    title(summary.clone())
+                        .id("requirement-change")
+                        .role(Role::Status)
+                        .aria_label(summary)
+                        .text_color(self.kit.c("warning")),
+                ),
+            );
+            rows.push(line(format!("New objective: {}", rule.new_goal)));
+        }
         let compare = self.previous.as_ref().map(|r| &r.spec).or_else(|| {
             review.request.as_ref()?;
             self.rooms.as_ref()?.before.as_ref()
@@ -698,6 +718,24 @@ impl Panel {
                         })),
                 ),
             );
+            if let Some(rule) = &report.requirement {
+                rows.push(self.section("Changed flower checks"));
+                rows.push(self.caption(format!("Replaces the objective: {}", rule.old_goal)));
+                for (actor, block) in &rule.blocks {
+                    let mut message = format!(
+                        "{actor} checks for {} instead of {}.",
+                        count(rule.to as usize, "flower"),
+                        rule.from
+                    );
+                    if self.show_ids {
+                        message.push_str(&format!(
+                            "    Actor {}    Block {block}",
+                            report.actor_ids[actor]
+                        ));
+                    }
+                    rows.push(line(message));
+                }
+            }
             if self.show_ids && !report.retired.is_empty() {
                 rows.push(self.section("Removed from the copy"));
                 for (label, id) in &report.retired {

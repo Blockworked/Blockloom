@@ -68,6 +68,9 @@ or search for **Room layout** in the command palette. **Check current
 project** checks the saved scene. To regenerate, change the rules, styles
 or pins and choose **Preview**, then **Create copy**. The original project
 stays in place. The copy keeps room identities, connections and game roles.
+Change **Flowers needed** to revise the objective and the original player,
+gate and bell blocks. Review lists the affected actors. **Show actor IDs**
+also reveals the block IDs. A hand-edited condition stops the copy.
 Turn on **Arrange unpinned rooms** to try new positions. Review lists
 moved actors and any wall pieces that would leave the copy. To change
 a pinned room, first make a copy with that pin turned off. If an edit
@@ -82,6 +85,8 @@ rendered objective. This needs NumPy, Tesseract and Mesa software Vulkan.
 In a separate run set `BLOCKLOOM_TEST_DETACHED=1` to edit the spawn in a
 detached Inspector and check that review commits the pending field, blocks
 further edits, explains the invalid spawn and leaves the edit undoable.
+Set `BLOCKLOOM_TEST_REVISE=1` for a separate run that changes the district
+requirement, undoes and redoes the copy and checks its shorter route.
 
 The player test uses NumPy and the same private display. Run it on a
 trusted Linux build from the [garden demo](../docs/room-layouts.md).

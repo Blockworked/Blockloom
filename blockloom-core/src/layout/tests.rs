@@ -460,6 +460,61 @@ fn rearranging_retains_pins_edited_floors_and_program_ids() {
 }
 
 #[test]
+fn revise_both_locks_in_place_on_a_copy_without_resetting_the_canvas() {
+    let dir = tempdir().unwrap();
+    let first = preview(&blank(), dir.path(), &Spec::district(), None).unwrap();
+    let mut source = publish(&first, dir.path());
+    let ids = &first.record.ids;
+    let gate = source.actor_mut(&ids["gate/entry/hall"]).unwrap();
+    gate.name = "Hand-painted entrance".into();
+    let strand = gate.graph.strands_mut().next().unwrap();
+    strand.x = 193;
+    strand.y = 481;
+    let wait = strand.instructions[1].id.clone();
+    let original = source.clone();
+    let mut request = first.record.spec.clone();
+    request.revision += 1;
+    request.required = 3;
+    let issue = preview(&source, dir.path(), &request, Some(&first.record)).unwrap_err();
+    assert_eq!(issue.status, Status::Impossible);
+    assert!(issue.message.contains("mint"));
+
+    request.required = 1;
+    let easier = preview(&source, dir.path(), &request, Some(&first.record)).unwrap();
+    let rule = easier.report.requirement.as_ref().unwrap();
+    assert_eq!((rule.from, rule.to), (2, 1));
+    assert_eq!(rule.old_goal, "Pick 2 flowers to open the gates.");
+    assert_eq!(rule.new_goal, "Pick 1 flower to open the gates.");
+    assert_eq!(rule.blocks.len(), 4);
+    assert_eq!(rule.blocks["Hand-painted entrance"], wait);
+    assert_eq!(easier.report.changed.len(), 4);
+    assert_eq!(
+        easier.report.route,
+        ["entry", "rose", "entry", "hall", "bell"]
+    );
+    assert_eq!(ids, &easier.record.ids);
+    assert!(easier.report.added.is_empty() && easier.report.retired.is_empty());
+    assert_eq!(source, original);
+    let reopened = publish(&easier, dir.path());
+    assert!(verify(&reopened, dir.path(), &first.record).is_err());
+    let mut undo = easier.record.spec.clone();
+    undo.required = 2;
+    undo.revision += 1;
+    let old = preview(&reopened, dir.path(), &undo, Some(&easier.record)).unwrap();
+    assert_eq!(old.project, original);
+
+    let gate = source.actor_mut(&ids["gate/glade/hall"]).unwrap();
+    gate.graph.strands_mut().next().unwrap().instructions[1].kind =
+        crate::blocks::InstructionKind::WaitUntil {
+            condition: crate::value::Value::number(1.),
+        };
+    let edit = source.clone();
+    let issue = preview(&source, dir.path(), &request, Some(&first.record)).unwrap_err();
+    assert_eq!(issue.status, Status::Unknown);
+    assert_eq!(source, edit);
+}
+
+#[test]
 fn regeneration_never_replaces_handwritten_directions() {
     let dir = tempdir().unwrap();
     let first = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();

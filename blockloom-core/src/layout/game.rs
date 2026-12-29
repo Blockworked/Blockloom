@@ -2,6 +2,7 @@
 //! The checker reads the instructions lowered for the VM and native compiler.
 
 pub(super) mod directions;
+pub(super) mod requirement;
 
 use super::{Ids, Issue, Link, OPENING, SIZE, Spec, WALL};
 use crate::blocks::{Instruction, InstructionKind as K, Strand, VariableDef};

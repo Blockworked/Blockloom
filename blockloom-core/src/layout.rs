@@ -125,6 +125,17 @@ pub struct Movement {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RequirementChange {
+    pub from: u8,
+    pub to: u8,
+    pub old_goal: String,
+    pub new_goal: String,
+    /// Actor name to the original condition's block ID.
+    pub blocks: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
     pub verifier: String,
     pub request_digest: String,
@@ -146,6 +157,7 @@ pub struct Report {
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub edits: Vec<Change>,
+    pub requirement: Option<RequirementChange>,
     pub moved: Vec<Movement>,
     pub retired: Ids,
     pub retained: Vec<String>,
@@ -551,8 +563,10 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
     let verifier = "baked-2d-native-v1";
     let plan_bytes = serde_json::to_vec(&(verifier, &actual, &traversal, &proof.witness))
         .map_err(|e| Issue::unknown("Plan", e))?;
-    let json = serde_json::to_value((verifier, record, project, &traversal))
+    let mut json = serde_json::to_value((verifier, record, project, &traversal))
         .map_err(|e| Issue::unknown("Snapshot", e))?;
+    // Desktop builds can enable serde_json's preserve_order through other crates.
+    json.sort_all_objects();
     let actor_ids: Ids = project
         .actors
         .iter()
@@ -594,6 +608,7 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         added: vec![],
         changed: vec![],
         edits: vec![],
+        requirement: None,
         moved: vec![],
         retired: Ids::new(),
         retained: project.actors.iter().map(|a| a.name.clone()).collect(),
@@ -669,7 +684,6 @@ fn prepare(
             || request.start != prior.start
             || request.exit != prior.exit
             || request.pickups != prior.pickups
-            || request.required != prior.required
         {
             return Err(Issue::invalid(
                 "Regeneration",
@@ -758,7 +772,15 @@ pub fn preview_cancellable(
     let mut files = Files::new();
     let mut next = project.clone();
     kit::place(&mut next, &mut record, &mut files, base)?;
-    if base.is_none() {
+    let mut requirement = None;
+    if let Some(previous) = base {
+        requirement = game::requirement::update(
+            &mut next,
+            &record.ids,
+            &previous.resolved,
+            &record.resolved,
+        )?;
+    } else {
         let actors = next.actors.len() + game::actor_count(&record.resolved);
         game::install(&record.resolved, &mut next, &mut record.ids)?;
         if next.actors.len() != actors {
@@ -786,6 +808,7 @@ pub fn preview_cancellable(
         }
     }
     report.optimal = Some(optimal);
+    report.requirement = requirement;
     report.previous_traversal = previous_traversal;
     report.retained.clear();
     let gates: BTreeSet<_> = record

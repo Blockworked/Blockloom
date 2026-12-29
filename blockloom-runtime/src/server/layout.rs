@@ -502,6 +502,27 @@ fn changing_only_the_collision_geometry_breaks_the_route() {
     play.check(Vec2::new(0., 130.), 0., 0.);
 }
 
+fn match_files(root: &Path, inventory: &serde_json::Value) {
+    use sha2::{Digest, Sha256};
+    let files = inventory.as_object().unwrap();
+    assert!(!files.is_empty());
+    for (name, expected) in files {
+        assert!(
+            Path::new(name)
+                .components()
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
+        );
+        let mut file = std::fs::File::open(root.join(name)).unwrap();
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).unwrap();
+        assert_eq!(
+            expected.as_str().unwrap(),
+            format!("{:x}", hash.finalize()),
+            "stale {name}"
+        );
+    }
+}
+
 /// Exercise a freshly saved demo and its trusted native build, including shipped logic.
 #[test]
 #[ignore = "requires BLOCKLOOM_LAYOUT_PROJECT, BLOCKLOOM_LAYOUT_BUILD and isolated BLOCKLOOM_DATA_DIR"]
@@ -519,8 +540,24 @@ fn reopened_garden_matches_the_built_game() {
     let record: Record = serde_json::from_value(envelope["record"].clone()).unwrap();
     let revision = sync::read_revision(&source);
     let report = layout::verify(&project, &source, &record).unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(source.parent().unwrap().join("receipt.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        receipt["analysis"]["digest"], report.digest,
+        "source snapshot changed"
+    );
+    assert_eq!(receipt["analysis"], serde_json::to_value(&report).unwrap());
+    match_files(&source, &receipt["files"]);
+    match_files(&build, &receipt["shipped"]);
     let path = crate::player::locate_pack(&build).unwrap();
     let game = path.parent().unwrap();
+    assert_eq!(path, build.join("game/game.pack"));
+    assert_eq!(
+        receipt["build"]["compiled"],
+        crate::logic::LoadedLogic::is_built(game)
+    );
     let pack = GamePack::read(&path).unwrap();
     assert!(pack.plugins.is_empty());
     assert_eq!(pack.engine, env!("CARGO_PKG_VERSION"));
@@ -542,6 +579,27 @@ fn reopened_garden_matches_the_built_game() {
     };
     replay(&project, &record, None);
     replay(&pack.project, &record, Some(game));
+    if let Some(revised) = std::env::var_os("BLOCKLOOM_LAYOUT_REVISED") {
+        let dir = PathBuf::from(revised);
+        let copy = read_project_dir(&dir).unwrap();
+        let recipe = dir.join(".blockloom/layout.json");
+        let before = std::fs::read(&recipe).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        let easier: Record = serde_json::from_value(data["record"].clone()).unwrap();
+        assert_eq!(data["project"], copy.id);
+        assert_ne!(copy.id, project.id);
+        assert_eq!(easier.scene, record.scene);
+        assert_eq!(easier.ids, record.ids);
+        assert_eq!(easier.spec.revision, record.spec.revision + 1);
+        assert_eq!((record.spec.required, easier.spec.required), (2, 1));
+        let report = layout::verify(&copy, &dir, &easier).unwrap();
+        assert_eq!(receipt["revised"]["review"]["digest"], report.digest);
+        match_files(&dir, &receipt["revised"]["files"]);
+        eprintln!("revised digest={}", report.digest);
+        district::early(&copy, &easier);
+        assert_eq!(copy, read_project_dir(&dir).unwrap());
+        assert_eq!(before, std::fs::read(recipe).unwrap());
+    }
     if let Some(west) = std::env::var_os("BLOCKLOOM_LAYOUT_MOVED") {
         let west = PathBuf::from(west);
         let copy = read_project_dir(&west).unwrap();
@@ -562,6 +620,8 @@ fn reopened_garden_matches_the_built_game() {
             assert_eq!(moved.ids[role], record.ids[role]);
         }
         let report = layout::verify(&copy, &west, &moved).unwrap();
+        assert_eq!(receipt["rearrangement"]["review"]["digest"], report.digest);
+        match_files(&west, &receipt["rearrangement"]["files"]);
         eprintln!("west digest={}", report.digest);
         exercise_orchard(&copy, &moved, None, WEST);
         assert!(copy == read_project_dir(&west).unwrap());
@@ -571,4 +631,6 @@ fn reopened_garden_matches_the_built_game() {
     assert_eq!(revision, sync::read_revision(&source));
     assert!(bytes == std::fs::read(&sidecar).unwrap());
     assert!(pack == GamePack::read(&path).unwrap());
+    match_files(&source, &receipt["files"]);
+    match_files(&build, &receipt["shipped"]);
 }

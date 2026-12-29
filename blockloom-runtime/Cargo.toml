@@ -192,6 +192,7 @@ embedder = []
 
 [dev-dependencies]
 naga.workspace = true
+sha2.workspace = true
 wat.workspace = true
 blockloom-voxel = { path = "../plugins/voxel" }
 

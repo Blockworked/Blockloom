@@ -107,6 +107,41 @@ def move_orchard(call, apply, current):
     return dict(project=str(project), files=inventory(project), review=preview["report"])
 
 
+def revise_district(call, apply, district, source):
+    call("open-project", path=str(district))
+    state = call("layout-status")
+    spec = state["spec"]
+
+    def proposal(required):
+        spec["required"] = required
+        return call("layout-preview", name="Early gates", spec=spec,
+                    expectedRevision=state["revision"], sourceFingerprint=state["sourceFingerprint"])
+
+    impossible = proposal(3)
+    check(not impossible["token"] and "mint" in impossible["issue"]["message"], "third flower available")
+    check(not (district.parent / "Early gates").exists(), "rejected rule created a copy")
+    preview = proposal(1)
+    rule = preview["report"]["requirement"]
+    check(rule["from"] == 2 and rule["to"] == 1 and len(rule["blocks"]) == 4, "incomplete game edit")
+    project = apply(preview)
+    accepted = inventory(project)
+    check(record(project)["ids"] == record(district)["ids"], "rule change lost actor identity")
+    call("undo")
+    check(record(project)["resolved"]["required"] == 2, "rule undo left a new recipe")
+    check(not call("layout-analyze")["issue"], "rule undo left inconsistent blocks")
+    call("redo")
+    call("save-project")
+    call("close-project")
+    call("open-project", path=str(project))
+    analysis = call("layout-analyze")["report"]
+    check(analysis["route"] == ["entry", "rose", "entry", "hall", "bell"], "shortcut failed")
+    check(analysis["digest"] == preview["report"]["digest"], "rule change did not survive reopening")
+    check(call("validate-project")["valid"], "revised district failed validation")
+    call("close-project")
+    check(inventory(project) == accepted and inventory(district) == source, "rule edit changed other files")
+    return dict(project=str(project), files=accepted, review=preview["report"], refusal=impossible["issue"])
+
+
 def check_gate_edit(call, project, gate):
     path = next((project / "assets/scenes").glob("*.blockscene"))
     before = inventory(project)
@@ -177,6 +212,7 @@ def run(shell, folder, compiled, fixed, district):
             first_review=proposal["report"], editable=str(editable), project_archive=sha(editable),
             files=source, **native_export(call, project, source, folder, compiled),
         )
+        receipt["revised"] = revise_district(call, apply, project, source)
         (folder / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         print(project)
         print(receipt["build"]["binary"])

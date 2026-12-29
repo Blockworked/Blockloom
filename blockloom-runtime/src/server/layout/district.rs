@@ -69,6 +69,10 @@ fn district() -> layout::Candidate {
 impl Replay<'_> {
     // Only the integrated server writes the body. Observe every acknowledged input.
     fn walk(&mut self, key: &str, ticks: u64) -> BTreeSet<String> {
+        self.walk_with_locks(key, ticks, 2)
+    }
+
+    fn walk_with_locks(&mut self, key: &str, ticks: u64, required: u8) -> BTreeSet<String> {
         let action = self
             .engine()
             .project
@@ -149,7 +153,7 @@ impl Replay<'_> {
             for (n, (_, id)) in FLOWERS.iter().enumerate() {
                 assert_eq!(engine.entities.contains_key(&ids[*id]), n as f64 >= flowers);
             }
-            if flowers < 2. {
+            if flowers < f64::from(required) {
                 assert!(
                     GATES
                         .iter()
@@ -158,7 +162,7 @@ impl Replay<'_> {
             }
             if finished != self.finished {
                 assert_eq!((self.finished, finished), (0., 1.));
-                assert!(flowers >= 2. && next.distance(center("bell")) < 40.);
+                assert!(flowers >= f64::from(required) && next.distance(center("bell")) < 40.);
             }
             self.position = next;
             self.flowers = flowers;
@@ -168,6 +172,10 @@ impl Replay<'_> {
     }
 
     fn visit(&mut self, room: &str, flowers: u8, finished: bool) {
+        self.visit_with_locks(room, flowers, finished, 2);
+    }
+
+    fn visit_with_locks(&mut self, room: &str, flowers: u8, finished: bool, required: u8) {
         let target = center(room);
         let delta = target - self.position;
         let (key, distance) = if delta.x.abs() > delta.y.abs() {
@@ -176,7 +184,7 @@ impl Replay<'_> {
             (if delta.y < 0. { "s" } else { "w" }, delta.y.abs())
         };
         assert!((distance - 320.).abs() < 8.);
-        self.walk(key, (distance / 4.).round() as u64);
+        self.walk_with_locks(key, (distance / 4.).round() as u64, required);
         assert!(
             self.position.distance(target) < 8.,
             "{room}: {:?}",
@@ -187,7 +195,7 @@ impl Replay<'_> {
             (flowers as f64, finished)
         );
         for gate in GATES {
-            self.check_gate(gate, flowers < 2);
+            self.check_gate(gate, flowers < required);
         }
         let ui = self.server.app.world().resource::<UiManager>();
         assert_eq!(
@@ -253,6 +261,49 @@ pub(super) fn circuit(project: &Project, record: &Record, game: Option<&Path>) {
         .flat_map(|(a, b)| [(a, b), (b, a)])
         .collect::<BTreeSet<_>>();
     assert_eq!(traversed, expected);
+}
+
+#[test]
+fn a_lower_flower_requirement_changes_both_doors_and_the_bell() {
+    let original = district();
+    let dir = std::env::temp_dir().join(format!("district-{}", sync::new_session()));
+    let mut index = blockloom_core::resources::ResourceIndex::default();
+    for (path, source) in &original.record.sources {
+        index.entry(path).id.clone_from(&source.id);
+    }
+    std::fs::create_dir(&dir).unwrap();
+    for (path, bytes) in &original.files {
+        blockloom_core::files::write_atomic(&dir.join(path), bytes).unwrap();
+    }
+    index.save(&dir).unwrap();
+    let mut request = original.record.spec.clone();
+    request.revision += 1;
+    request.required = 1;
+    let revised =
+        layout::preview(&original.project, &dir, &request, Some(&original.record)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(revised.record.ids, original.record.ids);
+    early(&revised.project, &revised.record);
+}
+
+pub(super) fn early(project: &Project, record: &Record) {
+    let mut play = Replay::start(project, record, None);
+    assert!(
+        play.walk_with_locks("d", 55, 1)
+            .contains(&record.ids[GATES[0]])
+    );
+    let goal = |p: &Replay<'_>| {
+        let ui = p.server.app.world().resource::<UiManager>();
+        crate::ui::text_of(ui.get("goal").unwrap()).to_owned()
+    };
+    assert_eq!(goal(&play), "Pick 1 flower to open the gates.");
+    play.walk_with_locks("a", 33, 1);
+    for room in ["rose", "entry", "patio", "glade", "hall", "entry", "hall"] {
+        play.visit_with_locks(room, 1, false, 1);
+        assert_eq!(goal(&play), "Gates open. Reach the bell.");
+    }
+    play.visit_with_locks("bell", 1, true, 1);
+    assert_eq!(goal(&play), "You rang the bell!");
 }
 
 #[test]

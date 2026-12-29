@@ -56,6 +56,13 @@ the orchard. The entrance and bell room stay pinned. Before creating
 the copy, check which wall pieces will leave it and which actors will
 move. An edited wall that a new opening would replace stops the preview.
 
+For a gameplay edit, open the saved district and change **Flowers needed**
+from 2 to 1. Review shows the new objective and the four conditions that
+will change on the player, both gates and the bell. Create the copy and
+walk west to rose, then east through the entrance and hall to the bell.
+Both gates now open after the first flower. The original district still
+needs two.
+
 ## What a review covers
 
 The checker works on one local scene with 2 to 24 rooms on a square grid
@@ -132,8 +139,10 @@ identities and the operation that created the copy. Keep it with your
 private working folder for regeneration. Project import gives a copy a
 fresh identity and drops the recipe. Native game builds do not need it.
 
-Regeneration keeps cells by default and always keeps connections, pickup
-roles and thresholds. Rearranging moves the actors and repositions the
+Regeneration keeps cells by default and always keeps connections and pickup
+roles. An explicit change to the required count updates the original
+comparisons and text. It preserves block identities and canvas positions.
+Rearranging moves the actors and repositions the
 gates. A pin fixes the room's position, style and the direction and lock
 of every opening. Each surviving member keeps its ID, name and supported appearance
 override. If a passage changes direction, a side that closes may lose its
@@ -183,6 +192,8 @@ undoes that change. It checks the rename and visual override, actor
 identities, the verified route and the packaged assets. The district run
 uses the [manual contract](../blockloom-core/src/layout/district.json)
 and checks a gate bypass and a resource shortage before building it.
+It makes **Early gates** as a separate one-flower copy and checks the
+revised rules after undo, redo and reopening.
 Both runs compare unpacked and zipped files. The optional `--compiled`
 requires native block compilation. Omit it to test the stock VM. Use an
 empty data directory and a trusted local build for the next test, since
@@ -200,7 +211,9 @@ unset BLOCKLOOM_LAYOUT_MOVED
 The garden test walks around the flower before collecting it. Setting
 `BLOCKLOOM_LAYOUT_MOVED` also tests the rearranged source copy. Leave
 that variable unset when repeating with the district's receipt to check
-every directed crossing in the two-gate circuit.
+every directed crossing in the two-gate circuit. Set
+`BLOCKLOOM_LAYOUT_REVISED="/tmp/my-new-district/Early gates"` for that
+run to test both revised locks and the bell after one pickup.
 
 Run the [desktop keyboard smoke](../blockloom-gpui/README.md#room-layout)
 separately to check the editor on Linux. Compare complete fixed and

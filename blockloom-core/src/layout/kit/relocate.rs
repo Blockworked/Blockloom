@@ -236,6 +236,15 @@ pub(in crate::layout) fn delta(
             resized,
         });
     }
+    if let Some(change) = &report.requirement
+        && let Some(block) = change.blocks.get(&before.name)
+        && game::requirement::update_block(&mut allowed, change.from, change.to)? != *block
+    {
+        return Err(Issue::invalid(
+            &before.name,
+            "Block identity changed: restore the original flower rule",
+        ));
+    }
     if !crate::change::same_actor(&allowed, after) {
         report.edits.push(super::delta(&allowed, after)?);
     }
@@ -273,6 +282,7 @@ pub(in crate::layout) fn verify_ownership(
     }
     let mut restored = after.clone();
     game::directions::update_signs(&mut restored, &proposed.resolved, &saved.resolved)?;
+    game::requirement::update_goal(&mut restored, &proposed.resolved, &saved.resolved)?;
     restored.actors.clone_from(&before.actors);
     if &restored != before
         || saved
