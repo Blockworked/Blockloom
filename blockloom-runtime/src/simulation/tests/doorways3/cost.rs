@@ -303,6 +303,21 @@ fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
 }
 
 // Keep this fixture portable to the preceding runtime for before/after measurements.
+#[derive(Resource, Default)]
+struct Interval {
+    start: Option<Instant>,
+    sample: Option<f64>,
+}
+
+fn start_step(mut interval: ResMut<Interval>) {
+    assert!(interval.start.replace(Instant::now()).is_none());
+}
+
+fn end_step(mut interval: ResMut<Interval>) {
+    let cost = interval.start.take().unwrap().elapsed().as_secs_f64() * 1e6;
+    assert!(interval.sample.replace(cost).is_none());
+}
+
 #[test]
 #[ignore = "measure per-step latency on both builds with the same native driver"]
 fn compare_ordinary_and_legacy_contact_latency() {
@@ -319,26 +334,45 @@ fn compare_ordinary_and_legacy_contact_latency() {
                 ));
             }
             add_boxes(&mut p, count);
-            backend(p, &["cube".into()])
+            let mut app = run(p);
+            let owner = id(&app, "cube");
+            app.world_mut()
+                .entity_mut(owner)
+                .insert(rp::Sleeping::disabled());
+            // Include the real dispatch, synchronization and solver in both builds.
+            app.init_resource::<Interval>().add_systems(
+                FixedUpdate,
+                (
+                    start_step
+                        .after(crate::world::SimulationSet)
+                        .before(crate::doorways3::sync),
+                    end_step.after(rp::PhysicsSet::Writeback),
+                ),
+            );
+            app
         });
+        let mut whole = [Vec::with_capacity(1024), Vec::with_capacity(1024)];
         let mut samples = [Vec::with_capacity(1024), Vec::with_capacity(1024)];
         for tick in 0..1088 {
             for i in 0..2 {
                 let lane = (i + tick) % 2;
-                let (app, schedule) = &mut scenes[lane];
-                let world = app.world_mut();
+                let app = &mut scenes[lane];
                 let start = Instant::now();
-                schedule.run(world);
-                world.non_send_mut::<Engine>().contacts.deliver(u64::MAX);
-                let cost = start.elapsed().as_secs_f64() * 1e6;
+                app.update();
+                let full = start.elapsed().as_secs_f64() * 1e6;
+                let cost = app
+                    .world_mut()
+                    .resource_mut::<Interval>()
+                    .sample
+                    .take()
+                    .unwrap();
                 if tick >= 64 {
                     samples[lane].push(cost);
+                    whole[lane].push(full);
                 }
             }
         }
-        for (lane, (app, _)) in scenes.iter().enumerate() {
-            let values = &mut samples[lane];
-            values.sort_by(f64::total_cmp);
+        for (lane, app) in scenes.iter().enumerate() {
             let contacts = &app.world().non_send::<Engine>().contacts;
             assert!(contacts.is_touching("cube", "local"));
             assert_eq!(contacts.is_touching("cube", "remote"), lane == 1);
@@ -349,10 +383,16 @@ fn compare_ordinary_and_legacy_contact_latency() {
                     .sleeping
             );
             let label = ["ordinary", "legacy"][lane];
-            eprintln!(
-                "{label}, {count} distant boxes, 1024 physics steps in us, p50 {:.2} p95 {:.2} p99 {:.2} peak {:.2}",
-                values[511], values[972], values[1013], values[1023]
-            );
+            for (kind, values) in [
+                ("physics steps", &mut samples[lane]),
+                ("whole ticks", &mut whole[lane]),
+            ] {
+                values.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{label}, {count} distant boxes, 1024 {kind} in us, p50 {:.2} p95 {:.2} p99 {:.2} peak {:.2}",
+                    values[511], values[972], values[1013], values[1023]
+                );
+            }
         }
     }
 }
