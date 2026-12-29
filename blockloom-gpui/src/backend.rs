@@ -8,6 +8,7 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
+    Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
     Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
@@ -185,6 +186,7 @@ pub fn start(
         let (observed, observations) = mpsc::channel();
         let (transferred, transfers) = mpsc::channel();
         let (published, publications) = mpsc::channel();
+        let mut previews: Option<Result<crate::layout::worker::Worker, String>> = None;
         let mut messages = Vec::new();
         match backend
             .frontend_state()
@@ -302,6 +304,56 @@ pub fn start(
                                 crate::scene_tools::dispatch(&backend, name, args),
                             )
                         });
+                    }
+                }
+                Ok(("layout_cancel", mut args)) => {
+                    if let Some(id) = args
+                        .as_object_mut()
+                        .and_then(|m| m.remove("_layout"))
+                        .and_then(|v| v.as_u64())
+                        && let Some(Ok(worker)) = &previews
+                    {
+                        worker.cancel(id);
+                    }
+                    let _ = backend.dispatch("layout_cancel", args);
+                }
+                Ok((
+                    cmd @ ("layout_status" | "layout_analyze" | "layout_preview" | "layout_apply"),
+                    mut args,
+                )) => {
+                    if let Some(id) = args
+                        .as_object_mut()
+                        .and_then(|m| m.remove("_layout"))
+                        .and_then(|value| value.as_u64())
+                    {
+                        if cmd == "layout_preview" {
+                            let worker = previews.get_or_insert_with(|| {
+                                crate::layout::worker::Worker::start(
+                                    backend.clone(),
+                                    published.clone(),
+                                )
+                            });
+                            if let Err(error) = worker
+                                .as_ref()
+                                .map_err(Clone::clone)
+                                .and_then(|w| w.submit(id, args))
+                            {
+                                panel = Some(PanelReply::Layout(id, Err(error)));
+                            }
+                            continue;
+                        }
+                        let ready = if cmd == "layout_status" {
+                            backend.finish_layout_edits(
+                                args["expectedProject"].as_str().unwrap_or_default(),
+                            )
+                        } else {
+                            Ok(())
+                        };
+                        let result = ready.and_then(|()| backend.dispatch(cmd, args));
+                        if cmd == "layout_apply" && result.is_ok() {
+                            copied = None;
+                        }
+                        panel = Some(PanelReply::Layout(id, result));
                     }
                 }
                 Ok(("_gpui_interface", args)) => {
@@ -437,6 +489,7 @@ pub fn start(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
+        drop(previews);
         if let Err(error) = backend.dispatch("close_project", json!({})) {
             eprintln!("{error}");
         }

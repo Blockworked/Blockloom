@@ -26,6 +26,7 @@ mod edits;
 use blockloom_gpui::{frame, loom_auth, loom_publish};
 mod game;
 mod graph_canvas;
+mod layout;
 mod library;
 mod mcp_ui;
 mod multiplayer;
@@ -200,6 +201,7 @@ impl Editor {
                         }
                         if refresh && let Some(dialog) = &this.modal {
                             dialog.sync_multiplayer(&this.state, cx);
+                            dialog.sync_layout(&this.state, cx);
                         }
                         if this.pending_invite {
                             if let Some(invite) = this.state["coedit"]["invite"].as_str() {
@@ -233,6 +235,10 @@ impl Editor {
                             this.sync_living_run(cx);
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::Layout(id, result)) => {
+                                let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
+                                layout::receive(form, &this.commands, id, result, cx);
+                            }
                             Some(backend::PanelReply::Loom(token, result)) => {
                                 if let Some(modal) = &this.modal {
                                     modal.loom_reply(token, result, cx);
@@ -1190,7 +1196,7 @@ impl Render for Editor {
             .relative()
             .text_color(self.kit.c("text"));
         if let Some(modal) = &self.modal {
-            modal.fit_designer(window, cx);
+            modal.fit_content(window, cx);
             let margin = frame::inset(window);
             if modal.view.read(cx).dim_margin != margin {
                 modal.view.update(cx, |view, cx| {

@@ -194,6 +194,7 @@ impl Editor {
                     "editor.terrain",
                     "editor.lighting",
                     "editor.simulation",
+                    "editor.roomLayout",
                 ]);
                 group(&["editor.plugins", "editor.ai"]);
                 group(&["editor.blockRun", "run_tests", "close_runtime"]);

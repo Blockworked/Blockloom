@@ -85,6 +85,7 @@ pub(super) const ACTIONS: &[Action] = &[
         "Project",
         "workflow",
     ),
+    action("editor.roomLayout", "Room layout", "Tools", "layout-grid"),
     action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action(
@@ -143,7 +144,7 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         }
         "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
         | "editor.scripts" | "editor.lighting" | "editor.newImage" | "editor.newModel"
-        | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation"
+        | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation" | "editor.roomLayout"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
@@ -223,6 +224,7 @@ impl Editor {
             "editor.blocks" => self.toggle_blocks(window, cx),
             "editor.resetLayout" => self.reset_layout(window, cx),
             "editor.swapSidebars" => self.swap_sidebars(cx),
+            "editor.roomLayout" => self.open_layout(window, cx),
             "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),
             "editor.scripts" => self.open_scripts(window, cx),
@@ -353,6 +355,7 @@ impl Action {
             "editor.blocks" => "palette",
             "editor.blockRun" => "debug highlight waiting failed errors",
             "editor.assets" => "files images models textures sounds",
+            "editor.roomLayout" => "modular dungeon generate garden intent constraints preview",
             "editor.ai" => "mcp server",
             "editor.resetLayout" => "restore workspace windows panels",
             "editor.material" => "shader graph textures",
@@ -789,6 +792,12 @@ mod tests {
         assert_eq!(ids("mesh", false), ["editor.newModel"]);
         assert_eq!(ids("build model", false), ["editor.newModel"]);
         assert_eq!(ids("mcp", false), ["editor.ai"]);
+        assert_eq!(ids("generate dungeon", false), ["editor.roomLayout"]);
+        assert!(!enabled(
+            "editor.roomLayout",
+            &json!({"paused":true}),
+            false
+        ));
         assert_eq!(ids("properties", false), ["editor.inspector"]);
         assert_eq!(ids("restore workspace", false), ["editor.resetLayout"]);
         assert_eq!(ids("actor tree", false), ["editor.actors"]);

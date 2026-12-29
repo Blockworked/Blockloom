@@ -96,7 +96,7 @@ pub(super) struct Detached {
     kit: Rc<Kit>,
     focus: FocusHandle,
     view: Option<AnyView>,
-    checkout_blocked: bool,
+    block_message: Option<&'static str>,
     main_window: WindowHandle<Editor>,
     dock_requested: bool,
 }
@@ -115,7 +115,7 @@ impl Render for Detached {
             .text_color(kit.c("text"))
             .font_family(FONT_FAMILY)
             .track_focus(&self.focus)
-            .when(self.checkout_blocked, |d| {
+            .when(self.block_message.is_some(), |d| {
                 d.capture_key_down(|_, _, cx| cx.stop_propagation())
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -167,10 +167,10 @@ impl Render for Detached {
                     .overflow_hidden()
                     .children(self.view.clone()),
             )
-            .when(self.checkout_blocked, |d| {
+            .when_some(self.block_message, |d, message| {
                 d.child(
                     div()
-                        .id("detached-git-checkout")
+                        .id("detached-project-busy")
                         .absolute()
                         .top_0()
                         .left_0()
@@ -180,7 +180,7 @@ impl Render for Detached {
                         .items_center()
                         .justify_center()
                         .bg(kit.c("panel").opacity(0.8))
-                        .child("Checking and loading the project…"),
+                        .child(message),
                 )
             })
     }
@@ -195,6 +195,21 @@ enum LeafMenuAction {
 }
 
 impl Editor {
+    fn detached_block_message(&self) -> Option<&'static str> {
+        if self.checkout_pending.is_some() {
+            Some("Checking and loading the project…")
+        } else if self
+            .modal
+            .as_ref()
+            .and_then(crate::dialogs::Modal::layout)
+            .is_some()
+        {
+            Some("Finish the room layout in the main window.")
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn panel_available(&self, panel: &PanelId) -> bool {
         match panel {
             PanelId::Plugin { key } => key.title(&self.state).is_some(),
@@ -632,7 +647,7 @@ impl Editor {
         let target = panel.clone();
         let ticket = request.clone();
         let kit = self.kit.clone();
-        let checkout_blocked = self.checkout_pending.is_some();
+        let block_message = self.detached_block_message();
         let window_title = title.clone();
         let task = cx.open_window(options, move |window, cx| {
             let handle = window.window_handle().downcast::<Detached>().unwrap();
@@ -671,7 +686,7 @@ impl Editor {
                     kit: kit.clone(),
                     focus: cx.focus_handle(),
                     view: Some(view.clone()),
-                    checkout_blocked,
+                    block_message,
                     main_window: main,
                     dock_requested: false,
                 }
@@ -755,7 +770,7 @@ impl Editor {
 
     pub(crate) fn sync_detached_windows(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<PanelId> = self.workspace.dock.windows.keys().cloned().collect();
-        let blocked = self.checkout_pending.is_some();
+        let blocked = self.detached_block_message();
         for panel in keys {
             let view = self.panel_view(&panel);
             let title = panel.title(&self.state).map(str::to_owned);
@@ -774,10 +789,10 @@ impl Editor {
                 let (needs_update, view_replaced, newly_blocked) = {
                     let d = detached.read(cx);
                     let view_replaced = d.view.as_ref() != Some(&view);
-                    let newly_blocked = blocked && !d.checkout_blocked;
+                    let newly_blocked = blocked.is_some() && d.block_message.is_none();
                     let needs_update = d.title != title
                         || d.kit.dark != kit.dark
-                        || d.checkout_blocked != blocked
+                        || d.block_message != blocked
                         || view_replaced;
                     (needs_update, view_replaced, newly_blocked)
                 };
@@ -788,14 +803,23 @@ impl Editor {
                     detached.update(cx, |d, cx| {
                         d.title = title;
                         d.kit = kit;
-                        d.checkout_blocked = blocked;
+                        d.block_message = blocked;
                         d.view = Some(view);
                         cx.notify();
                     });
                 }
                 if newly_blocked && let Some(handle) = handle {
+                    let inspector = (panel == PanelId::Inspector
+                        && self.checkout_pending.is_none())
+                    .then(|| self.inspector.clone())
+                    .flatten();
                     cx.defer(move |cx| {
-                        let _ = handle.update(cx, |d, win, cx| d.focus.focus(win, cx));
+                        let _ = handle.update(cx, |d, win, cx| {
+                            if let Some(inspector) = inspector {
+                                inspector.update(cx, |panel, cx| panel.finish_transform(win, cx));
+                            }
+                            d.focus.focus(win, cx);
+                        });
                     });
                 }
             }

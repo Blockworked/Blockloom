@@ -134,7 +134,7 @@ fn stale() -> String {
     "This preview expired: review the current project again".into()
 }
 
-fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
+fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
     let ours = sync::read_lock(&open.dir)
         .is_some_and(|l| l.session == s.session_id && l.pid == sync::own_pid());
     if !ours
@@ -145,13 +145,35 @@ fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
     {
         return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
     }
-    if open.dirty.load(Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
-        return Err("There are unsaved changes: save them before reviewing the layout".into());
-    }
     if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
         return Err("The project changed on disk: review the changes and reopen it".into());
     }
     Ok(())
+}
+
+fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
+    check_access(s, open)?;
+    if open.dirty.load(Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
+        return Err("There are unsaved changes: save them before reviewing the layout".into());
+    }
+    Ok(())
+}
+
+impl crate::Backend {
+    /// Finish only the editor's already scheduled save before opening a layout dialog.
+    pub fn finish_layout_edits(&self, expected: &str) -> Result<(), String> {
+        let mut state = lock(&self.state)?;
+        if let Some(open) = &state.open
+            && open.save_due.is_some()
+            && open.dir.to_string_lossy() == expected
+            && open.dir.join(storage::SIDECAR).is_file()
+        {
+            check_access(&state, open)?;
+            super::save_open(&mut state)?;
+            emit(&self.app, &mut state);
+        }
+        Ok(())
+    }
 }
 
 fn checked_project<'a>(

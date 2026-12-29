@@ -30,6 +30,83 @@ In Projects, create a game from a template, import a folder, or locate
 a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
 keys to select a match, Enter to open it, and Escape to clear the search.
 
+## Room layout
+
+In Projects, choose **Room layout**. The starter game puts a flower north
+of the player, a locked bell room to the east and an optional gallery to
+the west. Use Tab and Shift+Tab to move through the dialog, Enter or Space
+to activate a button and Page Up or Page Down to read a long review.
+
+1. Under **Rules**, choose **4-room garden** or **12-room district**.
+   Each keeps its own draft until you leave the dialog. Pick the number
+   of flowers needed to open the gates and
+   ring the bell. Turn **Creator intent** on to require keyboard controls
+   and text cues, limit actors or crossings and set preferences. A larger
+   weight gives a preferred style or shorter route more influence. A
+   preference can never override a requirement.
+2. In **Rooms**, select a room on the map or use **Previous** and **Next**.
+   Pick a direction to add a room or cycle through open, gate and wall.
+   **May skip** lets the search omit that passage. **Protected** blocks
+   access until the gates open. The player must be able to win without
+   visiting any **Optional** rooms. Pin a room to keep its position when
+   arranging the rest.
+3. Choose **Preview**. Read the proposed route, room list, actor changes,
+   destination and files. **Unknown** means the checks could not establish
+   a result. For example, raise the search limit if the search ran out of
+   decisions. **Try another seed** compares two previews. Editing the draft
+   or cancelling invalidates the approval.
+4. Choose **Create project** to open the checked game. Use Play, then move
+   with WASD or the arrow keys to collect the flower and touch the bell.
+   Edit the ordinary actors, prefabs, interface and blocks as usual. Test
+   each exported build separately.
+
+In a generated game, stop Play and save. Choose **Tools > Room layout**
+or search for **Room layout** in the command palette. **Check current
+project** checks the saved scene. To regenerate, change the rules, styles
+or pins and choose **Preview**, then **Create copy**. The original project
+stays in place. The copy keeps room identities, connections and game roles.
+Turn on **Arrange unpinned rooms** to try new positions. Review lists
+moved actors and any wall pieces that would leave the copy. To change
+a pinned room, first make a copy with that pin turned off. If an edit
+conflicts with a room change or falls outside the supported 2D scene,
+the dialog explains why it cannot create a copy.
+
+The Linux keyboard smoke uses Xvfb, xdotool, D-Bus, AT-SPI, Python D-Bus
+and Pillow. Run it against the built editor in a private display and
+temporary library with `python3 blockloom-gpui/tests/room_layout.py target/debug/blockloom`.
+Set `BLOCKLOOM_TEST_PLAY=1` to walk the embedded Game view and read its
+rendered objective. This needs NumPy, Tesseract and Mesa software Vulkan.
+In a separate run set `BLOCKLOOM_TEST_DETACHED=1` to edit the spawn in a
+detached Inspector and check that review commits the pending field, blocks
+further edits, explains the invalid spawn and leaves the edit undoable.
+
+The player test uses NumPy and the same private display. Run it on a
+trusted Linux build from the [garden demo](../docs/room-layouts.md).
+Use the Mesa lavapipe ICD for the reference colors. It checks the
+inventory, rendered player and gates, and live AT-SPI text in a clean
+home each time.
+
+```sh
+player="/tmp/my-new-garden/build/Mint Garden (Linux x64)/Mint Garden"
+python3 blockloom-gpui/tests/room_layout.py "$player" --player --scale 1 --out /tmp/garden-wasd
+python3 blockloom-gpui/tests/room_layout.py "$player" --player --scale 2 --out /tmp/garden-arrows
+python3 blockloom-gpui/tests/layout_evidence.py /tmp/my-new-garden /tmp/garden-wasd /tmp/garden-arrows
+district="/tmp/my-new-district/build/Bell district (Linux x64)/Bell district"
+python3 blockloom-gpui/tests/room_layout.py "$district" --player --scale 1
+python3 blockloom-gpui/tests/room_layout.py "$district" --player --scale 2
+```
+
+Use `--out` with a fresh folder to keep screenshots, the accessibility
+tree and input trace. The district test collects one flower, checks that
+the gate still blocks the player, then takes a second flower, rings the
+bell and collects the third flower after winning.
+
+`layout_evidence.py` matches the project documents, both zip files and
+the installed files to the build receipt. It checks the capture order,
+keys and recorded hashes for both text scales. Run it before further
+edits. It checks consistency of trusted local runs. It does not play
+the game, authenticate the reports or judge screen reader usability.
+
 ## App settings
 
 Use the settings button in Projects, press Ctrl+Alt+, or search for
@@ -127,7 +204,9 @@ client. Finish or abort externally started merges there too.
 
 Commit `project.blockloom`, `assets/`, `assets.index`, `plugins.json`,
 `plugins.lock` and `terrain/` when present. Keep asset moves together with
-their index changes. Include custom `.blockloom/pipeline.json` settings,
+their index changes. The Room layout recipe in `.blockloom/layout.json`
+stays in your local folder for regeneration. New Git repositories ignore
+it and project imports skip it. Include custom `.blockloom/pipeline.json` settings,
 plugin data and required probe bakes. Review the files for private data,
 signing keys and exports before staging. Keep generated builds outside
 the project. Large binary assets can use Git LFS. Keep scene and index
