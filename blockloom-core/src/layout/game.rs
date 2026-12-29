@@ -1,6 +1,8 @@
 //! Compile the garden rules into editable actor canvases and a scene interface.
 //! The checker reads the instructions lowered for the VM and native compiler.
 
+pub(super) mod directions;
+
 use super::{Ids, Issue, Link, OPENING, SIZE, Spec, WALL};
 use crate::blocks::{Instruction, InstructionKind as K, Strand, VariableDef};
 use crate::input::InputConfig;
@@ -112,10 +114,25 @@ fn hud(spec: &Spec) -> UiScreen {
             "#FFEA94",
         );
     }
-    let mut controls = corner("controls", UiKind::Label, false);
+    doc.widgets.push(corner("navigation", UiKind::Panel, false));
+    let mut controls = UiWidget::default();
+    controls.element.kind = UiKind::Label;
+    controls.element.id = "controls".into();
+    controls.element.parent = "navigation".into();
     controls.element.content = "Move with WASD or arrow keys".into();
+    controls.style.normal.text_color = Some("#FFFFFF".into());
+    controls.style.normal.text_size = Some(16.);
     controls.access.role = Some(UiRole::Text);
     doc.widgets.push(controls);
+    let mut hint = UiWidget::default();
+    hint.element.kind = UiKind::Label;
+    hint.element.id = "hint".into();
+    hint.element.parent = "navigation".into();
+    hint.element.content = directions::HELP.into();
+    hint.access.role = Some(UiRole::Status);
+    hint.style.normal.text_size = Some(16.);
+    hint.style.normal.text_color = Some("#FFEA94".into());
+    doc.widgets.push(hint);
     UiScreen::from_document(&doc)
 }
 
@@ -263,6 +280,7 @@ pub(super) fn install(spec: &Spec, project: &mut Project, ids: &mut Ids) -> Resu
             value: Evaluated::Number(0.),
         });
     }
+    directions::add_signs(project, spec);
     project.physics.stamp();
     let materials = project.physics.materials.clone();
     let (scene, settings) = project.active_scene_and_settings();
@@ -311,6 +329,7 @@ pub(super) fn install(spec: &Spec, project: &mut Project, ids: &mut Ids) -> Resu
             write("goal", Value::text(WON)),
         ],
     );
+    directions::install(spec, bake.ids, &mut player)?;
     let player = bake.add("player", player);
     let preset = PlayerPreset::TopDown2d;
     let mut parts = preset.parts();
@@ -451,6 +470,7 @@ fn keyboard(input: &InputConfig) -> Result<(), Issue> {
     // The motor indexes the live action table by its exact name.
     if action.name != "Move"
         || action.player != 0
+        || action.kind != crate::input::ActionType::Vector2
         || input
             .actions
             .iter()
@@ -460,8 +480,20 @@ fn keyboard(input: &InputConfig) -> Result<(), Issue> {
     {
         return Err(Issue::invalid(
             "Move",
-            "Missing or ambiguous movement: name one player 0 action Move with a capital M",
+            "Missing or ambiguous movement: name one player 0 vector action Move with a capital M",
         ));
+    }
+    let mut still = crate::input::LiveInput::default();
+    for key in ["", "h"] {
+        if !key.is_empty() {
+            still.keys.insert(key.into());
+        }
+        if still.action_vector(action) != [0.; 2] {
+            return Err(Issue::invalid(
+                "Move",
+                "The player moves while reading directions: keep H separate from movement and center the input",
+            ));
+        }
     }
     for (keys, direction) in [
         (["a", "left arrow"], [-1., 0.]),
@@ -486,7 +518,16 @@ fn keyboard(input: &InputConfig) -> Result<(), Issue> {
 }
 
 fn check_steps(actor: &Actor, event: &Trigger, expected: &[Step], fix: &str) -> Result<(), Issue> {
-    if actor.graph.strands.len() != 1
+    check_program(actor, &[(event.clone(), 0)], expected, fix)
+}
+
+fn check_program(
+    actor: &Actor,
+    triggers: &[(Trigger, usize)],
+    expected: &[Step],
+    fix: &str,
+) -> Result<(), Issue> {
+    if actor.graph.strands.len() != triggers.len()
         || !actor.graph.block_defs.is_empty()
         || actor
             .graph
@@ -496,11 +537,16 @@ fn check_steps(actor: &Actor, event: &Trigger, expected: &[Step], fix: &str) -> 
     {
         return Err(Issue::unknown(
             &actor.name,
-            "Extra rules or a local counter change this behavior: check one strand with shared counters",
+            "Extra rules or a local counter change this behavior: restore the original strands and shared counters",
         ));
     }
     let program = vm::compile(&actor.graph);
-    if !matches!(&program.entries[..], [entry] if entry.trigger == *event && entry.pc == 0)
+    if program.entries.len() != triggers.len()
+        || !program
+            .entries
+            .iter()
+            .zip(triggers)
+            .all(|(entry, (event, start))| entry.trigger == *event && entry.pc == *start)
         || program.steps != expected
     {
         return Err(Issue::unknown(
@@ -759,17 +805,18 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
         }
     }
     let mut owners = BTreeSet::from([&player.id, &bell.id]);
-    check_steps(
+    directions::check(
+        spec,
+        project,
+        ids,
         player,
-        &Trigger::Started,
-        &[
+        vec![
             Step::WaitUntil(required.clone()),
             text_effect("goal", Value::text(ready(spec))),
             Step::WaitUntil(finished),
             text_effect("goal", Value::text(WON)),
             Step::End,
         ],
-        "show the bell goal after collection and the result after winning",
     )?;
     check_steps(
         bell,
@@ -866,9 +913,28 @@ mod tests {
         let mut project = Project::starter("Garden", Mode::TwoD);
         project.actors.clear();
         let mut ids = Ids::new();
+        for room in &spec.rooms {
+            let mut floor = at(
+                room.id.clone(),
+                rect("#345678", SIZE, SIZE),
+                room.cell.map(|n| n as f32 * SIZE),
+                -6.,
+            );
+            floor
+                .components
+                .insert(crate::components::ActorComponent::Room {
+                    room: crate::tilemap::RoomSpec {
+                        size: [SIZE; 2],
+                        camera: false,
+                        stream: false,
+                        ..Default::default()
+                    },
+                });
+            ids.insert(format!("room/{}/floor", room.id), project.add_actor(floor));
+        }
         install(spec, &mut project, &mut ids).unwrap();
         project.normalize();
-        assert_eq!(actor_count(spec), project.actors.len());
+        assert_eq!(actor_count(spec) + spec.rooms.len(), project.actors.len());
         assert_eq!(ids.len(), project.actors.len());
         verify(spec, &project, &ids).unwrap();
         crate::codegen::compile(&project).expect("stock native logic source");
@@ -1080,6 +1146,48 @@ mod tests {
         let issue = verify(&spec, &project, &ids).unwrap_err();
         assert_eq!(issue.subject, role);
         assert_eq!(issue.status, Status::Unknown);
+    }
+
+    #[test]
+    fn directions_need_a_free_key_correct_text_and_the_original_reader() {
+        let spec = Spec::default();
+        let (project, ids) = garden(&spec);
+        let mut moved = project.clone();
+        moved
+            .settings
+            .input
+            .find_mut("Move")
+            .unwrap()
+            .composite
+            .as_mut()
+            .unwrap()
+            .left
+            .push(crate::input::InputBinding::Key { key: "h".into() });
+        assert_eq!(verify(&spec, &moved, &ids).unwrap_err().subject, "Move");
+
+        let mut changed = project.clone();
+        changed
+            .globals
+            .iter_mut()
+            .find(|v| v.name == "Exits in entry")
+            .unwrap()
+            .value = Evaluated::Text("Gate up.".into());
+        assert_eq!(
+            verify(&spec, &changed, &ids).unwrap_err().status,
+            Status::Unknown
+        );
+
+        let mut missing = project;
+        missing
+            .actor_mut(&ids["player"])
+            .unwrap()
+            .graph
+            .strands
+            .pop();
+        assert_eq!(
+            verify(&spec, &missing, &ids).unwrap_err().status,
+            Status::Unknown
+        );
     }
 
     #[test]

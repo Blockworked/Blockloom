@@ -132,6 +132,8 @@ pub struct Report {
     pub witness: Vec<Visit>,
     pub traversal: Traversal,
     pub previous_traversal: Option<Traversal>,
+    pub directions: BTreeMap<String, String>,
+    pub replaced_directions: BTreeMap<String, String>,
     pub levels: BTreeMap<String, u8>,
     pub digest: String,
     /// Only the candidate preview has evidence of a completed search.
@@ -567,6 +569,13 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         witness: proof.witness,
         traversal,
         previous_traversal: None,
+        directions: actual
+            .rooms
+            .iter()
+            .enumerate()
+            .map(|(i, room)| (room.id.clone(), game::directions::sign(&actual, room, i)))
+            .collect(),
+        replaced_directions: BTreeMap::new(),
         levels,
         actor_ids,
         optimal: None,
@@ -763,6 +772,12 @@ pub fn preview_cancellable(
     }
     if let Some(saved) = base {
         kit::relocate::verify_ownership(project, saved, &next, &record)?;
+        for (i, room) in saved.resolved.rooms.iter().enumerate() {
+            let old = game::directions::sign(&saved.resolved, room, i);
+            if report.directions.get(&room.id) != Some(&old) {
+                report.replaced_directions.insert(room.id.clone(), old);
+            }
+        }
     }
     report.optimal = Some(optimal);
     report.previous_traversal = previous_traversal;

@@ -223,6 +223,47 @@ impl<'a> Replay<'a> {
         self.finished = finished;
     }
 
+    fn directions(&mut self, expected: &str, alignment: &str) {
+        let read = |play: &Self| {
+            let ui = play.server.app.world().resource::<UiManager>();
+            let node = crate::ui_access::spoken(ui, "hint", None);
+            assert_eq!(node.role(), Role::Status);
+            let text = crate::ui::text_of(ui.get("hint").unwrap());
+            assert_eq!(node.label(), Some(text.as_str()));
+            text
+        };
+        assert_eq!(read(self), "Press H for exits");
+        for held in [true, false] {
+            let mut command = ClientInput::default();
+            if held {
+                command.events.push(Event::Key("h".into()));
+                command.sensors.keys.insert("h".into());
+            }
+            self.tick += 1;
+            self.to
+                .send(ToServer::Input(Box::new(command), self.tick))
+                .unwrap();
+            assert!(self.server.step());
+            let frame = self.from.try_recv().unwrap();
+            assert_eq!(frame.seat.unwrap().input_tick, self.tick);
+            for effect in frame.effects {
+                assert!(
+                    !matches!(
+                        effect,
+                        Effect::Error { .. } | Effect::Stopped | Effect::GoTo { .. }
+                    ),
+                    "{effect:?}"
+                );
+            }
+            let player = self.engine().entities[&self.record.ids["player"]];
+            let at = self.server.app.world().get::<PhysicsPose>(player).unwrap();
+            assert!(at.0.translation.truncate().distance(self.position) < 0.1);
+        }
+        let actual = read(self);
+        assert_eq!(actual, format!("{expected}\n{alignment}"));
+        eprintln!("H tick={} {actual:?}", self.tick);
+    }
+
     fn check_gate(&self, role: &str, closed: bool) {
         let entities = &self.engine().entities;
         let ids = &self.record.ids;
@@ -310,10 +351,14 @@ fn exercise_orchard(project: &Project, record: &Record, game: Option<&Path>, flo
         };
         play.press("", 0);
         play.check(ENTRY, 0., 0.);
+        let start = "Room 2. Exits up, left. Gate right.";
+        let center = "Near the center.";
+        play.directions(start, center);
         let before = play.nav(false);
         // 160 px to the seam minus 12 px wall, 16 px radius and 2 px skin.
         play.press(right, 60);
         play.check(Vec2::new(130., 0.), 0., 0.);
+        play.directions(start, "To center go 130 px left.");
         assert!(play.gate_contacts > 0, "no physical gate hit");
         play.press(left, 33);
         play.check(ENTRY, 0., 0.);
@@ -336,6 +381,14 @@ fn exercise_orchard(project: &Project, record: &Record, game: Option<&Path>, flo
         }
         play.press(pick, 80);
         play.check(flower, 1., 0.);
+        play.directions(
+            if flower == NORTH {
+                "Room 4. Flower site. Exits down."
+            } else {
+                "Room 4. Flower site. Exits right."
+            },
+            center,
+        );
         assert!(
             play.nav(true) > before,
             "gate removal did not rebake navigation"
@@ -350,10 +403,12 @@ fn exercise_orchard(project: &Project, record: &Record, game: Option<&Path>, flo
         }
         play.press(right, 80);
         play.check(BELL, 1., 1.);
+        play.directions("Room 1. Bell. Gate left.", center);
         play.press(left, 80);
         play.check(ENTRY, 1., 1.);
         play.press(down, 60);
         play.check(Vec2::new(0., -130.), 1., 1.);
+        play.directions(start, "To center go 130 px up.");
     }
 }
 

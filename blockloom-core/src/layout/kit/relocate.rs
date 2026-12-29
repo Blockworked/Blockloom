@@ -121,6 +121,7 @@ fn center(spec: &Spec, id: &str) -> Result<[f32; 2], Issue> {
 
 pub(super) fn game(project: &mut Project, before: &Record, after: &Record) -> Result<(), Issue> {
     let spec = &after.resolved;
+    game::directions::update_signs(project, &before.resolved, spec)?;
     for (role, id) in &before.ids {
         let role = role.strip_prefix("art/").unwrap_or(role);
         if role.starts_with("room/") {
@@ -254,16 +255,6 @@ pub(in crate::layout) fn verify_ownership(
             "This arrangement changes protected content: keep the original room or start a new layout",
         )
     };
-    let mut restored = after.clone();
-    restored.actors.clone_from(&before.actors);
-    if &restored != before
-        || saved
-            .sources
-            .iter()
-            .any(|(k, v)| proposed.sources.get(k) != Some(v))
-    {
-        return Err(conflict("Project settings or assets"));
-    }
     let mut protected = BTreeSet::new();
     for old in saved.resolved.rooms.iter().filter(|room| room.pinned) {
         let new = proposed
@@ -279,6 +270,17 @@ pub(in crate::layout) fn verify_ownership(
             return Err(conflict(&old.id));
         }
         protected.insert(old.id.as_str());
+    }
+    let mut restored = after.clone();
+    game::directions::update_signs(&mut restored, &proposed.resolved, &saved.resolved)?;
+    restored.actors.clone_from(&before.actors);
+    if &restored != before
+        || saved
+            .sources
+            .iter()
+            .any(|(k, v)| proposed.sources.get(k) != Some(v))
+    {
+        return Err(conflict("Project settings or assets"));
     }
     let fixed = |role: &str| {
         role.strip_prefix("room/")

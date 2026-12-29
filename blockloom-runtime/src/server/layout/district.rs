@@ -198,6 +198,22 @@ impl Replay<'_> {
             "district tick={} room={room} flowers={flowers} finished={finished}",
             self.tick
         );
+        let sign = match room {
+            "bell" => "Room 1. Bell. Exits up, left.",
+            "court" => "Room 2. Exits down, left.",
+            "cove" => "Room 3. Exits right, down.",
+            "entry" => "Room 4. Exits up, down, left. Gate right.",
+            "glade" => "Room 5. Exits left. Gate up.",
+            "hall" => "Room 6. Exits up, right. Gates down, left.",
+            "lime" => "Room 7. Flower site. Exits up, right.",
+            "mint" => "Room 8. Flower site. Exits down, left.",
+            "patio" => "Room 9. Exits up, right.",
+            "pier" => "Room 10. Exits right, left.",
+            "rose" => "Room 11. Flower site. Exits right, left.",
+            "tower" => "Room 12. Exits right, down.",
+            _ => panic!("Unknown district room {room}"),
+        };
+        self.directions(sign, "Near the center.");
     }
 }
 

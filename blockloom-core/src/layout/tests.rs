@@ -403,6 +403,9 @@ fn rearranging_retains_pins_edited_floors_and_program_ids() {
     }
     assert_eq!(next.report.retired.len(), 2);
     assert_eq!(next.report.added.len(), 2);
+    assert_eq!(next.report.replaced_directions.len(), 2);
+    assert!(next.report.replaced_directions["orchard"].ends_with("Exits down."));
+    assert!(next.report.directions["orchard"].ends_with("Exits right."));
     assert!(
         next.report
             .moved
@@ -436,6 +439,28 @@ fn rearranging_retains_pins_edited_floors_and_program_ids() {
     );
     assert_eq!(restored.record.ids["room/orchard/floor"], *floor);
     assert_eq!(restored.report.traversal, first.report.traversal);
+}
+
+#[test]
+fn regeneration_never_replaces_handwritten_directions() {
+    let dir = tempdir().unwrap();
+    let first = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let mut project = publish(&first, dir.path());
+    project
+        .globals
+        .iter_mut()
+        .find(|g| g.name == "Exits in orchard")
+        .unwrap()
+        .value = crate::value::Evaluated::Text("Explore the pond".into());
+    let unchanged = project.clone();
+    let mut draft = first.record.resolved.clone();
+    draft.arrange = true;
+    draft.seed = 2;
+    draft.revision += 1;
+    let issue = preview(&project, dir.path(), &draft, Some(&first.record)).unwrap_err();
+    assert_eq!(issue.status, Status::Unknown);
+    assert_eq!(issue.subject, "Exits in orchard");
+    assert_eq!(project, unchanged);
 }
 
 #[test]
