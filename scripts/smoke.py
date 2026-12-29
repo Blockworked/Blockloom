@@ -464,13 +464,18 @@ def flow_living(shell, work, env, args):
     def watch(ready, message, region="ashford"):
         shell.run("run-project")
         shell.run(f"watch-living-world on=true region={region}")
-        deadline = time.monotonic() + args.timeout
+        deadline, start = time.monotonic() + args.timeout, None
         while time.monotonic() < deadline:
             state = shell.run("sync-status")["state"]
             check(not errors(state), f"run logged errors: {errors(state)[:3]}")
-            report = (state.get("status") or {}).get("living")
-            if report and ready(report):
-                return report
+            status = state.get("status") or {}
+            report = status.get("living")
+            # The last run's report can still come in late, so this one has to move.
+            if report and status.get("running"):
+                tick = report["overview"]["tick"]
+                start = tick if start is None else start
+                if tick > start and ready(report):
+                    return report
             time.sleep(0.25)
         raise Failed(message)
 
