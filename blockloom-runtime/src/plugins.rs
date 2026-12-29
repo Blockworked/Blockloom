@@ -1304,6 +1304,36 @@ pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3
     }
 }
 
+/// Whether the voxel world has yet to load the ground `actor` stands on or is
+/// walking to.
+pub fn voxel_unloaded(engine: &Engine, actor: &str, from: Vec3, target: Vec3) -> bool {
+    #[cfg(feature = "plugins")]
+    {
+        const VOXEL: &str = "com.blockworked.voxel";
+        if !engine.plugins.loadout.plugins.iter().any(|p| p.id == VOXEL) {
+            return false;
+        }
+        let Some(world) = engine.plugins.world.as_ref() else {
+            return false;
+        };
+        let input = serde_json::json!({
+            "actor": actor,
+            "x": from.x, "y": from.y + 0.5, "z": from.z,
+            "tx": target.x, "ty": target.y, "tz": target.z,
+        });
+        world
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut world| world.query(VOXEL, "walk_step", &input).ok())
+            .is_some_and(|answer| answer["reason"] == "unloaded" || answer["reason"] == "collision")
+    }
+    #[cfg(not(feature = "plugins"))]
+    {
+        let _ = (engine, actor, from, target);
+        false
+    }
+}
+
 /// Casts the pointer's ray through a plugin tool's cast op in the hosted
 /// module. A hit is the module's whole answer; a miss, or no module, is
 /// nothing. `report` says whether a failing cast reaches the editor's log

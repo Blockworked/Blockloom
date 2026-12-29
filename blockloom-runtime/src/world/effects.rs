@@ -107,6 +107,7 @@ impl Walkers {
 pub(crate) fn walk_controllers(
     engine: NonSend<Engine>,
     navmesh: Option<Res<NavMesh>>,
+    journeys: Res<crate::routes::Journeys>,
     access: crate::controller::ControllerAccess,
     places: Query<&Transform, With<ActorId>>,
     mut effects: ResMut<PendingEffects>,
@@ -141,6 +142,33 @@ pub(crate) fn walk_controllers(
         else {
             continue;
         };
+        let rate = engine.project.world.fixed_rate.clamp(1.0, 1000.0);
+        if let Some((step, asked)) = journeys.step(actor) {
+            use crate::routes::Step;
+            let mut velocity = match step {
+                Step::Hold | Step::Place(_) => Vec3::ZERO,
+                Step::Walk(velocity) => velocity,
+                Step::Jump(velocity) => {
+                    if let Err(why) = motor::run_op(actor, "jump", [0.0; 3]) {
+                        warn!("{actor} can't jump: {why}");
+                    }
+                    velocity
+                }
+                Step::Leave => continue,
+            };
+            // A Narrow passage has sent it to stand aside.
+            if asked != Vec3::from(*target) && matches!(step, Step::Walk(_)) {
+                let way = (Vec3::from(*target) - from).with_y(0.0);
+                velocity = way.normalize_or_zero() * speed.min(way.length() * rate);
+            }
+            let velocity = velocity.to_array();
+            if !motor::walk(actor, velocity) {
+                access.scope(engine.contact_ticks, || {
+                    controller::move_call(actor, controller::MoveMode::Simple, velocity)
+                });
+            }
+            continue;
+        }
         let (to, linked) = walkers
             .get_or_insert_with(|| Walkers::gather(&engine, mode, standing))
             .step(
@@ -159,7 +187,6 @@ pub(crate) fn walk_controllers(
             });
             continue;
         }
-        let rate = engine.project.world.fixed_rate.clamp(1.0, 1000.0);
         let step = to - from;
         let velocity = (step * rate).to_array();
         if motor::walk(actor, velocity) {

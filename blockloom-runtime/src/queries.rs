@@ -79,17 +79,23 @@ impl Lookups<'_, '_> {
 
     /// The asker's own filter: its first collider's, or the default layer's.
     fn asker(&self, filter: &QueryFilter) -> Option<ColliderFilter> {
-        let actor = filter.as_actor.as_ref()?;
-        Some(
-            self.layers
-                .as_ref()
-                .and_then(|layers| layers.askers.get(actor).copied())
-                .unwrap_or(ColliderFilter {
-                    layer: 1,
-                    overrides: Default::default(),
-                    legacy_mask: None,
-                }),
-        )
+        Some(self.filter_of(filter.as_actor.as_ref()?))
+    }
+
+    pub(crate) fn filter_of(&self, actor: &str) -> ColliderFilter {
+        self.layers
+            .as_ref()
+            .and_then(|layers| layers.askers.get(actor).copied())
+            .unwrap_or(ColliderFilter {
+                layer: 1,
+                overrides: Default::default(),
+                legacy_mask: None,
+            })
+    }
+
+    /// Which layers meet, once a world is built.
+    pub(crate) fn settings(&self) -> Option<&blockloom_core::physics::LayerSettings> {
+        self.layers.as_ref().map(|layers| &layers.settings)
     }
 
     /// Whether `filter` lets a collider be found.
