@@ -838,6 +838,7 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
                 arg(&args, "name")?,
+                arg(&args, "portalRevision")?,
             )?),
             // ── Physics ────────────────────────────────────────────────────
             "add_collider" => to_json(commands::physics::add_collider(

@@ -66,6 +66,12 @@ pub(crate) fn write_world(
             .ok_or("No project is open: open or create one on the Dashboard")?
             .world,
     )?;
+    if let Some(project) = s.project() {
+        super::cloth::guard_rate(project, next.fixed_rate)?;
+        if !next.mode.is_3d() {
+            super::portals::guard_2d(&s, None)?;
+        }
+    }
     push_undo_for(
         &mut s,
         session.map(|key| EditSession::Comment {

@@ -56,9 +56,9 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
 
 pub(in super::super) struct Spec {
     pub key: String,
-    multi: bool,
-    fields: Vec<Value>,
-    axes: Vec<String>,
+    pub(super) multi: bool,
+    pub(super) fields: Vec<Value>,
+    pub(super) axes: Vec<String>,
 }
 
 impl Spec {

@@ -23,7 +23,10 @@ pub(super) struct Portal {
 }
 
 // Apply can run before the focused field emits EditingFinished.
-fn finish_numbers(view: &mut StitchPropertyForm, cx: &mut Context<StitchPropertyForm>) -> bool {
+pub(super) fn finish_numbers(
+    view: &mut StitchPropertyForm,
+    cx: &mut Context<StitchPropertyForm>,
+) -> bool {
     for (_, target, _) in view.paint().controls {
         if target.what == What::Number
             && let Some(text) = view.control(&target.key()).and_then(|c| c.read(cx).text())

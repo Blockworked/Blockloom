@@ -51,6 +51,7 @@ use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 mod adapter_check;
+mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
@@ -864,6 +865,11 @@ pub(crate) fn set_multiplayer(
     settings.validate()?;
     let mut s = lock(state)?;
     let project = s.project().ok_or("Open a project first")?;
+    if settings.enabled && project.scenes.iter().any(cloth::has_surface) {
+        return Err(
+            "Curtains need a single player: remove the curtains before enabling multiplayer".into(),
+        );
+    }
     if settings.enabled && blockloom_core::pack::has_continuous_portals(project) {
         return Err(
             "Continuous portals need a single player: remove the pair before enabling multiplayer"
@@ -1514,6 +1520,11 @@ pub(crate) fn set_scene_component(
     };
     if matches!(component, SceneComponent::Dimension { mode: Mode::TwoD }) {
         portals::guard_2d(&s, Some(&target))?;
+    }
+    if let SceneComponent::Physics { fixed_rate, .. } = &component
+        && let Some(scene) = s.project().and_then(|p| p.scene(&target))
+    {
+        cloth::guard_rate(scene, *fixed_rate)?;
     }
     if let SceneComponent::Soundscape { soundscape } = &mut component
         && let Some(scene) = s.project().and_then(|p| p.scene(&target))
@@ -2424,8 +2435,14 @@ pub(crate) fn place_from_view(
     if s.running || s.project().and_then(|p| p.actor(actor_id)).is_none() {
         return;
     }
-    if let Err(error) = portals::guard_endpoint(s, actor_id) {
-        s.push_log(LogLine::with_kind("error".into(), "Room".into(), error));
+    if let Err(error) = portals::guard_endpoint(s, actor_id)
+        .and_then(|_| cloth::guard_pose(s, actor_id, Some(placement)))
+    {
+        s.push_log(LogLine::with_kind(
+            "error".into(),
+            "Placement".into(),
+            error,
+        ));
         runtime_stale(s);
         sync_runtime(s);
         return;
@@ -2491,8 +2508,7 @@ pub(crate) fn duplicate_actor(
 ) -> Result<String, String> {
     let mut s = lock(state)?;
     portals::guard_endpoint(&s, &actor_id)?;
-    push_undo(&mut s);
-    let Some(project) = s.project_mut() else {
+    let Some(project) = s.project() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
     let mut copy = project
@@ -2515,7 +2531,9 @@ pub(crate) fn duplicate_actor(
     // A copy's colliders and body are its own, not shared with the original.
     copy.refresh_physics_ids();
     copy.refresh_zone_ids();
-    let id = project.add_actor(copy);
+    cloth::guard_duplicate(&s, &copy)?;
+    push_undo(&mut s);
+    let id = s.project_mut().unwrap().add_actor(copy);
     s.selected_actor = Some(id.clone());
     auto_save(&mut s);
     sync_runtime(&mut s);
@@ -2530,6 +2548,7 @@ pub(crate) fn remove_actor(
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     portals::guard_endpoint(&s, &actor_id)?;
+    cloth::guard_delete(&s, &actor_id)?;
     push_undo(&mut s);
     if let Some(project) = s.project_mut() {
         project.remove_actor(&actor_id);
@@ -2557,6 +2576,7 @@ pub(crate) fn move_actor(
     let mut s = lock(state)?;
     if !parent.is_empty() {
         portals::guard_endpoint(&s, &actor_id)?;
+        cloth::guard_pose(&s, &actor_id, None)?;
     }
     push_undo(&mut s);
     let moved = match s.project_mut() {
@@ -2617,6 +2637,7 @@ pub(crate) fn set_actor_placement(
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     portals::guard_endpoint(&s, &actor_id)?;
+    cloth::guard_pose(&s, &actor_id, Some(placement))?;
     push_undo_for(
         &mut s,
         Some(EditSession::Comment {
@@ -2640,6 +2661,13 @@ pub(crate) fn set_actor_physics(
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     portals::guard_endpoint(&s, &actor_id)?;
+    cloth::check_component(
+        &s,
+        &actor_id,
+        "Body",
+        &ActorComponent::Body { physics },
+        None,
+    )?;
     push_undo(&mut s);
     if let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) {
         actor.components.set_physics(physics);
@@ -2684,6 +2712,7 @@ pub(crate) fn add_actor_component(
     }
     let mut s = lock(state)?;
     check_parent(s.project(), &actor_id, &component)?;
+    cloth::check_component(&s, &actor_id, component.name(), &component, None)?;
     portals::check_component(&s, &actor_id, component.name(), &component, None)?;
     push_undo(&mut s);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
@@ -2928,6 +2957,7 @@ pub(crate) fn set_actor_component(
         vr_worn.normalize();
     }
     // Inspector actions commit complete edits. Typing into a live field still coalesces.
+    cloth::check_component(&s, &actor_id, &name, &component, portal_revision.as_deref())?;
     portals::check_component(&s, &actor_id, &name, &component, portal_revision.as_deref())?;
     let session = if separate_undo || portal_revision.is_some() {
         None
@@ -3058,8 +3088,10 @@ pub(crate) fn remove_actor_component(
     app: &AppHandle,
     actor_id: String,
     name: String,
+    portal_revision: Option<String>,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    cloth::check_remove(&s, &actor_id, &name, portal_revision.as_deref())?;
     if matches!(name.as_str(), "Room" | "Place" | "Parent" | "Body") {
         portals::guard_endpoint(&s, &actor_id)?;
     }
@@ -7554,9 +7586,11 @@ fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), 
             .tracker
             .history
             .next_change(back)
-            .is_some_and(portals::touches_pair)
+            .is_some_and(portals::touches_native_physics)
     {
-        return Err("Playback is active: stop the game before undoing a portal change".into());
+        return Err(
+            "Playback is active: stop the game before undoing a portal or curtain change".into(),
+        );
     }
     if open.tracker.step(&mut open.project, back) {
         blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);

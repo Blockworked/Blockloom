@@ -45,6 +45,11 @@ pub(super) fn guard_2d(s: &AppState, scene_id: Option<&str>) -> Result<(), Strin
         Some(id) => project.scene(id),
         None => Some(project.active_scene()),
     };
+    if scene.is_some_and(super::cloth::has_surface) {
+        return Err(
+            "Curtains require 3D: remove the curtains before switching this scene to 2D".into(),
+        );
+    }
     if scene.and_then(source).is_some() {
         return Err(
             "Continuous portals require 3D: remove the pair before switching this scene to 2D"
@@ -71,15 +76,23 @@ pub(super) fn guard_endpoint(s: &AppState, actor: &str) -> Result<(), String> {
     Ok(())
 }
 
-// History can reintroduce a portal even when no link exists in the current scene.
-pub(super) fn touches_pair(change: &Change) -> bool {
+// Undo may restore native physics even when the current scene has none.
+pub(super) fn touches_native_physics(change: &Change) -> bool {
     let paired = |a: &Actor| {
-        a.components
-            .room()
-            .is_some_and(|room| room.doorway_3d.continuous.is_some())
+        a.components.deformable_surface().is_some()
+            || a.components
+                .room()
+                .is_some_and(|room| room.doorway_3d.continuous.is_some())
     };
     change.whole.as_ref().is_some_and(|swap| {
-        has_continuous_portals(&swap.before) || has_continuous_portals(&swap.after)
+        has_continuous_portals(&swap.before)
+            || has_continuous_portals(&swap.after)
+            || swap
+                .before
+                .scenes
+                .iter()
+                .chain(&swap.after.scenes)
+                .any(super::cloth::has_surface)
     }) || change.scenes.iter().any(|scene| {
         scene.actors.iter().any(|a| {
             a.before.as_deref().is_some_and(paired) || a.after.as_deref().is_some_and(paired)
@@ -88,6 +101,44 @@ pub(super) fn touches_pair(change: &Change) -> bool {
             .as_ref()
             .is_some_and(|swap| swap.before.iter().chain(&swap.after).any(paired))
     })
+}
+
+pub(super) fn check_draft(
+    s: &AppState,
+    actor: &str,
+    revision: Option<&str>,
+    kind: &str,
+) -> Result<(), String> {
+    if s.running || s.paused {
+        return Err(format!(
+            "Playback is active: stop the game before editing the {kind}"
+        ));
+    }
+    let open = s
+        .open
+        .as_ref()
+        .ok_or("No project is open: open a project first")?;
+    let actual =
+        open.tracker.portal_revision.as_deref().ok_or(
+            "Physics lab editing is disabled: launch a test copy with BLOCKLOOM_PORTAL_LAB=1",
+        )?;
+    if !open.owns_lock
+        || open.attached
+        || open.tracker.coedit.is_some()
+        || sync::read_lock(&open.dir).is_none_or(|lock| lock.session != s.session_id)
+    {
+        return Err("This project is shared: edit a local test copy with exclusive access".into());
+    }
+    if revision != Some(actual)
+        || s.actor_id().as_deref() != Some(actor)
+        || open.tracker.shadow() != Some(&open.project)
+        || sync::read_revision(&open.dir) != open.loaded_revision()
+    {
+        return Err(format!(
+            "The {kind} draft is stale: reopen the actor and review the settings"
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn check_component(
@@ -124,30 +175,13 @@ pub(super) fn check_component(
         return Err("Playback is active: stop the game before editing the portal".into());
     }
     if editing {
-        let actual =
-            open.tracker.portal_revision.as_deref().ok_or(
-                "Portal editing is disabled: launch a test copy with BLOCKLOOM_PORTAL_LAB=1",
-            )?;
-        if !open.owns_lock
-            || open.attached
-            || open.tracker.coedit.is_some()
-            || sync::read_lock(&open.dir).is_none_or(|lock| lock.session != s.session_id)
-        {
-            return Err(
-                "This project is shared: edit a local test copy with exclusive access".into(),
-            );
-        }
+        check_draft(s, actor, revision, "portal")?;
         let mut original = project
             .actor(actor)
             .and_then(|a| a.components.room())
             .cloned()
             .ok_or("The portal room was removed: select a source Room in this scene")?;
-        if name != "Room"
-            || revision != Some(actual)
-            || s.actor_id().as_deref() != Some(actor)
-            || open.tracker.shadow() != Some(project)
-            || sync::read_revision(&open.dir) != open.loaded_revision()
-        {
+        if name != "Room" {
             return Err(
                 "The portal draft is stale: reopen the source Room and review both openings".into(),
             );

@@ -1,4 +1,5 @@
 //! Actor components without a dedicated editor use their native registry fields.
+mod cloth;
 pub(super) mod model;
 mod portals;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
@@ -22,6 +23,7 @@ pub(super) struct Panel {
     encounter_trace: Value,
     workbench_rehearsal: Value,
     portal: Option<portals::Portal>,
+    curtain: Option<cloth::Curtain>,
     expanded: std::collections::HashMap<&'static str, Detail>,
     pending: Option<&'static str>,
     pub(super) picker: Entity<picker::Picker>,
@@ -39,6 +41,7 @@ impl Panel {
             .expanded
             .values()
             .chain(self.portal.iter().filter_map(|p| p.draft.as_ref()))
+            .chain(self.curtain.iter().filter_map(|c| c.draft.as_ref()))
         {
             detail.form.update(cx, |f, cx| {
                 f.width = width;
@@ -114,6 +117,7 @@ impl Inspector {
                 encounter_trace: Value::Null,
                 workbench_rehearsal: Value::Null,
                 portal: None,
+                curtain: None,
                 open: false,
                 search: None,
                 query: String::new(),
@@ -164,6 +168,7 @@ impl Inspector {
         } else {
             panel.portal = None;
         }
+        changed |= cloth::sync(&mut panel.curtain, state, parts);
         if !changed {
             return;
         }
@@ -373,6 +378,7 @@ impl Inspector {
             cx.emit(command);
         } else {
             match entry.tag {
+                cloth::TAG => self.show_curtain(cx),
                 "Animation" => self.show_animation(cx),
                 "Player" => {
                     self.open_player(window, cx);
@@ -401,6 +407,7 @@ impl Panel {
                 "Player" => {
                     "character controller motor walk run jump sprint crouch platformer top down first person third person"
                 }
+                cloth::TAG => "cloth fabric wind pin pins sheet deformable surface",
                 "Body" => "fall bounce gravity friction collision trigger",
                 "Animation" => "animate sprite frames",
                 "Room" => "boundary level area trigger",
@@ -453,6 +460,13 @@ impl Panel {
         }
         if let Some(actor) = inspector.selected.as_ref().filter(|a| a.render.is_none()) {
             push("Render", "Render", "Appearance", Some(actor.add_render()));
+        }
+        if let Some(curtain) = &self.curtain {
+            if !curtain.attached() {
+                push(cloth::TAG, "Curtain", "Deformable surface", None);
+            } else if !self.query.is_empty() {
+                push(cloth::TAG, "Curtain", ATTACHED, None);
+            }
         }
         for &(group, items) in GROUPS {
             for &(tag, label) in items {
@@ -626,6 +640,7 @@ mod tests;
 
 pub(super) fn purpose(tag: &str) -> &'static str {
     match tag {
+        cloth::TAG => "Paint pins on a sheet of canvas and attach it to the world or an actor.",
         "Body" => "Edit physics or upgrade to separate Rigidbody and Collider components.",
         "Player" => "Set up a character controller, motor and camera together.",
         "Animation" => "Add clips and switch between animation states.",
@@ -681,6 +696,9 @@ impl Panel {
         cx: &Context<Inspector>,
     ) -> Stateful<Div> {
         let kit = &inspector.kit;
+        if let Some(curtain) = &self.curtain {
+            body = curtain.attach(body, inspector, cx);
+        }
         for &(tag, label) in GROUPS.iter().flat_map(|(_, items)| *items) {
             if self.parts[tag].is_null() {
                 continue;
