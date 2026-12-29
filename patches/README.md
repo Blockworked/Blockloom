@@ -121,6 +121,9 @@ with both ordinary and positional playback. Also run the runtime's
   Patch 0019 puts the thickness offset on the deformable side of a
   soft-rigid pair. Reversing insertion order must leave the lever arm of
   a rolling sphere and the load at a rotating pin unchanged.
+  Patch 0020 lets a contact modification hook also filter the predictive
+  vertices of a soft-rigid pair once. A hook clipping manifold anchors
+  alone can otherwise leave a load from a hidden vertex.
   Run the native `cloth` and `cloth_calibration` probes, then the runtime
   `ordinary_curtain` tests, on every backend upgrade.
   Run `cargo test -p blockloom-physics-probes --test portal_rows` for the

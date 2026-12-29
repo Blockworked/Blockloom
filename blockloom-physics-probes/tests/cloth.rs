@@ -558,3 +558,66 @@ fn rolling_contact_uses_the_rigid_surface_in_either_pair_order() {
         }
     }
 }
+
+#[test]
+fn hiding_a_surface_removes_vertex_and_manifold_loads_in_both_orders() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Hide {
+        rows: AtomicUsize,
+        vertices: AtomicUsize,
+    }
+    impl PhysicsHooks for Hide {
+        fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
+            let rows = ctx.rigid_mut().unwrap();
+            self.rows
+                .fetch_add(rows.solver_contacts.len(), Ordering::Relaxed);
+            rows.solver_contacts.clear();
+            rows.retain_soft_vertices(|_| {
+                self.vertices.fetch_add(1, Ordering::Relaxed);
+                false
+            });
+        }
+    }
+
+    for cloth_first in [true, false] {
+        for hidden in [false, true] {
+            let mut w = free_world();
+            w.integration_parameters.num_solver_iterations = 1;
+            w.integration_parameters.soft_bodies.max_extra_substeps = 0;
+            let before = cloth_first.then(|| w.insert_soft_body(sheet()));
+            let (carrier, plate) = w.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(aim() - Vector::Z * (0.02 + SKIN))
+                    .linvel(Vector::Z),
+                ColliderBuilder::cuboid(0.21, 0.18, 0.02)
+                    .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                    .mass(0.2),
+            );
+            let cloth = before.unwrap_or_else(|| w.insert_soft_body(sheet()));
+            let mask = Hide::default();
+            if hidden {
+                w.step_with_events(&mask, &());
+            } else {
+                w.step();
+            }
+            let s = &w.soft_bodies[cloth];
+            let pair = w.contact_pair(collider(s), plate).unwrap();
+            assert_eq!(pair.collider1 == collider(s), cloth_first);
+            let load = momentum(s).length();
+            if hidden {
+                let vertices = mask.vertices.load(Ordering::Relaxed);
+                let rows = mask.rows.load(Ordering::Relaxed);
+                eprintln!(
+                    "clipped {rows} rows and {vertices} predictive vertices, load {load} N s"
+                );
+                assert!(rows > 0 && vertices > 0);
+                assert_eq!(load, 0.);
+                assert_eq!(w.bodies[carrier].linvel(), Vector::Z);
+            } else {
+                assert!(load > 0.001);
+            }
+        }
+    }
+}
