@@ -315,18 +315,7 @@ fn balls(rate: f32, drives: Option<[Vec3; 2]>, gap: f32, speeds: [f32; 2]) -> Ap
     let mut app = run(project);
     if drives.is_none() {
         // Give the ordinary pair the same impact solver settings as the moving link.
-        let world = app.world_mut();
-        let mut simulation = world
-            .query::<&mut rp::RapierContextSimulation>()
-            .single_mut(world)
-            .unwrap();
-        let params = &mut simulation.integration_parameters;
-        params.num_solver_iterations = 1;
-        params.num_internal_pgs_iterations = 32;
-        params.num_internal_stabilization_iterations = 0;
-        params.contact_recycling = false;
-        params.contact_softness.natural_frequency = 1e6;
-        params.static_contact_softness.natural_frequency = 1e6;
+        crate::doorways3::configure_reference(app.world_mut());
     }
     launch(&mut app, "near", speeds[0] * Vec3::X);
     launch(&mut app, "far", far.rotation * (speeds[1] * Vec3::X));

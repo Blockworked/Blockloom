@@ -2,6 +2,7 @@
 mod checkpoint;
 mod kinematic;
 mod moving;
+mod skin;
 use self::checkpoint::Checkpoint;
 use self::kinematic::KinematicTarget;
 use super::*;
@@ -516,10 +517,10 @@ fn cut(
             cb.shape(),
             options,
         )
+        .map_err(|_| "Unsupported portal sweep: use convex primitives")?
     } else {
-        query::cast_shapes_nonlinear(left, ca.shape(), right, cb.shape(), 0., 1., true)
-    }
-    .map_err(|_| "Unsupported portal sweep: use convex primitives")?;
+        skin::cast(left, ca.shape(), right, cb.shape(), skin)?
+    };
     if let Some(hit) = time {
         if !hit.time_of_impact.is_finite() || hit.time_of_impact < 0. {
             return Err("Unresolved portal contact: reduce speed or increase the fixed rate");
@@ -701,6 +702,34 @@ fn commit(
     doors.receipts.insert(entity, receipt);
 }
 
+fn configure(
+    simulation: &mut RapierContextSimulation,
+    set: &mut RapierRigidBodySet,
+) -> (bevy_rapier3d::rapier::dynamics::IntegrationParameters, bool) {
+    let params = &mut simulation.integration_parameters;
+    let saved = (*params, set.bodies.set_exact_angular_integration(true));
+    params.max_ccd_substeps = params.max_ccd_substeps.min(1);
+    params.num_solver_iterations = 1;
+    // A change of frame can alter particle speed. Only the event clock cuts the sweep.
+    params.soft_bodies.max_extra_substeps = 0;
+    params.num_internal_pgs_iterations = 32;
+    params.num_internal_stabilization_iterations = 0;
+    params.contact_recycling = false;
+    params.contact_softness.natural_frequency = 1e6;
+    params.static_contact_softness.natural_frequency = 1e6;
+    saved
+}
+
+// The unfolded scene runs stock StepSimulation with the pilot's integration settings.
+#[cfg(test)]
+pub(crate) fn configure_reference(world: &mut World) {
+    let (mut simulation, mut set) = world
+        .query::<(&mut RapierContextSimulation, &mut RapierRigidBodySet)>()
+        .single_mut(world)
+        .unwrap();
+    configure(&mut simulation, &mut set);
+}
+
 fn run(world: &mut World) {
     if let Some(reason) = world.resource::<Doorways3>().stopped {
         stop(world, reason);
@@ -731,22 +760,10 @@ fn run(world: &mut World) {
         );
         return;
     }
-    // Iterate the coupled rows at a common pose before advancing the clock.
-    let original = ctx.single(world).unwrap().0.integration_parameters;
-    {
-        let mut simulation = ctx.single_mut(world).unwrap().0;
-        let params = &mut simulation.integration_parameters;
-        params.max_ccd_substeps = params.max_ccd_substeps.min(1);
-        params.num_solver_iterations = 1;
-        // Adaptive island splits use lift speed, which changes with the observer.
-        // The event clock cuts the swept faces and resamples frames instead.
-        params.soft_bodies.max_extra_substeps = 0;
-        params.num_internal_pgs_iterations = 32;
-        params.num_internal_stabilization_iterations = 0;
-        params.contact_recycling = false;
-        params.contact_softness.natural_frequency = 1e6;
-        params.static_contact_softness.natural_frequency = 1e6;
-    }
+    let (original, original_rotation) = {
+        let (mut sim, _, _, mut set) = ctx.single_mut(world).unwrap();
+        configure(&mut sim, &mut set)
+    };
     let (_, shapes, joints, set) = ctx.single(world).unwrap();
     // A powered joint pressing against a stop still has an active load at zero speed.
     let driven: Vec<_> = joints
@@ -888,7 +905,13 @@ fn run(world: &mut World) {
         let result = (|| {
             let mut events = if link.is_some() {
                 let mut events = scan(world, &start, end, duration, gravity, elapsed, dt)?;
+                let initial = events.limit;
                 contacts(doors, &start, simulation, end, duration, &mut events)?;
+                if !prepare && events.limit != initial {
+                    // A joint correcting a pose error can move just as far on a shorter step.
+                    // Bisect on repeated impact rejections. Recast both paths from the checkpoint.
+                    events.shorten(0.5);
+                }
                 events
             } else {
                 Events::default()
@@ -1072,6 +1095,11 @@ fn run(world: &mut World) {
     cloth.publish(world);
     *world.resource_mut::<TimestepMode>() = saved;
     ctx.single_mut(world).unwrap().0.integration_parameters = original;
+    ctx.single_mut(world)
+        .unwrap()
+        .3
+        .bodies
+        .set_exact_angular_integration(original_rotation);
     // A local start and the end of a mapped row are one logical contact.
     let (sim, shapes, _, _) = ctx.single(world).unwrap();
     aggregate.retain(|&(a, b), _| {

@@ -798,7 +798,9 @@ sync and writeback. All bodies share the clock. Each interval starts with
 the live owner poses, joint graph and clipped contact manifolds. The driver
 checks the candidate trajectories before and after Rapier solves. Earlier
 impact or transfer bounds shorten the interval and discard tentative physics
-and contact messages. A cast only cuts time. A new mapped impulse requires a
+and contact messages. A joint correcting a pose can move nearly the same
+distance on the retry. When a contact rejects the retry, the next trial
+also halves the duration at minimum. A cast only cuts time. A new mapped impulse requires a
 manifold at the accepted pose. After a solve, the next interval projects all
 candidates again, including previously stationary bodies.
 
@@ -848,7 +850,11 @@ Controllers can push the fabric. It cannot act as a walkable platform.
 Local casts stay in the room containing the Rapier manifold. Cross-room
 casts factor out the motion of each opening. A bound on the COM
 chord and angular travel splits curved sweeps, and the original motions
-refine the time of contact. The first witness survives later unloaded
+refine the time of contact. A spinning body follows the same angular
+arc about its COM in Parry's sweep and Rapier's position step.
+For a rotating pair the cast adds both contact offsets to one sphere,
+capsule or box. A new impulse still requires the original shapes' contact
+manifold at that time. The first witness survives later unloaded
 rows. Scenery images take the instantaneous mapped velocity at each
 segment start. Only these massless images follow the map to the end of
 the interval. Remote dynamic bodies receive their own impulses directly.

@@ -74,6 +74,15 @@ fn spindle(turn: Option<[f32; 3]>, motion: Option<PortalMotion>) -> (App, Transf
     queue(&mut app, parts, vec![drive(180., true)]);
     // The reference base must turn from spawn, including the four motor warm-up ticks.
     if let (None, Some(trace)) = (turn, motion) {
+        // The portal supplies the instantaneous derivative, including on the curved legs.
+        app.add_systems(FixedUpdate, (|mut ctx: Single<&mut rp::RapierRigidBodySet>, bodies: Query<(&rp::RapierRigidBodyHandle, &rp::Velocity, &rp::RigidBody)>| {
+            for (h,v,ty) in &bodies {
+                if *ty == rp::RigidBody::KinematicPositionBased {
+                    let b=&mut ctx.bodies[h.0];
+                    b.set_next_kinematic_position_with_velocity(*b.next_position(),v.linear,v.angular);
+                }
+            }
+        }).after(rp::PhysicsSet::SyncBackend).before(rp::PhysicsSet::StepSimulation));
         let omega = trace.angular(Side::A).x;
         for i in 1..=4 {
             let angle = -omega * trace.segment(f64::from(i) / 60.).displacement as f32;

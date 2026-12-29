@@ -18,6 +18,8 @@ use blockloom_core::physics::doorway3::{Doorway3, Frame3};
 use blockloom_core::tilemap::{PortalMotion, RoomBounds, RoomDoorway3, RoomSpec};
 pub(crate) use draw::draw;
 pub use dynamics::solve;
+#[cfg(test)]
+pub(crate) use timeline::configure_reference;
 pub(crate) use timeline::{CrossingReceipt, install, scheduled};
 
 #[derive(Clone, Copy, PartialEq)]

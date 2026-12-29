@@ -59,19 +59,7 @@ fn impact(project: Project) -> App {
         return run(project);
     }
     let mut app = run(project);
-    let world = app.world_mut();
-    let mut simulation = world
-        .query::<&mut rp::RapierContextSimulation>()
-        .single_mut(world)
-        .unwrap();
-    let params = &mut simulation.integration_parameters;
-    params.num_solver_iterations = 1;
-    params.num_internal_pgs_iterations = 32;
-    params.num_internal_stabilization_iterations = 0;
-    params.contact_softness.natural_frequency = 1e6;
-    params.static_contact_softness.natural_frequency = 1e6;
-    // Rebuild the ordinary witness every tick, including small rotations.
-    params.contact_recycling = false;
+    crate::doorways3::configure_reference(app.world_mut());
     app
 }
 
@@ -776,4 +764,100 @@ fn a_locked_crate_crosses_under_load_without_restarting_the_pair() {
                 .all(|p| *p == ContactPhase::Stay),
         "{phases:?}"
     );
+}
+
+// The tip's core misses by 4 mm. Only the 6 mm contact offset should catch the ball.
+#[test]
+fn rotating_skin_loads_an_oblique_pair_at_the_unfolded_time() {
+    use blockloom_core::physics::{ColliderShape, ColliderSpec, RigidbodySpec};
+    for skin in [0., 0.003, 0.006] {
+        let mut unfolded: Option<(Vec3, f32)> = None;
+        for remote in [false, true] {
+            let (mut p, map) = scene(Some(TILT));
+            let centre = Vec3::X * if remote { -0.28 } else { -2. };
+            let frame = if remote { map } else { Transform::IDENTITY };
+            p.add_actor(cuboid("bar", centre.to_array(), [0.1; 3], BodyKind::None));
+            let library = p.physics.materials.clone();
+            let s = p.active_scene_mut();
+            s.set_rigidbody(
+                "bar",
+                RigidbodySpec {
+                    max_angular_velocity: 60.,
+                    angular_damping: 0.,
+                    ..default()
+                },
+                &library,
+            )
+            .unwrap();
+            for y in [-0.9, 0.9] {
+                let mut tip = ColliderSpec::new(ColliderShape::Sphere { radius: 0.08 });
+                tip.center[1] = y;
+                tip.contact_offset = Some(skin * 0.5);
+                s.add_collider("bar", tip, &library).unwrap();
+            }
+            let angle = 0.69_f32;
+            let r = 0.716_f32;
+            let at = frame.transform_point(centre + r * Vec3::new(angle.sin(), angle.cos(), 0.));
+            let mut ball = cuboid("ball", at.to_array(), [0.2; 3], BodyKind::Dynamic);
+            ball.components.set_visual(Visual::Sphere {
+                color: "#ffffff".into(),
+                radius: 0.1,
+            });
+            ball.components.set_physics(Physics {
+                mass: Some(1.),
+                ..ball.physics()
+            });
+            p.add_actor(ball);
+            let mut app = run(p);
+            let owner = id(&app, "ball");
+            app.world_mut()
+                .entity_mut(owner)
+                .insert(rp::ContactSkin(0.5 * skin));
+            app.update();
+            spin(&mut app, "bar", -45. * Vec3::Z);
+            app.update();
+            let doors = app.world().resource::<Doorways3>();
+            assert_eq!(doors.stopped, None);
+            assert!(doors.receipts.is_empty());
+            let v = speed(&app, "ball").linear;
+            let events = app
+                .world_mut()
+                .non_send_mut::<Engine>()
+                .contacts
+                .deliver(u64::MAX);
+            if skin < 0.004 {
+                assert!(events.is_empty() && v == Vec3::ZERO, "{events:?}, v={v:?}");
+                continue;
+            }
+            assert_eq!(events.len(), 1, "remote={remote}, v={v:?}");
+            let entry = angle - ((0.9 * 0.9 + r * r - (0.18 + skin).powi(2)) / (1.8 * r)).acos();
+            let after = DT - entry / 45.;
+            let payload = events[0].seen_by("bar").unwrap().payload.unwrap();
+            assert!(
+                payload.impulse > 0.1 && v.length() > 0.1,
+                "{payload:?}, v={v:?}"
+            );
+            let delta = pos(&app, "ball") - at;
+            assert!(
+                delta.distance(v * after) < 0.0001,
+                "remote={remote}, delta={delta:?}, expected={:?}",
+                v * after
+            );
+            let time_error = (delta.dot(v) / v.length_squared() - after).abs();
+            assert!(
+                time_error * 45. * 0.9 < SKIN * 0.5,
+                "hit time error {time_error} s"
+            );
+            let bar = speed(&app, "bar");
+            let outgoing = frame.rotation.inverse() * v;
+            check(bar.linear + outgoing, Vec3::ZERO, SINGLE);
+            if let Some((velocity, spin)) = unfolded {
+                check(outgoing, velocity, COUPLED);
+                assert!((bar.angular.z - spin).abs() < COUPLED);
+            } else {
+                unfolded = Some((outgoing, bar.angular.z));
+            }
+            assert_eq!(owner, id(&app, "ball"));
+        }
+    }
 }

@@ -136,18 +136,7 @@ fn lift(
     assert_eq!(app.world().non_send::<Engine>().plugins.start_error, None);
     if !turned {
         // Use the same native iteration budget and contact settings as the portal step.
-        let world = app.world_mut();
-        let mut sim = world
-            .query::<&mut rp::RapierContextSimulation>()
-            .single_mut(world)
-            .unwrap();
-        let params = &mut sim.integration_parameters;
-        params.num_solver_iterations = 1;
-        params.num_internal_pgs_iterations = 32;
-        params.num_internal_stabilization_iterations = 0;
-        params.contact_recycling = false;
-        params.contact_softness.natural_frequency = 1e6;
-        params.static_contact_softness.natural_frequency = 1e6;
+        crate::doorways3::configure_reference(app.world_mut());
     }
     (app, base)
 }

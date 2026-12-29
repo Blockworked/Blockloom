@@ -67,18 +67,14 @@ fn energy(actual: f32, expected: f32) {
     );
 }
 
-// A normalized first-order quaternion update advances by the Cayley angle.
-// Constant spin lets us sum the full ticks and the single interval cut by the event.
+// Compute the reference turn in double precision at absolute phase.
 fn native_turn(omega: Vec3, rate: f32, ticks: usize, partial: f32) -> Quat {
-    let speed = omega.length();
-    if speed == 0. {
+    let time = ticks as f64 / f64::from(rate) + f64::from(partial);
+    let axis = omega.as_dvec3();
+    if axis == bevy::math::DVec3::ZERO {
         return Quat::IDENTITY;
     }
-    let angle = |dt| 2. * f32::atan(0.5 * speed * dt);
-    Quat::from_axis_angle(
-        omega / speed,
-        ticks as f32 * angle(1. / rate) + angle(partial),
-    )
+    bevy::math::DQuat::from_axis_angle(axis.normalize(), axis.length() * time).as_quat()
 }
 
 #[track_caller]
@@ -368,18 +364,7 @@ fn sphere(name: &str, at: Vec3, radius: f32, mass: f32) -> Actor {
 fn ordinary_impact(project: Project) -> App {
     // Match the opt-in Rapier impact settings in the ordinary no-link world.
     let mut app = run(project);
-    let world = app.world_mut();
-    let mut simulation = world
-        .query::<&mut rp::RapierContextSimulation>()
-        .single_mut(world)
-        .unwrap();
-    let params = &mut simulation.integration_parameters;
-    params.num_solver_iterations = 1;
-    params.num_internal_pgs_iterations = 32;
-    params.num_internal_stabilization_iterations = 0;
-    params.contact_recycling = false;
-    params.contact_softness.natural_frequency = 1e6;
-    params.static_contact_softness.natural_frequency = 1e6;
+    crate::doorways3::configure_reference(app.world_mut());
     app
 }
 

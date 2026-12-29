@@ -62,18 +62,7 @@ fn crane_room(turn: Option<[f32; 3]>, motion: Option<PortalMotion>) -> (App, Tra
     app.update();
     if turn.is_none() {
         // Hold solver settings equal to the single-pair event clock.
-        let world = app.world_mut();
-        let mut sim = world
-            .query::<&mut rp::RapierContextSimulation>()
-            .single_mut(world)
-            .unwrap();
-        let params = &mut sim.integration_parameters;
-        params.num_solver_iterations = 1;
-        params.num_internal_pgs_iterations = 32;
-        params.num_internal_stabilization_iterations = 0;
-        params.contact_recycling = false;
-        params.contact_softness.natural_frequency = 1e6;
-        params.static_contact_softness.natural_frequency = 1e6;
+        crate::doorways3::configure_reference(app.world_mut());
     }
     (app, frame)
 }
