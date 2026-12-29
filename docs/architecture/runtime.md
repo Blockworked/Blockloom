@@ -646,3 +646,14 @@ it. `publish_work_ms` measures work in the update that published the image,
 including the CPU evaluation on either path. Neither series measures the
 GPU alone. The [qualification notes](../simulation-qualification.md)
 explain how to measure the GPU batch and interpret memory samples.
+
+## Checking a baked garden
+
+The test-only `server::layout` observer drives an integrated stepped server
+through keyboard bindings. Each acknowledged input is paired with the
+post-physics tick, controller contacts, player pose, counters and actor
+lifetimes. It checks the navigation rebake after a gate disappears and
+reads status labels from the accessibility adapter. Separate probes move
+the gate away and obstruct the flower path. The ignored replay reads a
+trusted local exported pack and compares it with its reopened project.
+No solver, room loader or special garden logic runs in a shipped player.

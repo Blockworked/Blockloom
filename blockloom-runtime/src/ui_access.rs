@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 /// What a widget sounds like right now, or a hidden node when it isn't on
 /// screen, so nothing it holds is read out either.
-fn spoken(manager: &UiManager, id: &str, modal: Option<&str>) -> Node {
+pub(super) fn spoken(manager: &UiManager, id: &str, modal: Option<&str>) -> Node {
     let Some(widget) = manager.get(id) else {
         return hidden();
     };

@@ -1,0 +1,401 @@
+//! Fixed input tapes for the four-room garden, independent of the suggested route.
+
+use super::*;
+use crate::ui::UiManager;
+use blockloom_core::input::{self, ActionSense, LiveInput};
+use blockloom_core::layout::{self, Record, Spec};
+use blockloom_core::pack::GamePack;
+use blockloom_core::physics::controller;
+use blockloom_core::project::{Actor, read_project_dir};
+use blockloom_core::scene::{BodyKind, Physics, Visual};
+use blockloom_core::{nav, sync};
+use blockloom_ui::accesskit::Role;
+use std::path::{Path, PathBuf};
+mod district;
+
+const ENTRY: Vec2 = Vec2::ZERO;
+const FLOWER: Vec2 = Vec2::new(0., 320.);
+const BELL: Vec2 = Vec2::new(320., 0.);
+const GALLERY: Vec2 = Vec2::new(-320., 0.);
+
+fn garden() -> layout::Candidate {
+    let mut project = Project::starter("Garden", Mode::TwoD);
+    project.actors.clear();
+    let dir = std::env::temp_dir().join(format!("loom-layout-{}", sync::new_session()));
+    std::fs::create_dir(&dir).unwrap();
+    let preview = layout::preview(&project, &dir, &Spec::default(), None);
+    std::fs::remove_dir(dir).expect("preview should not write files");
+    preview.unwrap()
+}
+
+struct Replay<'a> {
+    server: SteppedServer,
+    _editor: Sender<EditorMessage>,
+    to: Sender<ToServer>,
+    from: Receiver<ServerTick>,
+    record: &'a Record,
+    tick: u64,
+    position: Vec2,
+    flowers: f64,
+    finished: f64,
+    gate_contacts: usize,
+}
+
+impl<'a> Replay<'a> {
+    fn start(project: &Project, record: &'a Record, game: Option<&Path>) -> Self {
+        assert_eq!(project.world.mode, Mode::TwoD);
+        assert_eq!(project.world.fixed_rate, 60.);
+        let (editor, incoming) = channel();
+        let (to, inbox) = channel();
+        let (outbox, from) = channel();
+        let mut server = SteppedServer::new(Mode::TwoD, 60., incoming, inbox, outbox, |_| {});
+        editor
+            .send(EditorMessage::Load {
+                project: Box::new(project.clone()),
+                dir: game.map(|dir| dir.to_str().unwrap().to_owned()),
+            })
+            .unwrap();
+        editor.send(EditorMessage::Start).unwrap();
+        // The first Update loads the scene. Only FixedPostUpdate emits a tick.
+        assert!(server.step());
+        assert!(from.try_recv().is_err());
+        let engine = server.app.world().non_send::<Engine>();
+        let compiled = game.is_some_and(crate::logic::LoadedLogic::is_built);
+        assert_eq!(engine.logic.is_some(), compiled, "native logic fallback");
+        eprintln!(
+            "garden-v1 run={} project={} scene={} spec={} revision={} seed={} native={}-{} engine={} compiled={compiled}",
+            sync::new_session(),
+            project.id,
+            project.active_scene,
+            record.spec.id,
+            record.spec.revision,
+            record.spec.seed,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            env!("CARGO_PKG_VERSION")
+        );
+        Self {
+            server,
+            _editor: editor,
+            to,
+            from,
+            record,
+            tick: 0,
+            position: ENTRY,
+            flowers: 0.,
+            finished: 0.,
+            gate_contacts: 0,
+        }
+    }
+
+    fn engine(&self) -> &Engine {
+        self.server.app.world().non_send::<Engine>()
+    }
+
+    // Send real action bindings to the integrated server, never steering the motor directly.
+    fn press(&mut self, key: &str, held_ticks: u64) {
+        let action = self
+            .engine()
+            .project
+            .settings
+            .input
+            .find("Move")
+            .unwrap()
+            .clone();
+        assert_eq!(action.player, 0);
+        assert!(input::map_enabled(&action.map));
+        for step in 0..held_ticks + 10 {
+            let mut live = LiveInput::default();
+            if step < held_ticks {
+                live.keys.insert(key.into());
+            }
+            let mut command = ClientInput::default();
+            let held = live.action_held(&action);
+            assert_eq!(held, step < held_ticks, "unbound {key}");
+            let pressed = held && step == 0;
+            if pressed {
+                command.events.push(Event::Key(key.into()));
+                command.events.push(Event::Action("move".into()));
+            }
+            command.sensors.actions.insert(
+                action.name.clone(),
+                ActionSense {
+                    held,
+                    pressed,
+                    released: step == held_ticks && step != 0,
+                    value: live.action_value(&action),
+                    vector: live.action_vector(&action),
+                },
+            );
+            command.sensors.keys = live.keys;
+            self.step(command);
+        }
+        eprintln!(
+            "tick={} key={key:?} held={held_ticks} released=10 xy={:?} contacts={} flowers={} finished={}",
+            self.tick, self.position, self.gate_contacts, self.flowers, self.finished
+        );
+    }
+
+    fn step(&mut self, command: ClientInput) {
+        let ids = &self.record.ids;
+        let player = &ids["player"];
+        let gate = &ids["gate/bell/entry"];
+        self.tick += 1;
+        self.to
+            .send(ToServer::Input(Box::new(command), self.tick))
+            .unwrap();
+        assert!(self.server.step(), "server stopped at {}", self.tick);
+        let frame = self
+            .from
+            .try_recv()
+            .expect("missing post-physics observation");
+        assert_eq!(frame.tick, self.tick);
+        let ack = frame.seat.expect("no input receipt");
+        assert_eq!(ack.input_tick, self.tick);
+        assert_eq!(ack.actor, *player);
+        assert!(!ack.motor.is_empty());
+        for effect in &frame.effects {
+            match effect {
+                Effect::Error { .. } | Effect::Stopped | Effect::GoTo { .. } => {
+                    panic!("unexpected effect at {}: {effect:?}", self.tick)
+                }
+                Effect::Verb { verb, .. }
+                    if matches!(verb.as_str(), "pass_test" | "fail_test" | "expect") =>
+                {
+                    panic!(
+                        "the ordinary game emitted a test verdict at {}: {effect:?}",
+                        self.tick
+                    )
+                }
+                _ => {}
+            }
+        }
+        let world = self.server.app.world();
+        let engine = world.non_send::<Engine>();
+        assert!(engine.running && !engine.paused);
+        let pose = world.get::<PhysicsPose>(engine.entities[player]).unwrap();
+        let next = pose.0.translation.truncate();
+        assert!(
+            self.position.distance(next) <= 4.1,
+            "discontinuous motion at {}: {:?} to {next:?}",
+            self.tick,
+            self.position
+        );
+        let movement = controller::last_move(player).expect("no controller sample");
+        assert!(
+            !movement.overflow && movement.error.is_none(),
+            "{movement:?}"
+        );
+        self.gate_contacts += movement
+            .hits
+            .iter()
+            .filter(|hit| hit.actor == *gate)
+            .count();
+        let read = |name| engine.variables.read("", name).as_number().unwrap();
+        let flowers = read("flowers");
+        let finished = read("finished");
+        if flowers != self.flowers {
+            assert_eq!((self.flowers, flowers), (0., 1.));
+            assert!(next.distance(FLOWER) <= 35., "pickup at {next:?}");
+        }
+        if finished != self.finished {
+            assert_eq!((self.finished, finished, flowers), (0., 1., 1.));
+            assert!(next.distance(BELL) <= 40., "win at {next:?}");
+        }
+        assert_eq!(
+            engine.entities.contains_key(&ids["pickup/orchard"]),
+            flowers == 0.
+        );
+        if flowers == 0. {
+            assert!(engine.entities.contains_key(gate));
+        }
+        self.position = next;
+        self.flowers = flowers;
+        self.finished = finished;
+    }
+
+    fn check(&self, target: Vec2, flowers: f64, finished: f64) {
+        assert!(
+            target.distance(self.position) < 8.,
+            "tick {}: expected {target:?}, got {:?}",
+            self.tick,
+            self.position
+        );
+        assert_eq!((self.flowers, self.finished), (flowers, finished));
+        assert_eq!(
+            self.engine()
+                .entities
+                .contains_key(&self.record.ids["gate/bell/entry"]),
+            flowers == 0.
+        );
+        let ui = self.server.app.world().resource::<UiManager>();
+        let label = |id: &str, role: Role| {
+            let node = crate::ui_access::spoken(ui, id, None);
+            assert!(!node.is_hidden(), "missing {id}");
+            assert_eq!(node.role(), role);
+            let text = crate::ui::text_of(ui.get(id).unwrap());
+            assert_eq!(node.label(), Some(text.as_str()));
+            text
+        };
+        let controls = label("controls", Role::Label);
+        assert!(controls.contains("WASD") && controls.contains("arrow"));
+        assert_eq!(
+            label("progress", Role::Status),
+            format!("Flowers {flowers} of 1")
+        );
+        let goal = label("goal", Role::Status);
+        if finished == 1. {
+            assert!(goal.contains("rang the bell"), "{goal}");
+        } else if flowers == 1. {
+            assert!(
+                goal.contains("Gate open") && goal.contains("bell"),
+                "{goal}"
+            );
+        } else {
+            assert!(goal.contains("flower") && goal.contains("gate"), "{goal}");
+        }
+    }
+
+    fn nav(&self, open: bool) -> u64 {
+        let nav = self.server.app.world().resource::<crate::world::NavMesh>();
+        let mesh = nav.mesh.as_ref().expect("no baked mesh");
+        for (goal, accessible) in [(FLOWER, true), (GALLERY, true), (BELL, open)] {
+            for (start, end) in [(ENTRY, goal), (goal, ENTRY)] {
+                assert!(nav::contains_point(mesh, start.to_array()));
+                assert!(nav::contains_point(mesh, end.to_array()));
+                let route =
+                    nav::find_route(mesh, start.to_array(), end.to_array(), &nav.settings, 1);
+                assert_eq!(route.is_some(), accessible, "{start:?} to {end:?}");
+            }
+        }
+        nav.bakes
+    }
+}
+
+fn exercise(project: &Project, record: &Record, game: Option<&Path>) {
+    for (detour, [left, right, up, down]) in [
+        (false, ["a", "d", "w", "s"]),
+        (
+            true,
+            ["left arrow", "right arrow", "up arrow", "down arrow"],
+        ),
+    ] {
+        let mut play = Replay::start(project, record, game);
+        play.press("", 0);
+        play.check(ENTRY, 0., 0.);
+        let before = play.nav(false);
+        // 160 px to the seam minus 12 px wall, 16 px radius and 2 px skin.
+        play.press(right, 60);
+        play.check(Vec2::new(130., 0.), 0., 0.);
+        assert!(play.gate_contacts > 0, "no physical gate hit");
+        play.press(left, 33);
+        play.check(ENTRY, 0., 0.);
+        if detour {
+            play.press(left, 80);
+            play.check(GALLERY, 0., 0.);
+            play.press(right, 80);
+            play.check(ENTRY, 0., 0.);
+        }
+        play.press(up, 80);
+        play.check(FLOWER, 1., 0.);
+        assert!(
+            play.nav(true) > before,
+            "gate removal did not rebake navigation"
+        );
+        play.press(down, 80);
+        play.check(ENTRY, 1., 0.);
+        if detour {
+            play.press(up, 80);
+            play.check(FLOWER, 1., 0.);
+            play.press(down, 80);
+            play.check(ENTRY, 1., 0.);
+        }
+        play.press(right, 80);
+        play.check(BELL, 1., 1.);
+        play.press(left, 80);
+        play.check(ENTRY, 1., 1.);
+        play.press(down, 60);
+        play.check(Vec2::new(0., -130.), 1., 1.);
+    }
+}
+
+#[test]
+fn both_keyboard_routes_collect_once_and_cross_every_opening_both_ways() {
+    let candidate = garden();
+    exercise(&candidate.project, &candidate.record, None);
+}
+
+#[test]
+fn changing_only_the_collision_geometry_breaks_the_route() {
+    let mut candidate = garden();
+    let mut bypass = candidate.project.clone();
+    bypass
+        .actor_mut(&candidate.record.ids["gate/bell/entry"])
+        .unwrap()
+        .components
+        .placement_mut()
+        .position[1] = 250.;
+    let mut play = Replay::start(&bypass, &candidate.record, None);
+    play.press("d", 55);
+    assert!(play.position.x > 190. && play.gate_contacts == 0);
+    assert_eq!(play.flowers, 0.);
+    drop(play);
+
+    let mut wall = Actor::new(
+        "Blocked doorway",
+        Visual::Rect {
+            color: "#404040".into(),
+            size: [120., 24.],
+        },
+    );
+    wall.components.placement_mut().position = [0., 160., 0.];
+    wall.components.set_physics(Physics {
+        body: BodyKind::Static,
+        ..Default::default()
+    });
+    candidate.project.add_actor(wall);
+    let mut play = Replay::start(&candidate.project, &candidate.record, None);
+    play.press("w", 80);
+    play.check(Vec2::new(0., 130.), 0., 0.);
+}
+
+/// Exercise a freshly saved demo and its trusted native build, including shipped logic.
+#[test]
+#[ignore = "requires BLOCKLOOM_LAYOUT_PROJECT, BLOCKLOOM_LAYOUT_BUILD and isolated BLOCKLOOM_DATA_DIR"]
+fn reopened_garden_matches_the_built_game() {
+    let folder = |key| PathBuf::from(std::env::var_os(key).expect(key));
+    let source = folder("BLOCKLOOM_LAYOUT_PROJECT");
+    let build = folder("BLOCKLOOM_LAYOUT_BUILD");
+    let _data = folder("BLOCKLOOM_DATA_DIR");
+    let project = read_project_dir(&source).unwrap();
+    let sidecar = source.join(".blockloom/layout.json");
+    let bytes = std::fs::read(&sidecar).unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["project"], project.id);
+    let record: Record = serde_json::from_value(envelope["record"].clone()).unwrap();
+    let revision = sync::read_revision(&source);
+    let report = layout::verify(&project, &source, &record).unwrap();
+    let path = crate::player::locate_pack(&build).unwrap();
+    let game = path.parent().unwrap();
+    let pack = GamePack::read(&path).unwrap();
+    assert!(pack.plugins.is_empty());
+    assert_eq!(pack.engine, env!("CARGO_PKG_VERSION"));
+    assert_eq!(pack.project.boot_scene_id(), project.active_scene);
+    assert!(
+        serde_json::to_value(&pack.project).unwrap() == serde_json::to_value(&project).unwrap(),
+        "stale build: rebuild this revision"
+    );
+    assert!(!game.join(".blockloom/layout.json").exists());
+    eprintln!(
+        "source revision={revision} digest={} pack={}",
+        report.digest,
+        path.display()
+    );
+    exercise(&project, &record, None);
+    exercise(&pack.project, &record, Some(game));
+    assert!(project == read_project_dir(&source).unwrap());
+    assert_eq!(revision, sync::read_revision(&source));
+    assert!(bytes == std::fs::read(&sidecar).unwrap());
+    assert!(pack == GamePack::read(&path).unwrap());
+}
