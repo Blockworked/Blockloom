@@ -345,3 +345,53 @@ steps. The screen transport, concurrent builds and short trials limit
 comparisons. In particular, small kernel times do not predict the
 latency of a round trip through the renderer. Use the CPU when visual
 cadence matters more than trying the GPU path.
+
+## Browser exports
+
+Stage the player with `just web-player release`. In `blockloom-shell`,
+open a sample and run `check-simulation`. Use the first twelve hex
+digits of the revision for the graph under test. Export to an empty
+directory with `build-game path="build" target=wasm32-unknown-unknown fast=false hdr=false`.
+For a streamed copy use another directory and add `streamScenes=true`.
+This example uses the unedited Ink drift.
+
+```sh
+page="build/Ink drift (Web)/Ink drift.html"
+just web-smoke "$page" --scripts 0 --simulation cpu --revision cde868147ae8 --trail ddsaaasdd
+just web-smoke "$page" --scripts 0 --simulation cpu --revision cde868147ae8 --trail ddsaaasdd --no-worker
+```
+
+The smoke test checks which world runs the game, reads the drawing
+world's policy from the console and follows the player through the
+positions reported by `game_actors()`. Each pad must be visited once,
+then R must return to the starting position. Use `wdssaaww` for Firefly
+trail and `waassddddwwa` for Island hopper. Disable CPU fallback in a
+copy with GPU enabled and use `--simulation hide` without a revision.
+A hidden effect publishes no frame.
+
+Use `--hosted` with the streamed export. Playwright fulfills requests
+for the local page, manifest and packs under a localhost origin without
+uploading them or opening a server. `--no-worker` removes worker support
+before the page starts, exercising the player's direct mode.
+
+The release Web player from `a00e7fdc` ran in headless Chrome for
+Testing 158.0.8127.18 with software Vulkan. We unpacked each export and
+checked its version 9 recipe and revision against the editor. The Wasm
+matched the staged player byte for byte (SHA-256
+`34d807362b109c88cb5f3a5c5d5a94035f8dd223bee46186260cc398abba2af3`).
+The streamed manifest's player and opening packs matched their sizes
+and SHA-256 names.
+
+| Export | Revision | Drawing world | Steps before reset |
+| --- | --- | --- | ---: |
+| Firefly trail | `e0feebc521bf` | CPU | 8 |
+| Ink drift | `cde868147ae8` | CPU | 9 |
+| Island hopper | `867b2f10e82a` | CPU | 12 |
+| Ink with 25% terrain | `56e279ba25b0` | CPU | 9 |
+| Island hopper without CPU fallback | `43012be347b4` | Hidden | 12 |
+| Ink drift, streamed | `cde868147ae8` | CPU | 9 |
+
+All six exports passed in both modes, including 118 moves and twelve
+resets. This checks fallback while WebGPU draws the game. No graph
+dispatch ran on a browser GPU. The browser test verifies movement
+through actor positions. Pixel comparisons ran on native Vulkan.
