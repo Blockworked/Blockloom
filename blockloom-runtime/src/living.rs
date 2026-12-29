@@ -446,7 +446,10 @@ impl Open {
 }
 
 /// How the living world is doing, for a dedicated server's status line.
-#[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "dedicated",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
 pub(crate) fn summary(world: &World) -> Option<serde_json::Value> {
     let living = world.get_resource::<Living>()?;
     living.key.as_ref()?;
