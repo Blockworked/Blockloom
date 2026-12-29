@@ -608,3 +608,31 @@ prefab actions at tick N+1 through `EncounterEvaluator` and
 `ShadowRehearsalHost` and never mutates live doors, lights, cues, or claims.
 In integrated server mode, `ServerTick` mirrors encounter traces and Workbench
 status to the drawing world for editor `Status` reports (protocol 42).
+
+## Visual simulations
+
+Only the drawing world registers `visual_simulation`. A server, headless
+playmode test or worker running the fixed simulation never has to create
+a render device or wait for a graph. The graph receives no entities,
+plugin data, memory handles, events or player input. Its sole outlet is
+an image. It has no collision, save, network, script callback or fixed
+update output. In projects with a graph the atmosphere sensor excludes
+frame luminance and automatic exposure, including during fallback.
+
+A rebuild or scene change opens a fresh generation. One outstanding
+request identifies that generation, the compiled revision and the exact
+previous step. The render world takes the immutable input from a single
+mailbox. It may only return one answer to that request. The drawing world
+takes the answer once, checks all displayed words and retained inputs
+against a full CPU step, then replaces the image and history together.
+A mismatch, missing output, failed stage or 120 unpaused frames without
+an answer closes the GPU path for the run. CPU fallback starts at the
+same predecessor. With Hide selected the visual disappears. No gameplay
+tick or deadline depends on the answer.
+
+A static recipe runs once. A recipe with Delay advances at most 30
+visual steps per second and can run slower while waiting. It pauses
+with the game. On desktop, set `BLOCKLOOM_SIMULATION=cpu` to decline
+GPU work or `BLOCKLOOM_SIMULATION=off` to disable both paths. The CPU
+fallback also requires the project's CPU setting. The editor's small
+reference preview is independent of these player settings.

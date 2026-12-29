@@ -179,6 +179,7 @@ mod ui_parity;
 mod ui_systems;
 mod verbs;
 mod vfx;
+mod visual_simulation;
 mod volume_heat;
 mod volumes;
 #[cfg_attr(
@@ -561,6 +562,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     );
     #[cfg(feature = "plugins")]
     plugin_compute::register(app);
+    visual_simulation::register(app);
     #[cfg(feature = "plugins")]
     plugin_lod::register(app);
     plugin_quads::register(app);

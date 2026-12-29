@@ -98,6 +98,11 @@ pub fn sample_atmosphere(
         atmosphere.0.tick + 1
     };
     atmosphere.0 = sample(tick, &environment, &sources, &display.reading(&environment));
+    // Keep composited pixels and automatic exposure out of graph projects' game inputs.
+    if engine.project.simulation.is_some() {
+        atmosphere.0.luminance = 0.0;
+        atmosphere.0.exposure = environment.post.exposure_ev;
+    }
     atmosphere.0.volumes = volumes.map(|v| v.names()).unwrap_or_default();
     if let Some(tracing) = tracing {
         atmosphere.0.ray_tracing = tracing.active;
@@ -237,6 +242,29 @@ mod tests {
         assert!(air.hdr_display);
         assert_eq!(air.peak_brightness, 600.0);
         assert_eq!(air.luminance, 0.6);
+    }
+
+    #[test]
+    fn simulation_images_cannot_change_the_gameplay_meter() {
+        use blockloom_core::simulation::{Graph, Preset};
+        let mut app = app();
+        app.world_mut().non_send_mut::<Engine>().project.simulation =
+            Some(Graph::preset(Preset::Ink));
+        app.world_mut()
+            .resource_mut::<Environment>()
+            .post
+            .exposure_ev = 2.0;
+        for measured in [0.25, 10.0] {
+            app.insert_resource(SceneLuminance {
+                average: measured,
+                measured: true,
+                ..default()
+            });
+            app.world_mut().resource_mut::<Environment>().exposure = measured;
+            app.update();
+            let air = &app.world().resource::<Atmosphere>().0;
+            assert_eq!((air.luminance, air.exposure), (0.0, 2.0));
+        }
     }
 
     #[test]
