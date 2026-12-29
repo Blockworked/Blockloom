@@ -233,7 +233,7 @@ pub(crate) fn locate_pack(path: &Path) -> Option<PathBuf> {
 
 /// Refuse unsupported features before starting the renderer or integrated server.
 fn validate_pack(pack: &GamePack, native_desktop: bool) {
-    if let Err(err) = pack::validate_continuous_portal_target(&pack.project, native_desktop) {
+    if let Err(err) = pack::validate_native_physics_target(&pack.project, native_desktop) {
         fatal(&err);
     }
     if let Err(err) = pack.project.workbench.validate() {

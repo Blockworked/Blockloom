@@ -13,6 +13,7 @@
 
 use crate::blocks::{ActorGraph, BlockKind, DictDef, InstructionKind, ListDef, VariableDef};
 use crate::components::{ActorComponent, CameraAttach, CameraView, Components};
+use crate::physics::DocumentGuard;
 use crate::scene::{Mode, Physics, Placement, Visual, World};
 use crate::value::Evaluated;
 use blockloom_plugin_api::record::PluginRecord;
@@ -1181,9 +1182,9 @@ fn find_scene_file(dir: &Path, scene_id: &str) -> Option<String> {
     out
 }
 
-// Guard the old index before an older editor could encounter a new portal scene.
+// Guard the old index before an older editor could encounter new physics data.
 // Keep its references until every scene in the new index is on disk.
-fn guard_portal_index(dir: &Path) -> Result<(), String> {
+fn guard_physics_index(dir: &Path, guard: DocumentGuard) -> Result<(), String> {
     let path = project_file(dir);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -1206,15 +1207,15 @@ fn guard_portal_index(dir: &Path) -> Result<(), String> {
     let settings = crate::physics::PhysicsSettings::deserialize(&*physics)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     settings.check_version()?;
-    if settings.portal_base_schema.is_some() {
+    if settings.schema_version >= guard as u32 {
         return Ok(());
     }
     let fields = physics.as_object_mut().ok_or_else(invalid)?;
-    fields.insert(
-        "schema_version".into(),
-        settings.for_document(true).schema_version.into(),
-    );
-    fields.insert("portal_base_schema".into(), settings.schema_version.into());
+    fields.insert("schema_version".into(), (guard as u32).into());
+    let base = settings
+        .portal_base_schema
+        .unwrap_or(settings.schema_version);
+    fields.insert("portal_base_schema".into(), base.into());
     let guarded = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
     crate::files::write_atomic(&path, guarded)
 }
@@ -1225,13 +1226,9 @@ pub fn save_scene_file(dir: &Path, scene: &Scene) -> Result<String, String> {
     let relative = scene.asset_path();
     let full = dir.join(&relative);
     let json = serde_json::to_string_pretty(&scene.to_file()).map_err(|e| e.to_string())?;
-    if scene.actors.iter().any(|actor| {
-        actor
-            .components
-            .room()
-            .is_some_and(|room| room.doorway_3d.continuous.is_some())
-    }) {
-        guard_portal_index(dir)?;
+    let guard = DocumentGuard::actors(&scene.actors);
+    if guard != DocumentGuard::Ordinary {
+        guard_physics_index(dir, guard)?;
     }
     crate::files::write_atomic(&full, json)?;
     Ok(relative)
@@ -1369,9 +1366,12 @@ impl Project {
         if !self.plugin_resources.is_empty() {
             s.serialize_field("plugin_resources", &self.plugin_resources)?;
         }
-        let physics = self
-            .physics
-            .for_document(scene_actors && crate::pack::has_continuous_portals(self));
+        let guard = if scene_actors {
+            DocumentGuard::project(self)
+        } else {
+            DocumentGuard::Ordinary
+        };
+        let physics = self.physics.for_document(guard);
         if !physics.is_default() {
             s.serialize_field("physics", &physics)?;
         }
@@ -1989,6 +1989,11 @@ impl Project {
                     && let Some(next) = remap.get(&constraint.target)
                 {
                     constraint.target = next.clone();
+                }
+                if let ActorComponent::DeformableSurface { surface } = component
+                    && let Some(next) = remap.get(&surface.target)
+                {
+                    surface.target = next.clone();
                 }
                 if let ActorComponent::Prefab { prefab } = component
                     && !prefab.instance.is_empty()
@@ -2949,7 +2954,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         plugin_resources: project.plugin_resources.clone(),
         physics: project
             .physics
-            .for_document(crate::pack::has_continuous_portals(project))
+            .for_document(DocumentGuard::project(project))
             .into_owned(),
         multiplayer: project.multiplayer.clone(),
         workbench: project.workbench.clone(),

@@ -51,7 +51,7 @@ pub fn pump_editor(
             }
         };
         if matches!(message, EditorMessage::Start)
-            && let Err(message) = blockloom_core::pack::validate_continuous_portal_target(
+            && let Err(message) = blockloom_core::pack::validate_native_physics_target(
                 &engine.project,
                 !cfg!(any(target_arch = "wasm32", target_os = "android")) && !crate::xr::asked(),
             )

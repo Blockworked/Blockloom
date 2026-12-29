@@ -423,6 +423,18 @@ impl Check<'_> {
                             ),
                         )
                     }
+                    ActorComponent::DeformableSurface { surface }
+                        if !surface.target.is_empty() && !ids.contains(surface.target.as_str()) =>
+                    {
+                        issue(
+                            out,
+                            file,
+                            format!(
+                                "{name} has missing cloth pin target {}: restore it or retarget the pins",
+                                surface.target
+                            ),
+                        )
+                    }
                     ActorComponent::Constraint { constraint }
                         if !constraint.target.is_empty()
                             && !ids.contains(constraint.target.as_str()) =>

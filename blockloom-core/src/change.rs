@@ -8,6 +8,7 @@
 //! its own edit.
 
 use crate::blocks::InstructionKind;
+use crate::physics::DocumentGuard;
 use crate::project::{Actor, Project, Scene};
 use blockstitch_core::graph::Strand;
 use std::collections::{HashMap, HashSet};
@@ -84,25 +85,19 @@ impl Change {
             && self.whole.is_none()
     }
 
-    /// The index also guards older editors when a room opts into continuous physics.
+    /// Adding or removing guarded physics can change the index's reader version.
     pub fn touches_index(&self) -> bool {
-        let portal = |actor: &Actor| {
-            actor
-                .components
-                .room()
-                .is_some_and(|r| r.doorway_3d.continuous.is_some())
-        };
+        let guard = |actor: Option<&Actor>| actor.map(DocumentGuard::actor).unwrap_or_default();
         self.whole.is_some()
             || self.header.is_some()
             || self.scene_order.is_some()
             || self.scenes.iter().any(|s| {
                 s.settings.is_some()
-                    || s.actors.iter().any(|a| {
-                        a.before.as_deref().is_some_and(portal)
-                            != a.after.as_deref().is_some_and(portal)
-                    })
+                    || s.actors
+                        .iter()
+                        .any(|a| guard(a.before.as_deref()) != guard(a.after.as_deref()))
                     || s.all_actors.as_ref().is_some_and(|swap| {
-                        swap.before.iter().any(portal) != swap.after.iter().any(portal)
+                        DocumentGuard::actors(&swap.before) != DocumentGuard::actors(&swap.after)
                     })
             })
     }

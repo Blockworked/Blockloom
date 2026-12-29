@@ -19,6 +19,7 @@ use crate::ai::BrainSpec;
 use crate::animation::AnimationSpec;
 use crate::light2d::Light2dSpec;
 use crate::material::{ParticleSpec, SurfaceMaterial, TrailSpec};
+use crate::physics::cloth::DeformableSurface;
 use crate::physics::controller::CharacterControllerSpec;
 use crate::physics::motor::CharacterMotorSpec;
 use crate::physics::{ColliderId, ColliderSpec, ConstraintId, ConstraintSpec, RigidbodySpec};
@@ -43,6 +44,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Render",
     "Body",
     "Rigidbody",
+    "DeformableSurface",
     "Collider",
     "Constraint",
     "CharacterController",
@@ -388,6 +390,8 @@ pub enum ActorComponent {
     /// Motion, mass and integration, independent of any shape (see
     /// [`crate::physics`]). At most one per actor.
     Rigidbody { rigidbody: RigidbodySpec },
+    /// Owns the simulated cloth surface. Keep Look for removal and undo.
+    DeformableSurface { surface: DeformableSurface },
     /// One collision shape. Repeatable: an actor may carry several, each addressed
     /// by its [`ColliderId`], never by name.
     Collider { collider: ColliderSpec },
@@ -552,6 +556,7 @@ impl ActorComponent {
             ActorComponent::Render { .. } => "Render",
             ActorComponent::Body { .. } => "Body",
             ActorComponent::Rigidbody { .. } => "Rigidbody",
+            ActorComponent::DeformableSurface { .. } => "DeformableSurface",
             ActorComponent::Collider { .. } => "Collider",
             ActorComponent::Constraint { .. } => "Constraint",
             ActorComponent::CharacterController { .. } => "CharacterController",
@@ -908,6 +913,13 @@ impl Components {
     pub fn rigidbody(&self) -> Option<&RigidbodySpec> {
         self.0.iter().find_map(|c| match c {
             ActorComponent::Rigidbody { rigidbody } => Some(rigidbody),
+            _ => None,
+        })
+    }
+
+    pub fn deformable_surface(&self) -> Option<&DeformableSurface> {
+        self.0.iter().find_map(|c| match c {
+            ActorComponent::DeformableSurface { surface } => Some(surface),
             _ => None,
         })
     }

@@ -16,6 +16,7 @@
 //! Resources folder on macOS. `game/` is handed to the runtime as the project
 //! folder, so assets and built libraries keep their project spelling.
 
+use crate::physics::DocumentGuard;
 use crate::physics::doorway3::Doorway3;
 use crate::project::{Actor, Project, Scene};
 use crate::scene::BodyKind;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 6;
+pub const PACK_VERSION: u32 = 7;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -46,6 +47,9 @@ const PACK_MULTIPLAYER: u32 = 5;
 
 /// A native single-player game with an event-time doorway.
 const PACK_CONTINUOUS_PORTALS: u32 = 6;
+
+/// Native cloth, with or without continuous portals in other scenes.
+const PACK_CLOTH: u32 = 7;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -120,6 +124,19 @@ pub fn has_continuous_portals(project: &Project) -> bool {
         .any(|scene| continuous_room(scene).is_some())
 }
 
+/// These scenes depend on the native single-player fixed-step simulation.
+pub fn has_native_physics(project: &Project) -> bool {
+    DocumentGuard::project(project) != DocumentGuard::Ordinary
+}
+
+fn native_pack_version(project: &Project) -> Option<u32> {
+    match DocumentGuard::project(project) {
+        DocumentGuard::Ordinary => None,
+        DocumentGuard::ContinuousPortals => Some(PACK_CONTINUOUS_PORTALS),
+        DocumentGuard::Cloth => Some(PACK_CLOTH),
+    }
+}
+
 fn portal_room_bounds(scene: &Scene, actor: &Actor, room: &RoomSpec) -> Result<RoomBounds, String> {
     // The authored (source, destination) IDs identify the link even after reordering actors.
     if actor.id.is_empty()
@@ -178,27 +195,57 @@ fn fits_face(bounds: RoomBounds, face: RoomFace, size: [f32; 2], offset: [f32; 2
     })
 }
 
+fn validate_cloth_scene(scene: &Scene) -> Result<(), String> {
+    if !(30.0..=120.0).contains(&scene.world.fixed_rate) {
+        return Err(format!(
+            "{} has an unsupported cloth timestep: set the fixed rate to 30 through 120 Hz",
+            scene.name
+        ));
+    }
+    for actor in &scene.actors {
+        if let Some(surface) = actor.components.deformable_surface() {
+            surface.validate_owner(actor, &scene.actors, scene.world.mode)?;
+        }
+        if let Some(room) = actor.components.room()
+            && (room.doorway_3d.continuous.is_some() || !room.doorway_3d.to.trim().is_empty())
+        {
+            return Err(format!(
+                "{} has cloth and a doorway: put the cloth in a scene without doorways",
+                scene.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Play and Build must agree on every scene, including scenes entered later.
-pub fn validate_continuous_portal_target(
+pub fn validate_native_physics_target(
     project: &Project,
     native_desktop: bool,
 ) -> Result<(), String> {
     for scene in &project.scenes {
+        let guard = DocumentGuard::actors(&scene.actors);
+        let feature = match guard {
+            DocumentGuard::Ordinary => continue,
+            DocumentGuard::ContinuousPortals => "Continuous portals",
+            DocumentGuard::Cloth => "Deformable surfaces",
+        };
+        if !native_desktop {
+            return Err(format!(
+                "{feature} need a desktop player: choose a desktop target and turn off VR"
+            ));
+        }
+        if project.multiplayer.enabled {
+            return Err(format!(
+                "{feature} need single-player physics: turn off multiplayer in Project settings"
+            ));
+        }
+        if guard == DocumentGuard::Cloth {
+            validate_cloth_scene(scene)?;
+        }
         let Some((source, room)) = continuous_room(scene) else {
             continue;
         };
-        if !native_desktop {
-            return Err(
-                "Continuous portals need a desktop player: choose a desktop target and turn off VR"
-                    .into(),
-            );
-        }
-        if project.multiplayer.enabled {
-            return Err(
-                "Continuous portals need single-player physics: turn off multiplayer in Project settings"
-                    .into(),
-            );
-        }
         if !scene.world.mode.is_3d() {
             return Err(format!(
                 "{} has a continuous portal in 2D: switch the scene to 3D or remove the portal",
@@ -268,9 +315,12 @@ pub fn validate_continuous_portal_target(
     Ok(())
 }
 
-pub fn validate_continuous_portals(project: &Project) -> Result<(), String> {
-    validate_continuous_portal_target(project, true)
+pub fn validate_native_physics(project: &Project) -> Result<(), String> {
+    validate_native_physics_target(project, true)
 }
+
+pub use validate_native_physics as validate_continuous_portals;
+pub use validate_native_physics_target as validate_continuous_portal_target;
 
 /// Prepares a project for packaging. When `seal_workbench` is true (sealed
 /// play-only export), Workbench settings are forced to `Off` so no creation
@@ -292,8 +342,8 @@ impl GamePack {
         if project.workbench.is_enabled() || project_has_encounter_zones(&project) {
             pack = pack.max(PACK_WORKBENCH);
         }
-        if has_continuous_portals(&project) {
-            pack = PACK_CONTINUOUS_PORTALS;
+        if let Some(required) = native_pack_version(&project) {
+            pack = required;
         }
         Self {
             pack,
@@ -307,7 +357,7 @@ impl GamePack {
 
     pub fn bind_multiplayer(&mut self, root: &Path) -> Result<(), String> {
         if self.project.multiplayer.enabled {
-            validate_continuous_portals(&self.project)?;
+            validate_native_physics(&self.project)?;
             crate::multiplayer::players::check_inputs(&self.project.settings.input)?;
             let digest = crate::multiplayer::source_digest(root)?;
             self.pack = self.pack.max(PACK_MULTIPLAYER);
@@ -317,20 +367,22 @@ impl GamePack {
         Ok(())
     }
 
-    fn check_portal_version(&self) -> Result<(), String> {
-        let enabled = has_continuous_portals(&self.project);
-        if enabled != (self.pack == PACK_CONTINUOUS_PORTALS) {
+    fn check_physics_version(&self) -> Result<(), String> {
+        let required = native_pack_version(&self.project);
+        let advertised =
+            matches!(self.pack, PACK_CONTINUOUS_PORTALS | PACK_CLOTH).then_some(self.pack);
+        if required != advertised {
             return Err(
-                "Continuous portal settings do not match the pack version: rebuild the game".into(),
+                "Native physics settings do not match the pack version: rebuild the game".into(),
             );
         }
-        if enabled {
+        if required.is_some() {
             if self.multiplayer_content.is_some() {
                 return Err(
-                    "Continuous portals cannot use multiplayer data: rebuild for one player".into(),
+                    "Native single-player physics cannot use multiplayer data: rebuild for one player".into(),
                 );
             }
-            validate_continuous_portals(&self.project)?;
+            validate_native_physics(&self.project)?;
         }
         Ok(())
     }
@@ -390,7 +442,7 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        pack.check_portal_version()
+        pack.check_physics_version()
             .map_err(|e| format!("{origin}: {e}"))?;
         if pack.pack == PACK_MULTIPLAYER {
             let Some(digest) = pack
@@ -409,7 +461,7 @@ impl GamePack {
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        self.check_portal_version()?;
+        self.check_physics_version()?;
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
     }
