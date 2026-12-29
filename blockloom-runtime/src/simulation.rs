@@ -317,7 +317,11 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     )
     .add_systems(
         FixedUpdate,
-        (crate::doorways3::sync, constraints::d3::map_joints)
+        (
+            crate::doorways3::sync,
+            constraints::d3::map_joints,
+            crate::cloth::bind,
+        )
             .chain()
             .after(world::SimulationSet)
             .before(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
@@ -491,9 +495,11 @@ pub(crate) fn headless_server(
 
 #[cfg(test)]
 mod tests {
+    mod cloth_backend;
     mod doorways;
     mod doorways3;
     mod grab;
+    mod ordinary_curtain;
     mod reactive_lifecycle;
     mod vr_player;
     mod vr_starter;

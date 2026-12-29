@@ -41,35 +41,37 @@ struct Advance;
 
 pub(crate) fn scheduled(
     doors: Res<Doorways3>,
+    cloth: Query<(), With<crate::cloth::Body>>,
     config: Query<&rp::RapierConfiguration>,
     following: Option<Res<crate::server::Following>>,
 ) -> bool {
     following.is_none()
-        && doors.has_continuous_pair()
+        && (doors.has_continuous_pair() || !cloth.is_empty())
         && config.single().is_ok_and(|c| c.physics_pipeline_active)
 }
 
 pub(crate) fn install(app: &mut App) {
     type Plugin = rp::RapierPhysicsPlugin<crate::physics_install::d3::Hooks3<'static, 'static>>;
-    app.add_plugins(
-        Plugin::default()
-            .in_fixed_schedule()
-            .with_physics_sets_systems(
-                [PhysicsSet::SyncBackend, PhysicsSet::Writeback]
-                    .into_iter()
-                    .collect(),
-            ),
-    )
-    .add_systems(
-        FixedUpdate,
-        Plugin::get_systems(PhysicsSet::StepSimulation).run_if(not(scheduled)),
-    )
-    .add_systems(
-        FixedUpdate,
-        run.in_set(PhysicsSet::StepSimulation).run_if(scheduled),
-    )
-    .add_systems(Prepare, (refresh, dynamics::solve).chain())
-    .add_systems(Advance, Plugin::get_systems(PhysicsSet::StepSimulation));
+    app.init_resource::<crate::cloth::Admission>()
+        .add_plugins(
+            Plugin::default()
+                .in_fixed_schedule()
+                .with_physics_sets_systems(
+                    [PhysicsSet::SyncBackend, PhysicsSet::Writeback]
+                        .into_iter()
+                        .collect(),
+                ),
+        )
+        .add_systems(
+            FixedUpdate,
+            Plugin::get_systems(PhysicsSet::StepSimulation).run_if(not(scheduled)),
+        )
+        .add_systems(
+            FixedUpdate,
+            run.in_set(PhysicsSet::StepSimulation).run_if(scheduled),
+        )
+        .add_systems(Prepare, (refresh, dynamics::solve).chain())
+        .add_systems(Advance, Plugin::get_systems(PhysicsSet::StepSimulation));
 }
 
 // Rebuild the two candidate lists at every accepted boundary, including newly moving bodies.
@@ -153,7 +155,7 @@ fn scan(
     let mut events = Events::default();
     let link = doors.pair().unwrap();
     for (h, body) in start.bodies.bodies.iter() {
-        if !body.is_dynamic_or_kinematic() || !body.is_enabled() {
+        if body.is_soft_frame() || !body.is_dynamic_or_kinematic() || !body.is_enabled() {
             continue;
         }
         let Some(entity) = start.bodies.rigid_body_entity(h) else {
@@ -718,8 +720,15 @@ fn run(world: &mut World) {
         .unwrap()
         .gravity;
     let mut ctx = world.query::<Context>();
-    let (_, _, joints, bodies) = ctx.single(world).unwrap();
-    if !bodies.entity2soft_body().is_empty() || !joints.entity2multibody_joint().is_empty() {
+    let (_, shapes, joints, bodies) = ctx.single(world).unwrap();
+    let mut cloth = match crate::cloth::Tick::begin(world, bodies, shapes) {
+        Ok(tick) => tick,
+        Err(reason) => {
+            stop(world, reason);
+            return;
+        }
+    };
+    if !joints.entity2multibody_joint().is_empty() {
         stop(
             world,
             "Unsupported portal constraints: use rigid bodies and impulse joints",
@@ -740,12 +749,12 @@ fn run(world: &mut World) {
     }
     let (_, shapes, _, set) = ctx.single(world).unwrap();
     let doors = world.resource::<Doorways3>();
-    let link = doors.pair().unwrap();
+    let link = doors.pair();
     let copies: Vec<_> = doors
         .copies
         .iter()
         .filter_map(|(proxy, copy)| {
-            link.motion?;
+            link?.motion?;
             Some(moving::Mirror {
                 body: *set.entity2body().get(&copy.entity)?,
                 source: *shapes.entity2collider().get(&proxy.source)?,
@@ -785,10 +794,10 @@ fn run(world: &mut World) {
             std::mem::take(&mut doors.triggers),
         )
     };
-    let mut reason = "Portal event budget exhausted: increase the fixed rate";
+    let mut reason = "Physics event budget exhausted: increase the fixed rate";
     let mut prepare = true;
     for step in 0..MAX_STEPS {
-        if prepare {
+        if prepare && link.is_some() {
             if let Err(error) = moving::routes(world, &mut ctx) {
                 reason = error;
                 break;
@@ -797,7 +806,11 @@ fn run(world: &mut World) {
         }
         let start = Checkpoint::begin(world, &mut ctx);
         let clock = tick_start + f64::from(elapsed);
-        duration = interval(link, clock, duration);
+        if let Some(link) = link {
+            duration = interval(link, clock, duration);
+        }
+        duration = cloth.interval(duration);
+        cloth.admit(world, &start.bodies, &start.colliders);
         let bodies = ctx.single_mut(world).unwrap().3;
         let bodies = &mut bodies.into_inner().bodies;
         for path in targets.values() {
@@ -810,12 +823,18 @@ fn run(world: &mut World) {
             pose.translation = body.translation().lerp(point, duration / (at - elapsed));
             body.set_next_kinematic_position(pose);
         }
-        if !copies.is_empty() {
+        if let Some(link) = link
+            && !copies.is_empty()
+        {
             let sample = link.rest.sample(link.motion, clock);
             for copy in &copies {
                 copy.drive(&start, bodies, sample, duration);
             }
         }
+        cloth.drive(
+            &mut ctx.single_mut(world).unwrap().3,
+            ((elapsed + duration) / dt).min(1.),
+        );
         *world.resource_mut::<TimestepMode>() = TimestepMode::Fixed {
             dt: duration,
             substeps: 1,
@@ -823,7 +842,9 @@ fn run(world: &mut World) {
         world.resource_mut::<Doorways3>().segment_dt = Some(duration);
         world.run_schedule(Advance);
         world.resource_mut::<Doorways3>().segment_dt = None;
-        if !copies.is_empty() {
+        if let Some(link) = link
+            && !copies.is_empty()
+        {
             let sample = link.rest.sample(link.motion, clock + f64::from(duration));
             let (_, mut shapes, _, mut bodies) = ctx.single_mut(world).unwrap();
             for copy in &copies {
@@ -841,8 +862,17 @@ fn run(world: &mut World) {
         }
         let doors = world.resource::<Doorways3>();
         let (simulation, _, _, end) = ctx.single(world).unwrap();
-        let result = scan(world, &start, end, duration, gravity).and_then(|mut events| {
-            contacts(doors, &start, simulation, end, duration, &mut events)?;
+        let result = (|| {
+            let mut events = if link.is_some() {
+                let mut events = scan(world, &start, end, duration, gravity)?;
+                contacts(doors, &start, simulation, end, duration, &mut events)?;
+                events
+            } else {
+                Events::default()
+            };
+            if let Some(f) = cloth.verify(&start.bodies, &start.colliders, end)? {
+                events.shorten(f);
+            }
             // An earlier physical hit can prevent an unsupported transfer altogether.
             if let Some((at, reason)) = events.denied
                 && events.limit.is_none_or(|first| first >= at)
@@ -850,7 +880,7 @@ fn run(world: &mut World) {
                 return Err(reason);
             }
             Ok(events)
-        });
+        })();
         let mut events = match result {
             Err(error) => {
                 start.finish(world, &mut ctx, false);
@@ -881,17 +911,21 @@ fn run(world: &mut World) {
             reason = error;
             break;
         }
-        if !copies.is_empty() {
+        if let Some(link) = link
+            && !copies.is_empty()
+        {
             let (sim, shapes, _, end) = ctx.single(world).unwrap();
             let at = link.rest.sample(link.motion, clock);
             let work = moving::scenery_work(world, at, &start, sim, shapes, end);
             world.resource_mut::<Doorways3>().contact_work += work;
         }
+        let (simulation, _, _, set) = ctx.single(world).unwrap();
+        cloth.accepted(elapsed, set, simulation);
         start.finish(world, &mut ctx, true);
         world.resource_scope(|world, mut doors: Mut<Doorways3>| {
             let (sim, shapes, joints, bodies) = ctx.single(world).unwrap();
             crate::constraints::d3::accumulate(&mut doors, joints, bodies);
-            if doors.pair().unwrap().motion.is_some() {
+            if link.is_some_and(|l| l.motion.is_some()) {
                 for (_, joint) in joints.impulse_joints.iter() {
                     if joint.data.second_to_first_motion.is_some()
                         && (!bodies.bodies[joint.body1()].is_sleeping()
@@ -906,7 +940,7 @@ fn run(world: &mut World) {
                 }
             }
             let time = (elapsed + duration) / dt;
-            if time < 1. {
+            if link.is_some() && time < 1. {
                 // Only accepted poses can bend a rendered trajectory. Receipts own the cut itself.
                 for (h, body) in bodies.bodies.iter() {
                     if !body.is_dynamic_or_kinematic()
@@ -989,6 +1023,7 @@ fn run(world: &mut World) {
         duration = remaining;
         prepare = true;
     }
+    cloth.publish(world);
     *world.resource_mut::<TimestepMode>() = saved;
     ctx.single_mut(world).unwrap().0.integration_parameters = original;
     // A local start and the end of a mapped row are one logical contact.

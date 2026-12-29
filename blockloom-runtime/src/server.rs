@@ -115,6 +115,8 @@ pub struct ServerTick {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captions: Vec<blockloom_core::hearing::Caption>,
     pub poses: Vec<ActorPose>,
+    #[serde(skip)]
+    pub(crate) cloth: crate::cloth::Frames,
     /// Segment anchors travel with their settled poses on the integrated link.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) crossings: Vec<(String, CrossingPose)>,
@@ -759,6 +761,7 @@ fn send_tick(
     changed: Query<Posed, PoseChanged>,
     doors: Option<Res<crate::doorways3::Doorways3>>,
     previous: Query<&PrevPose>,
+    cloth: Query<(&ActorId, &crate::cloth::Surface)>,
     // Whether the last tick was sent by a running world.
     mut ran: Local<Option<bool>>,
 ) {
@@ -846,6 +849,14 @@ fn send_tick(
         effects: std::mem::take(&mut link.effects),
         captions,
         poses,
+        cloth: if engine.running && !engine.rebuild && !engine.scene_start_pending {
+            cloth
+                .iter()
+                .filter_map(|(actor, s)| Some((actor.0.clone(), s.update()?)))
+                .collect()
+        } else {
+            Vec::new()
+        },
         crossings,
         portal_interval,
         partial,
@@ -1379,6 +1390,7 @@ fn take_ticks(
     mut own: ResMut<crate::vr_player::OwnSeat>,
     transforms: Query<&Transform, With<ActorId>>,
     colors: Query<&roster::LiveColor>,
+    mut cloth: Query<&mut crate::cloth::Surface>,
     time: Res<Time>,
 ) {
     let ticks = following.server.lock().expect("server link").ticks();
@@ -1449,6 +1461,9 @@ fn take_ticks(
             {
                 hearing.switching();
             }
+        }
+        if !remote && !engine.rebuild {
+            crate::cloth::receive(&engine, &mut cloth, tick.cloth);
         }
         // Only the authority runs the VM. Its bridge leaves editor output to the client.
         for effect in tick.effects.into_iter().filter(for_clients) {

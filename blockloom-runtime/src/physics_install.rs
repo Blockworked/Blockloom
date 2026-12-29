@@ -139,6 +139,11 @@ pub fn install_with(
             askers.entry(body.clone()).or_insert(collider.filter);
         }
     }
+    for actor in &project.actors {
+        if let Some(surface) = actor.components.deformable_surface() {
+            askers.insert(actor.id.clone(), surface.filter());
+        }
+    }
     for controller in &plan.controllers {
         askers
             .entry(controller.actor.clone())
@@ -524,6 +529,7 @@ pub mod d3 {
     #[derive(SystemParam)]
     pub struct Hooks3<'w, 's> {
         doors: Option<Res<'w, crate::doorways3::Doorways3>>,
+        cloth: Option<Res<'w, crate::cloth::Admission>>,
         proxies: Query<'w, 's, &'static crate::doorways::DoorProxy>,
         layers: Res<'w, PhysicsLayers>,
         colliders: Query<'w, 's, &'static PlannedCollider>,
@@ -554,6 +560,13 @@ pub mod d3 {
             &self,
             context: rp::PairFilterContextView,
         ) -> Option<rp::SolverFlags> {
+            if self
+                .cloth
+                .as_deref()
+                .is_some_and(|filter| !filter.allows(context.raw.collider1, context.raw.collider2))
+            {
+                return None;
+            }
             if let Some(held) = &self.held
                 && let (Some(a), Some(b)) = (context.rigid_body1(), context.rigid_body2())
                 && let (Ok(a), Ok(b)) = (self.actors.get(a), self.actors.get(b))
@@ -616,7 +629,12 @@ pub mod d3 {
             if let Some(doors) = &self.doors {
                 doors.clip(&mut context, &self.proxies);
             }
-            if segment.is_some() {
+            if segment.is_some()
+                && self
+                    .doors
+                    .as_deref()
+                    .is_some_and(|d| d.has_continuous_pair())
+            {
                 // A local impact can activate a mapped row in this same solve.
                 context.set_restitution(0.);
             }

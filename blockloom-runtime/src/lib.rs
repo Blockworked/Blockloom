@@ -43,6 +43,7 @@ mod camera2d;
 mod capture;
 mod catchup;
 mod cinematic;
+mod cloth;
 mod cloud_layers;
 mod clouds;
 mod constraints;
@@ -699,7 +700,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         terrain::register(app);
         app.add_systems(
             PostUpdate,
-            doorways3::draw
+            (doorways3::draw, cloth::render::draw)
                 .after(culling::select_lod)
                 .before(batching::batch_meshes),
         );

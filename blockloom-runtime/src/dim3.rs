@@ -152,6 +152,9 @@ fn scale_primitive_uv(mesh: &mut Mesh, visual: &Visual, density: f32) {
 /// marked for [`realize_looks`] to draw. Nothing if its visual belongs to the
 /// other dimension or a tilemap is empty.
 pub fn spawn_actor(commands: &mut Commands, actor: &Actor) -> Option<Entity> {
+    if let Some(entity) = crate::cloth::spawn(commands, actor) {
+        return Some(entity);
+    }
     if !has_look(actor) {
         return None;
     }
@@ -203,6 +206,9 @@ pub fn realize_looks(
     for (id, look) in &pending {
         commands.entity(id).remove::<crate::world::PendingLook>();
         let actor = &look.actor;
+        if actor.components.deformable_surface().is_some() {
+            continue;
+        }
         let Some(visual) = actor.visual().cloned() else {
             continue;
         };

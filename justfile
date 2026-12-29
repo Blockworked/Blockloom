@@ -390,6 +390,15 @@ _portal-lab $BLOCKLOOM_PORTAL_FIXTURES: prepare-patched-deps
     cargo test --locked -p blockloom-runtime --lib portal_lab -- --ignored --test-threads=1
     just prune-target
 
+# Make an editable curtain project and verify the packed game in the fixed schedule.
+cloth-lab out: (_cloth-lab (absolute_path(out)))
+
+_cloth-lab $BLOCKLOOM_CLOTH_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example cloth_lab
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib canvas_test_plays -- --ignored --test-threads=1
+    just prune-target
+
 # Frame times of the templates on this machine's GPU, release build.
 perf *args: build
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/perf.py {{args}}
