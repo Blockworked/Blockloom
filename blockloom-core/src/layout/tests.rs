@@ -32,6 +32,24 @@ fn publish(c: &Candidate, dir: &Path) -> Project {
 }
 
 #[test]
+fn an_added_simulation_cannot_inherit_a_baked_verdict() {
+    use crate::simulation::{Graph, Preset};
+    let dir = tempdir().unwrap();
+    let garden = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let mut project = publish(&garden, dir.path());
+    project.simulation = Some(Graph::preset(Preset::Fireflies));
+    let original = project.clone();
+    let issue = verify(&project, dir.path(), &garden.record).unwrap_err();
+    assert_eq!(issue.status, Status::Unknown);
+    assert_eq!(issue.subject, "Simulation");
+    let mut request = garden.record.spec.clone();
+    request.revision += 1;
+    let refused = preview(&project, dir.path(), &request, Some(&garden.record)).unwrap_err();
+    assert_eq!(refused, issue);
+    assert_eq!(project, original);
+}
+
+#[test]
 fn baked_layout_reopens_and_keeps_the_hand_edit() {
     let dir = tempdir().unwrap();
     let mut s = Spec::default();

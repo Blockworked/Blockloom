@@ -462,6 +462,12 @@ fn check_cells(spec: &Spec) -> Result<(), Issue> {
 }
 
 fn check_project(project: &Project) -> Result<(), Issue> {
+    if project.simulation.is_some() {
+        return Err(Issue::unknown(
+            "Simulation",
+            "This check cannot establish visibility with a simulation graph: keep editing the original or review a separate copy without the graph",
+        ));
+    }
     if project.scenes.len() != 1
         || project.scenes[0].id != project.default_scene
         || project.active_scene != project.default_scene
