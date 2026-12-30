@@ -94,6 +94,9 @@ don't need one.
 
 ## Floors and walls
 
+For stairs, storeys, lifts or ground that changes, add a Pathfinder:
+[finding-a-way.md](finding-a-way.md). Everyone else walks as follows.
+
 Routes run on the biggest static Plane in 3D. In 2D they run on the biggest
 static rectangle most other solids stand on, which can be a trigger so nobody
 bumps into it, or on open space around every wall when there is none. Routes keep

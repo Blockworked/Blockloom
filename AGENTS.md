@@ -382,6 +382,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.
+- `docs/architecture/pathfinding.md` (Pathfinding): Who does what, The ground, Near and far, Links, Decks, Asking and answering.
 - `docs/architecture/living-world.md` (Living world): What it is made of, One order, Being asked twice, On the road, Rules that change, On disk, In a game, Rust rules, Looking, Checking it.
 - `docs/architecture/runtime.md` (Runtime): Game view, Scene view, Simulation and presentation registration, Per-frame cost, Sound, Cinematics.
 - `docs/architecture/rendering.md` (Rendering): Instancing and batching, LOD and occlusion, Quality and scaling, GPU measurement, Loading and streaming, Shader library and pass plumbing, Import roles, probes and the atmosphere slot, Models, tilemaps and surface shaders.
