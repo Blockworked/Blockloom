@@ -27,8 +27,9 @@ gravity head, predicted continuous crossing time or pump energy estimate.
 | Topology | One revision per accepted interval in which the enabled links or observed terrain positions change |
 
 Keep 1 to 32,768 cells, up to 98,304 links and up to 256 drives. These
-are input bounds. See the [native measurements](material-validation.md)
-before choosing an interval. A cell ID is exact within the recipe. Link
+are input bounds. See the [native measurements](material-measurements.md)
+and [test plan](material-validation.md) before choosing an interval.
+A cell ID is exact within the recipe. Link
 endpoints are zero-based indices in the saved order. A recipe digest
 includes that order, thresholds, controls, substeps and drives. A changed
 recipe cannot consume the old save.

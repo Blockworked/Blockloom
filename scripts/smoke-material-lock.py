@@ -30,6 +30,26 @@ def latest(folder):
                 if p.name[6:].isdigit()), default=(0, None))
 
 
+def copy_cold(source, destination):
+    """Keep the engine's own world and journal together across player upgrades."""
+    worlds = [p for p in source.glob("**/*.living/world-*") if p.name[6:].isdigit()]
+    if len(worlds) != 1 or destination.is_relative_to(source):
+        raise ValueError("Ambiguous cold save: choose one test's cold-data folder and a new output")
+    path, = worlds
+    journal = path.with_name("since-" + path.name[6:])
+    if any(not p.is_file() or p.is_symlink() for p in (path, journal)):
+        raise ValueError("Incomplete cold save: keep the original world and matching journal together")
+    old = read(snapshot(path))
+    if old["supplied"] or old["receipt"]:
+        raise ValueError("Wrong starting state: use the wet bank before heating or loading")
+    folder = destination / path.parent.relative_to(source)
+    folder.mkdir(parents=True)
+    for file in (path, journal):
+        shutil.copyfile(file, folder / file.name)
+        assert file.read_bytes() == (folder / file.name).read_bytes()
+    return folder / path.name
+
+
 def read(saved):
     state, owner = saved["state"], saved["participant"]
     assert state["format"] == 3 and owner["plugin"] == "com.blockworked.voxel"
@@ -198,6 +218,8 @@ def main():
     parser.add_argument("--adapter", default="")
     parser.add_argument("--stage-pairs", type=int, default=0,
                         help="repeat first loading with alternate Linux executable cache hints")
+    parser.add_argument("--resume-cold", type=Path,
+                        help="cold-data from an earlier run of the same project, before heat")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Disabled assertions: run without -O")
@@ -210,10 +232,18 @@ def main():
     with private_display(out) as seat:
         x = display.Display(seat["DISPLAY"])
         try:
-            for phase in ("wet", "heat", "settle"):
+            if args.resume_cold:
+                path = copy_cold(args.resume_cold.resolve(), out / "data")
+                shutil.copyfile(path, out / "cold.world")
+                saves["cold"] = read(snapshot(path))
+            else:
+                play(exe, out, seat, x, "wet", saves, args.adapter)
+            backup = copy_cold(out / "data", out / "cold-data")
+            assert backup.read_bytes() == (out / "cold.world").read_bytes()
+            if args.stage_pairs:
+                stage_pairs(exe, out, seat, x, args.stage_pairs, args.adapter)
+            for phase in ("heat", "settle"):
                 play(exe, out, seat, x, phase, saves, args.adapter)
-                if phase == "wet" and args.stage_pairs:
-                    stage_pairs(exe, out, seat, x, args.stage_pairs, args.adapter)
         finally:
             x.close()
     ticks = [r["tick"] for r in saves.values()]

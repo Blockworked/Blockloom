@@ -26,6 +26,25 @@ fn invalid() -> String {
     "The installed body does not match its proposed load: reopen the last settled save".into()
 }
 
+// Use the same scalar writes as the checkpoint. The first transfer can otherwise
+// fault in a cold struct serializer on the fixed-step thread.
+fn carry_message(session: &[u8; 16], change: &CargoChange) -> Value {
+    let CargoChange {
+        owner,
+        tick,
+        site_mask,
+        before,
+        after,
+        capacity,
+        grams_per_unit,
+    } = change;
+    json!({"session": session, "change": {
+        "owner": owner, "tick": *tick, "site_mask": *site_mask,
+        "before": *before, "after": *after, "capacity": *capacity,
+        "grams_per_unit": *grams_per_unit
+    }})
+}
+
 pub(super) fn checkpoint(world: &LivingWorld) -> Result<Value, String> {
     let mut args = json!({"material_checkpoint":1});
     if let Some((_, cell)) = world.spec().materials.as_ref().and_then(|m| m.carried()) {
@@ -53,7 +72,7 @@ impl Binding {
         let (answer, outcomes) = host.act_with_answer(
             &self.plugin,
             "material.carry",
-            &json!({"session":self.session,"change":change}),
+            &carry_message(&self.session, &change),
         )?;
         host.forget_reads();
         drop(host);
@@ -173,6 +192,28 @@ impl Binding {
         world.accept_cargo(&p.change)?;
         self.pending = None;
         Ok(())
+    }
+}
+
+#[test]
+fn material_carry_preserves_the_typed_wire_format_in_both_directions() {
+    let session = [255; 16];
+    for (before, after) in [(0, 3200), (3200, 0)] {
+        let change = CargoChange {
+            owner: "port-1".into(),
+            tick: (1 << 53) + 1,
+            site_mask: 5,
+            before,
+            after,
+            capacity: 5000,
+            grams_per_unit: 10_000,
+        };
+        let actual = carry_message(&session, &change);
+        assert_eq!(actual, json!({"session": session, "change": change}));
+        assert_eq!(
+            serde_json::from_value::<CargoChange>(actual["change"].clone()).unwrap(),
+            change
+        );
     }
 }
 

@@ -115,6 +115,18 @@ python3 -B scripts/smoke-material-lock.py "$exe" "$yard/loads" \
 python3 -B scripts/summarize-materials.py transfers "$yard/loads"
 ```
 
+To test a player upgrade, build another export from the same project.
+Use a new output folder and the original `cold-data` directory. The
+script copies the real save and journal, skips the first interrupted
+session and exercises the new player through landing and the goal.
+
+```sh
+python3 -B scripts/smoke-material-lock.py "$updated_exe" "$yard/upgrade" \
+  --adapter 'RTX 5080' --resume-cold "$yard/loads/cold-data" --stage-pairs 10
+cmp "$yard/loads/cold.world" "$yard/upgrade/cold.world"
+python3 -B scripts/summarize-materials.py transfers "$yard/upgrade"
+```
+
 `check.py` also checks 17 broken versions in temporary folders. It syncs
 each copy offline. Every change must fail at its own milestone. A missing
 inlet must fail admission. A switched-off pump, too little ballast or an
