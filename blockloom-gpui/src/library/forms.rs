@@ -132,6 +132,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Island hopper",
             "Visit each port once. Change the simulation graph's seed to redraw the islands.",
         ),
+        "corridor-valley" => (
+            "Corridor valley",
+            "Walk, ride and reshape a road with a bridge, a railway, a river and a path through a pipe. Drag their knots to redraw them.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }
@@ -506,6 +510,7 @@ mod tests {
                     | "lift-tower"
                     | "shifting-ground"
                     | "ferry-crossing"
+                    | "corridor-valley"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -522,6 +527,7 @@ mod tests {
                         | "lift-tower"
                         | "shifting-ground"
                         | "ferry-crossing"
+                        | "corridor-valley"
                 ) {
                     ""
                 } else {

@@ -217,7 +217,7 @@ and installs only the bridge beside the editor.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  51, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
+  52, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -239,6 +239,11 @@ and installs only the bridge beside the editor.
 - **`blockloom-plugin-api`**, **`blockloom-plugin-host`**, **`blockloom-plugin-sdk`**, **`blockloom-plugin-gpu`** - the plugin platform:
   manifests, schemas, records and the C ABI (api, wasm-safe), resolver, cache,
   install transactions and the native loader (host). See Plugins in `docs/architecture/plugins.md`.
+- **`blockloom-corridor`** - swept corridors, one kernel for roads, rails,
+  rivers, paths and pipes: a knot path, the profile swept along it, metres
+  along it, the baked picture and solid, and what movement (`Track`), worldgen
+  (`Footprint`) and navigation (`Network`) read. No Bevy and no I/O. See
+  Corridors in `docs/architecture/corridors.md`.
 - **`blockloom-physics-probes`** - not part of the game: Phase 0 of the physics
   and character controller plan (`docs/physics-and-character-controller-plan.md`).
   Test-only probes against the engine's Rapier (`rapier2d`/`rapier3d` at the version
@@ -380,6 +385,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/data-model.md` (Document and data model): Saving, Resource database, Prefabs, Material and environment assets, Game settings, Components, Type registry, Actors that come and go.
 - `docs/architecture/physics.md` (Physics): Physics document, Physics runtime, Physics queries, Physics inspector, Character controller, Character motor and input actions, Player camera, presets and profiles, Constraints and integration, Upgrade, samples and shipping, Doorways between turned rooms.
 - `docs/architecture/plugins.md` (Plugins): Plugins.
+- `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.
 - `docs/architecture/pathfinding.md` (Pathfinding): Who does what, The ground, Near and far, Links, Decks, Asking and answering.

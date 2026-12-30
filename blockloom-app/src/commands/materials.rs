@@ -100,31 +100,6 @@ pub(crate) fn mark_overrides(s: &mut AppState) {
     }
 }
 
-fn new_material_path(dir: &Path, name: &str) -> String {
-    let stem: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let stem = if stem.trim().is_empty() {
-        "Material".to_string()
-    } else {
-        stem.trim().to_string()
-    };
-    (1..)
-        .map(|n| match n {
-            1 => format!("assets/materials/{stem}.{}", asset::EXTENSION),
-            n => format!("assets/materials/{stem} {n}.{}", asset::EXTENSION),
-        })
-        .find(|path| !dir.join(path).exists())
-        .expect("an unused name always exists")
-}
-
 fn checked_path(path: &str) -> Result<String, String> {
     let path = assets::normalize(path).ok_or("That isn't a path in this project")?;
     if !asset::is_material(&path) {
@@ -162,7 +137,7 @@ pub(crate) fn create_material_asset(
         .ok_or("That actor isn't in this scene: pick one from the actor list")?;
     let path = match path.filter(|p| !p.trim().is_empty()) {
         Some(path) => checked_path(&path)?,
-        None => new_material_path(&dir, &actor.name),
+        None => super::new_asset_path(&dir, "assets/materials", &actor.name, asset::EXTENSION),
     };
     let material = material_of(&actor).cloned().unwrap_or_default();
     asset::write(&dir, &path, &material)?;

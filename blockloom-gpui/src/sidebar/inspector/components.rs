@@ -1,5 +1,7 @@
 //! Actor components without a dedicated editor use their native registry fields.
 mod cloth;
+mod corridor;
+mod items;
 pub(super) mod model;
 mod portals;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
@@ -47,6 +49,12 @@ impl Panel {
                 f.width = width;
                 cx.notify();
             });
+            if let Some(open) = &detail.item {
+                open.form.update(cx, |f, cx| {
+                    f.width = width;
+                    cx.notify();
+                });
+            }
         }
     }
 }
@@ -55,7 +63,27 @@ struct Detail {
     tag: &'static str,
     schema: Spec,
     form: Entity<StitchPropertyForm>,
+    /// Which of its lists is unfolded, and the item open in it.
+    list: Option<usize>,
+    item: Option<items::Open>,
     _edited: Subscription,
+}
+
+impl Detail {
+    fn sync(&mut self, component: &Value, cx: &mut App) {
+        let value = self.schema.display(component);
+        self.form.update(cx, |form, cx| {
+            form.form.value = value;
+            cx.notify();
+        });
+        if self
+            .item
+            .as_ref()
+            .is_some_and(|open| !open.sync(component, cx))
+        {
+            self.item = None;
+        }
+    }
 }
 
 impl Inspector {
@@ -173,14 +201,8 @@ impl Inspector {
             return;
         }
         panel.expanded.retain(|tag, _| !panel.parts[*tag].is_null());
-        for detail in panel.expanded.values() {
-            let value = detail.schema.display(&panel.parts[detail.tag]);
-            detail.form.update(cx, |form, cx| {
-                if form.form.value != value {
-                    form.form.value = value;
-                    cx.notify();
-                }
-            });
+        for detail in panel.expanded.values_mut() {
+            detail.sync(&panel.parts[detail.tag], cx);
         }
         if let Some(tag) = panel.pending.filter(|tag| !panel.parts[*tag].is_null()) {
             panel.open = false;
@@ -209,24 +231,8 @@ impl Inspector {
                 return;
             };
             let PropertyEvent::Changed(value) = event;
-            let before = &p.parts[detail.tag];
-            let after = detail.schema.record(before, value.clone());
-            if after == *before {
-                return;
-            }
-            let args = json!({
-                "scope": p.scope, "action": "edit", "tag": detail.tag,
-                "before": before, "after": after
-            });
-            // Always display canonical values, including after a rejected edit.
-            if let Ok(next) = checked(after) {
-                p.parts[detail.tag] = json!(next);
-            }
-            form.update(cx, |f, cx| {
-                f.form.value = detail.schema.display(&p.parts[detail.tag]);
-                cx.notify();
-            });
-            cx.emit(("_gpui_component", args));
+            let after = detail.schema.record(&p.parts[tag], value.clone());
+            this.put_component(tag, after, cx);
         });
         panel.expanded.insert(
             tag,
@@ -234,9 +240,34 @@ impl Inspector {
                 tag,
                 schema,
                 form,
+                list: None,
+                item: None,
                 _edited: edited,
             },
         );
+        cx.notify();
+    }
+
+    /// Asks for `after` in place of the component shown.
+    fn put_component(&mut self, tag: &'static str, after: Value, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.components else {
+            return;
+        };
+        let before = &p.parts[tag];
+        if after == *before {
+            return;
+        }
+        let args = json!({
+            "scope": p.scope, "action": "edit", "tag": tag, "before": before, "after": after
+        });
+        // Always display canonical values, including after a rejected edit.
+        if let Ok(next) = checked(after) {
+            p.parts[tag] = json!(next);
+        }
+        if let Some(detail) = p.expanded.get_mut(tag) {
+            detail.sync(&p.parts[tag], cx);
+        }
+        cx.emit(("_gpui_component", args));
         cx.notify();
     }
 
@@ -419,6 +450,7 @@ impl Panel {
                 "Crossing" => "npc navigation link jump ladder teleport drop climb",
                 "MovingDeck" => "npc lift elevator ferry platform train ride",
                 "DeckStop" => "npc lift elevator ferry platform station landing",
+                "Corridor" => "road path rail track river pipe tunnel bridge spline curve",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -660,6 +692,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "CharacterMotor" => "Give a character walking, running and jumping.",
         "PlayerCamera" => "Make the camera follow player movement smoothly.",
         "EncounterZone" => "Start encounters when players enter an area.",
+        "Corridor" => {
+            "Sweep a road, path, rail line, river or pipe along knots you can drag in the scene view. Give the actor a Corridor collider to make it solid."
+        }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Pathfinder" => {
             "Find routes this character's own body fits, over ground that can change or move."
@@ -722,6 +757,7 @@ impl Panel {
                 "Water" | "Moisture" | "Buoyancy" => "droplets",
                 "Hazard" => "triangle-alert",
                 "JobSpot" => "user",
+                "Corridor" => "route",
                 _ => "box",
             };
             let toggle = inspector
@@ -777,6 +813,12 @@ impl Panel {
                 .flex_col()
                 .gap_1()
                 .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
+                .when(tag == "Corridor", |b| {
+                    let actor = self.scope["actorId"].as_str().unwrap_or_default();
+                    let corridor = &self.parts[tag]["corridor"];
+                    b.child(corridor::panel(kit, actor, corridor, cx))
+                        .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
+                })
                 .when(
                     !paired && !portal.is_some_and(|p| p.draft.is_some()),
                     |body| body.child(detail.form.clone()),

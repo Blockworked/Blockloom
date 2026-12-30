@@ -11,6 +11,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Parallax", "Parallax"),
             ("EncounterZone", "Encounter zone"),
             ("Persist", "Persist across scenes"),
+            ("Corridor", "Corridor"),
         ],
     ),
     (
@@ -58,6 +59,8 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
         | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => three,
+        // Baked by the desktop editor; a browser has nowhere to keep one.
+        "Corridor" => three && cfg!(not(target_arch = "wasm32")),
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
 }
@@ -67,6 +70,33 @@ pub(in super::super) struct Spec {
     pub(super) multi: bool,
     pub(super) fields: Vec<Value>,
     pub(super) axes: Vec<String>,
+    /// Lists of points, each typed as lines of `across, up`.
+    pub(super) points: Vec<String>,
+}
+
+/// Points as text: one to a line, `0.5, 2`.
+fn points_text(value: &Value) -> String {
+    let lines: Vec<String> = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| format!("{}, {}", shown(p.get(0)), shown(p.get(1))))
+        .collect();
+    lines.join("\n")
+}
+
+/// Reads [`points_text`] back, or `None` where a line isn't two numbers.
+fn points_from(text: &str) -> Option<Value> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (x, y) = line.split_once(',')?;
+            let read = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+            Some(json!([read(x)?, read(y)?]))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Value::Array)
 }
 
 impl Spec {
@@ -79,12 +109,13 @@ impl Spec {
                 multi: false,
                 fields: vec![],
                 axes: vec![],
+                points: vec![],
             };
         }
         if ty.fields.len() > 1 {
             let mut fields: Vec<Value> = ty.fields.iter().map(|f| json!(f)).collect();
-            let mut axes = vec![];
-            adapt(&mut fields, &ty.default, "", &mut axes);
+            let (mut axes, mut points) = (vec![], vec![]);
+            adapt(&mut fields, &ty.default, "", &mut axes, &mut points);
             for field in &mut fields {
                 field["ui"]["advanced"] = false.into();
             }
@@ -93,15 +124,19 @@ impl Spec {
                 multi: true,
                 fields,
                 axes,
+                points,
             };
         }
         let wrapper = &ty.fields[0];
         let field = json!(wrapper);
         let mut fields = field["fields"].as_array().cloned().unwrap_or_default();
         let key = wrapper.name.clone();
-        let mut axes = vec![];
-        adapt(&mut fields, &ty.default[&key], "", &mut axes);
+        let (mut axes, mut points) = (vec![], vec![]);
+        adapt(&mut fields, &ty.default[&key], "", &mut axes, &mut points);
         fields.retain(|f| !(tag == "Room" && !three && f["name"] == "depth"));
+        if tag == "Corridor" {
+            super::items::leave_out(tag, &mut fields);
+        }
         for field in &mut fields {
             label_field(field, tag, three);
         }
@@ -110,6 +145,7 @@ impl Spec {
             multi: false,
             fields,
             axes,
+            points,
         }
     }
 
@@ -117,13 +153,14 @@ impl Spec {
     pub fn of<T: registry::Schema + serde::Serialize + Default>(key: &str) -> Self {
         let (fields, default) = registry::struct_type::<T>();
         let mut fields: Vec<Value> = fields.iter().map(|f| json!(f)).collect();
-        let mut axes = vec![];
-        adapt(&mut fields, &default, "", &mut axes);
+        let (mut axes, mut points) = (vec![], vec![]);
+        adapt(&mut fields, &default, "", &mut axes, &mut points);
         Self {
             key: key.into(),
             multi: false,
             fields,
             axes,
+            points,
         }
     }
 
@@ -169,6 +206,7 @@ impl Spec {
             &json!(ContinuousPortal::default()),
             "/continuous",
             &mut spec.axes,
+            &mut spec.points,
         );
         for turn in &mut turns {
             for axis in turn["fields"].as_array_mut().unwrap() {
@@ -187,6 +225,7 @@ impl Spec {
             &json!(PortalMotion::default()),
             "/continuous/motion",
             &mut spec.axes,
+            &mut spec.points,
         );
         for field in &mut motion {
             let unit = match field["name"].as_str() {
@@ -204,6 +243,37 @@ impl Spec {
         spec.fields.push(json!({"name":"continuous","type":"struct",
             "ui":{"label":"Orientation and motion"},"fields":turns}));
         spec
+    }
+
+    /// Offers `options` for every text field called `name`, and what the
+    /// field holds now if that isn't one of them.
+    pub fn choose(mut self, name: &str, options: &[String], held: &Value) -> Self {
+        fn walk(fields: &mut Value, name: &str, options: &[Value], held: &Value) {
+            for field in fields.as_array_mut().into_iter().flatten() {
+                if field["name"] == name && field["type"] == "text" {
+                    let mut options = options.to_vec();
+                    if !options.contains(&held[name]) {
+                        options.push(held[name].clone());
+                    }
+                    options.retain(Value::is_string);
+                    field["type"] = "choice".into();
+                    field["options"] = options.into();
+                    continue;
+                }
+                let held = &held[field["name"].as_str().unwrap_or_default()];
+                for variant in field["variants"].as_array_mut().into_iter().flatten() {
+                    walk(&mut variant["fields"], name, options, held);
+                }
+            }
+        }
+        let options: Vec<Value> = options.iter().map(|o| json!(o)).collect();
+        let mut fields = Value::Array(std::mem::take(&mut self.fields));
+        walk(&mut fields, name, &options, held);
+        self.fields = fields
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        self
     }
 
     pub fn display(&self, component: &Value) -> Value {
@@ -231,6 +301,11 @@ impl Spec {
                 );
             }
         }
+        for path in &self.points {
+            if let Some(value) = body.pointer_mut(path) {
+                *value = points_text(value).into();
+            }
+        }
         body
     }
 
@@ -250,6 +325,26 @@ impl Spec {
                         .map(|i| value[i.to_string()].clone())
                         .collect(),
                 );
+            }
+        }
+        let held = if self.multi {
+            component
+        } else {
+            &component[&self.key]
+        };
+        for path in &self.points {
+            let Some(value) = next.pointer_mut(path) else {
+                continue;
+            };
+            let text = value.as_str().unwrap_or_default();
+            // Left alone, they keep the digits the text rounds off. Text that
+            // can't be read stays text, which the check refuses.
+            let points = match held.pointer(path) {
+                Some(held) if points_text(held) == text => Some(held.clone()),
+                _ => points_from(text),
+            };
+            if let Some(points) = points {
+                *value = points;
             }
         }
         let mut record = component.clone();
@@ -322,7 +417,13 @@ fn label_field(field: &mut Value, tag: &str, three: bool) {
     }
 }
 
-fn adapt(fields: &mut [Value], defaults: &Value, path: &str, axes: &mut Vec<String>) {
+fn adapt(
+    fields: &mut [Value],
+    defaults: &Value,
+    path: &str,
+    axes: &mut Vec<String>,
+    points: &mut Vec<String>,
+) {
     for field in fields {
         super::super::label_choices(field);
         let name = field["name"].as_str().unwrap_or_default().to_owned();
@@ -332,8 +433,21 @@ fn adapt(fields: &mut [Value], defaults: &Value, path: &str, axes: &mut Vec<Stri
             Some("struct") => {
                 field["ui"]["advanced"] = true.into();
                 if let Some(children) = field["fields"].as_array_mut() {
-                    adapt(children, value, &path, axes);
+                    adapt(children, value, &path, axes, points);
                 }
+            }
+            // A tagged enum keeps its fields beside its tag, at this same path.
+            Some("enum") if field["tag"].is_string() => {
+                for variant in field["variants"].as_array_mut().into_iter().flatten() {
+                    if let Some(children) = variant["fields"].as_array_mut() {
+                        adapt(children, value, &path, axes, points);
+                    }
+                }
+            }
+            Some("list") if field["item"]["type"] == "list" && field["item"]["max_len"] == 2 => {
+                points.push(path);
+                field["type"] = "text".into();
+                field["ui"]["widget"] = "multiline".into();
             }
             Some("text")
                 if value
@@ -415,6 +529,7 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Water { water } => water.normalize(),
         Buoyancy { buoyancy } => buoyancy.normalize(),
         JobSpot { job_spot } => job_spot.normalize(),
+        Corridor { corridor } => corridor.normalize(),
         Passage { passage } => passage.normalize(),
         Pathfinder { pathfinder } => pathfinder.normalize(),
         Crossing { crossing } => crossing.normalize(),

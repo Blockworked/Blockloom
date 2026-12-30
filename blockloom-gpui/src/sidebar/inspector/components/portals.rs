@@ -490,6 +490,8 @@ impl Inspector {
         portal.expired = false;
         portal.invalid_number = false;
         portal.draft = Some(Detail {
+            list: None,
+            item: None,
             tag: "Room",
             schema,
             form,

@@ -426,6 +426,8 @@ impl Inspector {
         c.submitted = None;
         c.brush.reset(initial.grid, initial.pins);
         c.draft = Some(Detail {
+            list: None,
+            item: None,
             tag: TAG,
             schema,
             form,

@@ -38,6 +38,7 @@ pub(super) fn schema(targets: &[(String, String)], layer_names: &[String]) -> Sp
         multi: false,
         fields,
         axes: vec!["/size".into(), "/grid".into(), "/wind".into()],
+        points: vec![],
     }
 }
 

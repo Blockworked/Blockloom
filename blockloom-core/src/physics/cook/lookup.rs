@@ -5,6 +5,7 @@ use super::{
     COOKER_VERSION, CookControl, CookSettings, Cooked, MeshKind, TARGET_FORMAT, content_key,
     load::load_mesh,
 };
+use crate::corridor::{Corridor, shelf};
 use crate::project::Project;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,12 @@ pub trait CollisionLookup {
         kind: MeshKind,
         settings: &CookSettings,
     ) -> Result<Arc<Cooked>, String>;
+
+    /// The solid of a baked corridor.
+    fn corridor(&self, corridor: &Corridor) -> Result<Arc<Cooked>, String> {
+        let _ = corridor;
+        Err("A corridor's shape is not available without a project folder".into())
+    }
 }
 
 /// A lookup with nothing behind it: a plan made without a project folder.
@@ -222,6 +229,10 @@ impl CollisionLookup for FolderCollision {
             }
             Source::Cook => self.cook(mesh, kind, settings),
         }
+    }
+
+    fn corridor(&self, corridor: &Corridor) -> Result<Arc<Cooked>, String> {
+        shelf::solid(&self.dir, corridor, self.source)
     }
 }
 

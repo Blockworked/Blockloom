@@ -227,17 +227,17 @@ mod tests {
     fn sample_art_reopens_with_editable_shapes_and_parts() {
         let root = tempfile::tempdir().unwrap();
         for (path, bytes) in blockloom_core::physics::sample::files("lily-pad-launch") {
-            let file = root.path().join(path);
+            let file = root.path().join(&path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, bytes).unwrap();
             let model = path.ends_with(".glb");
             let loaded = Target::new(root.path().into(), String::new(), model)
-                .load(Some(path.into()))
+                .load(Some(path.clone().into()))
                 .unwrap();
             let source = loaded.source.unwrap();
             let field = if model { "parts" } else { "shapes" };
             assert!(source[field].as_array().unwrap().len() > 1);
-            assert_eq!(loaded.target.original_path(), Some(path));
+            assert_eq!(loaded.target.original_path(), Some(path.as_str()));
         }
     }
 

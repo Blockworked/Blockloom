@@ -314,7 +314,7 @@ fn validate_shape(shape: &ColliderShape, mode: Mode) -> Vec<FieldIssue> {
                 out.push(("mesh".into(), why.into()));
             }
         }
-        ColliderShape::Terrain | ColliderShape::Tilemap => {}
+        ColliderShape::Terrain | ColliderShape::Corridor | ColliderShape::Tilemap => {}
         ColliderShape::Rect { size } => size.iter().for_each(|v| positive("size", *v, &mut out)),
         ColliderShape::Capsule2d { size, .. } => {
             size.iter().for_each(|v| positive("size", *v, &mut out))
@@ -648,6 +648,15 @@ fn check_sources(
             if !actor.components.contains("Terrain") {
                 issues.push(missing(
                     "A Terrain collider needs the actor's Terrain component".into(),
+                ));
+            }
+        }
+        ColliderGeometry::Shape {
+            shape: ColliderShape::Corridor,
+        } => {
+            if !actor.components.contains("Corridor") {
+                issues.push(missing(
+                    "A Corridor collider needs the actor's Corridor component".into(),
                 ));
             }
         }
