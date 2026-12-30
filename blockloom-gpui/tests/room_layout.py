@@ -97,16 +97,22 @@ def session(pid, exe, out, player, scale):
     if not bus.name_has_owner("org.a11y.atspi.Registry"):
         paths = ("/usr/lib/at-spi2-registryd", "/usr/libexec/at-spi2-registryd")
         registry = sp.Popen([next(p for p in paths if Path(p).exists())])
-    try:
-        with (out / ("game.log" if player else "editor.log")).open("w") as log:
-            app = sp.Popen([exe], stdout=log, stderr=sp.STDOUT)
+    def instance(command, filename, reopen=None):
+        with (out / filename).open("w") as log:
+            app = sp.Popen(command, stdout=log, stderr=sp.STDOUT)
             try:
-                exercise(app, bus, out, player, scale)
+                return exercise(app, bus, out, player, scale, reopen)
             except Exception:
                 capture(out, bus, "failure")
                 raise
             finally:
                 stop(app)
+
+    try:
+        saved = instance([exe], "game.log" if player else "editor.log")
+        if saved:
+            service.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(False), dbus_interface=PROPS)
+            instance([exe, "--project", saved[0]], "reopened.log", saved)
     finally:
         if registry:
             stop(registry)
@@ -151,7 +157,7 @@ def xdo(*args, check=True):
                   check=check, timeout=5).stdout.strip()
 
 
-def exercise(app, bus, out, player, scale):
+def exercise(app, bus, out, player, scale, reopen):
     def wait(test, why, seconds=15):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -213,6 +219,18 @@ def exercise(app, bus, out, player, scale):
         key("r", "o", "o", "m", "space", "l", "a", "y", "o", "u", "t", "Return")
         see("Check current project")
 
+    if reopen:
+        from layout_evidence import project_files
+        project, expected = reopen
+        see("All projects")
+        reopen_dialog()
+        press("Check current project")
+        see("Current project passed the layout checks")
+        see("Winning route without optional rooms: entry to orchard (pick flower 1)")
+        assert expected == project_files(project), "Reopening changed the saved project"
+        capture(out, bus, "12-reopened")
+        return
+
     see("Room layout")
     press("Room layout")
     see("Flowers needed")
@@ -238,6 +256,9 @@ def exercise(app, bus, out, player, scale):
         see("Pick 1 flower to open the gates.")
         see("Gate entry to hall checks for 1 flower")
         see("Gate glade to hall checks for 1 flower")
+        see("Current project route: entry to rose to lime to rose to entry to hall to bell")
+        see("Steps 1, 5")
+        see("Steps 1, 3")
         capture(out, bus, "02-early")
         press("Create copy", True)
         wait(lambda: len(files()) == 2, "Published district")
@@ -352,6 +373,8 @@ def exercise(app, bus, out, player, scale):
     see("Proposed project passed the layout checks")
     see("Winning route without optional rooms")
     see("Reachable before unlocking")
+    see("Required keyboard controls checked: 8 movement keys")
+    see("Required text cues at startup: Pick 1 flower to open the gate.")
     see("safety margin on each side")
     see("Create and open a new local project")
     see("H in this room")
@@ -373,6 +396,26 @@ def exercise(app, bus, out, player, scale):
     assert record["spec"]["seed"] == 2
     assert record["spec"]["arrange"] and not record["resolved"]["arrange"]
     assert record["spec"]["intent"]["site"] == {"scale": 3, "minimum": 25}
+
+    def saved_player(recipe):
+        path, = (recipe.parent.parent / "assets/scenes").glob("*.blockscene")
+        actors = json.loads(path.read_text())["actors"]
+        return next(a for a in actors if a["id"] == record["ids"]["player"])
+
+    # Use the ordinary rename dialog and confirm the actor survives the copy and history.
+    scout = saved_player(original)
+    assert scout["name"] == "Player" and scout["strands"]
+    see("Rename Player")
+    key("ctrl+k")
+    see("Command palette")
+    key("r", "e", "n", "a", "m", "e", "space", "a", "c", "t", "o", "r", "Return")
+    tab("Name")
+    key("ctrl+a", "shift+s", "c", "o", "u", "t", "Return")
+    see("Rename Scout")
+    key("ctrl+s")
+    scout["name"] = "Scout"
+    wait(lambda: saved_player(original) == scout, "Save ordinary rename without rewriting blocks")
+    capture(out, bus, "04-inspector")
 
     reopen_dialog()
     press("Check current project")
@@ -405,6 +448,7 @@ def exercise(app, bus, out, player, scale):
         assert result["ids"][role] == record["ids"][role], role
     assert set(result["ids"].values()).isdisjoint(record["ids"][k] for k in retired)
     assert record["spec"]["rooms"] != result["spec"]["rooms"]
+    assert saved_player(original) == saved_player(clone) == scout
     changed = next(r for r in result["resolved"]["rooms"] if r["id"] == "orchard")
     assert orchard["cell"] == [0, -1] and changed["cell"] == [0, 1]
     assert changed["style"] == style.lower()
@@ -414,8 +458,10 @@ def exercise(app, bus, out, player, scale):
     accepted = clone.read_bytes()
     key("ctrl+z")
     wait(lambda: json.loads(clone.read_text())["record"]["resolved"]["revision"] == 1, "Undo")
+    assert saved_player(clone) == scout
     key("ctrl+y")
     wait(lambda: clone.read_bytes() == accepted, "Redo")
+    assert saved_player(original) == saved_player(clone) == scout
     key("ctrl+s")
     if os.environ.get("BLOCKLOOM_TEST_PLAY"):
         from layout_player import walk_editor
@@ -425,6 +471,15 @@ def exercise(app, bus, out, player, scale):
         wait(lambda: any(n["name"] == "Play" for n in accessible(bus)), "Stop Play")
         capture(out, bus, "11-stop")
         assert clone.read_bytes() == accepted and original.read_bytes() == before
+        from layout_evidence import project_files
+        project = clone.parent.parent
+        expected = project_files(project)
+        key("ctrl+k")
+        see("Command palette")
+        key("a", "l", "l", "space", "p", "r", "o", "j", "e", "c", "t", "s", "Return")
+        see("Room layout")
+        assert saved_player(clone) == scout and project_files(project) == expected
+        return project, expected
 
 
 if __name__ == "__main__":

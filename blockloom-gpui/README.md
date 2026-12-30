@@ -51,7 +51,9 @@ to activate a button and Page Up or Page Down to read a long review.
    visiting any **Optional** rooms. Pin a room to keep its position when
    arranging the rest.
 3. Choose **Preview**. Read the proposed route, room list, actor changes,
-   destination and files. **Unknown** means the checks could not establish
+   destination and files. Step numbers mark each visit on the reviewed
+   route. Returning to a room adds another number. The full route is
+   also written below the map. **Unknown** means the checks could not establish
    a result. For example, raise the search limit if the search ran out of
    decisions. **Try another seed** compares two previews. **Review previous
    seed** runs the checks again on the earlier seed. Editing the draft or
@@ -80,8 +82,12 @@ the dialog explains why it cannot create a copy.
 The Linux keyboard smoke uses Xvfb, xdotool, D-Bus, AT-SPI, Python D-Bus
 and Pillow. Run it against the built editor in a private display and
 temporary library with `python3 blockloom-gpui/tests/room_layout.py target/debug/blockloom`.
-Set `BLOCKLOOM_TEST_PLAY=1` to walk the embedded Game view and read its
-rendered objective. This needs NumPy, Tesseract and Mesa software Vulkan.
+The run uses **Rename actor** in the command palette to name the player
+Scout, then checks its name and block graph after moving rooms, undoing
+and redoing.
+Set `BLOCKLOOM_TEST_PLAY=1` to walk the embedded Game view, read its
+rendered objective and recheck saved files in a fresh editor process.
+This needs NumPy, Tesseract and Mesa software Vulkan.
 In a separate run set `BLOCKLOOM_TEST_DETACHED=1` to edit the spawn in a
 detached Inspector and check that review commits the pending field, blocks
 further edits, explains the invalid spawn and leaves the edit undoable.

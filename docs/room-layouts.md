@@ -42,7 +42,11 @@ resume that draft. Both drafts stay available while the dialog is open.
    a flower, the bell or a gate to edit its blocks. The scene, camera,
    action map, interface and prefabs use the normal project formats.
 
-For a simple edit, rename the orchard floor to Mint courtyard and change
+For a keyboard edit, select the player and choose **Rename actor** in
+the command palette (Ctrl+K on Linux). Enter **Scout** and save.
+Check the same actor and its blocks in a regenerated copy.
+
+For a visual edit, rename the orchard floor to Mint courtyard and change
 its color. Save, stop Play and choose **Tools > Room layout**. **Check
 current project** tests the saved scene. Change the orchard style to Stone
 and choose **Preview**, then **Create copy**. The new project retains the
@@ -85,11 +89,17 @@ variables on rearrangement. Handwritten directions stop regeneration.
 
 The map in Rooms shows the requested connections. Review draws the measured
 wall and gate rectangles to scale and lists each opening in text.
+Step numbers show the order of visits on a winning route. A room
+with two numbers is visited twice. Compare the routes in text on small maps.
 
 The checker reads both sides of each seam from the actual bodies and
 checks collision masks, gate seals, controller clearance and a navigation
 path between centers in each direction. It checks the closed scene and a
-copy with the gates removed. A graph edge alone cannot establish a route.
+copy with the gates removed. The navigation mesh leaves 20 px around
+obstacles for the 16 px player, its 2 px skin and the corners of the
+mesh. Where passages meet at right angles, the checker also sweeps
+the controller along the actual mesh routes between the two outer
+room centers. A graph edge alone cannot establish a route.
 The verifier also compiles each game strand and compares the resulting
 instructions, targets and conditions. It checks input bindings, visible
 game cues and the interface. It then explores room and distinct-flower
@@ -97,8 +107,10 @@ states over the measured crossings. The proof relies on reversible
 walking and permanent unlocks. Visiting a flower room can collect its
 flower. Bypassing the flower cannot justify protection of a district.
 
-Keyboard and text cues are built into this kit even when optional. The
-native profile checks both WASD and arrows, the H key, the visible movement hint,
+Keyboard and text cues are built into this kit even when optional.
+Making them required adds the sampled key directions and the actual
+startup labels to the review report. The native profile checks both
+WASD and arrows, the H key, the visible movement hint,
 objective and status labels. Test actual play, assistive technology,
 display size and the exported build separately. A layout check alone
 cannot certify an accessible or enjoyable game.
@@ -183,6 +195,11 @@ cargo test --locked -p blockloom-runtime --lib server::layout::
 python3 scripts/layout-smoke.py /tmp/my-new-garden --compiled
 python3 scripts/layout-smoke.py /tmp/my-new-district --district
 ```
+
+The [three-room test](../tests/layout/clinic.json) keeps both end rooms
+pinned. The tests change the middle prefab style, reopen the game and
+check that the actor IDs and creator edits at both ends survive. Native
+tests walk the corner in both styles without creator intent.
 
 The garden run writes **Bell Garden**, the restyled **Mint Garden**,
 the rearranged **West Garden**, a local native build of **Mint Garden**

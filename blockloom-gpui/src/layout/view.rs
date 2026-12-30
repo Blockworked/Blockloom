@@ -215,9 +215,9 @@ impl Panel {
                         },
                         cx,
                     ))
-                    .child(
-                        self.caption("Both kits include keyboard controls and text by default."),
-                    ),
+                    .child(self.caption(
+                        "Show these checks in Review. Both kits keep the controls and text.",
+                    )),
             );
             if intent.site.is_some() {
                 rows.push(row().child(self.fields.show(Scale)).child(self.fields.show(Minimum))
@@ -541,11 +541,19 @@ impl Panel {
             );
             rows.push(line(format!("New objective: {}", rule.new_goal)));
         }
-        let compare = self.previous.as_ref().map(|r| &r.spec).or_else(|| {
-            review.request.as_ref()?;
-            self.rooms.as_ref()?.before.as_ref()
-        });
-        if let Some(before) = compare {
+        let compare = self
+            .previous
+            .as_ref()
+            .map(|r| (&r.spec, &r.traversal, &r.route))
+            .or_else(|| {
+                review.request.as_ref()?;
+                Some((
+                    self.rooms.as_ref()?.before.as_ref()?,
+                    report.previous_traversal.as_ref()?,
+                    report.previous_route.as_ref()?,
+                ))
+            });
+        if let Some((before, traversal, route)) = compare {
             let map_width = if width >= 600. {
                 (width - 12.) / 2.
             } else {
@@ -563,30 +571,33 @@ impl Panel {
                         div()
                             .id("layout-before")
                             .child(line(format!("{previous}, seed {}", before.seed)))
-                            .child(
-                                self.physical_map(
-                                    before,
-                                    self.previous
-                                        .as_ref()
-                                        .map(|r| &r.traversal)
-                                        .or(report.previous_traversal.as_ref())
-                                        .unwrap_or(&report.traversal),
-                                    map_width,
-                                ),
-                            ),
+                            .child(self.physical_map(before, traversal, route, map_width)),
                     )
                     .child(
                         div()
                             .id("layout-proposed")
                             .child(line(format!("Proposed, seed {}", spec.seed)))
-                            .child(self.physical_map(spec, &report.traversal, map_width)),
+                            .child(self.physical_map(
+                                spec,
+                                &report.traversal,
+                                &report.route,
+                                map_width,
+                            )),
                     ),
             );
+            if *route != report.route {
+                rows.push(line(format!("{previous} route: {}", route.join(" to "))));
+            }
             if before.rooms == spec.rooms && before.links == spec.links && self.previous.is_some() {
                 rows.push(self.caption("The two seeds produced the same rooms and passages. Change a rule or unpin a room for more choices."));
             }
         } else {
-            rows.push(div().child(self.physical_map(spec, &report.traversal, width)));
+            rows.push(div().child(self.physical_map(
+                spec,
+                &report.traversal,
+                &report.route,
+                width,
+            )));
         }
         rows.push(line(format!(
             "Winning route without optional rooms: {}",
@@ -616,6 +627,12 @@ impl Panel {
             count(report.traversal.links.len(), "passage"), report.traversal.opening,
             report.traversal.reserved_radius.saturating_sub(16)
         )));
+        if report.traversal.turns != 0 {
+            rows.push(self.caption(format!(
+                "Checked {} against the walls, counting each direction and gate state separately.",
+                count(report.traversal.turns, "turn")
+            )));
+        }
         if let Some(intent) = &spec.intent {
             rows.push(line(format!(
                 "{} of {} actors, {} of {} crossings. {} required.",
@@ -637,6 +654,23 @@ impl Panel {
                     spec.rooms.len(),
                     style_label(intent.prefer)
                 )));
+            }
+            if intent.keyboard {
+                let keys = &report.required_access.keyboard;
+                rows.push(line(format!(
+                    "Required keyboard controls checked: {} movement keys (WASD and arrows). H reads exits without moving.",
+                    keys.len().saturating_sub(1)
+                )));
+            }
+            if intent.text_cues {
+                let labels = &report.required_access.text_cues;
+                let cues = ["goal", "progress", "controls", "hint"]
+                    .into_iter()
+                    .filter_map(|key| labels.get(key))
+                    .map(|s| s.trim_end_matches('.'))
+                    .collect::<Vec<_>>()
+                    .join(". ");
+                rows.push(line(format!("Required text cues at startup: {cues}.")));
             }
         }
         rows.push(
@@ -675,7 +709,8 @@ impl Panel {
             if let Some(level) = report.levels.get(&room.id) {
                 label.push_str(&format!(", terrain level {level}"));
             }
-            if let Some(old) = compare.and_then(|s| s.rooms.iter().find(|r| r.id == room.id))
+            if let Some(old) =
+                compare.and_then(|(s, _, _)| s.rooms.iter().find(|r| r.id == room.id))
                 && old != room
             {
                 label.push_str(&format!(

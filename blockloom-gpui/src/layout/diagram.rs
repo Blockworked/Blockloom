@@ -37,7 +37,13 @@ fn place(x: f32, y: f32, width: f32, height: f32) -> Div {
 
 impl Panel {
     // Review the measured collision boxes. The draft diagram is a graph until it passes.
-    pub(super) fn physical_map(&self, spec: &Spec, proof: &Traversal, width: f32) -> Div {
+    pub(super) fn physical_map(
+        &self,
+        spec: &Spec,
+        proof: &Traversal,
+        route: &[String],
+        width: f32,
+    ) -> Div {
         let kit = &self.kit;
         let axis = |i: usize| {
             let cells = spec.rooms.iter().map(|r| r.cell[i] as f32);
@@ -78,33 +84,76 @@ impl Panel {
             } else {
                 ""
             };
-            let label = description(spec, room);
+            let visits: Vec<_> = route
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| **id == room.id)
+                .map(|(i, _)| (i + 1).to_string())
+                .collect();
+            let steps = match visits.len() {
+                0 => "Off route".into(),
+                1 => format!("Step {}", visits[0]),
+                _ => format!("Steps {}", visits.join(", ")),
+            };
+            let label = format!("{}, {steps}", description(spec, room));
+            let marker = if visits.len() > 2 || steps.len() > 12 {
+                format!("{} visits", visits.len())
+            } else {
+                steps
+            };
+            let wide = side >= 64.;
             let tile = place(x, y, side, side)
                 .id(("layout-measured-room", i))
                 .flex()
                 .flex_col()
                 .justify_center()
                 .items_center()
-                .bg(kit.c("panelRaised"))
+                .bg(kit.c(if visits.is_empty() {
+                    "panelRaised"
+                } else {
+                    "selection"
+                }))
                 .text_size(px(12.))
+                .line_height(px(15.))
+                .overflow_hidden()
                 .role(Role::Image)
                 .aria_label(label)
-                .when(side >= 51. && !role.is_empty(), |el| {
-                    el.child(frame::icon(kit, role, 14., "text"))
+                .when(side >= 29., |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(wide && !role.is_empty(), |el| {
+                                el.child(frame::icon(kit, role, 13., "text"))
+                            })
+                            .child(
+                                div()
+                                    .max_w(px(
+                                        side - if wide && !role.is_empty() { 27. } else { 9. }
+                                    ))
+                                    .truncate()
+                                    .child(room.id.clone()),
+                            ),
+                    )
                 })
-                .when(side > 17., |el| {
-                    el.child(div().max_w(px(side - 9.)).truncate().child(if side >= 50. {
-                        room.id.clone()
-                    } else {
-                        (i + 1).to_string()
-                    }))
-                })
-                .when(side >= 64., |el| {
+                .when(wide, |el| {
                     el.child(
                         div()
                             .text_size(px(11.))
                             .text_color(kit.c("textDim"))
                             .child(style_label(room.style)),
+                    )
+                })
+                .when(!visits.is_empty() && side >= 48., |el| {
+                    let text = if wide { marker } else { visits.join(", ") };
+                    el.child(
+                        div()
+                            .max_w(px(side - 9.))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(11.))
+                            .child(text),
                     )
                 });
             map = map.child(tile);
