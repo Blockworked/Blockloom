@@ -755,6 +755,7 @@ impl Editor {
                 )),
             );
         }
+        let running = running || self.arena.is_some();
         let label = if running { "Stop" } else { "Play" };
         let hover = kit.c(if running {
             "dangerBorder"
@@ -1214,6 +1215,9 @@ impl Editor {
             .bg(kit.c("canvas"))
             .relative();
         let Some((_, editor)) = &self.editor else {
+            if let Some(preview) = self.arena_preview(layout.code as f32, cx) {
+                return pane.child(preview);
+            }
             return pane
                 .flex()
                 .flex_col()

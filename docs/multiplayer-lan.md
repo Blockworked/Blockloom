@@ -6,6 +6,9 @@ receives updates from the host. You can host from a game, the editor, or a
 dedicated server. A diagnostic viewer can follow snapshots alone.
 For separate networks use a reachable server or a [private relay](#private-relay).
 
+This guide covers the **Server authoritative** profile. For the optional
+integer rules, map editor and two-window demo, see [Two-player arenas](multiplayer-arenas.md).
+
 ## Try the co-op game
 
 1. Create a 2D or 3D **LAN co-op** project. Keep one copy of the project and

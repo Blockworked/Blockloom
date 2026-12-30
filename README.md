@@ -184,6 +184,8 @@ and **Build a dedicated server** for a separate host ZIP. Use `just server`
 to build the standalone executable from source. Across different networks,
 run a private relay with the server or build a small one with `just relay`.
 See [Native multiplayer](docs/multiplayer-lan.md).
+For an experimental two-window game with confirmed or rollback play on
+Linux x86-64, see [Star ferry](docs/multiplayer-arenas.md).
 
 For a Quest, enable **VR headset** in the project's Android settings and
 build for ARM64. The [VR Starter](docs/architecture/vr.md#graphics-modes-and-frame-timing)

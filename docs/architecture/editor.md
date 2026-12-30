@@ -481,6 +481,62 @@ Standalone Web builds can still use the CPU fallback.
 See the [editor guide](../../blockloom-gpui/README.md#simulation-graph)
 for an example with a second grid and feedback.
 
+### Multiplayer simulation profiles
+
+Open **Project settings > Multiplayer** with Ctrl+, and choose a **Simulation
+profile**. Existing projects use **Server authoritative**. The LAN switch,
+guest limit, port, announcement and touch menu settings keep their existing
+meanings. The project omits `multiplayer.cohort` in this mode.
+
+For a two-player integer arena, stop playback and start with one empty 2D
+scene at 60 Hz. In a new starter project, remove Player and Ground. Keep
+game systems, shared stores, plugins, Workbench and other simulations out
+of this project. The editor checks the active actor list and other pages'
+pending changes before Apply. The backend checks the full project and
+rejects folders containing `plugins.lock` before recording one undo step.
+
+- **Confirmed arena** displays the state after each confirmed tick.
+- **Rollback arena** also previews the local player's movement. The client
+  replays pending moves after a correction. Scores and effects wait for
+  confirmation.
+
+Set **Stars to win** from 1 to 20. In **Cooperative play**, players take
+turns collecting stars toward a shared score. **Gate step (ticks)** sets
+how long each gate stays at a track cell, from 1 to 600 ticks. **Star seed**
+sets the sequence of star locations. Use a decimal integer from 0 to
+18446744073709551615.
+
+Edit **Arena layout** directly, one line per row. Use 5 to 13 rows of equal
+width, each 5 to 21 cells long. Place one `1` and one `2` for the players,
+at least two `*` for possible stars, `#` for walls and `.` for floor.
+Give each moving gate a single horizontal track of two or more adjacent
+cells, using `=` for one track and `~` for the other.
+
+**Cooperative relay** loads a map with pressure pads and barriers. Hold a
+`+` pad to open every `|` barrier for the other player. Both players see
+the pads occupied at the start of the tick. Keep at least one pad reachable
+when the barriers are closed. Test the timing with both players after
+editing. **Star ferry** loads the competitive map. These presets change
+only the map and cooperative switch. **Restore layout** resets both to
+their values when the dialog opened.
+
+Switching between arena profiles keeps the board and seed. Apply rejects
+a stale draft if the saved arena changed. Applying **Server authoritative**
+removes the arena and leaves LAN off unless you enable it. The other LAN
+preferences survive the change.
+
+The Code tab shows the map with every possible star location. **Edit arena**
+opens the Multiplayer page directly. A wide dialog shows the draft map as
+you type. Save the project and press **Play** on Linux x64 for a temporary
+local match. `arena.rs` starts the adjacent player as an external host.
+Closing the control pipe on Stop, checkout or project close ends both
+windows. A late exit from a different preview cannot stop the current one.
+
+The [arena player](../multiplayer-arenas.md) also accepts separate host
+and join commands for persistent sessions. It has its own seats and
+integer gate rules. Ordinary Game view playback, Build, Publish, LAN
+announcements and guest setup are unavailable for an arena.
+
 ### Multiplayer blocks
 
 **Project > Multiplayer** opens `multiplayer.rs`. While stopped, the panel

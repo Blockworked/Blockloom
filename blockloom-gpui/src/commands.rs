@@ -146,9 +146,17 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
     let running = state["running"] == true;
     Some(match id {
         "editor.publish" if !crate::publish::enabled() => "Publishing disabled",
+        "editor.build" | "editor.publish"
+            if !state["project"]["multiplayer"]["cohort"].is_null() =>
+        {
+            "Arenas run from a saved project. Use Play to preview both players"
+        }
         "undo" if state["can_undo"] != true => "Nothing to undo",
         "redo" if state["can_redo"] != true => "Nothing to redo",
         "run_project" if running => "Already playing",
+        "editor.multiplayer" if !state["project"]["multiplayer"]["cohort"].is_null() => {
+            "Edit the arena in Project settings"
+        }
         "editor.run_in_vr" if state["project"]["world"]["mode"] != "ThreeD" => {
             "Open a 3D scene first"
         }
@@ -191,13 +199,21 @@ pub(crate) fn enabled(id: &str, state: &Value, game: bool) -> bool {
 }
 
 impl Editor {
+    fn action_reason(&self, id: Text) -> Option<Text> {
+        match id {
+            "stop_project" if self.arena.is_some() => None,
+            "run_project" if self.arena.is_some() => Some("Already playing"),
+            _ => unavailable(id, &self.state, self.game.is_some()),
+        }
+    }
+
     pub(crate) fn command_item(&self, id: Text) -> MenuItem {
         let command = ACTIONS
             .iter()
             .find(|a| a.id == id)
             .expect("Unknown toolbar command");
         let (title, icon) = command.label(&self.state);
-        let reason = unavailable(id, &self.state, self.game.is_some());
+        let reason = self.action_reason(id);
         MenuItem {
             text: title.into(),
             icon_name: icon.into(),
@@ -210,10 +226,14 @@ impl Editor {
     }
 
     pub(super) fn run_action(&mut self, id: Text, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state["project"].is_null() || !enabled(id, &self.state, self.game.is_some()) {
+        if self.state["project"].is_null() || self.action_reason(id).is_some() {
             return;
         }
         match id {
+            "stop_project" if self.arena.is_some() => {
+                self.arena = None;
+                cx.notify();
+            }
             "editor.palette" | "editor.shortcuts" => {
                 self.open_commands(id == "editor.shortcuts", window, cx)
             }
@@ -510,12 +530,14 @@ impl Picker {
             .iter()
             .filter(|a| a.id != "editor.publish" || (!editing && crate::publish::enabled()))
             .map(|action| {
-                Entry::new(
+                let mut entry = Entry::new(
                     *action,
                     &editor.shortcuts,
                     &editor.state,
                     editor.game.is_some(),
-                )
+                );
+                entry.reason = editor.action_reason(action.id);
+                entry
             })
             .collect();
         let results = matches(&entries, "", editing);

@@ -77,6 +77,266 @@ fn invalid_numbers_paths_and_app_ids_are_rejected_before_dispatch() {
     }
 }
 
+fn multiplayer_form(page: &Page, project: &Value) -> Result<Value, String> {
+    let commands = commands(page, project, Path::new("."))?;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].0, "set_multiplayer");
+    Ok(commands[0].1["settings"].clone())
+}
+
+#[test]
+fn arena_profiles_are_explicit_and_preserve_custom_rules() {
+    let mut game = Project::starter("Arena", Mode::TwoD);
+    game.actors.clear();
+    game.multiplayer.announce = true;
+    game.multiplayer.port = 8467;
+    let mut project = json!(game);
+    let mut forms = pages(&project);
+    let page = edit(&mut forms, "multiplayer", "enabled", "true");
+    assert!(page.matches("deterministic rollback"));
+    assert!(page.visible("announce") && !page.visible("target"));
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap()
+            .get("cohort")
+            .is_none()
+    );
+    edit(&mut forms, "multiplayer", "port", "65536");
+    let page = edit(&mut forms, "multiplayer", "profile", "Confirmed");
+    assert!(!page.visible("announce") && page.visible("gate_period"));
+    assert!(page.display_note().contains("confirmed ticks"));
+    let mut confirmed = multiplayer_form(page, &project).unwrap();
+    assert_eq!(confirmed["enabled"], true);
+    assert_eq!(confirmed["port"], 8467);
+    assert_eq!(confirmed["cohort"]["profile"], "Confirmed");
+    let board = &mut confirmed["cohort"]["arena"];
+    board["seed"] = json!(u64::MAX);
+    board["rows"][1] = json!("#.*.....#....*..#");
+    board["gate_period"] = json!(79);
+    let original = board.clone();
+    project["multiplayer"] = confirmed;
+    let mut forms = pages(&project);
+    edit(&mut forms, "multiplayer", "target", "12");
+    edit(&mut forms, "multiplayer", "cooperative", "true");
+    let page = edit(&mut forms, "multiplayer", "profile", "Rollback");
+    assert!(page.display_note().contains("predicts local moves"));
+    let rollback = multiplayer_form(page, &project).unwrap();
+    assert_eq!(rollback["cohort"]["profile"], "Rollback");
+    let updated = &rollback["cohort"]["arena"];
+    for key in ["rows", "seed", "gate_period"] {
+        assert_eq!(updated[key], original[key]);
+    }
+    assert_eq!(updated["target"], 12);
+    assert_eq!(updated["cooperative"], true);
+    project["multiplayer"] = rollback;
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap_err()
+            .contains("reopen")
+    );
+
+    let mut forms = pages(&project);
+    edit(&mut forms, "multiplayer", "target", "invalid");
+    let page = edit(&mut forms, "multiplayer", "profile", "Authoritative");
+    assert!(page.display_note().contains("removes the saved arena"));
+    let off = multiplayer_form(page, &project).unwrap();
+    assert!(off.get("cohort").is_none());
+    assert_eq!(off["enabled"], false);
+    assert_eq!(off["announce"], true);
+    assert_eq!(off["port"], 8467);
+    let page = edit(&mut forms, "multiplayer", "enabled", "true");
+    assert_eq!(multiplayer_form(page, &project).unwrap()["enabled"], true);
+}
+
+#[test]
+fn arena_layout_presets_leave_custom_seed_score_and_gate_timing_intact() {
+    use super::model::multiplayer::Layout;
+    use blockloom_core::multiplayer::cohort::Arena;
+    let mut game = Project::starter("Arena", Mode::TwoD);
+    game.actors.clear();
+    let mut project = json!(game);
+    let mut forms = pages(&project);
+    edit(&mut forms, "multiplayer", "profile", "Rollback");
+    edit(&mut forms, "multiplayer", "seed", "18446744073709551615");
+    let mut rows = Arena::default().rows;
+    rows[1] = "#.*.....#....*..#".into();
+    let text = format!("{}\r\n", rows.join("\r\n"));
+    let page = edit(&mut forms, "multiplayer", "rows", &text);
+    assert!(page.matches("relay pressure pad"));
+    let settings = multiplayer_form(page, &project).unwrap();
+    assert_eq!(settings["cohort"]["arena"]["seed"].as_u64(), Some(u64::MAX));
+    assert_eq!(settings["cohort"]["arena"]["rows"], json!(rows));
+    project["multiplayer"] = settings;
+
+    let mut forms = pages(&project);
+    edit(&mut forms, "multiplayer", "target", "8");
+    edit(&mut forms, "multiplayer", "gate_period", "41");
+    let page = forms
+        .iter_mut()
+        .find(|page| page.group == "multiplayer")
+        .unwrap();
+    let field = page
+        .fields
+        .iter()
+        .find(|field| field.key == "rows")
+        .unwrap();
+    let blockstitch_view::controls::Control::Field(editor) = super::spec(field) else {
+        panic!("Expected a text area")
+    };
+    assert!(editor.mono && editor.multiline && editor.no_wrap);
+    assert_eq!(editor.text, rows.join("\n"));
+    page.draft_layout(Layout::Relay);
+    let relay = multiplayer_form(page, &project).unwrap();
+    let board = &relay["cohort"]["arena"];
+    assert_eq!(board["rows"], json!(Arena::relay().rows));
+    assert_eq!(board["cooperative"], true);
+    assert_eq!(board["seed"].as_u64(), Some(u64::MAX));
+    assert_eq!(board["target"], 8);
+    assert_eq!(board["gate_period"], 41);
+    page.draft_layout(Layout::StarFerry);
+    let original = multiplayer_form(page, &project).unwrap();
+    assert_eq!(
+        original["cohort"]["arena"]["rows"],
+        json!(Arena::default().rows)
+    );
+    assert_eq!(original["cohort"]["arena"]["cooperative"], false);
+    page.draft_layout(Layout::Restore);
+    assert_eq!(
+        multiplayer_form(page, &project).unwrap()["cohort"]["arena"]["rows"],
+        json!(rows)
+    );
+
+    project["multiplayer"]["cohort"]["arena"]["seed"] = json!(42);
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap_err()
+            .contains("reopen")
+    );
+    project["multiplayer"]["cohort"]["arena"]["seed"] = json!(u64::MAX);
+    project["multiplayer"]["cohort"]["arena"]["rows"] = json!(Arena::relay().rows);
+    let page = edit(&mut forms, "multiplayer", "profile", "Authoritative");
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap_err()
+            .contains("reopen")
+    );
+}
+
+#[test]
+fn arena_layout_rejects_bad_input_only_when_the_fields_are_active() {
+    use blockloom_core::multiplayer::cohort::Arena;
+    let mut game = Project::starter("Arena", Mode::TwoD);
+    game.actors.clear();
+    let project = json!(game);
+    let mut forms = pages(&project);
+    edit(&mut forms, "multiplayer", "profile", "Confirmed");
+    for value in ["", "-1", "1.2", "18446744073709551616"] {
+        let page = edit(&mut forms, "multiplayer", "seed", value);
+        assert!(
+            multiplayer_form(page, &project)
+                .unwrap_err()
+                .contains("seed")
+        );
+    }
+    let page = edit(&mut forms, "multiplayer", "seed", "0");
+    assert_eq!(
+        multiplayer_form(page, &project).unwrap()["cohort"]["arena"]["seed"],
+        0
+    );
+    let valid = Arena::default().rows.join("\n");
+    for layout in [
+        String::new(),
+        "#####\n".repeat(14),
+        format!("{valid}#"),
+        valid.replace('1', "."),
+        valid.replace('*', "?"),
+        Arena::relay().rows.join("\n").replace('+', "."),
+    ] {
+        let page = edit(&mut forms, "multiplayer", "rows", &layout);
+        assert!(multiplayer_form(page, &project).is_err());
+    }
+    edit(&mut forms, "multiplayer", "seed", "-1");
+    edit(&mut forms, "multiplayer", "profile", "Authoritative");
+    let page = edit(&mut forms, "multiplayer", "enabled", "true");
+    assert!(!page.visible("seed") && !page.visible("rows"));
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap()
+            .get("cohort")
+            .is_none()
+    );
+}
+
+#[test]
+fn arena_settings_check_the_active_actors_and_limits_before_dispatch() {
+    use blockloom_core::project::FrontendView;
+    let mut game = Project::starter("Arena", Mode::TwoD);
+    let snapshot = |game: &Project| {
+        json!(FrontendView {
+            project: game,
+            actors: true
+        })
+    };
+    let project = snapshot(&game);
+    assert!(project["scenes"][0].get("actors").is_none());
+    let mut forms = pages(&project);
+    let page = edit(&mut forms, "multiplayer", "profile", "Confirmed");
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap_err()
+            .contains("actors")
+    );
+    game.actors.clear();
+    game.world.fixed_rate = 90.;
+    assert!(
+        multiplayer_form(page, &snapshot(&game))
+            .unwrap_err()
+            .contains("60 Hz")
+    );
+    game.world.fixed_rate = 60.;
+    let project = snapshot(&game);
+    multiplayer_form(page, &project).unwrap();
+    for (key, value) in [
+        ("target", "0"),
+        ("target", "21"),
+        ("gate_period", "0"),
+        ("gate_period", "601"),
+        ("profile", "Universal"),
+    ] {
+        let mut forms = pages(&project);
+        edit(&mut forms, "multiplayer", "profile", "Rollback");
+        let page = edit(&mut forms, "multiplayer", key, value);
+        assert!(multiplayer_form(page, &project).is_err(), "{key}={value}");
+    }
+}
+
+#[test]
+fn applying_multiple_pages_cannot_enable_an_incompatible_arena() {
+    use super::model::multiplayer::check_batch;
+    let mut game = Project::starter("Arena", Mode::TwoD);
+    game.actors.clear();
+    let project = json!(game);
+    for (group, key, value) in [
+        ("world", "fixed_rate", "120"),
+        ("workbench", "mode", "FixedBrush"),
+        ("systems", "new", "boss"),
+    ] {
+        let mut forms = pages(&project);
+        let arena = edit(&mut forms, "multiplayer", "profile", "Confirmed");
+        let mut batch = commands(arena, &project, Path::new(".")).unwrap();
+        check_batch(&project, false, &batch).unwrap();
+        assert!(check_batch(&project, true, &batch).is_err());
+        let other = edit(&mut forms, group, key, value);
+        let changes = commands(other, &project, Path::new(".")).unwrap();
+        check_batch(&project, false, &changes).unwrap();
+        batch.extend(changes);
+        assert!(
+            check_batch(&project, false, &batch).is_err(),
+            "{group}/{key}"
+        );
+    }
+}
+
 #[test]
 fn settings_apply_undo_and_persist_in_a_disposable_project() {
     const CHILD: &str = "BLOCKLOOM_GPUI_PROJECT_SETTINGS_TEST";
@@ -202,6 +462,60 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
     assert_eq!(current()["android"]["headset"], true);
     run("undo", json!({}));
     assert_eq!(current()["android"]["room_surfaces"], true);
+    run("close_project", json!({}));
+
+    let mut arena = Project::starter("Arena", Mode::TwoD);
+    let path = blockloom_core::project::create_project(&arena, root).unwrap();
+    run("open_project", json!({"path":path}));
+    arena.actors.clear();
+    let draft = json!(arena);
+    let mut forms = pages(&draft);
+    edit(&mut forms, "multiplayer", "profile", "Rollback");
+    edit(&mut forms, "multiplayer", "seed", "18446744073709551615");
+    forms
+        .iter_mut()
+        .find(|page| page.group == "multiplayer")
+        .unwrap()
+        .draft_layout(super::model::multiplayer::Layout::Relay);
+    let page = edit(&mut forms, "multiplayer", "target", "9");
+    let settings = multiplayer_form(page, &draft).unwrap();
+    let request = json!({"settings":settings});
+    // An outdated frontend snapshot must never let the backend replace a game's rules.
+    assert!(
+        backend
+            .dispatch("set_multiplayer", request.clone())
+            .is_err()
+    );
+    assert!(current()["multiplayer"].is_null());
+    run("close_project", json!({}));
+    blockloom_core::project::save_project(&arena, &path).unwrap();
+    run("open_project", json!({"path":path}));
+    let lock = path.join("plugins.lock");
+    std::fs::write(&lock, b"{}").unwrap();
+    assert!(
+        backend
+            .dispatch("set_multiplayer", request.clone())
+            .unwrap_err()
+            .contains("plugins.lock")
+    );
+    assert!(current()["multiplayer"].is_null());
+    std::fs::remove_file(lock).unwrap();
+    run("set_multiplayer", request);
+    assert_eq!(current()["multiplayer"], settings);
+    run("undo", json!({}));
+    assert!(current()["multiplayer"].is_null());
+    run("redo", json!({}));
+    run("close_project", json!({}));
+    run("open_project", json!({"path":path}));
+    let reopened = current();
+    assert_eq!(reopened["multiplayer"], settings);
+    let mut forms = pages(&reopened);
+    let page = edit(&mut forms, "multiplayer", "profile", "Authoritative");
+    run(
+        "set_multiplayer",
+        json!({"settings":multiplayer_form(page, &reopened).unwrap()}),
+    );
+    assert!(current()["multiplayer"].is_null());
     backend.shutdown();
 }
 

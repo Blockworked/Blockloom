@@ -884,6 +884,19 @@ pub(crate) fn set_multiplayer(
     if project.multiplayer == settings {
         return Ok(());
     }
+    if s.running && (project.multiplayer.cohort.is_some() || settings.cohort.is_some()) {
+        return Err("Cannot change arena rules during Play: stop playback first".into());
+    }
+    if let Some(rules) = &settings.cohort {
+        rules.validate_project(project)?;
+        if project_dir(&s)?
+            .join(blockloom_plugin_host::lock::LOCK_FILE)
+            .try_exists()
+            .map_err(|e| format!("Cannot check plugins.lock ({e}): check project permissions"))?
+        {
+            return Err("Arena plugins are unsupported: use a project without plugins.lock".into());
+        }
+    }
     push_undo(&mut s);
     s.project_mut().unwrap().multiplayer = settings;
     auto_save(&mut s);

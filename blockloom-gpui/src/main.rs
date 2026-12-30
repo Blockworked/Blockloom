@@ -5,6 +5,7 @@
 
 mod actor;
 mod app_settings;
+mod arena;
 mod assets;
 mod backend;
 mod block_run;
@@ -85,6 +86,7 @@ struct Editor {
     library: library::Library,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
+    arena: Option<arena::Preview>,
     assets: Option<Entity<assets::Assets>>,
     plugin_manager: Option<Entity<plugins::Plugins>>,
     plugin_views: std::collections::HashMap<plugins::PanelKey, Entity<plugins::Plugins>>,
@@ -132,7 +134,10 @@ impl Editor {
         let mut handle = Some(worker);
         let quit_editor = cx.entity().downgrade();
         App::on_app_quit(cx, move |cx| {
-            let _ = quit_editor.update(cx, |this, cx| this.close_all_detached_windows(cx));
+            let _ = quit_editor.update(cx, |this, cx| {
+                this.arena = None;
+                this.close_all_detached_windows(cx);
+            });
             let _ = stop.send(("quit", Value::Null));
             let worker = handle.take();
             async move {
@@ -339,6 +344,12 @@ impl Editor {
                         }
                         let changed_project = on_dashboard != this.state["project"].is_null()
                             || (!on_dashboard && project_path != this.state["project_path"]);
+                        if changed_project
+                            || checkout
+                            || this.state["project"]["multiplayer"]["cohort"].is_null()
+                        {
+                            this.arena = None;
+                        }
                         if changed_project || checkout {
                             this.close_all_detached_windows(cx);
                             this.library = Default::default();
@@ -422,6 +433,7 @@ impl Editor {
             library: Default::default(),
             route,
             game: None,
+            arena: None,
             assets: None,
             plugin_manager: None,
             plugin_views: Default::default(),
@@ -935,6 +947,11 @@ impl Editor {
     }
 
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state["project"]["multiplayer"]["cohort"].is_null() {
+            self.error = self.play_arena(cx).err();
+            cx.notify();
+            return;
+        }
         self.show_tab(Tab::Game, window, cx);
         if let Some(game) = &self.game {
             game.read(cx).focus.clone().focus(window, cx);

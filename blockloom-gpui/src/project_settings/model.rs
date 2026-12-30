@@ -1,8 +1,8 @@
+pub(super) mod multiplayer;
+
 use crate::backend::Command;
 use blockloom_core::{
-    android, assets,
-    multiplayer::MultiplayerSettings,
-    registry,
+    android, assets, registry,
     scene::World,
     script::lang::Language,
     settings::GameSettings,
@@ -14,6 +14,8 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) enum Kind {
     Text,
+    ArenaLayout,
+    Unsigned,
     Lighting,
     Audio(&'static str),
     Percent,
@@ -50,6 +52,11 @@ impl Setting {
         let text = self.draft.trim();
         let error = |reason: &str| format!("{}: {reason}", self.label);
         Ok(match &self.kind {
+            Kind::ArenaLayout => multiplayer::layout_rows(&self.draft)?,
+            Kind::Unsigned => json!(
+                text.parse::<u64>()
+                    .map_err(|_| error("enter a whole number from 0 to 18446744073709551615."))?
+            ),
             Kind::Toggle => json!(text == "true"),
             Kind::Choice(options) if !options.iter().any(|(id, _)| id == text) => {
                 return Err(error("choose an option."));
@@ -116,6 +123,11 @@ impl Setting {
 
 pub(super) fn shown(kind: &Kind, value: &Value) -> String {
     match (kind, value) {
+        (Kind::ArenaLayout, Value::Array(rows)) => rows
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
         (Kind::Percent | Kind::Volume, _) => {
             let gain = value
                 .as_f64()
@@ -326,7 +338,6 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
     } else {
         &project["active_scene"]
     };
-    let lan = section("multiplayer", json!(MultiplayerSettings::default()));
     let workbench = section("workbench", json!(WorkbenchSettings::default()));
     let wb_materials = workbench["approved_materials"]
         .as_array()
@@ -378,28 +389,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                 scene,
             )],
         ),
-        Page::new(
-            "multiplayer",
-            "Multiplayer",
-            "Changes apply the next time you play. Use port 0 for a free port. Announcing lets anyone on your local network find and join your game.",
-            vec![
-                Setting::new("enabled", "LAN multiplayer", Toggle, &lan["enabled"]),
-                Setting::new(
-                    "max_guests",
-                    "Guest limit",
-                    Integer(1, 16),
-                    &lan["max_guests"],
-                ),
-                Setting::new("port", "Port", Integer(0, 65535), &lan["port"]),
-                Setting::new("announce", "Announce on LAN", Toggle, &lan["announce"]),
-                Setting::new(
-                    "hide_touch_menu",
-                    "Hide built-in multiplayer menu",
-                    Toggle,
-                    &json!(lan["hide_touch_menu"].as_bool().unwrap_or(false)),
-                ),
-            ],
-        ),
+        multiplayer::page(project),
         Page::new(
             "workbench",
             "Workbench",
@@ -828,7 +818,7 @@ pub(super) fn commands(
 ) -> Result<Vec<Command>, String> {
     let mut changes = BTreeMap::new();
     for field in &page.fields {
-        if field.initial != field.draft {
+        if field.initial != field.draft && page.visible(&field.key) {
             changes.insert(field.key.clone(), field.value()?);
         }
     }
@@ -852,12 +842,7 @@ pub(super) fn commands(
             }
             ("set_default_scene", json!({"sceneId":scene}))
         }
-        "multiplayer" => {
-            let base =
-                serde_json::from_value::<MultiplayerSettings>(project["multiplayer"].clone())
-                    .unwrap_or_default();
-            ("set_multiplayer", json!({"settings":merge(json!(base))}))
-        }
+        "multiplayer" => multiplayer::command(page, project, changes)?,
         "workbench" => {
             let base = serde_json::from_value::<WorkbenchSettings>(project["workbench"].clone())
                 .unwrap_or_default();

@@ -65,6 +65,14 @@ fn field(text: &str, placeholder: &str) -> Control {
 
 fn spec(setting: &Setting) -> Control {
     match &setting.kind {
+        Kind::ArenaLayout => Control::Field(Field {
+            text: setting.draft.clone(),
+            enabled: true,
+            multiline: true,
+            no_wrap: true,
+            mono: true,
+            ..Default::default()
+        }),
         Kind::Toggle => Control::Switch(Switch {
             checked: setting.draft == "true",
             enabled: true,
@@ -112,15 +120,26 @@ fn control<T: 'static>(
     cx: &mut Context<T>,
 ) -> Input {
     cx.new(|cx| {
+        let height = if matches!(&spec, Control::Field(field) if field.multiline) {
+            kit.painter().font_in(true, 13., 400).height.ceil() * 13. + 20.
+        } else {
+            32.
+        };
         let mut c = StitchControl::new(spec, kit, window, cx);
-        c.size = Some((width, 32.));
+        c.size = Some((width, height));
         c.set_accessible_name(Some(name.into()), cx);
         c
     })
 }
 
 impl Settings {
-    fn new(editor: &Editor, width: f64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        editor: &Editor,
+        width: f64,
+        section: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let nav = (width * 0.27).clamp(136., 198.);
         let search = control(
             editor.kit.clone(),
@@ -194,7 +213,12 @@ impl Settings {
             nav,
             error: String::new(),
         };
-        form.select(0, window, cx);
+        let index = form
+            .pages
+            .iter()
+            .position(|page| page.group == section)
+            .unwrap_or(0);
+        form.select(index, window, cx);
         form
     }
 
@@ -237,7 +261,9 @@ impl Settings {
         let fields = self.settings_fields(index);
         let mut inputs = Vec::with_capacity(fields.len());
         for (id, setting) in fields.iter().enumerate() {
-            let width = if matches!(setting.kind, Kind::Lighting | Kind::Audio(_)) {
+            let width = if matches!(setting.kind, Kind::ArenaLayout) {
+                if body_width >= 460. { 215. } else { body_width }
+            } else if matches!(setting.kind, Kind::Lighting | Kind::Audio(_)) {
                 body_width - 16.
             } else if matches!(setting.kind, Kind::Toggle) {
                 46.
@@ -313,6 +339,51 @@ impl Settings {
         } else {
             &self.pages[index].fields
         }
+    }
+
+    fn arena_layout(&self, input: &Input, map: &str, cx: &mut Context<Self>) -> Div {
+        use model::multiplayer::Layout;
+        let mut buttons = div().flex().flex_wrap().gap_2();
+        for (label, preset) in [
+            ("Star ferry", Layout::StarFerry),
+            ("Cooperative relay", Layout::Relay),
+            ("Restore layout", Layout::Restore),
+        ] {
+            buttons = buttons.child(frame::button(&self.kit, label, false).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.pages[this.page].draft_layout(preset);
+                    this.select(this.page, window, cx);
+                },
+            )));
+        }
+        let hint = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .text_color(self.kit.c("textDim"))
+                .child(text)
+        };
+        let width = self.width - self.nav - 24.;
+        let mut layout = div().flex().items_center().gap_3().child(input.clone());
+        if width >= 460. {
+            let rows: Vec<_> = map.lines().take(13).collect();
+            layout = layout.child(crate::arena::board(
+                &self.kit,
+                &rows,
+                width as f32 - 232.,
+                244.,
+            ));
+        }
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Arena layout"))
+            .child(buttons)
+            .child(hint("Presets change the layout and cooperative play. Restore brings back both saved values. Apply to keep your edits."))
+            .child(hint("Enter 5 to 13 rows of equal width, 5 to 21 cells each. Use # for walls and . for floor. Place 1 and 2 once each and * at two or more star locations."))
+            .child(hint("Give = and ~ one horizontal track each, at least two cells long. Stand on a + pad to open every | barrier for your partner."))
+            .child(layout)
     }
 
     fn setting_mut(&mut self, id: usize) -> &mut Setting {
@@ -455,6 +526,15 @@ impl Settings {
                 }
             }
         }
+        if let Err(error) = model::multiplayer::check_batch(
+            project,
+            editor.state["running"] == true || editor.arena.is_some(),
+            &commands,
+        ) {
+            self.error = error;
+            cx.notify();
+            return None;
+        }
         Some(commands)
     }
 }
@@ -551,7 +631,7 @@ impl Render for Settings {
                         .text_size(px(12.))
                         .text_color(dim)
                         .mb_2()
-                        .child(page.note),
+                        .child(page.display_note()),
                 );
             if page.group == "soundscape" {
                 body = self.soundscape_header(body, cx);
@@ -614,7 +694,13 @@ impl Render for Settings {
                 .zip(&self.inputs)
                 .enumerate()
             {
-                if page.group == "soundscape" && !self.soundscape.visible(&item.key) {
+                if !page.visible(&item.key)
+                    || (page.group == "soundscape" && !self.soundscape.visible(&item.key))
+                {
+                    continue;
+                }
+                if matches!(item.kind, Kind::ArenaLayout) {
+                    body = body.child(self.arena_layout(input, &item.draft, cx));
                     continue;
                 }
                 if matches!(item.kind, Kind::Lighting | Kind::Audio(_)) {
@@ -714,6 +800,15 @@ impl Render for Settings {
 
 impl Editor {
     pub(super) fn open_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_settings_section("", window, cx);
+    }
+
+    pub(super) fn project_settings_section(
+        &mut self,
+        section: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.modal.is_some() || self.state["project"].is_null() {
             return;
         }
@@ -721,7 +816,7 @@ impl Editor {
             .clamp(420., 800.);
         let height = (f64::from(window.viewport_size().height) - 2. * frame::inset(window) - 132.)
             .clamp(200., 540.);
-        let body = cx.new(|cx| Settings::new(self, width - 44., window, cx));
+        let body = cx.new(|cx| Settings::new(self, width - 44., section, window, cx));
         let dialog = Dialog {
             title: "Project settings".into(),
             width,
