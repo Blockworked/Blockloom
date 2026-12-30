@@ -1,4 +1,5 @@
 //! Project opt-in for native LAN multiplayer.
+pub mod cohort;
 pub mod players;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -15,6 +16,9 @@ pub struct MultiplayerSettings {
     /// A game with its own lobby can hide the built-in multiplayer menu.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_touch_menu: bool,
+    /// Only a closed rule domain may opt into exact simulation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cohort: Option<cohort::Rules>,
     /// Restored from a game pack, never written to an editable project.
     #[serde(skip)]
     pub packed_content: Option<String>,
@@ -28,18 +32,35 @@ impl Default for MultiplayerSettings {
             port: 7777,
             announce: false,
             hide_touch_menu: false,
+            cohort: None,
             packed_content: None,
         }
     }
 }
 
 impl MultiplayerSettings {
+    pub fn require_standard_player(&self) -> Result<(), String> {
+        if self.cohort.is_some() {
+            return Err("This arena needs the Linux x64 match player: use blockloom-runtime --cohort-host PROJECT SESSION and --cohort-join PROJECT INVITE".into());
+        }
+        Ok(())
+    }
+
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=16).contains(&self.max_guests) {
             return Err("The LAN guest limit must be between 1 and 16".into());
+        }
+        if let Some(rules) = &self.cohort {
+            if !self.enabled {
+                return Err(
+                    "An arena needs multiplayer: enable multiplayer or choose server authority"
+                        .into(),
+                );
+            }
+            rules.arena.validate()?;
         }
         Ok(())
     }
@@ -55,6 +76,7 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
             port: u16,
             announce: bool,
             hide_touch_menu: bool,
+            cohort: Option<cohort::Rules>,
         }
         impl Default for Fields {
             fn default() -> Self {
@@ -65,6 +87,7 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
                     port: d.port,
                     announce: d.announce,
                     hide_touch_menu: d.hide_touch_menu,
+                    cohort: None,
                 }
             }
         }
@@ -75,6 +98,7 @@ impl<'de> Deserialize<'de> for MultiplayerSettings {
             port: fields.port,
             announce: fields.announce,
             hide_touch_menu: fields.hide_touch_menu,
+            cohort: fields.cohort,
             packed_content: None,
         };
         settings.validate().map_err(serde::de::Error::custom)?;

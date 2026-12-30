@@ -239,6 +239,7 @@ pub fn validate_native_physics_target(
     project: &Project,
     native_desktop: bool,
 ) -> Result<(), String> {
+    project.multiplayer.require_standard_player()?;
     for scene in &project.scenes {
         let guard = DocumentGuard::actors(&scene.actors);
         let feature = match guard {
@@ -396,6 +397,7 @@ impl GamePack {
     }
 
     fn check_physics_version(&self) -> Result<(), String> {
+        self.project.multiplayer.require_standard_player()?;
         let required = native_pack_version(&self.project);
         let advertised = matches!(
             self.pack,

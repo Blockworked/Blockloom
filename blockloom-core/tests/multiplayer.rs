@@ -30,6 +30,7 @@ fn opt_in_survives_wire_folder_and_pack_roundtrips() {
         port: 7000,
         announce: true,
         hide_touch_menu: true,
+        cohort: None,
         packed_content: None,
     };
     let restored: Project = wire::from_wire(wire::to_wire(&project).unwrap()).unwrap();
@@ -181,6 +182,25 @@ fn dedicated_reporters_count_only_connected_players_and_use_remote_player_one_ac
     assert_eq!(connected(), Evaluated::Bool(true));
     assert!(sense::read(|s| s.player_key_down(1., "right arrow")));
     assert!(!sense::read(|s| s.player_key_down(1., "space")));
+}
+
+#[test]
+fn arena_seats_reject_lan_guest_setup_without_changing_the_project() {
+    use blockloom_core::multiplayer::{cohort, players};
+    let mut project = Project::starter("Arena", Mode::TwoD);
+    project.actors.clear();
+    project.settings.input.add_player_actions();
+    project.multiplayer.enabled = true;
+    project.multiplayer.cohort = Some(cohort::Rules {
+        profile: cohort::Profile::Confirmed,
+        arena: cohort::Arena::default(),
+    });
+    let before = serde_json::to_value(&project).unwrap();
+    let message = players::seats(&project.multiplayer, &project.settings.input, []).unwrap_err();
+    assert!(message.contains("--cohort-host"));
+    assert_eq!(players::add_actions(&mut project).unwrap_err(), message);
+    assert_eq!(players::add_player(&mut project, 2).unwrap_err(), message);
+    assert_eq!(serde_json::to_value(&project).unwrap(), before);
 }
 
 #[test]

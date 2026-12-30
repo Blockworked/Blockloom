@@ -71,6 +71,7 @@ fn copies(input: &InputConfig, seat: u8) -> Result<Vec<InputAction>, String> {
 }
 
 fn guest_limit(settings: &MultiplayerSettings, input: &InputConfig) -> Result<u8, String> {
+    settings.require_standard_player()?;
     if !settings.enabled {
         return Err("Multiplayer is off: enable LAN multiplayer in Project settings".into());
     }

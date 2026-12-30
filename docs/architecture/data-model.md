@@ -170,6 +170,15 @@ followers. `.blocklighting` still links just a scene's lighting. The 2D look
 
 ## Game settings
 
+`MultiplayerSettings` omits `cohort` on all ordinary documents. The
+existing strict decoder rejects unknown multiplayer keys, including
+an arena in a reader that predates this feature. No conversion runs on
+ordinary saves. A present `cohort` stores `profile` and `arena` and requires
+multiplayer to be enabled. The map, star target, seed, cooperative flag
+and gate interval are authoring data. The [match journal](arena-protocol.md)
+lives outside the project. Build and game pack readers reject these
+experimental rules until they have an explicitly compatible player.
+
 Quality, input actions, the sound buses and the display output hold for the
 whole game: `Project.settings` (`blockloom-core/src/settings.rs`,
 `GameSettings`), saved in the index. Older documents kept them on every
