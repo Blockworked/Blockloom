@@ -18,6 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub struct Standing {
     pub who: Id,
     pub owner: u64,
+    /// The part of their body it is, as `path#number`, when it isn't all of
+    /// them.
+    pub part: Option<String>,
+    /// It is of a creature's body.
+    pub body: bool,
 }
 
 /// What this thread's blocks read. The host fills it in each fixed step.
@@ -86,6 +91,14 @@ fn somebody(world: &World, me: &str, text: &str) -> Result<u32, String> {
         Holder::Entity(who) => Ok(who),
         Holder::Region(_) => Err(format!("\"{}\" is a region: name a person", text.trim())),
     }
+}
+
+/// Whether an actor is of some creature's body, the first part of it too.
+pub fn is_part(actor: &str) -> bool {
+    SENSE.with(|sense| {
+        let sense = sense.borrow();
+        sense.standing.get(actor).is_some_and(|s| s.body)
+    })
 }
 
 fn standing(actor: &str) -> Option<Standing> {
@@ -249,6 +262,78 @@ pub fn read_who(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     ))
 }
 
+/// Who of a kind stands nearest to an actor, by where their actors are.
+pub fn read_nearest(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let (kind, within, actor) = (args[0].as_text(), args[1].as_number()?, args[2].as_text());
+    let any = matches!(kind.trim(), "" | "any" | "anyone");
+    let kind = if any { None } else { Some(Id::parse(&kind)?) };
+    let here = crate::sense::read(|s| s.find(&actor).map(|a| a.position));
+    let here = here.ok_or_else(|| format!("There's no actor \"{actor}\": check the name"))?;
+    with_world(|world| {
+        let s = world.state();
+        let kind = kind.and_then(|kind| s.tables.kinds.find(&kind));
+        if kind.is_none() && !any {
+            return Err("There's no such kind: check the name".into());
+        }
+        let ours: Vec<String> = SENSE.with(|sense| {
+            let sense = sense.borrow();
+            let whole = sense.standing.iter().filter(|(_, at)| at.part.is_none());
+            whole
+                .filter(|(_, at)| {
+                    kind.is_none_or(|kind| {
+                        s.entity(&at.who)
+                            .is_some_and(|who| s.entities[who as usize].kind == kind)
+                    })
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        });
+        let nearest = crate::sense::read(|sensors| {
+            ours.into_iter()
+                .filter(|id| *id != actor)
+                .filter_map(|id| {
+                    let at = sensors.find(&id)?.position;
+                    let far: f64 = (0..3).map(|i| f64::from(at[i] - here[i]).powi(2)).sum();
+                    Some((far.sqrt(), id))
+                })
+                .filter(|(far, _)| *far <= within)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        });
+        Ok(text(nearest.map(|(_, id)| id).unwrap_or_default()))
+    })
+}
+
+pub const PARTS: &[&str] = &["name", "role", "path", "health"];
+
+/// Which part of a creature an actor is.
+pub fn read_part(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let (what, actor) = (args[0].as_text(), args[1].as_text());
+    let Some(hit) = standing(&actor) else {
+        return Ok(text(""));
+    };
+    with_world(|world| {
+        let who = world.state().entity(&hit.who);
+        let Some((creature, recipe)) = who.and_then(|who| world.recipe_of(who)) else {
+            return Ok(text(""));
+        };
+        let path = hit.part.as_deref().unwrap_or("#1");
+        let (path, nth) = path.rsplit_once('#').unwrap_or((path, "0"));
+        let held = creature
+            .part(path)
+            .filter(|p| path.is_empty() || p.number.to_string() == nth);
+        let Some((held, at)) = held.zip(creature.plan.find(path)) else {
+            return Ok(text(""));
+        };
+        let spec = &recipe.parts[creature.plan.parts[at].part];
+        Ok(match what.as_str() {
+            "role" => text(spec.role.word()),
+            "path" => text(path),
+            "health" => number(held.health),
+            _ => text(spec.title()),
+        })
+    })
+}
+
 /// The actor standing in for somebody, or nothing while they are out of sight.
 pub fn read_actor(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     let who = Id::parse(&args[0].as_text())?;
@@ -257,7 +342,7 @@ pub fn read_actor(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
             .borrow()
             .standing
             .iter()
-            .filter(|(_, standing)| standing.who == who)
+            .filter(|(_, standing)| standing.who == who && standing.part.is_none())
             .map(|(actor, _)| actor.clone())
             .min()
             .unwrap_or_default()
@@ -299,6 +384,7 @@ pub const ASKS: &[&str] = &[
     "living_release",
     "living_route",
     "living_retire",
+    "living_hurt",
     "living_ask",
 ];
 
@@ -480,6 +566,32 @@ pub fn asked(
                 who: "them".to_string(),
                 why: word(1),
             }];
+        }
+        "living_hurt" => {
+            // A part of a body on screen is that part and no other, also
+            // when it falls off in the same moment.
+            let (actor, part) = (word(0), word(1));
+            let hit = standing(actor.trim());
+            let who = match &hit {
+                Some(hit) => s.entity(&hit.who).ok_or("It isn't there any more")?,
+                None => somebody(world, me, &actor)?,
+            };
+            command.region = region(region_of(Holder::Entity(who)));
+            command.who = s.entities[who as usize].id.to_string();
+            let named = part.trim();
+            let part = match hit.and_then(|h| h.part) {
+                Some(hit) if named.is_empty() || named.eq_ignore_ascii_case("any") => hit,
+                _ if named.eq_ignore_ascii_case("any") => String::new(),
+                _ => part,
+            };
+            command.steps = vec![StepSpec::Hurt {
+                who: "them".to_string(),
+                part,
+                amount: whole(&args[2])?.max(0).to_string(),
+                why: String::new(),
+            }];
+            // Whoever does the hurting may stand in for somebody else.
+            return Ok(command);
         }
         "living_ask" => {
             let steps = word(0);

@@ -131,7 +131,7 @@ Protocol 51 combines these features. A game using a decorative graph
 together with a continuous portal or curtain needs pack 10. This prevents
 a reader for one of the two features from dropping the other. A graph on
 its own still uses pack 9. The player checks versions before loading and
-accepts packs 1 through 11.
+accepts packs 1 through 12.
 
 Protocol 53 adds [finite material fields](architecture/materials.md).
 A saved recipe, even with Living world disabled, needs project physics
@@ -149,6 +149,14 @@ from, so a server grows its client's world. Rebuild the editor and player
 together. The save and pack versions stay as they were. An editor or player from
 before it can't read a project with a World generator in it; one without is
 unchanged.
+
+Protocol 56 carries [creatures](creatures.md) in a project's living world and
+what the Creatures panel sees of them. Rebuild the editor and player together.
+A game with creatures is pack 12. Older players refuse it, because they would
+leave the bodies out. Its living world is saved in format 4, or 5 and 6 with
+finite materials, and holds the recipe of everybody who was born, so editing a
+family never changes who is alive. A project without creatures is saved, sent
+and packed as before.
 
 The graph has no required gameplay mode. A player without compute can run
 the CPU visual or hide the effect, as selected on the graph. With a graph

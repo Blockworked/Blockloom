@@ -1,0 +1,155 @@
+# Creatures
+
+Made-up organisms with inherited recipes, bodies that grow and regrow, and a
+line that is remembered. Study 515 is where the decisions come from, and study
+530 (making whole creatures with meshes, textures and rigs) is a later piece
+that plugs in where this page says. How to use them is in
+[Creatures](../creatures.md).
+
+One rule decides most of the design: **the living world is the only authority**
+over who is born, what they are made of and what they lose. A body on screen is
+a picture of that. A project with no family in it saves, packs and runs as it
+did before.
+
+## The recipe and the plan
+
+`blockloom-core/src/creature/` has no Bevy and no I/O.
+
+- `recipe.rs` is what is saved: parts, slots, genes, breeding and a mind. It is a
+  closed list over whole numbers. There is no code in it and nothing that can
+  grow past its limits (32 kinds of part, 48 genes, 96 grown parts, 10 deep).
+- `plan.rs` works a recipe and one member's genes out into parts. Every part has a
+  **path** of slots, such as `tail.1/leg.0r/foot.0`, that stays the same whatever
+  else is added to the recipe. A body past a limit is refused whole, never cut
+  short. Only whole numbers decide which parts there are and in what order they
+  grow. Fractions come in where a part ends up in the air.
+- `heredity.rs` makes a child's genes. Each draw is keyed by the world's seed, the
+  event, the parents, which child it is and the gene's **own id**, so one more gene
+  or somebody else's birth moves no other. `heredity::VERSION` names the method.
+  A save made with another is refused rather than carried on differently.
+- `mind.rs` is a list of moods and cues. A cue answers yes, no or doesn't know, and
+  not knowing never turns a mood.
+- `kits.rs` and `settle.rs` make a family and what it needs to live. `propose.rs`
+  offers variants. `draw.rs` turns a body into flat shapes for the panel.
+
+## Who somebody is
+
+`state.rs`, inside the living world's own state. A creature is an entity of the
+living world with a `Creature` beside it: family, recipe version, genes, parents,
+generation, the event it was born in, and its parts. Two with the same genes are
+two. A part has a number of its own, and one that grew back has another number,
+so a hit meant for the old leg finds nothing.
+
+A family's recipe has **versions**, named by their digest, and everybody keeps
+theirs. The save holds every version somebody was born under. Past the record
+limit only the records of lines with nobody left are let go, and how many is kept.
+
+What a body is made of stays counted: growing takes it from who grows, parts hold
+it, and what falls off lies in a heap that is taken up whole and once. The living
+world's audit adds all of it up.
+
+`living/tx/creatures.rs` has the steps (`hatch`, `breed`, `grow`, `mend`, `hurt`,
+`salvage`, `remodel`). They are ordinary steps of a transaction, so a rule that
+can't finish leaves nothing behind, and the same command twice does it once. After
+any change the body's fields (`grown`, `parts`, `lost`, `gene_…`, `trait_…`) are
+written on the entity for rules to read. Nothing else may write them.
+
+## Record and real
+
+`Family.body` says what a birth or a new part needs:
+
+- **Record**: the world's word is enough. A body is shown when somebody is near and
+  there is room, and the panel says why when there isn't.
+- **Real**: the step only leaves a **want**. The runtime builds the body, lets
+  physics run, holds it against the plan, and then sends `admit` or `balk`. Those
+  two are only taken from the engine. Admitting checks everything again (the parent
+  is alive, its body hasn't changed, it can still pay) and pays then. A want that
+  nobody answers runs out.
+
+The state on the way is never saved as done. After a crash the want is still there
+and is tried again, or it isn't and nothing was paid.
+
+## In a game
+
+`blockloom-runtime/src/living/bodies.rs`, on the world with the authority only.
+
+`stage` runs in the fixed step after lifetimes. For whoever is near it puts a body
+together out of ordinary actors: the first part is a kinematic body with a
+Character controller and motor and a Pathfinder, and every other part is a dynamic
+body with a collider and a Fixed or Hinge constraint to the part it grew on. Every
+muscle has a limit. `install_together` in `physics_install.rs` installs them at
+once, so a joint is worked out from where both ends really are. Parts of one body
+don't collide with each other (`HeldPairs`).
+
+`measure` runs after physics. It reads the installed bodies, colliders and joints
+back and compares them with the plan: is the joint there, does it hold the right
+two, are its anchors where they should be, did it come apart, is its muscle
+limited, was the part thrown off. A body only counts as sound after that, and only
+a sound one is admitted. How far a creature walked and whether it is stuck comes
+from here too, never from what it was told to do.
+
+Minds run in `stage`. Where to is a `NavigateTo` like any other actor's, on the
+stock navigation. A limb that is lost has its joint broken and lies there until it
+is taken up.
+
+LAN guests get the actors like any spawned ones and send nothing about creatures.
+
+## Finding variants, and why it is simple
+
+`lab.rs` measures ways of finding genes against each other. A trial is the real
+living world with one creature that walks for its food by the speed its parts give
+it, pays for its weight, grows, is hurt, mends and has young. Every way gets the
+same number of trials in four places. What it picked is judged in 24 places and
+with dice it never saw, over five seeds. A success lives to the end with three
+young. **Tried first** lets it try its eight best once in each new place.
+
+LAB_TABLE
+
+What the study asked for is ten points over the best simple way before an
+evolutionary search is worth its keep. MAP-Elites doesn't get there on any body.
+Once a pick may be tried where it will live, keeping the best of each kind of body
+out of plain random samples does as well. So `propose` offers samples and small
+changes and checks them, and the search stays in the lab.
+
+Inherited change was measured the same way: how many lines are still there after
+6,000 ticks when each gene changes so often.
+
+LINES_TABLE
+
+It makes no difference to survival that this can see. It makes them differ from
+each other, and that is what it is for. Don't promise more in a game's text.
+
+## Study 530 and other looks
+
+Everything goes by a part's **role** and **path**, never by a bone, a mesh or an
+actor's name. A part may wear the look of another actor (`PartSpec.look`) while
+physics keeps the plain solid. Whole made creatures would come in at the same
+seam: something that takes a family's recipe and a member's genes, and answers with
+looks by path. It would change what is drawn and nothing about who is alive.
+
+## The editor
+
+`blockloom-app/src/commands/creatures.rs` holds the commands, and the same ones are
+MCP tools. An edit carries the mark of the family it was made from. A variant is
+tied to the digest of its recipe and is refused once that has changed. Taking one is
+one undo step. The panel is `blockloom-gpui/src/creatures/`: `form.rs` is the plain
+part with the tests, `pages.rs` draws it.
+
+`blockloom-runtime --try-creature <recipe file>` stands one body on real physics with
+no window and says how it went. Try it in the panel runs that.
+
+## Not here yet
+
+- Bodies in 2D.
+- Skinned meshes and made textures (study 530).
+- Swimming and flying. Everybody walks on the stock motor, and legs swing in step
+  with the ground that is covered. They don't carry the weight.
+- Creatures between regions are not on screen while they travel.
+- Evolution in the background to a goal. The lab says why.
+
+## The sample
+
+**Terrarium** (`blockloom-core/src/physics/sample/terrarium.rs`) has three
+families in a bright half and a dark half. Tests run it for 8,000 ticks and check
+that every family is still there, that at least four generations went by, and that
+nothing grown in the dark has a leaf, a plume or a spike.

@@ -7,6 +7,7 @@
 //! and hears the broadcasts like anything else of the host's, and is sent
 //! nothing of the world itself.
 
+pub(crate) mod bodies;
 mod kept;
 mod near;
 mod shared;
@@ -100,6 +101,8 @@ pub struct Living {
     pub trouble: String,
     /// What the last start had to put right.
     pub repaired: String,
+    /// Actors of bodies whose world was closed, to take off the screen.
+    left: Vec<String>,
 }
 
 struct Open {
@@ -115,6 +118,7 @@ struct Open {
     /// Fixed steps in a thousand seconds.
     rate: u64,
     near: Near,
+    bodies: bodies::Bodies,
     /// The machine's time and the time on the wall at the last step.
     last: Option<(std::time::Duration, i64)>,
     /// The last notice taken from the world.
@@ -158,10 +162,22 @@ pub(crate) fn register_simulation(app: &mut App) {
             (
                 ready.in_set(SimStep::Timestep).run_if(is_authority),
                 step.in_set(SimStep::Verbs).run_if(is_authority),
+                bodies::stage
+                    .after(SimStep::Lifetimes)
+                    .before(SimStep::Common)
+                    .before(crate::ai::approach::drive)
+                    .in_set(crate::world::SimulationSet)
+                    .run_if(is_authority),
                 watch::report
                     .in_set(SimStep::FinishStep)
                     .run_if(is_authority),
             ),
+        )
+        .add_systems(
+            FixedPostUpdate,
+            bodies::measure
+                .after(crate::dim3::record_poses)
+                .run_if(is_authority),
         );
 }
 
@@ -194,6 +210,7 @@ impl Living {
     /// Writes the world down and lets go of it.
     fn close(&mut self) {
         if let Some(mut open) = self.open.take() {
+            self.left.extend(open.bodies.leave());
             if open.saves == SavePolicy::Always {
                 open.copy();
             }
@@ -322,6 +339,7 @@ fn open(engine: &mut Engine, providers: &Providers, fresh: bool) -> Result<(Open
             tick: tick_millis * rate,
             rate,
             near,
+            bodies: Default::default(),
             last: None,
             news: VecDeque::new(),
             since_mark: 0.0,
@@ -604,6 +622,7 @@ fn step(
         open.write(since);
         if rebuilt.read().count() > 0 {
             open.near.forget();
+            open.bodies.forget();
         }
         if !paused && !engine.rebuild {
             open.tell(&mut engine);

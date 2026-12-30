@@ -1778,6 +1778,32 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "living_hurt",
+        label: "hurt {creature}'s {part} by {amount}",
+        category: "world",
+        section: "Living world",
+        purpose: "Hurts a creature of the living world. The creature can be its name or an actor of its body, which is then the part that is hit. Any is any part, or name a role such as foot. A part that gives way falls off with all that hangs on it.",
+        icon: "bone",
+        args: &[
+            VerbArg {
+                name: "creature",
+                ty: ArgType::Text,
+                default: "me",
+            },
+            VerbArg {
+                name: "part",
+                ty: ArgType::Text,
+                default: "any",
+            },
+            VerbArg {
+                name: "amount",
+                ty: ArgType::Number,
+                default: "5",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "living_ask",
         label: "ask the living world {steps} in {region} once {once}",
         category: "world",
@@ -1947,6 +1973,51 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Reporter {
             returns: Returns::Text,
             read: crate::living::sense::read_who,
+        },
+    },
+    VerbSpec {
+        name: "living_nearest",
+        label: "nearest {kind} within {distance} of {actor}",
+        category: "world",
+        section: "Living world",
+        purpose: "The actor of whoever of a kind stands nearest, or nothing when nobody does. Any is anybody of the living world.",
+        icon: "locate",
+        args: &[
+            VerbArg {
+                name: "kind",
+                ty: ArgType::Text,
+                default: "any",
+            },
+            VerbArg {
+                name: "distance",
+                ty: ArgType::Number,
+                default: "5",
+            },
+            ACTOR,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: crate::living::sense::read_nearest,
+        },
+    },
+    VerbSpec {
+        name: "living_part",
+        label: "{what} of the part {actor} is",
+        category: "world",
+        section: "Living world",
+        purpose: "Which part of a creature's body an actor is, or nothing when it is none.",
+        icon: "bone",
+        args: &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(crate::living::sense::PARTS),
+                default: "name",
+            },
+            ACTOR,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: crate::living::sense::read_part,
         },
     },
     VerbSpec {

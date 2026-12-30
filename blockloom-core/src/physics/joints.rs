@@ -915,6 +915,16 @@ pub fn extend_plan(plan: &[ConstraintPlan]) {
     });
 }
 
+/// Forgets the constraints of an actor that is leaving a run.
+pub fn forget(actor: &str) {
+    REGISTRY.with(|r| {
+        let mut r = r.borrow_mut();
+        r.names.remove(actor);
+        r.status.retain(|(of, _), _| of != actor);
+        r.queue.retain(|c| c.actor != actor);
+    });
+}
+
 /// Names constraints an actor carries without a plan behind them, for a host or
 /// test that answers joint blocks itself.
 pub fn register_handles(actor: &str, handles: &[&str]) {

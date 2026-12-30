@@ -47,6 +47,7 @@ pub(super) fn report(engine: NonSend<Engine>, living: Res<Living>, mut said: Res
                 .and_then(|id| world.state().region(&id))
                 .is_some_and(|at| open.near.is_near(at));
         }
+        open.bodies.tell(&world, &mut report);
     }
     report.overview.trouble.clone_from(&living.trouble);
     report.overview.repaired.clone_from(&living.repaired);

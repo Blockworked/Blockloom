@@ -330,6 +330,10 @@ pub fn run_process() {
             if args.get(1).is_some_and(|a| a == "--try-machine") {
                 std::process::exit(machines::trial::main(&args));
             }
+            #[cfg(not(target_os = "android"))]
+            if args.get(1).is_some_and(|a| a == "--try-creature") {
+                std::process::exit(living::bodies::trial::main(&args));
+            }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));
             }
