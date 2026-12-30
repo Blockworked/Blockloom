@@ -2,6 +2,7 @@
 use super::*;
 use blockloom_core::tilemap::PortalMotion;
 
+mod pin;
 mod tilted;
 
 pub(super) fn moving(project: &mut Project, motion: PortalMotion) {
