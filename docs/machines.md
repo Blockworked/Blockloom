@@ -292,7 +292,8 @@ The machine separates **told** (setting out), **carried out** (physics) and
   that is not following a shaft, resting there requires a post-physics
   measurement within `within` of the stop held for `settle` seconds, not
   merely a target or timer; finishing a trip also requires it to be calm
-  (speed at most a quarter of its speed or twice `within`). A shaft-followed
+  (absolute speed at most the larger of a quarter of the configured speed
+  and twice `within`). A shaft-followed
   mover reports a stop when measured near it and calm. A control, plate,
   logic or light reads `on`, `off` or `unknown`; a store reads its amount as
   text or `endless`; a flow reads `running` or `still`. Parts can be named by

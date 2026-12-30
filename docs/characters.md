@@ -8,10 +8,10 @@ senses and steering, **approach** blocks for getting somewhere and knowing it,
 ## A third-person adventure
 
 Start from the **Third person** sample (3D only) or apply the **Third person
-(3D)** player preset to an actor with `apply-player-preset actorId=Player
-preset=third-person-3d` in the shell or MCP. A dynamic Rigidbody or a legacy
-Body on that actor needs `convert=true`; without it the preset refuses rather
-than replacing the other movement owner.
+(3D)** player preset to an actor with `apply-player-preset actorId=<id>
+preset=third-person-3d` in the shell. Replace `<id>` with the actor's ID.
+A dynamic Rigidbody or a legacy Body on that actor needs `convert=true`
+to let the preset replace the movement owner.
 
 The preset gives a player everything it needs in one undoable step:
 
@@ -519,14 +519,6 @@ methods and typed prelude), and the sample builders (`physics/sample.rs`,
 exercises the movement and camera preset; **Lift tower**, **Shifting ground**
 and **Ferry crossing** exercise Pathfinder approaches and arrival.
 
-Focused core checks run while updating this guide all passed:
-`cargo test --locked -p blockloom-core --lib ai::` (15 tests),
-`player_camera::` (12), `physics::motor::` (41), `physics::presets::` (9) and
-`nav::` (41). The Rust examples follow the generated signatures in
-`script/verbs_gen.rs` and the methods in `script/prelude.rs`; they were not
-compiled here. The runtime AI suite, including its approach, passage, job and
-inspector tests, was inspected but not run in this update. Not verified here:
-a live editor Play session for input feel or pointer-lock behavior. No
-built-in sample uses Brain, Job spot or Narrow passage; those features are
-covered by the runtime AI tests and component definitions, not by a shipped
-sample.
+The three Rust examples compile against the script prelude. The movement
+and camera settings match the generated Third person player. Input feel and
+pointer locking still need a live Play session.

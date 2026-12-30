@@ -173,7 +173,7 @@ near sea level, grass above, pines, a sea at height 10 and a road.
     "props": [{"id": "pines", "positions": {"type": "triangular", "spacing": 8, "jitter": 0.8, "seed": "pines"}, "on": ["grass"], "chance": 0.5,
       "prop": {"type": "object", "name": "Pine", "scale": [0.8, 1.5], "radius": 1.2}}]
   }],
-  "routes": [{"id": "road", "kind": "Road", "through": [[-60, -40], [60, 40]], "steep": 0.18}]
+  "routes": [{"id": "road", "through": [[-60, -40], [60, 40]], "steep": 0.18}]
 }
 ```
 
@@ -255,7 +255,7 @@ an Edge rule for mask 85 on sheet tiles 1, 2 and 3. Give its World generator
 {
   "version": 2,
   "climate": {"temperature": 0, "moisture": 0},
-  "caves": [{"points": [[-26, 6, 0], [0, 5, 0], [26, 6, 0]], "radius": 3, "wander": 0.2}],
+  "caves": [{"points": [[-26, 6, 0], [0, 5, 0], [26, 6, 0]], "wander": 0.2}],
   "biomes": [{
     "name": "hills",
     "terrain": {"type": "sum", "inputs": [
