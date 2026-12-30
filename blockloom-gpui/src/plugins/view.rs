@@ -805,7 +805,8 @@ impl Render for Plugins {
         if !self.message.is_empty() {
             body = body.child(self.note(self.message.clone(), false));
         }
-        if busy && !keep_installed {
+        let previewing = self.page == Page::Panels && !building_runtime && self.only_proposals();
+        if busy && !keep_installed && !previewing {
             let label = if self
                 .pending
                 .values()

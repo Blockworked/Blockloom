@@ -380,7 +380,7 @@ pub fn take(world: &World, wish: &Wish) -> Result<Evidence, String> {
         seen.dedup();
         if !seen.is_empty() {
             assumed.push(format!(
-                "{} stand on the land and are not part of it",
+                "what stands on the land and isn't part of it: {}",
                 seen.join(", ")
             ));
         }

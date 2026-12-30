@@ -28,6 +28,8 @@ SURVIVAL = HERE.parent / "mini-survival"
 WORLD = f"{PLUGIN}/world"
 # The camp somebody built by hand: a floor of planks that the land must meet.
 CAMP = [96, 37, 96]
+# The road to its door, drawn by hand from the west.
+ROAD = [[18, 33, 58], [44, 33, 66], [66, 35, 60], [88, 36, 68], [101, 37, 80], [101, 37, 94]]
 
 
 def die(message):
@@ -147,6 +149,7 @@ def build(sh, folder):
             {"rule": "flat_spot", "x": 60, "z": 60, "within": 48, "size": 7, "uneven": 1, **everywhere},
             {"rule": "water", "x0": 0, "z0": 0, "x1": 223, "z1": 223, "least": 1, "most": 45, **everywhere}],
         hold=[{"from": [x, y, z], "to": [x + 10, y + 8, z + 10], "ease": 14}],
+        ways=[{"points": ROAD, "width": 3, "ease": 9, "block": "dirt"}],
     )
     project.make("match_reference", name="meadow", start="file", file="assets/worlds/survival.blockgen",
                  examples=[valley], pick=1)

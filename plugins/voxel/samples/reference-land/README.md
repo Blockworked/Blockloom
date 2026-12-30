@@ -15,7 +15,7 @@ Then it matches them.
 
 | Graph | Made from |
 | --- | --- |
-| `assets/worlds/valley.blockgen` | One of the six stock kinds, turned toward the valley, with the village's cabins. A route, a dry flat spot and the ground of a kept camp are required on nine seeds. |
+| `assets/worlds/valley.blockgen` | One of the six stock kinds, turned toward the valley, with the village's cabins. A route, a dry flat spot, the ground of a kept camp and a hand-drawn road to its door are required on nine seeds. |
 | `assets/worlds/meadow.blockgen` | The sample's own `survival.blockgen` with its numbers turned toward the valley. Its names, trees and wheat stay. |
 | `assets/worlds/peaks.blockgen` | The drawing alone. |
 

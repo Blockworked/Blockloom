@@ -35,20 +35,20 @@ in it is, so a match from a view alone says that its numbers are open.
 
 1. Add an example and leave **Use** on Fit. Use Stamps to take only the
    way its stamps are placed, so a village from one place can go onto land
-   like another. Use Check for land that is only compared. With no Check example a third of
-   each Fit example is held back for that.
+   like another. Use Check for land that is only compared. With no Check
+   example a third of each Fit example is held back for that.
 2. Choose a **Start**. File turns the numbers of a graph you have. Its
    parameters turn within their own ranges. A graph with none has its
    numbers found, and the answer says that their ranges are a guess. Any
    tries six stock kinds: hills, peaks, ridges, mesas, isles and dunes.
-   **Numbers to leave alone** takes parameter names or places in the file.
+   **Leave alone** takes parameter names or places in the file.
 3. Add **Rules to keep** if some land won't do. A rule can ask for a
    block's or water's share of an area, a range of ground heights, a count
    of props, a dry flat spot, a way on foot or a box nothing grows into.
-4. Add **Places built by hand** to level the ground under them. The graph
+4. Add **Built places** to level the ground under them. The graph
    gets ordinary nodes that ease the land to each floor, and props stay
    off it.
-5. Add **Roads drawn by hand** for a road, track or river bed with a course
+5. Add **Drawn roads** for a road, track or river bed with a course
    of its own. The land comes to it along its whole length, stamps and props
    stay off it, and the same check runs on every seed. Its points can be
    those of a corridor in the scene.
@@ -57,7 +57,7 @@ in it is, so a match from a view alone says that its numbers are open.
    it and choose **Create file**.
 
 The new graph goes to `assets/worlds/<name>.blockgen`, and what you asked
-to `references/<name>.blockmatch`. **Repeat an earlier match** takes that
+to `references/<name>.blockmatch`. **Repeat** takes that
 second file and gives the same answer again. Neither overwrites a file.
 Your starting graph stays as it is. In the new one only the turned numbers,
 added stamp rules and kept places differ, so your names, notes and layout
@@ -99,7 +99,7 @@ version 2 graph.
   surfaces in an example aren't matched, though a graph that has them
   keeps them.
 - The course of a road or river in an example isn't inferred. Draw it under
-  **Roads drawn by hand**.
+  **Drawn roads**.
 - A view assumes an ordinary lens. Set its width in degrees and the
   horizon by hand.
 - Only editors on Linux, Windows and macOS can match. A finished graph
