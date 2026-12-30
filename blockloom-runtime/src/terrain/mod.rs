@@ -331,8 +331,8 @@ pub(crate) struct Mounted {
     parts: Vec<Entity>,
 }
 
-/// The solid half of every terrain, where no window draws it: a server,
-/// headless Play and tests. The ground and whatever scatter collides are the
+/// The solid half of every terrain, where the rules run and no window draws
+/// it: a server, headless Play and tests. The ground and whatever scatter collides are the
 /// same as a drawn world's, so nobody falls through what the player sees.
 ///
 /// A ground named as a material support has to load whole, or the run ends.
@@ -345,6 +345,10 @@ pub(crate) fn mount_grounds(
     placed: Query<(&ActorId, &Transform)>,
     mounted: Query<&Mounted>,
 ) {
+    // Whoever follows another world's rules draws its own ground, or none.
+    if !engine.authority {
+        return;
+    }
     for (root, id, transform) in &actors {
         let now = engine.actor(&id.0).and_then(|a| a.components.terrain());
         let now = now.filter(|t| t.collision);
@@ -408,9 +412,7 @@ pub(crate) fn mount_grounds(
 fn bears(engine: &Engine, actor: &str) -> bool {
     let living = &engine.project.living;
     let materials = living.materials.as_ref().filter(|_| living.enabled);
-    engine.authority
-        && engine.running
-        && materials.is_some_and(|m| m.terrain_supports.iter().any(|id| id == actor))
+    engine.running && materials.is_some_and(|m| m.terrain_supports.iter().any(|id| id == actor))
 }
 
 /// Where the scatter that collides stands, a layer at a time.
