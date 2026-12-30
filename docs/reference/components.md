@@ -1335,13 +1335,17 @@ Add component calls it "World generator". 3D worlds only.
 | `worldgen` | record |  |  |
 | `worldgen.graph` | blockgen asset |  | The graph to grow. |
 | `worldgen.seed` | whole number | `1` | The same seed always grows the same world. |
-| `worldgen.form` | one of `Terrain` | `Terrain` |  |
+| `worldgen.form` | one of `Terrain`, `Solid`, `Side`, `Above` | `Terrain` |  |
+| `worldgen.size` | x y z | `[128.0,64.0,128.0]` | Used when `form` is `Solid`. The box of land it fills, metres east, up and south, standing on the actor. |
+| `worldgen.surfaces` | list of record | `[]` | Used when `form` is `Solid`. What the graph's materials look like. |
+| `worldgen.surfaces[].name` | text |  |  |
+| `worldgen.surfaces[].color` | color |  |  |
 | `worldgen.each_run` | switch | `false` | **New every run** Grow from a seed of its own every time the game starts, over the world saved here. |
 | `worldgen.seed_from` | text |  | **Seed variable** Used when `each_run` is set. A shared variable that says which world a run gets. A number in it grows that seed. With 0 in it a new seed is drawn and written there, so a saved variable keeps a player's world. |
-| `worldgen.metres` | number 0.05 to 100 | `1.0` | Advanced. Metres one step of the graph covers. |
+| `worldgen.metres` | number 0.05 to 100 | `1.0` | Used when `form` is one of Terrain, Solid. Advanced. Metres one step of the graph covers. |
 | `worldgen.centre` | list of number | `[0.0,0.0]` | Advanced. The graph's X and Z that lie at the actor. |
 | `worldgen.floor` | number | `0.0` | Advanced. The graph's height that lies at the actor's own. |
-| `worldgen.wear` | list of one of `thermal`, `hydraulic` | `[]` | Weather to wear the ground with before anything is built on it. |
+| `worldgen.wear` | list of one of `thermal`, `hydraulic` | `[]` | Used when `form` is one of Terrain, Solid. Weather to wear the ground with before anything is built on it. |
 | `worldgen.wear[] (thermal).iterations` | whole number from 0 |  |  |
 | `worldgen.wear[] (thermal).talus` | number |  |  |
 | `worldgen.wear[] (hydraulic).droplets` | whole number from 0 |  | Raindrops simulated. Zero picks a count for the resolution. |
@@ -1349,8 +1353,8 @@ Add component calls it "World generator". 3D worlds only.
 | `worldgen.wear[] (hydraulic).erosion` | number |  | How fast a drop picks up sediment, 0 to 1. |
 | `worldgen.wear[] (hydraulic).deposition` | number |  | How fast it lets sediment go, 0 to 1. |
 | `worldgen.wear[] (hydraulic).inertia` | number |  | How much a drop keeps its heading over the slope, 0 to 1. |
-| `worldgen.strokes` | switch | `true` | **Keep brush strokes** Lay brush strokes made since it last grew over the new ground. |
-| `worldgen.kept` | list of record | `[]` |  |
+| `worldgen.strokes` | switch | `true` | **Keep brush strokes** Used when `form` isn't `Solid`. Lay what was sculpted and painted by hand since it last grew over the new ground. |
+| `worldgen.kept` | list of record | `[]` | Used when `form` isn't `Solid`. |
 | `worldgen.kept[].name` | text |  |  |
 | `worldgen.kept[].at` | list of number |  | Its middle, metres east and south of the actor. |
 | `worldgen.kept[].size` | list of number |  |  |
