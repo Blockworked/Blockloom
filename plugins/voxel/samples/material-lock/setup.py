@@ -290,7 +290,7 @@ def scripts(sh):
                       "The channel has no accepted site"),
                expect(read("voxel_at", -3, 1, 9), 0, "The old plug remained"),
                expect(read("voxel_at", -4, 1, 9), 3, "The excavated soil went missing"),
-               run("voxel_material_transition", var("Cut receipt")),
+               run("voxel_material_transition", var("Cut receipt")), wait(0.1),
                act("expect", dug, "A duplicate cut removed the channel"),
                expect(read("voxel_at", -3, 1, 9), 0, "A duplicate cut refilled the plug"),
                expect(read("voxel_at", -4, 1, 9), 3, "A duplicate cut moved the soil twice"),
