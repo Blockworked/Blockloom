@@ -80,6 +80,12 @@ hash. Living worlds require 6. A continuous portal in any scene requires 7.
 Authored curtains require 8, including in games with portals. Older players
 refuse these packs before they can ignore physics components.
 
+The [arena profiles](../multiplayer-arenas.md) only play from a saved
+project. The build target checks and game pack reader both reject an
+arena. Its two native clients require their own matching player build
+and a host-issued seat invite. Ordinary multiplayer stays on pack 5
+unless another feature raises the required version.
+
 `GamePack::from_json` checks the version header before reading the project.
 For versions 7 and 8 it checks both rooms, the opening and the rotation
 and motion settings before normalizing the document. Version 8 also

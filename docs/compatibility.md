@@ -29,6 +29,15 @@ opted-in 3D scene and a matching desktop player with multiplayer and VR off.
 Rebuild export platforms and Android players with the editor so their pack
 version checks agree.
 
+Existing projects stay on server authority. Their saves omit
+`multiplayer.cohort`. Choosing an [arena](multiplayer-arenas.md) writes
+that optional field. Editors with the older strict multiplayer reader
+refuse the new settings. Switch back to server authority and save in
+the newer editor to remove the arena. Keep a separate copy if you want
+to keep the map. Arena sessions require the same Linux x86-64 player
+binary, project identity, rules and content for their entire lifetime.
+They use a separate invite format and cannot be exported as game packs.
+
 ## Interfaces may change before 1.0, with a note
 
 These are versioned and can break between 0.x releases:
@@ -60,6 +69,12 @@ echoes at EOF and retain silent weather loops until explicitly changed.
 New scenes and scenes missing a reverb route use the sound effects bus.
 A saved empty route keeps the scene dry. An explicit **set reverb to**
 block uses the sound effects bus when the route is empty.
+
+Compiled logic ABI 44 still loads. New libraries also export
+`blockloom_logic_scene_v2` to preserve generated actor identities across
+scene changes. If the symbol is missing the player uses the VM at a
+scene change. Generated actor IDs can change between runs. Store an
+authored ID for a reference that needs to outlive Play.
 
 Editor protocol 44 adds headset status and spatial screen selection and placement.
 LAN schema 9 includes headset input, poses and held actors alongside the sound

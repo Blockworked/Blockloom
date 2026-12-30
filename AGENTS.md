@@ -385,6 +385,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/pathfinding.md` (Pathfinding): Who does what, The ground, Near and far, Links, Decks, Asking and answering.
 - `docs/architecture/living-world.md` (Living world): What it is made of, One order, Being asked twice, On the road, Rules that change, On disk, In a game, Rust rules, Looking, Checking it.
 - `docs/architecture/runtime.md` (Runtime): Game view, Scene view, Simulation and presentation registration, Per-frame cost, Sound, Cinematics.
+- `docs/architecture/arena-protocol.md` covers optional multiplayer arenas, receipts and recovery. `docs/architecture/multiplayer-validation.md` records the native checks and limits.
 - `docs/architecture/rendering.md` (Rendering): Instancing and batching, LOD and occlusion, Quality and scaling, GPU measurement, Loading and streaming, Shader library and pass plumbing, Import roles, probes and the atmosphere slot, Models, tilemaps and surface shaders.
 - `docs/architecture/vr.md` (VR): Running a game on a headset, How it draws, Controllers, Screens in the world, Standing as an actor, Getting around, Holding things, The real room, Other players, Checking it without a headset.
 - `docs/architecture/environment.md` (Environment and lighting (3D)): Environment, Environment volumes, HDR frame and lights, Post stack, Sky, Fog, space and lightning, Wind, Water, Particles and VFX, Decals, Lighting rig, Ray-traced lighting, Volumetric clouds, World-space texturing, Terrain and vegetation, Cloud layers.
