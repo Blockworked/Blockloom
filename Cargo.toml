@@ -7,6 +7,7 @@ members = [
     "blockloom-app",
     "blockloom-core",
     "blockloom-corridor",
+    "blockloom-worldgen",
     "blockloom-ui",
     "blockloom-protocol",
     "blockloom-runtime",
@@ -41,6 +42,7 @@ default-members = [
     "blockloom-app",
     "blockloom-core",
     "blockloom-corridor",
+    "blockloom-worldgen",
     "blockloom-ui",
     "blockloom-protocol",
     "blockloom-plugin-api",
@@ -136,6 +138,7 @@ blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
 blockloom-corridor = { path = "blockloom-corridor" }
+blockloom-worldgen = { path = "blockloom-worldgen" }
 wgpu = { path = ".patched-deps/wgpu" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
 winit = { path = ".patched-deps/winit" }

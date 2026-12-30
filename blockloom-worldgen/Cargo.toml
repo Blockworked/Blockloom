@@ -1,0 +1,11 @@
+[package]
+name = "blockloom-worldgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "World generation graphs for any kind of world: seeded nodes, climate, biomes, regions, placement, structures, corridors and rivers, their editable source, and fitting them to references. No engine, no files, wasm-safe."
+
+[dependencies]
+blockloom-corridor = { path = "../blockloom-corridor" }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,16 +1,15 @@
 //! Tests of rules, kept places and stamp rules against land that is known.
 
-use super::evidence::Stamped;
-use super::keep::{self, Kept, Way};
-use super::land::Land;
-use super::placing;
-use super::search::{Kinds, Place, land_of};
-use super::want::{Rule, Scope, Verdict, Want, judge};
 use crate::graphgen::prefab::{Prefab, Prefabs};
 use crate::graphgen::{self, Graph};
 use crate::grid::{Block, Grid};
-use crate::walk::Profile;
 use blockloom_plugin_sdk::serde_json;
+use blockloom_worldgen::fit::evidence::Stamped;
+use blockloom_worldgen::fit::keep::{self, Kept, Way};
+use blockloom_worldgen::fit::land::Land;
+use blockloom_worldgen::fit::placing;
+use blockloom_worldgen::fit::search::{Kinds, Place, land_of};
+use blockloom_worldgen::fit::want::{Gait, Rule, Scope, Verdict, Want, judge};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -69,7 +68,10 @@ fn verdict(text: &str, rule: Rule) -> Verdict {
         &want,
         5,
         &|seed| Ok(draft(text, seed, &prefabs)),
-        &|| Ok(Grid::with_bounds([-512, 0, -512], [1024, 96, 1024])),
+        &|graph, seed, trip| {
+            let blank = || Ok(Grid::with_bounds([-512, 0, -512], [1024, 96, 1024]));
+            super::cubes::walk(&blank, graph, seed, trip)
+        },
         &place,
     )
 }
@@ -166,7 +168,7 @@ fn a_way_on_foot_is_really_walked() {
     let route = Rule::Route {
         from: [20, 0],
         to: [60, 0],
-        profile: Profile::default(),
+        gait: Gait::default(),
     };
     assert_eq!(verdict(&world("20"), route.clone()), Verdict::Held(9));
     // A wall ten high all along X 40, then one with a gap to find.
@@ -269,7 +271,7 @@ fn a_way_drawn_by_hand_is_walkable_on_every_seed() {
     let walk = Rule::Route {
         from: [2, 2],
         to: [81, 60],
-        profile: Profile::default(),
+        gait: Gait::default(),
     };
     assert_eq!(verdict(&held, walk), Verdict::Held(9));
     let g = draft(&held, 3, &Prefabs::new());

@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "exports": {
+    "rocks": {"type": "union", "positions": [
+      {"type": "import", "name": "big"},
+      {"type": "clusters", "reach": 90, "around": {"type": "import", "name": "big"},
+       "cluster": {"type": "field", "min": 50, "max": 80, "density": {"type": "anchor", "input": {"type": "distance"}},
+         "positions": {"type": "jitter", "magnitude": [0, 25, 0], "positions": {"type": "grid", "spacing": 48, "jitter": 0.5}}}}]},
+    "rock": {"type": "positions_cell", "positions": {"type": "import", "name": "rocks"}, "max_distance": 40, "flat": true, "returns": "density",
+           "density": {"type": "min", "inputs": [
+             {"type": "sum", "inputs": [{"type": "noise2d", "scale": 20}, {"type": "normalize", "from_min": 0, "from_max": 20, "to_min": 1, "to_max": 0,
+               "input": {"type": "y_override", "value": 0, "input": {"type": "anchor", "input": {"type": "y_override", "value": 0, "input": {"type": "distance"}}}}}]},
+             {"type": "normalize", "from_min": 0, "from_max": 1, "to_min": 3, "to_max": 2, "input": {"type": "anchor", "input": {"type": "y"}}},
+             {"type": "sum", "inputs": [12, {"type": "anchor", "input": {"type": "y"}}]}]}},
+        "big": {"type": "jitter", "magnitude": [0, 40, 0], "seed": "up", "positions":
+      {"type": "offset", "offset": [0, 700, 0], "positions":
+        {"type": "occurrence", "density": 0.8, "positions": {"type": "grid", "spacing": 220, "jitter": 0.3}}}}
+  },
+  "domains": [{"name": "rocks", "transition": 0,
+    "climate": {"moisture": 0, "temperature":
+      {"type": "positions_cell", "positions": {"type": "import", "name": "rocks"}, "max_distance": 40, "flat": true,
+       "returns": "cell_value", "density": {"type": "white_noise", "seed": "kind"}}},
+    "biomes": [
+      {"name": "wood", "temperature": [-1, 0], "foliage": "frost",
+       "terrain": {"type": "import", "name": "rock"}, "materials": {"type": "solidity", "solid": "stone"},
+       "props": [{"positions": {"type": "grid", "spacing": 9}, "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves"}}]},
+      {"name": "bare", "temperature": [0, 1],
+       "terrain": {"type": "import", "name": "rock"},
+       "materials": {"type": "solidity", "solid": {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 200, "material": "stone"}]}}}]}],
+  "structures": [{"name": "hut", "positions":
+    {"type": "field", "min": 0, "density": {"type": "white_noise", "seed": "kind"}, "positions": {"type": "import", "name": "rocks"}},
+    "rotate": true, "pieces": [{"type": "prefab", "file": "hut.blockworld", "at": [0, 1, 0]}]}]
+}

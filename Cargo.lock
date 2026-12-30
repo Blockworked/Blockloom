@@ -3265,12 +3265,22 @@ dependencies = [
  "blockloom-plugin-gpu",
  "blockloom-plugin-host",
  "blockloom-plugin-sdk",
+ "blockloom-worldgen",
  "pollster",
  "rapier3d",
  "serde",
  "serde_json",
  "tempfile",
  "wgpu 30.0.1",
+]
+
+[[package]]
+name = "blockloom-worldgen"
+version = "0.0.1"
+dependencies = [
+ "blockloom-corridor",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

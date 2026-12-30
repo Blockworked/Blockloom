@@ -277,15 +277,6 @@ fn inverse(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
-/// A local cell offset turned `quarters` quarter turns of positive yaw.
-pub(crate) fn turn_cell(d: [i32; 3], quarters: i32) -> [i32; 3] {
-    let mut d = d;
-    for _ in 0..quarters.rem_euclid(4) {
-        d = [d[2], d[1], -d[0]];
-    }
-    d
-}
-
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -1480,7 +1471,7 @@ pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
     let mut targets = Vec::with_capacity(solid.len());
     let mut blocked = Vec::new();
     for &(cell, _) in &solid {
-        let d = turn_cell([0, 1, 2].map(|a| cell[a] - first[a]), quarters);
+        let d = blockloom_worldgen::turn_cell([0, 1, 2].map(|a| cell[a] - first[a]), quarters);
         let at = [0, 1, 2].map(|a| anchor[a] + d[a]);
         if !world.grid.contains(at) {
             blocked.push(at);
@@ -2132,6 +2123,7 @@ mod tests {
     fn quarter_turns_of_cells_match_quarter_turns_of_points() {
         let q = yaw_rotation(std::f32::consts::FRAC_PI_2);
         let p = rotate(q, [2.0, 1.0, 3.0]);
+        use blockloom_worldgen::turn_cell;
         let c = turn_cell([2, 1, 3], 1);
         assert!(
             (0..3).all(|a| (p[a] - c[a] as f32).abs() < 1e-5),

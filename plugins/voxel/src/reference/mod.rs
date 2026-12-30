@@ -1,22 +1,8 @@
-//! Worldgen from a reference: observed land and wishes in, an ordinary
-//! editable `.blockgen` out. An editor's tool only. Nothing here runs in a
-//! game, and nothing it writes remembers the example it came from.
+//! The reference tools of `blockloom_worldgen::fit`, asked about a world of
+//! cubes. An editor's tool only: nothing here runs in a game.
 
-pub mod ask;
 pub mod capture;
-pub mod evidence;
-pub mod keep;
-pub mod land;
-pub mod measure;
-pub mod placing;
-pub mod recipe;
-pub mod search;
-pub mod show;
-pub mod stock;
-pub mod view;
-pub mod want;
+pub mod cubes;
 
-#[cfg(test)]
-mod bench;
 #[cfg(test)]
 mod checks;

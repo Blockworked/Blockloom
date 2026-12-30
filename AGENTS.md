@@ -244,6 +244,13 @@ and installs only the bridge beside the editor.
   along it, the baked picture and solid, and what movement (`Track`), worldgen
   (`Footprint`) and navigation (`Network`) read. No Bevy and no I/O. See
   Corridors in `docs/architecture/corridors.md`.
+- **`blockloom-worldgen`** - world generation for any kind of world: `.blockgen`
+  graphs (noise, climate, biomes, regions, caves, rivers, corridors, props and
+  structures from a seed), the editor's source and catalog, and fitting one to
+  references (`fit`, never in a game). No Bevy and no I/O; a backend (the voxel
+  plugin's cubes, `blockloom_core::worldgen` for the rest) decides what cells
+  become. `plugins/voxel/tests/worlds` pins worlds that must never change. See
+  `docs/architecture/worldgen.md`.
 - **`blockloom-physics-probes`** - not part of the game: Phase 0 of the physics
   and character controller plan (`docs/physics-and-character-controller-plan.md`).
   Test-only probes against the engine's Rapier (`rapier2d`/`rapier3d` at the version

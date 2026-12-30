@@ -1781,7 +1781,7 @@ mod tests {
         let restore = |seed| {
             blockloom_plugin_sdk::serde_json::from_slice::<crate::graphgen::Snapshot>(&snapshot)
                 .unwrap()
-                .restore(seed, &registry)
+                .restore(seed, &|name| registry.state_id(name))
         };
         assert!(restore(6).is_none());
         let restored = restore(5).unwrap();
@@ -1844,7 +1844,7 @@ mod tests {
 
     /// A tile with rocks from a graph over its land.
     fn rocky() -> (Source, Tile) {
-        let graph = Arc::new(crate::graphgen::runs::tests::rocks());
+        let graph = Arc::new(crate::graphgen::tests::rocks());
         let [x, _, z] = graph
             .positions_named("rocks", [8192; 2], [9000; 2])
             .unwrap()[0];

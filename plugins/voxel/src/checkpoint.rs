@@ -78,7 +78,12 @@ impl World {
         }
         if let Some(current) = stamps {
             let restored = current
-                .with_stamps(self, &value["stamps"])
+                .with_stamps(
+                    self.settings.seed,
+                    &|name| self.registry.state_id(name),
+                    &value["stamps"],
+                    &|path, text| crate::edit::prefab_stamp(self, path, |_| Ok(text.into())),
+                )
                 .map_err(Error::new)?;
             let id = format!("{:016x}", restored.generator_id());
             if value["worldgen"] != id {
