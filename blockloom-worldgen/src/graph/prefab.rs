@@ -110,6 +110,28 @@ impl Prefab {
         })
     }
 
+    /// Something with a size and no cells, for a world that builds it out of
+    /// its own parts. `bytes` are what it is made of, so its name follows
+    /// them.
+    pub fn solid(lo: [i32; 3], hi: [i32; 3], bytes: &[u8]) -> Result<Prefab, String> {
+        if (0..3).any(|a| hi[a] < lo[a] || hi[a] - lo[a] >= MAX_SIDE) {
+            return Err(format!("a prefab is at most {MAX_SIDE} cells on a side"));
+        }
+        let size = lo.iter().chain(&hi).flat_map(|v| v.to_le_bytes());
+        let hash = size
+            .chain(bytes.iter().copied())
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+                (h ^ u64::from(v)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+        Ok(Prefab {
+            cells: Vec::new(),
+            lo,
+            hi,
+            hash,
+            stamp: None,
+        })
+    }
+
     fn oriented(&self, turns: u8) -> Result<(&Cells, i32), String> {
         match (&self.stamp, turns) {
             (_, 0) => Ok((&self.cells, 0)),
@@ -188,6 +210,13 @@ impl Pick {
             "turns":self.yaw(plan_turn), "cells":choice.cells.len(),
             "from":choice.lo, "to":choice.hi,
         })
+    }
+
+    /// The file a roll picks and how it is turned.
+    pub(super) fn chosen(&self, roll: u32, plan_turn: u8) -> (&str, u8) {
+        let choice = self.choose(roll);
+        let stamp = choice.prefab.stamp.as_ref();
+        (stamp.map_or(&choice.key, |s| &s.path), self.yaw(plan_turn))
     }
 
     fn yaw(&self, plan_turn: u8) -> u8 {

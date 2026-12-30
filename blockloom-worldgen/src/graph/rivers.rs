@@ -91,10 +91,6 @@ fn remember<V: Clone>(map: &Mutex<BTreeMap<Key, V>>, key: Key, make: impl FnOnce
 }
 
 impl Rivers {
-    pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
-    }
-
     pub(super) fn push(&mut self, rule: Rule) -> Result<(), String> {
         if self.rules.len() >= MAX_RIVERS {
             return Err(format!("rivers lists 1 to {MAX_RIVERS} networks"));
@@ -324,17 +320,16 @@ impl Graph {
     }
 
     /// The stretches that can touch column `x`, `z`.
-    pub(super) fn rivers_near(&self, x: i32, z: i32) -> Vec<Stretch> {
-        let (fx, fz) = (f64::from(x), f64::from(z));
+    pub(super) fn rivers_near(&self, x: f64, z: f64) -> Vec<Stretch> {
         let mut near = Vec::new();
         for (n, r) in self.rivers.rules.iter().enumerate() {
             // A stretch stays within its two cells and half a cell of bend.
             let around = (r.reach() / f64::from(r.spacing)).ceil() as i32 + 2;
-            let (cx, cz) = (x.div_euclid(r.spacing), z.div_euclid(r.spacing));
+            let [cx, cz] = [x, z].map(|v| (v.floor() as i32).div_euclid(r.spacing));
             for dz in -around..=around {
                 for dx in -around..=around {
                     for s in self.river_stretches(n, [cx + dx, cz + dz]).iter() {
-                        if (s.lo[0]..=s.hi[0]).contains(&fx) && (s.lo[1]..=s.hi[1]).contains(&fz) {
+                        if (s.lo[0]..=s.hi[0]).contains(&x) && (s.lo[1]..=s.hi[1]).contains(&z) {
                             near.push(s.clone());
                         }
                     }

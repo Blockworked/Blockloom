@@ -27,7 +27,7 @@ const MAX_PIECES: usize = 64;
 /// The most cells a `floor` structure searches for ground.
 const MAX_PROBE: i64 = 512;
 /// Authored places stay this far inside the 32-bit range.
-const MAX_COORD: i64 = 1 << 24;
+pub(super) const MAX_COORD: i64 = 1 << 24;
 /// Floors found for `floor` structures, kept so pages don't search again.
 const CACHED_FLOORS: usize = 4096;
 
@@ -80,6 +80,8 @@ pub struct Rule {
     /// Writes over terrain, or only into its air.
     replace: bool,
     pieces: Vec<Piece>,
+    /// How far around it the ground is levelled, for land that isn't cubes.
+    bed: Option<f64>,
     /// The pieces' box before turning, inclusive.
     lo: [i64; 3],
     hi: [i64; 3],
@@ -106,6 +108,28 @@ pub struct Chest {
 
 /// The floor found under each plan of a structure, if it has one.
 type Floors = BTreeMap<(usize, [i64; 3]), Option<i64>>;
+
+/// A hand-built piece of one placed structure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Built {
+    pub file: String,
+    /// Where its own anchor goes.
+    pub at: [i64; 3],
+    /// Quarter turns about y, the way [`crate::turn_cell`] turns.
+    pub turns: u8,
+}
+
+/// What a world without cells needs to know of a placed structure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    pub built: Vec<Built>,
+    /// Pieces made of cells, which it can't have.
+    pub cells: usize,
+    /// The box it stands in, inclusive.
+    pub lo: [i64; 3],
+    pub hi: [i64; 3],
+    pub bed: Option<f64>,
+}
 
 #[derive(Debug, Default)]
 pub struct Structures {
@@ -292,8 +316,17 @@ impl Rule {
                 "its pieces span more than {MAX_SIZE} cells on one side: keep a structure within {MAX_SIZE}"
             ));
         }
+        let bed = match v.get("bed") {
+            None | Some(Value::Null) => None,
+            Some(b) => Some(
+                b.as_f64()
+                    .filter(|b| (0.0..=64.0).contains(b))
+                    .ok_or("bed is 0 to 64 cells of ground levelled around it")?,
+            ),
+        };
         Ok(Rule {
             seed,
+            bed,
             places,
             chance,
             priority,
@@ -505,6 +538,36 @@ impl Graph {
                 .then(a.id.cmp(&b.id))
         });
         plans
+    }
+
+    /// What stands at one of its plans, piece by piece.
+    pub fn site(&self, plan: &Plan) -> Site {
+        let rule = &self.structures.rules[plan.rule];
+        let mut built = Vec::new();
+        for piece in &rule.pieces {
+            if let Piece::Prefab { at, pick } = piece {
+                let (at, _) = placed(plan.anchor, plan.turn, *at, *at);
+                let (file, turns) = pick.chosen(plan.id as u32, plan.turn);
+                built.push(Built {
+                    file: file.to_string(),
+                    at,
+                    turns,
+                });
+            }
+        }
+        let (lo, hi) = placed(plan.anchor, plan.turn, rule.lo, rule.hi);
+        Site {
+            cells: rule.pieces.len() - built.len(),
+            built,
+            lo,
+            hi,
+            bed: rule.bed,
+        }
+    }
+
+    /// Whether any structure asks for ground to be levelled.
+    pub fn levels_ground(&self) -> bool {
+        self.structures.rules.iter().any(|r| r.bed.is_some())
     }
 
     /// The heights structures could fill in `lo..=hi`, without searching

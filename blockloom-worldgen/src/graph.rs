@@ -26,20 +26,23 @@ pub use cubic::{Canvas, Page};
 mod bounds;
 mod caves;
 pub mod corridor;
+pub mod field;
 mod network;
 mod positions;
 pub mod prefab;
 mod regions;
 mod rivers;
+pub mod routes;
 pub mod runs;
 mod structures;
 pub mod survey;
+use bounds::Proof;
 use caves::{Carve, Caves, Piece};
 use positions::{Cell, Cells, Q};
 use prefab::Prefabs;
 use rivers::{Cut, Rivers, Stretch};
 use structures::Structures;
-pub use structures::{Chest, Plan as Placement};
+pub use structures::{Built, Chest, Plan as Placement, Site};
 
 pub mod parameters;
 // Not called yet: the editor's preview and the grid will ask through it.
@@ -149,6 +152,8 @@ enum P {
     Column(Matter, (i32, i32)),
     Weighted(Vec<(f64, usize)>),
     Prefab(prefab::Pick),
+    /// Something the world has a model for, which takes no cells.
+    Object(survey::Object),
 }
 
 #[derive(Debug, Clone)]
@@ -297,6 +302,7 @@ pub struct Graph {
     domains: Vec<Domain>,
     caves: Caves,
     rivers: Rivers,
+    routes: Vec<routes::Route>,
     structures: Structures,
     inspection: Option<Mutex<structures::report::Inspection>>,
     id: u64,
@@ -328,6 +334,11 @@ impl Graph {
         &self.fanout
     }
 
+    /// The ways it lays over its finished land, which cube worlds don't have.
+    pub fn routes(&self) -> &[routes::Route] {
+        &self.routes
+    }
+
     /// JSON pointers of members that change no cell: notes, unknown
     /// fields, values equal to their default, exports nobody imports.
     pub fn ignored(&self) -> &[String] {
@@ -353,6 +364,7 @@ impl Graph {
                 &self.domains,
                 &self.caves,
                 &self.rivers,
+                &self.routes,
                 &self.structures,
             )
         )
@@ -635,13 +647,13 @@ impl Graph {
 
     /// The cave pieces and river stretches that can touch column `x`, `z`.
     fn near(&self, x: i32, z: i32) -> Near {
+        self.near_point(f64::from(x), f64::from(z))
+    }
+
+    fn near_point(&self, x: f64, z: f64) -> Near {
         Near {
             caves: self.caves.near(x, z),
-            rivers: if self.rivers.is_empty() {
-                Vec::new()
-            } else {
-                self.rivers_near(x, z)
-            },
+            rivers: self.rivers_near(x, z),
         }
     }
 
@@ -1115,6 +1127,7 @@ impl Graph {
                     }
                 }
             }
+            P::Object(_) => {}
             P::Prefab(pick) => {
                 for ([x, y, z], b) in pick.cells(h, 0) {
                     write([a[0] + x, a[1] + y, a[2] + z], b);
@@ -1126,13 +1139,8 @@ impl Graph {
                 }
             }
             P::Weighted(entries) => {
-                let total: f64 = entries.iter().map(|(w, _)| w).sum();
-                let mut roll = unit(h.rotate_left(7)) * total;
-                for (w, p) in entries {
-                    if roll < *w {
-                        return self.prop(*p, a, h.rotate_left(13), write);
-                    }
-                    roll -= w;
+                if let Some((p, h)) = weigh(entries, h) {
+                    self.prop(p, a, h, write);
                 }
             }
         }
@@ -1147,6 +1155,19 @@ impl Graph {
     pub fn biome_at(&self, x: i32, z: i32) -> &str {
         &self.biomes[self.biome_weights(0, x, z).0].name
     }
+}
+
+/// The prop roll `h` picks from a weighted list, and the roll it goes on with.
+fn weigh(entries: &[(f64, usize)], h: u32) -> Option<(usize, u32)> {
+    let total: f64 = entries.iter().map(|(w, _)| w).sum();
+    let mut roll = unit(h.rotate_left(7)) * total;
+    for (w, p) in entries {
+        if roll < *w {
+            return Some((*p, h.rotate_left(13)));
+        }
+        roll -= w;
+    }
+    None
 }
 
 struct Here {
@@ -1532,6 +1553,11 @@ fn compile(
         Some(_) if !chart => return Err("structures are version 2: set version to 2".into()),
         Some(list) => Structures::parse(list, &mut b)?,
     };
+    let routes = match doc.get("routes") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) if !chart => return Err("routes are version 2: set version to 2".into()),
+        Some(list) => routes::parse(list)?,
+    };
     let mut depends_y: Vec<bool> = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
     // Up a column a cell that isn't flat changes its point, so what it
     // anchors can't be kept.
@@ -1572,6 +1598,7 @@ fn compile(
         domains,
         caves,
         rivers,
+        routes,
         structures,
         inspection: None,
         terrain: Mutex::new(BTreeMap::new()),
@@ -2399,6 +2426,11 @@ impl Builder<'_> {
                 let (lo, hi) = pick.bounds();
                 let reach = [lo[0], hi[0], lo[2], hi[2]].map(i32::abs);
                 (P::Prefab(pick), reach.into_iter().max().unwrap_or(0))
+            }
+            "object" => {
+                let object = survey::Object::read(v)?;
+                let reach = object.radius.ceil() as i32;
+                (P::Object(object), reach)
             }
             "weighted" => {
                 let mut entries = Vec::new();

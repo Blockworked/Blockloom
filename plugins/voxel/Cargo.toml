@@ -20,7 +20,7 @@ blockloom-engine = { path = "../../blockloom-engine", optional = true }
 blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
 blockloom-corridor = { path = "../../blockloom-corridor" }
-blockloom-worldgen = { path = "../../blockloom-worldgen" }
+blockloom-worldgen = { path = "../../blockloom-worldgen", features = ["fit"] }
 serde.workspace = true
 
 [dev-dependencies]

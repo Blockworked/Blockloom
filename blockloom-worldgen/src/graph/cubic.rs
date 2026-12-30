@@ -260,6 +260,7 @@ impl Graph {
                 (w(lo[1]), w(hi[1]))
             }
             P::Column(_, height) => (0, (w(height.1) - 1).max(0)),
+            P::Object(_) => (0, 0),
             P::Weighted(entries) => entries
                 .iter()
                 .map(|(_, p)| self.prop_span(*p))
@@ -399,7 +400,14 @@ impl Graph {
         let mut open = vec![(first, to + above, 0)];
         while let Some((a, b, domain)) = open.pop() {
             let cells = (a - first) as usize..(b - first) as usize;
-            match self.prove(&plan, &near, [x, z], [a, b], &mut cache, domain) {
+            match self.prove(
+                &plan,
+                &near,
+                [x, z].map(f64::from),
+                [a, b],
+                &mut cache,
+                domain,
+            ) {
                 Proof::Air { bare: true } => bare[cells].fill(true),
                 Proof::Air { .. } => {}
                 Proof::Solid(d) => owner[cells].fill(Some(d)),

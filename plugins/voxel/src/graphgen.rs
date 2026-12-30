@@ -11,6 +11,27 @@ mod gates;
 #[cfg(test)]
 mod pinned;
 
+/// Refuses a graph that asks for what a world of cubes can't make.
+pub fn for_cubes(graph: &Graph) -> Result<(), String> {
+    if let Some(name) = graph.objects().first() {
+        return Err(format!(
+            "the prop {name} is an object, which stands on a Terrain: give a cube world a tree, a column or a prefab"
+        ));
+    }
+    if let Some(route) = graph.routes().first() {
+        return Err(format!(
+            "route {} is laid over a Terrain: in a cube world draw a corridor in the graph",
+            route.id
+        ));
+    }
+    if graph.levels_ground() {
+        return Err(
+            "a structure's bed levels a Terrain: cubes are already level, so leave it out".into(),
+        );
+    }
+    Ok(())
+}
+
 pub mod prefab {
     use crate::blockworld;
     use crate::grid::{KEEP, SECTION};
@@ -47,6 +68,30 @@ pub mod prefab {
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn what_only_smooth_land_has_is_refused_by_name() {
+        let graph = |more: &str, props: &str| {
+            let text = format!(
+                r#"{{"version": 2, "climate": {{"temperature": 0, "moisture": 0}}, {more}
+                "biomes": [{{"name": "a", "terrain": 1, "materials": "stone", "props": [{props}]}}]}}"#
+            );
+            super::parse(&text, 1, &blocks).unwrap()
+        };
+        assert!(super::for_cubes(&graph("", "")).is_ok());
+        let pine = r#"{"positions": {"type": "grid", "spacing": 8}, "prop": {"type": "object", "name": "Pine"}}"#;
+        let road = r#""routes": [{"id": "road", "through": [[0, 0], [90, 0]]}],"#;
+        let hut = r#""structures": [{"points": [[0, 0]], "y": [0, 0], "bed": 4,
+            "pieces": [{"type": "box", "from": [0, 0, 0], "to": [1, 1, 1], "material": "stone"}]}],"#;
+        for (graph, part) in [
+            (graph("", pine), "Pine"),
+            (graph(road, ""), "route road"),
+            (graph(hut, ""), "bed"),
+        ] {
+            let why = super::for_cubes(&graph).unwrap_err();
+            assert!(why.contains(part), "{why}");
+        }
+    }
+
     #[cfg(feature = "engine")]
     use super::Graph;
     use super::prefab::{Prefab, Prefabs, paths, read_world};

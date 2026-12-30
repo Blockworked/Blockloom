@@ -26,7 +26,7 @@ pub struct Ground {
 }
 
 /// One prop where the rules stand it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stand {
     /// The rule's place in the graph's order, across biomes.
     pub rule: usize,
@@ -43,6 +43,56 @@ pub struct Stand {
     /// The block that caps it, when another does, and how far that
     /// reaches from the foot.
     pub crown: Option<(Matter, i32)>,
+    /// What stands there instead of blocks.
+    pub thing: Option<Thing>,
+}
+
+/// A prop the world has its own model for: a name, how big it may be and
+/// how much room it needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Object {
+    pub name: String,
+    pub scale: (f64, f64),
+    pub radius: f64,
+}
+
+impl Object {
+    pub(super) fn read(v: &serde_json::Value) -> Result<Object, String> {
+        let name = v["name"].as_str().map(str::trim).unwrap_or_default();
+        if name.is_empty() {
+            return Err("an object names what stands there".into());
+        }
+        let scale = match v.get("scale") {
+            None | Some(serde_json::Value::Null) => (1.0, 1.0),
+            Some(s) => {
+                let ends = match s.as_array().map(Vec::as_slice) {
+                    Some([a, b]) => a.as_f64().zip(b.as_f64()),
+                    _ => s.as_f64().map(|n| (n, n)),
+                };
+                ends.filter(|(a, b)| 0.01 <= *a && a <= b && *b <= 100.0)
+                    .ok_or("an object's scale is a number or [least, most], 0.01 to 100")?
+            }
+        };
+        let radius = super::num(v, "radius", 0.5)?;
+        if !(0.0..=16.0).contains(&radius) {
+            return Err("an object's radius is 0 to 16".into());
+        }
+        Ok(Object {
+            name: name.into(),
+            scale,
+            radius,
+        })
+    }
+}
+
+/// One object where a rule stands it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+    pub name: String,
+    pub scale: f64,
+    /// Turned about y, 0 to 1 of a full turn.
+    pub turn: f64,
+    pub radius: f64,
 }
 
 /// One placed structure, by its anchor.
@@ -75,7 +125,14 @@ impl Graph {
         let mut open = vec![(from, to, 0)];
         let mut found = None;
         while let Some((a, b, domain)) = open.pop() {
-            match self.prove(&plan, &near, [x, z], [a, b], &mut cache, domain) {
+            match self.prove(
+                &plan,
+                &near,
+                [x, z].map(f64::from),
+                [a, b],
+                &mut cache,
+                domain,
+            ) {
                 Proof::Air { .. } => {}
                 Proof::Solid(d) => {
                     found = Some((b - 1, d, None));
@@ -155,7 +212,17 @@ impl Graph {
 
     /// What fills an open cell over the ground.
     fn fill_at(&self, cell: [i32; 3], plan: &Plan, near: &Near, cache: &mut Cache) -> Matter {
-        let p = cell.map(f64::from);
+        self.fill_point(cell.map(f64::from), plan, near, cache)
+    }
+
+    /// What fills an open point, between cells too.
+    pub(super) fn fill_point(
+        &self,
+        p: [f64; 3],
+        plan: &Plan,
+        near: &Near,
+        cache: &mut Cache,
+    ) -> Matter {
         if let (_, Some(wet)) = self.owner(plan, near, p, cache) {
             return wet;
         }
@@ -225,10 +292,40 @@ impl Graph {
                     dry: found.ground.over == 0,
                     tall,
                     crown,
+                    thing: self.thing(rule.prop, h),
                 });
             }
         }
         out
+    }
+
+    /// The object a prop comes to for roll `h`, if it is one.
+    fn thing(&self, prop: usize, h: u32) -> Option<Thing> {
+        match &self.p[prop] {
+            super::P::Object(o) => {
+                let roll = |salt| super::unit(super::hash(h, salt, 0, 0));
+                Some(Thing {
+                    name: o.name.clone(),
+                    scale: super::lerp(o.scale.0, o.scale.1, roll(1)),
+                    turn: roll(2),
+                    radius: o.radius,
+                })
+            }
+            super::P::Weighted(entries) => {
+                let (pick, h) = super::weigh(entries, h)?;
+                self.thing(pick, h)
+            }
+            _ => None,
+        }
+    }
+
+    /// Every object its props name, each once.
+    pub fn objects(&self) -> std::collections::BTreeSet<&str> {
+        let named = self.p.iter().filter_map(|p| match p {
+            super::P::Object(o) => Some(o.name.as_str()),
+            _ => None,
+        });
+        named.collect()
     }
 
     /// The structures whose anchors stand in columns `lo..=hi`.

@@ -312,7 +312,9 @@ pub fn expose(text: &str, pointer: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-const PROP: &[&str] = &["cuboid", "sphere", "tree", "column", "weighted", "prefab"];
+const PROP: &[&str] = &[
+    "cuboid", "sphere", "tree", "column", "weighted", "prefab", "object",
+];
 
 /// Keys whose value is a density: a number there is a constant card.
 const DENSITY_PORTS: &[&str] = &[
@@ -348,6 +350,7 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         "overlays" => return "overlay",
         "structures" => return "structure",
         "rivers" => return "river",
+        "routes" => return "route",
         "pieces" if parent == "structure" => return "piece",
         "climate" if parent == "graph" || parent == "domain" => return "climate",
         "constants" => return "group",

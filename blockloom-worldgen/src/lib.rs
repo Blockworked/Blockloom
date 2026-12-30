@@ -12,8 +12,8 @@
 //! read the same world.
 
 pub mod catalog;
-/// Editor tools: a game never fits anything.
-#[cfg(not(target_arch = "wasm32"))]
+/// Editor tools: a game never fits anything, so it doesn't build them.
+#[cfg(all(feature = "fit", not(target_arch = "wasm32")))]
 pub mod fit;
 pub mod graph;
 pub mod source;

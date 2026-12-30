@@ -1286,7 +1286,9 @@ impl World {
                 ));
             }
         }
-        graphgen::parse_with(text, seed, &|name| registry.state_id(name), prefabs)
+        let graph = graphgen::parse_with(text, seed, &|name| registry.state_id(name), prefabs)?;
+        graphgen::for_cubes(&graph)?;
+        Ok(graph)
     }
 
     /// Loads the graph the world generates from, with the prefabs it names.

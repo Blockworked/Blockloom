@@ -445,12 +445,12 @@ impl Graph {
         &self,
         plan: &Plan,
         near: &Near,
-        [x, z]: [i32; 2],
+        [x, z]: [f64; 2],
         [from, to]: [i32; 2],
         cache: &mut Cache,
         first: usize,
     ) -> Proof {
-        let [x, z, lo, hi] = [x, z, from, to - 1].map(f64::from);
+        let [lo, hi] = [from, to - 1].map(f64::from);
         let r: Region = [(x, x), (lo, hi), (z, z)];
         let mut spans = Spans {
             g: self,
@@ -719,10 +719,10 @@ mod tests {
         .unwrap();
         let (plan, near) = (g.plan(0, 0), g.near(0, 0));
         let mut cache = Cache::new(g.d.len());
-        let proof = g.prove(&plan, &near, [0, 0], [-16, 17], &mut cache, 0);
+        let proof = g.prove(&plan, &near, [0.0; 2], [-16, 17], &mut cache, 0);
         assert!(matches!(proof, Proof::SampleFrom(1)));
         for (range, owner) in [([-16, 1], 2), ([1, 17], 1)] {
-            let part = g.prove(&plan, &near, [0, 0], range, &mut cache, 1);
+            let part = g.prove(&plan, &near, [0.0; 2], range, &mut cache, 1);
             assert!(matches!(part, Proof::Solid(d) if d == owner));
             for y in range[0]..range[1] {
                 let p = [0., f64::from(y), 0.];
@@ -747,7 +747,14 @@ mod tests {
                 let mut cache = Cache::new(g.d.len());
                 let from = middle + r(2, 80);
                 let to = from + 1 + (hash(n, 9, 9, 9) % 24) as i32;
-                let proof = g.prove(&plan, &near, [x, z], [from, to], &mut cache, 0);
+                let proof = g.prove(
+                    &plan,
+                    &near,
+                    [x, z].map(f64::from),
+                    [from, to],
+                    &mut cache,
+                    0,
+                );
                 for y in from..to {
                     let p = [x, y, z].map(f64::from);
                     // The proof's cache must also answer like a fresh one.

@@ -182,13 +182,13 @@ impl Caves {
     }
 
     /// The pieces that can touch column `x`, `z`.
-    pub fn near(&self, x: i32, z: i32) -> Vec<Piece> {
-        let (fx, fz) = (f64::from(x), f64::from(z));
+    pub fn near(&self, x: f64, z: f64) -> Vec<Piece> {
         let hits =
-            |p: &&Piece| (p.lo[0]..=p.hi[0]).contains(&fx) && (p.lo[2]..=p.hi[2]).contains(&fz);
+            |p: &&Piece| (p.lo[0]..=p.hi[0]).contains(&x) && (p.lo[2]..=p.hi[2]).contains(&z);
+        let cube = |v: f64| (v.floor() as i32).div_euclid(CELL);
         let mut near: Vec<Piece> = self.pieces.iter().filter(hits).cloned().collect();
         for (n, network) in self.networks.iter().enumerate() {
-            let key = (n, x.div_euclid(CELL), z.div_euclid(CELL));
+            let key = (n, cube(x), cube(z));
             let cached = self.cubes.lock().unwrap().get(&key).cloned();
             let pieces = cached.unwrap_or_else(|| {
                 let pieces = Arc::new(network.pieces(key.1, key.2));
