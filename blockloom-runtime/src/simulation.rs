@@ -363,8 +363,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     // trees marked dirty, and Bevy marks them once a frame. Mark every step,
     // or a moved parent's second step in a frame syncs last frame's pose.
     .add_systems(
-        FixedPostUpdate,
+        FixedUpdate,
         bevy::transform::systems::mark_dirty_trees
+            .after(world::SimulationSet)
             .before(bevy_rapier2d::plugin::RapierTransformPropagateSet)
             .before(bevy_rapier3d::plugin::RapierTransformPropagateSet),
     )
