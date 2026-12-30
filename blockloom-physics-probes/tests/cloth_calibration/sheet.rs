@@ -24,7 +24,7 @@ pub(super) fn sheet(n: usize, fixture: Fixture) -> SoftBodyBuilder {
             .linear_damping(if free { 0. } else { 2. })
             .can_sleep(free)
             .additional_pgs_iterations(SWEEPS - 1);
-    let pinned = |i: usize| !free && i % side == 0;
+    let pinned = |i: usize| !free && i.is_multiple_of(side);
     for i in 0..side * side {
         cloth
             .masses
