@@ -86,6 +86,50 @@ fn later_baseline_cannot_erase_wetting_even_with_equal_input_and_effect_counters
 }
 
 #[test]
+fn returning_player_knows_the_next_pump_step_and_any_uninterrupted_run() {
+    for profile in [Profile::Confirmed, Profile::Rollback] {
+        for (cut, end) in [(8, 9), (9, 10), (9, 14), (9, 26), (9, 500)] {
+            let r = fixture(profile, 18);
+            let mut early = host(&r);
+            let mut late = host(&r);
+            let mut returning = None;
+            for tick in 1..=end {
+                for (h, second) in [(&mut early, 8), (&mut late, 9)] {
+                    if tick == 1 || tick == second {
+                        assert_eq!(h.submit(0, command(h, 0, RIGHT)), Admission::Pending);
+                    }
+                    seal(h);
+                }
+                if tick == cut {
+                    returning = Some(player(&r, &early, 1));
+                }
+            }
+            early.fence().unwrap();
+            late.fence().unwrap();
+            let mut p = returning.unwrap();
+            let known = p.confirmed();
+            let other = late.baseline(1);
+            assert_eq!(other.checkpoint.high, known.high);
+            assert_eq!(
+                other.checkpoint.state.position,
+                early.sealed().state.position
+            );
+            assert!(Replica::install(r.clone(), BUILD, other.clone()).is_ok());
+            assert!(
+                p.rebase(other).is_err(),
+                "accepted delayed history from {cut} to {end}"
+            );
+            assert_eq!(p.confirmed(), known);
+            p.rebase(early.baseline(1)).unwrap();
+            assert_eq!(p.confirmed(), early.sealed());
+            let pair = p.confirmed().state.sluice.unwrap();
+            assert_eq!(pair.water()[1], (end - 8).min(36));
+            assert_eq!(pair.first_wet(), (end >= 26).then_some(26));
+        }
+    }
+}
+
+#[test]
 fn remote_release_rewinds_a_predicted_crossing_without_publishing_the_wet_edge() {
     for profile in [Profile::Confirmed, Profile::Rollback] {
         let rules = fixture(profile, 8);

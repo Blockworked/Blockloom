@@ -119,6 +119,14 @@ donor's stock and receiver's space. Fire the threshold effect before movement
 effects. Keep the pair's history through restarts. A rebase cannot erase a
 first wetting, rewind a transition, or skip more than one drop per tick.
 
+The last confirmed positions and intermission fix the next pump direction.
+Replay that step when checking a later baseline. If its topology count
+shows no further switches, replay up to one tankful and compare the
+entire pair, including both crossing stamps. Beyond saturation this
+direction cannot change the pair. If the pump switched again, only
+the first step and bounds on later changes can be checked locally.
+The host remains responsible for the missing inputs.
+
 Only a new landing can score. Award at most one star per tick, giving
 seat zero priority on a tie. Cooperative scoring alternates the next
 eligible runner. The win belongs to the team in that mode. Enumerate

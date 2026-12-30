@@ -424,6 +424,16 @@ changes, both stores, ordered effects, duplicate commands, refused
 writes, corrections and restoration. A later baseline that erases a
 known wetting must fail even when its sequence and effect totals agree.
 
+A separate return test uses two hosts that each accept the same two
+rightward moves. The second move occurs on tick 8 or 9. The positions
+then agree but the deposits differ. After both tanks reach their limits
+the first wetting still differs. Before the rejoin check, a client at
+tick 8 accepted the other history at tick 9. In both profiles it now
+rejects that change and four more delayed histories through tick 500.
+All ten matching continuations pass. This last change was retested
+in the release core suite, including the separate timing case. The
+transport and windowed runs below predate the stricter rejoin check.
+
 Three loopback passes with impairment set to 50 ms and 5% loss
 produced different accepted histories. Each client received each
 effect once, matched its host at each accepted cut and ended with

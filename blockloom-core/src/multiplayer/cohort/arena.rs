@@ -160,6 +160,10 @@ impl Arena {
         state.position.iter().any(|&c| self.tile(c) == Some(b'+'))
     }
 
+    pub(super) fn filling(&self, state: &State) -> bool {
+        state.intermission == 0 && self.sluice_ticks != 0 && self.pressed(state)
+    }
+
     fn cells(&self, symbol: u8) -> impl Iterator<Item = Cell> + '_ {
         self.rows.iter().enumerate().flat_map(move |(y, row)| {
             row.bytes().enumerate().filter_map(move |(x, c)| {
@@ -379,7 +383,7 @@ impl Arena {
         let before = self.gates(s.tick);
         let mut effects = Vec::new();
         // Both runners use the same gate cut. Drain during intermission.
-        let fill = s.intermission == 0 && self.sluice_ticks != 0 && self.pressed(s);
+        let fill = self.filling(s);
         if let Some(pair) = &mut s.sluice
             && let Some(wet) = pair.step(s.tick, self.sluice_ticks, fill)?
         {

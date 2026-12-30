@@ -42,17 +42,35 @@ impl PumpPair {
     /// A later checkpoint can skip inputs, but cannot undo an accepted edge.
     pub(crate) fn follows(
         self,
-        prior: Self,
-        at: u64,
-        elapsed: u64,
+        mut prior: Self,
+        mut at: u64,
+        mut elapsed: u64,
         half: u8,
-        effects: u64,
+        mut effects: u64,
+        fill: bool,
     ) -> bool {
+        // The old pad position fixes the first step. No further direction change
+        // means the sequence is known, including saturation after one tankful.
+        for _ in 0..elapsed.min(2 * u64::from(half)) {
+            match prior.step(at, half, fill) {
+                Ok(None) => (),
+                Ok(Some(_)) if effects > 0 => effects -= 1,
+                _ => return false,
+            }
+            at += 1;
+            elapsed -= 1;
+            if self.topology != prior.topology {
+                break;
+            }
+        }
+        if elapsed == 0 || self.topology == prior.topology {
+            return self == prior;
+        }
         let Some(turns) = self.topology.checked_sub(prior.topology) else {
             return false;
         };
         if turns > elapsed
-            || at > 0 && (self.filling != prior.filling) != (turns % 2 == 1)
+            || (self.filling != prior.filling) != (turns % 2 == 1)
             || u64::from(self.water[1].abs_diff(prior.water[1])) > elapsed
             || self.first_wet != prior.first_wet
                 && (prior.first_wet.is_some() || self.first_wet.is_none_or(|t| t <= at))

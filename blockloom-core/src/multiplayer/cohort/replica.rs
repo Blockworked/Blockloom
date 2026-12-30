@@ -64,6 +64,7 @@ impl Replica {
                     next.state.tick - self.confirmed.state.tick,
                     self.rules.arena.sluice_ticks,
                     next.event_cursor - self.confirmed.event_cursor,
+                    self.rules.arena.filling(&self.confirmed.state),
                 ),
                 _ => true,
             }
