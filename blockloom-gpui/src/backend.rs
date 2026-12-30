@@ -271,6 +271,20 @@ pub fn start(
                         .and_then(|args| args.remove(key))
                         .and_then(|id| id.as_u64())
                     {
+                        // A proposal can take a minute to work out in its own
+                        // player, and checks what it read before anything changes.
+                        if args
+                            .as_object_mut()
+                            .is_some_and(|a| a.remove("_proposal").is_some())
+                        {
+                            let worker = backend.clone();
+                            let sent = published.clone();
+                            std::thread::spawn(move || {
+                                let result = worker.dispatch(name, args);
+                                let _ = sent.send(PanelReply::Plugins(token, result));
+                            });
+                            continue;
+                        }
                         let result = if name == "_gpui_use_asset" {
                             crate::assets::use_asset::apply(&backend, args)
                         } else {

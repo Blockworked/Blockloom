@@ -115,6 +115,9 @@ fn tagged(pending: &mut HashMap<u64, Request>, request: Request) -> (&'static st
     let token = NEXT.fetch_add(1, Ordering::Relaxed);
     let (command, mut args) = request.command();
     args["_plugins"] = token.into();
+    if matches!(&request, Request::Panel(call) if call.is_proposal()) {
+        args["_proposal"] = true.into();
+    }
     pending.insert(token, request);
     (command, args)
 }

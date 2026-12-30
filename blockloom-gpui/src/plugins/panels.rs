@@ -150,6 +150,11 @@ impl Call {
         }
     }
 
+    /// Worked out beside the editor, to be looked at before it changes anything.
+    pub(super) fn is_proposal(&self) -> bool {
+        output(&self.panel, self.index)
+    }
+
     pub(super) fn is_edit(&self) -> bool {
         self.command.is_some()
     }
@@ -220,6 +225,11 @@ struct Offer {
 
 // Keep the confirmation beside the picture when the form can fit both.
 fn review_size(available: f32, width: u32, height: u32) -> (bool, f32, f32) {
+    // More detail than the small view can show: give it the form's width.
+    if width >= height && width > 360 {
+        let wide = available.min(width as f32);
+        return (false, wide, (wide * height as f32 / width as f32).max(1.));
+    }
     let paired = available >= 400.;
     let max = if paired { available * 0.4 } else { available };
     let edge = max.min((width.max(height) as f32 * 2.).clamp(144., 240.));
@@ -545,6 +555,12 @@ impl Plugins {
         cx.notify();
     }
 
+    fn working(&self, panel: &Value, j: usize) -> bool {
+        self.pending
+            .values()
+            .any(|r| matches!(r, Request::Panel(call) if call.index == j && call.panel == *panel))
+    }
+
     fn review_view(
         &self,
         offer: &Offer,
@@ -834,6 +850,11 @@ impl Plugins {
                                                 .child(self.note(format!("{owner}/{name}"), false)),
                                         ),
                                 )
+                                .when(proposal && self.working(panel, j), |row| {
+                                    row.child(
+                                        self.note("Working on it. You can keep editing.", false),
+                                    )
+                                })
                                 .when_some(
                                     if proposal {
                                         None
@@ -979,7 +1000,8 @@ mod tests {
     fn a_review_keeps_a_readable_picture_and_room_for_confirmation() {
         assert_eq!(super::review_size(596., 80, 80), (true, 160., 160.));
         assert_eq!(super::review_size(240., 4, 1024), (false, 1., 240.));
-        assert_eq!(super::review_size(400., 512, 256), (true, 160., 80.));
+        assert_eq!(super::review_size(400., 256, 128), (true, 160., 80.));
+        assert_eq!(super::review_size(400., 512, 256), (false, 400., 200.));
         assert_eq!(super::review_size(110., 32, 32), (false, 110., 110.));
     }
 

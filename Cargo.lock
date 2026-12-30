@@ -3152,6 +3152,7 @@ version = "0.0.1"
 dependencies = [
  "arboard",
  "ash",
+ "base64 0.22.1",
  "bevy",
  "bevy_android",
  "bevy_mod_openxr",
@@ -3242,6 +3243,7 @@ dependencies = [
 name = "blockloom-voxel"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blockloom-engine",
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
