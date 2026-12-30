@@ -9,10 +9,12 @@ use blockloom_core::corridor::kernel::Ends;
 use blockloom_core::corridor::{measure, shelf};
 use blockloom_core::physics::motor;
 use blockloom_core::project::Project;
+use blockloom_core::scene::Visual;
 use blockloom_core::terrain::{TerrainSpec, store};
 use blockloom_core::value::Evaluated;
 use blockloom_core::vfs;
-use blockloom_core::worldgen::Worldgen;
+use blockloom_core::worldgen::skin::Skin;
+use blockloom_core::worldgen::{Form, Worldgen};
 use std::path::{Path, PathBuf};
 
 const LAND: &str = r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},
@@ -198,6 +200,163 @@ fn the_new_land_is_solid_and_its_road_is_walked_from_end_to_end() {
             );
         }
         vfs::release(&dir, |_| false);
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A hill with a tunnel right through it that goes up and down.
+const TUNNEL: &str = r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},
+  "caves": [{"points": [[-60, 11, 6], [-20, 9, 6], [20, 13, 6], [60, 10, 6]], "radius": 4, "wander": 0}],
+  "biomes": [{"name": "hill", "materials": {"type": "solidity", "solid": "rock"},
+    "terrain": {"type": "sum", "inputs": [26,
+      {"type": "multiply", "inputs": [{"type": "noise2d", "scale": 40, "octaves": 2, "seed": "h"}, 6]},
+      {"type": "multiply", "inputs": [{"type": "y"}, -1]}]}}]}"#;
+
+fn other(project: &mut Project, dir: &Path, graph: &str, form: Form) {
+    std::fs::write(dir.join("assets/land.blockgen"), graph).unwrap();
+    let land = project.actor_mut("land").unwrap();
+    land.components.remove("Terrain");
+    let mut spec = land.components.worldgen().unwrap().clone();
+    (spec.form, spec.size) = (form, [96.0, 40.0, 64.0]);
+    land.components.insert(ActorComponent::Worldgen {
+        worldgen: Box::new(spec),
+    });
+}
+
+#[test]
+fn a_tunnel_of_a_new_solid_world_is_walked_under_its_hill() {
+    let (dir, mut project) = project("tunnel");
+    other(&mut project, &dir, TUNNEL, Form::Solid);
+    let mut engine = engine(&dir, &project);
+    engine.world_seeds = [("land".to_string(), 12)].into();
+    crate::worldgen::begin(&mut engine);
+    assert!(engine.project.actors.len() > 6);
+    let me = engine.project.actor("land").unwrap();
+    let skin = Skin::read(&[&dir], &engine.project.actors, me).unwrap();
+    // The tunnel's floor and its roof: the ground under the hill's two.
+    let between = |x: f32| {
+        let over = skin.over(x + 0.013, 6.017);
+        assert_eq!(over.len(), 4, "a tunnel under a hill at {x}: {over:?}");
+        [over[1].height, over[2].height]
+    };
+    let player = engine.project.actor_mut("Player").unwrap();
+    player.components.placement_mut().position = [-44.0, between(-44.0)[0] + 1.3, 6.0];
+    let mut app = headless(engine, Mode::ThreeD, true);
+    for n in 0..4 {
+        app.update();
+        let e = app.world().non_send::<Engine>().entities["Player"];
+        println!(
+            "AT {n} {:?}",
+            app.world().get::<PhysicsPose>(e).map(|p| p.0.translation)
+        );
+    }
+    let at = |app: &App| {
+        let entity = app.world().non_send::<Engine>().entities["Player"];
+        let pose = app.world().get::<PhysicsPose>(entity).unwrap();
+        pose.0.translation
+    };
+    let mut ticks = 0;
+    loop {
+        let here = at(&app);
+        if here.x > 44.0 {
+            break;
+        }
+        // On its floor all along: never through that, never out on the hill.
+        let [floor, roof] = between(here.x);
+        assert!(
+            here.y > floor + 0.4 && here.y < roof,
+            "out of the tunnel at {here}, floor {floor}, roof {roof}"
+        );
+        ticks += 1;
+        assert!(ticks < 3000, "stuck at {here}");
+        let way = Vec3::new(4.0, 0.0, 6.0 - here.z);
+        assert!(motor::walk("Player", (way.normalize() * 4.0).to_array()));
+        app.update();
+    }
+    vfs::release(&dir, |_| false);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn balls_come_to_rest_on_the_tiles_a_run_grew() {
+    let (dir, _) = project("tiles");
+    // The hill's top is near the middle of the map, the tunnel far under it.
+    let graph = TUNNEL.replace("26", "30");
+    let mut project = Project::starter("Level", Mode::TwoD);
+    project.actors.clear();
+    let mut land = Actor::blank("Land", Mode::TwoD);
+    land.id = "land".into();
+    let mut map: blockloom_core::material::Tilemap = serde_json::from_str(
+        r#"{"tile_size": [16, 16], "solid": true, "autotiles": [
+            {"name": "Rock", "rules": [{"mask": 85, "tile": 3}]}]}"#,
+    )
+    .unwrap();
+    map.resize(64, 64);
+    land.components.set_visual(Visual::Tilemap { tilemap: map });
+    land.components.insert(ActorComponent::Body {
+        physics: blockloom_core::scene::Physics {
+            body: blockloom_core::scene::BodyKind::Static,
+            ..Default::default()
+        },
+    });
+    land.components.insert(ActorComponent::Worldgen {
+        worldgen: Box::new(Worldgen {
+            graph: "assets/land.blockgen".into(),
+            each_run: true,
+            floor: 20.0,
+            ..Worldgen::default()
+        }),
+    });
+    project.add_actor(land);
+    other(&mut project, &dir, &graph, Form::Side);
+    let across = [-300.0f32, -40.0, 210.0];
+    for (n, x) in across.iter().enumerate() {
+        let mut ball = Actor::new(
+            "Ball",
+            Visual::Circle {
+                color: "#FFFFFF".into(),
+                radius: 6.0,
+            },
+        );
+        ball.id = format!("ball{n}");
+        ball.components.placement_mut().position = [*x, 500.0, 0.0];
+        ball.components.insert(ActorComponent::Body {
+            physics: blockloom_core::scene::Physics {
+                body: blockloom_core::scene::BodyKind::Dynamic,
+                lock_rotation: true,
+                ..Default::default()
+            },
+        });
+        project.add_actor(ball);
+    }
+    let mut engine = engine(&dir, &project);
+    engine.world_seeds = [("land".to_string(), 12)].into();
+    crate::worldgen::begin(&mut engine);
+    let Some(Visual::Tilemap { tilemap }) = engine.project.actor("land").unwrap().visual() else {
+        panic!("the map is gone")
+    };
+    let map = tilemap.clone();
+    let count = |t: i32| map.tiles.iter().filter(|v| **v == t).count();
+    assert!(
+        count(3) > 900 && count(-1) > 900,
+        "{} {}",
+        count(3),
+        count(-1)
+    );
+    let mut app = headless(engine, Mode::TwoD, true);
+    for _ in 0..400 {
+        app.update();
+    }
+    for (n, x) in across.iter().enumerate() {
+        let entity = app.world().non_send::<Engine>().entities[&format!("ball{n}")];
+        let at = app.world().get::<Transform>(entity).unwrap().translation;
+        let column = map.cell_at_local([*x, 0.0]).unwrap().0;
+        let top = (0..map.height).find(|j| map.tile_at(column, *j) == Some(3));
+        let edge = map.cell_center_local(column, top.unwrap())[1] + 8.0;
+        assert!(
+            (at.x - x).abs() < 24.0 && at.y > edge - 40.0 && at.y < edge + 40.0,
+            "ball {n} at {at}, ground {edge}"
+        );
     }
     std::fs::remove_dir_all(dir).ok();
 }

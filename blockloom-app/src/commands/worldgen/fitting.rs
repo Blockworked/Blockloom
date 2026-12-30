@@ -3,12 +3,19 @@
 //! for what a scene is made of. An example comes out of its Terrain, plants
 //! and prefabs as they stand, and a creator's rule is checked on land really
 //! grown, by walking it the way the engine's characters do.
+//!
+//! Matching is about the land from above, whatever the generator makes of it.
+//! A solid's highest ground is laid out the way a Terrain's is, and a map
+//! from above shows one's covers, so both are matched as the Terrain their
+//! graph would grow. The graph that comes out is theirs all the same.
 
-use super::preview::{grown, hex};
+use super::preview::{SIDE, grown, hex};
+use blockloom_core::components::ActorComponent;
 use blockloom_core::nav::search::body;
 use blockloom_core::physics::controller::CharacterControllerSpec;
 use blockloom_core::private;
 use blockloom_core::project::Actor;
+use blockloom_core::scene::Visual;
 use blockloom_core::terrain::{MAX_LAYERS, TerrainSpec};
 use blockloom_core::worldgen::kernel::fit::ask::{self, Files, Wish, World};
 use blockloom_core::worldgen::kernel::fit::evidence::{Evidence, Picture, Shown, Stamped};
@@ -20,7 +27,7 @@ use blockloom_core::worldgen::kernel::graph::corridor::Print;
 use blockloom_core::worldgen::kernel::graph::prefab::Prefabs;
 use blockloom_core::worldgen::kernel::{Matter, revision};
 use blockloom_core::worldgen::seen::{Seen, Walked};
-use blockloom_core::worldgen::{self, Names, Place, WATER, Worldgen, admit, adopt, rooms};
+use blockloom_core::worldgen::{self, Form, Names, Place, WATER, Worldgen, admit, adopt, rooms};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -43,13 +50,20 @@ struct Scene<'a> {
     /// The Terrain, with the layers the examples need beside its own.
     terrain: TerrainSpec,
     names: Names,
+    /// What the generator itself grows. `spec` always grows a Terrain.
+    form: Form,
     top: f64,
     /// Land grown for one rule, kept for the next.
     done: Mutex<HashMap<(u64, i64), Arc<Stood>>>,
 }
 
 impl<'a> Scene<'a> {
-    fn new(place: Place<'a>, owner: &'a Actor, terrain: TerrainSpec, top: f64) -> Self {
+    fn new(
+        (place, form): (Place<'a>, Form),
+        owner: &'a Actor,
+        terrain: TerrainSpec,
+        top: f64,
+    ) -> Self {
         let spec = owner.components.worldgen().expect("only a generator asks");
         Self {
             names: Names::of(&terrain),
@@ -57,6 +71,7 @@ impl<'a> Scene<'a> {
             owner,
             spec,
             terrain,
+            form,
             top,
             done: Mutex::default(),
         }
@@ -80,7 +95,8 @@ impl<'a> Scene<'a> {
         if let Some(land) = done().get(&key) {
             return Ok(Arc::clone(land));
         }
-        let (seen, actors, _) = grown(self.place, &self.owner.id, text, seed, FINE)?;
+        let fresh = grown(self.place, &self.owner.id, text, seed, FINE)?;
+        let (seen, actors) = (fresh.seen, fresh.actors);
         let terrain = actors
             .iter()
             .find(|a| a.id == self.owner.id)
@@ -138,12 +154,16 @@ impl World for Scene<'_> {
             ground: Ground {
                 smooth: true,
                 // Somebody who set the graph's own step counts in those.
-                unit: if self.spec.metres == 1.0 {
-                    "metre"
-                } else {
-                    "step"
+                unit: match self.form {
+                    Form::Above => "tile",
+                    _ if self.spec.metres == 1.0 => "metre",
+                    _ => "step",
                 },
-                cover: "layer",
+                cover: match self.form {
+                    Form::Above => "tile set",
+                    Form::Solid => "surface",
+                    _ => "layer",
+                },
             },
         }
     }
@@ -164,8 +184,18 @@ impl World for Scene<'_> {
 
     fn take(&self, wish: &Wish) -> Result<Evidence, String> {
         let dir = self.place.dir.ok_or("Save the project first")?;
-        let seen = Seen::read(&[dir], self.place.actors, &self.owner.id)?;
-        take(self, &seen, wish)
+        if self.form == Form::Terrain {
+            let seen = Seen::read(&[dir], self.place.actors, &self.owner.id)?;
+            return take(self, &seen, wish);
+        }
+        if self.form == Form::Above {
+            let graph = worldgen::read_graph(Some(dir), &self.spec.graph)
+                .and_then(|text| worldgen::compile(self.place, &self.owner.id, &text));
+            return tiles(self.owner, graph.ok(), wish);
+        }
+        // Nobody sculpts a solid, so its land is what its graph grows.
+        let text = worldgen::read_graph(Some(dir), &self.spec.graph)?;
+        take(self, &self.seen(&text, self.spec.seed)?.seen, wish)
     }
 
     fn compile(&self, text: &str, _: &Prefabs) -> Result<Graph, String> {
@@ -228,14 +258,13 @@ impl Finished for Grown<'_> {
 
     fn walk(&self, trip: &Trip) -> Found {
         let own = CharacterControllerSpec::default();
-        let body = body(
-            own.radius,
-            own.height,
-            own.step_offset,
-            own.slope_limit,
-            1.0,
-        )
-        .expect("the engine's own character has a body");
+        // Nobody climbs on a map from above: only water and walls stop them.
+        let (step, slope) = match self.scene.form {
+            Form::Above => (1e3, 89.0),
+            _ => (own.step_offset, own.slope_limit),
+        };
+        let body = body(own.radius, own.height, step, slope, 1.0)
+            .expect("the engine's own character has a body");
         let [from, to] = trip.ends.map(|p| self.scene.spot(p[0], p[1]));
         match self.land.seen.walk(body, from, to, PLACES) {
             Walked::There(_) => Ok(()),
@@ -416,6 +445,186 @@ impl Files for Kept<'_> {
     }
 }
 
+const NO_GROUND: &str = "A World generator grows on a Terrain: add one to its actor";
+
+/// The generator as the Terrain its graph would grow, with the looks its own
+/// materials have, and what it really grows.
+struct Matched {
+    owner: Actor,
+    actors: Vec<Actor>,
+    terrain: TerrainSpec,
+    /// Colours of the generator's own materials, by name.
+    looks: Vec<(String, String)>,
+    form: Form,
+}
+
+impl Matched {
+    fn of(place: Place, owner: &Actor) -> Result<Self, String> {
+        let spec = owner.components.worldgen().ok_or(super::NO_GENERATOR)?;
+        let flat = |size: [f32; 2], height: f32| {
+            let mut terrain = TerrainSpec {
+                size,
+                height,
+                resolution: SIDE,
+                ..TerrainSpec::default()
+            };
+            terrain.normalize();
+            terrain
+        };
+        let (terrain, looks, metres) = match (spec.form, owner.visual()) {
+            (Form::Terrain, _) => {
+                let terrain = owner.components.terrain().ok_or(NO_GROUND)?;
+                (terrain.clone(), Vec::new(), spec.metres)
+            }
+            (Form::Solid, _) => {
+                let looks = spec
+                    .surfaces
+                    .iter()
+                    .map(|s| (s.name.clone(), s.color.clone()));
+                let [x, y, z] = spec.size;
+                (flat([x, z], y), looks.collect(), spec.metres)
+            }
+            (Form::Above, Some(Visual::Tilemap { tilemap })) => {
+                let size = [tilemap.width, tilemap.height].map(|v| v as f32);
+                (flat(size, 64.0), Vec::new(), 1.0)
+            }
+            (Form::Above, _) => {
+                return Err("The World generator has no Tilemap: give its actor one".into());
+            }
+            (Form::Side, _) => {
+                return Err(
+                    "Matching reads land from above: match a graph on a Terrain, a 3D mesh or a map from above, then grow it from the side"
+                        .into(),
+                );
+            }
+        };
+        let mut me = owner.clone();
+        if spec.form != Form::Terrain {
+            me.components.insert(ActorComponent::Terrain {
+                terrain: terrain.clone(),
+            });
+            me.components.insert(ActorComponent::Worldgen {
+                worldgen: Box::new(Worldgen {
+                    form: Form::Terrain,
+                    metres,
+                    grown: None,
+                    kept: Vec::new(),
+                    ..spec.clone()
+                }),
+            });
+        }
+        let actors = place.actors.iter().map(|a| match a.id == me.id {
+            true => me.clone(),
+            false => a.clone(),
+        });
+        Ok(Self {
+            actors: actors.collect(),
+            owner: me,
+            terrain,
+            looks,
+            form: spec.form,
+        })
+    }
+
+    /// The scene to ask about, on the materials that ended up being needed.
+    fn scene<'a>(&'a mut self, dir: &'a Path, mut terrain: TerrainSpec, top: f64) -> Scene<'a> {
+        for layer in &mut terrain.layers {
+            if let Some((_, color)) = self.looks.iter().find(|(n, _)| alike(n, &layer.name)) {
+                layer.color.clone_from(color);
+            }
+        }
+        if self.form != Form::Terrain {
+            self.owner.components.insert(ActorComponent::Terrain {
+                terrain: terrain.clone(),
+            });
+            for actor in self.actors.iter_mut().filter(|a| a.id == self.owner.id) {
+                actor.clone_from(&self.owner);
+            }
+        }
+        let place = Place {
+            dir: Some(dir),
+            actors: &self.actors,
+        };
+        Scene::new((place, self.form), &self.owner, terrain, top)
+    }
+}
+
+/// An example of a map from above as it is painted. How high its land is
+/// can't be seen on it, so that stays unknown.
+fn tiles(owner: &Actor, graph: Option<Graph>, wish: &Wish) -> Result<Evidence, String> {
+    let spec = owner.components.worldgen().ok_or(super::NO_GENERATOR)?;
+    let Some(Visual::Tilemap { tilemap }) = owner.visual() else {
+        return Err("The World generator has no Tilemap: give its actor one".into());
+    };
+    let [lo, hi] = wish.area;
+    let every = wish.every.clamp(1, 64);
+    let size = [0, 1].map(|a| ((hi[a] - lo[a]).max(0) / every + 1) as usize);
+    if size.iter().any(|n| !(16..=MAX_SIDE).contains(n)) {
+        return Err(format!(
+            "an example is 16 to {MAX_SIDE} samples on each side: this one is {} by {}",
+            size[0], size[1]
+        ));
+    }
+    let at = |x: i32, z: i32| {
+        let half = [tilemap.width / 2, tilemap.height / 2].map(|v| v as i32);
+        let first = [0, 1].map(|a| spec.centre[a].round() as i32 - half[a]);
+        let [i, j] = [x - first[0], z - first[1]].map(|v| u32::try_from(v).ok());
+        tilemap.tile_at(i?, j?)
+    };
+    // What the graph paints over its ground isn't the ground.
+    let over = |name: &str| {
+        graph.as_ref().is_some_and(|g| {
+            let ways = g.routes().iter().map(|r| r.kind.as_str());
+            g.objects().into_iter().chain(ways).any(|n| alike(n, name))
+        })
+    };
+    let names: Vec<String> = tilemap.autotiles.iter().map(|s| s.name.clone()).collect();
+    let mut hidden = 0;
+    let mut spots = Vec::with_capacity(size[0] * size[1]);
+    for j in 0..size[1] {
+        for i in 0..size[0] {
+            let tile = at(lo[0] + i as i32 * every, lo[1] + j as i32 * every);
+            let tile = tile.map(|t| tilemap.animation_base(t));
+            let set = tile.and_then(|t| tilemap.autotiles.iter().position(|s| s.contains(t)));
+            let cover = set.filter(|n| !over(&names[*n]));
+            hidden += usize::from(cover.is_none());
+            spots.push(Spot {
+                cover: cover.map(|n| n as u16),
+                ..Spot::default()
+            });
+        }
+    }
+    if hidden == spots.len() {
+        return Err("none of the map's tile sets lie there".into());
+    }
+    let mut assumed = vec!["how high the land is can't be seen on a map".to_string()];
+    if hidden > 0 {
+        assumed.push("the ground under paths, objects and loose tiles is unknown".into());
+    }
+    let names = names.into_iter().map(|n| match alike(&n, land::WATER) {
+        true => land::WATER.to_string(),
+        false => n,
+    });
+    Ok(Evidence {
+        source: "world".into(),
+        note: wish.note.clone(),
+        assumed,
+        shown: Shown::Land(Land {
+            origin: lo,
+            size,
+            scale: every,
+            level: false,
+            names: names.collect(),
+            spots,
+            marks: None,
+        }),
+        soil: BTreeMap::new(),
+        rock: None,
+        water: None,
+        stamps: Vec::new(),
+    })
+}
+
 fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v[key].as_array().into_iter().flatten()
 }
@@ -427,11 +636,8 @@ fn word<'a>(v: &'a Value, key: &str) -> &'a str {
 /// Keeps an example.
 pub(super) fn capture(place: Place, owner: &Actor, args: &Value) -> Result<Value, String> {
     let dir = place.dir.ok_or("Save the project first")?;
-    let mut terrain = owner
-        .components
-        .terrain()
-        .ok_or("A World generator grows on a Terrain: add one to its actor")?
-        .clone();
+    let mut matched = Matched::of(place, owner)?;
+    let mut terrain = matched.terrain.clone();
     let from = &args["from"];
     let files = Kept {
         dir,
@@ -450,17 +656,27 @@ pub(super) fn capture(place: Place, owner: &Actor, args: &Value) -> Result<Value
         }
         _ => {}
     }
-    ask::capture(&Scene::new(place, owner, terrain, 0.0), args, &files)
+    // A solid or a map has the materials its own graph asks for.
+    let own = || {
+        files
+            .asset(&matched.owner.components.worldgen()?.graph)
+            .ok()
+    };
+    if matched.form != Form::Terrain
+        && !matches!(word(from, "kind"), "graph")
+        && let Some(text) = own()
+    {
+        adopt(&mut terrain, &text);
+    }
+    let scene = matched.scene(dir, terrain, 0.0);
+    ask::capture(&scene, args, &files)
 }
 
 /// Fits a graph to examples.
 pub(super) fn fit(place: Place, owner: &Actor, args: &Value) -> Result<Value, String> {
     let dir = place.dir.ok_or("Save the project first")?;
-    let mut terrain = owner
-        .components
-        .terrain()
-        .ok_or("A World generator grows on a Terrain: add one to its actor")?
-        .clone();
+    let mut matched = Matched::of(place, owner)?;
+    let mut terrain = matched.terrain.clone();
     let files = Kept {
         dir,
         metres: owner.components.worldgen().map_or(1.0, |w| w.metres),
@@ -522,7 +738,7 @@ pub(super) fn fit(place: Place, owner: &Actor, args: &Value) -> Result<Value, St
     }
     let [grounds, things] = [grounds, things].map(|l| l.into_iter().map(stand_in).collect());
     admit(&mut terrain, grounds, things);
-    let scene = Scene::new(place, owner, terrain, top * 1.5);
+    let scene = matched.scene(dir, terrain, top * 1.5);
     let mut answer = ask::fit(&scene, args, &files)?;
     if answer["output"].is_string() {
         let lines = answer["summary"].as_str().unwrap_or_default();

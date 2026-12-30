@@ -5,7 +5,7 @@
 //! ranges are this tool's own and are said to be.
 
 use super::land::Model;
-use super::land::{Land, WATER};
+use super::land::{Land, Spot, WATER};
 use super::measure::nearest;
 use super::search::Ground;
 use serde_json::Value;
@@ -55,6 +55,9 @@ pub struct Hints {
     sea: Option<f64>,
     /// Where each kind of ground starts or ends, by role.
     edges: BTreeMap<Role, f64>,
+    /// How much of the land is under water, and how much is what lies lowest
+    /// and highest on it.
+    shares: [f64; 3],
     patch: (f64, f64),
     things: Vec<Thing>,
 }
@@ -132,6 +135,41 @@ fn covers(land: &Land) -> Vec<Cover> {
         .collect()
 }
 
+/// How much of the ground beside open water is each cover's.
+fn shore(land: &Land) -> Vec<f64> {
+    let [w, d] = land.size;
+    let mut out = vec![0usize; land.names.len()];
+    let wet = land.names.iter().position(|n| n == WATER);
+    for z in 0..d {
+        for x in 0..w {
+            let next = [
+                (x + 1 < w).then(|| land.at(x + 1, z)),
+                (z + 1 < d).then(|| land.at(x, z + 1)),
+                x.checked_sub(1).map(|x| land.at(x, z)),
+                z.checked_sub(1).map(|z| land.at(x, z)),
+            ];
+            let near = |s: &Spot| s.cover.is_some_and(|c| Some(c as usize) == wet);
+            if let Some(c) = land.at(x, z).cover
+                && next.into_iter().flatten().any(|s| near(&s))
+            {
+                out[c as usize] += 1;
+            }
+        }
+    }
+    if let Some(wet) = wet {
+        out[wet] = 0;
+    }
+    let all = out.iter().sum::<usize>().max(1) as f64;
+    out.into_iter().map(|n| n as f64 / all).collect()
+}
+
+/// How many spreads from the middle a share of the land ends, taking its
+/// heights to lie as a bell curve's do.
+fn spreads(share: f64) -> f64 {
+    let p = share.clamp(0.005, 0.995);
+    (p / (1.0 - p)).ln() / 1.7
+}
+
 /// The height that best tells two sets apart, with `low` under it.
 fn edge(low: &[f64], high: &[f64]) -> f64 {
     let mut all: Vec<(f64, bool)> = low
@@ -179,6 +217,15 @@ pub fn blocks(
         0 => 1.0,
         n => (heights[n * 9 / 10] - heights[n / 10]).max(1.0),
     };
+    // With no heights to go by, what lines the water lies next above it.
+    let shore = match heights.is_empty() {
+        true => shore(land),
+        false => vec![0.0; all.len()],
+    };
+    let lines = |c: &Cover| {
+        let own = land.names.iter().position(|n| *n == c.name);
+        own.is_some_and(|n| shore[n] > 0.5 && shore[n] > c.share * 2.0)
+    };
     // How well each part suits each cover, surest first.
     let mut suits: Vec<(f64, usize, Role)> = Vec::new();
     for (n, c) in dry.iter().enumerate().skip(1).take(4) {
@@ -190,7 +237,8 @@ pub fn blocks(
             (Some(a), Some(b)) => (a - b) / (b + 1.0),
             _ => 0.0,
         };
-        suits.push((-up * 2.0, n, Role::Low));
+        let low = if lines(c) { 1.0 } else { -up * 2.0 };
+        suits.push((low, n, Role::Low));
         suits.push((up * 2.0, n, Role::High));
         suits.push((steep, n, Role::Steep));
         suits.push((0.35, n, Role::Patch));
@@ -288,6 +336,13 @@ impl Hints {
             .unwrap_or(&[]);
         let mut edges = BTreeMap::new();
         let mut patch = (40.0, 0.2);
+        let share = |name: Option<&String>| name.and_then(|n| of(n)).map_or(0.0, |c| c.share);
+        let part = |role| blocks.others.iter().find(|(r, _)| *r == role);
+        let shares = [
+            share(blocks.water.as_ref()),
+            share(part(Role::Low).map(|(_, n)| n)),
+            share(part(Role::High).map(|(_, n)| n)),
+        ];
         for (role, name) in &blocks.others {
             let Some(c) = of(name) else { continue };
             match role {
@@ -352,6 +407,7 @@ impl Hints {
             stretch: (x.max(z) / x.min(z)).clamp(1.0, 6.0),
             sea: mean(land.spots.iter().filter_map(|s| s.water)),
             edges,
+            shares,
             patch,
             things,
         }
@@ -373,6 +429,18 @@ impl Hints {
         }
         if self.unseen {
             self.relief = ((hi - lo) * 0.2).clamp(4.0, 24.0);
+            // A map still tells how much of the land lies under each line.
+            let spread = self.relief * 0.34;
+            let at = |share: f64| self.middle + spreads(share) * spread;
+            let [wet, low, high] = self.shares;
+            self.sea = (wet > 0.0).then(|| at(wet));
+            for (role, line) in &mut self.edges {
+                match role {
+                    Role::Low => *line = at(wet + low),
+                    Role::High => *line = at(1.0 - high),
+                    Role::Steep | Role::Patch => {}
+                }
+            }
         }
         self.middle = self.middle.clamp(lo + 2.0, hi - 2.0);
     }

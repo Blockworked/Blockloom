@@ -6,7 +6,7 @@ use super::super::{Inspector, Kit};
 use super::{Detail, Spec};
 use crate::{frame, workspace::tool_with_id};
 use blockloom_core::corridor::kernel::{Attachment, Join, Knot, Lane, Strip, Surface};
-use blockloom_core::worldgen::Kept;
+use blockloom_core::worldgen::{self, Kept};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -117,6 +117,14 @@ pub(super) const LISTS: &[List] = &[
     },
     List {
         tag: "Worldgen",
+        path: "/worldgen/surfaces",
+        title: "Surfaces",
+        one: "Surface",
+        spec: |_, _| Spec::of::<worldgen::Surface>("item"),
+        add: Add::Last(|_, _| json!(worldgen::Surface::default())),
+    },
+    List {
+        tag: "Worldgen",
         path: "/worldgen/kept",
         title: "Kept land",
         one: "Kept land",
@@ -124,6 +132,18 @@ pub(super) const LISTS: &[List] = &[
         add: Add::Last(|_, _| json!(Kept::default())),
     },
 ];
+
+impl List {
+    /// Whether a component has any use for it as it is set now.
+    fn used(&self, component: &Value) -> bool {
+        let solid = component["worldgen"]["form"] == "Solid";
+        match self.path {
+            "/worldgen/surfaces" => solid,
+            "/worldgen/kept" => !solid,
+            _ => true,
+        }
+    }
+}
 
 /// Takes the lists shown here out of a component's own form.
 pub(super) fn leave_out(tag: &str, fields: &mut Vec<Value>) {
@@ -266,7 +286,11 @@ pub(super) fn view(
     cx: &Context<Inspector>,
 ) -> Div {
     let mut body = div().flex().flex_col().gap_1();
-    for (l, list) in LISTS.iter().enumerate().filter(|(_, l)| l.tag == tag) {
+    for (l, list) in LISTS
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.tag == tag && l.used(component))
+    {
         let all = items(component, list);
         let unfolded = detail.list == Some(l);
         let hover = kit.c("hover");

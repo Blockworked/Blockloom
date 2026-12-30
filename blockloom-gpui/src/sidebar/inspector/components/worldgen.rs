@@ -16,7 +16,10 @@ pub(super) fn status(spec: &Value) -> String {
         return "Not grown yet.".into();
     }
     let seed = |v: &Value| v["seed"].as_i64().unwrap_or(0);
-    let made = grown["made"].as_array().map_or(&[][..], Vec::as_slice);
+    let made = grown["made"].as_array().into_iter().flatten();
+    // The ground's own meshes aren't things on it.
+    let ground = |m: &&Value| m["key"].as_str().is_some_and(|k| k.starts_with("ground/"));
+    let made: Vec<&Value> = made.filter(|m| !ground(m)).collect();
     let yours = made.iter().filter(|m| m["yours"] == true).count();
     let mut line = format!("Grown from seed {}", seed(grown));
     match made.len() - yours {

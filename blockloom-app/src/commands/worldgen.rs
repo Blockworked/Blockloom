@@ -14,9 +14,10 @@ use crate::AppHandle;
 use crate::state::{AppState, SharedState};
 use blockloom_core::components::ActorComponent;
 use blockloom_core::project::{Actor, Project};
+use blockloom_core::scene::Visual;
 use blockloom_core::terrain::store;
 use blockloom_core::worldgen::kernel::{catalog, edit};
-use blockloom_core::worldgen::{self, Place};
+use blockloom_core::worldgen::{self, Form, Place};
 use blockloom_plugin_api::schema::{CommandSchema, Contributions};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -52,11 +53,30 @@ fn generators(project: &Project) -> impl Iterator<Item = &Actor> {
 
 /// The lists its choices offer.
 pub(crate) fn choices(project: &Project) -> Value {
-    let mut layers: Vec<&str> = generators(project)
-        .filter_map(|a| a.components.terrain())
-        .flat_map(|t| t.layers.iter().map(|l| l.name.as_str()))
-        .collect();
-    layers.push("water");
+    let mut layers: Vec<&str> = Vec::new();
+    let mut wet = false;
+    for actor in generators(project) {
+        let spec = actor.components.worldgen();
+        match (spec.map(|w| w.form), actor.visual()) {
+            (Some(Form::Side | Form::Above), Some(Visual::Tilemap { tilemap })) => {
+                layers.extend(tilemap.autotiles.iter().map(|set| set.name.as_str()));
+                continue;
+            }
+            (Some(Form::Solid), _) => {
+                let surfaces = spec.iter().flat_map(|w| &w.surfaces);
+                layers.extend(surfaces.map(|s| s.name.as_str()));
+            }
+            _ => {
+                let terrain = actor.components.terrain();
+                let all = terrain.iter().flat_map(|t| &t.layers);
+                layers.extend(all.map(|l| l.name.as_str()));
+            }
+        }
+        wet = true;
+    }
+    if wet {
+        layers.push("water");
+    }
     let things: Vec<&str> = generators(project)
         .filter_map(|a| a.components.terrain())
         .flat_map(|t| t.scatter.iter().map(|l| l.name.as_str()))
@@ -226,8 +246,9 @@ fn moment(s: &AppState) -> Option<(u64, String)> {
 
 /// What a growth came to, in a few lines.
 pub(super) fn summary(report: &worldgen::Report) -> String {
+    let unit = if report.tiles { "tiles" } else { "metres" };
     let mut lines = vec![format!(
-        "Seed {}. Ground from {:.0} to {:.0} metres.",
+        "Seed {}. Ground from {:.0} to {:.0} {unit}.",
         report.seed, report.ground[0], report.ground[1]
     )];
     let covers: Vec<String> = report
@@ -257,7 +278,7 @@ pub(super) fn summary(report: &worldgen::Report) -> String {
     }
     for way in &report.ways {
         lines.push(format!(
-            "{}: {:.0} metres, {:.0}% at its steepest.",
+            "{}: {:.0} {unit}, {:.0}% at its steepest.",
             way.name,
             way.metres,
             way.steepest * 100.0
@@ -316,7 +337,8 @@ pub(crate) fn stale(project: &Project, dir: &Path) -> Vec<String> {
 }
 
 /// Sets which graph a generator reads, making one on its actor if it has
-/// none. A 3D generator gets a Terrain to grow on.
+/// none. One on a Tilemap grows its tiles, and one with nothing to grow on
+/// gets a Terrain.
 pub(crate) fn use_graph(
     state: &SharedState,
     app: &AppHandle,
@@ -332,9 +354,14 @@ pub(crate) fn use_graph(
         .actor(&actor_id)
         .ok_or("That actor isn't in this scene: pick one from the actor list")?
         .clone();
-    let mut spec = actor.components.worldgen().cloned().unwrap_or_default();
+    let map = matches!(actor.visual(), Some(Visual::Tilemap { .. }));
+    let fresh = || worldgen::Worldgen {
+        form: if map { Form::Side } else { Form::Terrain },
+        ..Default::default()
+    };
+    let mut spec = actor.components.worldgen().cloned().unwrap_or_else(fresh);
     spec.graph = path;
-    if !actor.components.contains("Terrain") {
+    if spec.form == Form::Terrain && !actor.components.contains("Terrain") {
         let mut terrain = blockloom_core::terrain::TerrainSpec::default();
         terrain.normalize();
         actor.components.insert(ActorComponent::Terrain { terrain });
