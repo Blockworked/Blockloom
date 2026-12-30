@@ -2897,6 +2897,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-capture"
+version = "0.0.1"
+dependencies = [
+ "glam 0.32.1",
+ "libm",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "blockloom-collab"
 version = "0.0.1"
 dependencies = [

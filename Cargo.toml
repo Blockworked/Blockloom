@@ -6,6 +6,7 @@ members = [
     "blockloom-net",
     "blockloom-app",
     "blockloom-core",
+    "blockloom-capture",
     "blockloom-corridor",
     "blockloom-worldgen",
     "blockloom-ui",
@@ -41,6 +42,7 @@ default-members = [
     "blockloom-hub-state",
     "blockloom-app",
     "blockloom-core",
+    "blockloom-capture",
     "blockloom-corridor",
     "blockloom-worldgen",
     "blockloom-ui",
@@ -115,6 +117,10 @@ opt-level = 3
 # Growing a world evaluates a graph millions of times: a debug editor and the
 # tests would wait minutes for it.
 [profile.dev.package.blockloom-worldgen]
+opt-level = 3
+
+# The same goes for working a capture out.
+[profile.dev.package.blockloom-capture]
 opt-level = 3
 
 # Reuse compiled work across the editor's release edit-run cycle.
