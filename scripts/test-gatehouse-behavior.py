@@ -3,8 +3,7 @@
 
 Drives the real Gate lever with `use_control` in the native runtime, checks
 the physical Gate actor reaches the open stop, and checks a stone-blocked
-gate and the one-gate-at-a-time rule do not falsely complete. Mocked predicate
-checks are labelled `[mock]`; runtime results are labelled `[native]`.
+gate and the one-gate-at-a-time rule do not falsely complete.
 """
 
 import argparse
@@ -19,7 +18,6 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from smoke import Failed, Shell, actors, find_shell  # noqa: E402
 
-MACHINE = "Gatehouse"
 OPEN_STOP_X = 2.25
 OPEN_TOLERANCE = 0.10
 STONE_LIMIT_X = 1.40
@@ -104,38 +102,6 @@ def near_open(x):
               op("Lte", x, num(OPEN_STOP_X + OPEN_TOLERANCE)))
 
 
-def accepts_open(part, x):
-    """The accepted open stop needs both the machine word and the body there."""
-    return part == "open" and abs(x - OPEN_STOP_X) <= OPEN_TOLERANCE
-
-
-def blocked_falsely_completed(states, xs):
-    return any(state == "open" or x >= STONE_LIMIT_X for state, x in zip(states, xs))
-
-
-def forbidden_falsely_completed(states):
-    return any(outer != "closed" and inner != "closed" for outer, inner in states)
-
-
-def mocked_checks():
-    """Check the acceptance predicates against fake observations, not the game."""
-    if not accepts_open("open", OPEN_STOP_X):
-        raise AssertionError("mocked acceptance predicate rejected the real open stop")
-    if accepts_open("closed", OPEN_STOP_X):
-        raise AssertionError("mocked acceptance predicate accepted closed as open")
-    if accepts_open("open", 0.0):
-        raise AssertionError("mocked acceptance predicate ignored a missing body move")
-    if not blocked_falsely_completed(["closed", "open"], [0.0, OPEN_STOP_X]):
-        raise AssertionError("mocked blocked predicate missed false completion")
-    if blocked_falsely_completed(["closed", "moving"], [0.0, 0.5]):
-        raise AssertionError("mocked blocked predicate called partial movement completion")
-    if not forbidden_falsely_completed([("moving", "moving")]):
-        raise AssertionError("mocked forbidden predicate missed both gates leaving closed")
-    if forbidden_falsely_completed([("closed", "moving"), ("moving", "closed")]):
-        raise AssertionError("mocked forbidden predicate rejected a single open gate")
-    print("[mock] 7 verifier self-checks passed (fake observations only, not native evidence)")
-
-
 def new_gatehouse(shell, work, name):
     shell.run(
         f'create-project name={json.dumps(name)} location={json.dumps(str(work))} '
@@ -214,11 +180,11 @@ def test_stone_blocks_gate(shell, work):
         use_control(),
         wait(0.2),
         expect(eq(part_state(root, "Gate lever"), text("on")), "Gate lever did not turn on"),
-        wait(0.8),
+        repeat(8, watch),
         expect(op("Gt", actor_x("Gate"), num(0.15)), "blocked Gate never tried to move"),
-        wait(3.5),
+        repeat(35, watch),
         expect(gate_text_useful(part_why(root, "Gate"), "held up"), "Gate did not say it was held up"),
-        repeat(60, watch),
+        repeat(17, watch),
         pass_test(),
     ]
     add_test(shell, ids["Player"], name, body)
@@ -297,13 +263,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--shell", type=Path, default=None, help="blockloom-shell executable")
     parser.add_argument("--keep", action="store_true", help="keep the temporary work folder")
-    parser.add_argument("--mock-only", action="store_true", help="run only mocked verifier checks")
     args = parser.parse_args()
-
-    mocked_checks()
-    if args.mock_only:
-        print("[mock] native checks skipped by --mock-only (no behavior evidence)")
-        return 0
 
     exe = args.shell or find_shell()
     if exe is None:
@@ -315,8 +275,8 @@ def main():
 
     work = Path(tempfile.mkdtemp(prefix="blockloom-gatehouse-"))
     env = dict(os.environ)
-    env.setdefault("BLOCKLOOM_DATA_DIR", str(work / "data"))
-    env.setdefault("BLOCKLOOM_RUNTIME", "process")
+    env["BLOCKLOOM_DATA_DIR"] = str(work / "data")
+    env["BLOCKLOOM_RUNTIME"] = "process"
     failures = 0
     passed = 0
     try:

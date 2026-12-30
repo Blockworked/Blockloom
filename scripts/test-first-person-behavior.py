@@ -331,13 +331,13 @@ def main():
     parser.add_argument("--keep", action="store_true", help="keep the work folder")
     args = parser.parse_args()
 
-    exe = args.shell or find_shell()
+    exe = args.shell.resolve() if args.shell else find_shell()
     if exe is None:
         sys.exit("No blockloom-shell; build the workspace or pass --shell.")
     work = pathlib.Path(tempfile.mkdtemp(prefix="blockloom-first-person-"))
     env = dict(os.environ)
-    env.setdefault("BLOCKLOOM_DATA_DIR", str(work / "data"))
-    env.setdefault("BLOCKLOOM_RUNTIME", "process")
+    env["BLOCKLOOM_DATA_DIR"] = str(work / "data")
+    env["BLOCKLOOM_RUNTIME"] = "process"
     shell = Shell(exe, False, env)
     failure = None
     try:
