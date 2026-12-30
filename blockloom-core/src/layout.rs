@@ -20,6 +20,8 @@ pub use terrain::Site;
 pub const SIZE: f32 = 320.;
 pub const WALL: f32 = 12.;
 pub const OPENING: f32 = 112.;
+// The mesh rounds corners with straight chords. Leave space beyond the 18 px controller and skin.
+const WALKER_RADIUS: f32 = 20.;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
@@ -112,6 +114,8 @@ pub struct Traversal {
     pub links: Vec<Link>,
     pub reserved_radius: u32,
     pub opening: u32,
+    /// Directed mesh routes around corners, counted for each checked gate state.
+    pub turns: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,6 +138,15 @@ pub struct RequirementChange {
     pub blocks: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessChecks {
+    /// Normalized native movement from each required key, including H at rest.
+    pub keyboard: BTreeMap<String, [i8; 2]>,
+    /// Initial content of the required status and instruction labels.
+    pub text_cues: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -143,6 +156,8 @@ pub struct Report {
     pub witness: Vec<Visit>,
     pub traversal: Traversal,
     pub previous_traversal: Option<Traversal>,
+    pub previous_route: Option<Vec<String>>,
+    pub required_access: AccessChecks,
     pub directions: BTreeMap<String, String>,
     pub replaced_directions: BTreeMap<String, String>,
     pub levels: BTreeMap<String, u8>,
@@ -555,7 +570,7 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
     }
     check_cells(&actual)?;
     let traversal = geometry::measure(&actual, project, &record.ids)?;
-    game::verify(&actual, project, &record.ids)?;
+    let required_access = game::verify(&actual, project, &record.ids)?;
     kit::validate(project, dir, record, files)?;
     let levels = terrain::check(&actual)?;
     let proof = progress::check(&actual, &traversal.links)?;
@@ -589,6 +604,8 @@ fn inspect(project: &Project, dir: &Path, record: &Record, files: &Files) -> Res
         witness: proof.witness,
         traversal,
         previous_traversal: None,
+        previous_route: None,
+        required_access,
         directions: actual
             .rooms
             .iter()
@@ -660,12 +677,12 @@ fn prepare(
     dir: &Path,
     spec: &Spec,
     base: Option<&Record>,
-) -> Result<(Spec, Option<Traversal>), Issue> {
+) -> Result<(Spec, Option<Report>), Issue> {
     check_project(project)?;
     let mut request = canonical(spec)?;
-    let mut traversal = None;
+    let mut before = None;
     if let Some(previous) = base {
-        traversal = Some(verify(project, dir, previous)?.traversal);
+        before = Some(verify(project, dir, previous)?);
         let prior = &previous.resolved;
         if request
             .intent
@@ -719,7 +736,7 @@ fn prepare(
             "Start a fresh 2D layout or open a generated game with its layout record",
         ));
     }
-    Ok((request, traversal))
+    Ok((request, before))
 }
 
 /// Build a complete, disposable snapshot. No scene, history or asset writes.
@@ -751,7 +768,7 @@ pub fn preview_cancellable(
             "Preview again to start a new search",
         ));
     }
-    let (request, previous_traversal) = prepare(project, dir, spec, base)?;
+    let (request, before) = prepare(project, dir, spec, base)?;
     let search::Plan {
         resolved,
         decisions,
@@ -809,7 +826,10 @@ pub fn preview_cancellable(
     }
     report.optimal = Some(optimal);
     report.requirement = requirement;
-    report.previous_traversal = previous_traversal;
+    if let Some(before) = before {
+        report.previous_traversal = Some(before.traversal);
+        report.previous_route = Some(before.route);
+    }
     report.retained.clear();
     let gates: BTreeSet<_> = record
         .ids

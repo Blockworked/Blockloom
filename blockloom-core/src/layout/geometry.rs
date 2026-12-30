@@ -11,6 +11,8 @@ use crate::scene::{BodyKind, Mode, Visual};
 use glam::Vec2;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod turns;
+
 const HALF: f32 = SIZE * 0.5;
 const SIDES: [[i32; 2]; 4] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 const SIDE_NAMES: [&str; 4] = ["west", "east", "south", "north"];
@@ -203,10 +205,10 @@ fn clearance(project: &Project, plan: &PhysicsPlan, player: &Actor) -> Result<f3
     }
     let nav = &project.world.navigation;
     let radius = c.radius + c.skin_width;
-    if nav.agent_radius != radius || !nav.links.is_empty() || !nav.areas.is_empty() {
+    if nav.agent_radius != super::WALKER_RADIUS || !nav.links.is_empty() || !nav.areas.is_empty() {
         return Err(Issue::unknown(
             "navigation",
-            "Navigation differs from the player: set the walker radius to 18 px and remove extra links and areas",
+            "Corners need clearance beyond the controller skin: set the walker radius to 20 px and remove extra links and areas",
         ));
     }
     // Reserve a full sprint tick, braking distance and a pixel beyond the skin.
@@ -308,7 +310,8 @@ fn check_navigation(
     links: &[Link],
     centers: &Centers<'_>,
     open: bool,
-) -> Result<(), Issue> {
+    solids: &BTreeMap<String, [i32; 4]>,
+) -> Result<usize, Issue> {
     let mut mesh =
         nav::build_mesh(project).map_err(|message| Issue::unknown("navigation", message))?;
     mesh.set_search_delta(0.).set_search_steps(1);
@@ -349,7 +352,14 @@ fn check_navigation(
             }
         }
     }
-    Ok(())
+    turns::check(
+        &mesh,
+        &project.world.navigation,
+        links,
+        centers,
+        open,
+        solids,
+    )
 }
 
 #[derive(Default)]
@@ -639,7 +649,7 @@ pub(super) fn measure(
         ));
     }
 
-    check_navigation(project, &links, &centers, false)?;
+    let mut turns = check_navigation(project, &links, &centers, false, &solids)?;
     if links.iter().any(|l| l.gate) {
         let mut opened = project.clone();
         let gates: BTreeSet<_> = ids
@@ -648,13 +658,14 @@ pub(super) fn measure(
             .map(|(_, id)| id)
             .collect();
         opened.actors.retain(|actor| !gates.contains(&actor.id));
-        check_navigation(&opened, &links, &centers, true)?;
+        turns += check_navigation(&opened, &links, &centers, true, &solids)?;
     }
     Ok(super::Traversal {
         solids,
         links,
         reserved_radius: margin.ceil() as u32,
         opening: OPENING as u32,
+        turns,
     })
 }
 
@@ -942,6 +953,20 @@ mod tests {
     }
 
     #[test]
+    fn the_observed_wall_graze_fails_the_corner_sweep() {
+        let (spec, mut project, ids) = fixture();
+        let checked = measure(&spec, &project, &ids).unwrap();
+        assert_eq!(checked.turns, 6);
+        let scene = SceneEvidence::read(&project, &ids, &spec).unwrap();
+        let (centers, _) = rooms(&spec, &scene).unwrap();
+        project.world.navigation.agent_radius = 18.;
+        let issue = check_navigation(&project, &checked.links, &centers, false, &checked.solids)
+            .unwrap_err();
+        assert_eq!(issue.status, Status::Unknown);
+        assert!(issue.message.contains("turn"), "{issue}");
+    }
+
+    #[test]
     fn projected_mesh_endpoints_are_not_traversal_evidence() {
         let mut project = Project::starter("Blocked", Mode::TwoD);
         project.actors.clear();
@@ -967,6 +992,6 @@ mod tests {
             gate: false,
         }];
         let centers = BTreeMap::from([("west", start), ("east", end)]);
-        assert!(check_navigation(&project, &links, &centers, false).is_err());
+        assert!(check_navigation(&project, &links, &centers, false, &BTreeMap::new()).is_err());
     }
 }

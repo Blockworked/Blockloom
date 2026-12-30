@@ -12,6 +12,7 @@ use blockloom_core::{nav, sync};
 use blockloom_ui::accesskit::Role;
 use std::path::{Path, PathBuf};
 mod district;
+mod navigation;
 
 const ENTRY: Vec2 = Vec2::ZERO;
 const NORTH: Vec2 = Vec2::new(0., 320.);
@@ -41,6 +42,7 @@ struct Replay<'a> {
     tick: u64,
     position: Vec2,
     expected_pickup: Vec2,
+    pickup_role: &'static str,
     flowers: f64,
     finished: f64,
     gate_contacts: usize,
@@ -88,6 +90,7 @@ impl<'a> Replay<'a> {
             tick: 0,
             position: ENTRY,
             expected_pickup: NORTH,
+            pickup_role: "pickup/orchard",
             flowers: 0.,
             finished: 0.,
             gate_contacts: 0,
@@ -212,7 +215,7 @@ impl<'a> Replay<'a> {
             assert!(next.distance(BELL) <= 40., "win at {next:?}");
         }
         assert_eq!(
-            engine.entities.contains_key(&ids["pickup/orchard"]),
+            engine.entities.contains_key(&ids[self.pickup_role]),
             flowers == 0.
         );
         if flowers == 0. {
@@ -327,6 +330,31 @@ impl<'a> Replay<'a> {
             }
         }
         nav.bakes
+    }
+}
+
+#[test]
+fn three_room_corner_works_in_both_middle_styles_without_creator_intent() {
+    let mut spec: Spec =
+        serde_json::from_str(include_str!("../../../tests/layout/clinic.json")).unwrap();
+    assert!(spec.intent.is_none());
+    for style in [layout::Style::Garden, layout::Style::Stone] {
+        spec.rooms[1].style = style;
+        let candidate = bake(&spec);
+        let mut play = Replay::start(&candidate.project, &candidate.record, None);
+        play.position = NORTH;
+        play.expected_pickup = ENTRY;
+        play.pickup_role = "pickup/entry";
+        play.press("", 0);
+        play.check(NORTH, 0., 0.);
+        play.press("s", 80);
+        play.check(ENTRY, 1., 0.);
+        play.press("d", 80);
+        play.check(BELL, 1., 1.);
+        play.press("a", 80);
+        play.check(ENTRY, 1., 1.);
+        play.press("w", 80);
+        play.check(NORTH, 1., 1.);
     }
 }
 

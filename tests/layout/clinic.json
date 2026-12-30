@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "clinic",
+  "revision": 1,
+  "seed": 454,
+  "rooms": [
+    {"id": "porch", "cell": [0, 1], "pinned": true, "style": "stone"},
+    {"id": "entry", "cell": [0, 0], "pinned": false, "style": "garden"},
+    {"id": "bell", "cell": [1, 0], "pinned": true, "style": "stone"}
+  ],
+  "links": [
+    {"a": "porch", "b": "entry", "gate": false},
+    {"a": "entry", "b": "bell", "gate": true}
+  ],
+  "start": "porch",
+  "exit": "bell",
+  "pickups": ["entry"],
+  "required": 1,
+  "protected": ["bell"],
+  "optional": [],
+  "budget": 32,
+  "arrange": false,
+  "intent": null
+}

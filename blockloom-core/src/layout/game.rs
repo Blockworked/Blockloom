@@ -4,7 +4,7 @@
 pub(super) mod directions;
 pub(super) mod requirement;
 
-use super::{Ids, Issue, Link, OPENING, SIZE, Spec, WALL};
+use super::{AccessChecks, Ids, Issue, Link, OPENING, SIZE, Spec, WALL};
 use crate::blocks::{Instruction, InstructionKind as K, Strand, VariableDef};
 use crate::input::InputConfig;
 use crate::physics::{
@@ -286,7 +286,7 @@ pub(super) fn install(spec: &Spec, project: &mut Project, ids: &mut Ids) -> Resu
     let materials = project.physics.materials.clone();
     let (scene, settings) = project.active_scene_and_settings();
     scene.world.gravity = [0.; 3];
-    scene.world.navigation.agent_radius = 18.;
+    scene.world.navigation.agent_radius = super::WALKER_RADIUS;
     scene.world.interface = hud(spec);
     let mut bake = Bake {
         scene,
@@ -461,7 +461,7 @@ pub(super) fn install(spec: &Spec, project: &mut Project, ids: &mut Ids) -> Resu
 }
 
 // Read the actual Move map through the same per-key processors as playback.
-fn keyboard(input: &InputConfig) -> Result<(), Issue> {
+fn keyboard(input: &InputConfig, checks: &mut AccessChecks) -> Result<(), Issue> {
     let Some(action) = input.find("Move") else {
         return Err(Issue::invalid(
             "Move",
@@ -495,6 +495,9 @@ fn keyboard(input: &InputConfig) -> Result<(), Issue> {
                 "The player moves while reading directions: keep H separate from movement and center the input",
             ));
         }
+        if !key.is_empty() {
+            checks.keyboard.insert(key.to_owned(), [0, 0]);
+        }
     }
     for (keys, direction) in [
         (["a", "left arrow"], [-1., 0.]),
@@ -505,7 +508,8 @@ fn keyboard(input: &InputConfig) -> Result<(), Issue> {
         for key in keys {
             let mut input = crate::input::LiveInput::default();
             input.keys.insert(key.into());
-            if input.action_vector(action) != direction {
+            let vector = input.action_vector(action);
+            if vector != direction {
                 return Err(Issue::invalid(
                     "Move",
                     format!(
@@ -513,6 +517,9 @@ fn keyboard(input: &InputConfig) -> Result<(), Issue> {
                     ),
                 ));
             }
+            checks
+                .keyboard
+                .insert(key.to_owned(), vector.map(|v| v as i8));
         }
     }
     Ok(())
@@ -673,8 +680,12 @@ fn scenery_clear(actor: &Actor, spec: &Spec) -> bool {
 
 /// Validate the finite rule grammar at the common lowering boundary.
 /// Other canvases remain editable, but cannot inherit this evidence.
-pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Issue> {
-    keyboard(&project.settings.input)?;
+pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<AccessChecks, Issue> {
+    let mut checks = AccessChecks::default();
+    keyboard(&project.settings.input, &mut checks)?;
+    if !spec.intent.as_ref().is_some_and(|i| i.keyboard) {
+        checks.keyboard.clear();
+    }
     if project.world.post != Default::default()
         || project.world.post2d.is_on()
         || project.world.lighting2d.enabled
@@ -715,12 +726,43 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
             "The text cues or screen changed: review the controls, progress and goal in Play",
         ));
     }
-    project
+    let doc = project
         .world
         .interface
         .lower()
-        .and_then(|doc| doc.validate())
         .map_err(|why| Issue::invalid("Interface", format!("The HUD cannot load: {why}")))?;
+    doc.validate()
+        .map_err(|why| Issue::invalid("Interface", format!("The HUD cannot load: {why}")))?;
+    if spec.intent.as_ref().is_some_and(|i| i.text_cues) {
+        for (name, role) in [
+            ("goal", UiRole::Status),
+            ("hint", UiRole::Status),
+            ("controls", UiRole::Text),
+            ("progress", UiRole::Status),
+        ] {
+            if name == "progress" && spec.pickups.is_empty() {
+                continue;
+            }
+            let widget = doc
+                .widgets
+                .iter()
+                .find(|w| {
+                    w.element.id == name
+                        && w.element.kind == UiKind::Label
+                        && w.access.role == Some(role)
+                        && !w.element.content.trim().is_empty()
+                })
+                .ok_or_else(|| {
+                    Issue::invalid(
+                        "Text cues",
+                        format!("Missing {name} cue: restore the label and its accessibility role"),
+                    )
+                })?;
+            checks
+                .text_cues
+                .insert(name.into(), widget.element.content.clone());
+        }
+    }
     for name in [FLOWERS, FINISHED] {
         let mut globals = project.globals.iter().filter(|v| v.name == name);
         if !globals
@@ -900,7 +942,7 @@ pub(super) fn verify(spec: &Spec, project: &Project, ids: &Ids) -> Result<(), Is
             ));
         }
     }
-    Ok(())
+    Ok(checks)
 }
 
 #[cfg(test)]
@@ -1147,6 +1189,33 @@ mod tests {
         let issue = verify(&spec, &project, &ids).unwrap_err();
         assert_eq!(issue.subject, role);
         assert_eq!(issue.status, Status::Unknown);
+    }
+
+    #[test]
+    fn required_access_uses_the_resolved_keys_and_the_lowered_game_labels() {
+        let mut spec = Spec {
+            intent: Some(Default::default()),
+            ..Spec::default()
+        };
+        let (project, ids) = garden(&spec);
+        let access = verify(&spec, &project, &ids).unwrap();
+        assert_eq!(access.keyboard.len(), 9);
+        assert_eq!(access.keyboard["w"], [0, 1]);
+        assert_eq!(access.keyboard["left arrow"], [-1, 0]);
+        assert_eq!(access.keyboard["h"], [0, 0]);
+        assert_eq!(access.text_cues["goal"], "Pick 1 flower to open the gate.");
+        assert_eq!(access.text_cues["progress"], "Flowers 0 of 1");
+        assert_eq!(access.text_cues["controls"], "Move with WASD or arrow keys");
+        assert_eq!(access.text_cues["hint"], "Press H for exits");
+        spec.intent.as_mut().unwrap().keyboard = false;
+        let text = verify(&spec, &project, &ids).unwrap();
+        assert!(text.keyboard.is_empty());
+        assert_eq!(text.text_cues, access.text_cues);
+        spec.intent = None;
+        assert_eq!(
+            verify(&spec, &project, &ids).unwrap(),
+            AccessChecks::default()
+        );
     }
 
     #[test]

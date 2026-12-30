@@ -366,7 +366,13 @@ A room occupies one 320 px cell. North and south walls own the corners.
 Neighboring openings must face each other and span the center 112 px. The
 analyzer reconstructs both sides from the actors, checks the actual motor,
 triggers, masks and static bodies, then queries stock navigation before and
-after removing gates in a detached copy. It checks lowered game blocks and
+after removing gates in a detached copy. For each pair of passages that
+meet at a right angle, it checks the mesh route between their outer centers
+in both directions. Each segment must clear the measured obstacles by the
+controller radius, skin and a quarter pixel for roundoff. The 20 px mesh
+radius leaves extra space where the polygon cuts across a rounded corner.
+
+The analyzer checks lowered game blocks and
 searches the measured crossings with distinct flower bits. Recovery assumes
 symmetric passage and permanent unlocks. The route skips all optional rooms
 together. The pre-unlock closure excludes every protected room. Unknown
@@ -397,7 +403,9 @@ and reachability checks. No strand is regenerated.
 
 Creator intent is optional. Hard limits cover actor count, route length,
 the player target and control and text requirements. The native kit always
-supplies both controls and cues. A question with no accepted interpretation
+supplies both controls and cues. When required, the report includes the
+sampled key vectors and initial text of the lowered interface labels.
+A question with no accepted interpretation
 returns Unknown. Preferences weight style matches and shorter routes.
 The planner enumerates subsets of up to six suggested links. It checks the
 resource graph for each, then embeds a promising graph with a bounded search

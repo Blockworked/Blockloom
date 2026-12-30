@@ -32,6 +32,56 @@ fn publish(c: &Candidate, dir: &Path) -> Project {
 }
 
 #[test]
+fn changing_the_middle_module_never_rewrites_either_pinned_end() {
+    let dir = tempdir().unwrap();
+    let mut spec: Spec =
+        serde_json::from_str(include_str!("../../../tests/layout/clinic.json")).unwrap();
+    let first = preview(&blank(), dir.path(), &spec, None).unwrap();
+    assert_eq!(first.report.route, ["porch", "entry", "bell"]);
+    assert_eq!(first.report.traversal.turns, 2);
+    let mut source = publish(&first, dir.path());
+    let ids = &first.record.ids;
+    for role in ["room/porch/floor", "room/bell/floor"] {
+        source.actor_mut(&ids[role]).unwrap().name = format!("Handmade {role}");
+    }
+    spec.revision += 1;
+    spec.rooms[1].style = Style::Stone;
+    let next = preview(&source, dir.path(), &spec, Some(&first.record)).unwrap();
+    assert_eq!(next.record.ids, *ids);
+    assert_eq!(first.report.traversal, next.report.traversal);
+    let changed = publish(&next, dir.path());
+    for (role, id) in ids {
+        if role.starts_with("room/porch/") || role.starts_with("room/bell/") {
+            assert_eq!(changed.actor(id), source.actor(id), "{role}");
+        }
+    }
+    let middle = &ids["room/entry/floor"];
+    assert_ne!(
+        changed.actor(middle).unwrap().visual(),
+        source.actor(middle).unwrap().visual()
+    );
+    let mut bad = spec;
+    bad.revision += 1;
+    bad.rooms[0].style = Style::Garden;
+    let refused = preview(&changed, dir.path(), &bad, Some(&next.record)).unwrap_err();
+    assert_eq!(refused.subject, "porch");
+    assert!(refused.message.contains("Pinned"));
+    assert_eq!(read_project_dir(dir.path()).unwrap(), changed);
+}
+
+#[test]
+fn a_mesh_tangent_to_the_skin_cannot_qualify_a_turn() {
+    let dir = tempdir().unwrap();
+    let garden = preview(&blank(), dir.path(), &Spec::default(), None).unwrap();
+    let mut project = publish(&garden, dir.path());
+    assert_eq!(project.world.navigation.agent_radius, 20.);
+    project.world.navigation.agent_radius = 18.;
+    let issue = verify(&project, dir.path(), &garden.record).unwrap_err();
+    assert_eq!(issue.status, Status::Unknown);
+    assert_eq!(issue.subject, "navigation");
+}
+
+#[test]
 fn an_added_simulation_cannot_inherit_a_baked_verdict() {
     use crate::simulation::{Graph, Preset};
     let dir = tempdir().unwrap();
@@ -488,6 +538,12 @@ fn revise_both_locks_in_place_on_a_copy_without_resetting_the_canvas() {
     assert_eq!(rule.blocks.len(), 4);
     assert_eq!(rule.blocks["Hand-painted entrance"], wait);
     assert_eq!(easier.report.changed.len(), 4);
+    assert_eq!(
+        easier.report.previous_route.as_ref(),
+        Some(&first.report.route)
+    );
+    assert!(first.report.route.iter().any(|id| id == "lime"));
+    assert!(first.report.previous_route.is_none());
     assert_eq!(
         easier.report.route,
         ["entry", "rose", "entry", "hall", "bell"]

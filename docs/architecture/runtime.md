@@ -658,4 +658,7 @@ the gate away, obstruct the flower path and change a gate to require an
 unavailable second flower. The two-gate district tape checks the 28
 directed crossings against a fixed list of room centers. The ignored
 replay reads a trusted local export and compares it with its reopened project.
+An extra walker in a disposable scene follows a stock Navigate block
+around a corner. The observer checks each requested move against a
+live route and each resulting pose against the controller's request.
 No solver, room loader or special garden logic runs in a shipped player.
