@@ -1692,6 +1692,11 @@ pub(crate) fn remove_scene_component(
     if name == "Dimension" {
         portals::guard_2d(&s, Some(&target))?;
     }
+    if name == "Physics"
+        && let Some(scene) = s.project().and_then(|p| p.scene(&target))
+    {
+        cloth::guard_rate(scene, blockloom_core::scene::DEFAULT_FIXED_RATE)?;
+    }
     let _old_mode = s.project().map(|p| p.world.mode);
     let _is_active = s.project().is_some_and(|p| p.active_scene == target);
     push_undo(&mut s);

@@ -14,6 +14,7 @@ pub(super) const TAG: &str = "DeformableSurface";
 pub(super) struct Curtain {
     actor: String,
     revision: String,
+    tick_seconds: f32,
     targets: Vec<(String, String)>,
     saved: Option<DeformableSurface>,
     submitted: Option<DeformableSurface>,
@@ -120,6 +121,7 @@ pub(super) fn sync(current: &mut Option<Curtain>, state: &Value, parts: &[Value]
     *current = Some(Curtain {
         actor: actor.into(),
         revision: revision.into(),
+        tick_seconds: (project["world"]["fixed_rate"].as_f64().unwrap_or(60.) as f32).recip(),
         targets,
         saved,
         blocked,
@@ -161,7 +163,9 @@ impl Curtain {
                 "Invalid pin target: select World or an unparented actor with scale 1.".into(),
             );
         }
-        s.validate()
+        s.validate()?;
+        s.interval_limit(self.tick_seconds)?;
+        Ok(())
     }
 
     fn proposal(&self, surface: &DeformableSurface) -> Value {
@@ -540,6 +544,31 @@ mod tests {
             assert_eq!(proposal["portalRevision"], "first");
             assert_eq!(proposal["actorId"], "curtain");
         }
+    }
+
+    #[test]
+    fn the_same_grid_is_rechecked_when_the_world_rate_changes() {
+        let mut current = None;
+        let mut state = snapshot();
+        let mut surface = DeformableSurface {
+            size: [0.07; 2],
+            grid: [14; 2],
+            ..Default::default()
+        };
+        surface.pins = surface.top();
+        assert!(read(&mut current, &state));
+        current.as_ref().unwrap().validate(&surface, true).unwrap();
+        state["portal_revision"] = "second".into();
+        state["project"]["world"]["fixed_rate"] = 30.into();
+        assert!(read(&mut current, &state));
+        assert!(
+            current
+                .as_ref()
+                .unwrap()
+                .validate(&surface, true)
+                .unwrap_err()
+                .contains("event budget")
+        );
     }
 
     #[test]

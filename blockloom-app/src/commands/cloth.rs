@@ -58,10 +58,18 @@ pub(super) fn guard_duplicate(s: &AppState, actor: &Actor) -> Result<(), String>
 }
 
 pub(super) fn guard_rate(scene: &Scene, rate: f32) -> Result<(), String> {
-    if !(30.0..=120.0).contains(&rate) && has_surface(scene) {
-        return Err(
-            "Curtains need a fixed rate of 30 to 120 Hz: choose a rate in that range".into(),
-        );
+    for actor in &scene.actors {
+        if let Some(surface) = actor.components.deformable_surface() {
+            if !(30.0..=120.0).contains(&rate) {
+                return Err(
+                    "Curtains need a fixed rate of 30 to 120 Hz: choose a rate in that range"
+                        .into(),
+                );
+            }
+            surface
+                .interval_limit(rate.recip())
+                .map_err(|message| format!("{}: {message}", actor.name))?;
+        }
     }
     Ok(())
 }
@@ -181,6 +189,27 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_tick_rate_cannot_exhaust_a_live_curtains_budget() {
+        use blockloom_core::{components::ActorComponent, project::Project, scene::Mode};
+        let mut p = Project::starter("Fine canvas", Mode::ThreeD);
+        let mut spec = DeformableSurface {
+            grid: [14; 2],
+            size: [0.07; 2],
+            ..Default::default()
+        };
+        spec.pins = spec.top();
+        p.actors[0]
+            .components
+            .insert(ActorComponent::DeformableSurface { surface: spec });
+        super::guard_rate(&p, 60.).unwrap();
+        assert!(
+            super::guard_rate(&p, 30.)
+                .unwrap_err()
+                .contains("event budget")
+        );
+    }
+
+    #[test]
     fn curtain_drafts_are_stopped_atomic_and_preserve_the_look() {
         const CHILD: &str = "BLOCKLOOM_CLOTH_EDITOR_TEST";
         let Some(root) = std::env::var_os(CHILD) else {
@@ -252,6 +281,7 @@ mod tests {
             ("pins", json!([1, 1])),
             ("pins", json!([100])),
             ("grid", json!([5, 6])),
+            ("size", json!([0.01, 0.95])),
             ("target", id.clone()),
             ("target", json!("missing")),
             ("density", json!(-1.)),
@@ -349,6 +379,32 @@ mod tests {
         run("undo", json!({}));
         assert_eq!(component(&state(), &id, TAG), sent["component"]);
         run("redo", json!({}));
+
+        // A physics reset also changes the rate. Reject it before adding an undo step.
+        run("set_fixed_rate", json!({"fixedRate":120.}));
+        run("select_actor", json!({"actorId":id}));
+        let before = state();
+        let mut fine = args(&id);
+        fine["component"]["surface"]["grid"] = json!([14, 14]);
+        fine["component"]["surface"]["size"] = json!([0.03, 0.14]);
+        submit(fine).unwrap();
+        let live = state();
+        for (command, options) in [
+            ("set_fixed_rate", json!({"fixedRate":60.})),
+            (
+                "set_scene_component",
+                json!({"component":{"component":"Physics","fixed_rate":60.,"gravity":[0.,0.,0.]}}),
+            ),
+            ("remove_scene_component", json!({"name":"Physics"})),
+        ] {
+            let reason = backend.dispatch(command, options).unwrap_err();
+            assert!(reason.contains("event budget"), "{command}: {reason}");
+            assert_eq!(state()["project"], live["project"]);
+        }
+        run("undo", json!({}));
+        assert_eq!(state()["project"], before["project"]);
+        run("remove_scene_component", json!({"name":"Physics"}));
+        assert_eq!(state()["project"]["world"]["fixed_rate"], 60.);
         run("remove_actor", json!({"actorId":rail}));
         backend.shutdown();
     }

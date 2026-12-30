@@ -97,6 +97,7 @@ fn short_grid_spacing_subdivides_the_shared_clock_without_changing_the_fabric() 
         (0.091, 30., 44),
         (0.091, 120., 11),
         (0.077, 30., 48),
+        (0.03, 120., 31),
     ] {
         let mut spec = DeformableSurface {
             size: [size; 2],
