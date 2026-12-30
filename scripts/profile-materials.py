@@ -7,7 +7,7 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from material_display import private_display, trials
+from material_display import CASES, private_display, trials
 
 
 def video_mib(pid):
@@ -100,6 +100,8 @@ def main():
     parser.add_argument("--warmup", default=3, type=float)
     parser.add_argument("--runs", default=4, type=int)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--reuse-packs", type=Path, metavar="RUN",
+                        help="copy the seven checked packs from an earlier run of this same build")
     parser.add_argument("--memory", action="store_true", help="also sample GPU allocations")
     args = parser.parse_args()
     if args.runs < 1 or args.seconds <= 0 or args.warmup < 0:
@@ -110,11 +112,21 @@ def main():
     packs = args.out / "packs"
     if not args.resume:
         args.out.mkdir()
-        subprocess.run([bench, "packs", packs], check=True)
+        if args.reuse_packs:
+            packs.mkdir()
+            for case in CASES:
+                shutil.copyfile(args.reuse_packs / "packs" / f"{case}.pack", packs / f"{case}.pack")
+        else:
+            subprocess.run([bench, "packs", packs], check=True)
     path = args.out / "runs.jsonl"
     config = dict(seconds=args.seconds, warmup=args.warmup, adapter=args.adapter, memory=args.memory)
     done, order = trials(path, args.resume, args.runs, config, args.bin / "blockloom-runtime",
                          packs, [bench, Path(__file__), Path(__file__).with_name("material_display.py")])
+    if args.reuse_packs:
+        source = json.loads((args.reuse_packs / "runs.config.json").read_text())
+        current = json.loads(path.with_suffix(".config.json").read_text())
+        if source["sha256"] != current["sha256"]:
+            raise RuntimeError("Different benchmark, player or packs: start a new allocation run")
     def view(row):
         return [row[k] for k in ["adapter", "resolution", "msaa", "mode", "vsync"]]
     settings = view(done[0]) if done else None

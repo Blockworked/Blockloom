@@ -4,7 +4,9 @@ This page covers the [finite field](materials.md), the
 [Sluice yard](../sluice-yard.md) project and the sealed
 [Material Lock](../../plugins/voxel/samples/material-lock/README.md)
 adapter. The quantities are for gameplay. A field only predicts the
-state at its declared observation times.
+state at its declared observation times. The
+[desktop results](material-measurements.md) include the first-load
+comparison across two Linux exports.
 
 ## Measurement plan
 
@@ -95,8 +97,11 @@ ordinary power settings. A shared workstation can still have outliers.
   The 8 or 64 copies of a 32 cubed field have the same initial
   condition and share one compiled plan and scratch. They share no
   inventory. Compare every cut of each copy with one general reference
-  outside timing. The reference controls the result. Its cost for a
-  single field cannot establish the cost of the whole group.
+  outside timing. Separately, time equally large groups of fast and
+  general solves in alternating order. Use 10 seeds with 100 warmup
+  and 128 measured intervals each for this paired comparison. Check
+  each corresponding pair outside the timers. Report medians only.
+  Include the seven water cases on a single 16 cubed brick as well.
 
 An initial Linux export took 40.33 ms to stage its one load, after
 earlier runs of 0.49 and 0.45 ms. The longest frame interval in that
@@ -192,7 +197,7 @@ cargo test --locked -p blockloom-core --test matter_boundaries --test matter_ora
 cargo test --locked -p blockloom-voxel --lib
 cargo test --locked -p blockloom-voxel --test voxel -- \
   the_package_schema_is_valid_and_its_blocks_resolve material_tank_block_requires_native_mass_support
-cargo test --locked -p blockloom-runtime --lib -- living:: cohort:: moisture \
+cargo test --locked -p blockloom-runtime --lib -- plugins::voxel_tests::lan:: living:: cohort:: moisture \
   material voxel_integration_tests:: portal:: simulation::tests::ordinary_curtain \
   simulation::tests::doorways3::view profile:: --nocapture
 cargo test --locked -p blockloom-runtime --lib \
@@ -228,9 +233,9 @@ runtime together with its game directory.
 
 In the ordinary editor a new three-cell recipe survived undo, redo,
 project save and a second process. Preview created no world. The live
-field first wetted the bank at tick 28. At tick 30 the saved water was
-6,400 / 3,034 / 566 with 1,500 heat in the bank. The second Play first
-reported tick 32 and saved at 37 with 5,560 / 3,706 / 734 and 1,850 heat.
+field first wetted the bank at tick 28. At tick 31 the saved water was
+6,280 / 3,130 / 590 with 1,550 heat in the bank. The second Play first
+reported tick 33 and saved at 37 with 5,560 / 3,706 / 734 and 1,850 heat.
 Changing bank capacity from 2,500 to 2,400 refused the old world and
 preserved its file bytes.
 
@@ -251,15 +256,15 @@ reopened in a second editor process. Field ticks below count accepted
 
 | Editor observation | Tick | Left | Right | Bank | Apron | Cistern | Heat |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cold, wet and open | 136 | 4,259 | 4,253 | 858 | 630 | 0 | 0 |
-| Reopened, early load denied | 194 | 4,259 | 4,253 | 858 | 630 | 0 | 0 |
-| Loaded | 284 | 2,961 | 2,831 | 536 | 472 | 3,200 | 2,650 |
-| Landed | 381 | 2,897 | 2,891 | 571 | 441 | 3,200 | 331 |
+| Cold, wet and open | 141 | 4,259 | 4,253 | 858 | 630 | 0 | 0 |
+| Reopened, early load denied | 208 | 4,259 | 4,253 | 858 | 630 | 0 | 0 |
+| Loaded | 298 | 2,933 | 2,862 | 542 | 463 | 3,200 | 2,500 |
+| Landed | 394 | 2,897 | 2,891 | 571 | 441 | 3,200 | 322 |
 
-The lintel bore no water. An independent rational replay from tick 136
-recorded the hot edge at 235, the only load at 270 and cooling below
-the phase threshold at 327. The last 331 heat tokens were in the right
-vessel after 3,000 supplied and 2,669 removed. Mutating the water split,
+The lintel bore no water. An independent rational replay from tick 141
+recorded the hot edge at 249, the only load at 282 and cooling below
+the phase threshold at 336. The last 322 heat tokens were in the right
+vessel after 2,900 supplied and 2,578 removed. Mutating the water split,
 heat split, transition stamp or accepted command order failed replay.
 Input and save times can vary across interactive runs.
 
@@ -293,8 +298,9 @@ taskset -c 5 "$bin/examples/material_memory" > "$out/heap.jsonl"
 taskset -c 5 "$bin/examples/material_bench" 10 2000 > "$out/kernel.jsonl"
 taskset -c 5 "$bin/examples/material_bench" edits 10 20 > "$out/edits.jsonl"
 taskset -c 5 "$bin/examples/material_bench" stress 10 2000 > "$out/stress.jsonl"
+taskset -c 5 "$bin/examples/material_bench" paired 10 128 > "$out/paired.jsonl"
 python3 -B scripts/summarize-materials.py solver "$out/kernel.jsonl" \
-  "$out/edits.jsonl" "$out/stress.jsonl" "$out/heap.jsonl" > "$out/solver.json"
+  "$out/edits.jsonl" "$out/stress.jsonl" "$out/heap.jsonl" "$out/paired.jsonl" > "$out/solver.json"
 cargo test --release --locked -p blockloom-runtime --lib -- \
   native_voxel_publication_age --ignored --nocapture --test-threads=1
 cargo test --release --locked -p blockloom-runtime --lib -- \
@@ -303,7 +309,7 @@ export WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=NVIDIA
 python3 -B scripts/profile-materials.py "$bin" "$out/memory" \
   --runs 1 --warmup 3 --seconds 12 --memory --adapter 'RTX 5080'
 python3 -B scripts/profile-materials.py "$bin" "$out/player" \
-  --runs 10 --warmup 5 --seconds 105 --adapter 'RTX 5080'
+  --runs 10 --warmup 5 --seconds 105 --adapter 'RTX 5080' --reuse-packs "$out/memory"
 python3 -B scripts/material-input.py "$bin/blockloom-runtime" \
   "$out/player/packs" "$out/presses" --runs 10 --count 2000 --adapter 'RTX 5080'
 python3 -B scripts/summarize-materials.py display "$out/player" \
@@ -311,7 +317,9 @@ python3 -B scripts/summarize-materials.py display "$out/player" \
 just prune-target
 ```
 
-The display scripts accept `--resume` with the same command, output
+Use the same pack files for allocation, timing and interaction. Building
+the yard again assigns new project IDs. The summary requires matching
+digests. The display scripts accept `--resume` with the same command, output
 directory, binaries, game packs and measurement scripts. Only a
 complete ordered prefix of runs can be continued. Each repetition
 starts a new player. The profiler reads the Linux process high water
@@ -342,9 +350,9 @@ discharging twice.
 
 | Headless update | Median across runs | Run range |
 | --- | ---: | ---: |
-| p50 | 0.625 ms | 0.608 to 0.644 |
-| p95 | 0.702 ms | 0.690 to 0.736 |
-| p99 | 0.833 ms | 0.808 to 0.869 |
+| p50 | 0.632 ms | 0.610 to 0.660 |
+| p95 | 0.691 ms | 0.668 to 0.716 |
+| p99 | 0.813 ms | 0.778 to 0.844 |
 
 The rotating-body tests reconstruct linear momentum, angular momentum
 about two origins and kinetic energy from mass samples. A 4,800 kg
@@ -372,10 +380,10 @@ windows. These short runs describe publication age and cost only.
 
 | World and operation | Fixed ticks to install | To install, ms | Four updates, ms | CPU, ms |
 | --- | ---: | ---: | ---: | ---: |
-| Resident edit batch | 2 | 0.810 | 1.235 | 1.667 |
-| Resident transition | 1 | 0.661 | 1.398 | 1.927 |
-| Streamed edit batch | 3 | 1.090 | 1.332 | 1.833 |
-| Streamed transition | 1 | 0.614 | 1.344 | 1.822 |
+| Resident edit batch | 2 | 0.806 | 1.249 | 1.711 |
+| Resident transition | 1 | 0.632 | 1.289 | 1.719 |
+| Streamed edit batch | 3 | 1.008 | 1.222 | 1.712 |
+| Streamed transition | 1 | 0.591 | 1.263 | 1.705 |
 
 Both arms queued at most 3,128 bytes of vertex and index data. The edit
 batch peaked at two pending colliders. The transition installed in the
@@ -391,6 +399,22 @@ retried input at 135 leaves six receipts, 4,650 / 4,644 / 706 drops
 and a raised parcel. Rejoining and returning the water leaves ten
 receipts, all 10,000 drops in the left tank and a lowered parcel. A
 guest runs no second field. There is no rollback for this project.
+
+The linked VOXEL loopback test has an early and a late guest. Each
+player runs on its own simulation thread because the engine publishes
+its installed collider receipts there. The guests follow the bank
+from palette IDs [2, 0] to [0, 3]. Each has a kinematic copy of the
+settled dynamic body within 2 cm of the host. Neither has a local tank
+or Living world. The probe checks the error and the host-only reason
+for ten denied changes across two sessions.
+
+The host saved with 7,500 drops on the ground and 2,500 on the body,
+10,805 and 1,540 heat tokens, and an installed mass of 18,500 kg.
+A fresh host opened the disk copy. Both guests rejoined and saw the
+bank return to [2, 0]. The host kept the same fifth intake receipt
+and mass. This test uses the ordinary LAN transport in one process.
+It checks the settled pose, without a bound on network transit time.
+Running multiple players on one simulation thread is unsupported.
 
 The separate [arena](../multiplayer-arenas.md#pump-the-sluice) profile
 uses a closed two-store pump with one drop per interval. The core
@@ -437,16 +461,16 @@ game check covers interruption on the server-authoritative path.
 
 | Separate windowed runs | Confirmed | Rollback |
 | --- | ---: | ---: |
-| Closed and reopened at tick | 362 | 367 |
-| Team win at tick | 553 | 558 |
-| Short suspension, ticks | 75 | 75 |
-| Long suspension, ticks | 122 | 122 |
-| Wet after reconnection at tick | 437 | 438 |
-| All 36 drops returned at tick | 499 | 500 |
+| Closed and reopened at tick | 364 | 358 |
+| Team win at tick | 556 | 549 |
+| Short suspension, ticks | 75 | 76 |
+| Long suspension, ticks | 122 | 123 |
+| Wet after reconnection at tick | 430 | 433 |
+| All 36 drops returned at tick | 493 | 496 |
 
 The suspension runs use fresh hosts after the win. The first suspension
 kept the lease. The second renewed it without a second wet effect. The
-independent checker examined 153 and 154 receipts respectively after
+independent checker examined 147 and 150 receipts respectively after
 the final persisted baseline. In a separate release pass over 1,000
 corrections of depth 120, median local prediction time was 28.56 us
 with instant pads and 44.18 us with the 18-tick pump. This only times

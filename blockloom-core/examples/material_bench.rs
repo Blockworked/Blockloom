@@ -210,26 +210,53 @@ fn packs(out: &std::path::Path) {
             .unwrap();
     }
 }
-fn stress(run: usize, domains: usize, p: usize, pattern: &str, steps: usize) {
+fn group_time(plan: &mut Stepper, fields: &mut [Field]) -> u128 {
+    let now = Instant::now();
+    for field in fields {
+        plan.step(field, |_, _| 0).unwrap();
+    }
+    now.elapsed().as_nanos()
+}
+
+fn stress(run: usize, domains: usize, p: usize, pattern: &str, steps: usize, paired: bool) {
     // Independent fields only. There are no exchanges between these owners.
     let spec = recipe(32, p, pattern, false, run);
     let mut k = Stepper::new(&spec).unwrap();
     let mut fields = vec![Field::new(&spec).unwrap(); domains];
     let mut full = Stepper::full(&spec).unwrap();
-    let mut reference = fields[0].clone();
-    let mut times = vec![];
+    let mut controls = vec![fields[0].clone(); if paired { domains } else { 1 }];
+    let mut times = Vec::with_capacity(steps);
+    let mut baseline = Vec::with_capacity(steps);
     for i in 0..100 + steps {
-        let now = Instant::now();
-        for f in &mut fields {
-            k.step(f, |_, _| 0).unwrap()
-        }
+        let (a, b) = if paired && (i + run).is_multiple_of(2) {
+            let b = group_time(&mut full, &mut controls);
+            (group_time(&mut k, &mut fields), b)
+        } else {
+            let a = group_time(&mut k, &mut fields);
+            (a, group_time(&mut full, &mut controls))
+        };
         if i >= 100 {
-            times.push(now.elapsed().as_nanos())
+            times.push(a);
+            baseline.push(b);
         }
-        full.step(&mut reference, |_, _| 0).unwrap();
-        assert!(fields.iter().all(|f| f == &reference));
+        assert!(
+            fields
+                .iter()
+                .zip(controls.iter().cycle())
+                .all(|(f, g)| f == g)
+        );
     }
+    let reference = &controls[0];
     reference.validate(&spec).unwrap();
+    if paired {
+        println!(
+            "{}",
+            json!({"run":run,"independent_cells":domains*32768,"steps":steps,
+                   "percent":p,"pattern":pattern,"fast_median_ns":distribution(times)[0],
+                   "general_median_ns":distribution(baseline)[0]})
+        );
+        return;
+    }
     let mut next = reference.clone();
     k.step(&mut next, |_, _| 0).unwrap();
     let changed = next
@@ -297,7 +324,8 @@ fn main() {
         packs(std::path::Path::new(&args[2]));
         return;
     }
-    if args.get(1).is_some_and(|s| s == "stress") {
+    let paired = args.get(1).is_some_and(|s| s == "paired");
+    if paired || args.get(1).is_some_and(|s| s == "stress") {
         let count = args.get(2).map_or(1, |s| s.parse().unwrap());
         let steps = args.get(3).map_or(50, |s| s.parse().unwrap());
         let start = args.get(4).map_or(0, |s| s.parse().unwrap());
@@ -306,7 +334,7 @@ fn main() {
             for i in 0..WATER_CASES.len() {
                 let (p, pattern) = WATER_CASES[(i + run) % WATER_CASES.len()];
                 for domains in if (i + run) % 2 == 0 { [8, 64] } else { [64, 8] } {
-                    stress(run, domains, p, pattern, steps);
+                    stress(run, domains, p, pattern, steps, paired);
                 }
             }
         }
@@ -323,10 +351,10 @@ fn main() {
         for p in [1, 100] {
             stock::run(p, n, steps);
         }
-        for (p, pattern) in WATER_CASES {
-            run(32, p, pattern, false, n, steps);
-        }
         for side in [16, 32] {
+            for (p, pattern) in WATER_CASES {
+                run(side, p, pattern, false, n, steps);
+            }
             for p in [1, 100] {
                 run(side, p, "scattered", true, n, steps);
                 run(side, p, "advective", true, n, steps);

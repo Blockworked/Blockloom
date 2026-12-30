@@ -60,10 +60,16 @@ def solver(args):
     checkpoint, = groups.pop("checkpoint")
     require((checkpoint["admitted"], checkpoint["held"], checkpoint["behind"]) == (100, 20, 0),
             "Invalid checkpoint frontier")
-    require(len(groups) == 17, "Incomplete kernel comparison")
+    water = {f"scattered/{p}" for p in (0, 1, 10, 50, 100)} | {"layer/10", "columns/10"}
+    expected = {f"{n}/water/{case}" for n in (16, 32) for case in water}
+    expected.update(f"{n}/coupled/{pattern}/{p}" for n in (16, 32)
+                    for pattern in ("scattered", "advective") for p in (1, 100))
+    expected.update(("wicking/1", "wicking/100"))
+    require(set(groups) == expected, "Incomplete kernel comparison")
     for row in rows(args.edits):
         groups[f"edits/{row['neighbors']}/{row['edits']}"].append(row)
-    require(len(groups) == 26, "Incomplete seam and edit comparison")
+    expected.update(f"edits/{n}/{e}" for n in (0, 1, 4) for e in (1, 10, 100))
+    require(set(groups) == expected, "Incomplete seam and edit comparison")
     report = {}
     for key, data in groups.items():
         require([r["run"] for r in data] == list(range(args.runs)), f"Incomplete trials for {key}")
@@ -113,7 +119,8 @@ def solver(args):
         if r["steps"] == control["steps"]:
             require(r["changed"] == control["changed"] * (size // 32)**3, "Stress activity disagrees")
         cuts[f"{size}/{label}"].append(r)
-    require(len(cuts) == 14, "Incomplete stress coverage")
+    require(set(cuts) == {f"{n}/{case}" for n in (64, 128) for case in water},
+            "Incomplete stress coverage")
     for label, data in cuts.items():
         require([r["run"] for r in data] == list(range(args.runs)), f"Missing stress run for {label}")
         time = timed(data, "elapsed_ns")
@@ -121,6 +128,19 @@ def solver(args):
                              bytes={k:max(r[k] for r in data) for k in ["resident", "plan", "scratch"]})
         if not args.pilot:
             stress[label]["within_2_4_ms"] = tiers(time)["within_2_4_ms"]
+    pairs = defaultdict(list)
+    for r in rows(args.paired):
+        size = volumes[r["independent_cells"]]
+        label = f"{size}/{r['pattern']}/{r['percent']}"
+        require(r["steps"] >= (1 if args.pilot else 128)
+                and r["fast_median_ns"] > 0 and r["general_median_ns"] > 0,
+                f"Bad paired sample for {label}")
+        pairs[label].append(r)
+    require(pairs.keys() == cuts.keys(), "Missing paired group comparison")
+    for label, data in pairs.items():
+        require([r["run"] for r in data] == list(range(args.runs)), f"Missing paired run for {label}")
+        stress[label]["paired_medians_ms"] = {
+            mode: spread(r[f"{mode}_median_ns"] / 1e6 for r in data) for mode in ("fast", "general")}
     return dict(workloads=report, heap=memory, checkpoint=checkpoint, stress=stress)
 
 
@@ -175,8 +195,8 @@ def display(args):
     for name, digest in inputs["sha256"].items():
         if name != "material-input.py":
             require(perf["sha256"].get(name) == digest, f"Inputs used different {name}")
-    for name in ["blockloom-runtime", "material_bench"]:
-        require(perf["sha256"][name] == memory["sha256"][name], f"Memory used different {name}")
+    require(perf["sha256"] == memory["sha256"],
+            "Memory and player inputs differ: repeat with --reuse-packs pointing to the allocation run")
     count = inputs["settings"]["count"]
     if not args.pilot:
         require(count >= 2000 and not perf["settings"]["memory"] and perf["settings"]["warmup"] >= 5
@@ -236,7 +256,7 @@ def main():
     parser.add_argument("--pilot", action="store_true", help="allow short descriptive runs")
     methods = parser.add_subparsers(dest="method", required=True)
     cpu = methods.add_parser("solver")
-    for item in ("kernel", "edits", "stress", "heap"):
+    for item in ("kernel", "edits", "stress", "heap", "paired"):
         cpu.add_argument(item, type=Path)
     gpu = methods.add_parser("display")
     for item in ("player", "inputs", "memory"):

@@ -1,5 +1,7 @@
 //! Real host calls, installed terrain, a dynamic member and one on-disk Living save.
 mod cycles;
+#[cfg(feature = "multiplayer")]
+mod guests;
 
 use super::*;
 use crate::engine::PendingEffects;
