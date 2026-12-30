@@ -777,6 +777,9 @@ impl Scene {
             {
                 worldgen.normalize();
             }
+            if let Some(machine) = actor.components.machine_mut() {
+                machine.normalize();
+            }
             if let Some(ActorComponent::Animation { animation }) =
                 actor.components.get_mut("Animation")
             {
@@ -2152,6 +2155,9 @@ impl Project {
                     && let Some(next) = remap.get(&constraint.target)
                 {
                     constraint.target = next.clone();
+                }
+                if let ActorComponent::Machine { machine } = component {
+                    machine.remap(&remap);
                 }
                 if let ActorComponent::DeformableSurface { surface } = component
                     && let Some(next) = remap.get(&surface.target)

@@ -969,6 +969,8 @@ pub fn publish_sensors(
         npcs: blockloom_core::sense::update_npcs(std::mem::take),
         // Only `corridors::lay` changes them.
         corridors: blockloom_core::sense::read(|s| s.corridors.clone()),
+        // `machines::step` sets them each step.
+        machines: blockloom_core::sense::read(|s| s.machines.clone()),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.

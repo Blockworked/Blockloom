@@ -805,6 +805,8 @@ pub fn measure(
 /// What the runtime measured on one constraint last tick.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct JointStatus {
+    /// False until physics has been read once: the numbers mean nothing yet.
+    pub measured: bool,
     pub broken: bool,
     pub enabled: bool,
     /// The free axis now: degrees for a turn, units for a slide or a distance.

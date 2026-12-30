@@ -35,6 +35,10 @@ pub struct SaveData {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(skip)]
     pub encounter_light_colors: BTreeMap<String, String>,
+    /// How each machine that saves itself was left, by its actor's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(skip)]
+    pub machines: BTreeMap<String, crate::machine::run::Saved>,
 }
 
 impl SaveData {

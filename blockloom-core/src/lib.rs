@@ -83,6 +83,7 @@ pub mod lightning;
 pub mod limb;
 pub mod linked;
 pub mod living;
+pub mod machine;
 pub mod material;
 pub mod material_asset;
 pub mod material_flow;

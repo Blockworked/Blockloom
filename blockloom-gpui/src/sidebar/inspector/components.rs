@@ -455,6 +455,7 @@ impl Panel {
                 "Worldgen" => {
                     "world generation worldgen procedural terrain land seed noise graph biome"
                 }
+                "Machine" => "door gate lift elevator lever switch button puzzle mechanism",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -702,6 +703,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Worldgen" => {
             "Grow land on this actor from a .blockgen graph: its Terrain, solid ground or Tilemap, with plants, buildings, rivers and roads. The World generation panel edits the graph and shows it first."
         }
+        "Machine" => {
+            "Join doors, lifts, levers and other actors into one thing that works together."
+        }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Pathfinder" => {
             "Find routes this character's own body fits, over ground that can change or move."
@@ -797,6 +801,7 @@ impl Panel {
                 "JobSpot" => "user",
                 "Corridor" => "route",
                 "Worldgen" => "mountain",
+                "Machine" => "cog",
                 _ => "box",
             };
             let toggle = inspector
@@ -862,8 +867,40 @@ impl Panel {
                     b.child(head)
                         .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
                 })
+                .when(tag == "Machine", |b| {
+                    let args = json!({"actorId": self.scope["actorId"]});
+                    let (hover, count) = (kit.c("hover"), |list: &str| {
+                        self.parts[tag]["machine"][list]
+                            .as_array()
+                            .map_or(0, Vec::len)
+                    });
+                    b.child(format!(
+                        "{} parts, {} wires",
+                        count("parts"),
+                        count("wires")
+                    ))
+                    .child(
+                        div()
+                            .id("open-machine")
+                            .role(Role::Button)
+                            .aria_label("Open in Machines")
+                            .tab_index(0)
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(kit.c("border"))
+                            .bg(kit.c("panelRaised"))
+                            .hover(move |s| s.bg(hover))
+                            .cursor_pointer()
+                            .child("Open in Machines")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(("_gpui_machine", args.clone()))
+                            })),
+                    )
+                })
                 .when(
-                    !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    tag != "Machine" && !paired && !portal.is_some_and(|p| p.draft.is_some()),
                     |body| body.child(detail.form.clone()),
                 );
             if let Some(portal) = portal {

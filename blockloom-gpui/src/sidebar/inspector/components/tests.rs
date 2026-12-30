@@ -16,7 +16,8 @@ fn inspector_forms_round_trip_every_offered_component_in_both_dimensions() {
             );
             let spec = Spec::new(tag, three);
             let form = spec.form(&raw);
-            if tag == "Persist" {
+            // A machine is edited in its own panel.
+            if matches!(tag, "Persist" | "Machine") {
                 assert!(form.fields.is_empty());
                 continue;
             }

@@ -26,6 +26,21 @@ pub const JOINT: Color = Color::srgba(1.0, 0.45, 0.9, 0.95);
 pub const LIGHT: Color = Color::srgba(1.0, 0.9, 0.4, 0.7);
 pub const CAMERA: Color = Color::srgba(0.8, 0.85, 1.0, 0.7);
 
+/// The color of a machine's line, by what it stands for.
+pub fn machine_ink(ink: blockloom_core::machine::draw::Ink) -> Color {
+    use blockloom_core::machine::draw::Ink;
+    match ink {
+        Ink::Signal => Color::srgba(0.35, 0.85, 1.0, 0.95),
+        Ink::Shaft => Color::srgba(1.0, 0.6, 0.25, 0.95),
+        Ink::Stock => Color::srgba(0.55, 0.9, 0.4, 0.95),
+        Ink::Cut => Color::srgba(0.6, 0.6, 0.65, 0.7),
+        Ink::Stop => Color::srgba(1.0, 0.85, 0.3, 0.8),
+        Ink::Place => Color::srgba(0.95, 0.95, 1.0, 0.9),
+        Ink::Way => Color::srgba(0.95, 0.95, 1.0, 0.45),
+        Ink::Ghost => Color::srgba(0.75, 0.6, 1.0, 0.95),
+    }
+}
+
 const SEGMENTS: usize = 24;
 
 #[derive(Default)]

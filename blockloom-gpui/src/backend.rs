@@ -10,6 +10,7 @@ pub type Command = (&'static str, Value);
 pub enum PanelReply {
     Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
+    Machines(u64, Result<Value, String>),
     Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
     Scene(u64, Result<Value, String>),
@@ -295,6 +296,26 @@ pub fn start(
                         } else {
                             PanelReply::Plugins(token, result)
                         });
+                    }
+                }
+                Ok((name, mut args)) if args.get("_machines").is_some() => {
+                    let taken = args.as_object_mut().and_then(|a| a.remove("_machines"));
+                    let token = taken.and_then(|v| v.as_u64()).unwrap_or_default();
+                    // These work on a copy and can take a while.
+                    let slow = [
+                        "check_machine",
+                        "offer_machines",
+                        "repair_machine",
+                        "try_machine",
+                    ];
+                    if slow.contains(&name) {
+                        let (worker, sent) = (backend.clone(), published.clone());
+                        std::thread::spawn(move || {
+                            let result = worker.dispatch(name, args);
+                            let _ = sent.send(PanelReply::Machines(token, result));
+                        });
+                    } else {
+                        panel = Some(PanelReply::Machines(token, backend.dispatch(name, args)));
                     }
                 }
                 Ok((name, mut args))

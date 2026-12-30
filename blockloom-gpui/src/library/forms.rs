@@ -108,6 +108,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Thaw valley",
             "Snow melts into a river that two fields share. Work the dam, take water for the town and mind the flood.",
         ),
+        "gatehouse" => (
+            "Gatehouse",
+            "Get past linked gates, a crate door, a charged lift, a bridge and a rail cart. Open Machines to rewire them.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -521,6 +525,7 @@ mod tests {
                     | "ferry-crossing"
                     | "corridor-valley"
                     | "sketched-valley"
+                    | "gatehouse"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -540,6 +545,7 @@ mod tests {
                         | "ferry-crossing"
                         | "corridor-valley"
                         | "sketched-valley"
+                        | "gatehouse"
                 ) {
                     ""
                 } else {

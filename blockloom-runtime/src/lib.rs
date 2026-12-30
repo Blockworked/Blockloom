@@ -92,6 +92,7 @@ mod lights;
 mod living;
 mod logic;
 mod luminance;
+pub mod machines;
 mod materials;
 mod matter;
 mod model;
@@ -324,6 +325,10 @@ pub fn run_process() {
             {
                 adapter_check::run();
                 return;
+            }
+            #[cfg(not(target_os = "android"))]
+            if args.get(1).is_some_and(|a| a == "--try-machine") {
+                std::process::exit(machines::trial::main(&args));
             }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));

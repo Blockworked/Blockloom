@@ -74,6 +74,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Terrain",
     "Corridor",
     "Worldgen",
+    "Machine",
     "Sprite",
     "Fracture",
     "Water",
@@ -531,6 +532,11 @@ pub enum ActorComponent {
     Worldgen {
         worldgen: Box<crate::worldgen::Worldgen>,
     },
+    /// Doors, lifts, switches and stores joined into one working thing, with
+    /// rules about what may happen when. 3D only.
+    Machine {
+        machine: Box<crate::machine::MachineSpec>,
+    },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -620,6 +626,7 @@ impl ActorComponent {
             ActorComponent::Terrain { .. } => "Terrain",
             ActorComponent::Corridor { .. } => "Corridor",
             ActorComponent::Worldgen { .. } => "Worldgen",
+            ActorComponent::Machine { .. } => "Machine",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1196,6 +1203,21 @@ impl Components {
     pub fn worldgen(&self) -> Option<&crate::worldgen::Worldgen> {
         match first!(self, Worldgen) {
             Some(ActorComponent::Worldgen { worldgen }) => Some(worldgen),
+            _ => None,
+        }
+    }
+
+    /// The machine whose parts the actor joins up, if it does.
+    pub fn machine(&self) -> Option<&crate::machine::MachineSpec> {
+        match first!(self, Machine) {
+            Some(ActorComponent::Machine { machine }) => Some(machine),
+            _ => None,
+        }
+    }
+
+    pub fn machine_mut(&mut self) -> Option<&mut crate::machine::MachineSpec> {
+        match self.get_mut("Machine") {
+            Some(ActorComponent::Machine { machine }) => Some(machine),
             _ => None,
         }
     }

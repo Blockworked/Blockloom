@@ -46,6 +46,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("VrSticks", "VR stick movement"),
             ("VrWorn", "Worn in VR"),
             ("Moisture", "Moisture"),
+            ("Machine", "Machine"),
             ("Conveyor", "Conveyor belt"),
             ("Hazard", "Hurt volume"),
             ("Emitter", "Particle emitter"),
@@ -59,7 +60,7 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
     match tag {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
-        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => three,
+        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" | "Machine" => three,
         // Baked by the desktop editor; a browser has nowhere to keep one.
         "Corridor" => three && cfg!(not(target_arch = "wasm32")),
         "Worldgen" => cfg!(not(target_arch = "wasm32")),
@@ -533,6 +534,7 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         JobSpot { job_spot } => job_spot.normalize(),
         Corridor { corridor } => corridor.normalize(),
         Worldgen { worldgen } => worldgen.normalize(),
+        Machine { machine } => machine.normalize(),
         Passage { passage } => passage.normalize(),
         Pathfinder { pathfinder } => pathfinder.normalize(),
         Crossing { crossing } => crossing.normalize(),

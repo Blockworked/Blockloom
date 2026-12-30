@@ -166,7 +166,7 @@ pub(super) fn body_above<'a>(
     }
 }
 
-pub(super) fn actor_worlds(actors: &[Actor]) -> HashMap<String, Mat4> {
+pub(crate) fn actor_worlds(actors: &[Actor]) -> HashMap<String, Mat4> {
     let by_id: HashMap<&str, &Actor> = actors.iter().map(|a| (a.id.as_str(), a)).collect();
     world_matrices(actors, &by_id)
 }

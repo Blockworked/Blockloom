@@ -153,6 +153,9 @@ pub struct ServerTick {
     /// The living world, for the editor, when that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub living: Option<Box<blockloom_core::living::view::Report>>,
+    /// The machine the editor watches, when that changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Box<blockloom_core::machine::sense::Watched>>,
     /// What the VR hands hold, when that changed, so the drawing world draws
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,6 +455,7 @@ struct Link {
     last_sent_trace_rev: u64,
     last_characters: u64,
     last_living: u64,
+    last_machine: u64,
     /// The last tick had a headset player.
     vr: bool,
     /// The last tick told of players in headsets.
@@ -495,6 +499,7 @@ impl SteppedServer {
             last_sent_trace_rev: 0,
             last_characters: 0,
             last_living: 0,
+            last_machine: 0,
             vr: false,
             seen: false,
         });
@@ -703,25 +708,31 @@ fn receive(
             }
         }
     }
-    if let Some(mut sensors) = newest {
-        // Actors, time and the run's own state stay the server's.
-        blockloom_core::sense::read(|s| {
-            sensors.time = s.time;
-            sensors.wall_time = s.wall_time;
-            sensors.paused = s.paused;
-            sensors.current_scene = s.current_scene.clone();
-            sensors.scene_names = s.scene_names.clone();
-            sensors.current_save_slot = s.current_save_slot.clone();
-            sensors.save_slots = s.save_slots.clone();
-            sensors.language = s.language.clone();
-            sensors.lan_games = s.lan_games.clone();
-            sensors.lan_hosting = s.lan_hosting;
-        });
-        sensors.actors = blockloom_core::sense::take_actors();
-        // Characters live here too, and an approach waits on what they know.
-        sensors.npcs = blockloom_core::sense::update_npcs(std::mem::take);
-        blockloom_core::sense::publish(sensors);
+    if let Some(sensors) = newest {
+        take_input(sensors);
     }
+}
+
+/// Lets blocks read what a client sees. Actors, time and the run's own state
+/// stay the server's.
+fn take_input(mut sensors: Sensors) {
+    blockloom_core::sense::read(|s| {
+        sensors.time = s.time;
+        sensors.wall_time = s.wall_time;
+        sensors.paused = s.paused;
+        sensors.current_scene = s.current_scene.clone();
+        sensors.scene_names = s.scene_names.clone();
+        sensors.current_save_slot = s.current_save_slot.clone();
+        sensors.save_slots = s.save_slots.clone();
+        sensors.language = s.language.clone();
+        sensors.lan_games = s.lan_games.clone();
+        sensors.lan_hosting = s.lan_hosting;
+        sensors.machines = s.machines.clone();
+    });
+    sensors.actors = blockloom_core::sense::take_actors();
+    // Characters live here too, and an approach waits on what they know.
+    sensors.npcs = blockloom_core::sense::update_npcs(std::mem::take);
+    blockloom_core::sense::publish(sensors);
 }
 
 fn local_ack(link: &Link, engine: &Engine) -> SeatAck {
@@ -768,9 +779,10 @@ fn send_tick(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
     vr: Option<Res<crate::vr_player::VrStands>>,
-    (characters, living): (
+    (characters, living, machine): (
         Option<Res<crate::ai::watch::NpcWatch>>,
         Option<Res<crate::living::watch::LivingReport>>,
+        Option<Res<crate::machines::watch::MachineReport>>,
     ),
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
@@ -890,6 +902,11 @@ fn send_tick(
                 std::mem::replace(&mut link.last_living, living.revision) != living.revision
             })
             .and_then(|living| living.report.clone()),
+        machine: machine
+            .filter(|machine| {
+                std::mem::replace(&mut link.last_machine, machine.revision) != machine.revision
+            })
+            .and_then(|machine| machine.report.clone()),
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
@@ -1335,6 +1352,7 @@ fn serve_again(world: &mut World) {
     });
     server.editor(EditorMessage::WatchBlocks(engine.block_watch.clone()));
     server.editor(EditorMessage::WatchLiving(engine.living_watch.clone()));
+    server.editor(EditorMessage::WatchMachine(engine.machine_watch.clone()));
     if engine.save_branch.is_some() {
         server.editor(EditorMessage::Workbench(
             blockloom_protocol::WorkbenchCommand::SetSaveBranch {
@@ -1404,9 +1422,10 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
-    (mut watch, mut living): (
+    (mut watch, mut living, mut machine): (
         Option<ResMut<crate::ai::watch::NpcWatch>>,
         Option<ResMut<crate::living::watch::LivingReport>>,
+        Option<ResMut<crate::machines::watch::MachineReport>>,
     ),
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
@@ -1547,6 +1566,9 @@ fn take_ticks(
         }
         if let (Some(living), Some(report)) = (living.as_deref_mut(), tick.living) {
             living.set(Some(report));
+        }
+        if let (Some(machine), Some(report)) = (machine.as_deref_mut(), tick.machine) {
+            machine.set(Some(report));
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild
@@ -1888,6 +1910,27 @@ mod tests {
             .find_map(|t| t.poses.first())
             .map_or(f32::NAN, |p| p.transform.translation.x);
         (x, got)
+    }
+
+    /// A player's keys come in between steps and don't take away what only
+    /// the server knows.
+    #[test]
+    fn input_leaves_the_machines_the_server_runs() {
+        use blockloom_core::machine::sense::{MachineSense, View};
+        let views = [("works".to_string(), View::default())].into();
+        let known = MachineSense {
+            views,
+            near: Default::default(),
+        };
+        blockloom_core::sense::publish_machines(std::sync::Arc::new(known));
+        let mut input = Sensors::default();
+        input.keys.insert("e".into());
+        take_input(input);
+        blockloom_core::sense::read(|s| {
+            assert!(s.keys.contains("e"));
+            assert!(s.machines.views.contains_key("works"));
+        });
+        blockloom_core::sense::publish(Sensors::default());
     }
 
     #[test]

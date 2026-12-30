@@ -477,6 +477,48 @@ def flow_ways(shell, work, env, args):
         shell.run("close-project")
 
 
+def flow_machines(shell, work, env, args):
+    """The gatehouse: checked, walked through by a body, watched while it plays, then closed and opened again."""
+    shell.run(f'create-project name="Gatehouse" location="{work}" mode=ThreeD sample=gatehouse')
+    folder = shell.run("sync-status")["state"]["project_path"]
+
+    def machine():
+        return next(
+            a["id"]
+            for a in shell.run("sync-status")["state"]["project"]["actors"]
+            if any(c["component"] == "Machine" for c in a["components"])
+        )
+
+    def sound(said):
+        found = [t["message"] for t in said["troubles"]]
+        check(said["ok"] and said["through"] == "yes" and said["neverStuck"] == "yes", f"machine isn't sound: {found}")
+
+    actor = machine()
+    sound(shell.run(f"check-machine actorId={actor}")["result"])
+    tried = shell.run(f"try-machine actorId={actor}")["result"]
+    check(tried["through"], f"nobody gets through: {tried['why']}")
+    shell.run(f"open-machine actorId={actor}")
+    shell.run("run-project")
+    deadline, stops = time.monotonic() + args.timeout, set()
+    # The cart goes by itself, so it has to be seen at both ends.
+    while len(stops) < 2:
+        state = shell.run("sync-status")["state"]
+        check(not errors(state), f"run logged errors: {errors(state)[:3]}")
+        report = (state.get("status") or {}).get("machine")
+        for part in report["view"]["parts"] if report else []:
+            if part["id"] == "cart" and part["state"] in ("near", "far"):
+                stops.add(part["state"])
+        check(time.monotonic() < deadline, f"the cart was only seen at {stops}")
+        time.sleep(0.25)
+    shell.run("stop-project")
+    shell.run("save-project")
+    shell.run("close-project")
+    shell.run(f'open-project path="{folder}"')
+    check(machine() == actor, "the machine has another id once it is opened again")
+    sound(shell.run(f"check-machine actorId={actor}")["result"])
+    shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -595,6 +637,7 @@ FLOWS = {
     "blocks": flow_blocks,
     "lan": flow_lan,
     "living": flow_living,
+    "machines": flow_machines,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),

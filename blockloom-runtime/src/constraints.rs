@@ -403,6 +403,7 @@ macro_rules! dimension {
                     &item.actor,
                     &item.handle,
                     JointStatus {
+                        measured: true,
                         broken: false,
                         enabled: item.enabled,
                         position,
@@ -421,6 +422,7 @@ macro_rules! dimension {
                 &item.actor,
                 &item.handle,
                 JointStatus {
+                    measured: true,
                     broken: true,
                     enabled: false,
                     ..Default::default()

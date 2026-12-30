@@ -566,4 +566,64 @@ impl Actor {
     pub fn living_news(&self, part: &str) -> Option<String> {
         self.verb_text("living_news", &[PluginArg::from(part)])
     }
+
+    /// Works the nearest lever or button of a machine that this actor may work from where it stands. Put it under a key on the player.
+    pub fn use_control(&self) {
+        self.verb("use_control", &[]);
+    }
+
+    /// What the control is called that 'work the control in reach' would work now, or empty. Only for actors a player steers.
+    pub fn control_in_reach(&self) -> Option<String> {
+        self.verb_text("control_in_reach", &[])
+    }
+
+    /// Works one control of a machine, by its name or id. This actor has to be near enough and allowed to, unless the control's reach is 0.
+    pub fn work_control(&self, part: &str, machine: &str) {
+        self.verb("work_control", &[PluginArg::from(part), PluginArg::from(machine)]);
+    }
+
+    /// Sends a door, lift or other mover that no signal drives to one of its stops. Rules, Allow and what it costs still hold.
+    pub fn send_part(&self, part: &str, machine: &str, stop: &str) {
+        self.verb("send_part", &[PluginArg::from(part), PluginArg::from(machine), PluginArg::from(stop)]);
+    }
+
+    /// Turns a mover round that was sent and isn't there yet. It gets back what the trip would have cost.
+    pub fn call_back_part(&self, part: &str, machine: &str) {
+        self.verb("call_back_part", &[PluginArg::from(part), PluginArg::from(machine)]);
+    }
+
+    /// Gets a mover going again that gave up because something was in its way. Leave the part empty for all of them.
+    pub fn reset_part(&self, part: &str, machine: &str) {
+        self.verb("reset_part", &[PluginArg::from(part), PluginArg::from(machine)]);
+    }
+
+    /// Cuts a wire of a machine or mends it while the game plays, for one with 'Wires can change' on. A cut wire carries nothing.
+    pub fn set_wire(&self, what: &str, wire: &str, machine: &str) {
+        self.verb("set_wire", &[PluginArg::from(what), PluginArg::from(wire), PluginArg::from(machine)]);
+    }
+
+    /// The same asks, safe to send again: a number that was used before gets its first answer and does nothing more. With a wiring above 0 it is turned down once the wiring changed. Read the answer with 'answer to number'.
+    pub fn ask_machine(&self, machine: &str, what: &str, part: &str, stop: &str, number: f64, wiring: f64) {
+        self.verb("ask_machine", &[PluginArg::from(machine), PluginArg::from(what), PluginArg::from(part), PluginArg::from(stop), PluginArg::from(number), PluginArg::from(wiring)]);
+    }
+
+    /// What became of something this actor asked with a number: 'done', why not, or empty while there is no answer.
+    pub fn machine_answer(&self, machine: &str, number: f64) -> Option<String> {
+        self.verb_text("machine_answer", &[PluginArg::from(machine), PluginArg::from(number)])
+    }
+
+    /// A number that changes whenever a wire of the machine is cut, mended or edited.
+    pub fn machine_wiring(&self, machine: &str) -> Option<f64> {
+        self.verb_number("machine_wiring", &[PluginArg::from(machine)])
+    }
+
+    /// How a part stands: on or off, the name of the stop a mover was seen at, moving, stuck, how much a store holds, or unknown while nobody can say.
+    pub fn part_state(&self, part: &str, machine: &str) -> Option<String> {
+        self.verb_text("part_state", &[PluginArg::from(part), PluginArg::from(machine)])
+    }
+
+    /// Why a part isn't doing what it was asked, in words. Empty when nothing holds it back.
+    pub fn part_why(&self, part: &str, machine: &str) -> Option<String> {
+        self.verb_text("part_why", &[PluginArg::from(part), PluginArg::from(machine)])
+    }
 }

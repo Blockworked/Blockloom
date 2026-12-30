@@ -152,7 +152,7 @@ fn courier(
     Ok(())
 }
 
-fn solid(
+pub(super) fn solid(
     scene: &mut Scene,
     library: &MaterialLibrary,
     name: &str,
@@ -189,7 +189,7 @@ fn signs(name: &str, lines: &str, count: &str) -> Strand {
     strand(0, kinds)
 }
 
-fn begin(
+pub(super) fn begin(
     name: &str,
     mode: Mode,
     what: &str,

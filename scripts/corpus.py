@@ -40,6 +40,7 @@ ENTRIES = {
     "vr-starter": ("sample", ("vr-starter", "ThreeD")),
     "ui-puzzle": ("sample", ("ui-puzzle", "TwoD")),
     "corridor-valley": ("sample", ("corridor-valley", "ThreeD")),
+    "gatehouse": ("sample", ("gatehouse", "ThreeD")),
 }
 
 

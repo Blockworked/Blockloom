@@ -40,6 +40,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Terrain](#terrain)
 - [Corridor](#corridor)
 - [World generator](#worldgen)
+- [Machine](#machine)
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
@@ -1359,6 +1360,14 @@ Add component calls it "World generator". A 2D world starts it with its own defa
 | `worldgen.kept[].at` | list of number |  | Its middle, metres east and south of the actor. |
 | `worldgen.kept[].size` | list of number |  |  |
 | `worldgen.kept[].fade` | number from 0 |  | Metres around it over which the new land runs into it. |
+
+## Machine
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `machine` | JSON |  |  |
 
 ## Fracture
 

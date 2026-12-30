@@ -71,6 +71,7 @@ pub const COMPONENTS: &[&str] = &[
     "Terrain",
     "Corridor",
     "Worldgen",
+    "Machine",
     "Fracture",
     "Water",
     "Buoyancy",
@@ -106,7 +107,7 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Corridor" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
+        "Corridor" | "Machine" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
         | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => Some("3d"),
         _ => None,
     }
@@ -146,6 +147,7 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Terrain" => "terrain",
         "Corridor" => "corridor",
         "Worldgen" => "worldgen",
+        "Machine" => "machine",
         "Sprite" => "sprite",
         "Water" => "water",
         "Buoyancy" => "buoyancy",
@@ -646,7 +648,8 @@ mod tests {
         opaque_paths(&World::field_type(), "world".into(), &mut out);
         // Ids with custom serde, behaviour-tree children (recursive), custom
         // and UI values (any kind), and the plugin record (its plugin's
-        // schema describes it), and the scene's own screen (a UI tree, read
+        // schema describes it), a machine (its own check reads it), and the
+        // scene's own screen (a UI tree, read
         // and checked the way `.blockui` files are).
         let allowed = [
             "world.interface",
@@ -654,6 +657,7 @@ mod tests {
             ".children[]",
             ".fields[].value",
             "<Plugin>.record",
+            "<Machine>.machine",
             ".element.value",
             ".keys[].value",
         ];

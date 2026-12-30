@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 54;
+pub const PROTOCOL_VERSION: u32 = 55;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -304,6 +304,8 @@ pub enum EditorMessage {
     WatchBlocks(BlockWatch),
     /// What the editor's Living world panel is looking at, if it is open.
     WatchLiving(LivingWatch),
+    /// The machine the editor's Machines panel shows, and what to draw of it.
+    WatchMachine(MachineWatch),
     /// Puts the save's living world aside and begins a new one.
     RestartLiving,
     /// Points the scene view's camera at the selected actor.
@@ -359,6 +361,16 @@ pub struct LivingWatch {
     pub on: bool,
     /// The region or person shown up close, by id.
     pub focus: blockloom_core::living::view::Focus,
+}
+
+/// The machine the editor has open. Without one the game says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineWatch {
+    /// Its actor's id.
+    pub machine: Option<String>,
+    /// Drawn in the scene view while the game is stopped.
+    pub strokes: Vec<blockloom_core::machine::draw::Stroke>,
 }
 
 /// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
@@ -977,6 +989,9 @@ pub struct Status {
     /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub living: Option<Box<blockloom_core::living::view::Report>>,
+    /// The machine the editor watches, as it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Box<blockloom_core::machine::sense::Watched>>,
 }
 
 /// A character as the editor shows it live: what it knows, never what it

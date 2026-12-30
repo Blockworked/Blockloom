@@ -880,6 +880,7 @@ dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
+ "blockloom-worldgen",
  "blockstitch-core",
  "crc32fast",
  "dirs 7.0.0",
@@ -982,8 +983,10 @@ dependencies = [
 name = "blockloom-voxel"
 version = "0.0.1"
 dependencies = [
+ "blockloom-corridor",
  "blockloom-plugin-api",
  "blockloom-plugin-sdk",
+ "blockloom-worldgen",
  "serde",
 ]
 
@@ -1011,6 +1014,15 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "blockloom-worldgen"
+version = "0.0.1"
+dependencies = [
+ "blockloom-corridor",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
