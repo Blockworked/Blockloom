@@ -15,8 +15,9 @@ use super::view::Watch;
 use super::want::{Rule, Want};
 use crate::Matter;
 use crate::graph::Graph;
+use crate::graph::field;
 use crate::graph::prefab::Prefabs;
-use crate::graph::survey::Ground;
+use crate::graph::survey::Stand;
 use crate::seed32;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -37,13 +38,82 @@ pub const UNSEEN: [i64; 8] = [
     -2_147_483_659,
 ];
 
-/// What the blocks of a world are to somebody looking at its land.
+/// How a kind of world shows its ground, and the words a creator uses there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ground {
+    /// Whether a height may lie between whole steps and one cover runs into
+    /// the next.
+    pub smooth: bool,
+    /// One step along the ground.
+    pub unit: &'static str,
+    /// What covers it.
+    pub cover: &'static str,
+}
+
+impl Ground {
+    pub const CUBES: Ground = Ground {
+        smooth: false,
+        unit: "block",
+        cover: "block",
+    };
+
+    /// A height as somebody would say it.
+    pub fn up(&self, y: impl std::fmt::Display) -> String {
+        match self.smooth {
+            false => format!("Y {y}"),
+            true => format!("{y} {}s up", self.unit),
+        }
+    }
+}
+
+/// What a world is made of to somebody looking at its land.
 pub struct Kinds {
-    /// By block id: the name a cover or mark goes by, and whether it flows.
+    /// By material id: the name a cover or mark goes by, and whether it flows.
     pub of: Vec<(String, bool)>,
+    /// What stands on it as a model of its own, by name.
+    pub things: Vec<String>,
+    pub ground: Ground,
+}
+
+/// Whether two names are one to a person: `oak_leaves` and "Oak leaves".
+pub fn alike(a: &str, b: &str) -> bool {
+    let plain = |s: &str| -> String {
+        let spaced = s.trim().chars().map(|c| match c {
+            '_' | '-' => ' ',
+            c => c,
+        });
+        spaced.flat_map(char::to_lowercase).collect()
+    };
+    plain(a) == plain(b)
 }
 
 impl Kinds {
+    /// The blocks of a cube world.
+    pub fn cubes(of: Vec<(String, bool)>) -> Kinds {
+        Kinds {
+            of,
+            things: Vec::new(),
+            ground: Ground::CUBES,
+        }
+    }
+
+    /// What this world calls a material or a thing of this name.
+    pub fn called(&self, name: &str) -> Option<&str> {
+        let names = || self.of.iter().map(|k| &k.0).chain(&self.things);
+        names()
+            .find(|k| *k == name)
+            .or_else(|| names().find(|k| !k.is_empty() && alike(k, name)))
+            .map(String::as_str)
+    }
+
+    /// The name a mark goes by.
+    fn mark<'a>(&'a self, s: &'a Stand) -> &'a str {
+        match &s.thing {
+            Some(t) => self.called(&t.name).unwrap_or(&t.name),
+            None => self.name(s.foot),
+        }
+    }
+
     pub fn name(&self, block: Matter) -> &str {
         self.of.get(block as usize).map_or("", |b| &b.0)
     }
@@ -60,6 +130,58 @@ pub struct Place<'a> {
     pub kinds: &'a Kinds,
     /// The heights the world spans.
     pub within: [i32; 2],
+}
+
+/// One column as somebody looking down at it sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Column {
+    pub height: f64,
+    pub cover: Matter,
+    /// How high the water over it stands.
+    pub water: Option<f64>,
+}
+
+impl Place<'_> {
+    /// What `graph` shows at one column.
+    pub fn column(&self, graph: &Graph, x: i32, z: i32) -> Option<Column> {
+        if self.kinds.ground.smooth {
+            let reading = field::Reading {
+                within: self.within,
+                caves: false,
+                hollows: false,
+            };
+            let s = graph.land_at(f64::from(x), f64::from(z), &reading)?;
+            return Some(Column {
+                height: s.height,
+                cover: s.cover[0].0,
+                water: self.kinds.flows(s.over).then_some(s.level),
+            });
+        }
+        let g = graph.ground(x, z, self.within)?;
+        Some(Column {
+            height: f64::from(g.top),
+            cover: g.block,
+            water: (g.deep > 0 && self.kinds.flows(g.over)).then(|| f64::from(g.top + g.deep)),
+        })
+    }
+
+    /// How many of a thing the rules stand on dry ground in an area.
+    pub fn count(&self, graph: &Graph, seed: i64, what: &str, area: &[[i32; 2]; 2]) -> usize {
+        let name = self.kinds.called(what).unwrap_or(what);
+        graph
+            .stands(seed32(seed), area[0], area[1], self.within)
+            .iter()
+            .filter(|s| s.dry && self.kinds.mark(s) == name)
+            .count()
+    }
+
+    /// What a column's cover goes by, water before anything under it.
+    pub fn covered(&self, c: &Column) -> &str {
+        match c.water {
+            Some(_) => WATER,
+            None => self.kinds.name(c.cover),
+        }
+    }
 }
 
 /// How much was done, counted so two searches can be held to the same.
@@ -91,7 +213,7 @@ pub fn look(graph: &Graph, seed: i64, probe: &Probe, place: &Place) -> Reading {
     let water = probe.cover(WATER);
     let mut spots = Vec::with_capacity(probe.len());
     for [x, z] in probe.columns() {
-        let Some(g) = graph.ground(x, z, place.within) else {
+        let Some(g) = place.column(graph, x, z) else {
             spots.push(Spot {
                 height: Some(f64::from(place.within[0])),
                 cover: Some(probe.cover("")),
@@ -99,26 +221,25 @@ pub fn look(graph: &Graph, seed: i64, probe: &Probe, place: &Place) -> Reading {
             });
             continue;
         };
-        let wet = g.deep > 0 && place.kinds.flows(g.over);
-        let cover = if wet {
+        let cover = if g.water.is_some() {
             water
         } else {
-            match covers.get_mut(g.block as usize) {
-                Some(slot) => *slot.get_or_insert_with(|| probe.cover(place.kinds.name(g.block))),
+            match covers.get_mut(g.cover as usize) {
+                Some(slot) => *slot.get_or_insert_with(|| probe.cover(place.kinds.name(g.cover))),
                 None => probe.cover(""),
             }
         };
         spots.push(Spot {
-            height: Some(f64::from(g.top)),
+            height: Some(g.height),
             cover: Some(cover),
-            water: wet.then(|| f64::from(g.top + g.deep)),
+            water: g.water,
         });
     }
     let mut marks = vec![Vec::new(); probe.marks().len()];
     if !marks.is_empty() && graph.has_props() {
         let (lo, hi) = probe.bounds();
         for s in graph.stands(seed32(seed), lo, hi, place.within) {
-            let name = place.kinds.name(s.foot);
+            let name = place.kinds.mark(&s);
             if s.dry
                 && let Some(n) = probe.marks().iter().position(|m| m == name)
             {
@@ -142,13 +263,13 @@ pub enum Sight {
 impl Sight {
     /// `want` as something to search by, or `None` when only the finished
     /// land can tell.
-    pub fn wish(want: &Want) -> Option<Sight> {
+    pub fn wish(want: &Want, ground: Ground) -> Option<Sight> {
         let steers = matches!(
             want.rule,
             Rule::Cover { .. } | Rule::Water { .. } | Rule::Height { .. } | Rule::Count { .. }
         );
         // Zero is how far outside its range the rule may be.
-        let measure = Measure::new(&want.rule.say(), Part::Cover, 1.0);
+        let measure = Measure::new(&want.rule.say(ground), Part::Cover, 1.0);
         steers.then(|| {
             Sight::Wish(
                 Box::new(want.clone()),
@@ -208,30 +329,22 @@ pub fn land_of(
         n as u16
     };
     let mut spots = Vec::with_capacity(size[0] * size[1]);
-    let row = |z: usize| -> Vec<Option<Ground>> {
+    let row = |z: usize| -> Vec<Option<Column>> {
         (0..size[0])
             .map(|x| {
                 let at = [x, z].map(|v| v as i32 * scale);
-                graph.ground(origin[0] + at[0], origin[1] + at[1], place.within)
+                place.column(graph, origin[0] + at[0], origin[1] + at[1])
             })
             .collect()
     };
     for g in each(size[1], row).into_iter().flatten() {
         spots.push(match g {
             None => Spot::default(),
-            Some(g) => {
-                let wet = g.deep > 0 && place.kinds.flows(g.over);
-                let name = if wet {
-                    WATER
-                } else {
-                    place.kinds.name(g.block)
-                };
-                Spot {
-                    height: Some(f64::from(g.top)),
-                    cover: Some(index(name)),
-                    water: wet.then(|| f64::from(g.top + g.deep)),
-                }
-            }
+            Some(g) => Spot {
+                height: Some(g.height),
+                cover: Some(index(place.covered(&g))),
+                water: g.water,
+            },
         });
     }
     let mut land = Land {
@@ -247,13 +360,17 @@ pub fn land_of(
     let mut marks: BTreeMap<String, Mark> = BTreeMap::new();
     for s in graph.stands(seed32(seed), origin, hi, place.within) {
         if s.dry {
-            let name = place.kinds.name(s.foot).to_string();
+            let name = place.kinds.mark(&s).to_string();
+            let tall = s.tall.max(1);
             let mark = marks.entry(name).or_insert_with(|| Mark {
-                tall: (s.tall, s.tall),
+                tall: (tall, tall),
                 ..Mark::default()
             });
             mark.at.push(s.at);
-            mark.tall = (mark.tall.0.min(s.tall), mark.tall.1.max(s.tall));
+            if let Some(t) = &s.thing {
+                mark.sized(t.scale, t.radius);
+            }
+            mark.tall = (mark.tall.0.min(tall), mark.tall.1.max(tall));
             if let Some((leaves, far)) = s.crown {
                 mark.crown = Some((place.kinds.name(leaves).to_string(), far));
             }

@@ -105,15 +105,20 @@ fn extent(dir: Option<&Path>, visual: &Visual) -> Option<Bounds> {
 
 /// The prefabs a graph names, as the room each takes.
 pub(super) fn prefabs(dir: Option<&Path>, text: &str, metres: f32) -> Result<Prefabs, String> {
+    rooms(dir, &paths(text), metres)
+}
+
+/// Prefabs as the room each takes, in steps of `metres`.
+pub fn rooms(dir: Option<&Path>, paths: &[String], metres: f32) -> Result<Prefabs, String> {
     let mut out = Prefabs::new();
-    for path in paths(text) {
+    for path in paths {
         let dir = dir.ok_or("Save the project first: a prefab is a file in it")?;
-        if !prefab::is_prefab(&path) {
+        if !prefab::is_prefab(path) {
             return Err(format!(
                 "{path} is made of cubes: name a .blockprefab for a world without them"
             ));
         }
-        let members = prefab::read_members(dir, &path)?;
+        let members = prefab::read_members(dir, path)?;
         let [lo, hi] = footprint(Some(dir), &members)
             .ok_or_else(|| format!("{path} has nothing to see, so nowhere to stand"))?;
         // Whole graph steps around its anchor, each a step wide.
@@ -126,7 +131,7 @@ pub(super) fn prefabs(dir: Option<&Path>, text: &str, metres: f32) -> Result<Pre
             &bytes,
         );
         let solid = solid.map_err(|e| format!("{path}: {e}"))?;
-        out.insert(path, std::sync::Arc::new(solid));
+        out.insert(path.clone(), std::sync::Arc::new(solid));
     }
     Ok(out)
 }
@@ -151,16 +156,7 @@ pub(super) fn authored(place: &Place, owner: &Actor) -> Result<Vec<Line>, String
         if actor.parent() != Some(owner.id.as_str()) || mine.contains(actor.id.as_str()) {
             continue;
         }
-        let at = actor.placement();
-        let own = Space::of(&at);
-        let turn = space.turn.inverse() * own.turn;
-        let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
-        let at = Placement {
-            position: space.inward(at.position).to_array(),
-            rotation: [x, y, z].map(f32::to_degrees),
-            scale: at.scale / space.scale.max(1e-6),
-            ..Placement::default()
-        };
+        let at = space.within(&actor.placement());
         let profile = &corridor.source.profile;
         let preset = Preset::ALL.into_iter().find(|p| p.profile() == *profile);
         let beds = preset.map_or_else(
@@ -261,14 +257,13 @@ impl<'a> Maker<'a> {
 
     /// Stands a structure's prefabs with their anchor `up` metres over the
     /// generator.
-    pub fn building(&mut self, key: &str, site: &Site, up: f64) -> Result<(), String> {
+    pub fn building(&mut self, key: &str, site: &Site, anchor: i64, up: f64) -> Result<(), String> {
         let dir = self.place.dir.ok_or("Save the project first")?;
         let spec = self
             .owner
             .components
             .worldgen()
             .expect("only a generator grows");
-        let base = site.built.iter().map(|b| b.at[1]).min().unwrap_or(0);
         for (n, piece) in site.built.iter().enumerate() {
             if !self.members.contains_key(&piece.file) {
                 let read = prefab::read_members(dir, &piece.file)?;
@@ -291,7 +286,7 @@ impl<'a> Maker<'a> {
                 self.id(&key, part)
             });
             let [x, z] = spec.spot_of([piece.at[0] as f64, piece.at[2] as f64]);
-            let y = up + (piece.at[1] - base) as f64 * f64::from(self.metres);
+            let y = up + (piece.at[1] - anchor) as f64 * f64::from(self.metres);
             let yaw = f32::from(piece.turns) * std::f32::consts::FRAC_PI_2;
             settle_at(&mut actors, &self.space, [x, y, z], yaw);
             // Its link comes last, where an instance's is kept.

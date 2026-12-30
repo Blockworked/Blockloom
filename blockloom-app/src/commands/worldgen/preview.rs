@@ -3,13 +3,11 @@
 //! water, roads, buildings and plants a finished world has.
 
 use blockloom_core::components::ActorComponent;
-use blockloom_core::corridor::kernel::{Ends, Inputs, compile};
-use blockloom_core::corridor::measure::stood;
 use blockloom_core::project::Actor;
-use blockloom_core::terrain::store;
 use blockloom_core::vfs;
 use blockloom_core::worldgen::kernel::edit;
-use blockloom_core::worldgen::{Growth, Place, grow_from};
+use blockloom_core::worldgen::seen::Seen;
+use blockloom_core::worldgen::{Place, Report, grow_from};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -29,7 +27,7 @@ impl Drop for Held {
     }
 }
 
-fn hex(color: &str) -> [u8; 3] {
+pub(super) fn hex(color: &str) -> [u8; 3] {
     let digits = color.trim_start_matches('#');
     let byte = |n: usize| {
         let pair = digits.get(n..n + 2);
@@ -39,34 +37,51 @@ fn hex(color: &str) -> [u8; 3] {
     [byte(0), byte(2), byte(4)]
 }
 
-/// The land a growth made, as a preview reads it.
-struct Seen {
-    side: usize,
-    size: [f32; 2],
-    /// Metres over the actor.
-    ground: Vec<f32>,
-    colour: Vec<[u8; 3]>,
-    /// The height of water over a sample.
-    water: Vec<Option<f32>>,
+/// What `text` grows from `seed`, read back as it would stand. Nothing of it
+/// reaches the project. `most` is the finest it is grown.
+pub(super) fn grown(
+    place: Place,
+    owner: &str,
+    text: &str,
+    seed: i64,
+    most: u32,
+) -> Result<(Seen, Vec<Actor>, Report), String> {
+    let mut actors = place.actors.to_vec();
+    for actor in actors.iter_mut().filter(|a| a.id == owner) {
+        if let Some(ActorComponent::Terrain { terrain }) = actor.components.get_mut("Terrain") {
+            terrain.resolution = terrain.resolution.min(most);
+        }
+    }
+    let coarse = Place {
+        actors: &actors,
+        ..place
+    };
+    let growth = grow_from(coarse, owner, Some(seed), Some(text))?;
+    let folder = std::env::temp_dir().join(format!("grown-{}", uuid::Uuid::new_v4()));
+    let held = Held(folder);
+    vfs::hold(&held.0, growth.files.iter().cloned());
+    let report = growth.report.clone();
+    growth.apply(&mut actors);
+    let dirs: Vec<&std::path::Path> = std::iter::once(held.0.as_path()).chain(place.dir).collect();
+    Ok((Seen::read(&dirs, &actors, owner)?, actors, report))
 }
 
-impl Seen {
-    fn new(growth: &Growth, owner: &Actor) -> Result<(Self, Marks), String> {
-        let grown = growth.actors.iter().find(|a| a.id == owner.id);
+/// The land with the colours it is drawn in.
+struct Drawn {
+    seen: Seen,
+    side: usize,
+    colour: Vec<[u8; 3]>,
+    things: Vec<[u8; 3]>,
+}
+
+impl Drawn {
+    fn new(seen: Seen, actors: &[Actor], owner: &str) -> Result<Self, String> {
+        let grown = actors.iter().find(|a| a.id == owner);
         let terrain = grown
             .and_then(|a| a.components.terrain())
             .ok_or("Nothing grew")?;
-        let folder = std::env::temp_dir().join(format!("preview-{}", uuid::Uuid::new_v4()));
-        let held = Held(folder);
-        vfs::hold(&held.0, growth.files.iter().cloned());
-        let shape = terrain.shape();
-        let field = store::heights_for(Some(&held.0), terrain);
-        let side = shape.side as usize;
         let layers: Vec<[u8; 3]> = terrain.layers.iter().map(|l| hex(&l.color)).collect();
-        let weights = store::grid_for(Some(&held.0), &terrain.splat, shape.side)
-            .and_then(|grid| grid.to_weights())
-            .unwrap_or_else(|| vec![[255, 0, 0, 0]; side * side]);
-        let colour = weights.iter().map(|w| {
+        let colour = seen.covers.iter().map(|w| {
             let mut out = [0.0f32; 3];
             let all: f32 = w.iter().map(|w| f32::from(*w)).sum::<f32>().max(1.0);
             for (w, layer) in w.iter().zip(&layers) {
@@ -76,87 +91,35 @@ impl Seen {
             }
             out.map(|c| c.round() as u8)
         });
-        let mut seen = Seen {
-            side,
-            size: shape.size,
-            ground: field.samples.iter().map(|s| s * shape.height).collect(),
+        Ok(Self {
+            side: seen.shape.side as usize,
             colour: colour.collect(),
-            water: vec![None; side * side],
-        };
-        let space = owner.placement();
-        let inward = |p: [f32; 3]| [0, 1, 2].map(|k| (p[k] - space.position[k]) / space.scale);
-        let mut marks = Marks::default();
-        for (layer, k) in terrain.scatter.iter().zip(0..) {
-            let spots = store::spots_for(Some(&held.0), &layer.placed).unwrap_or_default();
-            let colour = hex(&layer.color);
-            marks.plants.extend(spots.iter().map(|s| (s.at, colour, k)));
-        }
-        for actor in &growth.actors {
-            let at = inward(actor.placement().position);
-            if let Some(water) = actor.components.water() {
-                let _ = water;
-                seen.flood(at[1]);
-            } else if let Some(corridor) = actor.components.corridor() {
-                let Ok(bake) = compile(&corridor.source, &Inputs::default()) else {
-                    continue;
-                };
-                let river = corridor.source.profile.strips.iter().all(|s| !s.solid);
-                let on = stood(&bake.track, &actor.placement());
-                let length = bake.track.length();
-                let half = if river { 0.0 } else { 1.5 };
-                let line = (0..=(length / 0.75) as usize).filter_map(|k| {
-                    let pose = bake.track.at(k as f64 * 0.75, Ends::Clamp)?;
-                    let p = on.out(pose.place).as_vec3().to_array();
-                    Some(inward(p))
-                });
-                marks.lines.push((line.collect(), river, half));
-            } else if actor.id != owner.id && actor.parent() == Some(owner.id.as_str()) {
-                marks.built.push([at[0], at[2]]);
-            }
-        }
-        Ok((seen, marks))
+            things: terrain.scatter.iter().map(|l| hex(&l.color)).collect(),
+            seen,
+        })
     }
 
-    fn flood(&mut self, level: f32) {
-        for (water, ground) in self.water.iter_mut().zip(&self.ground) {
-            if *ground < level {
-                *water = Some(water.map_or(level, |w| w.max(level)));
-            }
-        }
+    fn ground(&self, k: usize) -> f32 {
+        self.seen.ground.samples[k] * self.seen.shape.height
     }
 
     /// Lit from the north west.
     fn lit(&self, i: usize, j: usize) -> [u8; 3] {
         let k = j * self.side + i;
-        if let Some(level) = self.water[k] {
-            let deep = ((level - self.ground[k]) / 8.0).clamp(0.0, 1.0);
+        if let Some(level) = self.seen.water[k] {
+            let deep = ((level - self.ground(k)) / 8.0).clamp(0.0, 1.0);
             return edit::shade(WATER, 1.1 - 0.45 * deep);
         }
-        let step = self.size[0] / (self.side - 1) as f32;
-        let west = self.ground[j * self.side + i.saturating_sub(1)];
-        let north = self.ground[j.saturating_sub(1) * self.side + i];
-        let rise = (self.ground[k] * 2.0 - west - north) / step.max(1e-3);
+        let step = self.step();
+        let west = self.ground(j * self.side + i.saturating_sub(1));
+        let north = self.ground(j.saturating_sub(1) * self.side + i);
+        let rise = (self.ground(k) * 2.0 - west - north) / step.max(1e-3);
         edit::shade(self.colour[k], (1.0 + rise * 0.55).clamp(0.45, 1.5))
     }
 
-    /// The pixel over a spot of the actor's own space.
-    fn pixel(&self, at: [f32; 2]) -> Option<usize> {
-        let [i, j] = [0, 1].map(|a| {
-            ((at[a] + self.size[a] / 2.0) / self.size[a] * (self.side - 1) as f32).round()
-        });
-        let ends = 0.0..self.side as f32;
-        (ends.contains(&i) && ends.contains(&j)).then(|| j as usize * self.side + i as usize)
+    fn step(&self) -> f32 {
+        self.seen.shape.size[0] / (self.side - 1) as f32
     }
-}
-
-type Line = (Vec<[f32; 3]>, bool, f32);
-
-/// What stands on the land.
-#[derive(Default)]
-struct Marks {
-    plants: Vec<([f32; 2], [u8; 3], usize)>,
-    built: Vec<[f32; 2]>,
-    lines: Vec<Line>,
 }
 
 pub(super) fn answer(
@@ -167,32 +130,22 @@ pub(super) fn answer(
 ) -> Result<Value, String> {
     let own = owner.components.worldgen().map_or(0, |w| w.seed);
     let seed = edit::seed(args, own)?;
-    let mut actors = place.actors.to_vec();
-    for actor in actors.iter_mut().filter(|a| a.id == owner.id) {
-        if let Some(ActorComponent::Terrain { terrain }) = actor.components.get_mut("Terrain") {
-            terrain.resolution = terrain.resolution.min(SIDE);
-        }
-    }
-    let coarse = Place {
-        actors: &actors,
-        ..place
-    };
-    let growth = grow_from(coarse, &owner.id, Some(seed), Some(text))?;
-    let (seen, marks) = Seen::new(&growth, owner)?;
-    let generator = blockloom_core::worldgen::compile(coarse, &owner.id, text)?.generator_id();
+    let (seen, actors, report) = grown(place, &owner.id, text, seed, SIDE)?;
+    let seen = Drawn::new(seen, &actors, &owner.id)?;
+    let generator = blockloom_core::worldgen::compile(place, &owner.id, text)?.generator_id();
     let view = args["view"].as_str().unwrap_or("map");
     let mut answer = json!({
         "generator": format!("{generator:016x}"),
         "token": args["token"].clone(),
         "seed": seed,
         "view": view,
-        "report": growth.report,
-        "summary": super::summary(&growth.report),
+        "report": report,
+        "summary": super::summary(&report),
     });
-    let half = seen.size.map(|s| s / 2.0);
+    let half = seen.seen.shape.size.map(|s| s / 2.0);
     let (w, h, pixels, bounds) = match view {
         "map" => {
-            let pixels = map(&seen, &marks);
+            let pixels = map(&seen);
             let bounds = format!(
                 "X {:.0} to {:.0}, Z {:.0} to {:.0}",
                 -half[0], half[0], -half[1], half[1]
@@ -221,31 +174,31 @@ pub(super) fn answer(
     Ok(answer)
 }
 
-fn map(seen: &Seen, marks: &Marks) -> Vec<[u8; 3]> {
-    let side = seen.side;
+fn map(drawn: &Drawn) -> Vec<[u8; 3]> {
+    let (seen, side) = (&drawn.seen, drawn.side);
     let mut pixels: Vec<[u8; 3]> = (0..side * side)
-        .map(|k| seen.lit(k % side, k / side))
+        .map(|k| drawn.lit(k % side, k / side))
         .collect();
-    for (at, colour, _) in &marks.plants {
-        if let Some(k) = seen.pixel(*at) {
-            pixels[k] = edit::shade(*colour, 0.8);
+    for thing in &seen.things {
+        if let Some(k) = seen.nearest(thing.at[0], thing.at[2]) {
+            pixels[k] = edit::shade(drawn.things[thing.layer], 0.8);
         }
     }
-    for (line, river, half) in &marks.lines {
-        for p in line {
-            for off in [-half, 0.0, *half] {
+    let step = drawn.step();
+    for way in seen.ways.iter().filter(|w| !w.river) {
+        for p in way.line(0.75) {
+            for off in [-1.5, 0.0, 1.5] {
                 for at in [[p[0] + off, p[2]], [p[0], p[2] + off]] {
-                    if let Some(k) = seen.pixel(at) {
-                        pixels[k] = if *river { WATER } else { WAY };
+                    if let Some(k) = seen.nearest(at[0], at[1]) {
+                        pixels[k] = WAY;
                     }
                 }
             }
         }
     }
-    let step = seen.size[0] / (side - 1) as f32;
-    for at in &marks.built {
+    for built in &seen.built {
         for off in [[0.0, 0.0], [step, 0.0], [0.0, step], [step, step]] {
-            if let Some(k) = seen.pixel([at[0] + off[0], at[1] + off[1]]) {
+            if let Some(k) = seen.nearest(built.at[0] + off[0], built.at[2] + off[1]) {
                 pixels[k] = BUILT;
             }
         }
@@ -255,26 +208,26 @@ fn map(seen: &Seen, marks: &Marks) -> Vec<[u8; 3]> {
 
 /// The land cut along X at `z`, highest at the top, with how high the
 /// picture reaches.
-fn slice(seen: &Seen, z: f32) -> (usize, Vec<[u8; 3]>, [f32; 2]) {
-    let side = seen.side;
-    let j = ((z / seen.size[1] + 0.5) * (side - 1) as f32).round() as usize;
+fn slice(drawn: &Drawn, z: f32) -> (usize, Vec<[u8; 3]>, [f32; 2]) {
+    let (seen, side) = (&drawn.seen, drawn.side);
+    let j = ((z / seen.shape.size[1] + 0.5) * (side - 1) as f32).round() as usize;
     let row = |k: usize| j.min(side - 1) * side + k;
     let top = (0..side)
-        .map(|i| seen.ground[row(i)].max(seen.water[row(i)].unwrap_or(0.0)))
+        .map(|i| drawn.ground(row(i)).max(seen.water[row(i)].unwrap_or(0.0)))
         .fold(1.0, f32::max);
-    let step = seen.size[0] / (side - 1) as f32;
+    let step = drawn.step();
     // To scale while that fits, else squeezed.
     let high = ((top * 1.15 / step).ceil() as usize).clamp(24, 160);
     let tall = (top * 1.15 / high as f32).max(step);
     let mut pixels = vec![SKY; side * high];
     for i in 0..side {
-        let (ground, water) = (seen.ground[row(i)], seen.water[row(i)]);
+        let (ground, water) = (drawn.ground(row(i)), seen.water[row(i)]);
         for y in 0..high {
             let up = (high - 1 - y) as f32 * tall;
             let of = &mut pixels[y * side + i];
             if up <= ground {
                 let skin = ground - up < tall * 2.0;
-                *of = edit::shade(seen.colour[row(i)], if skin { 1.1 } else { 0.55 });
+                *of = edit::shade(drawn.colour[row(i)], if skin { 1.1 } else { 0.55 });
             } else if water.is_some_and(|w| up <= w) {
                 *of = WATER;
             }

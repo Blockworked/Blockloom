@@ -20,6 +20,7 @@ mod actors;
 mod ground;
 mod keep;
 mod names;
+pub mod seen;
 
 use crate::project::Actor;
 use crate::scene::Placement;
@@ -28,9 +29,9 @@ use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub use actors::footprint;
+pub use actors::{footprint, rooms};
 pub use blockloom_worldgen as kernel;
-pub use names::{Names, WATER};
+pub use names::{Names, WATER, admit, adopt};
 
 pub const EXTENSION: &str = "blockgen";
 /// The most areas one generator keeps.
@@ -193,7 +194,7 @@ impl Worldgen {
     }
 
     /// The graph's X and Z under a spot of the actor's own space.
-    fn graph_at(&self, x: f64, z: f64) -> [f64; 2] {
+    pub fn graph_at(&self, x: f64, z: f64) -> [f64; 2] {
         let metres = f64::from(self.metres);
         [
             f64::from(self.centre[0]) + x / metres,
@@ -202,7 +203,7 @@ impl Worldgen {
     }
 
     /// The spot a graph's X and Z lies at in the actor's own space.
-    fn spot_of(&self, [x, z]: [f64; 2]) -> [f64; 2] {
+    pub fn spot_of(&self, [x, z]: [f64; 2]) -> [f64; 2] {
         let metres = f64::from(self.metres);
         [
             (x - f64::from(self.centre[0])) * metres,
@@ -211,8 +212,13 @@ impl Worldgen {
     }
 
     /// How far over the actor one of the graph's heights lies.
-    fn metres_up(&self, y: f64) -> f64 {
+    pub fn metres_up(&self, y: f64) -> f64 {
         (y - f64::from(self.floor)) * f64::from(self.metres)
+    }
+
+    /// The graph's height that lies this far over the actor.
+    pub fn steps_up(&self, metres: f64) -> f64 {
+        metres / f64::from(self.metres) + f64::from(self.floor)
     }
 }
 
@@ -378,6 +384,18 @@ impl Space {
             rotation: [x, y, z].map(|v| (v.to_degrees() * 1e4).round() / 1e4),
             scale: scale * self.scale,
             ..Placement::default()
+        }
+    }
+
+    /// Something's world placement as it is in this space.
+    fn within(&self, at: &Placement) -> Placement {
+        let turn = self.turn.inverse() * Space::of(at).turn;
+        let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
+        Placement {
+            position: self.inward(at.position).to_array(),
+            rotation: [x, y, z].map(f32::to_degrees),
+            scale: at.scale / self.scale.max(1e-6),
+            stretch: at.stretch,
         }
     }
 

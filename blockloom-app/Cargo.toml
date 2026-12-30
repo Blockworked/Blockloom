@@ -19,6 +19,8 @@ path = "src/bin/mcp.rs"
 blockloom-core = { path = "../blockloom-core" }
 # Downloads export platforms the way the Hub does.
 blockloom-hub-state = { path = "../blockloom-hub-state" }
+# Matching a graph to references happens in the editor alone.
+blockloom-worldgen = { path = "../blockloom-worldgen", features = ["fit"] }
 blockloom-collab = { path = "../blockloom-collab" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }

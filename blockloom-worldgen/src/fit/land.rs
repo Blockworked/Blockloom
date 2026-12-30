@@ -11,7 +11,7 @@ pub const MAX_SIDE: usize = 512;
 /// One column as somebody looking down at it sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spot {
-    /// The top of the ground, in blocks.
+    /// The top of the ground, in steps of the graph: a block, or a metre.
     pub height: Option<f64>,
     /// What covers it: an index into the names, water included.
     pub cover: Option<u16>,
@@ -28,6 +28,28 @@ pub struct Mark {
     pub tall: (i32, i32),
     /// The block that crowns it and how far that reaches, for a tree.
     pub crown: Option<(String, i32)>,
+    /// How big its model is made, least and most, and the room it takes.
+    /// None for one made of blocks.
+    pub model: Option<Model>,
+}
+
+/// A thing that is a model of its own rather than blocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Model {
+    pub scale: (f64, f64),
+    pub radius: f64,
+}
+
+impl Mark {
+    /// Counts one more model of this size.
+    pub fn sized(&mut self, scale: f64, radius: f64) {
+        let m = self.model.get_or_insert(Model {
+            scale: (scale, scale),
+            radius,
+        });
+        m.scale = (m.scale.0.min(scale), m.scale.1.max(scale));
+        m.radius = m.radius.max(radius);
+    }
 }
 
 /// An observed stretch of land.

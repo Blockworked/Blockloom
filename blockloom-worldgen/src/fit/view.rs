@@ -8,7 +8,6 @@
 //! as far looks the same. What it leaves open stays open in the answer.
 
 use super::evidence::{Picture, legend};
-use super::land::WATER;
 use super::measure::{Measure, Part, Sheet};
 use super::search::Place;
 use crate::graph::Graph;
@@ -258,13 +257,12 @@ impl Watch {
             let x = (next() % 1024) as i32 - 512;
             let z = (next() % 1024) as i32 - 512;
             let heading = (next() % 3600) as f64 / 10.0;
-            let Some(under) = graph.ground(x, z, place.within) else {
+            let Some(under) = place.column(graph, x, z).filter(|g| g.water.is_none()) else {
                 continue;
             };
-            if under.deep > 0 {
-                continue;
-            }
-            let eye = f64::from(under.top) + 0.5 + self.view.eye;
+            // A cube reaches half a step over its middle.
+            let skin = if place.kinds.ground.smooth { 0.0 } else { 0.5 };
+            let eye = under.height + skin + self.view.eye;
             let mut skyline = Vec::with_capacity(RAYS);
             let mut shares = vec![0.0; self.covers.len()];
             let mut all = 0.0;
@@ -275,18 +273,13 @@ impl Watch {
                 let mut most = low;
                 for far in &steps {
                     let (gx, gz) = (x + (dx * far).round() as i32, z + (dz * far).round() as i32);
-                    let Some(g) = graph.ground(gx, gz, place.within) else {
+                    let Some(g) = place.column(graph, gx, gz) else {
                         continue;
                     };
-                    let wet = g.deep > 0 && place.kinds.flows(g.over);
-                    let top = f64::from(g.top) + 0.5 + if wet { f64::from(g.deep) } else { 0.0 };
+                    let top = g.water.unwrap_or(g.height) + skin;
                     let up = ((top - eye) / far).atan().to_degrees().min(self.view.top);
                     if up > most {
-                        let name = if wet {
-                            WATER
-                        } else {
-                            place.kinds.name(g.block)
-                        };
+                        let name = place.covered(&g);
                         all += up - most;
                         if let Some(n) = self.covers.iter().position(|c| c == name) {
                             shares[n] += up - most;

@@ -1798,14 +1798,12 @@ pub(crate) fn plugin_call(
     let (action, args, query) = {
         let s = lock(state)?;
         let (action, mut args) = checked_args(&s, &command, &args)?;
-        if action
-            == (CommandAction::Module {
-                op: worldgen::GROW.into(),
-            })
+        if let CommandAction::Module { op } = &action
             && plugin == worldgen::ID
+            && worldgen::CHANGES.contains(&op.as_str())
         {
             drop(s);
-            return worldgen::grow_asked(state, app, &args);
+            return worldgen::change(state, app, op, &args);
         }
         let query = if let CommandAction::Module { op } = &action {
             super::adapter_check::Query::prepare(&s, plugin, name, op, &mut args)?

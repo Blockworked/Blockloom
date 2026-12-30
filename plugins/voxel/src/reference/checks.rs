@@ -8,8 +8,8 @@ use blockloom_worldgen::fit::evidence::Stamped;
 use blockloom_worldgen::fit::keep::{self, Kept, Way};
 use blockloom_worldgen::fit::land::Land;
 use blockloom_worldgen::fit::placing;
-use blockloom_worldgen::fit::search::{Kinds, Place, land_of};
-use blockloom_worldgen::fit::want::{Gait, Rule, Scope, Verdict, Want, judge};
+use blockloom_worldgen::fit::search::{Ground, Kinds, Place, land_of};
+use blockloom_worldgen::fit::want::{Cells, Finished, Gait, Rule, Scope, Verdict, Want, judge};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -24,12 +24,8 @@ fn block(name: &str) -> Result<Block, String> {
 }
 
 fn kinds() -> Kinds {
-    Kinds {
-        of: NAMES
-            .iter()
-            .map(|n| (n.to_string(), *n == "water"))
-            .collect(),
-    }
+    let of = NAMES.iter().map(|n| (n.to_string(), *n == "water"));
+    Kinds::cubes(of.collect())
 }
 
 fn draft(text: &str, seed: i64, prefabs: &Prefabs) -> Graph {
@@ -64,16 +60,18 @@ fn verdict(text: &str, rule: Rule) -> Verdict {
         must: true,
         scope: Scope::Every,
     };
-    judge(
-        &want,
-        5,
-        &|seed| Ok(draft(text, seed, &prefabs)),
-        &|graph, seed, trip| {
-            let blank = || Ok(Grid::with_bounds([-512, 0, -512], [1024, 96, 1024]));
-            super::cubes::walk(&blank, graph, seed, trip)
-        },
-        &place,
-    )
+    let finish = |seed| -> Result<Box<dyn Finished>, String> {
+        let blank = || Ok(Grid::with_bounds([-512, 0, -512], [1024, 96, 1024]));
+        Ok(Box::new(Cells {
+            graph: Arc::new(draft(text, seed, &prefabs)),
+            seed,
+            place: &place,
+            walk: Box::new(move |graph, seed, trip| {
+                super::cubes::walk(&blank, Arc::clone(graph), seed, trip)
+            }),
+        }))
+    };
+    judge(&want, 5, &finish, &place)
 }
 
 fn failure(v: Verdict) -> String {
@@ -353,7 +351,7 @@ fn stamp_rules_come_from_how_the_example_spreads_them() {
         at: [5, 30, 5],
         turn: 0,
     });
-    let (rules, notes) = placing::infer(&[(&land, &stamps)], &prefabs);
+    let (rules, notes) = placing::infer(&[(&land, &stamps)], &prefabs, Ground::CUBES);
     assert_eq!(rules.len(), 2);
     assert!(
         notes[0].contains("lone") && notes[0].contains("1 time"),

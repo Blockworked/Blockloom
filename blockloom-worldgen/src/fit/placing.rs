@@ -8,7 +8,7 @@
 use super::evidence::Stamped;
 use super::land::{Land, WATER};
 use super::measure::nearest;
-use super::search::Place;
+use super::search::{Ground, Place};
 use crate::Matter;
 use crate::graph;
 use crate::graph::prefab::Prefab;
@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The farthest a prop may reach from where it stands.
 const PROP_REACH: i32 = 16;
 const PROP_TALL: i32 = 64;
+/// Steps a building's level ground takes to run back into the land.
+const BED: i32 = 5;
 /// Fewer stamps than this say how one looks, not how they are spread.
 pub const ENOUGH: usize = 3;
 
@@ -40,8 +42,13 @@ pub struct Rule {
     pub floor: Option<(i32, i32)>,
     /// How many cells of it stand below the ground around it.
     pub sunk: i32,
+    /// Its lowest cell, counted from its pivot.
+    pub low: i32,
     /// Too big, or cuts into the ground: placed as a structure.
     pub structure: bool,
+    /// Steps around it over which its ground is levelled, on land that isn't
+    /// made of blocks.
+    pub bed: Option<i32>,
     pub seen: usize,
     /// How many a stretch as big as the example should hold, likely.
     pub likely: (f64, f64),
@@ -144,7 +151,10 @@ fn around(land: &Land, at: [i32; 3], far: i32) -> Option<i32> {
 pub fn infer(
     examples: &[(&Land, &[Stamped])],
     prefabs: &BTreeMap<String, std::sync::Arc<Prefab>>,
+    words: Ground,
 ) -> (Vec<Rule>, Vec<String>) {
+    // A cube's top is a step over its cell; smooth ground is where it is.
+    let over = i32::from(!words.smooth);
     let (mut rules, mut notes) = (Vec::new(), Vec::new());
     let paths: BTreeSet<&str> = examples
         .iter()
@@ -184,9 +194,9 @@ pub fn infer(
         let (mut floors, mut sunk) = (Vec::new(), Vec::new());
         for s in &stamps {
             let base = s.at[1] + prefab.lo[1];
-            let ground = around(land, s.at, wide + 1).unwrap_or(base - 1);
+            let ground = around(land, s.at, wide + 1).unwrap_or(base - over);
             floors.push(ground);
-            sunk.push(ground + 1 - base);
+            sunk.push(ground + over - base);
             let at = [0, 1].map(|a| (s.at[a * 2] - land.origin[a]).div_euclid(land.scale));
             // A stamp hides the ground under it, so its neighbours tell.
             for ring in 0..24i32 {
@@ -223,7 +233,8 @@ pub fn infer(
         sunk.sort_unstable();
         let sunk = sunk[sunk.len() / 2];
         let clears = prefab.cells.iter().any(|(_, b)| *b == 0);
-        let structure = wide > PROP_REACH || prefab.hi[1] > PROP_TALL || clears || sunk != 0;
+        let structure =
+            words.smooth || wide > PROP_REACH || prefab.hi[1] > PROP_TALL || clears || sunk != 0;
         let (spacing, jitter, chance) = spread(shape(&flat, area), size, share, wide.max(2));
         let mut id = stem(path);
         while !ids.insert(id.clone()) {
@@ -244,7 +255,9 @@ pub fn infer(
                 .min()
                 .zip(floors.iter().copied().max()),
             sunk,
+            low: prefab.lo[1],
             structure,
+            bed: words.smooth.then_some(BED),
             seen: stamps.len(),
             // Two spreads of a count this small.
             likely: ((n - 2.0 * n.sqrt()).max(0.0), n + 2.0 * n.sqrt()),
@@ -289,14 +302,19 @@ impl Rule {
         let hi = hi.min(within[1] - 1).min(lo + 511);
         let rotate = self.turns.len() > 1;
         let mut piece = json!({"type": "prefab", "file": self.stamp});
-        if self.sunk != 0 {
-            piece["at"] = json!([0, -self.sunk, 0]);
+        let up = -(self.sunk + self.low);
+        if up != 0 {
+            piece["at"] = json!([0, up, 0]);
         }
         if !rotate && let Some(t) = self.turns.first().filter(|t| **t > 0) {
             piece["turns"] = json!(t);
         }
+        let bed = match self.bed {
+            Some(n) => format!(" \"bed\": {n},"),
+            None => String::new(),
+        };
         format!(
-            "{{\"name\": {id}, \"seed\": {id},\n     \"positions\": {{\"type\": \"grid\", \"spacing\": {}, \"jitter\": {}, \"seed\": {id}}},\n     \"floor\": [{lo}, {hi}], \"chance\": {}, \"rotate\": {rotate},\n     \"pieces\": [{piece}]}}",
+            "{{\"name\": {id}, \"seed\": {id},\n     \"positions\": {{\"type\": \"grid\", \"spacing\": {}, \"jitter\": {}, \"seed\": {id}}},\n     \"floor\": [{lo}, {hi}], \"chance\": {}, \"rotate\": {rotate},{bed}\n     \"pieces\": [{piece}]}}",
             self.spacing,
             self.jitter,
             self.chance,
@@ -305,14 +323,16 @@ impl Rule {
     }
 
     /// What the rule does, in a creator's words.
-    pub fn say(&self) -> String {
+    pub fn say(&self, words: Ground) -> String {
         let far = f64::from(self.spacing) / self.chance.sqrt();
         format!(
-            "{} from {} seen: one about every {:.0} blocks on {}, {}",
+            "{} from {} seen: one about every {:.0} {}s on {}, {}",
             self.id,
             self.seen,
             far,
+            words.unit,
             match self.floor.filter(|_| self.structure) {
+                Some((lo, hi)) if words.smooth => format!("ground {lo} to {}", words.up(hi)),
                 Some((lo, hi)) => format!("ground from Y {lo} to {hi}"),
                 None if self.structure || self.on.is_empty() => "dry ground".into(),
                 None => self.on.join(" or "),

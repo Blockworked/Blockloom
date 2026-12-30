@@ -6,6 +6,7 @@
 //! one editor. What a plugin's own player answers for a cube world is
 //! answered here, beside the editor, for a scene.
 
+mod fitting;
 mod preview;
 
 use super::{auto_save, emit, lock, project_dir, push_undo, sync_runtime};
@@ -24,8 +25,10 @@ use std::sync::LazyLock;
 /// Where the panel says it comes from, like a plugin's id.
 pub(crate) const ID: &str = "blockloom.worldgen";
 
-/// The one command of these tools that changes the scene.
-pub(super) const GROW: &str = "worldgen.grow";
+const GROW: &str = "worldgen.grow";
+const USE: &str = "worldgen.use";
+/// The commands of these tools that change the scene.
+pub(super) const CHANGES: [&str; 2] = [GROW, USE];
 
 static TOOLS: LazyLock<Contributions> = LazyLock::new(|| {
     serde_json::from_str(include_str!("worldgen/tools.json")).expect("the worldgen tools parse")
@@ -98,6 +101,11 @@ pub(super) fn answer(dir: &Path, scene: &Value, op: &str, args: &Value) -> Resul
         knows: &|_| true,
         compile: &compile,
     };
+    match op {
+        "reference.capture" => return fitting::capture(place, owner, args),
+        "reference.match" => return fitting::fit(place, owner, args),
+        _ => {}
+    }
     let (text, source) = edit::text(args, &asked)?;
     match op {
         "worldgen.preview" => {
@@ -113,6 +121,7 @@ pub(super) fn answer(dir: &Path, scene: &Value, op: &str, args: &Value) -> Resul
     }
 }
 
+const NO_PROJECT: &str = "No project is open: open or create one on the Dashboard";
 const NO_GENERATOR: &str = "That actor has no World generator: add the component to it first";
 
 fn picked<'a>(actors: &'a [Actor], args: &Value) -> Result<&'a Actor, String> {
@@ -128,12 +137,23 @@ fn picked<'a>(actors: &'a [Actor], args: &Value) -> Result<&'a Actor, String> {
     }
 }
 
-/// [`grow_world`] from the panel's own arguments.
-pub(super) fn grow_asked(
+/// Runs one of [`CHANGES`] from the panel's own arguments.
+pub(super) fn change(
     state: &SharedState,
     app: &AppHandle,
+    op: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    if op == USE {
+        let id = {
+            let s = lock(state)?;
+            let project = s.project().ok_or(NO_PROJECT)?;
+            picked(&project.actors, args)?.id.clone()
+        };
+        let path = args["file"].as_str().unwrap_or("").to_string();
+        use_graph(state, app, id, path.clone())?;
+        return Ok(json!({"summary": format!("{path} grows the next time you grow it.")}));
+    }
     let text = args["seed"].as_str().unwrap_or("").trim();
     let seed = match text {
         "" => None,
@@ -154,9 +174,7 @@ pub(crate) fn grow_world(
     let (dir, actors, id, before) = {
         let s = lock(state)?;
         ready(&s)?;
-        let project = s
-            .project()
-            .ok_or("No project is open: open or create one on the Dashboard")?;
+        let project = s.project().ok_or(NO_PROJECT)?;
         let id = picked(&project.actors, &json!({"actor": actor_id}))?
             .id
             .clone();
@@ -309,9 +327,7 @@ pub(crate) fn use_graph(
     let dir = project_dir(&s)?;
     let path = blockloom_core::assets::normalize(&path).unwrap_or(path);
     worldgen::read_graph(Some(&dir), &path)?;
-    let project = s
-        .project()
-        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let project = s.project().ok_or(NO_PROJECT)?;
     let mut actor = project
         .actor(&actor_id)
         .ok_or("That actor isn't in this scene: pick one from the actor list")?

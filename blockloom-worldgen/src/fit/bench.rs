@@ -5,7 +5,7 @@
 use super::land::{Land, WATER};
 use super::measure::Probe;
 use super::recipe::Recipe;
-use super::search::{Fit, Kinds, Place, Search, Sight, UNSEEN, land_of, look, unsettled};
+use super::search::{Fit, Ground, Kinds, Place, Search, Sight, UNSEEN, land_of, look, unsettled};
 use super::stock::{self, Hints};
 use crate::Matter;
 use crate::graph::prefab::Prefabs;
@@ -27,9 +27,18 @@ fn block(name: &str) -> Result<Matter, String> {
         .ok_or_else(|| format!("no block called {name}"))
 }
 
-fn kinds() -> Kinds {
+/// Land read between whole steps, as a height map shows it.
+const SMOOTH: Ground = Ground {
+    smooth: true,
+    unit: "metre",
+    cover: "layer",
+};
+
+fn kinds(ground: Ground) -> Kinds {
+    let of = NAMES.iter().map(|n| (n.to_string(), *n == WATER)).collect();
     Kinds {
-        of: NAMES.iter().map(|n| (n.to_string(), *n == WATER)).collect(),
+        ground,
+        ..Kinds::cubes(of)
     }
 }
 
@@ -380,14 +389,25 @@ pub fn hidden() -> Vec<Hidden> {
     out
 }
 
+/// One throw, by dice the graphs themselves don't use. It has to go on
+/// falling the same way, or the worlds become others.
+fn thrown(salt: u32, n: u32) -> f64 {
+    let mut h = salt ^ n.wrapping_mul(0x9E37_79B1);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    f64::from((h ^ (h >> 15)) >> 8) / 16_777_216.0
+}
+
 /// Twenty more, drawn by dice and not looked at while the fitting was
 /// written: which shape, how big, how rough, what covers it and whether
 /// there is water. Five shapes a stock kind has and five none has.
-fn drawn() -> Vec<Hidden> {
+fn drawn(salt: u32) -> Vec<Hidden> {
     let mut roll = 0u32;
     let mut dice = |lo: f64, hi: f64| {
         roll += 1;
-        lo + (hi - lo) * unit(hash(0x4711, roll as i32, 0, 0))
+        lo + (hi - lo) * thrown(salt, roll)
     };
     let shapes = [
         ("fields", "like"),
@@ -642,6 +662,8 @@ fn yardsticks(land: &Land) -> Vec<f64> {
 }
 
 const SIDE: usize = 160;
+const DRAWN: u32 = 0x4711;
+const FRESH: u32 = 0x5eed;
 
 struct Outcome {
     name: String,
@@ -675,17 +697,24 @@ fn gap(a: &[Vec<f64>], b: &[Vec<f64>], spread: &[f64]) -> f64 {
     (sum / spread.len() as f64).sqrt()
 }
 
-pub fn recipes_for(land: &Land) -> Vec<Recipe> {
+fn recipes_for(land: &Land, ground: Ground) -> Vec<Recipe> {
     let soil = BTreeMap::from([("grass".to_string(), ("dirt".to_string(), 3))]);
     let mut out = Vec::new();
-    for (n, blocks) in stock::blocks(land, &soil, Some("stone")).iter().enumerate() {
+    let mut all = stock::blocks(land, &soil, Some("stone"));
+    if ground.smooth {
+        // Only its surface shows.
+        for b in &mut all {
+            (b.soil, b.rock) = (None, String::new());
+        }
+    }
+    for (n, blocks) in all.iter().enumerate() {
         let hints = Hints::new(land, blocks);
         for (kind, _) in stock::KINDS {
             // A second reading of the blocks is tried on the plainest kind.
             if n > 0 && kind != "hills" {
                 continue;
             }
-            let text = stock::write(kind, blocks, &hints);
+            let text = stock::write(kind, blocks, &hints, ground);
             out.push(
                 Recipe::stock(kind, text.clone(), &block).unwrap_or_else(|e| panic!("{e}\n{text}")),
             );
@@ -694,8 +723,8 @@ pub fn recipes_for(land: &Land) -> Vec<Recipe> {
     out
 }
 
-fn try_one(h: &Hidden, budget: u64, seed: i64) -> Outcome {
-    let kinds = kinds();
+fn try_one(h: &Hidden, ground: Ground, budget: u64, seed: i64) -> Outcome {
+    let kinds = kinds(ground);
     let prefabs = Prefabs::default();
     let place = Place {
         block: &block,
@@ -712,7 +741,7 @@ fn try_one(h: &Hidden, budget: u64, seed: i64) -> Outcome {
         1,
         &place,
     );
-    let recipes = recipes_for(&example);
+    let recipes = recipes_for(&example, ground);
     let probes = [Sight::Land(Box::new(Probe::new(&example).unwrap()))];
     let mut search = Search::new(&place, &recipes, &probes, budget);
     let mut fits = search.run();
@@ -784,7 +813,7 @@ fn try_one(h: &Hidden, budget: u64, seed: i64) -> Outcome {
     }
 }
 
-fn report(worlds: &[Hidden]) {
+fn report(worlds: &[Hidden], ground: Ground) {
     let budget = std::env::var("REFERENCE_BUDGET")
         .ok()
         .and_then(|b| b.parse().ok())
@@ -795,7 +824,16 @@ fn report(worlds: &[Hidden]) {
     );
     let mut all = Vec::new();
     for h in worlds {
-        let o = try_one(h, budget, 77);
+        let g = compiled(&h.text, 77);
+        let dry = |n: i32| {
+            g.ground(n * 7 % 160, n * 31 % 160, [0, 192])
+                .is_some_and(|g| g.deep == 0)
+        };
+        if (0..200).filter(|n| dry(*n)).count() < 10 {
+            println!("{:<22} left out: it lies under water", h.name);
+            continue;
+        }
+        let o = try_one(h, ground, budget, 77);
         println!(
             "{:<22} {:<7} {:<7} {:>6.2} {:>6.2} {:>6.2} {:>6.2}  {:>5.2} {:>8} {:>5.1}",
             o.name, o.family, o.kind, o.plain, o.chance, o.fit, o.own, o.said, o.columns, o.seconds
@@ -836,14 +874,28 @@ fn report(worlds: &[Hidden]) {
 #[test]
 #[ignore = "a benchmark: run it in release"]
 fn hidden_worlds() {
-    report(&hidden());
+    report(&hidden(), Ground::CUBES);
 }
 
 /// Worlds it wasn't.
 #[test]
 #[ignore = "a benchmark: run it in release"]
 fn drawn_worlds() {
-    report(&drawn());
+    report(&drawn(DRAWN), Ground::CUBES);
+}
+
+/// Another twenty, drawn once the fitting was moved to land without blocks.
+#[test]
+#[ignore = "a benchmark: run it in release"]
+fn fresh_land() {
+    report(&drawn(FRESH), SMOOTH);
+}
+
+/// The same ones as land without blocks.
+#[test]
+#[ignore = "a benchmark: run it in release"]
+fn drawn_land() {
+    report(&drawn(DRAWN), SMOOTH);
 }
 
 /// Whether the numbers themselves come back, when the land really was made
@@ -852,7 +904,7 @@ fn drawn_worlds() {
 #[test]
 #[ignore = "a benchmark: run it in release"]
 fn numbers_come_back() {
-    let kinds = kinds();
+    let kinds = kinds(Ground::CUBES);
     let prefabs = Prefabs::default();
     let place = Place {
         block: &block,
@@ -873,7 +925,11 @@ fn numbers_come_back() {
     for (name, turns) in [("first", 0..3), ("second", 3..6)] {
         let (mut held, mut told, mut open) = (0, 0, 0);
         let (mut before, mut after) = (Vec::new(), Vec::new());
-        for (n, recipe) in recipes_for(&model).into_iter().take(6).enumerate() {
+        for (n, recipe) in recipes_for(&model, Ground::CUBES)
+            .into_iter()
+            .take(6)
+            .enumerate()
+        {
             for turn in turns.clone() {
                 let truth: Vec<f64> = (0..recipe.knobs.len())
                     .map(|k| 0.15 + 0.7 * unit(hash(0x2b, n as i32, turn, k as i32)))
@@ -924,7 +980,7 @@ fn numbers_come_back() {
 
 #[test]
 fn every_hidden_world_and_stock_kind_compiles() {
-    let kinds = kinds();
+    let kinds = kinds(Ground::CUBES);
     let prefabs = Prefabs::default();
     let place = Place {
         block: &block,
@@ -932,12 +988,15 @@ fn every_hidden_world_and_stock_kind_compiles() {
         kinds: &kinds,
         within: [0, 128],
     };
-    let worlds: Vec<Hidden> = hidden().into_iter().chain(drawn()).collect();
+    let worlds: Vec<Hidden> = hidden().into_iter().chain(drawn(DRAWN)).collect();
     assert_eq!(worlds.len(), 40);
     for h in &worlds {
         let land = land_of(&compiled(&h.text, 3), 3, [0, 0], [48, 48], 1, &place);
         let probe = Probe::new(&land).unwrap();
-        for r in recipes_for(&land) {
+        for r in recipes_for(&land, Ground::CUBES)
+            .into_iter()
+            .chain(recipes_for(&land, SMOOTH))
+        {
             let g = r.draft(&r.start(), 5, &block, &prefabs).unwrap();
             assert_eq!(look(&g, 5, &probe, &place).spots.len(), probe.len());
             assert!(r.knobs.len() >= 4, "{} {:?}", r.name, r.knobs);

@@ -4,8 +4,10 @@
 //! example decides which blocks fill it and where its numbers start; the
 //! ranges are this tool's own and are said to be.
 
+use super::land::Model;
 use super::land::{Land, WATER};
 use super::measure::nearest;
+use super::search::Ground;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -35,6 +37,7 @@ pub struct Blocks {
     pub others: Vec<(Role, String)>,
     /// The layer under the ground and how thick it is.
     pub soil: Option<(String, i32)>,
+    /// What lies under that; empty for land that is only a surface.
     pub rock: String,
     pub water: Option<String>,
 }
@@ -61,6 +64,7 @@ struct Thing {
     block: String,
     tall: (i32, i32),
     crown: Option<(String, i32)>,
+    model: Option<Model>,
     on: Vec<String>,
     apart: f64,
     chance: f64,
@@ -332,6 +336,7 @@ impl Hints {
                     block: block.clone(),
                     tall: m.tall,
                     crown: m.crown.clone(),
+                    model: m.model,
                     on: on.into_keys().collect(),
                     apart: (each * chance.sqrt()).clamp(2.0, 128.0),
                     chance,
@@ -421,7 +426,9 @@ impl Numbers {
 
 /// The `.blockgen` text of `kind`, made of `blocks` and starting from
 /// `hints`.
-pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
+pub fn write(kind: &str, blocks: &Blocks, hints: &Hints, ground: Ground) -> String {
+    let units = format!("{}s", ground.unit);
+    let units = units.as_str();
     let mut n = Numbers(Vec::new());
     let q = |s: &str| Value::from(s).to_string();
     let Hints {
@@ -436,17 +443,17 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
     let middle = n.add(
         "land_height",
         around(middle.round(), room),
-        "blocks",
+        units,
         "How high the land lies between its rises and falls",
     );
     let rise = |n: &mut Numbers, by: f64, help: &str| {
-        n.add("relief", times((relief * by).max(1.0), 4.0), "blocks", help)
+        n.add("relief", times((relief * by).max(1.0), 4.0), units, help)
     };
     let wide = |n: &mut Numbers, by: f64, help: &str| {
         n.add(
             "width",
             times((width * by).max(8.0).round(), 4.0),
-            "blocks",
+            units,
             help,
         )
     };
@@ -663,8 +670,8 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
                 let step = n.add(
                     &format!("{}_steepness", word(name)),
                     [at.unwrap_or(2.0), 0.5, 8.0],
-                    "blocks",
-                    &format!("How much land must rise in two blocks to show {name}"),
+                    units,
+                    &format!("How much land must rise in two {units} to show {name}"),
                 );
                 let rise = |axis: &str| {
                     let side = |by: i32| {
@@ -688,7 +695,7 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
                 let line = n.add(
                     &format!("{}_top", word(name)),
                     around(at.unwrap_or(0.0).round(), (relief * 0.5).max(4.0)),
-                    "blocks",
+                    units,
                     &format!("Below this height the ground is {name}"),
                 );
                 format!("{{\"type\": \"horizontal\", \"top\": {line}, \"material\": {}}}", q(name))
@@ -697,7 +704,7 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
                 let line = n.add(
                     &format!("{}_line", word(name)),
                     around(at.unwrap_or(0.0).round(), (relief * 0.5).max(4.0)),
-                    "blocks",
+                    units,
                     &format!("From this height up the ground is {name}"),
                 );
                 format!("{{\"type\": \"horizontal\", \"bottom\": {line}, \"material\": {}}}", q(name))
@@ -706,7 +713,7 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
                 let wide = n.add(
                     &format!("{}_patch_width", word(name)),
                     [hints.patch.0, 8.0, 320.0],
-                    "blocks",
+                    units,
                     &format!("How wide patches of {name} are"),
                 );
                 let edge = n.add(
@@ -746,7 +753,7 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
             let level = n.add(
                 "sea_level",
                 around(sea.round(), 8.0),
-                "blocks",
+                units,
                 "Open ground below this height is under water",
             );
             format!(
@@ -766,7 +773,7 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
                 (t.apart / 3.0).max(1.0).floor(),
                 (t.apart * 3.0).ceil(),
             ],
-            "blocks",
+            units,
             &format!("How much room each {} gets", t.block),
         );
         let chance = n.add(
@@ -777,13 +784,20 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
         );
         let on: Vec<String> = t.on.iter().map(|b| q(b)).collect();
         let tall = format!("[{}, {}]", t.tall.0.max(1), t.tall.1.max(1));
-        let prop = match &t.crown {
-            Some((leaves, r)) => format!(
+        let prop = match (&t.model, &t.crown) {
+            (Some(m), _) => format!(
+                "{{\"type\": \"object\", \"name\": {}, \"scale\": [{}, {}], \"radius\": {}}}",
+                q(&t.block),
+                tidy(m.scale.0),
+                tidy(m.scale.1.max(m.scale.0)),
+                tidy(m.radius)
+            ),
+            (None, Some((leaves, r))) => format!(
                 "{{\"type\": \"tree\", \"trunk\": {}, \"leaves\": {}, \"height\": {tall}, \"radius\": {r}}}",
                 q(&t.block),
                 q(leaves)
             ),
-            None => format!(
+            (None, None) => format!(
                 "{{\"type\": \"column\", \"material\": {}, \"height\": {tall}}}",
                 q(&t.block)
             ),
@@ -799,10 +813,16 @@ pub fn write(kind: &str, blocks: &Blocks, hints: &Hints) -> String {
     } else {
         format!(",\n    \"props\": [\n{}]", props.join(",\n"))
     };
+    let solid = match blocks.rock.is_empty() {
+        true => surface,
+        false => format!(
+            "{{\"type\": \"queue\", \"queue\": [\n        {{\"type\": \"depth\", \"layers\": [\n          {}]}},\n        {}]}}",
+            layers.join(",\n          "),
+            q(&blocks.rock),
+        ),
+    };
     format!(
-        "{{\n  \"version\": 2,\n  \"parameters\": {{\n{}\n  }},\n  \"exports\": {{\n    \"land\": {land}\n  }},\n  \"climate\": {{\"temperature\": 0, \"moisture\": 0}},\n  \"biomes\": [{{\"name\": \"land\",\n    \"terrain\": {{\"type\": \"sum\", \"inputs\": [{{\"type\": \"import\", \"name\": \"land\"}},\n      {{\"type\": \"multiply\", \"inputs\": [-1, {{\"type\": \"y\"}}]}}]}},\n    \"materials\": {{\"type\": \"solidity\",\n      \"solid\": {{\"type\": \"queue\", \"queue\": [\n        {{\"type\": \"depth\", \"layers\": [\n          {}]}},\n        {}]}}{empty}}}{props}}}]\n}}\n",
+        "{{\n  \"version\": 2,\n  \"parameters\": {{\n{}\n  }},\n  \"exports\": {{\n    \"land\": {land}\n  }},\n  \"climate\": {{\"temperature\": 0, \"moisture\": 0}},\n  \"biomes\": [{{\"name\": \"land\",\n    \"terrain\": {{\"type\": \"sum\", \"inputs\": [{{\"type\": \"import\", \"name\": \"land\"}},\n      {{\"type\": \"multiply\", \"inputs\": [-1, {{\"type\": \"y\"}}]}}]}},\n    \"materials\": {{\"type\": \"solidity\",\n      \"solid\": {solid}{empty}}}{props}}}]\n}}\n",
         n.0.join(",\n"),
-        layers.join(",\n          "),
-        q(&blocks.rock),
     )
 }

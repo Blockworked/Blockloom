@@ -41,6 +41,8 @@ const BESIDE: f64 = 8.0;
 struct Building {
     key: String,
     site: Site,
+    /// The graph's height its pieces are counted from.
+    anchor: i64,
     /// Metres from the actor.
     at: [f64; 2],
     /// Metres over the actor, unless it stands on the ground.
@@ -379,7 +381,7 @@ pub(super) fn grow(
     for b in &buildings {
         let ground = || land.at(b.at[0], b.at[1]);
         let up = b.fixed.or(b.levelled).unwrap_or_else(ground);
-        maker.building(&b.key, &b.site, up)?;
+        maker.building(&b.key, &b.site, b.anchor, up)?;
     }
     for lake in &lakes {
         maker.lake(lake.level, lake.lo, lake.hi, lake.border > 0.2);
@@ -584,6 +586,7 @@ fn buildings(graph: &Graph, spec: &Worldgen, half: [f64; 2], report: &mut Report
         let at = spec.spot_of([plan.anchor[0] as f64, plan.anchor[2] as f64]);
         out.push(Building {
             key: format!("{:016x}", plan.id),
+            anchor: plan.anchor[1],
             at,
             fixed: (!site.grounded)
                 .then(|| (plan.anchor[1] as f64 - f64::from(spec.floor)) * metres),

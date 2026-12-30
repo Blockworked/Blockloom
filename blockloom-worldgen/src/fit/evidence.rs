@@ -4,7 +4,7 @@
 //! what it doesn't: `null` is a column nobody saw, and a missing `marks`
 //! means nobody looked for trees, not that there were none.
 
-use super::land::{Land, MAX_SIDE, Mark, Spot, WATER};
+use super::land::{Land, MAX_SIDE, Mark, Model, Spot, WATER};
 use super::view::View;
 use crate::source;
 use serde_json::{Value, json};
@@ -128,6 +128,10 @@ impl Evidence {
                             if let Some((block, far)) = &m.crown {
                                 v["crown"] = json!([block, far]);
                             }
+                            if let Some(m) = &m.model {
+                                v["scale"] = json!([neat(m.scale.0), neat(m.scale.1)]);
+                                v["radius"] = json!(neat(m.radius));
+                            }
                             format!("    {}: {v}", Value::from(name.as_str()))
                         })
                         .collect();
@@ -220,6 +224,16 @@ fn whole(v: &Value) -> Option<i32> {
 fn cell(v: &Value) -> Option<[i32; 3]> {
     let a = v.as_array().filter(|a| a.len() == 3)?;
     Some([whole(&a[0])?, whole(&a[1])?, whole(&a[2])?])
+}
+
+/// How big a mark's model is, when it is one.
+fn model(m: &Value) -> Option<Model> {
+    let size = |v: &Value| v.as_f64().map(|v| v.clamp(0.01, 100.0));
+    let (a, b) = (size(&m["scale"][0])?, size(&m["scale"][1])?);
+    Some(Model {
+        scale: (a.min(b), a.max(b)),
+        radius: m["radius"].as_f64().unwrap_or(0.5).clamp(0.0, 16.0),
+    })
 }
 
 fn read_land(doc: &Value) -> Result<Land, String> {
@@ -324,6 +338,7 @@ fn read_land(doc: &Value) -> Result<Land, String> {
                             let far = whole(&m["crown"][1]).unwrap_or(2).clamp(1, 12);
                             (b.to_string(), far)
                         }),
+                        model: model(m),
                     },
                 );
             }
@@ -547,14 +562,27 @@ mod tests {
                 water: (n % 3 == 2).then_some(12.0),
             })
             .collect();
-        let marks = BTreeMap::from([(
+        let mut marks = BTreeMap::from([(
             "wood".to_string(),
             Mark {
+                model: None,
                 at: vec![[-3, 9, 4], [5, 8, 6]],
                 tall: (4, 6),
                 crown: Some(("leaves".into(), 2)),
             },
         )]);
+        marks.insert(
+            "Pine".to_string(),
+            Mark {
+                at: vec![[0, 3, 2]],
+                tall: (1, 1),
+                crown: None,
+                model: Some(Model {
+                    scale: (0.8, 1.4),
+                    radius: 1.0,
+                }),
+            },
+        );
         Evidence {
             source: "world".into(),
             note: "my own \"old\" island".into(),

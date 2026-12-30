@@ -8,11 +8,11 @@ use super::land::{Land, WATER};
 use super::measure::{FINE, Part, Probe};
 use super::placing;
 use super::recipe::Recipe;
-use super::search::{Fit, Kinds, Place, Search, Sight, UNSEEN, land_of, unsettled};
+use super::search::{Fit, Ground, Kinds, Place, Search, Sight, UNSEEN, land_of, unsettled};
 use super::show::{self, Tile};
 use super::stock::{self, Hints};
 use super::view::{SKY, View, Watch};
-use super::want::{Found, Gait, Rule, Scope, Trip, Verdict, Want, judge};
+use super::want::{Finished, Gait, Rule, Scope, Verdict, Want, judge};
 use crate::graph::Graph;
 use crate::graph::prefab::{Prefab, Prefabs};
 use crate::{Matter, graph, source};
@@ -54,8 +54,15 @@ pub trait World: Sync {
     fn take(&self, wish: &Wish) -> Result<Evidence, String>;
     /// Compiles a finished graph the way the world itself will.
     fn compile(&self, text: &str, prefabs: &Prefabs) -> Result<Graph, String>;
-    /// Whether somebody on foot can make the trip.
-    fn walk(&self, graph: Graph, seed: i64, trip: &Trip) -> Found;
+    /// The land one seed of a finished graph ends up as, for rules to be
+    /// checked on.
+    fn finish<'a>(
+        &'a self,
+        text: &str,
+        graph: Graph,
+        seed: i64,
+        place: &'a Place<'a>,
+    ) -> Result<Box<dyn Finished + 'a>, String>;
 }
 
 /// The part of a world to look at, and how.
@@ -147,13 +154,15 @@ fn paint(world: &dyn World, water: Option<&str>) -> impl Fn(&str) -> [u8; 3] {
     }
 }
 
-fn legend(v: &Value) -> Result<Vec<(String, [u8; 3])>, String> {
+fn legend(v: &Value, cover: &str) -> Result<Vec<(String, [u8; 3])>, String> {
     list(v, "legend")
         .iter()
         .map(|e| {
             let name = word(e, "block");
             if name.is_empty() {
-                return Err("each colour of a legend names a block, water or sky".to_string());
+                return Err(format!(
+                    "each colour of a legend names a {cover}, water or sky"
+                ));
             }
             Ok((name.to_string(), colour(word(e, "color"))?))
         })
@@ -167,6 +176,8 @@ fn percent(v: f64) -> String {
 /// Keeps an example: `from` says where it comes from.
 pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, String> {
     let from = &args["from"];
+    let ground = world.kinds().ground;
+    let unit = ground.unit;
     let note = word(args, "note").to_string();
     let area = || -> Result<[[i32; 2]; 2], String> {
         Ok([
@@ -195,7 +206,7 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
     };
     let wide = |assumed: &mut Vec<String>| {
         assumed.push(format!(
-            "the picture is {} blocks wide, north up",
+            "the picture is {} {unit}s wide, north up",
             from["width"].as_i64().unwrap_or(256)
         ));
     };
@@ -208,7 +219,7 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
                 assumed.push(format!("black is height {a} and white is height {b}"));
             }
             _ => assumed.push(format!(
-                "white lies {relief} blocks over black; how high the land lies is unknown"
+                "white lies {relief} {unit}s over black; how high the land lies is unknown"
             )),
         }
         evidence::from_heights(&p, &frame, dark, light, relief)
@@ -267,7 +278,7 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
             let mut assumed = Vec::new();
             wide(&mut assumed);
             let (p, frame) = frame(word(from, "picture"))?;
-            let map = evidence::from_map(&p, &frame, &legend(from)?)?;
+            let map = evidence::from_map(&p, &frame, &legend(from, ground.cover)?)?;
             let land = match word(from, "heights") {
                 "" => map,
                 path => evidence::join(heights(path, &mut assumed)?, map)?,
@@ -286,7 +297,7 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
             }
             let v = View::from_picture(
                 &files.picture(word(from, "picture"))?,
-                &legend(from)?,
+                &legend(from, ground.cover)?,
                 across,
                 horizon / 100.0,
                 eye.clamp(0.1, 500.0),
@@ -295,7 +306,7 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
                 "view",
                 vec![
                     format!(
-                        "the view is {across} degrees across from {eye} blocks up, level at {horizon}% of the way down"
+                        "the view is {across} degrees across from {eye} {unit}s up, level at {horizon}% of the way down"
                     ),
                     "the picture's perspective is that of an ordinary lens".into(),
                     "how big anything in it is can't be told from one picture".into(),
@@ -307,7 +318,7 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
     };
     let text = evidence.write();
     let paint = paint(world, evidence.water.as_deref());
-    let mut lines = describe(&evidence);
+    let mut lines = describe(&evidence, ground);
     lines.push("It stays with the project under references and never ships with a game.".into());
     let tile = match &evidence.shown {
         Shown::Land(land) => show::map(land, 256, &paint),
@@ -321,7 +332,8 @@ pub fn capture(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Val
 }
 
 /// An example in a few lines.
-fn describe(e: &Evidence) -> Vec<String> {
+fn describe(e: &Evidence, words: Ground) -> Vec<String> {
+    let unit = words.unit;
     let mut lines = Vec::new();
     match &e.shown {
         Shown::View(v) => {
@@ -345,7 +357,7 @@ fn describe(e: &Evidence) -> Vec<String> {
                 .count();
             let known = seen as f64 / land.spots.len() as f64;
             lines.push(format!(
-                "{} by {} blocks{}.",
+                "{} by {} {unit}s{}.",
                 land.size[0] as i32 * land.scale,
                 land.size[1] as i32 * land.scale,
                 if known < 0.995 {
@@ -359,6 +371,9 @@ fn describe(e: &Evidence) -> Vec<String> {
                 heights.sort_by(f64::total_cmp);
                 let (lo, hi) = (heights[0], heights[heights.len() - 1]);
                 lines.push(match land.level {
+                    true if words.smooth => {
+                        format!("Ground from {lo:.0} to {hi:.0} {unit}s up.")
+                    }
                     true => format!("Ground from Y {lo:.0} to {hi:.0}."),
                     false => format!("Ground rises and falls by {:.0}.", hi - lo),
                 });
@@ -542,6 +557,7 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         }
         None => args.clone(),
     };
+    let kinds = world.kinds();
     let mut notes: Vec<String> = Vec::new();
     let mut examples = Vec::new();
     let listed = list(&ask, "examples");
@@ -568,7 +584,7 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
             notes.push(format!("{path} changed since that match was made"));
         }
         let mut evidence = Evidence::read(&text).map_err(|e| format!("{path}: {e}"))?;
-        rename(&mut evidence, &renames);
+        rename(&mut evidence, &renames, &kinds);
         examples.push(Example {
             path: path.to_string(),
             digest,
@@ -619,7 +635,6 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         return Err("give it an example to match or a rule to keep".into());
     }
 
-    let kinds = world.kinds();
     let within = world.within();
     let block = |name: &str| world.resolve(name);
     let start = word(&ask, "start");
@@ -716,7 +731,7 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
                 .into(),
         );
     }
-    fitted.extend(wants.iter().filter_map(Sight::wish));
+    fitted.extend(wants.iter().filter_map(|w| Sight::wish(w, kinds.ground)));
 
     let keep_names = words(&ask["keep"]);
     let recipes = match &base {
@@ -757,7 +772,7 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         .filter(|e| !e.is(Job::Check) && stamps_wanted)
         .filter_map(|e| Some((e.evidence.land()?, e.evidence.stamps.as_slice())))
         .collect();
-    let (mut rules, left) = placing::infer(&shown, &prefabs);
+    let (mut rules, left) = placing::infer(&shown, &prefabs, kinds.ground);
     for rule in &mut rules {
         // A village from other land knows nothing of how high this one is.
         let here = |e: &&Example| e.evidence.stamps.iter().any(|s| s.stamp == rule.stamp);
@@ -771,7 +786,6 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         .max_by_key(|(_, s)| s.len())
         .map(|(l, _)| l.size.map(|n| n as i32 * l.scale));
 
-    let walk = |graph: Graph, seed: i64, trip: &Trip| world.walk(graph, seed, trip);
     let finish = |fit: Fit| -> Result<Match, String> {
         let recipe = &recipes[fit.recipe];
         let mut text = recipe.write(&fit.at)?;
@@ -788,7 +802,10 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
             .map(|h| h.0);
         let verdicts = wants
             .iter()
-            .map(|w| judge(w, world.seed(), &make, &walk, &place))
+            .map(|w| {
+                let finish = |seed: i64| world.finish(&text, make(seed)?, seed, &place);
+                judge(w, world.seed(), &finish, &place)
+            })
             .collect();
         let counts = match size {
             Some(size) if !rules.is_empty() => {
@@ -876,7 +893,7 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         });
     }
     for (w, v) in wants.iter().zip(&best.verdicts) {
-        let rule = w.rule.say();
+        let rule = w.rule.say(kinds.ground);
         lines.push(match v {
             Verdict::Held(n) => format!("Kept on {n} of {n} seeds looked at: {rule}."),
             Verdict::Failed { seed, why } => format!(
@@ -922,7 +939,7 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         ));
     }
     for (n, r) in rules.iter().enumerate() {
-        lines.push(format!("Placed: {}.", r.say()));
+        lines.push(format!("Placed: {}.", r.say(kinds.ground)));
         if let Some(got) = best.counts.get(n) {
             let fits = (r.likely.0..=r.likely.1).contains(got);
             lines.push(format!(
@@ -1030,10 +1047,17 @@ fn record(text: &str) -> Result<Value, String> {
     Ok(doc)
 }
 
-fn rename(e: &mut Evidence, renames: &[(String, String)]) {
+/// Gives what an example shows the names this world has for it: the ones
+/// asked for, then its own spelling of the rest.
+fn rename(e: &mut Evidence, renames: &[(String, String)], kinds: &Kinds) {
     let to = |name: &mut String| {
         if let Some((_, new)) = renames.iter().find(|(old, _)| old == name) {
             *name = new.clone();
+        }
+        if name != WATER
+            && let Some(own) = kinds.called(name)
+        {
+            *name = own.to_string();
         }
     };
     if let Shown::Land(land) = &mut e.shown {
@@ -1135,7 +1159,7 @@ fn stocked(
     if !stock::KINDS.iter().any(|(k, _)| kind(k)) {
         return Err(format!("no kind of land called {start}"));
     }
-    let known = |name: &str| kinds.of.iter().any(|k| k.0 == name);
+    let known = |name: &str| kinds.called(name).is_some();
     let lands: Vec<&Example> = examples
         .iter()
         .filter(|e| e.is(Job::Fit) && e.evidence.land().is_some())
@@ -1158,8 +1182,8 @@ fn stocked(
         ..Land::default()
     };
     let solid = |name: &str, or: usize| -> Result<String, String> {
-        if known(name) {
-            return Ok(name.to_string());
+        if let Some(own) = kinds.called(name) {
+            return Ok(own.to_string());
         }
         let solids = kinds
             .of
@@ -1170,7 +1194,7 @@ fn stocked(
             .nth(or)
             .or_else(|| solids.clone().next())
             .map(|k| k.0.clone())
-            .ok_or_else(|| "this world has no solid block to make land of".to_string())
+            .ok_or_else(|| format!("this world has no {} to make land of", kinds.ground.cover))
     };
     let mut blocks = Vec::new();
     if let Some(e) = covered {
@@ -1215,7 +1239,13 @@ fn stocked(
             water: None,
         });
     }
+    // Land that is only a surface shows nothing under it.
+    let deep = !kinds.ground.smooth;
     for b in &mut blocks {
+        if !deep {
+            (b.soil, b.rock) = (None, String::new());
+            continue;
+        }
         if !known(&b.rock) {
             b.rock = solid("stone", 0)?;
         }
@@ -1234,7 +1264,9 @@ fn stocked(
         {
             if !known(name) {
                 return Err(format!(
-                    "the example shows {name}, which this world has no block for: name a stand-in under blocks"
+                    "the example shows {name}, which this world has no {} for: name a stand-in under {}",
+                    kinds.ground.cover,
+                    if deep { "blocks" } else { "names" }
                 ));
             }
         }
@@ -1245,7 +1277,7 @@ fn stocked(
             if n > 0 && *k != "hills" && start != *k {
                 continue;
             }
-            let text = stock::write(k, b, &hints);
+            let text = stock::write(k, b, &hints, kinds.ground);
             let mut recipe = Recipe::stock(k, text, place.block)?;
             for name in keep {
                 recipe.knobs.retain(|knob| knob.name != *name);

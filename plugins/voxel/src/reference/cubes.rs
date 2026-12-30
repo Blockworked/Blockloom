@@ -10,8 +10,8 @@ use crate::walk::Profile;
 use blockloom_worldgen::fit::ask::{Wish, World};
 use blockloom_worldgen::fit::evidence::Evidence;
 use blockloom_worldgen::fit::land::WATER;
-use blockloom_worldgen::fit::search::Kinds;
-use blockloom_worldgen::fit::want::{Found, Miss, Trip, dead_end};
+use blockloom_worldgen::fit::search::{Ground, Kinds, Place};
+use blockloom_worldgen::fit::want::{Cells, Finished, Found, Miss, Trip, dead_end};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -40,8 +40,8 @@ impl World for Cubes<'_> {
         let (registry, palette) = (&self.world.registry, &self.world.palette);
         let top = registry.ids().into_iter().max().unwrap_or(0) as usize;
         let count = top.max(usize::from(palette.len())) + 1;
-        Kinds {
-            of: (0..count)
+        Kinds::cubes(
+            (0..count)
                 .map(|id| {
                     let id = id as Block;
                     let def = registry.get(id);
@@ -53,7 +53,7 @@ impl World for Cubes<'_> {
                     (name, water || def.is_some_and(|d| d.fluid.is_some()))
                 })
                 .collect(),
-        }
+        )
     }
 
     fn colours(&self) -> BTreeMap<String, [u8; 3]> {
@@ -87,21 +87,32 @@ impl World for Cubes<'_> {
         self.world.compile_graph(text, self.world.seed, prefabs)
     }
 
-    fn walk(&self, graph: Graph, seed: i64, trip: &Trip) -> Found {
-        walk(self.blank, graph, seed, trip)
+    fn finish<'a>(
+        &'a self,
+        _: &str,
+        graph: Graph,
+        seed: i64,
+        place: &'a Place<'a>,
+    ) -> Result<Box<dyn Finished + 'a>, String> {
+        Ok(Box::new(Cells {
+            graph: Arc::new(graph),
+            seed,
+            place,
+            walk: Box::new(|graph, seed, trip| walk(self.blank, Arc::clone(graph), seed, trip)),
+        }))
     }
 }
 
 /// Walks `trip` over the cells `graph` makes, props and structures too.
 pub fn walk(
     blank: &(dyn Fn() -> Result<Grid, String> + Sync),
-    graph: Graph,
+    graph: Arc<Graph>,
     seed: i64,
     trip: &Trip,
 ) -> Found {
     let mut grid = blank().map_err(Miss::Untold)?;
     grid.stream("graph", seed);
-    grid.set_graph(Arc::new(graph));
+    grid.set_graph(graph);
     let profile = &Profile {
         height: trip.gait.height,
         step: trip.gait.step,
@@ -139,5 +150,8 @@ pub fn walk(
     if way.expanded >= ROUTE_BUDGET {
         return Err(Miss::Untold("the way was too long to search".into()));
     }
-    Err(dead_end(way.path.last().copied().unwrap_or(a)))
+    Err(dead_end(
+        way.path.last().copied().unwrap_or(a),
+        Ground::CUBES,
+    ))
 }

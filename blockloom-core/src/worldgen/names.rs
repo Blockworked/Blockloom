@@ -106,6 +106,11 @@ pub fn adopt(spec: &mut TerrainSpec, text: &str) -> Vec<String> {
     let mut materials = Vec::new();
     let mut objects = Vec::new();
     named(&source.value, "", &mut materials, &mut objects);
+    admit(spec, materials, objects)
+}
+
+/// [`adopt`] from the names themselves.
+pub fn admit(spec: &mut TerrainSpec, materials: Vec<String>, objects: Vec<String>) -> Vec<String> {
     let mut added = Vec::new();
     // A Terrain nobody has touched yet carries one stock layer: it makes
     // room when the graph never asks for it.

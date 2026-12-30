@@ -208,15 +208,12 @@ impl Graph {
         })
     }
 
-    /// The land at one point, as [`Graph::field`] would find it far from
-    /// where biomes meet.
+    /// The land at one point on its own. Where biomes meet they are blended
+    /// from the few samples a cube world takes, as smoothing the map of them
+    /// for each lone point would cost hundreds.
     pub fn land_at(&self, x: f64, z: f64, reading: &Reading) -> Option<Spot> {
-        let frame = Frame {
-            origin: [x, z],
-            step: [1.0; 2],
-            size: [1; 2],
-        };
-        self.field(&frame, reading)[0]
+        let whole = |v: f64| v.round() as i32;
+        self.spot([x, z], &self.plan(whole(x), whole(z)), reading)
     }
 
     fn spot(&self, [x, z]: [f64; 2], plan: &Plan, reading: &Reading) -> Option<Spot> {

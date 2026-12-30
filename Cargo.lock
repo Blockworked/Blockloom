@@ -2870,6 +2870,7 @@ dependencies = [
  "blockloom-plugin-host",
  "blockloom-protocol",
  "blockloom-script-host",
+ "blockloom-worldgen",
  "blockstitch-core",
  "dirs 7.0.0",
  "dunce",
