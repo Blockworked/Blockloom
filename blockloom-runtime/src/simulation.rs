@@ -7,6 +7,7 @@
 //! system now sits in a `SimStep`, the steps are chained in the old order, and
 //! presentation systems order themselves against the steps they used to sit
 //! between (`add_presentation` in lib.rs), so the order is unchanged.
+mod dimensions;
 use crate::engine::InsertEngine;
 
 use crate::engine::{Dimension, Engine, PendingEffects};
@@ -116,6 +117,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         .in_fixed_schedule(),
     );
     crate::doorways3::install(app);
+    dimensions::install(app);
     app.configure_sets(
         FixedUpdate,
         (
@@ -498,6 +500,7 @@ pub(crate) fn headless_server(
 #[cfg(test)]
 mod tests {
     mod cloth_backend;
+    mod dimensions;
     mod doorways;
     mod doorways3;
     mod grab;

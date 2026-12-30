@@ -338,6 +338,11 @@ fn repeated_transfers_keep_the_owner_and_report_tail_latency() {
 struct Interval {
     start: Option<Instant>,
     sample: Option<f64>,
+    boundaries: [f64; 5],
+}
+
+fn mark<const SLOT: usize>(mut interval: ResMut<Interval>) {
+    interval.boundaries[SLOT] = interval.start.unwrap().elapsed().as_secs_f64() * 1e6;
 }
 
 fn start_step(mut interval: ResMut<Interval>) {
@@ -352,6 +357,7 @@ fn end_step(mut interval: ResMut<Interval>) {
 #[test]
 #[ignore = "measure per-step latency on both builds with the same native driver"]
 fn compare_ordinary_and_legacy_contact_latency() {
+    let phases = std::env::var("BLOCKLOOM_PHASE_COST").as_deref() == Ok("1");
     for count in [0, 1024] {
         let mut scenes = [false, true].map(|linked| {
             let mut p = split_floor();
@@ -380,8 +386,32 @@ fn compare_ordinary_and_legacy_contact_latency() {
                     end_step.after(rp::PhysicsSet::Writeback),
                 ),
             );
+            if phases {
+                app.add_systems(
+                    FixedUpdate,
+                    (
+                        mark::<0>
+                            .after(crate::doorways3::sync)
+                            .before(rp::PhysicsSet::SyncBackend),
+                        mark::<1>
+                            .after(rp::PhysicsSet::SyncBackend)
+                            .before(crate::doorways3::solve),
+                        mark::<2>
+                            .after(crate::doorways3::solve)
+                            .before(rp::PhysicsSet::StepSimulation),
+                        mark::<3>
+                            .after(rp::PhysicsSet::StepSimulation)
+                            .before(rp::PhysicsSet::Writeback),
+                        mark::<4>.after(rp::PhysicsSet::Writeback).before(end_step),
+                    ),
+                );
+            }
             app
         });
+        let mut segments = [
+            [const { Vec::<f64>::new() }; 6],
+            [const { Vec::<f64>::new() }; 6],
+        ];
         let mut whole = [Vec::with_capacity(1024), Vec::with_capacity(1024)];
         let mut samples = [Vec::with_capacity(1024), Vec::with_capacity(1024)];
         for tick in 0..1088 {
@@ -400,6 +430,16 @@ fn compare_ordinary_and_legacy_contact_latency() {
                 if tick >= 64 {
                     samples[lane].push(cost);
                     whole[lane].push(full);
+                    if phases {
+                        let mut last = 0.;
+                        let marks = app.world().resource::<Interval>().boundaries;
+                        for (time, values) in
+                            marks.into_iter().chain([cost]).zip(&mut segments[lane])
+                        {
+                            values.push(time - last);
+                            last = time;
+                        }
+                    }
                 }
             }
         }
@@ -414,6 +454,16 @@ fn compare_ordinary_and_legacy_contact_latency() {
                     .sleeping
             );
             let label = ["ordinary", "legacy"][lane];
+            if phases {
+                let names = ["prepare", "sync", "rows", "solve", "write", "tail"];
+                for (kind, values) in names.into_iter().zip(&mut segments[lane]) {
+                    values.sort_by(f64::total_cmp);
+                    eprintln!(
+                        "{label}, {count} boxes, {kind} us {:.3}/{:.3}/{:.3}",
+                        values[511], values[972], values[1013]
+                    );
+                }
+            }
             for (kind, values) in [
                 ("physics steps", &mut samples[lane]),
                 ("whole ticks", &mut whole[lane]),

@@ -2,6 +2,78 @@
 use super::*;
 use bevy_rapier3d::rapier::geometry::Collider;
 
+// Both the unconstrained path and the result of this trial can cause a new contact.
+struct Paths {
+    legs: [NonlinearRigidMotion; 2],
+    centre: Vec3,
+    half: Vec3,
+}
+impl Paths {
+    fn new(
+        legs: [NonlinearRigidMotion; 2],
+        collider: &Collider,
+        moving: Option<(&moving::SweptFrame, usize)>,
+    ) -> Self {
+        let first = legs[0];
+        debug_assert_eq!(first.start, legs[1].start);
+        debug_assert_eq!(first.local_center, legs[1].local_center);
+        let (centre, half, arm) = if let Some((frame, k)) = moving {
+            let radii = legs.each_ref().map(|path| frame.reach(k, path, collider));
+            (
+                first.start * first.local_center,
+                Vec3::splat(radii[0].max(radii[1])),
+                first.local_center.length(),
+            )
+        } else {
+            let shape = collider.shape();
+            let bounds = shape.compute_aabb(&first.start);
+            let local = shape.compute_local_aabb();
+            let arm =
+                (local.center() - first.local_center).length() + local.half_extents().length();
+            // No point moves farther from its starting offset than its arc or diameter.
+            let travel = legs
+                .each_ref()
+                .map(|p| p.linvel.abs() + Vec3::splat(arm * p.angvel.length().min(2.)));
+            (
+                bounds.center(),
+                bounds.half_extents()
+                    + travel[0].max(travel[1])
+                    + Vec3::splat(collider.contact_skin()),
+                arm,
+            )
+        };
+        let roundoff = 16. * f32::EPSILON * (centre.abs().max_element() + arm + half.max_element());
+        let half = if centre.is_finite()
+            && half.is_finite()
+            && roundoff.is_finite()
+            && legs
+                .iter()
+                .all(|p| p.angvel.is_finite() && p.linvel.is_finite())
+        {
+            half + Vec3::splat(CONTACT_TOLERANCE + roundoff)
+        } else {
+            Vec3::splat(f32::INFINITY)
+        };
+        Self { legs, centre, half }
+    }
+
+    fn separated(&self, other: &Self) -> bool {
+        (self.centre - other.centre)
+            .abs()
+            .cmpgt(self.half + other.half)
+            .any()
+    }
+}
+
+struct Participant<'a> {
+    side: usize,
+    body: RigidBodyHandle,
+    handle: bevy_rapier3d::rapier::geometry::ColliderHandle,
+    collider: &'a Collider,
+    local: Paths,
+    lifted: Paths,
+}
+
 // Bound both the original trajectory and motion acquired in the tentative solve.
 // A TOI only cuts time. The next pass must find a clipped manifold to apply a row.
 pub(super) fn contacts(
@@ -90,29 +162,39 @@ pub(super) fn contacts(
                     }
                 }
             }
-            all.push((k, h, handle, c, paths, across));
+            all.push(Participant {
+                side: k,
+                body: h,
+                handle,
+                collider: c,
+                local: Paths::new(paths, c, None),
+                lifted: Paths::new(across, c, frame.as_ref().map(|f| (f, k))),
+            });
         }
     }
-    for (i, &(a, ha, ia, ca, local_a, across_a)) in all.iter().enumerate() {
-        for &(b, hb, ib, cb, local_b, across_b) in &all[i + 1..] {
-            if ha == hb
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            let same = a.side == b.side;
+            let (ma, mb) = if same {
+                (&a.local, &b.local)
+            } else {
+                (&a.lifted, &b.lifted)
+            };
+            let (ca, cb) = (a.collider, b.collider);
+            if ma.separated(mb)
+                || a.body == b.body
                 || !ca.collision_groups().test(cb.collision_groups())
                 || !ca.solver_groups().test(cb.solver_groups())
             {
                 continue;
             }
-            let first = usize::from(a == b && resolved(ia, ib));
-            let (ma, mb) = if a == b {
-                (local_a, local_b)
-            } else {
-                (across_a, across_b)
-            };
-            for (left, right) in ma.into_iter().zip(mb).skip(first) {
-                if a == b {
-                    cut(&left, ca, &right, cb, dt, events, |t, _| t)?;
+            let first = usize::from(same && resolved(a.handle, b.handle));
+            for (left, right) in ma.legs.iter().zip(&mb.legs).skip(first) {
+                if same {
+                    cut(left, ca, right, cb, dt, events, |t, _| t)?;
                 } else {
-                    debug_assert_eq!((a, b), (0, 1));
-                    through(link, frame.as_ref(), (left, ca), (right, cb), dt, events)?;
+                    debug_assert_eq!((a.side, b.side), (0, 1));
+                    through(link, frame.as_ref(), (*left, ca), (*right, cb), dt, events)?;
                 }
             }
         }
@@ -264,4 +346,156 @@ pub(super) fn cut(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_rapier3d::rapier::prelude::ColliderBuilder;
+
+    #[test]
+    fn the_contact_envelope_covers_the_free_and_solved_orbits() {
+        for shape in [
+            ColliderBuilder::ball(0.2),
+            ColliderBuilder::cuboid(0.4, 0.15, 0.1),
+            ColliderBuilder::capsule_y(0.3, 0.07),
+        ] {
+            let body = shape.contact_skin(0.025).build();
+            for x in [0., 20., -1580.] {
+                for angle in [0., 0.05, 0.9, std::f32::consts::PI] {
+                    let origin = Pose::from_parts(
+                        Vec3::new(x, -3., 0.2),
+                        Quat::from_euler(EulerRot::XYZ, 0.8, -0.2, 0.25),
+                    );
+                    let centre = Vec3::new(-0.5, 2., 1.);
+                    let free = NonlinearRigidMotion::new(origin, centre, Vec3::X, Vec3::Z * angle);
+                    let solved = NonlinearRigidMotion::new(
+                        origin,
+                        centre,
+                        Vec3::Y * (-2.),
+                        Vec3::X * (-angle),
+                    );
+                    let sweep = Paths::new([free, solved], &body, None);
+                    for path in [free, solved] {
+                        for tick in 0..=64 {
+                            let pose = path.position_at_time(tick as f32 / 64.);
+                            let bounds = body.shape().compute_aabb(&pose);
+                            let reach = (bounds.center() - sweep.centre).abs()
+                                + bounds.half_extents()
+                                + Vec3::splat(body.contact_skin());
+                            assert!(
+                                reach.cmple(sweep.half).all(),
+                                "{x} {angle} {tick}: {reach} vs {}",
+                                sweep.half
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn moving_orbits_stay_in_bounds_through_both_reversals() {
+        use blockloom_core::tilemap::RoomFace;
+        let a = RoomBounds {
+            min: [-5.; 3],
+            max: [5.; 3],
+        };
+        let b = RoomBounds {
+            min: [17., -3., 3.],
+            max: [27., 7., 13.],
+        };
+        let rest = Doorway3::new(
+            a,
+            b,
+            &RoomDoorway3 {
+                face: RoomFace::Right,
+                to_face: RoomFace::Back,
+                size: [3.; 2],
+                ..default()
+            },
+        )
+        .unwrap();
+        let motion = PortalMotion {
+            period: 1.,
+            velocity: [-0.5, 0.8, -1.],
+            to_velocity: [2., -1., 0.6],
+            angular_velocity: [-48., 90., 2.],
+            to_angular_velocity: [40., -60., -120.],
+        };
+        let link = Link {
+            rooms: [a, b],
+            door: rest,
+            rest,
+            continuous: true,
+            motion: Some(motion),
+        };
+        let c = ColliderBuilder::cuboid(0.24, 0.1, 0.35)
+            .contact_skin(0.022)
+            .build();
+        let dt = 1. / 30.;
+        for t in [0., 0.116, 0.24, 0.37, 0.5, 0.743, 0.99] {
+            let pair = link.at(t);
+            let frame = moving::SweptFrame::new(pair, t, dt).unwrap();
+            let centre = Vec3::from_array(pair.door.openings[0].centre.to_array());
+            for side in [Side::A, Side::B] {
+                let k = side as usize;
+                let lip = Vec3::from_array(pair.door.openings[k].centre.to_array());
+                let physical = NonlinearRigidMotion::new(
+                    Pose::from_parts(lip + Vec3::new(-0.07, 1., 1.5), Quat::from_rotation_y(0.72)),
+                    Vec3::new(0.2, -0.5, 0.8),
+                    Vec3::new(-0.3, 0.04, 0.),
+                    Vec3::Z * 0.65,
+                );
+                let leg = lift(pair, k, physical);
+                let sweep = Paths::new([leg; 2], &c, Some((&frame, k)));
+                let basis = if k == 0 {
+                    Quat::IDENTITY
+                } else {
+                    as_pose(pair.door.map(side)).rotation
+                };
+                for step in 0..=64 {
+                    let u = step as f32 / 64.;
+                    let sample = link.at(t + f64::from(u * dt));
+                    let here = Vec3::from_array(sample.door.openings[k].centre.to_array());
+                    let ds = motion.segment(t + f64::from(u * dt)).displacement
+                        - motion.segment(t).displacement;
+                    let axis = Vec3::from_array(motion.angular(side).to_array());
+                    let rotation = basis * Quat::from_scaled_axis(-axis * ds as f32);
+                    let actual = physical.position_at_time(u);
+                    let held = Pose::from_parts(
+                        centre + rotation * (actual.translation - here),
+                        rotation * actual.rotation,
+                    );
+                    let bounds = c.shape().compute_aabb(&held);
+                    let reach = (bounds.center() - sweep.centre).abs()
+                        + bounds.half_extents()
+                        + Vec3::splat(c.contact_skin());
+                    assert!(
+                        reach.cmple(sweep.half).all(),
+                        "{t} {k} {step}: {reach} vs {}",
+                        sweep.half
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_separate_paths_can_skip_the_exact_cast() {
+        let c = ColliderBuilder::ball(0.05).contact_skin(0.01).build();
+        let motion = |x: f32, v: f32| {
+            NonlinearRigidMotion::new(
+                Pose::from_translation(Vec3::X * x),
+                Vec3::ZERO,
+                Vec3::X * v,
+                Vec3::ZERO,
+            )
+        };
+        let probe = Paths::new([motion(0., 0.), motion(0., 1.)], &c, None);
+        let obstacle = |x| Paths::new([motion(x, 0.); 2], &c, None);
+        assert!(!probe.separated(&obstacle(1.12)));
+        assert!(probe.separated(&obstacle(1.13)));
+    }
 }
