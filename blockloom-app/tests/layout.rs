@@ -54,6 +54,50 @@ fn refuse(backend: &Backend, preview: &Value) {
     assert!(backend.dispatch("layout_apply", approve(preview)).is_err());
 }
 
+fn cancel_during_preview(backend: &Backend, dir: &Path) {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let task = backend.clone();
+    let running = std::thread::spawn(move || {
+        task.dispatch(
+            "layout_preview",
+            json!({
+                "name":"Garden", "expectedProject":"", "expectedRevision":0,
+                "requestId":"active", "spec":blockloom_core::layout::Spec::district()
+            }),
+        )
+    });
+    let acknowledgement = loop {
+        let sent = Instant::now();
+        if run(backend, "layout_cancel", json!({"requestId":"active"})) == true {
+            break sent.elapsed();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "No cancellable preview"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    // Whether the reply raced ahead or cancellation won, no approval survives.
+    match running.join().unwrap() {
+        Ok(v) if v["token"].is_string() => refuse(backend, &v),
+        Ok(v) => {
+            assert_eq!(v["issue"]["status"], "unknown", "{v}");
+            assert!(v["token"].is_null());
+        }
+        Err(e) => assert!(e.contains("expired"), "{e}"),
+    }
+    eprintln!(
+        "Cancel acknowledged in {acknowledgement:?}, worker joined after {:?}",
+        start.elapsed()
+    );
+    assert!(!dir.exists());
+    assert_eq!(
+        run(backend, "layout_cancel", json!({"requestId":"active"})),
+        false
+    );
+}
+
 fn create(backend: &Backend, dir: &Path) -> Value {
     let status = shell::run(backend, "layout-status", false);
     assert_eq!(status["ok"], true, "{status}");
@@ -524,6 +568,7 @@ fn reviewed_layouts_keep_the_source_and_admit_only_verified_copies() {
     }
     let backend = Backend::start(AppHandle::new(|_| {}));
     let dir = project::default_projects_dir().join("Garden");
+    cancel_during_preview(&backend, &dir);
     let accepted = create(&backend, &dir);
     interrupted_history(&backend, &dir, &accepted);
     stale_requests(&backend, &dir, &accepted);
