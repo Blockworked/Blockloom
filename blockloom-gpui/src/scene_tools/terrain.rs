@@ -359,6 +359,7 @@ mod tests {
                 billboard_distance: 125.,
                 cull_distance: 250.,
                 density_map: "grove".into(),
+                placed: String::new(),
                 seed: 12
             }
         );

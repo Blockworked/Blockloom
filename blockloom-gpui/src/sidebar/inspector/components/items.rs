@@ -6,6 +6,7 @@ use super::super::{Inspector, Kit};
 use super::{Detail, Spec};
 use crate::{frame, workspace::tool_with_id};
 use blockloom_core::corridor::kernel::{Attachment, Join, Knot, Lane, Strip, Surface};
+use blockloom_core::worldgen::Kept;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -113,6 +114,14 @@ pub(super) const LISTS: &[List] = &[
         one: "Join",
         spec: |_, _| Spec::of::<Join>("item"),
         add: Add::Last(|_, _| json!(Join::default())),
+    },
+    List {
+        tag: "Worldgen",
+        path: "/worldgen/kept",
+        title: "Kept land",
+        one: "Kept land",
+        spec: |_, _| Spec::of::<Kept>("item"),
+        add: Add::Last(|_, _| json!(Kept::default())),
     },
 ];
 

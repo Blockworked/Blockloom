@@ -111,13 +111,14 @@ pub fn start_game(
     Ok(())
 }
 
-/// Serves the mounted game files to the asset server. Registered ahead of
+/// Serves the mounted game files, and those a run makes, to the asset server. Registered ahead of
 /// the asset plugin, which builds its sources then.
 pub(crate) fn register_game_files(app: &mut bevy::prelude::App) {
     app.register_asset_source(
         AssetSourceId::Default,
         AssetSourceBuilder::new(|| Box::new(GameFiles::default())),
     );
+    crate::worldgen::add_source(app);
 }
 
 /// Mounts the game files and script modules the page unpacked, here or in
