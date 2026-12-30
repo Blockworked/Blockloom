@@ -1,0 +1,85 @@
+{
+  "version": 2,
+  "parameters": {
+    "land_height": {"value": 22, "min": 12, "max": 48, "unit": "metres", "help": "How high the land lies between its rises and falls"},
+    "relief": {"value": 24, "min": 4, "max": 60, "unit": "metres", "help": "How far hills rise and hollows fall from that"},
+    "width": {"value": 120, "min": 50, "max": 260, "unit": "metres", "help": "How far it is from one hill to the next"},
+    "crests": {"value": 1, "min": 0, "max": 1, "help": "How far round hills give way to sharp fells with hollows between"},
+    "ruggedness": {"value": 0.306, "min": 0.15, "max": 0.7, "help": "How much of a hill's shape its small bumps have"},
+    "lake_level": {"value": 15, "min": 6, "max": 30, "unit": "metres", "help": "Open ground below this height is under water"},
+    "beach": {"value": 1.5, "min": 0.5, "max": 5, "unit": "metres", "help": "How far over the water the sand reaches"},
+    "rock_steepness": {"value": 1.6, "min": 0.6, "max": 3.5, "unit": "metres", "help": "How much the ground rises in two metres where it is bare rock"},
+    "wood_width": {"value": 123, "min": 30, "max": 240, "unit": "metres", "help": "How wide the pinewoods are"},
+    "wood_rarity": {"value": 0.05, "min": -0.5, "max": 0.5, "help": "Higher leaves fewer pinewoods"}
+  },
+  "climate": {"temperature": 0, "moisture": 0},
+  "exports": {
+    "hills": {"type": "sum", "inputs": [
+      {"parameter": "land_height"},
+      {"type": "multiply", "inputs": [
+        {"parameter": "relief"},
+        {"type": "mix", "inputs": [
+          {"type": "noise2d", "scale": {"parameter": "width"}, "octaves": 5, "persistence": {"parameter": "ruggedness"}, "seed": "hills"},
+          {"type": "sum", "inputs": [
+            0.45,
+            {"type": "multiply", "inputs": [-1.8, {"type": "abs", "input":
+              {"type": "noise2d", "scale": {"parameter": "width"}, "octaves": 5, "persistence": {"parameter": "ruggedness"}, "seed": "crests"}}]},
+            {"type": "multiply", "inputs": [0.9, {"type": "noise2d", "scale": {"parameter": "width"}, "octaves": 2, "seed": "heights"}]}]},
+          {"parameter": "crests"}]}]}]},
+    "greens": {"type": "max", "inputs": [
+      {"type": "corridor", "points": [[-118, 0, 92], [-94, 0, 78]], "width": 26, "fade": 34, "returns": "weight"},
+      {"type": "corridor", "points": [[94, 0, -84], [118, 0, -96]], "width": 26, "fade": 34, "returns": "weight"}]},
+    "land": {"type": "mix", "inputs": [
+      {"type": "import", "name": "hills"},
+      {"type": "sum", "inputs": [
+        {"parameter": "lake_level"},
+        7,
+        {"type": "multiply", "inputs": [1.6, {"type": "noise2d", "scale": 70, "octaves": 2, "seed": "greens"}]}]},
+      {"type": "import", "name": "greens"}]},
+    "woods": {"type": "sum", "inputs": [
+      {"type": "noise2d", "scale": {"parameter": "wood_width"}, "octaves": 3, "seed": "woods"},
+      {"type": "multiply", "inputs": [-1, {"type": "import", "name": "greens"}]},
+      {"type": "multiply", "inputs": [-1, {"parameter": "wood_rarity"}]}]}
+  },
+  "biomes": [{
+    "name": "valley",
+    "terrain": {"type": "sum", "inputs": [{"type": "import", "name": "land"}, {"type": "multiply", "inputs": [-1, {"type": "y"}]}]},
+    "materials": {"type": "solidity",
+      "solid": {"type": "queue", "queue": [
+        {"type": "range",
+          "density": {"type": "sum", "inputs": [{"type": "y"}, {"type": "multiply", "inputs": [-1, {"parameter": "lake_level"}]}, {"type": "multiply", "inputs": [-1, {"parameter": "beach"}]}]},
+          "ranges": [{"to": 0, "material": "sand"}]},
+        {"type": "range",
+          "density": {"type": "max", "inputs": [
+            {"type": "abs", "input": {"type": "sum", "inputs": [
+              {"type": "offset", "offset": [1, 0, 0], "input": {"type": "import", "name": "land"}},
+              {"type": "multiply", "inputs": [-1, {"type": "offset", "offset": [-1, 0, 0], "input": {"type": "import", "name": "land"}}]}]}},
+            {"type": "abs", "input": {"type": "sum", "inputs": [
+              {"type": "offset", "offset": [0, 0, 1], "input": {"type": "import", "name": "land"}},
+              {"type": "multiply", "inputs": [-1, {"type": "offset", "offset": [0, 0, -1], "input": {"type": "import", "name": "land"}}]}]}}]},
+          "ranges": [{"from": {"parameter": "rock_steepness"}, "material": "rock"}]},
+        {"type": "range", "density": {"type": "import", "name": "woods"}, "ranges": [{"from": 0, "material": "moss"}]},
+        "grass"]},
+      "empty": {"type": "horizontal", "top": {"parameter": "lake_level"}, "material": "water"}},
+    "props": [
+      {"id": "pines", "positions": {"type": "triangular", "spacing": 6, "jitter": 0.8, "seed": "pines"}, "on": ["moss"], "chance": 0.75,
+        "prop": {"type": "object", "name": "Pine", "scale": [0.8, 1.7], "radius": 1.2}},
+      {"id": "oaks", "positions": {"type": "triangular", "spacing": 17, "jitter": 0.9, "seed": "oaks"}, "on": ["grass"], "chance": 0.45,
+        "prop": {"type": "object", "name": "Oak", "scale": [0.9, 1.6], "radius": 1.6}},
+      {"id": "bushes", "positions": {"type": "triangular", "spacing": 9, "jitter": 0.9, "seed": "bushes"}, "on": ["grass", "moss"], "chance": 0.3,
+        "prop": {"type": "object", "name": "Bush", "scale": [0.7, 1.4], "radius": 0.8}},
+      {"id": "boulders", "positions": {"type": "triangular", "spacing": 11, "jitter": 0.9, "seed": "boulders"}, "on": ["rock", "sand", "grass"], "chance": 0.12,
+        "prop": {"type": "object", "name": "Boulder", "scale": [0.6, 1.9], "radius": 1}}]
+  }],
+  "structures": [
+    {"name": "inn", "points": [[108, -99]], "floor": [8, 60], "bed": 6, "priority": 2,
+      "pieces": [{"type": "prefab", "file": "assets/prefabs/Inn.blockprefab"}]},
+    {"name": "cottages", "points": [[-124, 80], [-108, 99], [-92, 92], [122, -78]], "floor": [8, 60], "bed": 5, "rotate": true, "seed": "cottages", "priority": 1,
+      "pieces": [{"type": "prefab", "file": "assets/prefabs/Cottage.blockprefab"}]},
+    {"name": "farms", "spacing": 96, "chance": 0.5, "floor": [18, 48], "bed": 5, "rotate": true, "seed": "farms",
+      "pieces": [{"type": "prefab", "file": "assets/prefabs/Cottage.blockprefab"}]}
+  ],
+  "routes": [
+    {"id": "road", "kind": "Road", "through": [[-104, 84], [102, -88]], "steep": 0.14}
+  ]
+}

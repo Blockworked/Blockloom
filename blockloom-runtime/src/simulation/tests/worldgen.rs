@@ -129,6 +129,59 @@ fn a_run_gets_a_world_of_its_own_and_gives_it_back() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A way that grew, as spots half a metre apart from its start to its end.
+fn spots(dir: &Path, engine: &Engine, name: &str) -> Vec<Vec3> {
+    let mut actors = engine.project.actors.iter();
+    let road = actors.find(|a| a.name == name).expect("the way grew");
+    let corridor = road.components.corridor().unwrap();
+    let track = shelf::track(dir, corridor, shelf::From::Shipped).unwrap();
+    let on = measure::stood(&track, &road.placement());
+    let place = |along: f64| {
+        let pose = track.at(along, Ends::Clamp).unwrap();
+        Vec3::from(on.out(pose.place).as_vec3().to_array())
+    };
+    let last = (track.length() * 2.0) as usize;
+    (0..=last).map(|n| place(n as f64 / 2.0)).collect()
+}
+
+fn feet(app: &App, player: &str) -> Vec3 {
+    let entity = app.world().non_send::<Engine>().entities[player];
+    let pose = app.world().get::<PhysicsPose>(entity).unwrap();
+    pose.0.translation
+}
+
+/// Gives a Terrain its solid, which only a drawn world builds by itself.
+fn settle(app: &mut App, dir: &Path, land: &Actor) {
+    let root = app.world().non_send::<Engine>().entities.get(&land.id);
+    let root = *root.expect("the land is in the scene");
+    let terrain = land.components.terrain().unwrap();
+    crate::terrain::solid(app.world_mut(), root, dir, terrain);
+}
+
+/// Walks the player from spot to spot, and never through the ground.
+fn follow(app: &mut App, player: &str, spots: &[Vec3], ground: impl Fn(Vec3) -> f32) {
+    let mut next = 0;
+    let mut ticks = 0;
+    while next < spots.len() {
+        ticks += 1;
+        let here = feet(app, player);
+        assert!(
+            ticks < 9000,
+            "stuck at {here} on the way to {}",
+            spots[next]
+        );
+        while next < spots.len() && (spots[next] - here).with_y(0.0).length() < 1.5 {
+            next += 1;
+        }
+        let Some(spot) = spots.get(next) else { break };
+        let way = (*spot - here).with_y(0.0).normalize_or_zero() * 4.0;
+        assert!(motor::walk(player, way.to_array()));
+        app.update();
+        let up = ground(here);
+        assert!(here.y > up + 0.4, "sank at {here}, ground {up}");
+    }
+}
+
 #[test]
 fn the_new_land_is_solid_and_its_road_is_walked_from_end_to_end() {
     let (dir, mut project) = project("walk");
@@ -139,66 +192,81 @@ fn the_new_land_is_solid_and_its_road_is_walked_from_end_to_end() {
         let mut engine = engine(&dir, &project);
         engine.world_seeds = [("land".to_string(), seed)].into();
         crate::worldgen::begin(&mut engine);
-        let road = engine
-            .project
-            .actors
-            .iter()
-            .find(|a| a.name == "Road road")
-            .unwrap()
-            .clone();
-        let corridor = road.components.corridor().unwrap();
-        let track = shelf::track(&dir, corridor, shelf::From::Shipped).unwrap();
-        let on = measure::stood(&track, &road.placement());
-        let place = |along: f64| {
-            let pose = track.at(along, Ends::Clamp).unwrap();
-            Vec3::from(on.out(pose.place).as_vec3().to_array())
-        };
-        let start = place(1.0) + Vec3::Y * 1.3;
+        let road = spots(&dir, &engine, "Road road");
         let player = engine.project.actor_mut("Player").unwrap();
-        player.components.placement_mut().position = start.to_array();
+        player.components.placement_mut().position = (road[2] + Vec3::Y * 1.3).to_array();
         let land = engine.project.actor("land").unwrap().clone();
         let terrain = land.components.terrain().unwrap().clone();
         let field = store::heights_for(Some(&dir), &terrain);
 
         let mut app = headless(engine, Mode::ThreeD, true);
-        // The terrain's own solid is built off to the side.
-        for _ in 0..4 {
+        app.update();
+        settle(&mut app, &dir, &land);
+        follow(&mut app, "Player", &road[2..road.len() - 3], |p| {
+            let up = field.height_at(&terrain.shape(), p.x, p.z);
+            up.unwrap_or(0.0)
+        });
+        vfs::release(&dir, |_| false);
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The sample as it is played: from the first cottages along the road and in
+/// at the inn's door, in the valley saved with it and in two new ones.
+#[test]
+fn the_sketched_valley_is_walked_to_its_inn_whatever_the_seed() {
+    use blockloom_core::physics::sample;
+    let dir = std::env::temp_dir().join(format!("blockloom-sketched-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, bytes) in sample::files("sketched-valley") {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let project = sample::build("sketched-valley", "Valley", Mode::ThreeD).unwrap();
+    let id = |name: &str| {
+        let mut actors = project.actors.iter();
+        actors.find(|a| a.name == name).unwrap().id.clone()
+    };
+    let (player, valley) = (id("Player"), id("Valley"));
+    for seed in [7, 2, 48_213] {
+        let mut engine = engine(&dir, &project);
+        engine.world_seeds = [(valley.clone(), seed)].into();
+        crate::worldgen::begin(&mut engine);
+        let mut way = spots(&dir, &engine, "Road road");
+        let inn = engine.project.actors.iter().find(|a| a.name == "Inn");
+        let inn = Vec3::from(inn.unwrap().placement().position);
+        // To the door in its south side, and in.
+        way.extend([Vec3::Z * 7.0, Vec3::Z * 4.5, Vec3::Z * 1.5].map(|v| inn + v));
+        let land = engine.project.actor(&valley).unwrap().clone();
+        let terrain = land.components.terrain().unwrap().clone();
+        let field = store::heights_for(Some(&dir), &terrain);
+        let base = land.placement().position[1];
+
+        let mut app = headless(engine, Mode::ThreeD, true);
+        app.update();
+        settle(&mut app, &dir, &land);
+        for _ in 0..90 {
             app.update();
         }
-        let at = |app: &App| {
-            let entity = app.world().non_send::<Engine>().entities["Player"];
-            app.world()
-                .get::<PhysicsPose>(entity)
-                .unwrap()
-                .0
-                .translation
+        let start = feet(&app, &player);
+        let stands = |p: Vec3| {
+            let up = field.height_at(&terrain.shape(), p.x, p.z);
+            up.unwrap_or(-100.0) + base
         };
-        let mut along = 1.0;
-        let end = track.length() - 1.5;
-        let mut ticks = 0;
-        while along < end {
-            ticks += 1;
-            assert!(ticks < 6000, "seed {seed}: stuck {along} m along");
-            let here = at(&app);
-            while along < end && (place(along) - here).with_y(0.0).length() < 1.5 {
-                along += 0.5;
-            }
-            let mut way = place(along) - here;
-            way.y = 0.0;
-            assert!(motor::walk(
-                "Player",
-                (way.normalize_or_zero() * 4.0).to_array()
-            ));
-            app.update();
-            // Never through the road or the ground.
-            let up = field
-                .height_at(&terrain.shape(), here.x, here.z)
-                .unwrap_or(0.0);
-            assert!(
-                here.y > up + 0.4,
-                "seed {seed}: sank at {here}, ground {up}"
-            );
-        }
+        assert!(
+            start.y - stands(start) < 1.6,
+            "seed {seed}: landed at {start}"
+        );
+        follow(&mut app, &player, &way, stands);
+        let here = feet(&app, &player);
+        assert!(
+            (here - inn).with_y(0.0).length() < 3.2 && here.y > inn.y + 0.8,
+            "seed {seed}: at {here}, the inn at {inn}"
+        );
+        let far = ["metres", player.as_str(), "Inn"].map(|a| Evaluated::Text(a.into()));
+        let far = blockloom_core::verbs::read("corridor_route", &far).unwrap();
+        assert!(far.as_number().unwrap() < 9.0, "seed {seed}: {far:?}");
         vfs::release(&dir, |_| false);
     }
     std::fs::remove_dir_all(dir).ok();

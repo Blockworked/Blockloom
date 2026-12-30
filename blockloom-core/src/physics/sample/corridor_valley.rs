@@ -253,7 +253,7 @@ pub(super) fn files() -> Vec<(String, Vec<u8>)> {
 }
 
 /// An actor with a place and nothing else.
-fn bare(name: &str) -> Actor {
+pub(super) fn bare(name: &str) -> Actor {
     let mut actor = Actor::new(name, cuboid("#FFFFFF", [1.0; 3]));
     actor.components.remove("Look");
     actor.components.remove("Body");
@@ -267,7 +267,7 @@ fn act(verb: &str, args: Vec<Value>) -> K {
     }
 }
 
-fn read(verb: &str, args: &[&str]) -> Value {
+pub(super) fn read(verb: &str, args: &[&str]) -> Value {
     let args = std::iter::once(verb).chain(args.iter().copied());
     op(
         Op::from_name(crate::verbs::OPERATOR),

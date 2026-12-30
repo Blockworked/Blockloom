@@ -755,6 +755,12 @@ fn spawn_collider(world: &mut World, root: Entity, geometry: &Geometry) -> Entit
         .id()
 }
 
+/// The solid a drawn world gives a terrain, for a simulation with no window.
+#[cfg(test)]
+pub(crate) fn solid(world: &mut World, root: Entity, dir: &Path, spec: &TerrainSpec) {
+    spawn_collider(world, root, &Geometry::build(Some(dir), spec));
+}
+
 /// Streams finer chunk levels in for chunks under an active cell, and back
 /// out once no active cell covers them.
 #[allow(clippy::too_many_arguments)]
