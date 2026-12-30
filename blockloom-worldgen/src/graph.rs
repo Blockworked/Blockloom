@@ -40,9 +40,9 @@ use bounds::Proof;
 use caves::{Carve, Caves, Piece};
 use positions::{Cell, Cells, Q};
 use prefab::Prefabs;
+pub use rivers::Stream;
 use rivers::{Cut, Rivers, Stretch};
 use structures::Structures;
-pub use rivers::Stream;
 pub use structures::{Built, Chest, Plan as Placement, Site};
 
 pub mod parameters;

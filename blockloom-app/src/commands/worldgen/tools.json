@@ -1,0 +1,277 @@
+{
+  "commands": [
+    {
+      "name": "preview_worldgen",
+      "summary": "Look at the land a saved graph or pasted text would grow, with its water, roads, buildings and plants. Nothing in the scene changes.",
+      "args": [
+        {
+          "name": "actor",
+          "type": "actor",
+          "default": "",
+          "ui": {
+            "label": "Generator"
+          },
+          "description": "The actor with the World generator. Leave it at Nothing to use the scene's first."
+        },
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to preview; empty uses the generator's own graph."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "max_len": 1048576,
+          "default": "",
+          "description": "An unsaved draft to preview instead of the file."
+        },
+        {
+          "name": "view",
+          "type": "choice",
+          "options": [
+            "map",
+            "slice"
+          ],
+          "default": "map",
+          "description": "From above, or cut through along one line."
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0,
+          "ui": {
+            "label": "Cut at Z",
+            "visible_when": {
+              "field": "view",
+              "equals": "slice"
+            }
+          },
+          "description": "Metres south of the generator."
+        },
+        {
+          "name": "seed",
+          "type": "text",
+          "max_len": 32,
+          "default": "",
+          "ui": {
+            "label": "Preview seed"
+          },
+          "description": "A seed to look at instead of the generator's. It changes only this preview."
+        },
+        {
+          "name": "token",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.preview"
+      }
+    },
+    {
+      "name": "worldgen_catalog",
+      "summary": "List the worldgen node types by family, with their typed ports and params, defaults and bounds.",
+      "args": [],
+      "action": {
+        "do": "module",
+        "op": "worldgen.catalog"
+      }
+    },
+    {
+      "name": "outline_worldgen",
+      "summary": "Open a saved graph to edit its cards. Pasted text opens for inspection.",
+      "args": [
+        {
+          "name": "actor",
+          "type": "actor",
+          "default": "",
+          "ui": {
+            "label": "Generator"
+          },
+          "description": "The actor with the World generator. Leave it at Nothing to use the scene's first."
+        },
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to outline; empty uses the generator's own graph."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "max_len": 1048576,
+          "default": "",
+          "description": "An unsaved draft to outline instead of the file."
+        },
+        {
+          "name": "token",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.outline"
+      }
+    },
+    {
+      "name": "set_worldgen_value",
+      "summary": "Set one number, word or switch in a .blockgen draft by JSON pointer, changing only that value's bytes, and answer the new text with its outline.",
+      "args": [
+        {
+          "name": "actor",
+          "type": "actor",
+          "default": "",
+          "ui": {
+            "label": "Generator"
+          },
+          "description": "The actor with the World generator. Leave it at Nothing to use the scene's first."
+        },
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the generator's own graph."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the value, as the outline names it, such as /constants/base."
+        },
+        {
+          "name": "value",
+          "type": "text",
+          "default": "",
+          "max_len": 4096,
+          "description": "The new value: 64, true or \"sand\" as JSON; a bare word is a word."
+        },
+        {
+          "name": "token",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.set"
+      }
+    },
+    {
+      "name": "expose_worldgen_value",
+      "summary": "Turn one number in a .blockgen draft into a named parameter with that number as its value, so it can be tuned without opening the graph. The land and generator id stay the same.",
+      "args": [
+        {
+          "name": "actor",
+          "type": "actor",
+          "default": "",
+          "ui": {
+            "label": "Generator"
+          },
+          "description": "The actor with the World generator. Leave it at Nothing to use the scene's first."
+        },
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the generator's own graph."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the number, as the outline names it."
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "",
+          "max_len": 64,
+          "description": "The parameter's name: letters, digits and _, starting with a letter."
+        },
+        {
+          "name": "token",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.expose"
+      }
+    },
+    {
+      "name": "grow_world",
+      "summary": "Grow the graph into the scene as one undo step. Land you brushed, areas you keep and anything you moved, changed or deleted stay as you left them.",
+      "args": [
+        {
+          "name": "actor",
+          "type": "actor",
+          "default": "",
+          "ui": {
+            "label": "Generator"
+          },
+          "description": "The actor with the World generator. Leave it at Nothing to use the scene's first."
+        },
+        {
+          "name": "seed",
+          "type": "text",
+          "max_len": 32,
+          "default": "",
+          "description": "A new seed for the generator. Empty keeps the one it has."
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.grow"
+      }
+    }
+  ],
+  "panels": [
+    {
+      "name": "worldgen",
+      "title": "World generation",
+      "description": "Preview the land, change its graph, then grow it into the scene.",
+      "items": [
+        {
+          "kind": "command",
+          "command": "preview_worldgen",
+          "label": "Preview",
+          "preview_of": "outline_worldgen"
+        },
+        {
+          "kind": "command",
+          "command": "outline_worldgen",
+          "label": "Graph"
+        },
+        {
+          "kind": "command",
+          "command": "grow_world",
+          "label": "Grow"
+        }
+      ]
+    }
+  ]
+}

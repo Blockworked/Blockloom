@@ -294,7 +294,11 @@ impl<'a> Maker<'a> {
             let y = up + (piece.at[1] - base) as f64 * f64::from(self.metres);
             let yaw = f32::from(piece.turns) * std::f32::consts::FRAC_PI_2;
             settle_at(&mut actors, &self.space, [x, y, z], yaw);
+            // Its link comes last, where an instance's is kept.
+            let link = actors[0].components.get("Prefab").cloned();
+            actors[0].components.remove("Prefab");
             actors[0].components.set_parent(&self.owner.id);
+            link.map(|link| actors[0].components.insert(link));
             self.want.push(Wanted { key, actors });
         }
         Ok(())

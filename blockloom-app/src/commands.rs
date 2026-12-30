@@ -67,6 +67,7 @@ pub(crate) mod registry;
 pub(crate) mod screens;
 pub(crate) mod sfx;
 pub(crate) mod version_control;
+pub(crate) mod worldgen;
 
 type Guard<'a> = MutexGuard<'a, AppState>;
 

@@ -5,20 +5,8 @@
 use crate::grid::{Block, Grid, SECTION};
 use crate::{World, graphgen, worldgen};
 use blockloom_plugin_sdk::serde_json::{Map, Value, json};
+use blockloom_worldgen::edit::{self, MAX_CELLS, int, picture, shade};
 use std::collections::BTreeSet;
-
-/// The most columns a map, or cells a slice, may hold in one answer.
-pub const MAX_CELLS: i64 = 1 << 16;
-
-fn int(args: &Value, key: &str, default: i32) -> Result<i32, String> {
-    match &args[key] {
-        Value::Null => Ok(default),
-        v => v
-            .as_i64()
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| format!("{key} must be a whole number")),
-    }
-}
 
 /// sRGB bytes for a scene-linear color.
 pub(crate) fn srgb(color: [f32; 3]) -> [u8; 3] {
@@ -41,20 +29,6 @@ fn hex(color: [f32; 3]) -> String {
 /// What an empty cell or column shows in a picture.
 const AIR: [u8; 3] = [0x1e, 0x23, 0x29];
 
-/// A picture an editor panel can draw: `rgb` holds six hex digits for each
-/// pixel, rows top down.
-fn picture(width: i64, height: i64, pixels: &[[u8; 3]]) -> Value {
-    let mut rgb = String::with_capacity(pixels.len() * 6);
-    for [r, g, b] in pixels {
-        rgb.push_str(&format!("{r:02x}{g:02x}{b:02x}"));
-    }
-    json!({"width": width, "height": height, "rgb": rgb, "sampling": "nearest"})
-}
-
-fn scale(color: [u8; 3], by: f32) -> [u8; 3] {
-    color.map(|c| (f32::from(c) * by).round().clamp(0.0, 255.0) as u8)
-}
-
 /// One preview of `text`, a draft of the world's graph: `view` is `map`
 /// (the top cell of every column in `x0..x1` by `z0..z1`) or `slice` (the
 /// cells of `x0..x1` by `y0..y1` at `z`). The answer carries the draft's
@@ -67,17 +41,7 @@ pub fn answer(
     args: &Value,
 ) -> Result<Value, String> {
     // A preview seed changes only this answer, never the world.
-    let seed = match &args["seed"] {
-        Value::Null => world.seed,
-        Value::String(s) if s.trim().is_empty() => world.seed,
-        Value::String(s) => s
-            .trim()
-            .parse()
-            .map_err(|_| "the preview seed is a whole number, or empty for the world's")?,
-        v => v
-            .as_i64()
-            .ok_or("the preview seed is a whole number, or empty for the world's")?,
-    };
+    let seed = edit::seed(args, world.seed)?;
     let mut graph = world.compile_graph(text, seed, prefabs)?;
     let (min, max) = (world.grid.min(), world.grid.max());
     graph
@@ -135,8 +99,8 @@ pub fn answer(
                     let west = if at % w as usize == 0 { at } else { at - 1 };
                     let base = color(blocks[at]);
                     match heights[at].cmp(&heights[west]) {
-                        std::cmp::Ordering::Greater => scale(base, 1.15),
-                        std::cmp::Ordering::Less => scale(base, 0.8),
+                        std::cmp::Ordering::Greater => shade(base, 1.15),
+                        std::cmp::Ordering::Less => shade(base, 0.8),
                         std::cmp::Ordering::Equal => base,
                     }
                 })

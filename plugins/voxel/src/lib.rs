@@ -3500,21 +3500,22 @@ impl Voxel {
 
 /// The `.blockgen` draft a worldgen op works on: the editor's unsaved
 /// `text`, else the named `file` (or the world's `worldgen_file`) as saved.
-fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<(String, Value), Error> {
-    if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
-        return Ok((text.to_string(), json!({"kind":"text"})));
-    }
-    let file = args["file"]
-        .as_str()
-        .filter(|f| !f.is_empty())
-        .unwrap_or(world_file);
-    if file.is_empty() {
-        return Err(Error::bad_argument(
-            "name a .blockgen file: this world has no worldgen_file",
-        ));
-    }
-    let text = read_asset(host, file).map_err(Error::bad_argument)?;
-    Ok((text, json!({"kind":"file","file":file})))
+/// Runs `f` with what a worldgen editor asks of this world.
+fn edits<T>(
+    host: &Host,
+    world: &World,
+    f: impl FnOnce(&blockloom_worldgen::edit::World) -> Result<T, String>,
+) -> Result<T, Error> {
+    f(&blockloom_worldgen::edit::World {
+        file: &world.settings.worldgen_file,
+        read: &|path| read_asset(host, path),
+        knows: &|name| world.registry.state_id(name).is_ok(),
+        compile: &|text| {
+            let prefabs = load_prefabs(host, world, text)?;
+            world.compile_graph(text, world.seed, &prefabs)
+        },
+    })
+    .map_err(Error::bad_argument)
 }
 
 fn read_asset(host: &Host, path: &str) -> Result<String, String> {
@@ -5030,7 +5031,8 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let (text, source) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                let (text, source) =
+                    edits(host, world, |w| blockloom_worldgen::edit::text(&args, w))?;
                 let prefabs = load_prefabs(host, world, &text).map_err(Error::bad_argument)?;
                 let mut answer = graph_preview::answer(world, &text, &prefabs, &args)
                     .map_err(Error::bad_argument)?;
@@ -5048,73 +5050,9 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let (mut text, origin) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
-                if op == "worldgen.set" {
-                    let path = args["path"].as_str().unwrap_or("");
-                    let spelled = args["value"]
-                        .as_str()
-                        .ok_or_else(|| Error::bad_argument("value is the new value as text"))?;
-                    // `64`, `true` and `"64"` read as JSON; a bare word is a word.
-                    let value = blockloom_plugin_sdk::serde_json::from_str::<Value>(spelled)
-                        .unwrap_or_else(|_| Value::String(spelled.to_string()));
-                    text = blockloom_worldgen::source::set(&text, path, &value)
-                        .map_err(Error::bad_argument)?;
-                }
-                if op == "worldgen.expose" {
-                    let path = args["path"].as_str().unwrap_or("");
-                    let name = args["name"].as_str().unwrap_or("");
-                    text = blockloom_worldgen::source::expose(&text, path, name)
-                        .map_err(Error::bad_argument)?;
-                }
-                let source =
-                    blockloom_worldgen::source::read(&text).map_err(Error::bad_argument)?;
-                let mut answer = blockloom_worldgen::source::outline(&source);
-                // A draft may be half done: the outline still answers, with
-                // what stops it from generating.
-                let registry = &world.registry;
-                answer["checks"] = json!(
-                    blockloom_worldgen::catalog::check(&text, &|name| registry
-                        .state_id(name)
-                        .is_ok())
-                    .unwrap_or_default()
-                );
-                let compiled = load_prefabs(host, world, &text)
-                    .and_then(|prefabs| world.compile_graph(&text, world.seed, &prefabs));
-                match compiled {
-                    Ok(graph) => {
-                        answer["generator"] = json!(format!("{:016x}", graph.generator_id()));
-                        answer["problem"] = Value::Null;
-                        // What imports cost, and fields that change no cell.
-                        answer["density_nodes"] = json!(graph.nodes());
-                        answer["max_nodes"] = json!(graphgen::MAX_NODES);
-                        answer["exports"] = graph
-                            .fanout()
-                            .iter()
-                            .map(|(name, f)| json!({"name": name, "imports": f.imports, "nodes": f.nodes}))
-                            .collect();
-                        answer["ignored"] = json!(graph.ignored());
-                    }
-                    Err(problem) => {
-                        answer["generator"] = Value::Null;
-                        answer["problem"] = json!(problem);
-                    }
-                }
-                if op != "worldgen.outline" {
-                    answer["text"] = text.into();
-                } else if origin["kind"] == "file" {
-                    // Save compares these exact bytes against the asset under the project lock.
-                    answer["source_text"] = text.into();
-                }
-                answer["source"] = origin;
-                // How the editor sets a value on a card, and where it saves.
-                let file = args["file"]
-                    .as_str()
-                    .filter(|f| !f.is_empty())
-                    .unwrap_or(&world.settings.worldgen_file);
-                answer["edit"] = json!({"command": "set_worldgen_value",
-                    "expose": "expose_worldgen_value", "file": file});
-                answer["token"] = args["token"].clone();
-                Ok(answer)
+                edits(host, world, |w| {
+                    blockloom_worldgen::edit::answer(op, &args, w)
+                })
             }
             "blocks" => {
                 let world = self.world()?;

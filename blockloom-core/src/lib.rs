@@ -97,6 +97,7 @@ pub mod pipeline;
 pub mod player_camera;
 pub mod post2d;
 pub mod prefab;
+pub mod private;
 pub mod probe;
 pub mod process;
 pub mod project;

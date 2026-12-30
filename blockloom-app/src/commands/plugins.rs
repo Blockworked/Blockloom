@@ -7,7 +7,7 @@
 //! needs the plugin's code: declarative contributions are applied by the
 //! host itself.
 
-use super::{auto_save, emit, lock, push_undo, push_undo_for, sync_runtime};
+use super::{auto_save, emit, lock, push_undo, push_undo_for, sync_runtime, worldgen};
 use crate::AppHandle;
 use crate::state::{AppState, EditSession, LogLine, SharedState};
 use blockloom_core::build::{self, ExtraFile, PluginPayload, Target};
@@ -20,7 +20,8 @@ use blockloom_plugin_api::id::{self, validate_plugin_id};
 use blockloom_plugin_api::manifest::{PluginManifest, TargetSupport};
 use blockloom_plugin_api::record::PluginRecord;
 use blockloom_plugin_api::schema::{
-    BlockKind, CommandAction, ComponentSchema, FieldType, PanelItem, fill_template,
+    BlockKind, CommandAction, ComponentSchema, Contributions, FieldType, PanelItem, PanelSchema,
+    fill_template,
 };
 use blockloom_plugin_api::{Version, VersionReq};
 use blockloom_plugin_host::active::{ActivePlugins, RecordIssue, RecordStatus, migrate_records};
@@ -555,46 +556,55 @@ fn panels_json(active: &ActivePlugins) -> Vec<Value> {
     active
         .panels()
         .into_iter()
-        .map(|(plugin, panel)| {
-            let name = active
-                .get(plugin)
-                .map_or_else(String::new, |p| p.package.manifest.name.clone());
-            // The commands its buttons run, so the panel needs no second lookup.
-            let mut commands = serde_json::Map::new();
-            if let Some(loaded) = active.get(plugin) {
-                for item in &panel.items {
-                    if let PanelItem::Command { command, .. } = item
-                        && let Some(c) = loaded.package.contributions.command(command)
-                    {
-                        let mut description = json!({ "summary": c.summary, "args": c.args });
-                        if let Some(output) = &c.editor_output {
-                            description["editor_output"] = json!(output);
-                        }
-                        commands.insert(command.clone(), description);
-                    }
-                }
-            }
-            // A graph item's catalogue: the nodes its owner computes.
-            let nodes = match active.get(plugin) {
-                Some(loaded)
-                    if panel
-                        .items
-                        .iter()
-                        .any(|i| matches!(i, PanelItem::Graph { .. })) =>
-                {
-                    json!(loaded.package.contributions.nodes)
-                }
-                _ => json!([]),
-            };
-            json!({
-                "plugin": plugin,
-                "pluginName": name,
-                "panel": panel,
-                "commands": commands,
-                "nodes": nodes,
-            })
+        .map(|(plugin, panel)| match active.get(plugin) {
+            Some(p) => panel_json(
+                plugin,
+                &p.package.manifest.name,
+                panel,
+                &p.package.contributions,
+            ),
+            None => panel_json(plugin, "", panel, &Contributions::default()),
         })
         .collect()
+}
+
+/// [`panels_json`], with the engine's own for what the project holds.
+fn all_panels_json(active: &ActivePlugins, project: &Project) -> Vec<Value> {
+    let mut panels = panels_json(active);
+    if let Some(tools) = worldgen::tools(project) {
+        let own = tools.panels.iter();
+        panels.extend(own.map(|p| panel_json(worldgen::ID, "Blockloom", p, tools)));
+    }
+    panels
+}
+
+fn panel_json(plugin: &str, name: &str, panel: &PanelSchema, owner: &Contributions) -> Value {
+    // The commands its buttons run, so the panel needs no second lookup.
+    let mut commands = serde_json::Map::new();
+    for item in &panel.items {
+        if let PanelItem::Command { command, .. } = item
+            && let Some(c) = owner.command(command)
+        {
+            let mut description = json!({ "summary": c.summary, "args": c.args });
+            if let Some(output) = &c.editor_output {
+                description["editor_output"] = json!(output);
+            }
+            commands.insert(command.clone(), description);
+        }
+    }
+    // A graph item's catalogue: the nodes its owner computes.
+    let graph = |i: &PanelItem| matches!(i, PanelItem::Graph { .. });
+    let nodes = match panel.items.iter().any(graph) {
+        true => json!(owner.nodes),
+        false => json!([]),
+    };
+    json!({
+        "plugin": plugin,
+        "pluginName": name,
+        "panel": panel,
+        "commands": commands,
+        "nodes": nodes,
+    })
 }
 
 /// The part of the snapshot the frontend reads: what is installed, what
@@ -604,21 +614,26 @@ pub(crate) fn summary(s: &AppState) -> Value {
         return Value::Null;
     };
     let active = &open.plugins;
-    if active.is_empty() && project.plugin_records().is_empty() {
+    let own = worldgen::tools(project).is_some();
+    if active.is_empty() && project.plugin_records().is_empty() && !own {
         return Value::Null;
+    }
+    let mut choices = s.plugin_choices.clone();
+    if own {
+        choices.insert(worldgen::ID.into(), worldgen::choices(project));
     }
     json!({
         "installed": installed(active),
         "blocks": blocks_json(active),
         "types": types_json(active),
-        "panels": panels_json(active),
+        "panels": all_panels_json(active, project),
         "tools": tools_json(active),
         "surfaces": surfaces_json(active),
         "conflicts": active.conflicts(),
         "engine": engine_json(s),
         "problems": active.problems,
         "issues": active.audit(project.plugin_records()),
-        "choices": s.plugin_choices,
+        "choices": choices,
     })
 }
 
@@ -1735,9 +1750,15 @@ fn checked_args(
     args: &Value,
 ) -> Result<(CommandAction, Value), String> {
     let (action, fields) = {
-        let (_, schema) = active(s)?
-            .command(command)
-            .ok_or_else(|| format!("No plugin command named \"{command}\""))?;
+        let schema = match worldgen::command(command) {
+            Some(schema) => schema,
+            None => {
+                let found = active(s)?.command(command);
+                found
+                    .ok_or_else(|| format!("No plugin command named \"{command}\""))?
+                    .1
+            }
+        };
         (schema.action.clone(), schema.args.clone())
     };
     let args_schema = ComponentSchema {
@@ -1777,6 +1798,15 @@ pub(crate) fn plugin_call(
     let (action, args, query) = {
         let s = lock(state)?;
         let (action, mut args) = checked_args(&s, &command, &args)?;
+        if action
+            == (CommandAction::Module {
+                op: worldgen::GROW.into(),
+            })
+            && plugin == worldgen::ID
+        {
+            drop(s);
+            return worldgen::grow_asked(state, app, &args);
+        }
         let query = if let CommandAction::Module { op } = &action {
             super::adapter_check::Query::prepare(&s, plugin, name, op, &mut args)?
         } else {

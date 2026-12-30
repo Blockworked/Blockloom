@@ -784,6 +784,8 @@ const EDIT_COMMANDS: &[&str] = &[
     "save-corridor-profile",
     "apply-corridor-profile",
     "unlink-corridor-profile",
+    "use-worldgen-graph",
+    "grow-world",
     "add-component",
     "add-actor-component",
     "set-actor-component",

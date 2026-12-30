@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Hills over a sea, pines on the grass, huts on level ground and a road
 /// across.
 const LAND: &str = r#"{"version": 2, "transition": 10,
-  "constants": {"sea": 8},
   "climate": {"temperature": {"type": "noise2d", "scale": 90, "seed": "t"}, "moisture": 0},
   "exports": {"hills": {"type": "sum", "inputs": [14,
     {"type": "multiply", "inputs": [{"type": "noise2d", "scale": 60, "octaves": 3, "seed": "h"}, 16]}]}},

@@ -248,6 +248,13 @@ fn tall_enough(top: f64, now: f32) -> f32 {
     }
 }
 
+pub(super) fn terrain(owner: &Actor) -> Result<&TerrainSpec, String> {
+    owner
+        .components
+        .terrain()
+        .ok_or_else(|| "A World generator grows on a Terrain: add one to its actor".to_string())
+}
+
 pub(super) fn grow(
     place: &Place,
     owner: &Actor,
@@ -255,10 +262,7 @@ pub(super) fn grow(
     text: &str,
     seed: i64,
 ) -> Result<Growth, String> {
-    let before = owner
-        .components
-        .terrain()
-        .ok_or("A World generator grows on a Terrain: add one to its actor")?;
+    let before = terrain(owner)?;
     let mut terrain = before.clone();
     let mut report = Report {
         seed,
@@ -873,7 +877,8 @@ fn ways(
                     name: line.name.clone(),
                     metres: length as f32,
                     steepest: steepest as f32,
-                    bridged: way.over_water as f32,
+                    // Never a minus zero.
+                    bridged: way.over_water as f32 + 0.0,
                 });
                 if way.moved > 6.0 {
                     report.notes.push(format!(

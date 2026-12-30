@@ -518,7 +518,10 @@ mod tests {
                 wet += usize::from(spot.over != 0);
             }
         }
-        assert!(streams.iter().any(|s| s.bed.len() > 6), "one gathers others");
+        assert!(
+            streams.iter().any(|s| s.bed.len() > 6),
+            "one gathers others"
+        );
         assert!(wet * 2 > seen.len(), "{wet} of {}", seen.len());
     }
 

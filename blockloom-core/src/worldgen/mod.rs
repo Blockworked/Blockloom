@@ -264,6 +264,47 @@ pub struct Place<'a> {
 
 /// Grows the generator on `actor` from `seed`, or from its own.
 pub fn grow(place: Place, actor: &str, seed: Option<i64>) -> Result<Growth, String> {
+    grow_from(place, actor, seed, None)
+}
+
+/// [`grow`] from a graph that isn't saved yet.
+pub fn grow_from(
+    place: Place,
+    actor: &str,
+    seed: Option<i64>,
+    draft: Option<&str>,
+) -> Result<Growth, String> {
+    let (owner, spec) = owner(&place, actor)?;
+    let text = match draft {
+        Some(text) => text.to_string(),
+        None => read_graph(place.dir, &spec.graph)?,
+    };
+    match spec.form {
+        Form::Terrain => ground::grow(&place, owner, spec, &text, seed.unwrap_or(spec.seed)),
+    }
+}
+
+/// `text` compiled for the generator on `actor`, with the names it knows.
+pub fn compile(place: Place, actor: &str, text: &str) -> Result<kernel::graph::Graph, String> {
+    let (_, spec) = owner(&place, actor)?;
+    let names = names(place, actor, text)?;
+    let prefabs = actors::prefabs(place.dir, text, spec.metres)?;
+    kernel::graph::parse_with(text, spec.seed, &|name| names.resolve(name), &prefabs)
+}
+
+/// What the names in `text` can mean on `actor`.
+pub fn names(place: Place, actor: &str, text: &str) -> Result<Names, String> {
+    let (owner, spec) = owner(&place, actor)?;
+    match spec.form {
+        Form::Terrain => {
+            let mut terrain = ground::terrain(owner)?.clone();
+            names::adopt(&mut terrain, text);
+            Ok(Names::of(&terrain))
+        }
+    }
+}
+
+fn owner<'a>(place: &Place<'a>, actor: &str) -> Result<(&'a Actor, &'a Worldgen), String> {
     let owner = place
         .actors
         .iter()
@@ -273,16 +314,14 @@ pub fn grow(place: Place, actor: &str, seed: Option<i64>) -> Result<Growth, Stri
         .components
         .worldgen()
         .ok_or("That actor has no World generator")?;
-    if spec.graph.is_empty() {
-        return Err("The World generator has no graph: pick a .blockgen file".into());
-    }
-    let text = read_graph(place.dir, &spec.graph)?;
-    match spec.form {
-        Form::Terrain => ground::grow(&place, owner, spec, &text, seed.unwrap_or(spec.seed)),
-    }
+    Ok((owner, spec))
 }
 
-fn read_graph(dir: Option<&Path>, path: &str) -> Result<String, String> {
+/// The text of a graph in the project.
+pub fn read_graph(dir: Option<&Path>, path: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("The World generator has no graph: pick a .blockgen file".into());
+    }
     let dir = dir.ok_or("Save the project first: a graph is a file in it")?;
     let full = crate::assets::resolve(dir, path)
         .ok_or_else(|| format!("\"{path}\" isn't a file in this project"))?;

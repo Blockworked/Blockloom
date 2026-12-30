@@ -2412,6 +2412,38 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "use-worldgen-graph",
+        cmd: "use_worldgen_graph",
+        aliases: &["use_worldgen_graph"],
+        summary: "Give an actor a World generator that reads a .blockgen graph (a 3D one gets a Terrain to grow on). grow-world then grows it into the scene.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "path",
+                ty: "string",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "grow-world",
+        cmd: "grow_world",
+        aliases: &["grow_world"],
+        summary: "Grow a World generator's graph into the scene as one undo step: ground, layers, plants, buildings, water and ways. A seed becomes the generator's own; without actorId it is the scene's first. Brush strokes, kept areas and anything moved, changed or deleted by hand stay as they are. plugin-call blockloom.worldgen/preview_worldgen looks first.",
+        args: &[
+            ArgSpec {
+                name: "actorId",
+                ty: "id",
+                required: false,
+            },
+            ArgSpec {
+                name: "seed",
+                ty: "number",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "discard-corridor-edit",
         cmd: "discard_corridor_edit",
         aliases: &["discard_corridor_edit"],

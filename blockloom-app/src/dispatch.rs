@@ -853,6 +853,18 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
             )?),
+            "grow_world" => to_json(commands::worldgen::grow_world(
+                state,
+                app,
+                arg::<Option<String>>(&args, "actorId")?.filter(|id| !id.is_empty()),
+                arg(&args, "seed")?,
+            )?),
+            "use_worldgen_graph" => to_json(commands::worldgen::use_graph(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "path")?,
+            )?),
             "discard_corridor_edit" => to_json(commands::corridors::discard_edit(
                 state,
                 app,
