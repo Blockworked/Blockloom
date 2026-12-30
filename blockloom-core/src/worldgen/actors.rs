@@ -272,7 +272,7 @@ fn sum(actor: &Actor) -> String {
         None => {
             let mut plain = actor.clone();
             plain.name.clear();
-            steady(&mut plain, None);
+            steady(&mut plain);
             serde_json::to_vec(&plain)
         }
     };
@@ -367,27 +367,11 @@ impl<'a> There<'a> {
 }
 
 /// Gives every part of an actor an id that follows its own, where a copy
-/// would be given a random one. A prefab's parts keep the ids of its file,
-/// which opening the project would give them anyway.
-fn steady(actor: &mut Actor, file: Option<&Actor>) {
+/// would be given a random one.
+fn steady(actor: &mut Actor) {
     let own = actor.id.clone();
     let named = |n: usize| content_key(&[b"grown part", own.as_bytes(), &n.to_le_bytes()]);
-    let physical = |c: &&ActorComponent| {
-        matches!(
-            c,
-            ActorComponent::Collider { .. }
-                | ActorComponent::Rigidbody { .. }
-                | ActorComponent::Constraint { .. }
-        )
-    };
-    let mut filed = file.map(|f| f.components.iter().filter(physical));
     for (n, component) in actor.components.iter_mut().enumerate() {
-        if physical(&&*component)
-            && let Some(theirs) = filed.as_mut().and_then(Iterator::next)
-        {
-            *component = theirs.clone();
-            continue;
-        }
         match component {
             ActorComponent::Collider { collider } => collider.id = ColliderId(named(n)),
             ActorComponent::Rigidbody { rigidbody } => rigidbody.id = ComponentId(named(n)),
@@ -428,7 +412,7 @@ impl<'a> Maker<'a> {
     /// Wants one actor of its own, hung off the generator.
     fn one(&mut self, key: String, mut actor: Actor) {
         actor.components.set_parent(&self.owner.id);
-        steady(&mut actor, None);
+        steady(&mut actor);
         self.want.push(Wanted {
             key,
             actors: vec![actor],
@@ -489,9 +473,7 @@ impl<'a> Maker<'a> {
             part += 1;
             self.id(key, part)
         });
-        for (actor, member) in actors.iter_mut().zip(&self.members[path]) {
-            steady(actor, Some(&member.actor));
-        }
+        actors.iter_mut().for_each(steady);
         settle_at(&mut actors, &self.space, at, turn, scale);
         // Its link comes last, where an instance's is kept.
         let link = actors[0].components.get("Prefab").cloned();

@@ -215,6 +215,7 @@ pub(crate) fn sync_instances(project: &mut Project, dir: &Path, only: Option<&st
                 changed += 1;
             }
         }
+        changed += prefab::part_ids(&mut scene.actors);
     }
     changed
 }

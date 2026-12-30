@@ -273,6 +273,9 @@ fn a_graph_is_previewed_edited_grown_undone_saved_and_opened_again() {
     let back = e.run("grow_world", json!({"seed": 4}));
     assert_eq!(back["yours"], 2, "{back}");
     assert_eq!(count(parts), [ids.len(), 0, ids.len()]);
+    // No two copies of a prefab share a collider, or the game wouldn't start.
+    let problems = e.problems();
+    assert!(!problems.contains("is used on"), "{problems}");
 
     // A repainted hut and one with something hung off it are yours.
     let huts: Vec<String> = e
