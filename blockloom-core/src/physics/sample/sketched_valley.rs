@@ -20,6 +20,7 @@ use crate::ui::{UiAnchor, UiProp};
 use crate::value::{Op, Value};
 use crate::worldgen::{Growth, Place, Worldgen, grow};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const GRAPH: &str = "assets/worlds/valley.blockgen";
 const INN: &str = "assets/prefabs/Inn.blockprefab";
@@ -276,7 +277,10 @@ fn land() -> Actor {
 /// The land of seed 7 and everything on it, grown as the editor grows it, and
 /// how high it lies where the player starts.
 fn grown() -> Result<(Vec<Actor>, Growth, f32), String> {
-    let dir = PathBuf::from("/samples/sketched-valley");
+    // Files are held by path, so everyone making it needs a path of their own.
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from(format!("/samples/sketched-valley/{made}"));
     crate::vfs::hold(&dir, authored()?);
     let mut land = vec![land()];
     let place = Place {
@@ -392,7 +396,7 @@ mod tests {
 
     /// The ground, the houses and the road of a seed, and what it came to.
     fn valley(seed: i64) -> (Vec<Actor>, Growth) {
-        let dir = PathBuf::from(format!("/samples/sketched-valley-{seed}"));
+        let dir = PathBuf::from(format!("/samples/sketched-valley/seed{seed}"));
         crate::vfs::hold(&dir, authored().unwrap());
         let mut actors = vec![land()];
         let place = Place {

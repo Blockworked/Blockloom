@@ -625,17 +625,20 @@ mod tests {
 
     #[test]
     fn every_template_plans_cleanly_in_its_dimensions() {
+        use crate::corridor::Settled;
         use crate::physics::cook::{FolderCollision, Source};
         for sample in SAMPLES {
             for &mode in modes(sample) {
                 let mut project = build(sample, "T", mode).unwrap();
                 // Corridors get their shape from a folder, as the editor
-                // gives them one.
+                // gives them one, unless the sample brings it.
                 let dir = tempfile::tempdir().unwrap();
+                crate::terrain::store::put(dir.path(), &files(sample)).unwrap();
                 for actor in project.scenes.iter_mut().flat_map(|s| &mut s.actors) {
                     if let Some(corridor) = actor.components.corridor_mut() {
                         let settled = corridor.settle(dir.path(), crate::corridor::Look::Source);
-                        assert_eq!(settled, crate::corridor::Settled::Baked, "{}", actor.name);
+                        let fine = [Settled::Baked, Settled::Same].contains(&settled);
+                        assert!(fine, "{}: {settled:?}", actor.name);
                     }
                 }
                 let lookup = FolderCollision::new(dir.path(), Source::Cook);

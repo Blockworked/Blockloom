@@ -656,6 +656,8 @@ impl Warmup {
     /// Frames the window stays open at least: bounds are computed a frame
     /// after spawning, and the render world runs a frame behind.
     const MIN_FRAMES: u32 = 4;
+    /// How many times longer than for anything else it waits for a terrain.
+    const GROUND_PATIENCE: f32 = 6.0;
     /// Consecutive frames with nothing pending before it closes.
     const QUIET_FRAMES: u32 = 3;
 
@@ -687,6 +689,7 @@ pub fn warm_up(
     cells: Res<StreamingCells>,
     culled: Query<Entity, (With<Aabb>, Without<NoFrustumCulling>)>,
     warmed: Query<Entity, With<Warming>>,
+    grounds: Query<&crate::terrain::Terrained>,
 ) {
     if !warmup.active {
         // A Start with no rebuild to wait for still has to begin.
@@ -713,14 +716,18 @@ pub fn warm_up(
     let pending = loads.pending + cells.loading() + backlog.map_or(0, |b| b.get());
     warmup.quiet = if pending == 0 { warmup.quiet + 1 } else { 0 };
     let settled = warmup.frames >= Warmup::MIN_FRAMES && warmup.quiet >= Warmup::QUIET_FRAMES;
-    if !settled && now - began < warmup.timeout {
+    // A slow machine may start with a look still missing, but not with the
+    // ground missing: everybody would fall out of the world.
+    let floating = grounds.iter().any(|ground| ground.built.is_none());
+    let patience = match floating {
+        true => warmup.timeout * Warmup::GROUND_PATIENCE,
+        false => warmup.timeout,
+    };
+    if !settled && now - began < patience {
         return;
     }
     if !settled {
-        tracing::warn!(
-            "still loading after {:.0}s; starting anyway",
-            warmup.timeout
-        );
+        tracing::warn!("still loading after {:.0}s; starting anyway", patience);
     }
     warmup.active = false;
     #[cfg(target_arch = "wasm32")]

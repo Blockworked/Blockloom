@@ -731,7 +731,7 @@ pub(super) fn fit(place: Place, owner: &Actor, args: &Value) -> Result<Value, St
                 }
             }
             Shown::View(view) => {
-                let of = view.shares.into_iter().map(|(name, _)| name);
+                let of = view.shares.into_keys();
                 grounds.extend(of.filter(|n| !alike(n, land::WATER) && !alike(n, "sky")));
             }
         }

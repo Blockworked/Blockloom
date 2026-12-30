@@ -124,7 +124,7 @@ fn number(text: &str, name: &str) -> f64 {
 fn colours(seen: &Value) -> usize {
     let rgb = seen["picture"]["rgb"].as_str().unwrap().as_bytes();
     // Six digits a pixel.
-    let pixels: std::collections::HashSet<&[u8]> = rgb.chunks_exact(6).collect();
+    let pixels: std::collections::HashSet<_> = rgb.as_chunks::<6>().0.iter().collect();
     pixels.len()
 }
 
