@@ -766,6 +766,11 @@ impl Scene {
             if let Some(ActorComponent::Terrain { terrain }) = actor.components.get_mut("Terrain") {
                 terrain.normalize();
             }
+            if let Some(ActorComponent::Corridor { corridor }) =
+                actor.components.get_mut("Corridor")
+            {
+                corridor.normalize();
+            }
             if let Some(ActorComponent::Animation { animation }) =
                 actor.components.get_mut("Animation")
             {

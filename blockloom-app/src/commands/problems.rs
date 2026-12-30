@@ -155,6 +155,11 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
         }
     }
     out.extend(body_parts(&open.dir, project));
+    out.extend(
+        super::corridors::drafts(project)
+            .into_iter()
+            .map(|line| Problem::new("corridors", "warning", line)),
+    );
     for action in &project.settings.input.actions {
         let path = &action.touch_image;
         let missing = !path.is_empty()

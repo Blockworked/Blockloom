@@ -7,7 +7,6 @@ use blockstitch_gpui::{
 };
 use blockstitch_view::popups::MenuItem;
 use gpui::{prelude::*, *};
-use serde_json::json;
 
 type Text = &'static str;
 const WIDTH: f64 = 292.;
@@ -182,6 +181,7 @@ impl Editor {
                         "Model" => "boxes",
                         "Tilemap" => "layout-grid",
                         "Plane" => "layers",
+                        shape if shape.starts_with("corridor:") => "route",
                         _ => "plus",
                     };
                     rows.push(item(Choice::Shape(shape), format!("{name} actor"), icon));
@@ -296,7 +296,8 @@ impl Editor {
                                 if !this.workspace.editor_shown() {
                                     this.show_tab(super::Tab::Code, window, cx);
                                 }
-                                this.request("add_actor", json!({"shape": shape}), cx);
+                                let (command, args) = sidebar::add_shape(shape);
+                                this.request(command, args, cx);
                             }
                         }
                         Choice::Toggle(panel) => this.toggle_dock_panel(panel.clone(), window, cx),

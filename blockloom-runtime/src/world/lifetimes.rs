@@ -483,6 +483,7 @@ pub(crate) const REBUILD_ONLY: &[&str] = &[
     "Constraint",
     "Joint",
     "Terrain",
+    "Corridor",
     "Water",
     "Room",
     "Parallax",
@@ -501,7 +502,7 @@ pub(crate) fn alone(actor: &Actor) -> bool {
         )
         && actor.components.colliders().all(|c| {
             let geometry = serde_json::to_string(&c.geometry).unwrap_or_default();
-            !["Hull", "Mesh", "Terrain"]
+            !["Hull", "Mesh", "Terrain", "Corridor"]
                 .iter()
                 .any(|k| geometry.contains(k))
         })

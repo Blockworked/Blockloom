@@ -193,6 +193,7 @@ fn shape_lines(pen: &mut Pen, shape: &ColliderShape, at: &Transform, color: Colo
         ColliderShape::ConvexHull { .. }
         | ColliderShape::TriangleMesh { .. }
         | ColliderShape::Terrain
+        | ColliderShape::Corridor
         | ColliderShape::Tilemap => {
             let o = at.translation;
             for d in [Vec3::X, Vec3::Y, Vec3::Z] {

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -559,6 +559,13 @@ pub enum RuntimeMessage {
         offset: Option<[f32; 3]>,
         #[serde(default)]
         volume: Option<VolumeBounds>,
+    },
+    /// A scene view drag reshaped a corridor. `base` names the source it
+    /// started from, so an edit made meanwhile isn't written over.
+    CorridorShaped {
+        actor: String,
+        base: String,
+        path: blockloom_core::corridor::Path,
     },
     /// Whether a headset shows this world, once: only from a world that was
     /// started to play on one. `problem` says why it plays flat instead.

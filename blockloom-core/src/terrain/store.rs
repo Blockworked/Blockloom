@@ -286,6 +286,20 @@ pub fn name_of(grid: &Grid) -> String {
         .unwrap_or_default()
 }
 
+/// What [`save`] writes for a grid, by path in the project.
+pub fn files(grid: &Grid) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let (manifest, raws) = manifest_of(grid);
+    let mut out: std::collections::BTreeMap<String, Vec<u8>> = manifest
+        .tiles
+        .iter()
+        .zip(&raws)
+        .map(|(name, raw)| (format!("{DIR}/{name}.tile"), encode(grid.kind, raw)))
+        .collect();
+    let (name, json) = manifest_name(&manifest)?;
+    out.insert(format!("{DIR}/{name}.json"), json);
+    Ok(out.into_iter().collect())
+}
+
 /// Writes a grid into the project's store, skipping tiles already there,
 /// and answers the manifest's name.
 pub fn save(project: &Path, grid: &Grid) -> Result<String, String> {

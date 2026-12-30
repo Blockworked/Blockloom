@@ -972,6 +972,8 @@ pub fn publish_sensors(
         moisture: blockloom_core::sense::read(|s| s.moisture.clone()),
         // What characters know is the last fixed tick's too.
         npcs: blockloom_core::sense::update_npcs(std::mem::take),
+        // Only `corridors::lay` changes them.
+        corridors: blockloom_core::sense::read(|s| s.corridors.clone()),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.

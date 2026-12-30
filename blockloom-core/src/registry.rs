@@ -66,6 +66,7 @@ pub const COMPONENTS: &[&str] = &[
     "EncounterZone",
     "Probe",
     "Terrain",
+    "Corridor",
     "Fracture",
     "Water",
     "Buoyancy",
@@ -98,7 +99,7 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => Some("3d"),
+        "Corridor" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => Some("3d"),
         _ => None,
     }
 }
@@ -131,6 +132,7 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Volume" => "volume",
         "Probe" => "probe",
         "Terrain" => "terrain",
+        "Corridor" => "corridor",
         "Sprite" => "sprite",
         "Water" => "water",
         "Buoyancy" => "buoyancy",
@@ -186,6 +188,8 @@ pub fn default_component(name: &str, mode: Mode) -> Option<ActorComponent> {
         }})),
         "Parent" => tag(json!({"parent": "", "offset": null})),
         "Animation" => tag(json!({"animation": {"clips": [], "states": []}})),
+        "Corridor" => tag(json!({"corridor":
+            serde_json::to_value(crate::corridor::Corridor::starter(Default::default())).ok()?})),
         "Fracture" => tag(json!({"fracture": {
             "cells": 16, "seed": 1, "interior": {}, "impulse_threshold": 8, "lifetime": 20,
             "sleep_seconds": 2, "pool_cap": 256, "bounce_sound": ""

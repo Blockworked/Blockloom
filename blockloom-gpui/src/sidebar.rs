@@ -250,6 +250,16 @@ pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
             ("Model", "Model"),
             #[cfg(not(target_arch = "wasm32"))]
             ("Tilemap", "Tilemap"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Road", "corridor:Road"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Path", "corridor:Path"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Rails", "corridor:Rails"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("River", "corridor:River"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Pipe", "corridor:Pipe"),
         ]
     } else {
         &[
@@ -260,6 +270,14 @@ pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
             #[cfg(not(target_arch = "wasm32"))]
             ("Tilemap", "Tilemap"),
         ]
+    }
+}
+
+/// What adds the actor one of [`shapes`] stands for.
+pub(crate) fn add_shape(shape: &str) -> (&'static str, serde_json::Value) {
+    match shape.strip_prefix("corridor:") {
+        Some(preset) => ("create_corridor", json!({"preset": preset})),
+        None => ("add_actor", json!({"shape": shape})),
     }
 }
 
@@ -464,7 +482,7 @@ impl Actors {
                     cx.notify();
                 });
                 this.clear_search(cx);
-                cx.emit(("add_actor", json!({"shape":shape})));
+                cx.emit(add_shape(shape));
             }
         })
         .detach();

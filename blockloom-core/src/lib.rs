@@ -54,6 +54,7 @@ pub mod change;
 pub mod checkout;
 pub mod codegen;
 pub mod components;
+pub mod corridor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
 pub mod creature_motion;

@@ -6,6 +6,7 @@
 //! methods), the shell and MCP (the vocabulary) and the palette. A new verb is one row here plus, for a
 //! statement, the runtime system that acts on it.
 
+use crate::corridor::measure;
 use crate::sense;
 use crate::value::{Evaluated, json_of};
 use crate::vm::Effect;
@@ -126,6 +127,12 @@ const SPOT: VerbArg = VerbArg {
     name: "target",
     ty: ArgType::Actor,
     default: "Player",
+};
+
+const CORRIDOR: VerbArg = VerbArg {
+    name: "corridor",
+    ty: ArgType::Actor,
+    default: "Road",
 };
 
 const AXIS: VerbArg = VerbArg {
@@ -1041,6 +1048,112 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Reporter {
             returns: Returns::Bool,
             read: read_hosting_lan,
+        },
+    },
+    VerbSpec {
+        name: "place_on_corridor",
+        label: "put {actor} on corridor {corridor} at {metres} m, line {line}, {up} m up",
+        category: "motion",
+        section: "Corridors",
+        purpose: "Moves an actor to a place along a corridor and faces it along it. Line is a lane's name, or metres to the right of the middle. A lane that runs back counts from its own start. Call it each tick with a growing number to drive a cart.",
+        icon: "route",
+        args: &[
+            ACTOR,
+            CORRIDOR,
+            number("metres", "0"),
+            VerbArg {
+                name: "line",
+                ty: ArgType::Text,
+                default: "0",
+            },
+            number("up", "0"),
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "corridor_length",
+        label: "length of corridor {corridor}",
+        category: "motion",
+        section: "Corridors",
+        purpose: "How many metres long a corridor is.",
+        icon: "ruler",
+        args: &[CORRIDOR],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_corridor_length,
+        },
+    },
+    VerbSpec {
+        name: "corridor_at",
+        label: "{reading} of corridor {corridor} at {metres} m, line {line}",
+        category: "motion",
+        section: "Corridors",
+        purpose: "Where a corridor is so many metres along: x, y or z, its heading in degrees, its slope in degrees (up is positive) or how many times as wide as its profile. Line is a lane's name, or metres to the right of the middle.",
+        icon: "route",
+        args: &[
+            VerbArg {
+                name: "reading",
+                ty: ArgType::Choice(&["x", "y", "z", "heading", "slope", "width"]),
+                default: "x",
+            },
+            CORRIDOR,
+            number("metres", "0"),
+            VerbArg {
+                name: "line",
+                ty: ArgType::Text,
+                default: "0",
+            },
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_corridor_at,
+        },
+    },
+    VerbSpec {
+        name: "corridor_near",
+        label: "{reading} {actor} is on corridor {corridor}",
+        category: "motion",
+        section: "Corridors",
+        purpose: "Where an actor is beside a corridor: metres along it, metres right of the middle, metres above it, or metres away from its middle.",
+        icon: "ruler",
+        args: &[
+            VerbArg {
+                name: "reading",
+                ty: ArgType::Choice(&[
+                    "metres along",
+                    "metres right",
+                    "metres above",
+                    "metres away",
+                ]),
+                default: "metres along",
+            },
+            ACTOR,
+            CORRIDOR,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_corridor_near,
+        },
+    },
+    VerbSpec {
+        name: "corridor_route",
+        label: "{reading} from {actor} to {target} by corridor",
+        category: "motion",
+        section: "Corridors",
+        purpose: "The shortest way over corridors that are joined, from the one nearest an actor to the one nearest a target: metres in all (-1 when none leads there), the corridor to take now, how far along it to leave it, or the one after it. Only a join leads from one corridor to another, never a crossing.",
+        icon: "waypoints",
+        args: &[
+            VerbArg {
+                name: "reading",
+                ty: ArgType::Choice(&["metres", "corridor now", "leave it at", "corridor next"]),
+                default: "metres",
+            },
+            ACTOR,
+            SPOT,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Any,
+            read: read_corridor_route,
         },
     },
     VerbSpec {
@@ -2116,6 +2229,56 @@ fn read_approach_result(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> 
 fn read_approach_over(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
     let walking = my_approach(me, |a| a.state == crate::ai::approach::Arrival::Walking);
     Ok(Evaluated::Bool(!walking.unwrap_or(false)))
+}
+
+fn number_of(value: Result<f64, String>) -> Result<Evaluated, String> {
+    value.map(Evaluated::Number)
+}
+
+fn read_corridor_length(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    number_of(measure::length(&args[0].as_text()))
+}
+
+fn read_corridor_at(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let line = args[3].as_text();
+    let pose = measure::at(&args[1].as_text(), &line, args[2].as_number()?, 0.0)?;
+    Ok(Evaluated::Number(match args[0].as_text().as_str() {
+        "x" => pose.place.x,
+        "y" => pose.place.y,
+        "z" => pose.place.z,
+        "heading" => pose.heading(),
+        "slope" => pose.slope(),
+        _ => pose.width,
+    }))
+}
+
+fn read_corridor_near(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let near = measure::near(&args[2].as_text(), &args[1].as_text())?;
+    Ok(Evaluated::Number(match args[0].as_text().as_str() {
+        "metres along" => near.along,
+        "metres right" => near.right,
+        "metres above" => near.above,
+        _ => near.distance,
+    }))
+}
+
+fn read_corridor_route(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let way = measure::route(&args[1].as_text(), &args[2].as_text())?;
+    let name = |i: usize| {
+        way.as_ref()
+            .and_then(|w| w.get(i))
+            .map(|l| l.corridor.clone())
+    };
+    Ok(match args[0].as_text().as_str() {
+        "corridor now" => Evaluated::Text(name(0).unwrap_or_default()),
+        "corridor next" => Evaluated::Text(name(1).unwrap_or_default()),
+        "leave it at" => Evaluated::Number(
+            way.as_ref()
+                .and_then(|w| w.first())
+                .map_or(0.0, |leg| leg.to),
+        ),
+        _ => Evaluated::Number(way.map_or(-1.0, |way| way.iter().map(measure::long).sum())),
+    })
 }
 
 /// `f` of what an actor's Brain knows. Refuses an actor that has none.

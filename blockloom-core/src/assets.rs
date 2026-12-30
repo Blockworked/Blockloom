@@ -50,6 +50,8 @@ pub enum AssetKind {
     Material,
     /// A scene look several scenes share (`.blockenv`).
     Environment,
+    /// A cross-section several corridors share (`.blockprofile`).
+    Profile,
     /// An interface screen (`.blockui`) that scenes draw.
     Screen,
     Other,
@@ -210,6 +212,7 @@ pub fn kind_of(name: &str) -> AssetKind {
         "blockprefab" => AssetKind::Prefab,
         "blockmaterial" => AssetKind::Material,
         "blockenv" => AssetKind::Environment,
+        "blockprofile" => AssetKind::Profile,
         "blockui" => AssetKind::Screen,
         _ => AssetKind::Other,
     }

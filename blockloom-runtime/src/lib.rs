@@ -48,6 +48,7 @@ mod clouds;
 mod constraints;
 mod contacts;
 mod controller;
+pub mod corridors;
 mod culling;
 mod decals;
 mod decals_deferred;
@@ -586,6 +587,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     module::AddModule::add_module(app, wind::WindModule);
     vfx::register(app, mode);
     water::register(app, mode);
+    corridors::register_presentation(app);
     moisture::register(app);
     edit::configure(app);
     workbench::register_presentation(app);

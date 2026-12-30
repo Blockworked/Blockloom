@@ -9,12 +9,13 @@ use super::spec::{BodyType, ColliderSpec, RigidbodySpec};
 use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
+mod corridor_valley;
 pub mod lily_pad;
 mod living;
 mod simulation;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 17] = [
+pub const SAMPLES: [&str; 18] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -32,14 +33,14 @@ pub const SAMPLES: [&str; 17] = [
     "firefly-trail",
     "ink-drift",
     "island-hopper",
+    "corridor-valley",
 ];
 
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
-        "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages" => {
-            &[Mode::ThreeD]
-        }
+        "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
+        | "corridor-valley" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -70,6 +71,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "firefly-trail" => simulation::build(name, mode, Preset::Fireflies),
         "ink-drift" => simulation::build(name, mode, Preset::Ink),
         "island-hopper" => simulation::build(name, mode, Preset::Islands),
+        "corridor-valley" => corridor_valley::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")
@@ -78,8 +80,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
 }
 
 /// The files a sample brings into its project folder, by relative path.
-pub fn files(sample: &str) -> Vec<(&'static str, Vec<u8>)> {
-    match sample {
+pub fn files(sample: &str) -> Vec<(String, Vec<u8>)> {
+    let fixed: Vec<(&str, Vec<u8>)> = match sample {
+        "corridor-valley" => return corridor_valley::files(),
         "third-person" => vec![(FIGURE, crate::human::GLB.to_vec())],
         "vr-starter" => vec![
             (
@@ -102,7 +105,11 @@ pub fn files(sample: &str) -> Vec<(&'static str, Vec<u8>)> {
             .map(|(name, bytes)| (name, bytes.to_vec()))
             .into(),
         _ => Vec::new(),
-    }
+    };
+    fixed
+        .into_iter()
+        .map(|(name, bytes)| (name.to_owned(), bytes))
+        .collect()
 }
 
 fn screen(screen: &crate::ui_tree::UiScreen) -> Vec<u8> {
@@ -606,10 +613,24 @@ mod tests {
 
     #[test]
     fn every_template_plans_cleanly_in_its_dimensions() {
+        use crate::physics::cook::{FolderCollision, Source};
         for sample in SAMPLES {
             for &mode in modes(sample) {
-                let project = build(sample, "T", mode).unwrap();
-                let errors: Vec<_> = plan(&project).errors().map(|i| i.message.clone()).collect();
+                let mut project = build(sample, "T", mode).unwrap();
+                // Corridors get their shape from a folder, as the editor
+                // gives them one.
+                let dir = tempfile::tempdir().unwrap();
+                for actor in project.scenes.iter_mut().flat_map(|s| &mut s.actors) {
+                    if let Some(corridor) = actor.components.corridor_mut() {
+                        let settled = corridor.settle(dir.path(), crate::corridor::Look::Source);
+                        assert_eq!(settled, crate::corridor::Settled::Baked, "{}", actor.name);
+                    }
+                }
+                let lookup = FolderCollision::new(dir.path(), Source::Cook);
+                let plan = project
+                    .active_scene()
+                    .physics_plan_with(&project.physics, &lookup);
+                let errors: Vec<_> = plan.errors().map(|i| i.message.clone()).collect();
                 assert!(errors.is_empty(), "{sample} {mode:?}: {errors:?}");
                 let pack = crate::pack::GamePack::new(project.clone());
                 let text = serde_json::to_string(&pack).unwrap();
