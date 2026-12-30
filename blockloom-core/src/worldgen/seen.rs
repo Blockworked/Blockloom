@@ -227,7 +227,7 @@ impl Seen {
                 });
             } else if let Some(water) = actor.components.water() {
                 seen.flood(water.kind, water.size, &at);
-            } else if let Some(link) = prefab::link(actor) {
+            } else if let Some(link) = prefab::link(actor).filter(|l| l.member.is_empty()) {
                 let path = link.source.path.as_str();
                 let room = rooms
                     .entry(path)

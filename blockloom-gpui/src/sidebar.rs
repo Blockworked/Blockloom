@@ -263,7 +263,7 @@ pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
             #[cfg(not(target_arch = "wasm32"))]
             ("Generated land", "land:Terrain"),
             #[cfg(not(target_arch = "wasm32"))]
-            ("Generated crags and caves", "land:Solid"),
+            ("Generated crags", "land:Solid"),
         ]
     } else {
         &[

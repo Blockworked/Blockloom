@@ -161,6 +161,9 @@ fn a_graph_becomes_land_with_everything_on_it() {
         let link = prefab::link(hut).unwrap();
         assert_eq!(link.source.path, "assets/Hut.blockprefab");
     }
+    // Read back as an example, each is one hut and not one for every part.
+    let seen = super::seen::Seen::read(&[&dir.0], &actors, "land").unwrap();
+    assert_eq!(seen.built.len(), huts.len());
     // Each roof came along, over its own hut.
     let roofs: Vec<&Actor> = actors.iter().filter(|a| a.name == "Roof").collect();
     assert_eq!(roofs.len(), huts.len());
