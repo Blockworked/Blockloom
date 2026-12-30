@@ -17,6 +17,10 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Brain](#brain)
 - [Job spot](#jobspot)
 - [Narrow passage](#passage)
+- [Pathfinder](#pathfinder)
+- [Crossing](#crossing)
+- [Moving deck](#movingdeck)
+- [Deck stop](#deckstop)
 - [Camera](#camera)
 - [Script](#script)
 - [Parent](#parent)
@@ -378,6 +382,54 @@ Add component calls it "Narrow passage". A 2D world starts it with its own defau
 | `passage` | record |  |  |
 | `passage.across` | number from 0.01 | `1.5` | How wide the opening is. |
 | `passage.through` | number from 0.01 | `4.0` | How far the way through runs, with room on both sides to walk out into. Nobody else goes in while someone is there. |
+
+## Pathfinder
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `pathfinder` | record |  |  |
+| `pathfinder.drop` | number from 0 | `1.0` | **Drops down** How far down it steps off a ledge. It can't always get back up. |
+| `pathfinder.room` | number from 0 | `0.0` | **Extra room** Room it keeps from walls besides its own width. |
+| `pathfinder.abilities` | text |  | **Can do** What it can do, with commas between, such as `climb, swim`. A Crossing that needs something else is not for it. |
+| `pathfinder.patience` | number from 0 (s) | `20.0` | Seconds it waits for a deck or a crossing before it looks for another way. With no other way it goes on waiting. |
+
+## Crossing
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `crossing` | record |  |  |
+| `crossing.to` | text |  | The actor at the far end, by name. |
+| `crossing.kind` | one of `Drop`, `Jump`, `Teleport`, `Action` | `Drop` | **Crossed by** |
+| `crossing.both_ways` | switch | `false` |  |
+| `crossing.needs` | text |  | What a Pathfinder must be able to do, with commas between. Empty lets everyone across. |
+| `crossing.seconds` | number from 0 (s) | `1.0` | How long it takes, for weighing it against walking round. |
+| `crossing.message` | text |  | Used when `kind` is `Action`. Sent to this actor each time someone sets out across. |
+| `crossing.at_once` | whole number 0 to 64 | `1` | How many may be on it at once. 0 is any number. |
+| `crossing.closed` | switch | `false` | Nobody new sets out while on. |
+
+## MovingDeck
+
+Add component calls it "Moving deck". 3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `moving_deck` | record |  |  |
+| `moving_deck.riders` | whole number 1 to 64 | `2` | How many ride at once. Fewer get on when no more fit. |
+| `moving_deck.seconds` | number from 0 (s) | `10.0` | How long a ride takes with the wait for it, for weighing it against walking round. |
+
+## DeckStop
+
+Add component calls it "Deck stop". 3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `deck_stop` | record |  |  |
+| `deck_stop.deck` | text |  | The moving deck, by name. A plugin's moving body goes by its full name, `plugin:com.blockworked.voxel/assembly/1`. |
+| `deck_stop.closed` | switch | `false` | Nobody gets on or off here while on. |
 
 ## Camera
 

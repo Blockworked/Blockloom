@@ -108,6 +108,13 @@ attached, gameplay reads zero for scene luminance and the manual post
 exposure for EV, even if the effect is hidden. Camera metering remains
 available to rendering. This keeps pixels from changing game inputs.
 
+Projects may now carry a Pathfinder, a Crossing, a Moving deck or a Deck stop on
+an actor, which older editors and players don't know. Rebuild the editor,
+player and any project runtime together. An actor without a Pathfinder walks
+as it did. One thing moves differently for everyone with a Character motor:
+stepping off a moving body onto still ground, it counts as standing on that
+ground at once and is no longer carried.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

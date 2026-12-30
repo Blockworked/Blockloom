@@ -784,6 +784,26 @@ impl Scene {
             if let Some(ActorComponent::Passage { passage }) = actor.components.get_mut("Passage") {
                 passage.normalize();
             }
+            if let Some(ActorComponent::Pathfinder { pathfinder }) =
+                actor.components.get_mut("Pathfinder")
+            {
+                pathfinder.normalize();
+            }
+            if let Some(ActorComponent::Crossing { crossing }) =
+                actor.components.get_mut("Crossing")
+            {
+                crossing.normalize();
+            }
+            if let Some(ActorComponent::MovingDeck { moving_deck }) =
+                actor.components.get_mut("MovingDeck")
+            {
+                moving_deck.normalize();
+            }
+            if let Some(ActorComponent::DeckStop { deck_stop }) =
+                actor.components.get_mut("DeckStop")
+            {
+                deck_stop.normalize();
+            }
             if let Some(ActorComponent::Grabbable { grabbable }) =
                 actor.components.get_mut("Grabbable")
             {

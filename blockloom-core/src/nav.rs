@@ -6,6 +6,13 @@
 //! mover's plane: XZ in 3D, XY in 2D. Only `Static` bodies become obstacles,
 //! so the player, the chaser and every clone are never baked in.
 
+pub mod agent;
+pub mod deck;
+pub mod far;
+pub mod ground;
+pub mod search;
+pub mod wayfinder;
+
 use blockloom_schema_derive::Schema;
 use glam::Vec2;
 use polyanya::{Mesh, Triangulation};
@@ -575,6 +582,10 @@ pub fn next_route_step(
     }
     (next_step(path, from, max_step), false)
 }
+
+#[cfg(test)]
+#[path = "nav/tests.rs"]
+mod ground_tests;
 
 #[cfg(test)]
 mod tests {

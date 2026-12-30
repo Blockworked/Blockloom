@@ -68,6 +68,9 @@ times what one takes alone.
 
 ## Walking
 
+An actor with a Pathfinder is walked by [pathfinding.md](pathfinding.md). This is
+for everyone else.
+
 `world/effects.rs` turns `NavigateTo` into a step (`Walkers::step`: route, then
 separation from the Brains nearby). `walk_controllers` does it for actors with
 a CharacterController, before the motors: `motor::walk` puts the velocity in place

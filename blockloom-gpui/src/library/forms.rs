@@ -108,6 +108,18 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Thaw valley",
             "Snow melts into a river that two fields share. Work the dam, take water for the town and mind the flood.",
         ),
+        "lift-tower" => (
+            "Lift tower",
+            "Couriers share one lift between three floors. Ride with them, or press 1, 2 or 3 to send it.",
+        ),
+        "shifting-ground" => (
+            "Shifting ground",
+            "Raise the bridge with B, bury the road with R, and watch people find another way or wait.",
+        ),
+        "ferry-crossing" => (
+            "Ferry crossing",
+            "Travellers queue for a turning ferry while a goat takes the stepping stones.",
+        ),
         "firefly-trail" => (
             "Firefly trail",
             "Visit every light once with the arrow keys. A simulation graph moves the fireflies.",
@@ -491,6 +503,9 @@ mod tests {
                     | "doorways"
                     | "lily-pad-launch"
                     | "two-villages"
+                    | "lift-tower"
+                    | "shifting-ground"
+                    | "ferry-crossing"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -499,7 +514,14 @@ mod tests {
                 starter.sample,
                 if matches!(
                     key,
-                    "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
+                    "third-person"
+                        | "first-person"
+                        | "vr-starter"
+                        | "vr-co-op"
+                        | "two-villages"
+                        | "lift-tower"
+                        | "shifting-ground"
+                        | "ferry-crossing"
                 ) {
                     ""
                 } else {

@@ -155,6 +155,12 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
         }
     }
     out.extend(body_parts(&open.dir, project));
+    for scene in &project.scenes {
+        for wrong in blockloom_core::nav::agent::problems(&scene.actors) {
+            let message = format!("{}: {wrong}", scene.name);
+            out.push(Problem::new("project", "warning", message));
+        }
+    }
     for action in &project.settings.input.actions {
         let path = &action.touch_image;
         let missing = !path.is_empty()

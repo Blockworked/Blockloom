@@ -3052,6 +3052,18 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Passage { passage } = &mut component {
         passage.normalize();
     }
+    if let ActorComponent::Pathfinder { pathfinder } = &mut component {
+        pathfinder.normalize();
+    }
+    if let ActorComponent::Crossing { crossing } = &mut component {
+        crossing.normalize();
+    }
+    if let ActorComponent::MovingDeck { moving_deck } = &mut component {
+        moving_deck.normalize();
+    }
+    if let ActorComponent::DeckStop { deck_stop } = &mut component {
+        deck_stop.normalize();
+    }
     if let ActorComponent::Grabbable { grabbable } = &mut component {
         grabbable.normalize();
     }

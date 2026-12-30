@@ -48,6 +48,7 @@ pub(crate) fn admit(
     engine: NonSend<Engine>,
     dimension: Res<Dimension>,
     navmesh: Res<crate::world::NavMesh>,
+    journeys: Res<crate::routes::Journeys>,
     transforms: Query<&Transform, With<ActorId>>,
     mut effects: ResMut<PendingEffects>,
     mut passages: ResMut<Passages>,
@@ -115,6 +116,14 @@ pub(crate) fn admit(
                     return None;
                 }
                 let wants = walk.is_some_and(|(_, _, target)| {
+                    if journeys.follows(who) {
+                        let own: Vec<_> = journeys
+                            .path(who)
+                            .into_iter()
+                            .map(|at| frame.to_own(nav::plane_coords(mode, at.to_array())))
+                            .collect();
+                        return spec.crossed(at, &own);
+                    }
                     crosses(&engine, &navmesh, &spec, &frame, who, from, *target)
                 });
                 Some(Walker { id: who, at, wants })

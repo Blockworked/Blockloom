@@ -42,7 +42,7 @@ pub struct ApproachSense {
 }
 
 /// A floor above or below counts as somewhere else past this gap, in metres.
-const STOREY: f32 = 0.5;
+pub const STOREY: f32 = 0.5;
 
 /// Where someone stands: their middle, and how far their body reaches down
 /// and up from it.
