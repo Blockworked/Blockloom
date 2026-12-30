@@ -33,7 +33,7 @@ runs each case eight times from fresh VM and generated-native state, at a
 actor and tick. Both actors listen for the same game-start event and the same
 named message. The host fires each event in isolation.
 
-| Input | Authored actor order | VM Say order | Generated-native Say order |
+| Input | Authored actor order | Default VM Say order | Generated-native Say order |
 | --- | --- | --- | --- |
 | Game start or one shared message | `a1, a2` | `a1, a2` on tick 0 | `a1, a2` on tick 0 |
 | Game start or one shared message | `a2, a1` | `a1, a2` on tick 0 | `a2, a1` on tick 0 |
@@ -47,13 +47,39 @@ actor click when the vocabulary supplies one. The normal Broadcast block
 is global. Authors can give each ordered phase a unique message with one
 active listener and have that listener broadcast the next phase's message.
 That makes execution order explicit and introduces a fixed-tick boundary.
-Clones and concurrent or retriggered listeners are outside this comparison.
 
-Changing global order in either engine can change a shared-variable result
-or the effects that get out before Stop All. Choose a cross-actor ordering
-contract and a compatibility policy for existing projects before changing
-either traversal. The matched cases above can stay in the common lifecycle
-contract without making global event fan-out part of it.
+The dispatch fixture also runs the same cases with `Vm::load_authored`.
+This host opt-in uses the generated-native order in the last column.
+`Vm::load` keeps the original traversal because changing global delivery
+can change a shared variable or the effects that get out before Stop All.
+
+The copy fixture starts with `a2, a1`, clones both actors, clones the copy
+of `a2` and deletes both of its predecessors. Two identical messages arrive
+before tick 0. The surviving `~3` sets the counter to 1 and runs its second
+listener before `a1` and `~1` increment it to 2 and 3. Those two then run
+their second listener in the same order. Ticks 1 and 2 stay quiet. Another
+fixture deletes an actor before its first action in the same tick. Only its
+surviving copy answers. A separate VM case checks 128 clone creations and
+deletions, duplicate names, pause, survivor order and Stop All.
+
+## Runtime actor identity
+
+The [headless runtime fixture](../blockloom-runtime/src/world/tests/actor_identity.rs)
+loads a two-scene project twice, once with the VM and once with a generated
+native library. Each scene-start strand creates a blank actor and a clone.
+Landing creates `~1` and `~2`, Cave creates `~3` and `~4`, then Landing
+creates `~5` and `~6`. A new Play starts a new sequence.
+
+| Scene switch | Backend after the switch | Check |
+| --- | --- | --- |
+| No survivors | Same as at launch | Both old IDs expire. The actor named `~2` in Cave cannot take the old clone's place in an ID lookup. |
+| Authority carries a created actor and marks a clone for persistence | VM | `~1` keeps charge 8 and X = 25. `~3` starts with charge 0 at X = 75. The clone expires. A native host creation with ID `~h1` retains its name at handoff. |
+| Guest applies a remote switch with survivors | Same as at launch | Authority stays off and no scene-start event is queued. |
+
+Run `cargo test -p blockloom-runtime --no-default-features --features dedicated --lib actor_identity`
+with a local Rust toolchain. These tests exercise the host's library loader
+and fixed-step world. They do not restore suspended native strands or verify
+an installed export, a network session or a physics checkpoint.
 
 ## Dispatch budget and explicit waits
 

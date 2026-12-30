@@ -2,6 +2,9 @@ use super::*;
 use crate::engine::InsertEngine;
 use bevy::time::{TimePlugin, TimeUpdateStrategy};
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod actor_identity;
+
 #[test]
 fn a_pose_mode_decides_how_a_step_is_drawn() {
     use blockloom_core::physics::Interpolation;

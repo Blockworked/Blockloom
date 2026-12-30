@@ -6,18 +6,35 @@ const REPLAYS: usize = 8;
 type Fired<'a> = (&'a str, &'a str, &'a str);
 
 fn replay_vm(project: &Project, events: &[Fired<'_>]) -> Vec<String> {
+    replay_vm_with_order(project, events, false)
+}
+
+fn replay_vm_with_order(project: &Project, events: &[Fired<'_>], authored: bool) -> Vec<String> {
     blockloom_core::init();
     let mut vm = Vm::new();
-    vm.load(project);
+    if authored {
+        vm.load_authored(project);
+    } else {
+        vm.load(project);
+    }
     for &(kind, actor, detail) in events {
-        vm.fire(match kind {
+        let event = match kind {
+            "Cloned" => {
+                assert_eq!(vm.clone_actor("", detail).unwrap().0, actor);
+                continue;
+            }
+            "Deleted" => {
+                assert_eq!(vm.delete_actor("", actor).unwrap(), actor);
+                continue;
+            }
             "Started" => Event::Started,
             "Clicked" => Event::Click {
                 actor: actor.into(),
             },
             "Message" => Event::Message(detail.into()),
             _ => panic!("unexpected event {kind}"),
-        });
+        };
+        vm.fire(event);
     }
     let mut previous_work = 0;
     (0..FRAMES)
@@ -28,6 +45,7 @@ fn replay_vm(project: &Project, events: &[Fired<'_>]) -> Vec<String> {
                 .into_iter()
                 .map(|effect| match effect {
                     Effect::Say { actor, text } => format!("{actor} {text}"),
+                    Effect::DeleteActor { actor } => format!("{actor} deleted"),
                     _ => panic!("unexpected effect {effect:?}"),
                 })
                 .collect();
@@ -180,8 +198,16 @@ fn reactive_global_fanout_and_explicit_actor_order() {
             } else {
                 assert_eq!(vm, *native_expected);
             }
+            assert_eq!(
+                replay_vm_with_order(&project, events, true),
+                *native_expected
+            );
             for _ in 1..REPLAYS {
                 assert_eq!(replay_vm(&project, events), vm);
+                assert_eq!(
+                    replay_vm_with_order(&project, events, true),
+                    *native_expected
+                );
             }
             println!("{order:?} {events:?}: VM {vm:?}, native expected {native_expected:?}");
         }
@@ -193,6 +219,166 @@ fn reactive_global_fanout_and_explicit_actor_order() {
                 &expected,
             );
         }
+    }
+}
+
+#[test]
+fn reactive_authored_dispatch_survives_churn_pause_and_stop() {
+    blockloom_core::init();
+    let mut project = ordering_project(["a2", "a1"]);
+    for actor in &mut project.actors {
+        actor.name = "Team".into();
+    }
+    let mut vm = Vm::new();
+    vm.load_authored(&project);
+    for _ in 0..128 {
+        let clone = vm.clone_actor("", "team").unwrap();
+        assert_eq!(clone.1, "a2");
+    }
+    for serial in (1..=128).rev() {
+        vm.delete_actor("", &format!("~{serial}")).unwrap();
+    }
+    vm.set_paused(true);
+    vm.fire(Event::Started);
+    let mut effects = Vec::new();
+    vm.tick(0., &mut effects);
+    assert!(effects.is_empty());
+    vm.fire(Event::Message("shared".into()));
+    vm.tick(0., &mut effects);
+    assert_eq!(
+        effects.iter().filter_map(line_of).collect::<Vec<_>>(),
+        ["a2|Say shared", "a1|Say shared"]
+    );
+    vm.set_paused(false);
+    effects.clear();
+    vm.tick(1., &mut effects);
+    assert_eq!(
+        effects.iter().filter_map(line_of).collect::<Vec<_>>(),
+        ["a2|Say start", "a1|Say start"]
+    );
+
+    let mut incoming = project.actors[1].clone();
+    incoming.id = "new".into();
+    incoming.graph.strands.clear();
+    incoming.graph.push_strand(Strand::with_instructions(
+        0,
+        0,
+        body(vec![K::WhenStarted, K::StopAll]),
+    ));
+    project.actors = vec![incoming, project.actors[1].clone()];
+    vm.load_scene_keep(&project, &["a2".to_string()].into());
+    assert_eq!(vm.actor_for("", "Team").as_deref(), Some("a2"));
+    vm.fire(Event::Started);
+    effects.clear();
+    vm.tick(2., &mut effects);
+    assert_eq!(
+        effects,
+        [
+            Effect::Say {
+                actor: "a2".into(),
+                text: "start".into()
+            },
+            Effect::Stopped
+        ]
+    );
+}
+
+#[test]
+fn reactive_authored_dispatch_deletes_before_a_later_strand_runs() {
+    let mut project = ordering_project(["a2", "a1"]);
+    for actor in &mut project.actors {
+        let actions = if actor.id == "a2" {
+            vec![K::WhenStarted, delete("a1"), say("trimmed")]
+        } else {
+            vec![K::WhenStarted, say("live")]
+        };
+        actor.graph.strands.clear();
+        actor
+            .graph
+            .push_strand(Strand::with_instructions(0, 0, body(actions)));
+    }
+    let events = [("Cloned", "~1", "a1"), ("Started", "", "")];
+    let expected = [
+        trace_frame(0, &["a1 deleted", "a2 trimmed", "~1 live"], 0),
+        trace_frame(1, &[], 0),
+        trace_frame(2, &[], 0),
+    ];
+    for _ in 0..REPLAYS {
+        assert_eq!(replay_vm_with_order(&project, &events, true), expected);
+    }
+    if toolchain() {
+        assert_native_replays(&project, &[&events], "dispatch-delete", &[expected]);
+    }
+}
+
+#[test]
+fn reactive_authored_dispatch_preserves_template_entry_and_copy_order() {
+    let mut project = ordering_project(["a2", "a1"]);
+    project.create_global("work").unwrap();
+    for actor in &mut project.actors {
+        let update = if actor.id == "a2" {
+            K::SetVariable {
+                name: "work".into(),
+                value: number(1.),
+            }
+        } else {
+            increment_work()
+        };
+        actor.graph.strands.clear();
+        for (i, actions) in [
+            vec![
+                update,
+                K::Say {
+                    text: Value::Var {
+                        name: "work".into(),
+                    },
+                },
+            ],
+            vec![say("second")],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut commands = vec![K::WhenMessage {
+                name: "count".into(),
+            }];
+            commands.extend(actions);
+            actor
+                .graph
+                .push_strand(Strand::with_instructions(0, i as i32 * 200, body(commands)));
+        }
+    }
+    let events = [
+        ("Cloned", "~1", "a1"),
+        ("Cloned", "~2", "a2"),
+        ("Cloned", "~3", "~2"),
+        ("Deleted", "a2", ""),
+        ("Deleted", "~2", ""),
+        ("Message", "", "count"),
+        ("Message", "", "count"),
+    ];
+    // The last copy of a2 still owns the first slot. Its write must run before both increments.
+    let expected = [
+        trace_frame(
+            0,
+            &[
+                "~3 1",
+                "~3 second",
+                "a1 2",
+                "~1 3",
+                "a1 second",
+                "~1 second",
+            ],
+            3,
+        ),
+        trace_frame(1, &[], 0),
+        trace_frame(2, &[], 0),
+    ];
+    for _ in 0..REPLAYS {
+        assert_eq!(replay_vm_with_order(&project, &events, true), expected);
+    }
+    if toolchain() {
+        assert_native_replays(&project, &[&events], "dispatch-copies", &[expected]);
     }
 }
 

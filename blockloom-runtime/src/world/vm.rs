@@ -201,6 +201,11 @@ pub fn report_blocks(
 /// errors go to the editor console. Everything else is left for the world.
 pub(crate) fn apply_engine_effect(engine: &mut Engine, effect: &Effect, errors: &mut Vec<Effect>) {
     match effect {
+        Effect::CreateActor { .. } | Effect::CreateClone { .. } | Effect::DeleteActor { .. }
+            if engine.logic.is_some() =>
+        {
+            engine.vm.observe_native_lifetime(effect)
+        }
         Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
         Effect::PluginCall {
             actor,

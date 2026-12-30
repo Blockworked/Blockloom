@@ -228,12 +228,7 @@ pub fn publish_simulation_actors(
         }
     }
     keep_names(&mut changes.grounded, supported.iter().copied());
-    // Same cast under the same names: what was looked up by name still holds.
-    if reading.renamed.get() {
-        blockloom_core::sense::publish_actors(senses);
-    } else {
-        blockloom_core::sense::return_actors(senses);
-    }
+    blockloom_core::sense::publish_run_actors(senses, &engine.vm, reading.renamed.get());
 }
 
 /// Moves an actor's entry to where it stands. False when it needs the whole
@@ -992,7 +987,11 @@ pub fn publish_sensors(
         language: blockloom_core::sense::read(|s| s.language.clone()),
         cutscene_name: cine.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
         cutscene_time: cine.as_ref().map_or(0.0, |c| c.time),
-        names: Default::default(),
+        names: if engine.running {
+            blockloom_core::sense::NameIndex::for_run(&engine.vm)
+        } else {
+            Default::default()
+        },
     });
 
     // Player 2+ actions always fire when running & unpaused, even while

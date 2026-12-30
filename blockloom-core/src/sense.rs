@@ -355,7 +355,7 @@ pub struct Sensors {
     pub cutscene_name: String,
     /// Seconds into the playing cutscene. What `cutscene time` reads.
     pub cutscene_time: f32,
-    /// Actors by name, built on demand. Leave it to `Default`.
+    /// Actors by name, built on demand. A running host uses `NameIndex::for_run`.
     #[serde(skip)]
     pub names: NameIndex,
 }
@@ -372,12 +372,21 @@ const SCAN_LOOKUPS: u32 = 2;
 pub struct NameIndex {
     lookups: Cell<u32>,
     built: RefCell<Option<(usize, NamedActors)>>,
+    ids: crate::codegen::ActorIds,
 }
 
 /// Lower-cased name -> (how many answer to it, the smallest id among them).
 type NamedActors = HashMap<String, (usize, String)>;
 
 impl NameIndex {
+    /// Bind lookups to the IDs allocated by the run that supplied the actors.
+    pub fn for_run(vm: &crate::vm::Vm) -> Self {
+        Self {
+            ids: vm.ids.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Runs `f` on the index of `actors`, or `None` while scanning is still
     /// the cheaper way to answer.
     fn with<R>(&self, actors: &IdMap<ActorSense>, f: impl FnOnce(&NamedActors) -> R) -> Option<R> {
@@ -742,6 +751,9 @@ impl Sensors {
         if let Some(actor) = self.actors.get(id_or_name) {
             return Some(actor);
         }
+        if self.names.ids.issued(id_or_name) {
+            return None;
+        }
         let indexed = self.names.with(&self.actors, |index| {
             index
                 .get(&id_or_name.to_ascii_lowercase())
@@ -763,6 +775,9 @@ impl Sensors {
     pub fn find_id(&self, id_or_name: &str) -> Option<&str> {
         if let Some((id, _)) = self.actors.get_key_value(id_or_name) {
             return Some(id);
+        }
+        if self.names.ids.issued(id_or_name) {
+            return None;
         }
         let indexed = self.names.with(&self.actors, |index| {
             index
@@ -881,6 +896,19 @@ pub fn publish_actors(actors: IdMap<ActorSense>) {
         let mut sensors = slot.borrow_mut();
         sensors.actors = actors;
         sensors.names = Default::default();
+    });
+}
+
+/// A creation followed by a deletion can advance IDs without changing any live name.
+pub fn publish_run_actors(actors: IdMap<ActorSense>, vm: &crate::vm::Vm, renamed: bool) {
+    SENSORS.with(|slot| {
+        let mut sensors = slot.borrow_mut();
+        sensors.actors = actors;
+        if renamed {
+            sensors.names = NameIndex::for_run(vm);
+        } else {
+            sensors.names.ids.clone_from(&vm.ids);
+        }
     });
 }
 

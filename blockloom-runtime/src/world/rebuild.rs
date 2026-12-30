@@ -282,6 +282,10 @@ pub fn rebuild_world(
                 bevy::audio::SpatialListener::default(),
             ));
             for actor in &project.actors {
+                // A survivor returning home gets its one live entity below.
+                if keep.contains(&actor.id) {
+                    continue;
+                }
                 let entity = dim2::spawn_actor(&mut commands, actor, streamed.contains(&actor.id))
                     .unwrap_or_else(|| spawn_unseen(&mut commands, actor, Mode::TwoD));
                 attach_camera(&mut commands, actor, entity);
@@ -313,6 +317,9 @@ pub fn rebuild_world(
         Mode::ThreeD => {
             dim3::spawn_scenery(&mut commands, &project.world.camera);
             for actor in &project.actors {
+                if keep.contains(&actor.id) {
+                    continue;
+                }
                 let entity = dim3::spawn_actor(&mut commands, actor)
                     .unwrap_or_else(|| spawn_unseen(&mut commands, actor, Mode::ThreeD));
                 attach_camera(&mut commands, actor, entity);

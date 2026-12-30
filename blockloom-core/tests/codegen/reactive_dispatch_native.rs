@@ -10,6 +10,7 @@ impl Host for DispatchRecorder {
     fn act(&mut self, actor: &str, act: Act) {
         match act {
             Act::Say { text } => self.effects.push(format!("{actor} {text}")),
+            Act::DeleteActor { target } => self.effects.push(format!("{target} deleted")),
             Act::Broadcast { name } => self.pending.push(name.to_string()),
             _ => panic!("unexpected effect {act:?}"),
         }

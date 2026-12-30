@@ -42,7 +42,7 @@ use blockloom_core::codegen::{
 #[cfg(not(target_arch = "wasm32"))]
 use blockloom_core::codegen::{
     self, SYM_LOGIC_ABI, SYM_LOGIC_FIRE, SYM_LOGIC_FREE, SYM_LOGIC_NEW, SYM_LOGIC_PAUSE,
-    SYM_LOGIC_RESET, SYM_LOGIC_SCENE, SYM_LOGIC_TICK,
+    SYM_LOGIC_RESET, SYM_LOGIC_SCENE_V2, SYM_LOGIC_TICK,
 };
 use blockloom_core::components::CameraView;
 use blockloom_core::project::Project;
@@ -98,8 +98,7 @@ pub struct LoadedLogic {
     /// A program built before this export existed simply has none, and the
     /// editor's Pause then reaches it the long way, through `SetPaused`.
     pause: Option<PauseFn>,
-    /// A program built before multi-scene logic simply has none, and a
-    /// scene switch then falls back to the VM the way it used to.
+    /// Older scene loaders reused actor IDs. Switch those runs to the VM.
     scene: Option<SceneFn>,
 }
 
@@ -162,7 +161,7 @@ impl LoadedLogic {
                 .get::<TickFn>(SYM_LOGIC_TICK)
                 .map_err(|_| missing_export())?;
             let pause = library.get::<PauseFn>(SYM_LOGIC_PAUSE).ok().map(|f| *f);
-            let scene = library.get::<SceneFn>(SYM_LOGIC_SCENE).ok().map(|f| *f);
+            let scene = library.get::<SceneFn>(SYM_LOGIC_SCENE_V2).ok().map(|f| *f);
             let state = new();
             if state.is_null() {
                 return Err("the compiled block program could not start".to_string());
@@ -1066,6 +1065,8 @@ extern "C" fn act(
         // because the VM copies them the moment the block runs.
         ACT_CREATE_CLONE => {
             context.variables.copy_actor(a, b);
+            context.lists.copy_actor(a, b);
+            context.dicts.copy_actor(a, b);
             Effect::CreateClone {
                 actor,
                 clone: b.to_string(),
@@ -1081,6 +1082,8 @@ extern "C" fn act(
         // About the actor it takes out of the run, not the one that asked.
         ACT_DELETE_ACTOR => {
             context.variables.forget_actor(a);
+            context.lists.forget_actor(a);
+            context.dicts.forget_actor(a);
             Effect::DeleteActor {
                 actor: a.to_string(),
             }
@@ -1889,6 +1892,8 @@ mod tests {
 
     #[test]
     fn a_clone_runs_its_own_strand_under_its_own_id_through_the_boundary() {
+        use blockloom_core::blocks::{DictDef, DictEntry, DictItem, ListDef, ListItem};
+
         if blockloom_core::script::toolchain_version().is_err() {
             return;
         }
@@ -1910,6 +1915,20 @@ mod tests {
             },
         );
         actor.id = "a1".to_string();
+        actor.graph.lists.push(ListDef {
+            name: "bag".into(),
+            items: vec![],
+            editor_visible: false,
+            editor_x: 0,
+            editor_y: 0,
+        });
+        actor.graph.dicts.push(DictDef {
+            name: "stats".into(),
+            entries: vec![],
+            editor_visible: false,
+            editor_x: 0,
+            editor_y: 0,
+        });
         // The template counts to 5, clones itself, and the copy counts one
         // more onto the number it inherited.
         actor.graph.push_strand(Strand::with_instructions(
@@ -1949,6 +1968,10 @@ mod tests {
         lists.load(&project);
         let dicts = Dicts::default();
         dicts.load(&project);
+        lists.with_list_mut("a1", "bag", |list| list.push(ListItem::Number(3.0)));
+        dicts.with_dict_mut("a1", "stats", |dict| {
+            dict.push(DictEntry::new("bonus".into(), DictItem::Number(2.0)));
+        });
         let mut logic = LoadedLogic::load(&root).unwrap();
         logic.fire(Event::Started, &project);
 
@@ -1993,6 +2016,8 @@ mod tests {
         );
         assert_eq!(variables.read("a1", "hits"), Evaluated::Number(5.0));
         assert_eq!(variables.read(&clone, "hits"), Evaluated::Number(6.0));
+        assert_eq!(lists.snapshot_for(&clone), lists.snapshot_for("a1"));
+        assert_eq!(dicts.snapshot_for(&clone), dicts.snapshot_for("a1"));
 
         drop(logic);
         let _ = std::fs::remove_dir_all(root);

@@ -12,6 +12,7 @@ use super::program::{Action, LoopKind, Step, Trigger, compile};
 use super::stores;
 use super::trace::{BlockReport, Here, Trace};
 use super::variables::{ScopeId, VarId, VariableSnapshot, Variables};
+use crate::codegen::ActorIds;
 use crate::project::Project;
 use crate::sense;
 use crate::sound::{clamp_pitch, normalize_sound, user_to_gain};
@@ -441,6 +442,27 @@ struct Start {
     pc: usize,
 }
 
+/// Generated programs visit each authored entry, then its live copies in creation order.
+#[derive(Default)]
+struct AuthoredOrder {
+    next: u64,
+    // Actor id to (template order, instance order).
+    ranks: FxHashMap<String, (u64, u64)>,
+}
+
+impl AuthoredOrder {
+    fn add(&mut self, id: &str, template: Option<&str>) {
+        self.next = self
+            .next
+            .checked_add(1)
+            .expect("Actor order exhausted: restart Play");
+        let owner = template
+            .and_then(|id| self.ranks.get(id))
+            .map_or(self.next, |rank| rank.0);
+        self.ranks.insert(id.to_string(), (owner, self.next));
+    }
+}
+
 fn start_hash(actor: &str, strand: &str) -> u64 {
     FxBuildHasher.hash_one((actor, strand))
 }
@@ -695,6 +717,7 @@ struct Script {
 /// for one loaded project.
 pub struct Vm {
     programs: FxHashMap<String, Rc<Loaded>>,
+    authored: Option<AuthoredOrder>,
     /// Actor id -> name, for matching a collision against `when I touch`.
     names: FxHashMap<String, String>,
     /// Clone id -> the authored actor it is a copy of. Only runtime clones
@@ -725,9 +748,7 @@ pub struct Vm {
     /// Set by `stop all`, which invalidates the script list mid-tick.
     stopping: bool,
     depth: usize,
-    /// How many actors this run has made, which is where the next one's id
-    /// comes from.
-    made: usize,
+    pub(crate) ids: ActorIds,
     /// What the editor's canvas shows of this run, while one asks.
     trace: Option<Box<Trace>>,
 }
@@ -750,6 +771,7 @@ impl Vm {
     pub fn with_stores(variables: Variables, lists: Lists, dicts: Dicts) -> Self {
         Self {
             programs: FxHashMap::default(),
+            authored: None,
             names: FxHashMap::default(),
             clones: FxHashMap::default(),
             deleted: FxHashSet::default(),
@@ -766,7 +788,7 @@ impl Vm {
             paused: false,
             stopping: false,
             depth: 0,
-            made: 0,
+            ids: ActorIds::default(),
             trace: None,
         }
     }
@@ -854,7 +876,13 @@ impl Vm {
         self.pending.clear();
         self.stopping = false;
         self.paused = false;
-        self.made = 0;
+        self.authored = None;
+        self.ids = ActorIds::for_project(
+            project
+                .scenes
+                .iter()
+                .flat_map(|s| s.actors.iter().map(|a| a.id.as_str())),
+        );
         if let Some(trace) = &mut self.trace {
             trace.restart();
         }
@@ -882,6 +910,17 @@ impl Vm {
         self.watch_program();
     }
 
+    /// Starts a run with generated logic's authored order for global events and name ties.
+    /// Plain `load` keeps the original VM order.
+    pub fn load_authored(&mut self, project: &Project) {
+        self.load(project);
+        let mut order = AuthoredOrder::default();
+        for actor in &project.actors {
+            order.add(&actor.id, None);
+        }
+        self.authored = Some(order);
+    }
+
     /// Loads another scene mid-run: the new scene's actors compile fresh,
     /// actor locals start as authored, and globals plus shared lists and
     /// dicts keep what the run has written. Pending events from the old
@@ -903,13 +942,18 @@ impl Vm {
         self.scripts.retain(|script| keep.contains(&*script.actor));
         self.pending.clear();
         self.stopping = false;
-        self.made = 0;
+        if let Some(order) = &mut self.authored {
+            order.ranks.retain(|id, _| keep.contains(id));
+        }
         self.variables.load_scene_keep(project, keep);
         self.lists.load_scene_keep(project, keep);
         self.dicts.load_scene_keep(project, keep);
         for actor in &project.actors {
             if keep.contains(&actor.id) {
                 continue;
+            }
+            if let Some(order) = &mut self.authored {
+                order.add(&actor.id, None);
             }
             self.names.insert(actor.id.clone(), actor.name.clone());
             let inputs = actor
@@ -956,10 +1000,42 @@ impl Vm {
 
     /// Registers a brand-new actor with no blocks and answers its id.
     pub fn create_actor(&mut self, name: &str) -> String {
-        let id = self.new_actor_id();
-        self.programs.insert(id.clone(), Rc::new(Loaded::default()));
-        self.names.insert(id.clone(), name.to_string());
+        let id = self.ids.issue();
+        self.register_created(&id, name);
         id
+    }
+
+    /// The host needs a separate namespace when native logic owns block allocations.
+    pub fn new_host_actor_id(&mut self) -> String {
+        self.ids.issue_host()
+    }
+
+    /// Even a retired ID must not resolve to a different actor with that name.
+    pub fn issued_runtime_id(&self, id: &str) -> bool {
+        self.ids.issued(id)
+    }
+
+    fn register_created(&mut self, id: &str, name: &str) {
+        self.programs
+            .insert(id.to_string(), Rc::new(Loaded::default()));
+        self.names.insert(id.to_string(), name.to_string());
+        if let Some(order) = &mut self.authored {
+            order.add(id, None);
+        }
+    }
+
+    /// Track native allocations even if their actors die before a VM handoff.
+    /// Only creations can survive a switch. The two runners already share stores.
+    pub fn observe_native_lifetime(&mut self, effect: &Effect) {
+        match effect {
+            Effect::CreateActor { id, name, .. } => {
+                self.ids.observe(id);
+                self.register_created(id, name);
+            }
+            Effect::CreateClone { clone, .. } => self.ids.observe(clone),
+            Effect::DeleteActor { actor } => self.unregister_actor(actor),
+            _ => {}
+        }
     }
 
     /// Takes an actor out of the run, answering its id. Its scripts go at the
@@ -1099,7 +1175,7 @@ impl Vm {
                 });
         // An event about one actor can only start that actor's strands, so a
         // crowd's worth of collisions doesn't walk every program each.
-        let matches: Vec<Start> = match event.actor() {
+        let mut matches: Vec<Start> = match event.actor() {
             Some(target) => self
                 .programs
                 .get_key_value(target)
@@ -1112,6 +1188,15 @@ impl Vm {
                 .flat_map(|(actor, program)| self.matching_entries(actor, program, &event))
                 .collect(),
         };
+        if event.actor().is_none()
+            && let Some(order) = &self.authored
+        {
+            // Entry PCs increase in canvas order. Never reorder already live strands.
+            matches.sort_unstable_by_key(|start| {
+                let (owner, instance) = order.ranks[start.actor.as_ref()];
+                (owner, start.pc, instance)
+            });
+        }
         for start in matches {
             self.start(start, ui);
         }
@@ -3001,19 +3086,31 @@ impl Vm {
     /// or says so, then an id, then a name - the same order
     /// [`sense::Sensors::find`] uses, so a block and a reporter agree.
     ///
-    /// Clones share their template's name, so a name picks whichever one the
-    /// map hands over first. Anything that has to mean one clone in
-    /// particular works from the id `the actor I made` reports.
+    /// Clones share names. Only the id identifies one copy unambiguously.
     fn find_actor(&self, running: &str, wanted: &str) -> Option<String> {
         let wanted = wanted.trim();
         if wanted.is_empty()
             || wanted.eq_ignore_ascii_case("myself")
             || wanted.eq_ignore_ascii_case("me")
         {
+            if self.ids.issued(running) && !self.programs.contains_key(running) {
+                return None;
+            }
             return Some(running.to_string());
         }
         if self.programs.contains_key(wanted) {
             return Some(wanted.to_string());
+        }
+        if self.ids.issued(wanted) {
+            return None;
+        }
+        if let Some(order) = &self.authored {
+            return self
+                .names
+                .iter()
+                .filter(|(_, name)| name.eq_ignore_ascii_case(wanted))
+                .min_by_key(|(id, _)| order.ranks[*id].1)
+                .map(|(id, _)| id.clone());
         }
         self.names
             .iter()
@@ -3025,7 +3122,10 @@ impl Vm {
     /// same compiled program, the same name, the same custom-block inputs,
     /// and a copy of the template's variables and lists as they stand.
     fn register_clone(&mut self, template: &str) -> String {
-        let id = self.new_actor_id();
+        let id = self.ids.issue();
+        if let Some(order) = &mut self.authored {
+            order.add(&id, Some(template));
+        }
         if let Some(program) = self.programs.get(template).map(Rc::clone) {
             self.programs.insert(id.clone(), program);
         }
@@ -3045,30 +3145,24 @@ impl Vm {
         id
     }
 
-    /// Takes an actor out of the run. Its scripts go at the end of the tick;
-    /// everything else about it goes now.
-    fn forget_actor(&mut self, actor: &str) {
+    fn unregister_actor(&mut self, actor: &str) {
         self.programs.remove(actor);
         self.names.remove(actor);
+        if let Some(order) = &mut self.authored {
+            order.ranks.remove(actor);
+        }
         self.clones.remove(actor);
+    }
+
+    /// Takes an actor out of the run. Its scripts go at the end of the tick.
+    fn forget_actor(&mut self, actor: &str) {
+        self.unregister_actor(actor);
         self.variables.forget_actor(actor);
         self.lists.forget_actor(actor);
         self.dicts.forget_actor(actor);
         self.pending
             .retain(|event| !matches!(event, Event::Cloned { actor: fresh } if fresh == actor));
         self.deleted.insert(actor.to_string());
-    }
-
-    /// A runtime actor's id. Clones and created actors get one the moment
-    /// they are made, which is what everything else keys them by.
-    ///
-    /// Counted rather than random, so one run of a project makes the same
-    /// ids however it is scheduled - which is what lets `tests/codegen.rs`
-    /// hold a compiled program's clones against the VM's line for line. The
-    /// shape is one the editor never writes, so nothing authored collides.
-    fn new_actor_id(&mut self) -> String {
-        self.made += 1;
-        format!("~{}", self.made)
     }
 
     // ─── Variables ──────────────────────────────────────────────────────────

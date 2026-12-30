@@ -56,6 +56,8 @@
 #[allow(dead_code)]
 mod runtime;
 
+pub(crate) use runtime::ActorIds;
+
 pub use runtime::{
     ABI_MISSING, ABI_OK, ABI_PANIC, ACT_ADD_FORCE, ACT_ADVANCE_TIME, ACT_APPLY_IMPULSE, ACT_ATTACH,
     ACT_BIND_ACTION, ACT_BLEND_WEATHER, ACT_BROADCAST, ACT_BURST_PARTICLES, ACT_CAMERA_SHAKE,
@@ -89,8 +91,8 @@ pub use runtime::{
     ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue, Act, Actors, Entry, Host, LOGIC_ABI_VERSION,
     LogicHostApi, R, READ_SENSE, READ_VARIABLE, Runner, SYM_LOGIC_ABI, SYM_LOGIC_FIRE,
     SYM_LOGIC_FREE, SYM_LOGIC_NEW, SYM_LOGIC_PAUSE, SYM_LOGIC_RESET, SYM_LOGIC_SCENE,
-    SYM_LOGIC_TICK, SceneTable, State, Status, TICK_STOPPED, VALUE_BOOL, VALUE_ERROR, VALUE_NUMBER,
-    VALUE_STRUCTURED, VALUE_TEXT, Val, plugin_detail,
+    SYM_LOGIC_SCENE_V2, SYM_LOGIC_TICK, SceneTable, State, Status, TICK_STOPPED, VALUE_BOOL,
+    VALUE_ERROR, VALUE_NUMBER, VALUE_STRUCTURED, VALUE_TEXT, Val, plugin_detail,
 };
 
 use crate::project::Project;
@@ -196,6 +198,14 @@ pub unsafe extern "C" fn blockloom_logic_scene(
     } else {
         ABI_MISSING
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blockloom_logic_scene_v2(
+    state: *mut std::ffi::c_void,
+    scene: AbiStr,
+) -> u32 {
+    unsafe { blockloom_logic_scene(state, scene) }
 }
 "#;
 

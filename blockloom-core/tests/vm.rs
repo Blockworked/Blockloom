@@ -576,6 +576,75 @@ fn loading_a_scene_keeps_globals_but_resets_actor_locals() {
 }
 
 #[test]
+fn scene_changes_never_reissue_created_or_cloned_actor_ids() {
+    let mut project = project_with_two(vec![started(vec![])], vec![]);
+    let mut vm = Vm::new();
+    vm.load(&project);
+    let actor = vm.create_actor("Carried");
+    let (clone, _) = vm.clone_actor("a1", "a1").unwrap();
+    assert_eq!(actor, "~1");
+    assert_eq!(clone, "~2");
+    vm.variable_store()
+        .write(&actor, "ammo", Evaluated::Number(7.0));
+    let removed = vm.create_actor("Deleted");
+    vm.delete_actor("a1", &removed).unwrap();
+
+    project.add_scene("Cave", Some(Mode::TwoD));
+    vm.load_scene_keep(&project, &[actor.clone()].into());
+    let fresh = vm.create_actor("Fresh");
+    assert_ne!(fresh, actor);
+    assert_eq!(vm.actor_for("", "Carried"), Some(actor.clone()));
+    assert_eq!(
+        vm.variable_store().read(&actor, "ammo"),
+        Evaluated::Number(7.0)
+    );
+    assert_eq!(
+        vm.variable_store().read(&fresh, "ammo"),
+        Evaluated::Number(0.0)
+    );
+    assert!(vm.actor_for("", &clone).is_none());
+    assert!(vm.actor_for("", &removed).is_none());
+    assert!(vm.pending_events().is_empty());
+
+    project.active_scene = "s1".into();
+    vm.load_scene(&project);
+    let (next, _) = vm.clone_actor("a1", "a1").unwrap();
+    assert_eq!(next, "~5");
+    for stale in [actor, clone, removed, fresh] {
+        assert!(vm.delete_actor("a1", &stale).is_none());
+        assert!(vm.clone_actor(&stale, "myself").is_none());
+    }
+    assert_eq!(vm.actor_for("", &next), Some(next));
+    vm.load(&project);
+    assert_eq!(vm.create_actor("New run"), "~1");
+}
+
+#[test]
+fn created_ids_skip_document_slots_and_expired_refs_never_resolve_by_name() {
+    let mut project = project_with_two(vec![], vec![]);
+    project.actors[0].id = "~1".into();
+    project.actors[1].name = "~2".into();
+    project.add_scene("Next", Some(Mode::TwoD));
+    let mut next = Actor::blank("Future", Mode::TwoD);
+    next.id = "~3".into();
+    project.actors.push(next);
+    let mut host = Actor::blank("Host", Mode::TwoD);
+    host.id = "~h1".into();
+    project.actors.push(host);
+    project.active_scene = "s1".into();
+    let mut vm = Vm::new();
+    vm.load(&project);
+    let made = vm.create_actor("Created");
+    assert_eq!(vm.new_host_actor_id(), "~h2");
+    assert_eq!(made, "~2");
+    assert_eq!(vm.actor_for("", "~1").as_deref(), Some("~1"));
+    vm.delete_actor("", &made).unwrap();
+    assert_eq!(vm.create_actor("Other"), "~4");
+    assert!(vm.actor_for("", &made).is_none());
+    assert_eq!(vm.actor_for("", "a2").as_deref(), Some("a2"));
+}
+
+#[test]
 fn survivors_keep_live_locals_lists_and_dicts_across_scenes() {
     use blockloom_core::blocks::VariableDef;
     use blockloom_core::vm::{Dicts, Lists, Variables};

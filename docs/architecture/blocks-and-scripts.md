@@ -462,11 +462,18 @@ iteration, but a large batch of straight-line instructions or nested
 statement calls can finish earlier in generated native logic. Reporter
 bodies have a dispatch budget because they cannot yield.
 
-A global event can also start actors in a different order. The VM walks its
-program hash map and generated native walks the scene's entry table. The
-[fixed-tick dispatch fixtures](../reactive-lifecycle-parity.md#global-event-ordering)
-record both differences and show how to express order and yields in the
-canvas.
+For global events, `Vm::load` keeps the original hash map traversal for
+existing projects. A host can call `Vm::load_authored` to match the native
+entry table. The VM starts strands in scene actor order, then canvas strand
+order, then copy creation order within each strand. Deleting the original
+leaves its copies in their template's slot. A scene switch keeps surviving
+actors ahead of incoming ones. A name shared by several actors selects the
+earliest live registration in this mode. A targeted event still follows host
+delivery order, and restarting a live strand replaces it in place.
+
+The [fixed-tick dispatch fixtures](../reactive-lifecycle-parity.md#global-event-ordering)
+cover both policies. Ordering alone does not qualify either scheduler for
+multiplayer replay. The dispatch limit, clocks and host callbacks still matter.
 
 `codegen/runtime.rs` is the support code a generated program is built on - the
 value type, the operators over it, the `State` a suspended strand is kept in,
@@ -496,11 +503,16 @@ anything about them. So the program mints the id, copies the scheduling and
 queues the copy's `when I start as a clone` strands for the top of the next
 tick, and the host is left with the entity. Each scene gets its own names
 and entries tables (`NAMES_n`/`ENTRIES_n`) under one `SCENES` index, because
-an empty canvas still answers to its name. The runner runs the active
-table and `load_scene` swaps it the way `Vm::load_scene` does, so a
-compiled game switches scenes without falling back to the VM. A clone or a
-deletion from outside the program - a script's - comes in
-through `fire` as a `Cloned`, `Created` or `Deleted` kind instead.
+an empty canvas still answers to its name. A script registers its own
+changes through `fire` as `Cloned`, `Created` or `Deleted`.
+
+`Runner::load_scene` swaps the active table and keeps the runtime actor ID
+counter. Generated programs still export `blockloom_logic_scene` for old
+players and expose this guarantee through `blockloom_logic_scene_v2`. A
+player switches to the VM when an older library lacks this export, a scene
+is missing or the authority carries survivors. The VM tracks native
+allocations and the names of created actors before a handoff. Clones expire
+at the boundary. A guest following a remote switch never starts scene logic.
 
 What it won't compile is a custom block that can reach itself through
 statement calls: its loops would share one set of counters where the VM gives

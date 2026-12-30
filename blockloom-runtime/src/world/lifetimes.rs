@@ -382,6 +382,10 @@ pub fn apply_lifetimes(
     for effect in &effects.0 {
         match effect {
             Effect::CreateClone { actor, clone, of } => {
+                // A repeated creation must not orphan the live entity in the roster.
+                if engine.entities.contains_key(clone) {
+                    continue;
+                }
                 let Some(mut copy) = engine.actor(of).cloned() else {
                     continue;
                 };
@@ -411,7 +415,8 @@ pub fn apply_lifetimes(
                 // move it off, the same as anything else about it.
                 let parent = engine.parents.get(of).cloned();
                 copy.components.set_parent(parent.as_deref().unwrap_or(""));
-                engine.clones.insert(clone.clone(), of.clone());
+                let root = engine.clones.get(of).cloned().unwrap_or_else(|| of.clone());
+                engine.clones.insert(clone.clone(), root);
                 engine.last_created.insert(actor.clone(), clone.clone());
                 spawn_runtime_actor(&mut commands, &mut engine, dimension.0, copy);
             }
@@ -421,6 +426,9 @@ pub fn apply_lifetimes(
                 name,
                 position,
             } => {
+                if engine.entities.contains_key(id) {
+                    continue;
+                }
                 let mut made = Actor::blank(name.clone(), dimension.0);
                 made.id = id.clone();
                 made.components.placement_mut().position = *position;
@@ -748,7 +756,7 @@ pub(crate) fn forget_actor(commands: &mut Commands, engine: &mut Engine, actor: 
         return;
     };
     commands.entity(entity).despawn();
-    engine.spawned.remove(actor);
+    engine.forget_live_actor(actor);
     engine.clones.remove(actor);
     engine.attached.remove(actor);
     engine.physics_filter.remove(actor);
@@ -761,7 +769,9 @@ pub(crate) fn forget_actor(commands: &mut Commands, engine: &mut Engine, actor: 
     // Its children are let go rather than deleted with it, and nobody is
     // left pointing at it as the actor they just made.
     engine.parents.retain(|_, parent| parent != actor);
-    engine.last_created.retain(|_, made| made != actor);
+    engine
+        .last_created
+        .retain(|maker, made| maker != actor && made != actor);
     for touching in engine.touching.values_mut() {
         if touching.contains(actor) {
             std::sync::Arc::make_mut(touching).remove(actor);
@@ -830,9 +840,7 @@ pub(crate) fn set_parent(
     }
 }
 
-/// Which actor a name or an id means right now. Clones share their
-/// template's name, so a name answers with whichever one comes to hand -
-/// `the actor I made` is how a block names one in particular.
+/// Live IDs come first. A retired ID cannot alias another actor's display name.
 pub fn resolve_actor(engine: &Engine, running: &str, wanted: &str) -> Option<String> {
     let wanted = wanted.trim();
     if wanted.is_empty() {
@@ -843,6 +851,9 @@ pub fn resolve_actor(engine: &Engine, running: &str, wanted: &str) -> Option<Str
     }
     if engine.entities.contains_key(wanted) {
         return Some(wanted.to_string());
+    }
+    if engine.vm.issued_runtime_id(wanted) {
+        return None;
     }
     engine.first_named(wanted, "")
 }

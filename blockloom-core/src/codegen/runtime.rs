@@ -729,6 +729,69 @@ struct Live {
     state: State,
 }
 
+/// Run-wide counters for blocks and the native host. Custom IDs can occupy either range.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ActorIds {
+    last: u64,
+    host_last: u64,
+    reserved: std::collections::BTreeSet<String>,
+}
+
+impl ActorIds {
+    fn ordinal(id: &str, prefix: &str) -> Option<u64> {
+        let digits = id.strip_prefix(prefix)?;
+        if !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+            return None;
+        }
+        digits.parse().ok()
+    }
+
+    pub(crate) fn for_project<'a>(authored: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            last: 0,
+            host_last: 0,
+            reserved: authored
+                .filter(|id| id.starts_with('~'))
+                .map(str::to_string)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn issue(&mut self) -> String {
+        Self::next(&mut self.last, "~", &self.reserved)
+    }
+
+    pub(crate) fn issue_host(&mut self) -> String {
+        Self::next(&mut self.host_last, "~h", &self.reserved)
+    }
+
+    fn next(last: &mut u64, prefix: &str, reserved: &std::collections::BTreeSet<String>) -> String {
+        loop {
+            *last = last
+                .checked_add(1)
+                .expect("Actor IDs exhausted: restart Play");
+            let id = format!("{prefix}{last}");
+            if !reserved.contains(&id) {
+                return id;
+            }
+        }
+    }
+
+    pub(crate) fn observe(&mut self, id: &str) {
+        if let Some(n) = Self::ordinal(id, "~") {
+            self.last = self.last.max(n);
+        } else if let Some(n) = Self::ordinal(id, "~h") {
+            self.host_last = self.host_last.max(n);
+        }
+    }
+
+    pub(crate) fn issued(&self, id: &str) -> bool {
+        (Self::ordinal(id, "~").is_some_and(|n| n <= self.last)
+            || Self::ordinal(id, "~h").is_some_and(|n| n <= self.host_last))
+            && !self.reserved.contains(id)
+    }
+}
+
 /// Every actor a compiled run knows about: the ones the document had, and
 /// the clones and creations the run has made.
 ///
@@ -739,10 +802,7 @@ struct Live {
 pub struct Actors {
     /// Id and name, authored first and runtime ones appended.
     live: Vec<(Rc<str>, String)>,
-    /// How many actors this run has made, which is where the next one's id
-    /// comes from. Counted the way `Vm::new_actor_id` counts, so one project
-    /// run either way makes the same ids.
-    made: usize,
+    ids: ActorIds,
     /// Clone and template, waiting for `when I start as a clone` to run at
     /// the top of the next tick - the VM's `Event::Cloned` queue.
     fresh: Vec<(Rc<str>, Rc<str>)>,
@@ -760,13 +820,13 @@ pub struct Actors {
 }
 
 impl Actors {
-    fn new(names: &'static [(&'static str, &'static str)]) -> Self {
+    fn new(names: &'static [(&'static str, &'static str)], ids: ActorIds) -> Self {
         Self {
             live: names
                 .iter()
                 .map(|(id, name)| (Rc::from(*id), (*name).to_string()))
                 .collect(),
-            made: 0,
+            ids,
             fresh: Vec::new(),
             gone: Vec::new(),
             clones: Vec::new(),
@@ -788,10 +848,16 @@ impl Actors {
             || wanted.eq_ignore_ascii_case("myself")
             || wanted.eq_ignore_ascii_case("me")
         {
+            if self.ids.issued(running) && !self.is_live(running) {
+                return None;
+            }
             return Some(Rc::from(running));
         }
         if let Some((id, _)) = self.live.iter().find(|(id, _)| &**id == wanted) {
             return Some(Rc::clone(id));
+        }
+        if self.ids.issued(wanted) {
+            return None;
         }
         self.live
             .iter()
@@ -800,8 +866,7 @@ impl Actors {
     }
 
     fn mint(&mut self) -> Rc<str> {
-        self.made += 1;
-        Rc::from(format!("~{}", self.made).as_str())
+        Rc::from(self.ids.issue())
     }
 
     /// Registers a copy of `template` and answers its id. It shares the
@@ -815,18 +880,20 @@ impl Actors {
     /// The same, for a clone something outside the program made and named -
     /// a script's, which the host hands over through `fire`.
     fn adopt(&mut self, clone: &str, template: &str) {
-        if clone.is_empty() || self.live.iter().any(|(id, _)| &**id == clone) {
+        if clone.is_empty() || self.ids.issued(clone) || self.is_live(clone) {
             return;
         }
+        self.ids.observe(clone);
         self.register_clone(Rc::from(clone), template);
     }
 
     /// Registers an actor something outside the program made, so a block
     /// can still name it. It has no strands, so nothing is scheduled.
     fn adopt_created(&mut self, actor: &str, name: &str) {
-        if actor.is_empty() || self.live.iter().any(|(id, _)| &**id == actor) {
+        if actor.is_empty() || self.ids.issued(actor) || self.is_live(actor) {
             return;
         }
+        self.ids.observe(actor);
         self.live.push((Rc::from(actor), name.to_string()));
     }
 
@@ -908,7 +975,7 @@ pub struct SceneTable {
 
 /// The scheduler held inside a compiled logic library. It carries every
 /// scene's program and runs the active one; [`Runner::load_scene`] swaps the
-/// way `Vm::load_scene` does - live strands go, actor ids restart, and the
+/// way `Vm::load_scene` does - live strands go, runtime ids keep counting, and the
 /// host's variables, lists and dicts carry over untouched.
 pub struct Runner {
     live: Vec<Live>,
@@ -920,9 +987,17 @@ pub struct Runner {
 impl Runner {
     pub fn new(scenes: &'static [SceneTable], active: usize) -> Self {
         let active = active.min(scenes.len().saturating_sub(1));
+        let ids = ActorIds::for_project(
+            scenes
+                .iter()
+                .flat_map(|s| s.names.iter().map(|&(id, _)| id)),
+        );
         Self {
             live: Vec::new(),
-            actors: Actors::new(scenes.get(active).map(|scene| scene.names).unwrap_or(&[])),
+            actors: Actors::new(
+                scenes.get(active).map(|scene| scene.names).unwrap_or(&[]),
+                ids,
+            ),
             scenes,
             active,
         }
@@ -933,21 +1008,19 @@ impl Runner {
     }
 
     pub fn reset(&mut self) {
-        self.live.clear();
-        self.actors = Actors::new(self.table().names);
+        *self = Self::new(self.scenes, self.active);
     }
 
-    /// Switches to the scene `scene_id` names: live strands stop, the actor
-    /// table restarts from that scene's document, and runtime ids mint from
-    /// `~1` again, exactly like `Vm::load_scene`. Answers false for nothing
-    /// by that id, and the runner keeps running the old scene.
+    /// A scene switch preserves all issued ids, including deleted actors.
+    /// Unknown scenes leave the runner untouched.
     pub fn load_scene(&mut self, scene_id: &str) -> bool {
         let Some(index) = self.scenes.iter().position(|scene| scene.id == scene_id) else {
             return false;
         };
         self.active = index;
         self.live.clear();
-        self.actors = Actors::new(self.table().names);
+        let ids = std::mem::take(&mut self.actors.ids);
+        self.actors = Actors::new(self.table().names, ids);
         true
     }
 
@@ -1128,6 +1201,11 @@ impl Runner {
         }
         let mut index = 0;
         while index < self.live.len() {
+            // An earlier strand may have deleted this actor before its first action.
+            if self.actors.is_gone(&self.live[index].actor) {
+                index += 1;
+                continue;
+            }
             // The flag the strand started with, so one escape began while
             // paused keeps the slice that began it.
             let ui = self.live[index].state.ui;
@@ -2856,6 +2934,7 @@ pub const SYM_LOGIC_FIRE: &[u8] = b"blockloom_logic_fire";
 pub const SYM_LOGIC_TICK: &[u8] = b"blockloom_logic_tick";
 pub const SYM_LOGIC_PAUSE: &[u8] = b"blockloom_logic_pause";
 pub const SYM_LOGIC_SCENE: &[u8] = b"blockloom_logic_scene";
+pub const SYM_LOGIC_SCENE_V2: &[u8] = b"blockloom_logic_scene_v2";
 
 // ─── Reading a value at an instruction's slot ───────────────────────────────
 // The VM reports a bad slot once and stands a zero in its place; a slot that

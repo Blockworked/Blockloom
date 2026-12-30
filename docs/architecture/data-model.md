@@ -265,17 +265,20 @@ An actor's id is what everything keys it by, and a run can mint ids the
 document never had. `engine.spawned` holds those runtime-only actors and
 `Engine::actor` looks there before the project, so one question finds any
 actor at all - a clone answers about its shape, its physics and its components
-exactly as the actor it was copied from does. Those ids are counted rather
-than random - `~1`, `~2` - so one project run makes the same ids however it
-was scheduled, which is what lets `tests/codegen.rs` hold a compiled run's
-clones against the VM's. An id the host mints itself, for a script's clone in
-a build whose scheduler is the compiled program, is `~h1` instead, so the two
-counters can never land on the same name.
+exactly as the actor it was copied from does. The VM and generated program
+issue `~1`, `~2` and so on in allocation order. The host has its own `~h1`,
+`~h2` sequence for script requests while native logic runs. Both skip IDs
+the project uses in any scene. Switching scenes or deleting an actor never
+recycles a runtime ID. A new run resets the counters, so references across
+runs need a separate session identity. Identical IDs depend on identical
+allocation order.
 
 `create a clone of` copies a running actor. The VM does the scheduling half:
 `register_clone` gives the copy the template's compiled `Program` (an `Rc`
 clone - one program, many actors), its name, its custom-block inputs, and its
-own copy of the template's variables as they stand. It then queues
+own copy of the template's variables, lists and dictionaries as they stand.
+A copy of a clone shares the original template's script identity even
+after its immediate parent is gone. The VM then queues
 `Event::Cloned`, which starts the copy's `when I start as a clone` strands at
 the top of the next tick - by which time `apply_lifetimes` has built the
 entity those blocks read through. The host does the world half: the clone is

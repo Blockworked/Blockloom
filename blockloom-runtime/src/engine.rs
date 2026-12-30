@@ -485,10 +485,6 @@ pub struct Engine {
     pub logic: Option<crate::logic::LoadedLogic>,
     /// The plugin code the editor asked this run to host.
     pub plugins: crate::plugins::PluginHost,
-    /// How many actors the host itself has made this run. Only a compiled
-    /// program's run needs them: it mints its own ids, so the host's carry a
-    /// shape of their own and the two can never collide.
-    made: usize,
     /// Actor id -> its entity, for as long as the world stands.
     pub entities: Watched<Entity>,
     pub running: bool,
@@ -747,7 +743,6 @@ impl Engine {
             language: blockloom_core::locale::DEFAULT_LANGUAGE.to_string(),
             logic: None,
             plugins: Default::default(),
-            made: 0,
             entities: Default::default(),
             running: false,
             authority: true,
@@ -892,6 +887,13 @@ impl Engine {
     pub fn clear_live(&mut self) {
         self.live.clear();
         self.specs.borrow_mut().clear();
+    }
+
+    /// Retiring an ID also retires the actor's cached component snapshot.
+    pub(crate) fn forget_live_actor(&mut self, id: &str) {
+        self.spawned.remove(id);
+        self.live.remove(id);
+        self.specs.get_mut().remove(id);
     }
 
     /// The components the sensor snapshot shares for `id`, made once per
@@ -1098,8 +1100,7 @@ impl Engine {
     /// An id for an actor the host is making itself, distinct from anything
     /// the VM or a compiled program mints.
     pub fn new_actor_id(&mut self) -> String {
-        self.made += 1;
-        format!("~h{}", self.made)
+        self.vm.new_host_actor_id()
     }
 
     /// Runs the actions a widget was authored with for `event`, if it is a
@@ -1166,7 +1167,6 @@ impl Engine {
 
     pub fn stop_program(&mut self) {
         self.vm.stop_all();
-        self.made = 0;
         if let Some(logic) = &mut self.logic {
             logic.reset();
         }
