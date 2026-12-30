@@ -211,7 +211,7 @@ fn styles(spec: &mut Spec) {
     for r in &mut spec.rooms {
         if r.style == Style::Either {
             r.style = match prefer {
-                Style::Either if rank(spec.seed, &r.id, [0, 0]) % 2 == 0 => Style::Garden,
+                Style::Either if rank(spec.seed, &r.id, [0, 0]).is_multiple_of(2) => Style::Garden,
                 Style::Either => Style::Stone,
                 style => style,
             };

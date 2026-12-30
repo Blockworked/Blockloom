@@ -210,7 +210,7 @@ fn the_3d_template_keeps_the_crate_and_both_paddles_in_a_four_by_three_view() {
     *app.world_mut().get_mut::<Transform>(cube).unwrap() = Transform::from_xyz(-4.5, 0., 0.);
     *app.world_mut().get_mut::<Transform>(camera).unwrap() = Transform::from_xyz(0., 0., 6.);
     app.update();
-    test_window(&mut app, camera, &capture);
+    test_window(&mut app, camera, capture);
     test_oblique_window(&mut app, camera, cube, capture);
 }
 

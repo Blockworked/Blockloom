@@ -77,7 +77,7 @@ fn a_loaded_probe_changes_charts_without_a_second_enter() {
                         !load.points.is_empty(),
                         "no witnesses at tick {tick} in scene {i}"
                     );
-                    if i == 1 && (tick < 92 || tick > 100) {
+                    if i == 1 && !(92..=100).contains(&tick) {
                         assert_eq!(load.other_frame_3d.is_some(), far);
                     }
                     if load.other_frame_3d.is_some() {
