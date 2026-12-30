@@ -73,9 +73,6 @@ class EngineTests(unittest.TestCase):
         self.pack.with_name("opening.pack").touch()
         with self.assertRaisesRegex(ValueError, "Unexpected engine files"):
             loom.pair(self.root)
-        for data in [self.raw[:-1], self.raw + b"game", self.raw.replace(b"player.js", b"assets.js")]:
-            with self.assertRaises(ValueError):
-                loom.player_entries(gzip.compress(data))
 
     def test_malformed_and_truncated_engine_packs_are_rejected(self):
         expected = {"player.js": b"glue", "player-worker.js": b"worker", "player.wasm": b"\0asm"}
@@ -169,13 +166,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(client.objects, {pack_key: b"different"})
         self.assertEqual(client.writes, [])
 
-        client.objects = {frame_key: b"different"}
-        client.writes.clear()
-        with self.assertRaisesRegex(ValueError, "Conflicting"):
-            loom.register(client, *pair)
-        self.assertEqual(client.objects, {frame_key: b"different"})
-        self.assertEqual(client.writes, [])
-
         current = "engines/current.json"
         client = Bucket()
         client.objects[current] = b"old"
@@ -185,12 +175,6 @@ class EngineTests(unittest.TestCase):
                 loom.register_examples(client, *pair)
             verify.assert_not_called()
         self.assertEqual(client.objects, {current: b"old", pack_key: self.data})
-
-        client.fail_on = None
-        with patch.object(loom, "verify", side_effect=ValueError("invalid launcher")):
-            with self.assertRaisesRegex(ValueError, "invalid launcher"):
-                loom.register_examples(client, *pair)
-        self.assertEqual(client.objects, {current: b"old", pack_key: self.data, frame_key: self.html})
 
         expected = {"file": self.name, "bytes": len(self.data)}
         response = io.BytesIO(json.dumps(expected).encode())

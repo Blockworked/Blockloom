@@ -194,22 +194,23 @@ xz_hash = "{hashlib.sha256(truncated).hexdigest()}"
                                 "https://example.org/rust-mingw.tar.xz"])
         self.assertFalse(destination.exists())
 
-    def test_engine_refuses_stale_or_unsupported_platform_metadata(self):
+    def test_engine_refuses_incomplete_json_and_unsupported_targets(self):
         host = "x86_64-unknown-linux-gnu"
         metadata = [
-            json.dumps(platform_manifest(host, host)),
-            json.dumps(platform_manifest("aarch64-apple-darwin", "aarch64-apple-darwin")),
-            json.dumps({"format": 0, "version": "0.1.0", "target": "x86_64-pc-windows-msvc"}),
-            '{"format": 1, "target": "x86_64-pc-windows-msvc"',
+            (json.dumps(platform_manifest(host, host)), ValueError, "build it on that desktop"),
+            (json.dumps(platform_manifest("aarch64-apple-darwin", "aarch64-apple-darwin")),
+             ValueError, "build it on that desktop"),
+            (json.dumps({"target": "x86_64-pc-windows-msvc"}), KeyError, "rust_target"),
+            ('{"format": 1, "target": "x86_64-pc-windows-msvc"', json.JSONDecodeError, "delimiter"),
         ]
-        for index, text in enumerate(metadata):
+        for index, (text, error, reason) in enumerate(metadata):
             folder = self.root / f"platform-{index}"
             folder.mkdir()
             (folder / "export.json").write_text(text)
             with patch.object(export.hub, "host_target", return_value=host), \
                     patch.object(export, "zig_program", return_value=self.root / "zig"), \
                     patch.object(export.subprocess, "check_call") as run:
-                with self.assertRaises((KeyError, ValueError)):
+                with self.assertRaisesRegex(error, reason):
                     export.engine(folder, self.root / f"out-{index}", "1.2.3", "a/b", self.root / "shell")
                 run.assert_not_called()
 

@@ -91,7 +91,7 @@ class PresentationTest(unittest.TestCase):
         without_submit = TRACE.replace("092 submit 41 28000000\n", "")
         self.assertEqual(self.measure(without_submit), self.measure())
         unsubmitted = TRACE.replace("092 submit 42 45000000\n", "")
-        with self.assertRaises((KeyError, RuntimeError)):
+        with self.assertRaisesRegex(KeyError, "^42$"):
             self.measure(unsubmitted)
         without_change = (TRACE.replace("092 draw 42 42000000 2 101 0.08\n", "")
                           .replace("092 submit 42 45000000\n", ""))
@@ -104,13 +104,14 @@ class PresentationTest(unittest.TestCase):
         at_present = TRACE.replace("092 submit 42 45000000", "092 submit 42 55000000")
         self.assertEqual(self.measure(at_present)["jump"]["submit_ms"], [35, 35])
         delayed = TRACE.replace("092 submit 42 45000000", "092 submit 42 55000001")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "before the matching frame"):
             self.measure(delayed)
 
     def test_out_of_order_submissions_match_by_frame_number(self):
         trace = TRACE.replace("092 submit 42 45000000\n", "")
         trace = trace.replace("092 submit 43 64000000\n",
                               "092 submit 43 64000000\n092 submit 42 45000000\n")
+        self.assertNotEqual(trace, TRACE)
         result = self.measure(trace)
         self.assertEqual(result, self.measure())
         self.assertEqual(result["jump"]["frames"], [2, 2])
