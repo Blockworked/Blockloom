@@ -553,6 +553,13 @@ impl Journey {
                 .line
                 .clone()
                 .filter(|line| !line.links().any(|id| self.banned.contains_key(&id)));
+            let round = self.crowded(agent, around);
+            if let Some(within) = round {
+                // Whoever stands there may go again, so it is never "no way".
+                rules.busy.extend(people(agent, around));
+                rules.within = Some(within);
+            }
+            let line = line.filter(|_| round.is_none());
             let feet = agent.feet.to_array();
             self.search = Some(Wayfinder::new(start, feet, goal, rules, line));
             self.since = around.tick;
@@ -563,6 +570,34 @@ impl Journey {
         } else if self.route.is_none() {
             self.state = Progress::Planning;
         }
+    }
+
+    /// Where to look for a way round the people it got stuck on, every other
+    /// time it gets stuck near where it is going.
+    fn crowded(&self, agent: &Agent, around: &Around) -> Option<Zone> {
+        let Goal::Near {
+            at,
+            low,
+            high,
+            reach,
+        } = self.goal
+        else {
+            return None;
+        };
+        let (feet, body) = (agent.feet, around.ground.body);
+        let off = (feet.x - at[0]).hypot(feet.z - at[1]) - reach;
+        if self.tries.is_multiple_of(2) || off > body.radius * 12.0 {
+            return None;
+        }
+        let room = off.max(0.0) + reach + body.radius * 6.0;
+        Some(Zone {
+            lo: [
+                at[0] - room,
+                low.min(feet.y) - body.height * 2.0,
+                at[1] - room,
+            ],
+            hi: [at[0] + room, high.max(feet.y) + body.height, at[1] + room],
+        })
     }
 
     /// Hears how its search came out.
@@ -597,6 +632,12 @@ impl Journey {
             Outcome::OffGround => Progress::OffGround,
         };
         let search = self.search.take();
+        if !self.tries.is_multiple_of(2) {
+            // Only the way round someone, so on with the one it has.
+            self.tries += 1;
+            self.replan = true;
+            return;
+        }
         (self.route, self.line) = (None, None);
         // Its goal has moved since: the answer is to an old question.
         if self.replan {
@@ -1224,6 +1265,19 @@ impl Journey {
     }
 }
 
+/// Where the body of anyone near leaves no room for this one.
+fn people<'a>(agent: &Agent<'a>, around: &'a Around) -> impl Iterator<Item = Zone> + 'a {
+    let (own, feet, body) = (agent.id, agent.feet, around.ground.body);
+    let near = move |o: &&Other| o.id != own && flat(o.feet, feet) < 12.0;
+    around.others.iter().filter(near).map(move |o| {
+        let room = (o.radius + body.radius) * 0.95;
+        Zone {
+            lo: [o.feet.x - room, o.feet.y - body.height, o.feet.z - room],
+            hi: [o.feet.x + room, o.feet.y + body.height, o.feet.z + room],
+        }
+    })
+}
+
 fn out_of_patience(since: u64, agent: &Agent, around: &Around) -> bool {
     let waited = around.tick.saturating_sub(since) as f32 / around.rate;
     waited > agent.spec.patience
@@ -1480,18 +1534,7 @@ impl Riding {
         };
         // Round whoever stands in between, if there is a way round.
         let round = Rules {
-            shut: around
-                .others
-                .iter()
-                .filter(|o| o.id != own && flat(o.feet, agent.feet) < 12.0)
-                .map(|o| {
-                    let room = (o.radius + body.radius) * 0.95;
-                    Zone {
-                        lo: [o.feet.x - room, o.feet.y - body.height, o.feet.z - room],
-                        hi: [o.feet.x + room, o.feet.y + body.height, o.feet.z + room],
-                    }
-                })
-                .collect(),
+            shut: people(agent, around).collect(),
             ..rules.clone()
         };
         let start = Start::Feet(agent.feet.to_array());

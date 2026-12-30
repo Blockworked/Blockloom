@@ -118,7 +118,14 @@ fn on_shifting_ground_they_go_round_wait_and_go_on() {
         told.extend(demo.seen.keys().filter(stuck).cloned());
         assert_eq!(demo.east(), sides);
     }
-    assert_eq!(told.len(), sides.len(), "{told:?}");
+    let where_ = |name: &String| {
+        (
+            feet(&demo.app, &demo.ids[name]),
+            state(&demo.ids[name]).name(),
+        )
+    };
+    let stand: Vec<_> = demo.seen.keys().map(where_).collect();
+    assert_eq!(told.len(), sides.len(), "{told:?} of {stand:?}");
     demo.press("b");
     demo.run(60 * 25);
     let again = demo.times();

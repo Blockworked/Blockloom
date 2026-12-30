@@ -252,3 +252,28 @@ fn two_who_meet_head_on_get_past_each_other() {
     })
     .unwrap_or_else(|| panic!("{} and {}", feet(&app, "cat"), feet(&app, "dog")));
 }
+
+/// Someone stands right where the way ends. There is room beside them, still
+/// within reach.
+#[test]
+fn it_goes_round_whoever_stands_where_it_would() {
+    let mut app = world(vec![
+        solid("floor", [-10.0, -1.0, -10.0], [10.0, 0.0, 10.0]),
+        solid("stall", [-2.0, 0.0, 2.0], [2.0, 3.0, 6.0]),
+        finder("a", [0.0, 0.0, -6.0], PathfinderSpec::default()),
+        finder("b", [0.0, 0.0, 1.4], PathfinderSpec::default()),
+    ]);
+    // Only a strip along the stall is near enough.
+    app.world_mut()
+        .resource_mut::<Once>()
+        .0
+        .push(approach("a", "stall", 2.7));
+    let done = until(&mut app, 60 * 15, |_| walked("a") == "arrived");
+    assert!(
+        done.is_some(),
+        "{} at {}",
+        state("a").name(),
+        feet(&app, "a")
+    );
+    assert!(feet(&app, "b").distance(Vec3::new(0.0, 0.0, 1.4)) < 0.1);
+}
