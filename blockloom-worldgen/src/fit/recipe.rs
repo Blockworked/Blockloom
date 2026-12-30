@@ -263,7 +263,7 @@ impl Recipe {
         block: &Names,
         prefabs: &Prefabs,
     ) -> Result<Recipe, String> {
-        let doc = source::read(text)?.value;
+        let doc = crate::sorted(source::read(text)?.value);
         let whole = graph::draft(&doc, 1, block, prefabs)?;
         let mut knobs = Vec::new();
         for p in parameters::read(&doc)? {
@@ -389,5 +389,33 @@ impl Recipe {
             }
         }
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_turn_in_one_order_however_the_file_lists_them() {
+        let graph = |numbers: &str| {
+            format!(
+                r#"{{"version": 2, "parameters": {{{numbers}}},
+                "climate": {{"temperature": 0, "moisture": 0}},
+                "biomes": [{{"name": "a", "terrain": {{"type": "sum", "inputs": [
+                  {{"parameter": "tall"}}, {{"parameter": "deep"}}, {{"type": "multiply", "inputs": [{{"type": "y"}}, -1]}}]}},
+                  "materials": {{"type": "solidity", "solid": "grass", "empty": "air"}}}}]}}"#
+            )
+        };
+        let tall = r#""tall": {"value": 20, "min": 0, "max": 40}"#;
+        let deep = r#""deep": {"value": 5, "min": 0, "max": 9}"#;
+        let block = |_: &str| Ok(1);
+        let names = |text: String| {
+            let read = Recipe::read("land", &text, &[], &block, &Prefabs::default()).unwrap();
+            let names: Vec<String> = read.knobs.iter().map(|k| k.name.clone()).collect();
+            names
+        };
+        assert_eq!(names(graph(&format!("{tall}, {deep}"))), ["deep", "tall"]);
+        assert_eq!(names(graph(&format!("{deep}, {tall}"))), ["deep", "tall"]);
     }
 }

@@ -166,13 +166,19 @@ def played(sh, seconds):
     print(f"Played for {moved:.0f} s of game time.")
 
 
+def reopen(sh, folder):
+    sh("close-project")
+    sh("open-project", path=str(folder))
+
+
 def verify(sh, folder):
+    # The first opening writes a new project's blocks out as the editor would.
+    reopen(sh, folder)
     graph = folder / "assets/worlds/valley.blockgen"
     before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and "assets" in p.parts}
     again = sh.tool("match_reference", name="again", again="references/valley.blockmatch", pick=1)
     check(again["output"].encode() == graph.read_bytes(), "the recorded match came out differently")
-    sh("close-project")
-    sh("open-project", path=str(folder))
+    reopen(sh, folder)
     check(all(p.read_bytes() == was for p, was in before.items()), "a file changed on reopening")
     print("Reopened, and the recorded match gives the same graph.")
     played(sh, 8)

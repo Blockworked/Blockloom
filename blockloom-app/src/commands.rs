@@ -684,8 +684,18 @@ pub(crate) fn create_project(
     s.interface_edit = None;
     s.workbench_rehearsal = None;
     s.workbench_status = None;
-    s.open = Some(OpenProject::new(project, dir, revision, owns_lock, false));
-    if corridors::refresh(&mut s) {
+    s.open = Some(OpenProject::new(
+        project,
+        dir.clone(),
+        revision,
+        owns_lock,
+        false,
+    ));
+    // A sample's copies of its prefabs learn the ids the files just got.
+    let linked = s.open.as_mut().map_or(0, |open| {
+        prefabs::sync_instances(&mut open.project, &dir, None)
+    });
+    if corridors::refresh(&mut s) || linked > 0 {
         auto_save(&mut s);
     }
     s.library = library::list();

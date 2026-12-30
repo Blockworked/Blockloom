@@ -991,7 +991,8 @@ pub fn fit(world: &dyn World, args: &Value, files: &dyn Files) -> Result<Value, 
         "seed": world.seed().to_string(),
         "result": lines,
     });
-    let record = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())? + "\n";
+    let record =
+        serde_json::to_string_pretty(&crate::sorted(record)).map_err(|e| e.to_string())? + "\n";
     let mut answer = json!({
         "picture": picture,
         "summary": lines.join("\n"),

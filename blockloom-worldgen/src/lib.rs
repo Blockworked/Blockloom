@@ -31,6 +31,21 @@ pub fn seed32(seed: i64) -> u32 {
     (seed as u64 ^ (seed as u64 >> 32)) as u32
 }
 
+/// A document with every object's keys in order. Whether a map keeps the order
+/// of its file is up to the build it is in, and an answer must not be.
+pub fn sorted(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(map) => {
+            let mut all: Vec<(String, Value)> = map.into_iter().collect();
+            all.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(all.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(list) => Value::Array(list.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
 /// FNV-1a, for ids that have to stay the same for good.
 pub fn revision(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
