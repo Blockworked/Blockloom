@@ -367,7 +367,7 @@ fn a_blocked_gravity_turn_preserves_the_rider_and_all_momentum_channels() {
     }
 }
 
-fn set_motion(p: &mut Project, motion: PortalMotion) {
+pub(super) fn set_motion(p: &mut Project, motion: PortalMotion) {
     let hall = p.actor_mut("hall").unwrap();
     let mut r = hall.components.room().unwrap().clone();
     r.doorway_3d.continuous.as_mut().unwrap().motion = Some(motion);

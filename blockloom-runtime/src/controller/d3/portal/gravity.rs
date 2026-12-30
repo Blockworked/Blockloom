@@ -20,6 +20,18 @@ pub(in crate::controller::d3) fn up(doors: &Doorways3, at: Vec3, gravity: Vec3) 
     (turning || gravity.distance(rotated) > 1e-4).then(|| (-gravity).normalize())
 }
 
+// A translating platform and its image both follow straight lines on
+// a constant-speed leg. A reversal or angular motion needs a curve.
+fn straight(doors: &Doorways3, dt: f32) -> bool {
+    doors.motion().is_none_or(|(_, motion)| {
+        let leg = motion.segment(doors.elapsed);
+        motion.angular_velocity == [0.; 3]
+            && motion.to_angular_velocity == [0.; 3]
+            && leg.acceleration == 0.
+            && leg.duration >= f64::from(dt)
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::controller::d3) struct Path {
     start: Vec3,
@@ -151,7 +163,7 @@ impl Path {
                 let cosine = rotate(map, Vec3::from(floor)).dot(up);
                 riding = cosine > 1e-4
                     && cosine >= request.spec.slope_limit.to_radians().cos()
-                    && doors.motion().is_none();
+                    && straight(doors, dt);
                 if (!riding && cosine > 1e-4)
                     || path.velocity.distance(release) > 0.001
                     || request.lift.is_some()
@@ -182,7 +194,7 @@ impl Path {
         // A translated support can already be through the opening. Verify
         // the full carry even on the ticks either side of the rider crossing.
         let carry = path.velocity != Vec3::ZERO
-            && doors.motion().is_none()
+            && straight(doors, dt)
             && request.lift.is_none()
             && path.velocity.distance(release) <= 0.001;
         Ok((!supported || path.crossing.is_some() || carry).then_some(path))
@@ -257,12 +269,17 @@ impl Path {
             }
         }
         if anchor.side != side {
-            if doors.motion().is_some() {
-                return false;
-            }
             let map = door.map(anchor.side);
+            let mut delta = Vec3::ZERO;
+            if let Some((rest, motion)) = doors.motion() {
+                if !straight(doors, self.dt) {
+                    return false;
+                }
+                let sample = rest.sample(Some(motion), doors.elapsed);
+                delta = Vec3::from_array(sample.drift(anchor.side).linear.to_array()) * self.dt;
+            }
             deck = as_pose(map) * deck;
-            travel = rotate(map, travel);
+            travel = rotate(map, travel) + delta;
         }
         let until = self
             .crossing

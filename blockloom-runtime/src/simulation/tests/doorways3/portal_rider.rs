@@ -293,7 +293,20 @@ fn deck(turn: Option<[f32; 3]>, x: f32, offset: f32) -> (App, Transform) {
 }
 
 fn deck_at_rate(turn: Option<[f32; 3]>, x: f32, offset: f32, hz: u32) -> (App, Transform) {
+    deck_with_motion(turn, x, offset, hz, None)
+}
+
+fn deck_with_motion(
+    turn: Option<[f32; 3]>,
+    x: f32,
+    offset: f32,
+    hz: u32,
+    motion: Option<PortalMotion>,
+) -> (App, Transform) {
     let (mut project, frame) = scene(turn, 2., Vec3::new(x + offset, 0.62, 0.));
+    if let Some(motion) = motion {
+        gravity::set_motion(&mut project, motion);
+    }
     project.world.fixed_rate = hz as f32;
     project.world.gravity = [0., -9.81, 0.];
     project.add_actor(cuboid(

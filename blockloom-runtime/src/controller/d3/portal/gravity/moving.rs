@@ -212,7 +212,9 @@ impl Flight<'_, '_> {
             );
             let desired = q.translation - p.translation;
             let admits = |h, raw: &bevy_rapier3d::rapier::geometry::Collider| {
-                if self.index.sources[&h].remote != remote {
+                if self.index.sources[&h].remote != remote
+                    || self.path.deck == Some(original(Some(self.index), h))
+                {
                     return false;
                 }
                 if raw.shape().as_support_map().is_none() {
