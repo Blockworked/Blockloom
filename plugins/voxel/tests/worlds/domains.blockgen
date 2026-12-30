@@ -1,0 +1,48 @@
+{
+  "version": 2,
+  "domains": [
+    {"name": "ground", "priority": 0, "transition": 0,
+     "climate": {"temperature": {"type": "x"}, "moisture": 0},
+     "biomes": [
+       {"name": "meadow", "temperature": [-1000, 50],
+        "terrain": {"type": "multiply", "inputs": [
+          {"type": "less", "inputs": [{"type": "y"}, 60]},
+          {"type": "greater", "inputs": [{"type": "y"}, 25]}]},
+        "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+          {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 3, "material": "dirt"}], "min_space": 4},
+          "stone"]}},
+        "props": [{"positions": {"type": "list", "points": [[5, 5]]}, "on": ["grass", "snow", "moss"], "chance": 1,
+                   "prop": {"type": "column", "material": "wood", "height": 3}}]},
+       {"name": "dunes", "temperature": [50, 1000],
+        "terrain": {"type": "multiply", "inputs": [
+          {"type": "less", "inputs": [{"type": "y"}, 60]},
+          {"type": "greater", "inputs": [{"type": "y"}, 25]}]},
+        "materials": {"type": "solidity", "solid": "sand"}}]},
+    {"name": "caverns", "priority": 1, "transition": 0,
+     "climate": {"temperature": 0, "moisture": 0},
+     "biomes": [
+       {"name": "glow",
+        "terrain": {"type": "multiply", "inputs": [
+          {"type": "less", "inputs": [{"type": "y"}, 30]},
+          {"type": "greater", "inputs": [
+            {"type": "abs", "input": {"type": "sum", "inputs": [{"type": "y"}, -15]}}, 4]}]},
+        "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+          {"type": "depth", "layers": [{"thickness": 1, "material": "moss"}], "min_space": 4},
+          "basalt"]}},
+        "props": [{"positions": {"type": "list", "points": [[5, 5]]}, "on": ["moss"], "chance": 1,
+                   "prop": {"type": "column", "material": "wood", "height": 2}}]}]},
+    {"name": "island", "priority": 2, "transition": 0,
+     "climate": {"temperature": -50, "moisture": 0},
+     "biomes": [
+       {"name": "frost", "temperature": [-1000, 0],
+        "terrain": {"type": "multiply", "inputs": [
+          {"type": "greater", "inputs": [{"type": "y"}, 95]},
+          {"type": "less", "inputs": [{"type": "y"}, 104]}]},
+        "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+          {"type": "depth", "layers": [{"thickness": 1, "material": "snow"}]}, "stone"]}},
+        "props": [{"positions": {"type": "list", "points": [[5, 5]]}, "on": ["snow"], "chance": 1,
+                   "prop": {"type": "column", "material": "leaves", "height": 2}}]},
+       {"name": "thaw", "temperature": [0, 1000],
+        "terrain": 0, "materials": "sand"}]}
+  ]
+}

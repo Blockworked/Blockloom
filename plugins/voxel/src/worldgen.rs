@@ -396,10 +396,7 @@ impl Worldgen {
     }
 }
 
-/// Seed helper: the same i64 seed always maps to one u32.
-pub fn seed32(seed: i64) -> u32 {
-    (seed as u64 ^ (seed as u64 >> 32)) as u32
-}
+pub use blockloom_worldgen::seed32;
 
 /// A built-in material id. Custom blocks resolve through the registry map.
 pub fn builtin_id(name: &str) -> crate::grid::Block {

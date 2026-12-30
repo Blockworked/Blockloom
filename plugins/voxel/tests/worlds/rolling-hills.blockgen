@@ -1,0 +1,11 @@
+{
+  "constants": {"base": 20},
+  "exports": {"hills": {"type": "noise2d", "scale": 30, "seed": "hills"}},
+  "biomes": [{"name": "plains",
+    "terrain": {"type": "sum", "inputs": [
+      {"type": "multiply", "inputs": [{"type": "import", "name": "hills"}, 6]},
+      {"type": "curve", "points": [[-16, 16], [16, -16]],
+       "input": {"type": "base_height", "name": "base"}}]},
+    "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+      {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}]}, "stone"]}}}]
+}

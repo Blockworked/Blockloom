@@ -2,16 +2,15 @@
 //! hand included: the ground somebody would walk on, what stands on it and
 //! which stamps were set down where.
 
-use super::evidence::{Evidence, Shown, Stamped};
-use super::land::{Land, MAX_SIDE, Mark, Spot, WATER};
-use super::placing;
 use crate::World;
-use crate::graphgen::prefab::Prefab;
 use crate::grid::Block;
 use crate::registry::Layer;
 use crate::worldgen::seed32;
+use blockloom_worldgen::fit::ask::Wish;
+use blockloom_worldgen::fit::evidence::{Evidence, Shown, Stamped};
+use blockloom_worldgen::fit::land::{Land, MAX_SIDE, Mark, Spot, WATER};
+use blockloom_worldgen::fit::placing;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 /// Tags a creator marks growing things with.
 const GROWING: [&str; 9] = [
@@ -29,18 +28,6 @@ const GROWING: [&str; 9] = [
 const ROOM: i32 = 40;
 /// How far down the layers under the ground are read.
 const DEEP: i32 = 14;
-
-/// The part of the world to look at, and how.
-pub struct Wish {
-    /// First and last column.
-    pub area: [[i32; 2]; 2],
-    pub every: i32,
-    /// Blocks that stand on the land rather than being part of it; empty
-    /// to have them worked out.
-    pub things: Vec<String>,
-    pub stamps: Vec<(String, Arc<Prefab>)>,
-    pub note: String,
-}
 
 /// What a column shows somebody looking down, props looked through.
 #[derive(Clone, Copy, Default)]

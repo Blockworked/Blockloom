@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "domains": [
+    {"name": "ground", "priority": 0, "transition": 0,
+     "climate": {"temperature": 0, "moisture": 0},
+     "biomes": [{"name": "meadow",
+       "terrain": {"type": "multiply", "inputs": [
+         {"type": "less", "inputs": [{"type": "y"}, 60]},
+         {"type": "greater", "inputs": [{"type": "y"}, 25]}]},
+       "materials": {"type": "solidity", "solid": "stone",
+         "empty": {"type": "horizontal", "bottom": -1000, "top": 30, "material": "water"}},
+       "props": [{"positions": {"type": "grid", "spacing": 7}, "chance": 1,
+                  "prop": {"type": "column", "material": "wood", "height": 3}}]}]},
+    {"name": "island", "priority": 1, "transition": 0,
+     "climate": {"temperature": 0, "moisture": 0},
+     "biomes": [{"name": "rock",
+       "terrain": {"type": "multiply", "inputs": [
+         {"type": "greater", "inputs": [{"type": "y"}, 95]},
+         {"type": "less", "inputs": [{"type": "y"}, 104]},
+         {"type": "greater", "inputs": [{"type": "x"}, -1]},
+         {"type": "less", "inputs": [{"type": "x"}, 21]},
+         {"type": "greater", "inputs": [{"type": "z"}, -1]},
+         {"type": "less", "inputs": [{"type": "z"}, 21]}]},
+       "materials": "stone",
+       "props": [{"positions": {"type": "grid", "spacing": 5}, "chance": 1,
+                  "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": [4, 5], "radius": 2}}]}]}
+  ]
+}

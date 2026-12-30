@@ -1729,6 +1729,12 @@ fn send_input(
         }
     }
     if std::mem::take(&mut engine.start_server) {
+        // The server plays the world this run grew.
+        if engine.authored.is_some() {
+            following.editor(EditorMessage::Worlds {
+                seeds: engine.world_seeds.clone(),
+            });
+        }
         following.editor(EditorMessage::Start);
     }
     let mut events = std::mem::take(&mut engine.forwarded);

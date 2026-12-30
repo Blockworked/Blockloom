@@ -1,6 +1,6 @@
 //! Check resources and answer editor queries with the selected adapter player.
 
-use super::{AppState, plugins, project_runtime_for, require_engine_trust};
+use super::{AppState, plugins, project_runtime_for, require_engine_trust, worldgen};
 use blockloom_plugin_api::manifest::Capability;
 use serde_json::{Value, json};
 use std::{
@@ -65,9 +65,17 @@ fn validate_answer(id: &str, answer: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Who answers a query.
+#[derive(PartialEq)]
+enum By {
+    Player(PathBuf),
+    /// This editor, for its own worldgen tools.
+    Here,
+}
+
 #[derive(PartialEq)]
 pub(super) struct Query {
-    player: PathBuf,
+    by: By,
     request: Value,
     pub(super) output: Option<blockloom_plugin_api::schema::EditorOutput>,
 }
@@ -82,6 +90,16 @@ impl Query {
         args: &mut Value,
     ) -> Result<Option<Self>, String> {
         let Some(open) = &s.open else { return Ok(None) };
+        if id == worldgen::ID {
+            let command = worldgen::command(&format!("{id}/{name}"));
+            return Ok(Some(Self {
+                by: By::Here,
+                request: json!({"plugin":id, "root":open.dir,
+                    "project":worldgen::scene_of(&open.project),
+                    "query":{"op":op,"args":args.take()}}),
+                output: command.and_then(|c| c.editor_output.clone()),
+            }));
+        }
         let package = &open.plugins.plugins[id].package;
         if package.manifest.runtime.adapter.is_none()
             || !package
@@ -106,7 +124,7 @@ impl Query {
             .command(name)
             .and_then(|c| c.editor_output.clone());
         Ok(Some(Self {
-            player,
+            by: By::Player(player),
             request,
             output,
         }))
@@ -115,10 +133,25 @@ impl Query {
     pub(super) fn run(&self) -> Result<Value, String> {
         let id = self.request["plugin"].as_str().unwrap();
         let op = self.request["query"]["op"].as_str().unwrap();
-        let answer = check_player(&self.player, &self.request).map_err(|e| {
-            format!("Cannot query {id} ({e}): update Blockloom and rebuild the project runtime")
-        })?;
-        let value = query_result(id, op, answer)?;
+        let value = match &self.by {
+            By::Player(player) => {
+                let answer = check_player(player, &self.request).map_err(|e| {
+                    format!(
+                        "Cannot query {id} ({e}): update Blockloom and rebuild the project runtime"
+                    )
+                })?;
+                query_result(id, op, answer)?
+            }
+            By::Here => {
+                let root = Path::new(self.request["root"].as_str().unwrap_or_default());
+                worldgen::answer(
+                    root,
+                    &self.request["project"],
+                    op,
+                    &self.request["query"]["args"],
+                )?
+            }
+        };
         match &self.output {
             Some(spec) => plugins::output::present(spec, &self.request, value),
             None => Ok(value),

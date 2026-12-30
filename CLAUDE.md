@@ -217,7 +217,7 @@ and installs only the bridge beside the editor.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  53, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
+  54, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -244,6 +244,13 @@ and installs only the bridge beside the editor.
   along it, the baked picture and solid, and what movement (`Track`), worldgen
   (`Footprint`) and navigation (`Network`) read. No Bevy and no I/O. See
   Corridors in `docs/architecture/corridors.md`.
+- **`blockloom-worldgen`** - world generation for any kind of world: `.blockgen`
+  graphs (noise, climate, biomes, regions, caves, rivers, corridors, props and
+  structures from a seed), the editor's source and catalog, and fitting one to
+  references (`fit`, never in a game). No Bevy and no I/O; a backend (the voxel
+  plugin's cubes, `blockloom_core::worldgen` for the rest) decides what cells
+  become. `plugins/voxel/tests/worlds` pins worlds that must never change. See
+  `docs/architecture/worldgen.md`.
 - **`blockloom-physics-probes`** - not part of the game: Phase 0 of the physics
   and character controller plan (`docs/physics-and-character-controller-plan.md`).
   Test-only probes against the engine's Rapier (`rapier2d`/`rapier3d` at the version

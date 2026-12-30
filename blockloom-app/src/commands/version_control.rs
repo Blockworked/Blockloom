@@ -49,6 +49,7 @@ const ATTRIBUTES: &str = "\
 *.blockprefab text eol=lf
 *.blockmaterial text eol=lf
 *.blockenv text eol=lf
+*.blockgen text eol=lf
 *.blockprofile text eol=lf
 /assets.index text eol=lf
 /plugins.json text eol=lf

@@ -98,6 +98,7 @@ pub mod pipeline;
 pub mod player_camera;
 pub mod post2d;
 pub mod prefab;
+pub mod private;
 pub mod probe;
 pub mod process;
 pub mod project;
@@ -146,6 +147,7 @@ pub mod web_build;
 pub mod wind;
 pub mod wire;
 pub mod workbench;
+pub mod worldgen;
 
 /// Registers Blockloom's own reporter blocks with blockstitch, so a saved
 /// project using them evaluates. Every entry point calls it; twice is fine.

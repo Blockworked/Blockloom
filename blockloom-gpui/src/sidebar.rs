@@ -260,6 +260,10 @@ pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
             ("River", "corridor:River"),
             #[cfg(not(target_arch = "wasm32"))]
             ("Pipe", "corridor:Pipe"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Generated land", "land:Terrain"),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Generated crags", "land:Solid"),
         ]
     } else {
         &[
@@ -275,9 +279,10 @@ pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
 
 /// What adds the actor one of [`shapes`] stands for.
 pub(crate) fn add_shape(shape: &str) -> (&'static str, serde_json::Value) {
-    match shape.strip_prefix("corridor:") {
-        Some(preset) => ("create_corridor", json!({"preset": preset})),
-        None => ("add_actor", json!({"shape": shape})),
+    match shape.split_once(':') {
+        Some(("corridor", preset)) => ("create_corridor", json!({"preset": preset})),
+        Some(("land", form)) => ("add_land", json!({"form": form})),
+        _ => ("add_actor", json!({"shape": shape})),
     }
 }
 

@@ -1,6 +1,6 @@
-use super::corridor;
 use super::items::{self, Add, LISTS};
 use super::{Backend, GROUPS, Inspector, Spec, Value, available, checked, json, merge, selected};
+use super::{corridor, worldgen};
 use blockloom_core::{registry::default_component, scene::Mode};
 
 #[test]
@@ -159,6 +159,21 @@ fn a_corridor_says_what_it_is_or_what_is_wrong_with_it() {
 }
 
 #[test]
+fn a_generator_says_what_it_grew_and_what_waits() {
+    let mut value = json!(default_component("Worldgen", Mode::ThreeD).unwrap())["worldgen"].take();
+    assert!(worldgen::status(&value).starts_with("Pick a graph"));
+    value["graph"] = "assets/land.blockgen".into();
+    assert_eq!(worldgen::status(&value), "Not grown yet.");
+    value["grown"] = json!({"seed": 1, "made": [{"key": "a"}, {"key": "b", "yours": true}]});
+    assert_eq!(
+        worldgen::status(&value),
+        "Grown from seed 1, with one thing built on it; 1 more stay as you changed them."
+    );
+    value["seed"] = 9.into();
+    assert!(worldgen::status(&value).ends_with("Seed 9 waits to be grown."));
+}
+
+#[test]
 fn a_corridors_lists_open_item_by_item_and_write_back_what_they_hold() {
     let valley = {
         let mut c = blockloom_core::corridor::Corridor::starter(Default::default());
@@ -178,14 +193,19 @@ fn a_corridors_lists_open_item_by_item_and_write_back_what_they_hold() {
     ] {
         assert!(!shown.contains(&format!("\"name\":\"{name}\"")), "{name}");
     }
+    let land = json!(default_component("Worldgen", Mode::ThreeD).unwrap());
     for list in LISTS {
-        let mut all = items::items(&valley, list).to_vec();
+        let holder = match list.path.starts_with("/worldgen/") {
+            true => &land,
+            false => &valley,
+        };
+        let mut all = items::items(holder, list).to_vec();
         if let Add::Last(fresh) = list.add {
-            all.push(fresh(&valley, all.len()));
+            all.push(fresh(holder, all.len()));
         }
         assert!(!all.is_empty(), "{}", list.path);
         for item in &all {
-            let spec = (list.spec)(&valley, item);
+            let spec = (list.spec)(holder, item);
             let held = json!({ "item": item });
             let form = spec.form(&held);
             assert_eq!(
@@ -195,7 +215,7 @@ fn a_corridors_lists_open_item_by_item_and_write_back_what_they_hold() {
                 list.path
             );
         }
-        let next = items::with_items(&valley, list, all.clone());
+        let next = items::with_items(holder, list, all.clone());
         let next = json!(checked(next).unwrap());
         assert_eq!(items::items(&next, list).len(), all.len(), "{}", list.path);
     }

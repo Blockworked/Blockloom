@@ -255,6 +255,11 @@ pub fn removed_entry(member: &str) -> String {
     format!("removed:{member}")
 }
 
+/// The member an override entry says was deleted, if that is what it says.
+pub fn removed(entry: &str) -> Option<&str> {
+    entry.strip_prefix("removed:")
+}
+
 /// The link on `actor`, if it is an instance.
 pub fn link(actor: &Actor) -> Option<&PrefabLink> {
     actor.components.iter().find_map(|c| match c {
@@ -280,10 +285,23 @@ fn own(path: &str) -> bool {
             .is_some_and(|base| base == "Place" || base == "Parent")
 }
 
-/// One component's slot: its path base and its JSON tag.
+/// One component's slot: its path base, its JSON tag and the id it is
+/// addressed by, if it has one.
 struct Slot {
     base: String,
     tag: String,
+    id: Option<String>,
+}
+
+/// Where a physics component keeps its id. No two in a scene share one, so it
+/// is always the instance's own and never compared.
+fn addressed(tag: &str) -> Option<&'static str> {
+    match tag {
+        "Collider" => Some("collider"),
+        "Rigidbody" => Some("rigidbody"),
+        "Constraint" => Some("constraint"),
+        _ => None,
+    }
 }
 
 /// An actor as property paths, plus its components' order.
@@ -316,7 +334,7 @@ fn fields(actor: &Actor) -> (BTreeMap<String, Value>, Vec<Slot>) {
             format!("{name}#{count}")
         };
         *count += 1;
-        let Value::Object(map) = value else {
+        let Value::Object(mut map) = value else {
             continue;
         };
         let tag = map
@@ -324,6 +342,8 @@ fn fields(actor: &Actor) -> (BTreeMap<String, Value>, Vec<Slot>) {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let spec = addressed(&tag).and_then(|key| map.get_mut(key)?.as_object_mut());
+        let id = spec.and_then(|spec| Some(spec.remove("id")?.as_str()?.to_string()));
         let mut any = false;
         for (key, value) in map {
             if key != "component" {
@@ -334,7 +354,7 @@ fn fields(actor: &Actor) -> (BTreeMap<String, Value>, Vec<Slot>) {
         if !any {
             out.insert(base.clone(), Value::Bool(true));
         }
-        slots.push(Slot { base, tag });
+        slots.push(Slot { base, tag, id });
     }
     (out, slots)
 }
@@ -432,6 +452,13 @@ pub fn rebuild(instance: &Actor, prefab: &Actor) -> Result<Actor, String> {
             }
         }
         if any {
+            let spec = addressed(&slot.tag).and_then(|key| component.get_mut(key)?.as_object_mut());
+            if let Some(spec) = spec {
+                let mine = my_slots.iter().find(|s| s.base == slot.base);
+                let id = mine.and_then(|s| s.id.clone());
+                let id = id.unwrap_or_else(|| crate::physics::ids::ColliderId::generate().0);
+                spec.insert("id".into(), json!(id));
+            }
             component.insert("component".into(), json!(slot.tag));
             components.push(Value::Object(component));
         }
@@ -462,6 +489,38 @@ pub fn rebuild(instance: &Actor, prefab: &Actor) -> Result<Actor, String> {
             .push(ActorComponent::Prefab { prefab: own_link });
     }
     Ok(actor)
+}
+
+/// Gives a physics component of an instance an id of its own where another
+/// actor of the scene has the same one, as scenes saved before instances kept
+/// theirs do. Answers how many it changed.
+pub fn part_ids(actors: &mut [Actor]) -> usize {
+    fn id_of(component: &mut ActorComponent) -> Option<(&'static str, &mut String)> {
+        match component {
+            ActorComponent::Collider { collider } => Some(("Collider", &mut collider.id.0)),
+            ActorComponent::Rigidbody { rigidbody } => Some(("Rigidbody", &mut rigidbody.id.0)),
+            ActorComponent::Constraint { constraint } => Some(("Constraint", &mut constraint.id.0)),
+            _ => None,
+        }
+    }
+    let mut taken = std::collections::HashSet::new();
+    let mut changed = 0;
+    // Whoever isn't an instance keeps what it has.
+    for instances in [false, true] {
+        for actor in actors.iter_mut() {
+            if link(actor).is_some() != instances {
+                continue;
+            }
+            for (kind, id) in actor.components.iter_mut().filter_map(id_of) {
+                if !taken.insert((kind, id.clone())) && instances {
+                    *id = crate::physics::ids::ColliderId::generate().0;
+                    taken.insert((kind, id.clone()));
+                    changed += 1;
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// Infers the encounter slot kind for a prefab member from its components or
@@ -552,6 +611,62 @@ mod tests {
                 _ => String::new(),
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn copies_keep_their_own_physics_ids_and_shared_ones_part() {
+        use crate::physics::spec::{ColliderShape, ColliderSpec};
+        let mut prefab = Project::starter("P", Mode::ThreeD).active_scene().actors[0].clone();
+        let shape = |size: f32| ColliderShape::Box { size: [size; 3] };
+        prefab.components.remove("Collider");
+        prefab.components.insert(ActorComponent::Collider {
+            collider: ColliderSpec::new(shape(1.0)),
+        });
+        let members = [Member {
+            id: String::new(),
+            parent: None,
+            actor: prefab.clone(),
+        }];
+        let mut n = 0;
+        let mut copy = || {
+            let named = || {
+                n += 1;
+                format!("copy-{n}")
+            };
+            instantiate(&members, &Default::default(), named).remove(0)
+        };
+        let id = |actor: &Actor| {
+            actor
+                .components
+                .iter()
+                .find_map(|c| c.collider_id().cloned())
+        };
+        let (a, b) = (copy(), copy());
+        assert!(differences(&a, &prefab).iter().all(|path| own(path)));
+        assert_eq!(id(&rebuild(&a, &prefab).unwrap()), id(&a));
+
+        // The file's collider changes: the shape follows, the ids don't.
+        prefab.components.remove("Collider");
+        prefab.components.insert(ActorComponent::Collider {
+            collider: ColliderSpec::new(shape(2.0)),
+        });
+        let next = rebuild(&b, &prefab).unwrap();
+        assert_eq!(id(&next), id(&b));
+        assert!(serde_json::to_string(&next).unwrap().contains("2.0"));
+
+        // A scene saved with the file's id on every copy is put right once.
+        let mut scene = [prefab.clone(), a, next];
+        for actor in &mut scene {
+            for component in actor.components.iter_mut() {
+                if let ActorComponent::Collider { collider } = component {
+                    collider.id.0 = "shared".into();
+                }
+            }
+        }
+        assert_eq!(part_ids(&mut scene), 2);
+        assert_eq!(id(&scene[0]).unwrap().0, "shared");
+        assert_ne!(id(&scene[1]), id(&scene[2]));
+        assert_eq!(part_ids(&mut scene), 0);
     }
 
     #[test]

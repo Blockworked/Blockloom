@@ -144,6 +144,12 @@ The optional VOXEL tank also needs the native mass installation capability
 and a version 12 VOXEL checkpoint. A project without these features keeps
 its prior save and pack versions.
 
+Protocol 54 tells a run which seeds its [World generators](worldgen.md) grow
+from, so a server grows its client's world. Rebuild the editor and player
+together. The save and pack versions stay as they were. An editor or player from
+before it can't read a project with a World generator in it; one without is
+unchanged.
+
 The graph has no required gameplay mode. A player without compute can run
 the CPU visual or hide the effect, as selected on the graph. With a graph
 attached, gameplay reads zero for scene luminance and the manual post

@@ -2,7 +2,7 @@
 //! edit isn't in use, and the few things done to it as a whole.
 
 use super::super::{Inspector, Kit};
-use crate::{backend::Command, frame};
+use super::action;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 
@@ -38,27 +38,8 @@ pub(super) fn status(corridor: &Value) -> (String, bool) {
 pub(super) fn panel(kit: &Kit, actor: &str, corridor: &Value, cx: &Context<Inspector>) -> Div {
     let (line, trouble) = status(corridor);
     let edited = trouble || !corridor["baked"]["source"].is_null();
-    let action = |id: &'static str, label: &'static str, icon: &'static str, command: Command| {
-        let hover = kit.c("hover");
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .tab_index(0)
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py(px(3.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(kit.c("border"))
-            .bg(kit.c("panelRaised"))
-            .hover(move |s| s.bg(hover))
-            .cursor_pointer()
-            .child(frame::icon(kit, icon, 13., "textDim"))
-            .child(label)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone())))
+    let action = |id, label, icon, command: (&'static str, Value)| {
+        action(kit, id, label, icon, move || command.clone(), cx)
     };
     let mut actions = div().flex().flex_wrap().gap_1().child(action(
         "corridor-bake",

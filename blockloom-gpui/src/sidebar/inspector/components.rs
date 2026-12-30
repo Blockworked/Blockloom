@@ -4,6 +4,7 @@ mod corridor;
 mod items;
 pub(super) mod model;
 mod portals;
+mod worldgen;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
 use blockloom_app::Backend;
@@ -451,6 +452,9 @@ impl Panel {
                 "MovingDeck" => "npc lift elevator ferry platform train ride",
                 "DeckStop" => "npc lift elevator ferry platform station landing",
                 "Corridor" => "road path rail track river pipe tunnel bridge spline curve",
+                "Worldgen" => {
+                    "world generation worldgen procedural terrain land seed noise graph biome"
+                }
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -695,6 +699,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Corridor" => {
             "Sweep a road, path, rail line, river or pipe along knots you can drag in the scene view. Give the actor a Corridor collider to make it solid."
         }
+        "Worldgen" => {
+            "Grow this actor's Terrain from a .blockgen graph, with its plants, buildings, rivers and roads. The World generation panel edits the graph and shows it first."
+        }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Pathfinder" => {
             "Find routes this character's own body fits, over ground that can change or move."
@@ -720,6 +727,37 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Fracture" => "Let an actor break into pieces.",
         _ => "",
     }
+}
+
+/// A small button for something done to a component as a whole.
+fn action(
+    kit: &super::Kit,
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    command: impl Fn() -> crate::backend::Command + 'static,
+    cx: &Context<Inspector>,
+) -> Stateful<Div> {
+    let hover = kit.c("hover");
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(3.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(kit.c("border"))
+        .bg(kit.c("panelRaised"))
+        .hover(move |s| s.bg(hover))
+        .cursor_pointer()
+        .child(frame::icon(kit, icon, 13., "textDim"))
+        .child(label)
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(command())))
 }
 
 fn description(kit: &super::Kit, tag: &str, label: &'static str) -> Div {
@@ -758,6 +796,7 @@ impl Panel {
                 "Hazard" => "triangle-alert",
                 "JobSpot" => "user",
                 "Corridor" => "route",
+                "Worldgen" => "mountain",
                 _ => "box",
             };
             let toggle = inspector
@@ -813,10 +852,14 @@ impl Panel {
                 .flex_col()
                 .gap_1()
                 .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
-                .when(tag == "Corridor", |b| {
+                .when(matches!(tag, "Corridor" | "Worldgen"), |b| {
                     let actor = self.scope["actorId"].as_str().unwrap_or_default();
-                    let corridor = &self.parts[tag]["corridor"];
-                    b.child(corridor::panel(kit, actor, corridor, cx))
+                    let part = &self.parts[tag];
+                    let head = match tag {
+                        "Corridor" => corridor::panel(kit, actor, &part["corridor"], cx),
+                        _ => worldgen::panel(kit, actor, &part["worldgen"], cx),
+                    };
+                    b.child(head)
                         .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
                 })
                 .when(

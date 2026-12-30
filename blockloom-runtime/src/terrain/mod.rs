@@ -24,8 +24,10 @@ use blockloom_core::terrain::mesh::{
     ChunkBounds, ChunkLayout, TerrainMesh, chunk_bounds, chunk_errors, chunk_mesh,
     collider_heights, lod_thresholds, skirt_depth,
 };
-use blockloom_core::terrain::scatter::{Avoid, Ground, Instance, scatter_instances};
-use blockloom_core::terrain::store::{self, Grid};
+use blockloom_core::terrain::scatter::{
+    Avoid, Ground, Instance, placed_instances, scatter_instances,
+};
+use blockloom_core::terrain::store::{self, Grid, Spot};
 use blockloom_core::terrain::{Heightfield, Shape, TerrainSpec, bake_weights};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -204,6 +206,8 @@ pub struct Built {
     pub weights: Arc<Vec<[u8; 4]>>,
     pub grass_maps: Vec<Option<Grid>>,
     pub scatter_maps: Vec<Option<Grid>>,
+    /// Given places by scatter layer, where a layer has them.
+    pub spots: Vec<Option<Arc<Vec<Spot>>>>,
     pub scatter: Vec<Vec<Instance>>,
     /// Other actors' footprints, as scatter kept clear of them.
     pub avoid: Vec<Avoid>,
@@ -484,18 +488,41 @@ pub fn paint(
         .iter()
         .map(|layer| store::grid_for(dir, &layer.density_map, side))
         .collect();
-    paint_from(spec, geometry, splat, grass_maps, scatter_maps, avoid)
+    let spots = spec
+        .scatter
+        .iter()
+        .map(|layer| store::spots_for(dir, &layer.placed).map(Arc::new))
+        .collect();
+    let maps = Maps {
+        splat,
+        grass: grass_maps,
+        scatter: scatter_maps,
+        spots,
+    };
+    paint_from(spec, geometry, maps, avoid)
+}
+
+/// What a terrain is painted from.
+pub struct Maps {
+    pub splat: Option<Grid>,
+    pub grass: Vec<Option<Grid>>,
+    pub scatter: Vec<Option<Grid>>,
+    pub spots: Vec<Option<Arc<Vec<Spot>>>>,
 }
 
 /// [`paint`] from grids already in hand.
 pub fn paint_from(
     spec: &TerrainSpec,
     geometry: Arc<Geometry>,
-    splat: Option<Grid>,
-    grass_maps: Vec<Option<Grid>>,
-    scatter_maps: Vec<Option<Grid>>,
+    maps: Maps,
     avoid: &[Avoid],
 ) -> Built {
+    let Maps {
+        splat,
+        grass: grass_maps,
+        scatter: scatter_maps,
+        spots,
+    } = maps;
     let painted = splat.as_ref().and_then(Grid::to_weights);
     let weights = bake_weights(
         &geometry.field,
@@ -510,13 +537,12 @@ pub fn paint_from(
         .map(|(k, layer)| {
             let map = scatter_maps.get(k).and_then(Option::as_ref);
             let avoid = if layer.avoid_actors { avoid } else { &[] };
-            scatter_instances(
-                &geometry.ground(Some(&weights)),
-                layer,
-                map.and_then(Grid::mask),
-                avoid,
-                SCATTER_LIMIT,
-            )
+            let ground = geometry.ground(Some(&weights));
+            let map = map.and_then(Grid::mask);
+            match spots.get(k).and_then(Option::as_ref) {
+                Some(spots) => placed_instances(&ground, layer, spots, map, avoid, SCATTER_LIMIT),
+                None => scatter_instances(&ground, layer, map, avoid, SCATTER_LIMIT),
+            }
         })
         .collect();
     Built {
@@ -525,6 +551,7 @@ pub fn paint_from(
         weights: Arc::new(weights),
         grass_maps,
         scatter_maps,
+        spots,
         scatter,
         avoid: avoid.to_vec(),
     }
@@ -688,14 +715,13 @@ pub fn preview_erosion(
             let mut field = built.geometry.field.clone();
             erosion.apply(&mut field, &built.geometry.shape);
             let geometry = Geometry::from_parts(field, built.geometry.holes.clone(), &spec);
-            paint_from(
-                &spec,
-                Arc::new(geometry),
-                built.splat.clone(),
-                built.grass_maps.clone(),
-                built.scatter_maps.clone(),
-                &built.avoid,
-            )
+            let maps = Maps {
+                splat: built.splat.clone(),
+                grass: built.grass_maps.clone(),
+                scatter: built.scatter_maps.clone(),
+                spots: built.spots.clone(),
+            };
+            paint_from(&spec, Arc::new(geometry), maps, &built.avoid)
         });
     }
     for (id, preview) in jobs.preview.poll(&mut cells) {
@@ -782,6 +808,12 @@ fn ground_bundle(
         Transform::default(),
         ChildOf(root),
     )
+}
+
+/// The solid a drawn world gives a terrain, for a simulation with no window.
+#[cfg(test)]
+pub(crate) fn solid(world: &mut World, root: Entity, dir: &Path, spec: &TerrainSpec) {
+    spawn_collider(world, root, &Geometry::build(Some(dir), spec));
 }
 
 /// Streams finer chunk levels in for chunks under an active cell, and back

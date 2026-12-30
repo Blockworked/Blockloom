@@ -1,7 +1,7 @@
 //! A fresh player handles an editor query or check without starting Bevy or opening saves.
 
 use base64::Engine as _;
-use blockloom_core::project::REFERENCES_DIR;
+use blockloom_core::private;
 use blockloom_plugin_api::{
     abi::LOG_WARN,
     loadout::{CodeRuntime, LinkedModule},
@@ -14,9 +14,6 @@ use blockloom_plugin_host::{
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf, sync::Arc};
 
-const MAX_PRIVATE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_PICTURE_EDGE: u32 = 4096;
-
 /// `references.read {path, as}`, for an editor's own question only: a file
 /// under `references/` as `text`, or a picture there as `pixels`. No game
 /// host has this service, so nothing a player runs can ask for one.
@@ -25,45 +22,10 @@ struct References(PathBuf);
 impl References {
     fn read(&self, input: &Value) -> Result<Value, String> {
         let path = input["path"].as_str().ok_or("path names a file")?;
-        let plain = std::path::Path::new(path)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !plain || !std::path::Path::new(path).starts_with(REFERENCES_DIR) {
-            return Err(format!(
-                "keep it under {REFERENCES_DIR} in the project folder, so no exported game carries it"
-            ));
-        }
-        let root = self.0.canonicalize().map_err(|e| e.to_string())?;
-        let file = root
-            .join(path)
-            .canonicalize()
-            .map_err(|_| "there is no such file".to_string())?;
-        if !file.starts_with(root.join(REFERENCES_DIR)) || !file.is_file() {
-            return Err("that is not a file in this project".into());
-        }
-        if file.metadata().map_err(|e| e.to_string())?.len() > MAX_PRIVATE_BYTES {
-            return Err("it is over 64 MiB".into());
-        }
-        let data = std::fs::read(&file).map_err(|e| e.to_string())?;
         if input["as"] != "pixels" {
-            let text = String::from_utf8(data).map_err(|_| "it is not text")?;
-            return Ok(json!({"text": text}));
+            return Ok(json!({"text": private::text(&self.0, path)?}));
         }
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(&data))
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_PICTURE_EDGE);
-        limits.max_image_height = Some(MAX_PICTURE_EDGE);
-        reader.limits(limits);
-        let picture = reader
-            .decode()
-            .map_err(|e| {
-                format!(
-                    "it can't be read as a picture of up to {MAX_PICTURE_EDGE} pixels a side ({e})"
-                )
-            })?
-            .into_rgba8();
+        let picture = private::picture(&self.0, path)?;
         Ok(json!({"width": picture.width(), "height": picture.height(),
             "rgba": base64::engine::general_purpose::STANDARD.encode(picture.as_raw())}))
     }

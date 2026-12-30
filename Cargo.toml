@@ -7,6 +7,7 @@ members = [
     "blockloom-app",
     "blockloom-core",
     "blockloom-corridor",
+    "blockloom-worldgen",
     "blockloom-ui",
     "blockloom-protocol",
     "blockloom-runtime",
@@ -41,6 +42,7 @@ default-members = [
     "blockloom-app",
     "blockloom-core",
     "blockloom-corridor",
+    "blockloom-worldgen",
     "blockloom-ui",
     "blockloom-protocol",
     "blockloom-plugin-api",
@@ -110,6 +112,11 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 [profile.dev.package."*"]
 opt-level = 3
 
+# Growing a world evaluates a graph millions of times: a debug editor and the
+# tests would wait minutes for it.
+[profile.dev.package.blockloom-worldgen]
+opt-level = 3
+
 # Reuse compiled work across the editor's release edit-run cycle.
 [profile.release]
 incremental = true
@@ -136,6 +143,7 @@ blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
 blockloom-corridor = { path = "blockloom-corridor" }
+blockloom-worldgen = { path = "blockloom-worldgen" }
 wgpu = { path = ".patched-deps/wgpu" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
 winit = { path = ".patched-deps/winit" }

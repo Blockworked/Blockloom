@@ -140,6 +140,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Corridor valley",
             "Walk, ride and reshape a road with a bridge, a railway, a river and a path through a pipe. Drag their knots to redraw them.",
         ),
+        "sketched-valley" => (
+            "Sketched valley",
+            "Find the inn at the end of the road, in a new valley every time. The land, woods, houses and road grow from a graph matched to two pictures.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }
@@ -516,6 +520,7 @@ mod tests {
                     | "shifting-ground"
                     | "ferry-crossing"
                     | "corridor-valley"
+                    | "sketched-valley"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -534,6 +539,7 @@ mod tests {
                         | "shifting-ground"
                         | "ferry-crossing"
                         | "corridor-valley"
+                        | "sketched-valley"
                 ) {
                     ""
                 } else {

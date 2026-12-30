@@ -214,7 +214,7 @@ fn plan(
         count("clear"),
         n - prepared.marks.len()
     );
-    let revision = crate::data_revision(&prepared.report.to_string());
+    let revision = blockloom_worldgen::revision(&prepared.report.to_string());
     Ok(
         json!({"summary":summary,"picture":picture,"output":output,"revision":format!("{revision:016x}")}),
     )

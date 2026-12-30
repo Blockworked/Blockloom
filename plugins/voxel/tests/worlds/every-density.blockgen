@@ -1,0 +1,33 @@
+{
+  "constants": {"base": 40},
+  "exports": {"dots": {"type": "jitter", "magnitude": [6, 30, 6], "positions": {"type": "grid", "spacing": 37, "jitter": 0.4}}},
+  "biome_map": 0, "transition": 0,
+  "biomes": [{"name": "all", "materials": "stone",
+    "terrain": {"type": "max", "inputs": [
+      {"type": "base_height", "name": "base"},
+      {"type": "base_height", "name": "base", "distance": false},
+      {"type": "warp", "scale": 30, "strength": 12, "seed": "w", "input":
+        {"type": "sum", "inputs": [
+          {"type": "noise2d", "scale": 50, "octaves": 4, "seed": "a"},
+          {"type": "multiply", "inputs": [{"type": "noise3d", "scale": 20, "octaves": 2, "persistence": -0.7, "seed": "b"}, {"type": "y"}]},
+          {"type": "cell2d", "scale": 16, "jitter": 0.8, "seed": "c"},
+          {"type": "cell2d", "scale": 24, "returns": "value", "seed": "d"}]}},
+      {"type": "min", "inputs": [
+        {"type": "pow", "exponent": 3, "input": {"type": "normalize", "from_min": -50, "from_max": 90, "to_min": 2, "to_max": -3, "input": {"type": "y"}}},
+        {"type": "pow", "exponent": -0.5, "input": {"type": "offset", "offset": [0, 200, 0], "input": {"type": "y"}}},
+        {"type": "clamp", "min": -2, "max": 0.5, "input": {"type": "abs", "input": {"type": "x"}}}]},
+      {"type": "select", "inputs": [
+        {"type": "less", "inputs": [{"type": "z"}, 10]},
+        {"type": "mix", "inputs": [{"type": "x"}, {"type": "z"}, {"type": "noise2d", "scale": 9, "seed": "t"}]},
+        {"type": "greater", "inputs": [{"type": "y"}, {"type": "x"}]}]},
+      {"type": "curve", "points": [[-30, 4], [0, -2], [25, 6], [60, -9]],
+        "input": {"type": "scale", "scale": [0.5, -2, 1], "input": {"type": "sum", "inputs": [{"type": "y"}, {"type": "z"}]}}},
+      {"type": "white_noise", "seed": "s"},
+      {"type": "anchor", "input": {"type": "distance"}},
+      {"type": "positions_cell", "positions": {"type": "import", "name": "dots"}, "max_distance": 40, "returns": "distance2_sub"},
+      {"type": "positions_cell", "positions": {"type": "import", "name": "dots"}, "max_distance": 30, "returns": "cell_value", "density": {"type": "x"}},
+      {"type": "positions_cell", "positions": {"type": "import", "name": "dots"}, "max_distance": 25, "flat": true, "returns": "density",
+        "density": {"type": "sum", "inputs": [{"type": "anchor", "input": {"type": "y"}}, {"type": "anchor", "input": {"type": "distance"}},
+          {"type": "positions_cell", "positions": {"type": "grid", "spacing": 50}, "returns": "density", "density": {"type": "anchor", "input": {"type": "z"}}}]}},
+      {"type": "y_override", "value": 7, "input": {"type": "multiply", "inputs": [{"type": "y"}, {"type": "x"}]}}]}}]
+}

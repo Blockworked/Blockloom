@@ -459,6 +459,11 @@ pub struct Engine {
     /// long as it runs - dropping it would read as the editor hanging up.
     pub link: Option<Sender<EditorMessage>>,
     pub project: Project,
+    /// The project as it was authored, while a run plays one that grew a new
+    /// world (see `worldgen`).
+    pub authored: Option<Box<Project>>,
+    /// The seeds the run's new worlds grow from, by the generator's actor.
+    pub world_seeds: std::collections::BTreeMap<String, i64>,
     pub vm: Vm,
     pub variables: Variables,
     pub lists: Lists,
@@ -748,6 +753,8 @@ impl Engine {
             authority: true,
             forwarded: Vec::new(),
             start_server: false,
+            authored: None,
+            world_seeds: Default::default(),
             restart: false,
             paused: false,
             window_focused: false,

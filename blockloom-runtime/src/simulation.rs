@@ -528,6 +528,7 @@ mod tests {
     mod reactive_lifecycle;
     mod vr_player;
     mod vr_starter;
+    mod worldgen;
 
     use super::*;
     use bevy::time::TimeUpdateStrategy;

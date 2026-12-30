@@ -58,7 +58,7 @@ impl Request {
             ));
         }
         let offset = [0, 1, 2].map(|a| local[a] - stamp.pivot[a]);
-        let delta = crate::assembly::turn_cell(offset, i32::from(self.turns));
+        let delta = blockloom_worldgen::turn_cell(offset, i32::from(self.turns));
         let mut target = [self.x, self.y, self.z];
         for a in 0..3 {
             target[a] = target[a].checked_add(delta[a]).ok_or_else(|| {
@@ -378,8 +378,9 @@ pub(super) fn prepare_loaded(
     };
     // Even a symmetric stamp can yield identical writes for two different intentions.
     request.stamp.sort_all_objects();
-    let intent =
-        crate::data_revision(&serde_json::to_string(&(&request, &asset)).map_err(|_| small())?);
+    let intent = blockloom_worldgen::revision(
+        &serde_json::to_string(&(&request, &asset)).map_err(|_| small())?,
+    );
     let mut report = json!({"status":if blocked.is_some(){"occupied"}else if plan.cells.is_empty(){"no_change"}else{"ready"},
         "request":request, "asset":asset, "writes":writes, "destructive":destructive,
         "counts":{"place":stamp.place.len(),"clear":stamp.clear.len(),"leave":leave,

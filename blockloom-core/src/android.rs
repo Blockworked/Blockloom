@@ -3854,10 +3854,11 @@ fn runtime_stamp_wanted(
 
 /// The workspace crates a runtime `.so` is built from. App and editor changes
 /// never reach it, so they must not bust its cache.
-fn runtime_crate_dirs(root: &Path) -> [PathBuf; 11] {
+fn runtime_crate_dirs(root: &Path) -> [PathBuf; 12] {
     [
         root.join("blockloom-plugin-api"),
         root.join("blockloom-corridor"),
+        root.join("blockloom-worldgen"),
         root.join("blockloom-script-host"),
         root.join("blockloom-plugin-gpu"),
         root.join("blockloom-schema-derive"),

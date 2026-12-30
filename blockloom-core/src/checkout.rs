@@ -270,8 +270,22 @@ impl Check<'_> {
                 self.link(&scene.path, link, out);
             }
             self.actors(&scene.path, &saved.actors, out);
+            for actor in &saved.actors {
+                if let Some(crate::scene::Visual::Model { path, .. }) = actor.visual()
+                    && store::mesh_name(path).is_some()
+                {
+                    self.files.require(&scene.path, path, out);
+                }
+            }
             for terrain in saved.actors.iter().filter_map(|a| a.components.terrain()) {
+                let places: HashSet<&str> =
+                    terrain.scatter.iter().map(|s| s.placed.as_str()).collect();
                 for grid in store::names(terrain) {
+                    if places.contains(grid) {
+                        self.files
+                            .require(&scene.path, &store::spots_path(grid), out);
+                        continue;
+                    }
                     let path = format!("terrain/{grid}.json");
                     if let Some(manifest) = self.files.read::<store::Manifest>(dir, &path, out) {
                         if manifest.tile != store::TILE

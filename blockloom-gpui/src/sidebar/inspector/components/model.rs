@@ -12,6 +12,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("EncounterZone", "Encounter zone"),
             ("Persist", "Persist across scenes"),
             ("Corridor", "Corridor"),
+            ("Worldgen", "World generator"),
         ],
     ),
     (
@@ -60,7 +61,7 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
         | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => three,
         // Baked by the desktop editor; a browser has nowhere to keep one.
-        "Corridor" => three && cfg!(not(target_arch = "wasm32")),
+        "Corridor" | "Worldgen" => three && cfg!(not(target_arch = "wasm32")),
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
 }
@@ -134,7 +135,7 @@ impl Spec {
         let (mut axes, mut points) = (vec![], vec![]);
         adapt(&mut fields, &ty.default[&key], "", &mut axes, &mut points);
         fields.retain(|f| !(tag == "Room" && !three && f["name"] == "depth"));
-        if tag == "Corridor" {
+        if matches!(tag, "Corridor" | "Worldgen") {
             super::items::leave_out(tag, &mut fields);
         }
         for field in &mut fields {
@@ -530,6 +531,7 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Buoyancy { buoyancy } => buoyancy.normalize(),
         JobSpot { job_spot } => job_spot.normalize(),
         Corridor { corridor } => corridor.normalize(),
+        Worldgen { worldgen } => worldgen.normalize(),
         Passage { passage } => passage.normalize(),
         Pathfinder { pathfinder } => pathfinder.normalize(),
         Crossing { crossing } => crossing.normalize(),

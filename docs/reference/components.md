@@ -39,6 +39,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Probe](#probe)
 - [Terrain](#terrain)
 - [Corridor](#corridor)
+- [World generator](#worldgen)
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
@@ -1324,6 +1325,36 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 | `corridor.joins[].to` | actor |  | The corridor it joins, by actor. |
 | `corridor.joins[].at` | number from 0 (m) |  | **At** Metres along that corridor, as big as it stands. Past its end means its end. |
 | `corridor.by_hand` | switch | `false` | **Bake by hand** Advanced. Edits wait for a bake asked for by hand. |
+
+## Worldgen
+
+Add component calls it "World generator". 3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `worldgen` | record |  |  |
+| `worldgen.graph` | blockgen asset |  | The graph to grow. |
+| `worldgen.seed` | whole number | `1` | The same seed always grows the same world. |
+| `worldgen.form` | one of `Terrain` | `Terrain` |  |
+| `worldgen.each_run` | switch | `false` | **New every run** Grow from a seed of its own every time the game starts, over the world saved here. |
+| `worldgen.seed_from` | text |  | **Seed variable** Used when `each_run` is set. A shared variable that says which world a run gets. A number in it grows that seed. With 0 in it a new seed is drawn and written there, so a saved variable keeps a player's world. |
+| `worldgen.metres` | number 0.05 to 100 | `1.0` | Advanced. Metres one step of the graph covers. |
+| `worldgen.centre` | list of number | `[0.0,0.0]` | Advanced. The graph's X and Z that lie at the actor. |
+| `worldgen.floor` | number | `0.0` | Advanced. The graph's height that lies at the actor's own. |
+| `worldgen.wear` | list of one of `thermal`, `hydraulic` | `[]` | Weather to wear the ground with before anything is built on it. |
+| `worldgen.wear[] (thermal).iterations` | whole number from 0 |  |  |
+| `worldgen.wear[] (thermal).talus` | number |  |  |
+| `worldgen.wear[] (hydraulic).droplets` | whole number from 0 |  | Raindrops simulated. Zero picks a count for the resolution. |
+| `worldgen.wear[] (hydraulic).seed` | whole number from 0 |  |  |
+| `worldgen.wear[] (hydraulic).erosion` | number |  | How fast a drop picks up sediment, 0 to 1. |
+| `worldgen.wear[] (hydraulic).deposition` | number |  | How fast it lets sediment go, 0 to 1. |
+| `worldgen.wear[] (hydraulic).inertia` | number |  | How much a drop keeps its heading over the slope, 0 to 1. |
+| `worldgen.strokes` | switch | `true` | **Keep brush strokes** Lay brush strokes made since it last grew over the new ground. |
+| `worldgen.kept` | list of record | `[]` |  |
+| `worldgen.kept[].name` | text |  |  |
+| `worldgen.kept[].at` | list of number |  | Its middle, metres east and south of the actor. |
+| `worldgen.kept[].size` | list of number |  |  |
+| `worldgen.kept[].fade` | number from 0 |  | Metres around it over which the new land runs into it. |
 
 ## Fracture
 

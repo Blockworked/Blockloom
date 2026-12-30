@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "parameters": {
+    "land_height": {"value": 18, "min": 4, "max": 60, "unit": "metres", "help": "How high the land lies between its rises and falls"},
+    "relief": {"value": 20, "min": 0, "max": 60, "unit": "metres", "help": "How far hills rise and hollows fall from that"},
+    "overhang": {"value": 13, "min": 0, "max": 40, "help": "How far cliffs lean out and arches cut through"}
+  },
+  "climate": {"temperature": 0, "moisture": 0},
+  "biomes": [{
+    "name": "crags",
+    "terrain": {"type": "sum", "inputs": [
+      {"parameter": "land_height"},
+      {"type": "multiply", "inputs": [{"parameter": "relief"}, {"type": "noise2d", "scale": 80, "octaves": 3, "seed": "land"}]},
+      {"type": "multiply", "inputs": [{"parameter": "overhang"}, {"type": "noise3d", "scale": 26, "octaves": 2, "seed": "crags"}]},
+      {"type": "multiply", "inputs": [-1, {"type": "y"}]}]},
+    "materials": {"type": "solidity",
+      "solid": {"type": "queue", "queue": [
+        {"type": "depth", "layers": [{"thickness": 2, "material": "grass"}]},
+        "rock"]},
+      "empty": "air"}
+  }],
+  "caves": [{"points": [[-60, 9, -14], [-18, 7, 10], [22, 9, -8], [60, 10, 14]], "radius": 4, "wander": 0.6}]
+}

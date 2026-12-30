@@ -1,0 +1,31 @@
+{
+  "version": 2, "transition": 0,
+  "climate": {"temperature": 0, "moisture": 0},
+  "exports": {"h": {"type": "sum", "inputs": [85,
+    {"type": "multiply", "inputs": [{"type": "abs", "input": {"type": "sum", "inputs": [{"type": "x"}, -48]}}, -1]}]}},
+  "surface": {"type": "import", "name": "h"},
+  "overlays": [
+    {"name": "summit", "altitude": [72, null], "height": [62, null],
+     "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+       {"type": "depth", "layers": [{"thickness": 1, "material": "snow"}]}, "stone"]}}},
+    {"name": "lush", "altitude": [20, 40], "depth": [32, null],
+     "materials": {"type": "solidity", "solid": "moss"}}
+  ],
+  "biomes": [{"name": "dry",
+    "terrain": {"type": "max", "inputs": [
+      {"type": "multiply", "inputs": [
+        {"type": "less", "inputs": [{"type": "y"}, {"type": "import", "name": "h"}]},
+        {"type": "sum", "inputs": [1, {"type": "multiply", "inputs": [-1,
+          {"type": "multiply", "inputs": [
+            {"type": "less", "inputs": [{"type": "abs", "input": {"type": "sum", "inputs": [{"type": "y"}, -30]}}, 7]},
+            {"type": "less", "inputs": [{"type": "abs", "input": {"type": "sum", "inputs": [{"type": "z"}, -20]}}, 4]}]}]}]}]},
+      {"type": "multiply", "inputs": [
+        {"type": "greater", "inputs": [{"type": "x"}, 99]},
+        {"type": "less", "inputs": [{"type": "x"}, 104]},
+        {"type": "less", "inputs": [{"type": "y"}, 76]}]}]},
+    "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+      {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 3, "material": "dirt"}]},
+      "stone"]}},
+    "props": [{"positions": {"type": "list", "points": [[20, 5], [48, 5], [102, 5]]}, "chance": 1,
+               "prop": {"type": "column", "material": "wood", "height": 3}}]}]
+}

@@ -13,11 +13,12 @@ mod corridor_valley;
 pub mod lily_pad;
 mod living;
 mod simulation;
+mod sketched_valley;
 mod sluice;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 22] = [
+pub const SAMPLES: [&str; 23] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -40,6 +41,7 @@ pub const SAMPLES: [&str; 22] = [
     "ink-drift",
     "island-hopper",
     "corridor-valley",
+    "sketched-valley",
 ];
 
 /// The dimensions a sample can be made in.
@@ -47,7 +49,7 @@ pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
         | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
-        | "corridor-valley" => &[Mode::ThreeD],
+        | "corridor-valley" | "sketched-valley" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -83,6 +85,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "ink-drift" => simulation::build(name, mode, Preset::Ink),
         "island-hopper" => simulation::build(name, mode, Preset::Islands),
         "corridor-valley" => corridor_valley::build(name, mode),
+        "sketched-valley" => sketched_valley::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")
@@ -94,6 +97,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
 pub fn files(sample: &str) -> Vec<(String, Vec<u8>)> {
     let fixed: Vec<(&str, Vec<u8>)> = match sample {
         "corridor-valley" => return corridor_valley::files(),
+        "sketched-valley" => return sketched_valley::files(),
         "third-person" => vec![(FIGURE, crate::human::GLB.to_vec())],
         "vr-starter" => vec![
             (
@@ -624,17 +628,20 @@ mod tests {
 
     #[test]
     fn every_template_plans_cleanly_in_its_dimensions() {
+        use crate::corridor::Settled;
         use crate::physics::cook::{FolderCollision, Source};
         for sample in SAMPLES {
             for &mode in modes(sample) {
                 let mut project = build(sample, "T", mode).unwrap();
                 // Corridors get their shape from a folder, as the editor
-                // gives them one.
+                // gives them one, unless the sample brings it.
                 let dir = tempfile::tempdir().unwrap();
+                crate::terrain::store::put(dir.path(), &files(sample)).unwrap();
                 for actor in project.scenes.iter_mut().flat_map(|s| &mut s.actors) {
                     if let Some(corridor) = actor.components.corridor_mut() {
                         let settled = corridor.settle(dir.path(), crate::corridor::Look::Source);
-                        assert_eq!(settled, crate::corridor::Settled::Baked, "{}", actor.name);
+                        let fine = [Settled::Baked, Settled::Same].contains(&settled);
+                        assert!(fine, "{}: {settled:?}", actor.name);
                     }
                 }
                 let lookup = FolderCollision::new(dir.path(), Source::Cook);

@@ -2870,6 +2870,7 @@ dependencies = [
  "blockloom-plugin-host",
  "blockloom-protocol",
  "blockloom-script-host",
+ "blockloom-worldgen",
  "blockstitch-core",
  "dirs 7.0.0",
  "dunce",
@@ -2918,6 +2919,7 @@ dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
+ "blockloom-worldgen",
  "blockstitch-core",
  "crc32fast",
  "dirs 7.0.0",
@@ -3265,12 +3267,22 @@ dependencies = [
  "blockloom-plugin-gpu",
  "blockloom-plugin-host",
  "blockloom-plugin-sdk",
+ "blockloom-worldgen",
  "pollster",
  "rapier3d",
  "serde",
  "serde_json",
  "tempfile",
  "wgpu 30.0.1",
+]
+
+[[package]]
+name = "blockloom-worldgen"
+version = "0.0.1"
+dependencies = [
+ "blockloom-corridor",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

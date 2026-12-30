@@ -1,0 +1,9 @@
+{
+  "biome_map": 0, "transition": 0,
+  "biomes": [{"name": "all",
+    "terrain": {"type": "less", "inputs": [{"type": "y"}, 0]},
+    "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+      {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}]}, "stone"]}},
+    "props": [{"positions": {"type": "list", "points": [[1, 0]]}, "on": ["grass"], "chance": 1,
+               "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": 4, "radius": 2}}]}]
+}

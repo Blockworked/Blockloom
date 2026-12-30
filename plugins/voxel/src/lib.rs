@@ -38,9 +38,7 @@ const MAX_BLOCK_LINES: usize = 4096;
 pub mod fracture;
 pub use graphgen::prefab;
 mod gpu_mesh;
-mod graph_catalog;
 mod graph_preview;
-mod graph_source;
 mod graphgen;
 pub mod grid;
 #[cfg(feature = "engine")]
@@ -840,12 +838,6 @@ fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Rest
 }
 
 // FNV-1a is stable across builds and platforms.
-fn data_revision(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
 fn round(v: f32) -> f64 {
     (f64::from(v) * 1e5).round() / 1e5
 }
@@ -1343,7 +1335,9 @@ impl World {
                 ));
             }
         }
-        graphgen::parse_with(text, seed, &|name| registry.state_id(name), prefabs)
+        let graph = graphgen::parse_with(text, seed, &|name| registry.state_id(name), prefabs)?;
+        graphgen::for_cubes(&graph)?;
+        Ok(graph)
     }
 
     /// Loads the graph the world generates from, with the prefabs it names.
@@ -3566,21 +3560,22 @@ impl Voxel {
 
 /// The `.blockgen` draft a worldgen op works on: the editor's unsaved
 /// `text`, else the named `file` (or the world's `worldgen_file`) as saved.
-fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<(String, Value), Error> {
-    if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
-        return Ok((text.to_string(), json!({"kind":"text"})));
-    }
-    let file = args["file"]
-        .as_str()
-        .filter(|f| !f.is_empty())
-        .unwrap_or(world_file);
-    if file.is_empty() {
-        return Err(Error::bad_argument(
-            "name a .blockgen file: this world has no worldgen_file",
-        ));
-    }
-    let text = read_asset(host, file).map_err(Error::bad_argument)?;
-    Ok((text, json!({"kind":"file","file":file})))
+/// Runs `f` with what a worldgen editor asks of this world.
+fn edits<T>(
+    host: &Host,
+    world: &World,
+    f: impl FnOnce(&blockloom_worldgen::edit::World) -> Result<T, String>,
+) -> Result<T, Error> {
+    f(&blockloom_worldgen::edit::World {
+        file: &world.settings.worldgen_file,
+        read: &|path| read_asset(host, path),
+        knows: &|name| world.registry.state_id(name).is_ok(),
+        compile: &|text| {
+            let prefabs = load_prefabs(host, world, text)?;
+            world.compile_graph(text, world.seed, &prefabs)
+        },
+    })
+    .map_err(Error::bad_argument)
 }
 
 fn read_asset(host: &Host, path: &str) -> Result<String, String> {
@@ -3613,7 +3608,7 @@ fn read_bytes(host: &Host, path: &str) -> Result<Vec<u8>, String> {
 /// What a creator keeps beside the project's assets, read through the
 /// editor. A game has no such service, so none of it can be asked for there.
 #[cfg(not(target_arch = "wasm32"))]
-struct ProjectFiles<'a>(&'a Host);
+struct ProjectFiles<'a>(&'a Host, &'a World);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ProjectFiles<'_> {
@@ -3633,13 +3628,13 @@ impl ProjectFiles<'_> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl reference::ask::Files for ProjectFiles<'_> {
+impl blockloom_worldgen::fit::ask::Files for ProjectFiles<'_> {
     fn text(&self, path: &str) -> Result<String, String> {
         let answer = self.read(path, "text")?;
         Ok(answer["text"].as_str().unwrap_or("").to_string())
     }
 
-    fn picture(&self, path: &str) -> Result<reference::evidence::Picture, String> {
+    fn picture(&self, path: &str) -> Result<blockloom_worldgen::fit::evidence::Picture, String> {
         let answer = self.read(path, "pixels")?;
         let edge = |key: &str| answer[key].as_u64().unwrap_or(0) as usize;
         let (width, height) = (edge("width"), edge("height"));
@@ -3647,7 +3642,7 @@ impl reference::ask::Files for ProjectFiles<'_> {
         if width == 0 || height == 0 || rgba.len() != width * height * 4 {
             return Err(format!("{path} is not a picture this can read"));
         }
-        Ok(reference::evidence::Picture {
+        Ok(blockloom_worldgen::fit::evidence::Picture {
             width,
             height,
             rgba,
@@ -3658,12 +3653,8 @@ impl reference::ask::Files for ProjectFiles<'_> {
         read_asset(self.0, path)
     }
 
-    fn prefabs(
-        &self,
-        world: &World,
-        paths: &[String],
-    ) -> Result<graphgen::prefab::Prefabs, String> {
-        read_prefabs(self.0, world, paths)
+    fn prefabs(&self, paths: &[String]) -> Result<graphgen::prefab::Prefabs, String> {
+        read_prefabs(self.0, self.1, paths)
     }
 }
 
@@ -3695,7 +3686,7 @@ fn read_prefabs(
                     Ok(text)
                 })
             } else {
-                read_bytes(host, path).and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
+                read_bytes(host, path).and_then(|bytes| graphgen::prefab::read_world(&bytes))
             }
             .map_err(|why| format!("prefab {path}: {why}"))?;
             Ok((path.clone(), std::sync::Arc::new(prefab)))
@@ -3987,8 +3978,14 @@ impl Plugin for Voxel {
             }
             #[cfg(not(target_arch = "wasm32"))]
             "reference.capture" => {
+                let settings = settings_of(host, &args["$project"])?;
                 let (world, _) = Self::project_world(host, &args["$project"], 0)?;
-                reference::ask::capture(&world, &args, &ProjectFiles(host))
+                let blank = || World::new(&settings).map(|w| w.grid);
+                let cubes = reference::cubes::Cubes {
+                    world: &world,
+                    blank: &blank,
+                };
+                blockloom_worldgen::fit::ask::capture(&cubes, &args, &ProjectFiles(host, &world))
                     .map_err(Error::bad_argument)
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -3996,7 +3993,11 @@ impl Plugin for Voxel {
                 let settings = settings_of(host, &args["$project"])?;
                 let world = World::new(&settings).map_err(Error::new)?;
                 let blank = || World::new(&settings).map(|w| w.grid);
-                reference::ask::fit(&world, &args, &ProjectFiles(host), &blank)
+                let cubes = reference::cubes::Cubes {
+                    world: &world,
+                    blank: &blank,
+                };
+                blockloom_worldgen::fit::ask::fit(&cubes, &args, &ProjectFiles(host, &world))
                     .map_err(Error::bad_argument)
             }
             "editor.check" => {
@@ -5198,14 +5199,15 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let (text, source) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                let (text, source) =
+                    edits(host, world, |w| blockloom_worldgen::edit::text(&args, w))?;
                 let prefabs = load_prefabs(host, world, &text).map_err(Error::bad_argument)?;
                 let mut answer = graph_preview::answer(world, &text, &prefabs, &args)
                     .map_err(Error::bad_argument)?;
                 answer["source"] = source;
                 Ok(answer)
             }
-            "worldgen.catalog" => Ok(graph_catalog::to_json()),
+            "worldgen.catalog" => Ok(blockloom_worldgen::catalog::to_json()),
             "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
                 let built;
                 let world = match &self.world {
@@ -5216,68 +5218,9 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                let (mut text, origin) = worldgen_text(host, &args, &world.settings.worldgen_file)?;
-                if op == "worldgen.set" {
-                    let path = args["path"].as_str().unwrap_or("");
-                    let spelled = args["value"]
-                        .as_str()
-                        .ok_or_else(|| Error::bad_argument("value is the new value as text"))?;
-                    // `64`, `true` and `"64"` read as JSON; a bare word is a word.
-                    let value = blockloom_plugin_sdk::serde_json::from_str::<Value>(spelled)
-                        .unwrap_or_else(|_| Value::String(spelled.to_string()));
-                    text = graph_source::set(&text, path, &value).map_err(Error::bad_argument)?;
-                }
-                if op == "worldgen.expose" {
-                    let path = args["path"].as_str().unwrap_or("");
-                    let name = args["name"].as_str().unwrap_or("");
-                    text = graph_source::expose(&text, path, name).map_err(Error::bad_argument)?;
-                }
-                let source = graph_source::read(&text).map_err(Error::bad_argument)?;
-                let mut answer = graph_source::outline(&source);
-                // A draft may be half done: the outline still answers, with
-                // what stops it from generating.
-                let registry = &world.registry;
-                answer["checks"] = json!(
-                    graph_catalog::check(&text, &|name| registry.state_id(name).is_ok())
-                        .unwrap_or_default()
-                );
-                let compiled = load_prefabs(host, world, &text)
-                    .and_then(|prefabs| world.compile_graph(&text, world.seed, &prefabs));
-                match compiled {
-                    Ok(graph) => {
-                        answer["generator"] = json!(format!("{:016x}", graph.generator_id()));
-                        answer["problem"] = Value::Null;
-                        // What imports cost, and fields that change no cell.
-                        answer["density_nodes"] = json!(graph.nodes());
-                        answer["max_nodes"] = json!(graphgen::MAX_NODES);
-                        answer["exports"] = graph
-                            .fanout()
-                            .iter()
-                            .map(|(name, f)| json!({"name": name, "imports": f.imports, "nodes": f.nodes}))
-                            .collect();
-                        answer["ignored"] = json!(graph.ignored());
-                    }
-                    Err(problem) => {
-                        answer["generator"] = Value::Null;
-                        answer["problem"] = json!(problem);
-                    }
-                }
-                if op != "worldgen.outline" {
-                    answer["text"] = text.into();
-                } else if origin["kind"] == "file" {
-                    // Save compares these exact bytes against the asset under the project lock.
-                    answer["source_text"] = text.into();
-                }
-                answer["source"] = origin;
-                // How the editor sets a value on a card, and where it saves.
-                let file = args["file"]
-                    .as_str()
-                    .filter(|f| !f.is_empty())
-                    .unwrap_or(&world.settings.worldgen_file);
-                answer["edit"] = json!({"command": "set_worldgen_value",
-                    "expose": "expose_worldgen_value", "file": file});
-                answer["token"] = args["token"].clone();
-                Ok(answer)
+                edits(host, world, |w| {
+                    blockloom_worldgen::edit::answer(op, &args, w)
+                })
             }
             "blocks" => {
                 let world = self.world()?;
@@ -5967,7 +5910,7 @@ mod graph_tests {
         };
         let mut world = World::new(&settings).unwrap();
         if graph {
-            let (text, prefabs) = graphgen::runs::tests::rocks_text();
+            let (text, prefabs) = graphgen::tests::rocks_text();
             world.load_graph(&text, settings.seed, &prefabs).unwrap();
         }
         world.generate("infinite", settings.seed).unwrap();

@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley",
                 required: false,
             },
             ArgSpec {
@@ -2410,6 +2410,56 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ty: "id",
             required: false,
         }],
+    },
+    CommandSpec {
+        name: "add-land",
+        cmd: "add_land",
+        aliases: &["add_land"],
+        summary: "Add land grown from a new graph under assets/worlds, ready to play and to edit: a Terrain with trees and water, or Solid for 3D ground with overhangs and a cave.",
+        args: &[
+            ArgSpec {
+                name: "form",
+                ty: "Terrain|Solid",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "use-worldgen-graph",
+        cmd: "use_worldgen_graph",
+        aliases: &["use_worldgen_graph"],
+        summary: "Give an actor a World generator that reads a .blockgen graph (a 3D one gets a Terrain to grow on). grow-world then grows it into the scene.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "path",
+                ty: "string",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "grow-world",
+        cmd: "grow_world",
+        aliases: &["grow_world"],
+        summary: "Grow a World generator's graph into the scene as one undo step: ground, layers, plants, buildings, water and ways. A seed becomes the generator's own; without actorId it is the scene's first. Brush strokes, kept areas and anything moved, changed or deleted by hand stay as they are. plugin-call blockloom.worldgen/preview_worldgen looks first.",
+        args: &[
+            ArgSpec {
+                name: "actorId",
+                ty: "id",
+                required: false,
+            },
+            ArgSpec {
+                name: "seed",
+                ty: "number",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "discard-corridor-edit",

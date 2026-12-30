@@ -69,6 +69,11 @@ pub fn pump_editor(
             bridge::send(&RuntimeMessage::Stopped);
             continue;
         }
+        // An edit is of the project as it was authored, not of the world this
+        // run grew.
+        if matches!(message, EditorMessage::Patch { .. } | EditorMessage::Start) {
+            crate::worldgen::restore(&mut engine);
+        }
         if let Some(following) = &following {
             match &message {
                 // The server hosts LAN; this world only draws.
@@ -215,6 +220,7 @@ pub fn pump_editor(
                     engine.save_branch = None;
                 }
                 engine.project = *project;
+                engine.authored = None;
                 engine.play_origin = None;
                 engine.survivor_keep.clear();
                 engine.document = crate::watched::stamp();
@@ -293,12 +299,14 @@ pub fn pump_editor(
                 if let Some(design) = design.as_mut() {
                     design.clear();
                 }
+                crate::worldgen::begin(&mut engine);
                 let project = engine.project.clone();
                 engine
                     .play_origin
                     .get_or_insert_with(|| project.active_scene.clone());
                 engine.vm.load(&project);
                 load_saved_data(&mut engine);
+                crate::worldgen::tell_seeds(&engine);
                 if let Some(logic) = &mut engine.logic {
                     logic.reset();
                 }
@@ -347,9 +355,11 @@ pub fn pump_editor(
                 if let Some(wb) = workbench.as_mut() {
                     wb.reset_on_stop();
                 }
+                crate::worldgen::restore(&mut engine);
                 end_run(&mut engine, &mut manager);
                 bridge::send(&RuntimeMessage::Stopped);
             }
+            EditorMessage::Worlds { seeds } => engine.world_seeds = seeds,
             EditorMessage::Pause { paused } => set_paused(&mut engine, paused, now),
             EditorMessage::Step => {
                 // One fixed tick while paused, then re-pause at the end of

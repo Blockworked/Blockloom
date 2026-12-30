@@ -7,6 +7,9 @@
 //! the runtime registers a reader hook at boot, and the game folder is the
 //! empty path exactly like a web run.
 //!
+//! A running game can also [`hold`] files it made itself. Reads find those
+//! where nothing else is.
+//!
 //! Only reads go through here. Writes stay `std::fs`, which neither a web
 //! build nor an APK reaches for its own game files.
 
@@ -121,6 +124,63 @@ pub fn mounted(path: &Path) -> Option<std::sync::Arc<[u8]>> {
     }
 }
 
+/// Files a running game made for itself, such as the land a new seed grew.
+/// They live as long as the process and are only looked at for a path
+/// nothing else has, so they never stand in for a file of the project.
+mod held {
+    use std::collections::HashMap;
+    use std::sync::{Arc, RwLock};
+
+    static FILES: RwLock<Option<HashMap<String, Arc<[u8]>>>> = RwLock::new(None);
+
+    pub fn get(key: &str) -> Option<Arc<[u8]>> {
+        FILES.read().ok()?.as_ref()?.get(key).cloned()
+    }
+
+    pub fn put(files: impl Iterator<Item = (String, Vec<u8>)>) {
+        if let Ok(mut held) = FILES.write() {
+            let held = held.get_or_insert_default();
+            held.extend(files.map(|(key, bytes)| (key, Arc::from(bytes))));
+        }
+    }
+
+    pub fn drop_under(folder: &str, keep: &dyn Fn(&str) -> bool) {
+        if let Ok(mut held) = FILES.write()
+            && let Some(held) = held.as_mut()
+        {
+            held.retain(|key, _| !key.starts_with(folder) || keep(&key[folder.len()..]));
+        }
+    }
+}
+
+fn folder(dir: &Path) -> String {
+    match key(dir) {
+        dir if dir.is_empty() => dir,
+        dir => format!("{dir}/"),
+    }
+}
+
+/// Keeps `files`, by their path in the project at `dir`, for this process to
+/// read as if they were there.
+pub fn hold(dir: &Path, files: impl IntoIterator<Item = (String, Vec<u8>)>) {
+    let folder = folder(dir);
+    held::put(
+        files
+            .into_iter()
+            .map(|(path, bytes)| (format!("{folder}{path}"), bytes)),
+    );
+}
+
+/// Lets go of the held files of the project at `dir` that `keep` refuses.
+pub fn release(dir: &Path, keep: impl Fn(&str) -> bool) {
+    held::drop_under(&folder(dir), &keep);
+}
+
+/// One held file, shared rather than copied.
+pub fn held(path: &Path) -> Option<std::sync::Arc<[u8]>> {
+    held::get(&key(path))
+}
+
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     match mounted(path) {
         Some(bytes) => Ok(bytes.to_vec()),
@@ -129,24 +189,14 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
             if let Some(bytes) = read_asset(&key(path)) {
                 return Ok(bytes);
             }
-            std::fs::read(path)
+            std::fs::read(path).or_else(|e| held(path).map(|b| b.to_vec()).ok_or(e))
         }
     }
 }
 
 pub fn read_to_string(path: &Path) -> io::Result<String> {
-    match mounted(path) {
-        Some(bytes) => String::from_utf8(bytes.to_vec())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-        None => {
-            #[cfg(target_os = "android")]
-            if let Some(bytes) = read_asset(&key(path)) {
-                return String::from_utf8(bytes)
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
-            }
-            std::fs::read_to_string(path)
-        }
-    }
+    String::from_utf8(read(path)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 pub fn is_file(path: &Path) -> bool {
@@ -154,7 +204,7 @@ pub fn is_file(path: &Path) -> bool {
     if read_asset(&key(path)).is_some() {
         return true;
     }
-    mounted(path).is_some() || path.is_file()
+    mounted(path).is_some() || path.is_file() || held(path).is_some()
 }
 
 #[cfg(test)]
@@ -181,6 +231,19 @@ mod tests {
         std::fs::write(&file, "hi").unwrap();
         assert!(is_file(&file));
         assert_eq!(read_to_string(&file).unwrap(), "hi");
+        // A held file fills a gap and never stands in for one that is there.
+        hold(
+            &dir,
+            [
+                ("a.txt".to_string(), b"no".to_vec()),
+                ("grown/b.txt".to_string(), b"new".to_vec()),
+            ],
+        );
+        assert_eq!(read(&file).unwrap(), b"hi");
+        assert_eq!(read(&dir.join("grown/b.txt")).unwrap(), b"new");
+        assert!(is_file(&dir.join("grown/b.txt")));
+        release(&dir, |path| path != "grown/b.txt");
+        assert!(!is_file(&dir.join("grown/b.txt")));
         assert!(!is_file(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).ok();
     }

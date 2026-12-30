@@ -77,7 +77,7 @@ fn sync_instance(
         .map(|l| {
             l.overrides
                 .iter()
-                .filter_map(|o| o.strip_prefix("removed:").map(str::to_string))
+                .filter_map(|o| prefab::removed(o).map(str::to_string))
                 .collect()
         })
         .unwrap_or_default();
@@ -215,6 +215,7 @@ pub(crate) fn sync_instances(project: &mut Project, dir: &Path, only: Option<&st
                 changed += 1;
             }
         }
+        changed += prefab::part_ids(&mut scene.actors);
     }
     changed
 }

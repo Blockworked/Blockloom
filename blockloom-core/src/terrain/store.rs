@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 /// The store's folder inside a project.
 pub const DIR: &str = "terrain";
+/// What a mesh of solid ground is saved as.
+const MESH: &str = "glb";
 /// Samples per tile side.
 pub const TILE: u32 = 64;
 const INLINE_PREFIX: &str = "grid1:";
@@ -320,6 +322,89 @@ pub fn save(project: &Path, grid: &Grid) -> Result<String, String> {
     Ok(name)
 }
 
+/// One place something stands on a terrain, east and south of its actor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub at: [f32; 2],
+    pub scale: f32,
+    /// How far it is turned, 0 to 1 of a full turn.
+    pub turn: f32,
+}
+
+/// A list of places as one file, four little-endian floats each.
+pub fn spots_bytes(spots: &[Spot]) -> Vec<u8> {
+    spots
+        .iter()
+        .flat_map(|s| [s.at[0], s.at[1], s.scale, s.turn])
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+/// Where a list of places called `name` is kept, by path in the project.
+pub fn spots_path(name: &str) -> String {
+    format!("{DIR}/{name}.spots")
+}
+
+/// The path of a mesh of solid ground kept by its content.
+pub fn mesh_path(name: &str) -> String {
+    format!("{DIR}/{name}.{MESH}")
+}
+
+/// The content name of a mesh of solid ground, from its path.
+pub fn mesh_name(path: &str) -> Option<&str> {
+    path.strip_prefix(DIR)?
+        .strip_prefix('/')?
+        .strip_suffix(MESH)?
+        .strip_suffix('.')
+}
+
+pub fn load_spots(project: &Path, name: &str) -> Result<Vec<Spot>, String> {
+    let path = file(project, name, "spots")?;
+    let bytes = crate::vfs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (whole, rest) = bytes.as_chunks::<16>();
+    if !rest.is_empty() || hash_name(&bytes) != name {
+        return Err(format!("{} is damaged", path.display()));
+    }
+    Ok(whole
+        .iter()
+        .map(|b| {
+            let read = |k: usize| f32::from_le_bytes([b[k], b[k + 1], b[k + 2], b[k + 3]]);
+            Spot {
+                at: [read(0), read(4)],
+                scale: read(8),
+                turn: read(12),
+            }
+        })
+        .collect())
+}
+
+/// The places a scatter layer is given, if it is given any.
+pub fn spots_for(project: Option<&Path>, name: &str) -> Option<Vec<Spot>> {
+    if name.is_empty() {
+        return None;
+    }
+    Some(
+        load_spots(project?, name)
+            .map_err(|e| tracing::warn!("terrain places: {e}"))
+            .unwrap_or_default(),
+    )
+}
+
+/// Writes files a growth or a sample answered with into the project's store.
+pub fn put(project: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    for (path, bytes) in files {
+        let full = project.join(path);
+        if !full.exists() {
+            if let Some(folder) = full.parent() {
+                std::fs::create_dir_all(folder)
+                    .map_err(|e| format!("{}: {e}", folder.display()))?;
+            }
+            write_atomic(&full, bytes)?;
+        }
+    }
+    Ok(())
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::files::write_atomic(path, bytes)
 }
@@ -365,6 +450,8 @@ pub fn prune(project: &Path, keep: &HashSet<String>) -> Result<usize, String> {
     };
     let mut live: HashSet<String> = HashSet::new();
     for name in keep {
+        live.insert(format!("{name}.spots"));
+        live.insert(format!("{name}.{MESH}"));
         if let Ok(manifest) = read_manifest(project, name) {
             live.insert(format!("{name}.json"));
             live.extend(manifest.tiles.iter().map(|tile| format!("{tile}.tile")));
@@ -375,6 +462,8 @@ pub fn prune(project: &Path, keep: &HashSet<String>) -> Result<usize, String> {
         let file_name = entry.file_name().to_string_lossy().to_string();
         let ours = file_name.ends_with(".tile")
             || file_name.ends_with(".json")
+            || file_name.ends_with(".spots")
+            || file_name.ends_with(".glb")
             || file_name.ends_with(".part");
         if ours && !live.contains(&file_name) && std::fs::remove_file(entry.path()).is_ok() {
             removed += 1;
@@ -392,19 +481,40 @@ pub fn names(spec: &super::TerrainSpec) -> impl Iterator<Item = &str> {
     ]
     .into_iter()
     .chain(spec.grass.iter().map(|g| g.density_map.as_str()))
-    .chain(spec.scatter.iter().map(|s| s.density_map.as_str()))
+    .chain(
+        spec.scatter
+            .iter()
+            .flat_map(|s| [s.density_map.as_str(), s.placed.as_str()]),
+    )
     .filter(|name| !name.is_empty() && !name.starts_with(INLINE_PREFIX))
 }
 
-/// The store names every terrain in a project points at, across all scenes.
+/// The store names every terrain and mesh of solid ground in a project points
+/// at, across all scenes: what a game needs.
 pub fn project_names(project: &crate::project::Project) -> HashSet<String> {
-    project
-        .scenes
-        .iter()
-        .flat_map(|scene| scene.actors.iter())
-        .filter_map(|actor| actor.components.terrain())
-        .flat_map(|spec| names(spec).map(str::to_string).collect::<Vec<_>>())
-        .collect()
+    let actors = project.scenes.iter().flat_map(|scene| &scene.actors);
+    let mut out = HashSet::new();
+    for actor in actors {
+        if let Some(spec) = actor.components.terrain() {
+            out.extend(names(spec).map(str::to_string));
+        }
+        if let Some(crate::scene::Visual::Model { path, .. }) = actor.visual() {
+            out.extend(mesh_name(path).map(str::to_string));
+        }
+    }
+    out
+}
+
+/// [`project_names`], and the grids an editor tells your brush strokes by.
+pub fn kept_names(project: &crate::project::Project) -> HashSet<String> {
+    let actors = project.scenes.iter().flat_map(|scene| &scene.actors);
+    let grown = actors
+        .filter_map(|actor| actor.components.worldgen()?.grown.as_deref())
+        .flat_map(|g| [&g.heights, &g.splat])
+        .filter(|name| !name.is_empty());
+    let mut out = project_names(project);
+    out.extend(grown.cloned());
+    out
 }
 
 fn referenced_grid(project: Option<&Path>, name: &str) -> Option<Grid> {
