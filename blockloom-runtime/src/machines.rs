@@ -41,6 +41,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod tests;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod trial;
 pub(crate) mod watch;
 
