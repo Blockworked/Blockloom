@@ -10,11 +10,12 @@
 //! for things to come to rest, and nobody else is there. Whether a crate
 //! fits or a jump can be made is for [`super::survey`] and a real play.
 
-use super::check::{Cond, Feed, Is, Out, Plan, Trouble};
+use super::check::{Cond, Feed, Is, MAX_PARTS, Out, Plan, Trouble};
 use super::run::{Act, Ask, Ideal, in_turn};
 use super::spec::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 /// How far it looks before it says it doesn't know.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,7 +25,7 @@ pub struct Budget {
 
 impl Default for Budget {
     fn default() -> Self {
-        Self { states: 20_000 }
+        Self { states: 120_000 }
     }
 }
 
@@ -169,7 +170,7 @@ const NONE: u8 = u8::MAX;
 const SHORT: f32 = 1.0;
 
 /// A machine at a calm moment. Nothing in it is on its way.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Calm {
     /// Controls, plates and logic that remembers.
     on: Vec<bool>,
@@ -196,6 +197,8 @@ struct Busy<'a> {
     logic: Vec<bool>,
     /// How much slower each part is than it says, to look for races.
     slow: &'a dyn Fn(usize) -> f32,
+    /// Parts that did anything since it began, even if only for a moment.
+    did: Vec<bool>,
 }
 
 /// What became of a machine left to itself.
@@ -219,6 +222,7 @@ impl<'a> Busy<'a> {
             paid: vec![0; n],
             now: 0.0,
             logic: Vec::new(),
+            did: vec![false; n],
             plan,
             calm,
             slow,
@@ -259,6 +263,14 @@ impl<'a> Busy<'a> {
             }
             _ => calm.on[part],
         }
+    }
+
+    /// What logic puts out now, part by part.
+    fn says(&self) -> Vec<bool> {
+        let parts = self.plan.spec.parts.iter().enumerate();
+        parts
+            .map(|(i, p)| matches!(p.does, Does::Logic(_)) && self.signal(i, Out::On))
+            .collect()
     }
 
     fn is(&self, is: Is) -> bool {
@@ -564,9 +576,23 @@ impl<'a> Busy<'a> {
     /// when they never stop.
     fn settle(&mut self) -> Rest {
         let mut calm: Vec<Calm> = Vec::new();
+        let begun = self.calm.clone();
+        let mut before = self.says();
         for _ in 0..4000 {
             let mut rounds = 0;
-            while self.react() {
+            loop {
+                let now = self.says();
+                for i in 0..now.len() {
+                    self.did[i] |= now[i] != before[i]
+                        || self.moving(i)
+                        || self.calm.on[i] != begun.on[i]
+                        || self.calm.at[i] != begun.at[i]
+                        || self.calm.amount[i] != begun.amount[i];
+                }
+                before = now;
+                if !self.react() {
+                    break;
+                }
                 rounds += 1;
                 if rounds > 4 * self.due.len() + 16 {
                     return Rest::Never;
@@ -575,9 +601,11 @@ impl<'a> Busy<'a> {
             let going = (0..self.due.len())
                 .any(|i| self.due[i].is_finite() && self.plan.mover(i).is_some());
             if !going && !calm.is_empty() || (!going && self.now > 0.0) {
-                if calm.contains(&self.calm) {
-                    // Round again: the first moment is as good as any.
-                    self.calm = calm.swap_remove(0);
+                if let Some(round) = calm.iter().position(|c| *c == self.calm) {
+                    // Any moment of what goes round is as good as another, so
+                    // it is always the same one.
+                    let round = calm.drain(round..);
+                    self.calm = round.min().unwrap_or_else(|| self.calm.clone());
                     return Rest::Turning;
                 }
                 calm.push(self.calm.clone());
@@ -656,6 +684,15 @@ impl Tags {
 /// A part going on or off, or `None` for waiting.
 type Change = Option<(usize, bool)>;
 
+/// A state, and which of the moves goes between it and another.
+type Edge = (u32, u16);
+/// One bit for each part.
+type Parts = [u64; MAX_PARTS.div_ceil(64)];
+
+fn has(parts: &Parts, part: usize) -> bool {
+    parts[part / 64] & 1 << (part % 64) != 0
+}
+
 /// Every state that can be got to, and how.
 struct Graph<'a> {
     plan: &'a Plan,
@@ -664,13 +701,19 @@ struct Graph<'a> {
     known: HashMap<Calm, u32>,
     /// What becomes of a machine when one part goes on or off. `None` for
     /// the part stands for waiting.
-    after: HashMap<(u32, Change), Option<u32>>,
+    after: HashMap<(u32, Change), (Option<u32>, Parts)>,
+    /// What did anything in the step being taken.
+    did: Parts,
     races: Vec<bool>,
     states: Vec<State>,
     index: HashMap<State, usize>,
     /// For each state: who can be got to, and by what.
-    next: Vec<Vec<(usize, Step)>>,
-    came: Vec<Option<(usize, Step)>>,
+    next: Vec<Vec<Edge>>,
+    /// For each of those: the parts that do anything in it.
+    does: Vec<Vec<Parts>>,
+    came: Vec<Option<Edge>>,
+    /// Everything worth trying anywhere, which edges point into.
+    moves: Vec<Step>,
     complete: bool,
     /// Something never comes to a calm moment at all.
     lost: bool,
@@ -695,6 +738,7 @@ impl<'a> Graph<'a> {
             asked,
             facts: Vec::new(),
             plan,
+            moves: moves(plan, &tags),
             tags,
             machines: Vec::new(),
             known: HashMap::new(),
@@ -703,6 +747,8 @@ impl<'a> Graph<'a> {
             states: Vec::new(),
             index: HashMap::new(),
             next: Vec::new(),
+            does: Vec::new(),
+            did: Parts::default(),
             came: Vec::new(),
             complete: true,
             lost: false,
@@ -728,6 +774,9 @@ impl<'a> Graph<'a> {
         let steady = |_: usize| 1.0;
         let mut busy = Busy::new(plan, calm.clone(), &steady);
         let rest = busy.settle();
+        for (i, did) in busy.did.iter().enumerate() {
+            self.did[i / 64] |= u64::from(*did) << (i % 64);
+        }
         if rest == Rest::Never {
             self.lost = true;
             return None;
@@ -751,8 +800,13 @@ impl<'a> Graph<'a> {
     /// What becomes of machine `at` when `part` goes on or off. `None` when
     /// it isn't let, or never comes to rest.
     fn change(&mut self, at: u32, change: Change) -> Option<u32> {
-        if let Some(&known) = self.after.get(&(at, change)) {
-            return known;
+        if let Some((known, did)) = self.after.get(&(at, change)) {
+            (self.did.iter_mut().zip(did)).for_each(|(all, did)| *all |= did);
+            return *known;
+        }
+        let so_far = std::mem::take(&mut self.did);
+        if let Some((part, _)) = change {
+            self.did[part / 64] |= 1 << (part % 64);
         }
         let mut calm = self.machines[at as usize].0.clone();
         let result = match change {
@@ -764,7 +818,12 @@ impl<'a> Graph<'a> {
                 if held {
                     None
                 } else {
+                    let was = Busy::new(self.plan, calm.clone(), &|_| 1.0).says();
                     calm.on[part] = on;
+                    let now = Busy::new(self.plan, calm.clone(), &|_| 1.0).says();
+                    for i in (0..now.len()).filter(|i| was[*i] != now[*i]) {
+                        self.did[i / 64] |= 1 << (i % 64);
+                    }
                     let next = self.run(calm);
                     let short = matches!(&self.plan.spec.parts[part].does,
                         Does::Control(c) if c.press == Press::Pulse && c.seconds <= SHORT);
@@ -797,7 +856,8 @@ impl<'a> Graph<'a> {
                 }
             }
         };
-        self.after.insert((at, change), result);
+        self.after.insert((at, change), (result, self.did));
+        (self.did.iter_mut().zip(so_far)).for_each(|(all, did)| *all |= did);
         result
     }
 
@@ -983,55 +1043,6 @@ impl<'a> Graph<'a> {
         })
     }
 
-    /// Everything worth trying anywhere, walking first so ways read well.
-    fn moves(&self) -> Vec<Step> {
-        let spec = &self.plan.spec;
-        let mut out = Vec::new();
-        for way in &spec.ways {
-            let walk = |to: &str| Step::Walk {
-                way: way.id.clone(),
-                to: to.to_string(),
-            };
-            out.push(walk(&way.to));
-            if way.both {
-                out.push(walk(&way.from));
-            }
-        }
-        for part in &spec.parts {
-            match part.does {
-                Does::Control(_) => out.push(Step::Work {
-                    part: part.id.clone(),
-                }),
-                Does::Plate(_) => out.push(Step::StandOn {
-                    part: part.id.clone(),
-                }),
-                _ => {}
-            }
-        }
-        if out.iter().any(|s| matches!(s, Step::StandOn { .. })) {
-            out.push(Step::StepOff);
-        }
-        for cargo in &spec.cargo {
-            out.push(Step::Take {
-                cargo: cargo.id.clone(),
-            });
-            for part in &spec.parts {
-                if matches!(part.does, Does::Plate(_)) {
-                    out.push(Step::Put {
-                        cargo: cargo.id.clone(),
-                        on: part.id.clone(),
-                    });
-                }
-            }
-            out.push(Step::Put {
-                cargo: cargo.id.clone(),
-                on: String::new(),
-            });
-        }
-        out.push(Step::Wait);
-        out
-    }
-
     fn start(&mut self) -> Option<State> {
         let spec = &self.plan.spec;
         let machine = self.run(first_calm(self.plan))?;
@@ -1051,17 +1062,18 @@ impl<'a> Graph<'a> {
             self.complete = false;
             return;
         };
-        let moves = self.moves();
+        let moves = self.moves.clone();
         self.index.insert(start.clone(), 0);
         self.states.push(start);
         self.came.push(None);
         let mut at = 0;
         while at < self.states.len() {
             let state = self.states[at].clone();
-            let mut next = Vec::new();
+            let (mut next, mut does) = (Vec::new(), Vec::new());
             // Getting through ends it.
             let done = !self.plan.goal.is_empty() && self.all(&state, &self.plan.goal);
-            for step in moves.iter().filter(|_| !done) {
+            for (by, step) in moves.iter().enumerate().filter(|_| !done) {
+                self.did = Parts::default();
                 let Some(to) = self.take(&state, step) else {
                     continue;
                 };
@@ -1078,71 +1090,144 @@ impl<'a> Graph<'a> {
                         let n = self.states.len();
                         self.index.insert(to.clone(), n);
                         self.states.push(to);
-                        self.came.push(Some((at, step.clone())));
+                        self.came.push(Some((at as u32, by as u16)));
                         n
                     }
                 };
-                next.push((n, step.clone()));
+                next.push((n as u32, by as u16));
+                does.push(self.did);
             }
             self.next.push(next);
+            self.does.push(does);
             at += 1;
         }
         self.complete &= !self.lost;
     }
 
-    fn path(&self, mut at: usize, came: &[Option<(usize, Step)>]) -> Vec<Step> {
+    fn path(&self, mut at: usize, came: &[Option<Edge>]) -> Vec<Step> {
         let mut steps = Vec::new();
-        while let Some((from, step)) = &came[at] {
-            steps.push(step.clone());
-            at = *from;
+        while let Some((from, by)) = came[at] {
+            steps.push(self.moves[usize::from(by)].clone());
+            at = from as usize;
         }
         steps.reverse();
         steps
     }
 
-    /// The nearest state that `wanted` picks, by states that aren't `barred`.
+    /// The way through with the least to do in it, and then the fewest
+    /// waits: the shortest one may work something only to pass the time.
+    fn unhurried(&self) -> Vec<Step> {
+        let cost = |step: &Step| if *step == Step::Wait { 1 } else { 1000 };
+        let mut came: Vec<Option<Edge>> = vec![None; self.states.len()];
+        let mut best = vec![u32::MAX; self.states.len()];
+        let mut open = BinaryHeap::from([Reverse((0u32, 0u32))]);
+        best[0] = 0;
+        while let Some(Reverse((so_far, at))) = open.pop() {
+            let at = at as usize;
+            if so_far > best[at] {
+                continue;
+            }
+            if self.all(&self.states[at], &self.plan.goal) {
+                return self.path(at, &came);
+            }
+            for &(to, by) in &self.next[at] {
+                let whole = so_far + cost(&self.moves[usize::from(by)]);
+                if whole < best[to as usize] {
+                    best[to as usize] = whole;
+                    came[to as usize] = Some((at as u32, by));
+                    open.push(Reverse((whole, to)));
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// The nearest state that `wanted` picks, by states and steps that aren't
+    /// `barred`.
     fn reach(
         &self,
         wanted: impl Fn(&State) -> bool,
-        barred: impl Fn(&State) -> bool,
+        barred: impl Fn(&State, Option<&Parts>) -> bool,
     ) -> Option<Vec<Step>> {
-        let mut came: Vec<Option<(usize, Step)>> = vec![None; self.states.len()];
+        let mut came: Vec<Option<Edge>> = vec![None; self.states.len()];
         let mut seen = vec![false; self.states.len()];
         let mut queue = VecDeque::from([0]);
         *seen.first_mut()? = true;
         while let Some(at) = queue.pop_front() {
             let state = &self.states[at];
-            if barred(state) {
+            if barred(state, None) {
                 continue;
             }
             if wanted(state) {
                 return Some(self.path(at, &came));
             }
-            for (to, step) in &self.next[at] {
-                if !std::mem::replace(&mut seen[*to], true) {
-                    came[*to] = Some((at, step.clone()));
-                    queue.push_back(*to);
+            for (&(to, by), does) in self.next[at].iter().zip(&self.does[at]) {
+                let to = to as usize;
+                if barred(state, Some(does)) {
+                    continue;
+                }
+                if !std::mem::replace(&mut seen[to], true) {
+                    came[to] = Some((at as u32, by));
+                    queue.push_back(to);
                 }
             }
         }
         None
     }
+}
 
-    /// Whether `part` did anything yet in `state`.
-    fn stirred(&self, state: &State, part: usize) -> bool {
-        let first = &self.machines[self.states[0].machine as usize].0;
-        let now = &self.machines[state.machine as usize].0;
-        if matches!(self.plan.spec.parts[part].does, Does::Logic(_)) {
-            let on = |calm: &Calm| {
-                let steady = |_: usize| 1.0;
-                Busy::new(self.plan, calm.clone(), &steady).signal(part, Out::On)
-            };
-            return on(first) != on(now);
+/// Everything worth trying anywhere, walking first so ways read well. Cargo
+/// that counts on no plate changes nothing, wherever it is.
+fn moves(plan: &Plan, tags: &Tags) -> Vec<Step> {
+    let spec = &plan.spec;
+    let mut out = Vec::new();
+    for way in &spec.ways {
+        let walk = |to: &str| Step::Walk {
+            way: way.id.clone(),
+            to: to.to_string(),
+        };
+        out.push(walk(&way.to));
+        if way.both {
+            out.push(walk(&way.from));
         }
-        first.on[part] != now.on[part]
-            || first.at[part] != now.at[part]
-            || first.amount[part] != now.amount[part]
     }
+    for part in &spec.parts {
+        match part.does {
+            Does::Control(_) => out.push(Step::Work {
+                part: part.id.clone(),
+            }),
+            Does::Plate(_) => out.push(Step::StandOn {
+                part: part.id.clone(),
+            }),
+            _ => {}
+        }
+    }
+    if out.iter().any(|s| matches!(s, Step::StandOn { .. })) {
+        out.push(Step::StepOff);
+    }
+    let counts = |n: usize| {
+        (spec.parts.iter())
+            .any(|p| matches!(&p.does, Does::Plate(plate) if allows(&plate.takes, &tags.cargo[n])))
+    };
+    for (_, cargo) in (spec.cargo.iter().enumerate()).filter(|(n, _)| counts(*n)) {
+        out.push(Step::Take {
+            cargo: cargo.id.clone(),
+        });
+        for part in &spec.parts {
+            if matches!(part.does, Does::Plate(_)) {
+                out.push(Step::Put {
+                    cargo: cargo.id.clone(),
+                    on: part.id.clone(),
+                });
+            }
+        }
+        out.push(Step::Put {
+            cargo: cargo.id.clone(),
+            on: String::new(),
+        });
+    }
+    out.push(Step::Wait);
+    out
 }
 
 /// Looks at everything a player could do with a machine.
@@ -1191,7 +1276,8 @@ pub fn solve(plan: &Plan, tags: Tags, budget: Budget) -> Verdict {
         // Back from the goal: whatever isn't met is a trap.
         let mut back: Vec<Vec<usize>> = vec![Vec::new(); graph.states.len()];
         for (from, next) in graph.next.iter().enumerate() {
-            next.iter().for_each(|(to, _)| back[*to].push(from));
+            next.iter()
+                .for_each(|(to, _)| back[*to as usize].push(from));
         }
         let mut free = goal.clone();
         let mut queue: VecDeque<usize> = (0..goal.len()).filter(|i| goal[*i]).collect();
@@ -1219,9 +1305,8 @@ pub fn solve(plan: &Plan, tags: Tags, budget: Budget) -> Verdict {
         // A way that hurries nobody is a better one to tell, if there is one.
         let mut calm = Graph::new(plan, tags, true);
         calm.explore(budget);
-        let there = calm.states.iter().position(|s| calm.all(s, &plan.goal));
-        if let Some(at) = there {
-            out.steps = calm.path(at, &calm.came);
+        if calm.states.iter().any(|s| calm.all(s, &plan.goal)) {
+            out.steps = calm.unhurried();
         }
     }
     if graph.complete {
@@ -1230,7 +1315,7 @@ pub fn solve(plan: &Plan, tags: Tags, budget: Budget) -> Verdict {
                 let part = &plan.spec.parts[*i];
                 let counts = !matches!(part.does, Does::Light(_) | Does::Flow(_))
                     && !matches!(&part.does, Does::Store(s) if s.endless);
-                counts && !graph.states.iter().any(|s| graph.stirred(s, *i))
+                counts && !graph.does.iter().flatten().any(|d| has(d, *i))
             })
             .map(|i| plan.spec.parts[i].id.clone())
             .collect();
@@ -1247,7 +1332,10 @@ pub fn solve(plan: &Plan, tags: Tags, budget: Budget) -> Verdict {
             ),
             Want::Needs { part } => {
                 let i = plan.part(part).expect("checked when it was compiled");
-                let round = graph.reach(|s| graph.all(s, &plan.goal), |s| graph.stirred(s, i));
+                let round = graph.reach(
+                    |s| graph.all(s, &plan.goal),
+                    |_, does| does.is_some_and(|does| has(does, i)),
+                );
                 let why = match &round {
                     Some(way) => format!(
                         "It can be got through without {}: {}",
@@ -1267,7 +1355,7 @@ pub fn solve(plan: &Plan, tags: Tags, budget: Budget) -> Verdict {
             }
             Want::Before { first, then } => match (cond(plan, first), cond(plan, then)) {
                 (Some(a), Some(b)) => {
-                    let early = graph.reach(|s| graph.holds(s, &b), |s| graph.holds(s, &a));
+                    let early = graph.reach(|s| graph.holds(s, &b), |s, _| graph.holds(s, &a));
                     let words = (plan.say(&a), plan.say(&b));
                     match early {
                         Some(way) => (

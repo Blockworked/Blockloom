@@ -10,13 +10,14 @@ use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
 mod corridor_valley;
+pub mod gatehouse;
 pub mod lily_pad;
 mod living;
 mod simulation;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 21] = [
+pub const SAMPLES: [&str; 22] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -38,13 +39,14 @@ pub const SAMPLES: [&str; 21] = [
     "ink-drift",
     "island-hopper",
     "corridor-valley",
+    "gatehouse",
 ];
 
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
-        | "lift-tower" | "shifting-ground" | "ferry-crossing" | "corridor-valley" => {
+        | "lift-tower" | "shifting-ground" | "ferry-crossing" | "corridor-valley" | "gatehouse" => {
             &[Mode::ThreeD]
         }
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
@@ -81,6 +83,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "ink-drift" => simulation::build(name, mode, Preset::Ink),
         "island-hopper" => simulation::build(name, mode, Preset::Islands),
         "corridor-valley" => corridor_valley::build(name, mode),
+        "gatehouse" => gatehouse::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")

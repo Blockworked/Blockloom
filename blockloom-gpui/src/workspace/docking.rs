@@ -242,6 +242,9 @@ impl Editor {
             PanelId::Living => {
                 self.ensure_living(cx);
             }
+            PanelId::Machines => {
+                self.ensure_machines(cx);
+            }
             PanelId::Problems => {
                 let existed = self.problems.is_some();
                 self.ensure_problems(window, cx);
@@ -275,6 +278,7 @@ impl Editor {
             PanelId::Git => self.git.clone().map(Into::into),
             PanelId::Cutscenes => self.cutscenes.clone().map(Into::into),
             PanelId::Living => self.living.clone().map(Into::into),
+            PanelId::Machines => self.machines.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -319,6 +323,11 @@ impl Editor {
             PanelId::Living => {
                 if let Some(view) = &self.living {
                     view.update(cx, |l, cx| l.set_width(width, cx));
+                }
+            }
+            PanelId::Machines => {
+                if let Some(view) = &self.machines {
+                    view.update(cx, |m, cx| m.set_width(width, cx));
                 }
             }
             PanelId::Profiler => {}
@@ -368,6 +377,10 @@ impl Editor {
                 .living
                 .as_ref()
                 .is_some_and(|l| l.read(cx).editing(window, cx)),
+            PanelId::Machines => self
+                .machines
+                .as_ref()
+                .is_some_and(|m| m.read(cx).editing(window, cx)),
             PanelId::Plugin { key } => self
                 .plugin_views
                 .get(key)

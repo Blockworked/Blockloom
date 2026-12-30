@@ -233,7 +233,8 @@ and installs only the bridge beside the editor.
   instead),
   `script/` (compiling a project's Rust scripts, and the ABI they talk over),
   `sense.rs` (the world state reporter blocks read), `ui.rs` (the screen-space
-  interface a game builds out of blocks - see Interface in `docs/architecture/interface.md`), `wire.rs`
+  interface a game builds out of blocks - see Interface in `docs/architecture/interface.md`), `machine/`
+  (doors, lifts and switches joined into one thing - see `docs/architecture/machines.md`), `wire.rs`
   (the one shape difference between documents and the frontend), and
   `branches.rs` (canvas edits inside a reporter's branch).
 - **`blockloom-plugin-api`**, **`blockloom-plugin-host`**, **`blockloom-plugin-sdk`**, **`blockloom-plugin-gpu`** - the plugin platform:
@@ -386,6 +387,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/physics.md` (Physics): Physics document, Physics runtime, Physics queries, Physics inspector, Character controller, Character motor and input actions, Player camera, presets and profiles, Constraints and integration, Upgrade, samples and shipping, Doorways between turned rooms.
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
+- `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.
 - `docs/architecture/pathfinding.md` (Pathfinding): Who does what, The ground, Near and far, Links, Decks, Asking and answering.

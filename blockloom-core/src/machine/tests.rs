@@ -768,3 +768,41 @@ fn the_model_and_the_real_thing_come_to_the_same_rest() {
     }
     assert!(held > 600, "only {held} could be compared");
 }
+
+/// The sample is checked as a whole, and whatever its author wants holds.
+#[test]
+fn the_gatehouse_can_be_got_through_whatever_is_done_in_it() {
+    let project = crate::physics::sample::build("gatehouse", "x", crate::scene::Mode::ThreeD);
+    let project = project.unwrap();
+    let scene = project.active_scene();
+    let machine = (scene.actors.iter()).find_map(|a| a.components.machine());
+    let machine = machine.unwrap();
+    let (plan, warnings) = compile(machine).unwrap_or_else(|t| panic!("{t:#?}"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let begun = std::time::Instant::now();
+    let verdict = solve(&plan, Tags::of(machine), Budget::default());
+    println!("{} states in {:?}", verdict.states, begun.elapsed());
+    println!("{}", tell(&plan, &verdict.steps));
+    assert!(verdict.complete && verdict.holds(), "{verdict:#?}");
+    assert!(verdict.races.is_empty(), "{:?}", verdict.races);
+    let said = verdict.troubles(&plan);
+    assert!(said.is_empty(), "{said:#?}");
+}
+
+/// A button that is off again at once still counts as needed.
+#[test]
+fn a_moment_is_enough_to_be_needed() {
+    let mut machine = simple();
+    machine.wants = vec![Want::Needs {
+        part: "lever".into(),
+    }];
+    if let Some(Does::Control(control)) = machine.part_mut("lever").map(|p| &mut p.does) {
+        (control.press, control.seconds) = (Press::Pulse, 0.3);
+    }
+    machine.parts.push(logic("keep", LogicOp::Latch));
+    machine.wires.clear();
+    machine.wire(("lever", "on"), ("keep", "set"));
+    machine.wire(("keep", "out"), ("door", "drive"));
+    let verdict = look(&machine);
+    assert!(verdict.holds() && verdict.idle.is_empty(), "{verdict:#?}");
+}

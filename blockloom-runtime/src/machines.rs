@@ -109,6 +109,13 @@ pub(crate) fn register_simulation(app: &mut App) {
         .add_systems(Update, forget.after(crate::world::rebuild_world))
         .add_systems(
             FixedUpdate,
+            begin
+                .before(SimStep::Scripts)
+                .in_set(crate::world::SimulationSet)
+                .run_if(is_authority),
+        )
+        .add_systems(
+            FixedUpdate,
             step.after(SimStep::Lifetimes)
                 .before(SimStep::Common)
                 .in_set(crate::world::SimulationSet)
@@ -524,14 +531,12 @@ fn asked(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn step(
+/// Starts what isn't running yet, before any block runs, so that a block's
+/// first look at a machine finds one.
+fn begin(
     engine: NonSend<Engine>,
     dimension: Res<Dimension>,
-    time: Res<Time>,
-    world: World3,
     places: Query<&Transform, With<ActorId>>,
-    mut effects: ResMut<PendingEffects>,
     mut machines: ResMut<Machines>,
 ) {
     if !engine.running || engine.paused {
@@ -551,7 +556,9 @@ fn step(
         machines.all.clear();
     }
     let ids: BTreeSet<String> = engine.attached.carriers("Machine").cloned().collect();
+    let had = machines.all.len();
     machines.all.retain(|id, _| ids.contains(id));
+    let mut begun = machines.all.len() != had;
     for id in &ids {
         let Some(spec) = engine.actor(id).and_then(|a| a.components.machine()) else {
             continue;
@@ -559,6 +566,7 @@ fn step(
         if machines.all.get(id).is_some_and(|live| live.spec == *spec) {
             continue;
         }
+        begun = true;
         let was = machines.all.remove(id);
         let live = Live::new(&engine, id, spec, was);
         if spec.enabled && !live.trouble.is_empty() {
@@ -568,7 +576,23 @@ fn step(
             machines.all.insert(id.clone(), live);
         }
     }
+    if begun {
+        publish(&engine, &places, machines);
+    }
+}
 
+fn step(
+    engine: NonSend<Engine>,
+    time: Res<Time>,
+    world: World3,
+    places: Query<&Transform, With<ActorId>>,
+    mut effects: ResMut<PendingEffects>,
+    mut machines: ResMut<Machines>,
+) {
+    if !engine.running || engine.paused || machines.all.is_empty() {
+        return;
+    }
+    let machines = &mut *machines;
     let mut asks = asked(&engine, &places, &machines.all, &effects);
     asks.extend(
         machines

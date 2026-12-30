@@ -17,6 +17,7 @@ mod dialogs;
 mod first_script;
 mod interface;
 mod living;
+mod machines;
 mod plugins;
 mod problems;
 mod profiler;
@@ -94,6 +95,7 @@ struct Editor {
     profiler: Option<Entity<profiler::Profiler>>,
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     living: Option<Entity<living::LivingPanel>>,
+    machines: Option<Entity<machines::MachinesPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -238,11 +240,15 @@ impl Editor {
                                 panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
                             }
                             this.sync_living_run(cx);
+                            this.sync_machines_run(cx);
                         }
                         match reply.panel {
                             Some(backend::PanelReply::Layout(id, result)) => {
                                 let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
                                 layout::receive(form, &this.commands, id, result, cx);
+                            }
+                            Some(backend::PanelReply::Machines(token, result)) => {
+                                this.machines_reply(token, result, cx);
                             }
                             Some(backend::PanelReply::Loom(token, result)) => {
                                 if let Some(modal) = &this.modal {
@@ -371,6 +377,7 @@ impl Editor {
                             this.profiler = None;
                             this.cutscenes = None;
                             this.living = None;
+                            this.machines = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -381,6 +388,7 @@ impl Editor {
                         this.refresh_plugin_views(cx);
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
+                        this.sync_machines(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -441,6 +449,7 @@ impl Editor {
             profiler: None,
             cutscenes: None,
             living: None,
+            machines: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -739,6 +748,7 @@ impl Editor {
                     self.run_action(action.id, window, cx);
                 }
             }
+            "_gpui_machine" => self.open_machine(actor(), window, cx),
             "remove_actor" => {
                 self.open_dialog(dialogs::Action::DeleteActor(actor(), name()), window, cx)
             }
@@ -1040,6 +1050,9 @@ impl Render for Editor {
             if let Some(cutscenes) = &self.cutscenes {
                 cutscenes.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(machines) = &self.machines {
+                machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(living) = &self.living {
                 living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1176,8 +1189,10 @@ impl Render for Editor {
         self.sync_resolved_dock(&layout.dock, window, cx);
         self.show_cutscenes(cx);
         self.show_living(cx);
+        self.show_machines(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
+            || self.panel_visible_anywhere(&workspace::PanelId::Machines)
             || self.inspecting_blend();
         if self.watching_metrics != watch {
             self.watching_metrics = watch;

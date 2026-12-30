@@ -39,6 +39,7 @@ impl Problem {
             "project" => "Project",
             "plugins" => "Plugins",
             "corridors" => "Corridors",
+            "machines" => "Machines",
             "scripts" => "Script",
             "blocks" => "Block",
             "imports" => "Import",

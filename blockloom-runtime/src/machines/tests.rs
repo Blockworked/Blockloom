@@ -64,7 +64,7 @@ fn walk_through(places: &[&str], locks: &[Lock], seed: u64) {
     for offer in found {
         let mut project = project.clone();
         let root = take(project.active_scene_mut(), &offer).unwrap();
-        let trial = play(&project, &root, &offer.verdict.steps).unwrap();
+        let trial = play(&project, None, &root, &offer.verdict.steps).unwrap();
         assert!(
             trial.through,
             "{}: {}\n{:#?}\n{:#?}",
@@ -119,6 +119,7 @@ struct Stage {
 
 impl Stage {
     fn of(project: Project, root: &str) -> Self {
+        blockloom_core::value::register_blockloom_operators();
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::ThreeD);
         engine.vm.load(&project);
@@ -674,4 +675,140 @@ fn a_game_with_no_machine_has_none_running() {
     let machines = app.world().resource::<Machines>();
     assert!(machines.all.is_empty() && machines.log.is_empty() && machines.revision <= 1);
     assert!(sense::read(|s| s.machines.views.is_empty()));
+}
+
+// ─── The sample ─────────────────────────────────────────────────────────────
+
+/// The gatehouse as the editor makes it, with its rails baked in a folder.
+fn gatehouse() -> (Project, String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut project =
+        blockloom_core::physics::sample::build("gatehouse", "Gatehouse", Mode::ThreeD).unwrap();
+    let scene = project.active_scene_mut();
+    for actor in &mut scene.actors {
+        if let Some(corridor) = actor.components.corridor_mut() {
+            let done = corridor.settle(dir.path(), blockloom_core::corridor::Look::Source);
+            assert_eq!(done, blockloom_core::corridor::Settled::Baked);
+        }
+    }
+    let root = scene
+        .actors
+        .iter()
+        .find(|a| a.components.machine().is_some());
+    let root = root.unwrap().id.clone();
+    (project, root, dir)
+}
+
+#[test]
+fn a_body_gets_all_the_way_through_the_gatehouse() {
+    use blockloom_core::machine::{compile, solve};
+    let (project, root, dir) = gatehouse();
+    let machine = project.actor(&root).unwrap().components.machine().unwrap();
+    let (plan, warnings) = compile(machine).unwrap_or_else(|t| panic!("{t:#?}"));
+    let verdict = solve::solve(&plan, solve::Tags::of(machine), solve::Budget::default());
+    eprintln!("{} states, {:?}", verdict.states, verdict.troubles(&plan));
+    eprintln!("{}", solve::tell(&plan, &verdict.steps));
+    assert!(verdict.holds() && verdict.complete, "{verdict:#?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let trial = trial::play(&project, Some(dir.path()), &root, &verdict.steps).unwrap();
+    for step in &trial.steps {
+        eprintln!("{:5.1} s {} {}", step.seconds, step.step, step.why);
+    }
+    assert!(trial.through, "{}\n{:#?}", trial.why, trial.events);
+    assert_eq!(trial.broken, 0);
+}
+
+impl Stage {
+    fn key(&mut self, key: &str) {
+        let event = blockloom_core::vm::Event::Key(key.into());
+        self.engine().fire(event);
+        self.wait(0.1);
+    }
+
+    /// The player goes to `to` in steps small enough to carry something.
+    fn go(&mut self, to: [f32; 3]) {
+        let from = self.at("Player");
+        for n in 1..=40 {
+            let at = from.lerp(Vec3::from(to), n as f32 / 40.0);
+            self.put("Player", at.to_array());
+            self.app.update();
+        }
+        self.wait(0.6);
+    }
+}
+
+/// Played with its own keys and blocks: the stone, the wrong crate and the
+/// right one, then left and come back to.
+#[test]
+fn the_gatehouse_is_played_with_its_own_keys() {
+    let (project, root, dir) = gatehouse();
+    let file = dir.path().join("slot.json");
+    let on = |project: Project| {
+        let mut stage = Stage::of(project, &root);
+        stage.engine().project_dir = Some(dir.path().to_path_buf());
+        // There is no camera without a window. This one looks down the level.
+        let mut sensors = blockloom_core::sense::Sensors::default();
+        sensors.camera.forward = [0.0, 0.0, -1.0];
+        blockloom_core::sense::publish(sensors);
+        stage.wait(0.1);
+        stage
+    };
+    let mut stage = on(project.clone());
+    stage.engine().save_path = file.clone();
+    // Out of reach of everything, E does nothing.
+    stage.key("e");
+    assert_eq!(stage.word("gate_lever"), "off");
+    stage.key("b");
+    stage.wait(1.0);
+    stage.go([2.3, 0.95, 2.8]);
+    stage.key("e");
+    assert_eq!(stage.word("gate_lever"), "on");
+    let mut held = false;
+    for _ in 0..18 {
+        stage.wait(0.5);
+        let gate = stage.at("Gate").x;
+        assert!(gate < 1.4, "it went through a stone: {gate}");
+        assert_ne!(stage.word("gate"), "open");
+        held |= stage.why("gate").contains("held up");
+    }
+    assert!(held, "nothing said why it doesn't open");
+    stage.key("b");
+    stage.wait(12.0);
+    assert_eq!(stage.word("gate"), "open");
+
+    let crate_room = [0.0, 0.95, -4.0];
+    stage.go(crate_room);
+    for (name, word) in [("Blue crate", "closed"), ("Red crate", "open")] {
+        let at = stage.at(name);
+        stage.go([at.x, 0.95, at.z + 1.2]);
+        stage.key("f");
+        stage.wait(0.6);
+        let ahead = stage.at(name) - stage.at("Player");
+        assert!(ahead.length() < 2.0 && ahead.y > -0.2, "{name} {ahead}");
+        stage.go([-3.2, 0.95, -5.0]);
+        stage.key("f");
+        stage.wait(3.0);
+        assert_eq!(stage.word("crate_door"), word, "{name}");
+        if word == "closed" {
+            stage.key("f");
+            stage.go(crate_room);
+            stage.go([6.0, 0.95, -1.5]);
+            stage.key("f");
+        }
+    }
+    drop(stage);
+
+    let saved = blockloom_core::save::read(&file).unwrap();
+    let mut stage = on(project);
+    {
+        let mut engine = stage.engine();
+        engine.save_path = file.clone();
+        engine.save_data = saved;
+        engine.save_serial += 1;
+    }
+    stage.wait(6.0);
+    assert_eq!(stage.word("gate_lever"), "on");
+    assert_eq!(stage.word("gate"), "open");
+    // The crate is back where the level has it, so its door is shut.
+    assert_eq!(stage.word("crate_door"), "closed");
 }

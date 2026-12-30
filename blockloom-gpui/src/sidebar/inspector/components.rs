@@ -451,6 +451,7 @@ impl Panel {
                 "MovingDeck" => "npc lift elevator ferry platform train ride",
                 "DeckStop" => "npc lift elevator ferry platform station landing",
                 "Corridor" => "road path rail track river pipe tunnel bridge spline curve",
+                "Machine" => "door gate lift elevator lever switch button puzzle mechanism",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -695,6 +696,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Corridor" => {
             "Sweep a road, path, rail line, river or pipe along knots you can drag in the scene view. Give the actor a Corridor collider to make it solid."
         }
+        "Machine" => {
+            "Join doors, lifts, levers and other actors into one thing that works together."
+        }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Pathfinder" => {
             "Find routes this character's own body fits, over ground that can change or move."
@@ -758,6 +762,7 @@ impl Panel {
                 "Hazard" => "triangle-alert",
                 "JobSpot" => "user",
                 "Corridor" => "route",
+                "Machine" => "cog",
                 _ => "box",
             };
             let toggle = inspector
@@ -819,8 +824,40 @@ impl Panel {
                     b.child(corridor::panel(kit, actor, corridor, cx))
                         .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
                 })
+                .when(tag == "Machine", |b| {
+                    let args = json!({"actorId": self.scope["actorId"]});
+                    let (hover, count) = (kit.c("hover"), |list: &str| {
+                        self.parts[tag]["machine"][list]
+                            .as_array()
+                            .map_or(0, Vec::len)
+                    });
+                    b.child(format!(
+                        "{} parts, {} wires",
+                        count("parts"),
+                        count("wires")
+                    ))
+                    .child(
+                        div()
+                            .id("open-machine")
+                            .role(Role::Button)
+                            .aria_label("Open in Machines")
+                            .tab_index(0)
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(kit.c("border"))
+                            .bg(kit.c("panelRaised"))
+                            .hover(move |s| s.bg(hover))
+                            .cursor_pointer()
+                            .child("Open in Machines")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(("_gpui_machine", args.clone()))
+                            })),
+                    )
+                })
                 .when(
-                    !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    tag != "Machine" && !paired && !portal.is_some_and(|p| p.draft.is_some()),
                     |body| body.child(detail.form.clone()),
                 );
             if let Some(portal) = portal {

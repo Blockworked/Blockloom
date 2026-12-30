@@ -22,6 +22,7 @@ use blockloom_core::scene::Mode;
 use blockloom_core::vm::Effect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// Metres a second the walker goes at, and seconds before a step has failed.
 const PACE: f32 = 3.5;
@@ -113,27 +114,36 @@ struct World {
     stood: BTreeMap<usize, Vec3>,
 }
 
-/// Plays `steps` through the machine on the actor `machine`. It takes a
+/// Plays `steps` through the machine on the actor `machine`. `dir` is the
+/// project's folder, for what is baked there, such as rails. It takes a
 /// thread of its own, because a running game keeps its bodies by thread.
-pub fn play(project: &Project, machine: &str, steps: &[Step]) -> Result<Trial, String> {
+pub fn play(
+    project: &Project,
+    dir: Option<&Path>,
+    machine: &str,
+    steps: &[Step],
+) -> Result<Trial, String> {
     let (project, machine, steps) = (project.clone(), machine.to_string(), steps.to_vec());
+    let dir = dir.map(Path::to_path_buf);
     std::thread::Builder::new()
         .name("machine trial".into())
         .stack_size(16 << 20)
-        .spawn(move || play_here(project, &machine, &steps))
+        .spawn(move || play_here(project, dir, &machine, &steps))
         .map_err(|e| format!("The trial couldn't begin: {e}"))?
         .join()
         .map_err(|_| "The trial broke off: play it by hand to see why".to_string())?
 }
 
-/// `blockloom-runtime --try-machine <pack file> <actor id>`: works out the way
-/// through that machine, plays it, and prints how it went as one JSON line.
+/// `blockloom-runtime --try-machine <pack file> <actor id> [project folder]`:
+/// works out the way through that machine, plays it, and prints how it went
+/// as one JSON line.
 pub fn main(args: &[String]) -> i32 {
     use blockloom_core::machine::solve::{Budget, Tags, solve};
     let (Some(file), Some(machine)) = (args.get(2), args.get(3)) else {
         eprintln!("--try-machine needs a pack file and a machine's id");
         return 2;
     };
+    let dir = args.get(4).map(Path::new);
     let played = std::fs::read_to_string(file)
         .map_err(|e| e.to_string())
         .and_then(|text| blockloom_core::pack::GamePack::from_json(&text, file))
@@ -146,7 +156,7 @@ pub fn main(args: &[String]) -> i32 {
             if verdict.steps.is_empty() {
                 return Err("There is no way through it to try: check it first".into());
             }
-            play(&pack.project, machine, &verdict.steps)
+            play(&pack.project, dir, machine, &verdict.steps)
         });
     match played {
         Ok(trial) => {
@@ -160,8 +170,13 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-fn play_here(project: Project, machine: &str, steps: &[Step]) -> Result<Trial, String> {
-    let mut world = World::new(project, machine)?;
+fn play_here(
+    project: Project,
+    dir: Option<PathBuf>,
+    machine: &str,
+    steps: &[Step],
+) -> Result<Trial, String> {
+    let mut world = World::new(project, dir, machine)?;
     let mut out = Trial::default();
     // Everything comes to rest first, as it does for a player.
     world.wait(0.8);
@@ -191,7 +206,7 @@ fn play_here(project: Project, machine: &str, steps: &[Step]) -> Result<Trial, S
 }
 
 impl World {
-    fn new(mut project: Project, machine: &str) -> Result<Self, String> {
+    fn new(mut project: Project, dir: Option<PathBuf>, machine: &str) -> Result<Self, String> {
         if project.world.mode != Mode::ThreeD {
             return Err("Machines are 3D only: open a 3D project".into());
         }
@@ -228,6 +243,7 @@ impl World {
         let mut engine = Engine::new(rx, Mode::ThreeD);
         engine.vm.load(&project);
         engine.project = project;
+        engine.project_dir = dir;
         let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
         app.insert_resource(Walker {
             id: walker.clone(),

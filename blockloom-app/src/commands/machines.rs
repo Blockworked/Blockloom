@@ -621,15 +621,15 @@ pub(crate) fn use_repair(
 /// `try-machine`: plays the shortest way through in a world of its own, with
 /// real bodies and someone who walks it. Changes nothing.
 pub(crate) fn try_machine(state: &SharedState, id: String) -> Result<Value, String> {
-    let (project, runtime, mark) = {
+    let (project, dir, runtime, mark) = {
         let s = lock(state)?;
         let project = s.project().cloned().ok_or(NO_PROJECT)?;
-        project_dir(&s)?;
+        let dir = project_dir(&s)?;
         machine_of(project.active_scene(), &id)?;
         let runtime =
             super::project_runtime_for(&s)?.unwrap_or_else(blockloom_protocol::runtime_path);
         let mark = scene_mark(&project.active_scene().actors);
-        (project, runtime, mark)
+        (project, dir, runtime, mark)
     };
     let pack = blockloom_core::pack::GamePack::new(project);
     let text = serde_json::to_string(&pack).map_err(|e| e.to_string())?;
@@ -643,6 +643,7 @@ pub(crate) fn try_machine(state: &SharedState, id: String) -> Result<Value, Stri
         .arg("--try-machine")
         .arg(file.path())
         .arg(&id)
+        .arg(&dir)
         .output()
         .map_err(|e| format!("couldn't start the game runtime to try it: {e}"))?;
     let text = String::from_utf8_lossy(&output.stdout);

@@ -708,25 +708,31 @@ fn receive(
             }
         }
     }
-    if let Some(mut sensors) = newest {
-        // Actors, time and the run's own state stay the server's.
-        blockloom_core::sense::read(|s| {
-            sensors.time = s.time;
-            sensors.wall_time = s.wall_time;
-            sensors.paused = s.paused;
-            sensors.current_scene = s.current_scene.clone();
-            sensors.scene_names = s.scene_names.clone();
-            sensors.current_save_slot = s.current_save_slot.clone();
-            sensors.save_slots = s.save_slots.clone();
-            sensors.language = s.language.clone();
-            sensors.lan_games = s.lan_games.clone();
-            sensors.lan_hosting = s.lan_hosting;
-        });
-        sensors.actors = blockloom_core::sense::take_actors();
-        // Characters live here too, and an approach waits on what they know.
-        sensors.npcs = blockloom_core::sense::update_npcs(std::mem::take);
-        blockloom_core::sense::publish(sensors);
+    if let Some(sensors) = newest {
+        take_input(sensors);
     }
+}
+
+/// Lets blocks read what a client sees. Actors, time and the run's own state
+/// stay the server's.
+fn take_input(mut sensors: Sensors) {
+    blockloom_core::sense::read(|s| {
+        sensors.time = s.time;
+        sensors.wall_time = s.wall_time;
+        sensors.paused = s.paused;
+        sensors.current_scene = s.current_scene.clone();
+        sensors.scene_names = s.scene_names.clone();
+        sensors.current_save_slot = s.current_save_slot.clone();
+        sensors.save_slots = s.save_slots.clone();
+        sensors.language = s.language.clone();
+        sensors.lan_games = s.lan_games.clone();
+        sensors.lan_hosting = s.lan_hosting;
+        sensors.machines = s.machines.clone();
+    });
+    sensors.actors = blockloom_core::sense::take_actors();
+    // Characters live here too, and an approach waits on what they know.
+    sensors.npcs = blockloom_core::sense::update_npcs(std::mem::take);
+    blockloom_core::sense::publish(sensors);
 }
 
 fn local_ack(link: &Link, engine: &Engine) -> SeatAck {
@@ -1898,6 +1904,27 @@ mod tests {
             .find_map(|t| t.poses.first())
             .map_or(f32::NAN, |p| p.transform.translation.x);
         (x, got)
+    }
+
+    /// A player's keys come in between steps and don't take away what only
+    /// the server knows.
+    #[test]
+    fn input_leaves_the_machines_the_server_runs() {
+        use blockloom_core::machine::sense::{MachineSense, View};
+        let views = [("works".to_string(), View::default())].into();
+        let known = MachineSense {
+            views,
+            near: Default::default(),
+        };
+        blockloom_core::sense::publish_machines(std::sync::Arc::new(known));
+        let mut input = Sensors::default();
+        input.keys.insert("e".into());
+        take_input(input);
+        blockloom_core::sense::read(|s| {
+            assert!(s.keys.contains("e"));
+            assert!(s.machines.views.contains_key("works"));
+        });
+        blockloom_core::sense::publish(Sensors::default());
     }
 
     #[test]
