@@ -458,6 +458,25 @@ blockloom::export!(event = event);
             invite.unlink(missing_ok=True)
 
 
+def flow_ways(shell, work, env, args):
+    """The samples where characters find their own way: people have to keep arriving."""
+    for sample in ("lift-tower", "ferry-crossing", "shifting-ground"):
+        shell.run(f'create-project name="{sample}" location="{work}" mode=ThreeD sample={sample}')
+        shell.run("run-project")
+        deadline, seen = time.monotonic() + args.timeout, set()
+        # Two of them, each somewhere it set out for.
+        while len(seen) < 2:
+            state = shell.run("sync-status")["state"]
+            check(not errors(state), f"{sample} logged errors: {errors(state)[:3]}")
+            for npc in (state.get("status") or {}).get("characters") or []:
+                if any(line["text"].startswith("Arrived at") for line in npc["lines"]):
+                    seen.add(npc["actor"])
+            check(time.monotonic() < deadline, f"nobody got anywhere in {sample}")
+            time.sleep(0.25)
+        shell.run("stop-project")
+        shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -576,6 +595,7 @@ FLOWS = {
     "blocks": flow_blocks,
     "lan": flow_lan,
     "living": flow_living,
+    "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),
 }

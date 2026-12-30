@@ -137,6 +137,7 @@ mod queries;
 mod ragdoll;
 mod ray_tracing;
 mod record;
+mod routes;
 mod scene_gizmos;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod score;

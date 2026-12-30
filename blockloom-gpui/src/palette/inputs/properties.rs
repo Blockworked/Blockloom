@@ -22,6 +22,8 @@ fn component(tag: &str) -> &str {
         "Hazard" => "Hurt volume",
         "JobSpot" => "Job spot",
         "Passage" => "Narrow passage",
+        "MovingDeck" => "Moving deck",
+        "DeckStop" => "Deck stop",
         "Place" => "Transform",
         _ => tag,
     }

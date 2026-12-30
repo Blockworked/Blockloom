@@ -12,9 +12,10 @@ use crate::scene::{Mode, Visual};
 pub mod lily_pad;
 mod living;
 mod simulation;
+mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 17] = [
+pub const SAMPLES: [&str; 20] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -29,6 +30,9 @@ pub const SAMPLES: [&str; 17] = [
     "two-villages",
     "wild-meadows",
     "thaw-valley",
+    "lift-tower",
+    "shifting-ground",
+    "ferry-crossing",
     "firefly-trail",
     "ink-drift",
     "island-hopper",
@@ -37,9 +41,8 @@ pub const SAMPLES: [&str; 17] = [
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
-        "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages" => {
-            &[Mode::ThreeD]
-        }
+        "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
+        | "lift-tower" | "shifting-ground" | "ferry-crossing" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -67,6 +70,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "two-villages" => living::two_villages(name, mode),
         "wild-meadows" => living::wild_meadows(name, mode),
         "thaw-valley" => living::thaw_valley(name, mode),
+        "lift-tower" => ways::lift_tower(name, mode),
+        "shifting-ground" => ways::shifting_ground(name, mode),
+        "ferry-crossing" => ways::ferry_crossing(name, mode),
         "firefly-trail" => simulation::build(name, mode, Preset::Fireflies),
         "ink-drift" => simulation::build(name, mode, Preset::Ink),
         "island-hopper" => simulation::build(name, mode, Preset::Islands),

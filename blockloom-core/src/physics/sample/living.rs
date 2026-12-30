@@ -15,7 +15,7 @@ use crate::value::{Op, Value};
 use serde_json::json;
 use std::sync::Arc;
 
-fn read(verb: &str, args: &[&str]) -> Value {
+pub(super) fn read(verb: &str, args: &[&str]) -> Value {
     let args = std::iter::once(verb).chain(args.iter().copied());
     op(
         Op::from_name(crate::verbs::OPERATOR),
@@ -23,22 +23,29 @@ fn read(verb: &str, args: &[&str]) -> Value {
     )
 }
 
-fn act(verb: &str, args: Vec<Value>) -> K {
+pub(super) fn act(verb: &str, args: Vec<Value>) -> K {
     K::Verb {
         verb: verb.to_string(),
         args,
     }
 }
 
-fn join(parts: Vec<Value>) -> Value {
+pub(super) fn join(parts: Vec<Value>) -> Value {
     op(Op::Join, parts)
 }
 
-fn say(text: impl Into<Value>) -> K {
+pub(super) fn say(text: impl Into<Value>) -> K {
     K::Say { text: text.into() }
 }
 
-fn label(name: &str, anchor: UiAnchor, x: f64, y: f64, width: f64, height: f64) -> Vec<K> {
+pub(super) fn label(
+    name: &str,
+    anchor: UiAnchor,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Vec<K> {
     vec![
         K::ShowLabel {
             element: Value::text(name),
@@ -63,7 +70,7 @@ fn label(name: &str, anchor: UiAnchor, x: f64, y: f64, width: f64, height: f64) 
     ]
 }
 
-fn write(name: &str, text: Value) -> K {
+pub(super) fn write(name: &str, text: Value) -> K {
     K::SetUiProp {
         prop: UiProp::Text,
         element: Value::text(name),
@@ -95,7 +102,7 @@ fn news(x: i32, message: &str, text: &str) -> Strand {
     )
 }
 
-fn key(x: i32, key: &str, then: Vec<K>) -> Strand {
+pub(super) fn key(x: i32, key: &str, then: Vec<K>) -> Strand {
     let mut kinds = vec![K::WhenKeyPressed {
         key: key.to_string(),
     }];

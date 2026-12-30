@@ -48,6 +48,10 @@ pub const COMPONENTS: &[&str] = &[
     "Brain",
     "JobSpot",
     "Passage",
+    "Pathfinder",
+    "Crossing",
+    "MovingDeck",
+    "DeckStop",
     "Camera",
     "Script",
     "Parent",
@@ -90,6 +94,8 @@ fn label(name: &str) -> &str {
         "EncounterZone" => "Encounter zone",
         "JobSpot" => "Job spot",
         "Passage" => "Narrow passage",
+        "MovingDeck" => "Moving deck",
+        "DeckStop" => "Deck stop",
         other => other,
     }
 }
@@ -97,7 +103,8 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => Some("3d"),
+        "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" | "Pathfinder"
+        | "Crossing" | "MovingDeck" | "DeckStop" => Some("3d"),
         _ => None,
     }
 }
@@ -117,6 +124,10 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Brain" => "brain",
         "JobSpot" => "job_spot",
         "Passage" => "passage",
+        "Pathfinder" => "pathfinder",
+        "Crossing" => "crossing",
+        "MovingDeck" => "moving_deck",
+        "DeckStop" => "deck_stop",
         "Camera" => "camera",
         "Material" => "material",
         "Fracture" => "fracture",

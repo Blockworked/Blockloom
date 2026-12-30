@@ -25,6 +25,8 @@ struct Walk {
     /// Where it is walking to, and the bake and target place that was worked
     /// out from.
     goal: Option<[f32; 3]>,
+    /// For a Pathfinder, everywhere near enough to its target.
+    reach: Option<nav::search::Goal>,
     judged: Option<(u64, Vec3)>,
     /// The walker's Brain says when to walk, and whether it did this tick.
     ranked: bool,
@@ -51,6 +53,12 @@ impl Approaches {
             .then_some(walk.goal)
             .flatten()
             .map(|goal| (goal, walk.speed))
+    }
+
+    /// Where `actor`'s approach walks, and what counts as being there.
+    pub fn reach(&self, actor: &str) -> Option<([f32; 3], nav::search::Goal)> {
+        let walk = self.walks.get(actor)?;
+        Some((walk.goal?, walk.reach?))
     }
 
     /// Whether `actor`'s Brain ranks the approach among its steps, and picked
@@ -107,6 +115,7 @@ pub(crate) fn drive(
     engine: NonSend<Engine>,
     dimension: Res<Dimension>,
     navmesh: Res<crate::world::NavMesh>,
+    journeys: Res<crate::routes::Journeys>,
     transforms: Query<&Transform, With<ActorId>>,
     mut effects: ResMut<PendingEffects>,
     mut walks: ResMut<Approaches>,
@@ -145,6 +154,7 @@ pub(crate) fn drive(
                         left: lasts(number(args, 3), rate),
                         state: Arrival::Walking,
                         goal: None,
+                        reach: None,
                         judged: None,
                         ranked: false,
                         chosen: false,
@@ -179,9 +189,15 @@ pub(crate) fn drive(
         let Some(from) = place(walk.me) else {
             continue;
         };
+        // A Pathfinder looks for its own way there, and only it can say that
+        // there is none.
+        let finds = mode.is_3d() && engine.has_component(id, "Pathfinder");
         if walk.state != Arrival::Walking {
             // A dynamic body keeps the speed the last step gave it.
-            if std::mem::take(&mut walk.settle) && !effects.0.iter().any(|e| moves(e, id, None)) {
+            if std::mem::take(&mut walk.settle)
+                && !finds
+                && !effects.0.iter().any(|e| moves(e, id, None))
+            {
                 effects.0.push(Effect::NavigateTo {
                     actor: id.clone(),
                     target: from.to_array(),
@@ -198,6 +214,14 @@ pub(crate) fn drive(
             changed = true;
             continue;
         };
+        if finds
+            && let Some(goal) = walk.goal
+            && journeys.state(id, goal) == Some(nav::agent::Progress::NoWay)
+        {
+            walk.end(Arrival::NoRoute);
+            changed = true;
+            continue;
+        }
         let first = walk.judged.is_none();
         let stale = walk.judged.is_none_or(|(bakes, at)| {
             bakes != navmesh.bakes || at.distance(to) > (walk.within * 0.25).max(0.01)
@@ -214,7 +238,18 @@ pub(crate) fn drive(
                 &stance(&walk.target, to, &engine),
                 walk.within,
             );
-            walk.goal = if near && first {
+            walk.reach = finds.then(|| {
+                let there = stance(&walk.target, to, &engine);
+                nav::search::Goal::Near {
+                    at: [to.x, to.z],
+                    low: to.y - there.below,
+                    high: to.y + there.above,
+                    reach: walk.within,
+                }
+            });
+            walk.goal = if finds {
+                Some(to.to_array())
+            } else if near && first {
                 Some(from.to_array())
             } else {
                 standing_spot(&engine, &navmesh, id, from, to, walk.within, layer)
@@ -331,6 +366,7 @@ pub(crate) fn arrive(
     engine: NonSend<Engine>,
     dimension: Res<Dimension>,
     transforms: Query<(&Transform, Has<crate::engine::Gliding>), With<ActorId>>,
+    journeys: Res<crate::routes::Journeys>,
     mut walks: ResMut<Approaches>,
 ) {
     if !engine.running || engine.paused {
@@ -339,6 +375,10 @@ pub(crate) fn arrive(
     let mut changed = false;
     for (id, walk) in &mut walks.walks {
         if walk.state != Arrival::Walking || !walk.ours {
+            continue;
+        }
+        // One that finds its own way must be standing there, not riding past.
+        if journeys.follows(id) && !journeys.there(id) {
             continue;
         }
         let (Ok((me, gliding)), Ok((there, _))) =

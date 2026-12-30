@@ -1703,9 +1703,10 @@ fn drive_inner(
             let (more, snap) = t.state.settle(&t.spec, &result, &env, dt);
             events.extend(more);
             // Rapier can report grounded inside the skin without naming the floor.
-            // Find it before the next tick rebases the rider's departure velocity.
+            // Find it before the next tick rebases the rider's departure velocity,
+            // and after every step: it may have walked off a deck onto a landing.
             if t.state.grounded
-                && t.state.support.is_none()
+                && (t.state.support.is_none() || plan.displacement != carry)
                 && !result.flags.below
                 && let Some(probe) =
                     controller::probe(actor, scale(up, -2. * controller_spec.skin_width))

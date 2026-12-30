@@ -5,6 +5,7 @@
 
 use super::*;
 use blockloom_core::ai::approach::Arrival;
+use blockloom_core::nav::agent::Progress;
 use blockloom_protocol::{NpcLine, NpcStatus};
 
 /// Fixed ticks between looks.
@@ -37,6 +38,7 @@ pub(crate) fn report(
     walks: Res<approach::Approaches>,
     jobs: Res<jobs::Jobs>,
     passages: Res<passage::Passages>,
+    journeys: Res<crate::routes::Journeys>,
     mut watch: ResMut<NpcWatch>,
 ) {
     // A built game has nobody to show it to.
@@ -47,13 +49,20 @@ pub(crate) fn report(
     if !watch.ticks.is_multiple_of(EVERY) {
         return;
     }
-    let ids: std::collections::BTreeSet<&String> = ["Brain", "JobSpot", "Passage"]
-        .iter()
-        .flat_map(|component| engine.attached.carriers(component))
-        .collect();
+    let ids: std::collections::BTreeSet<&String> = [
+        "Brain",
+        "JobSpot",
+        "Passage",
+        "Pathfinder",
+        "MovingDeck",
+        "Crossing",
+    ]
+    .iter()
+    .flat_map(|component| engine.attached.carriers(component))
+    .collect();
     let characters = ids
         .into_iter()
-        .filter_map(|id| describe(id, &engine, &minds, &walks, &jobs, &passages))
+        .filter_map(|id| describe(id, &engine, &minds, &walks, &jobs, &passages, &journeys))
         .collect();
     watch.set(characters);
 }
@@ -63,6 +72,33 @@ fn called<'a>(engine: &'a Engine, id: &'a str) -> &'a str {
     engine.actor(id).map_or(id, |actor| &actor.name)
 }
 
+/// A Pathfinder's way in a sentence. `at` is the deck or crossing it is busy
+/// with, or empty.
+fn way(state: Progress, at: &str) -> String {
+    match state {
+        Progress::Resting => "Not going anywhere".to_string(),
+        Progress::Planning => "Looking for a way".to_string(),
+        Progress::Walking => "Walking".to_string(),
+        Progress::Waiting if at.is_empty() => "Waiting for something to stop moving".to_string(),
+        Progress::Waiting => format!("Waiting for {at}"),
+        Progress::Boarding => format!("Getting on {at}"),
+        Progress::Riding => format!("Riding {at}"),
+        Progress::Leaving => format!("Getting off {at}"),
+        Progress::Crossing => format!("Crossing by {at}"),
+        Progress::Arrived => "Arrived".to_string(),
+        Progress::NoWay => "No way: every way out was seen and none leads there".to_string(),
+        Progress::Unknown => {
+            "Not sure: ground that isn't loaded, or is moving, may hold a way".to_string()
+        }
+        Progress::TooFar => "Gave up looking: it is too far".to_string(),
+        Progress::OffGround => "Off its feet".to_string(),
+        Progress::NoBody => {
+            "Can't walk: a Pathfinder needs a CharacterController standing upright".to_string()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn describe(
     id: &str,
     engine: &Engine,
@@ -70,6 +106,7 @@ fn describe(
     walks: &approach::Approaches,
     jobs: &jobs::Jobs,
     passages: &passage::Passages,
+    journeys: &crate::routes::Journeys,
 ) -> Option<NpcStatus> {
     let mut lines = Vec::new();
     let mut line = |label: &str, text: String| {
@@ -122,6 +159,25 @@ fn describe(
                 Arrival::Stopped => format!("Stopped on the way to {target}"),
             },
         );
+    }
+    if let Some(state) = journeys.latest(id) {
+        line("Way", way(state, called(engine, journeys.at(id))));
+    }
+    if let Some(board) = journeys.board(id) {
+        let list = |who: Vec<&str>| {
+            let names: Vec<_> = who.into_iter().map(|who| called(engine, who)).collect();
+            if names.is_empty() {
+                "Nobody".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        line("Aboard", list(board.riding().collect()));
+        line("In line", list(board.line().collect()));
+    }
+    if let Some(who) = journeys.crossing(id) {
+        let names: Vec<_> = who.map(|who| called(engine, who)).collect();
+        line("Crossing", names.join(", "));
     }
     if let Some(spot) = jobs.board.held(id) {
         line("Job", format!("Has {}", called(engine, spot)));

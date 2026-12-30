@@ -15,7 +15,14 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Characters",
-        &[("JobSpot", "Job spot"), ("Passage", "Narrow passage")],
+        &[
+            ("Pathfinder", "Pathfinder"),
+            ("Crossing", "Crossing"),
+            ("MovingDeck", "Moving deck"),
+            ("DeckStop", "Deck stop"),
+            ("JobSpot", "Job spot"),
+            ("Passage", "Narrow passage"),
+        ],
     ),
     (
         "Lighting and sound",
@@ -49,7 +56,8 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
 pub(super) fn available(tag: &str, three: bool) -> bool {
     match tag {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
-        "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => three,
+        "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
+        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => three,
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
 }
@@ -408,6 +416,10 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Buoyancy { buoyancy } => buoyancy.normalize(),
         JobSpot { job_spot } => job_spot.normalize(),
         Passage { passage } => passage.normalize(),
+        Pathfinder { pathfinder } => pathfinder.normalize(),
+        Crossing { crossing } => crossing.normalize(),
+        MovingDeck { moving_deck } => moving_deck.normalize(),
+        DeckStop { deck_stop } => deck_stop.normalize(),
         Grabbable { grabbable } => grabbable.normalize(),
         VrPlayer { vr_player } => vr_player.normalize(),
         VrSticks { vr_sticks } => vr_sticks.normalize(),

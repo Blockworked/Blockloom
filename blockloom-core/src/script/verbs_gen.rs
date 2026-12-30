@@ -332,6 +332,41 @@ impl Actor {
         self.verb_number("approach_over", &[]).map(|n| n != 0.0)
     }
 
+    /// How far a Pathfinder has come: planning, walking, waiting (for a deck or its turn), boarding, riding, leaving, crossing or arrived. No way is said only once every way out was seen. Unknown means ground that isn't loaded, or is moving, may hold one. Too far means it gave up looking. Resting means it isn't going anywhere.
+    pub fn route_state(&self, actor: &str) -> Option<String> {
+        self.verb_text("route_state", &[PluginArg::from(actor)])
+    }
+
+    /// A Pathfinder gets a new number each time physics leaves it standing where it was going, and no two arrivals share one. Keep it in a variable to do something once for each. 0 before its first.
+    pub fn route_arrival(&self, actor: &str) -> Option<f64> {
+        self.verb_number("route_arrival", &[PluginArg::from(actor)])
+    }
+
+    /// Whether a Pathfinder is walking onto or off a Moving deck right now, given the deck or one of its stops. Keep the deck still until this is no.
+    pub fn deck_busy(&self, actor: &str) -> Option<bool> {
+        self.verb_number("deck_busy", &[PluginArg::from(actor)]).map(|n| n != 0.0)
+    }
+
+    /// How many Pathfinders are on a Moving deck or have been let on, given the deck or one of its stops.
+    pub fn deck_riders(&self, actor: &str) -> Option<f64> {
+        self.verb_number("deck_riders", &[PluginArg::from(actor)])
+    }
+
+    /// Whether a Pathfinder waits at a Deck stop, or rides towards it. Send the deck where this is yes.
+    pub fn stop_wanted(&self, actor: &str) -> Option<bool> {
+        self.verb_number("stop_wanted", &[PluginArg::from(actor)]).map(|n| n != 0.0)
+    }
+
+    /// The id of a Pathfinder on a Crossing now, or empty. With more than one, the first by id.
+    pub fn crossing_walker(&self, actor: &str) -> Option<String> {
+        self.verb_text("crossing_walker", &[PluginArg::from(actor)])
+    }
+
+    /// For a Crossing crossed by Action: once your blocks have moved the walker to the far end, this lets it walk on. If it isn't really there, it looks for another way.
+    pub fn finish_crossing(&self, actor: &str) {
+        self.verb("finish_crossing", &[PluginArg::from(actor)]);
+    }
+
     /// The id of the actor a Brain is after, or empty for nobody. A Brain that picks the nearest one it can see is after nobody while none is in sight.
     pub fn brain_target(&self, actor: &str) -> Option<String> {
         self.verb_text("brain_target", &[PluginArg::from(actor)])
