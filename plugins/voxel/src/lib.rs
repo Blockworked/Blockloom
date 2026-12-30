@@ -52,6 +52,7 @@ mod lod_mesh;
 mod lod_publish;
 mod lod_seam;
 mod lod_select;
+pub mod material;
 mod mesher;
 mod navigate;
 pub mod palette;
@@ -101,6 +102,7 @@ const CHECKPOINT_VERSION_SPILL: u64 = 8;
 const CHECKPOINT_VERSION_IDS: u64 = 9;
 const CHECKPOINT_VERSION_LEASE: u64 = 10;
 const CHECKPOINT_VERSION_STAMPS: u64 = 11;
+const CHECKPOINT_VERSION_TANK: u64 = 12;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -317,6 +319,11 @@ pub struct World {
     preview: bool,
     dedicated: bool,
     autosave_blocked: bool,
+    material_session: Option<[u8; 16]>,
+    shared_save: bool,
+    shared_restored: bool,
+    carried: Option<assembly::material::carried::Store>,
+    tank_save_due: bool,
     pub visible: BTreeSet<[i32; 3]>,
     centres: Vec<[i32; 3]>,
     invocation: Option<(i32, i32, usize)>,
@@ -496,7 +503,18 @@ impl World {
         self.worldgen_id()
     }
 
+    /// Host drivers can wait for a committed tank or propagate the failure.
+    pub fn try_checkpoint(&self) -> Result<Value, Error> {
+        assembly::material::can_save(self)?;
+        Ok(self.encode_checkpoint())
+    }
+
     pub fn checkpoint(&self) -> Value {
+        self.try_checkpoint()
+            .unwrap_or_else(|why| json!({"error":why.to_string()}))
+    }
+
+    fn encode_checkpoint(&self) -> Value {
         let version = if self.ticks.has_spouts() {
             CHECKPOINT_VERSION_SPILL
         } else if self.assemblies.values().any(assembly::Assembly::traveling) {
@@ -536,6 +554,11 @@ impl World {
         if version >= CHECKPOINT_VERSION_SOURCES {
             value["grid"]["next_source"] = json!(self.grid.next_source_id());
         }
+        if self.assemblies.values().any(|body| body.tank.is_some()) {
+            value["carrier_version"] = value["version"].clone();
+            value["version"] = json!(CHECKPOINT_VERSION_TANK);
+            value["carriers"] = assembly::material::manifest(&self.assemblies);
+        }
         value.sort_all_objects();
         value
     }
@@ -556,7 +579,7 @@ impl World {
         save_service(
             host,
             "save.write",
-            &json!({"key":save_key(slot)?, "text":self.checkpoint().to_string()}),
+            &json!({"key":save_key(slot)?, "text":self.try_checkpoint()?.to_string()}),
         )?;
         Ok(())
     }
@@ -625,6 +648,15 @@ fn decode_fragments(
 
 fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     let format = value["version"].as_u64().unwrap_or(0);
+    let carries = format == CHECKPOINT_VERSION_TANK;
+    let format = match (carries, value.get("carrier_version")) {
+        (true, Some(v)) => v
+            .as_u64()
+            .filter(|n| (CHECKPOINT_VERSION..=CHECKPOINT_VERSION_STAMPS).contains(n))
+            .unwrap_or(0),
+        (false, None) => format,
+        _ => 0,
+    };
     let version = match (format, value.get("payload_version")) {
         (CHECKPOINT_VERSION_IDS..=CHECKPOINT_VERSION_STAMPS, Some(v)) => v.as_u64().unwrap_or(0),
         (n, None) => n,
@@ -646,7 +678,11 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
         .check_solids(&value["solids"])
         .map_err(Error::new)?;
     let settings: Settings = serde_json_from(value["settings"].clone()).map_err(Error::new)?;
-    if settings.identity() != world.settings.identity() {
+    if settings.identity() != world.settings.identity()
+        || (carries || world.shared_save)
+            && (settings.palette_density != world.settings.palette_density
+                || settings.blocks != world.settings.blocks)
+    {
         return Err(Error::new(
             "voxel checkpoint belongs to different world settings",
         ));
@@ -754,6 +790,14 @@ fn parse_checkpoint(world: &World, value: Value) -> Result<Restored, Error> {
     .map_err(Error::new)?;
     entities.check(layouts, &grid).map_err(Error::new)?;
     let assemblies = assembly::decode_members(world, &value, true, layouts)?;
+    if carries != assemblies.values().any(|body| body.tank.is_some())
+        || carries != value.get("carriers").is_some()
+        || carries && value["carriers"] != assembly::material::manifest(&assemblies)
+    {
+        return Err(Error::new(
+            "Tank metadata is incomplete: restore a matching checkpoint",
+        ));
+    }
     if version <= CHECKPOINT_VERSION_TRIP
         && (version == CHECKPOINT_VERSION_TRIP)
             != assemblies.values().any(assembly::Assembly::traveling)
@@ -1057,6 +1101,11 @@ impl World {
             preview: false,
             dedicated: false,
             autosave_blocked: false,
+            material_session: None,
+            shared_save: false,
+            shared_restored: false,
+            carried: None,
+            tank_save_due: false,
             serial: 0,
             fragments: BTreeMap::new(),
             next_fragment: 1,
@@ -2858,7 +2907,10 @@ impl Voxel {
         for (n, line) in settings.edits.iter().enumerate() {
             if let Err(why) = world.apply_edit(line) {
                 let message = format!("Voxel edit {} ({line}): {why}", n + 1);
-                if settings.persistent || world.registry.has_solids() {
+                if settings.persistent
+                    || args["material_checkpoint"] == 1
+                    || world.registry.has_solids()
+                {
                     return Err(Error::new(format!(
                         "{message}. Fix this edit before playing"
                     )));
@@ -2889,9 +2941,15 @@ impl Voxel {
         if world.solid
             && !world.preview
             && !cfg!(target_arch = "wasm32")
-            && let Ok(info) = host.call_json("world.mesh_installation", &json!({}))
+            && let Ok(info) = host.call_json("world.mesh_installation", &json!({"material":true}))
         {
             world.coverage.epoch = info["epoch"].as_u64().unwrap_or_default();
+            world.material_session = serde_json_from(info["session"].clone()).ok();
+        }
+        if args["material_checkpoint"] == 1 && !world.preview {
+            world.check_shared_save(host)?;
+            world.shared_save = true;
+            world.carried = assembly::material::carried::binding(args)?;
         }
         let invokers = args["records"]
             .as_array()
@@ -2922,6 +2980,7 @@ impl Voxel {
                     world.reset_lod_meshes();
                     world.fragments = fragments;
                     world.assemblies = assemblies;
+                    assembly::material::rebind(&mut world.assemblies, host, render_enabled)?;
                     ids.install(&mut world);
                     world.next_lease = next_lease;
                     world.joints = joints;
@@ -2960,6 +3019,7 @@ impl Voxel {
             }
             for assembly in world.assemblies.values() {
                 effects.push(assembly.mesh(&world)?);
+                assembly.material_effect(&world, &mut effects)?;
             }
             for joint in world.joints.values() {
                 effects.push(assembly::joint_effect(&world, joint)?);
@@ -3867,6 +3927,13 @@ impl Plugin for Voxel {
                     | "assemblies"
                     | "assembly_joints"
                     | "assembly_split"
+                    | "assembly_transfer"
+                    | "material.carry"
+                    | "material.readback"
+                    | "tank_transfer"
+                    | "tank_read"
+                    | "world.restore"
+                    | "load"
                     | "dock"
                     | "assembly_cast"
                     | "assembly_set"
@@ -3878,6 +3945,14 @@ impl Plugin for Voxel {
         {
             fracture::poses(world, host);
             assembly::poses(world, host);
+        }
+        if self.world.as_ref().is_some_and(|w| w.shared_save)
+            && (matches!(op, "save" | "load" | "clear_save" | "sync.apply")
+                || op == "world.restore" && args["material_checkpoint"] != 1)
+        {
+            return Err(Error::new(
+                "This terrain shares a save: save or reopen the whole Living world",
+            ));
         }
         if matches!(
             op,
@@ -4005,9 +4080,12 @@ impl Plugin for Voxel {
                 if world.settings.persistent
                     && !world.preview
                     && !(world.fragments.is_empty() && world.assemblies.is_empty())
-                    && args["tick"].as_u64().is_some_and(|tick| tick % 300 == 0)
+                    && (world.tank_save_due
+                        || args["tick"].as_u64().is_some_and(|tick| tick % 300 == 0))
+                    && assembly::material::can_save(world).is_ok()
                 {
                     world.autosave(host)?;
+                    world.tank_save_due = false;
                 }
                 let mut effects = Vec::new();
                 world.publish_regions(&mut effects, |req| {
@@ -4015,13 +4093,32 @@ impl Plugin for Voxel {
                 });
                 Ok(json!({"effects":effects}))
             }
+            "tank_lift" if self.render_enabled => {
+                assembly::material::blocks::lift(self.world()?, host, &args)
+            }
+            "tank_transfer" => assembly::material::blocks::exchange(self.world()?, host, &args),
+            "tank_read" => assembly::material::blocks::read(self.world()?, &args),
             "assemble" => {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
                 let b = [int(&args, "x2")?, int(&args, "y2")?, int(&args, "z2")?];
                 let label = args["label"].as_str().unwrap_or("").to_string();
                 let authority =
                     assembly::Authority::parse(args["authority"].as_str().unwrap_or("kinematic"))?;
-                assembly::assemble(self.world()?, a, b, &label, authority)
+                if let Some(tank) = args.get("tank") {
+                    if authority != assembly::Authority::Dynamic || !self.render_enabled {
+                        return Err(Error::bad_argument(
+                            "Tank physics needs a dynamic assembly: use dynamic authority in a 3D world",
+                        ));
+                    }
+                    let spec = serde_json_from(tank.clone()).map_err(|_| {
+                        Error::bad_argument(
+                            "Invalid tank: supply owner, cell, capacity and grams_per_unit",
+                        )
+                    })?;
+                    assembly::assemble_tank(self.world()?, host, a, b, &label, spec)
+                } else {
+                    assembly::assemble(self.world()?, a, b, &label, authority)
+                }
             }
             "assembly_authority" => {
                 let id = assembly_id(&args)?;
@@ -4237,8 +4334,18 @@ impl Plugin for Voxel {
                 let id = assembly_id(&args)?;
                 assembly::dock(self.world()?, id)
             }
+            "assembly_transfer" => assembly::material::transfer(self.world()?, host, &args),
             "assembly_split" => {
                 let id = assembly_id(&args)?;
+                if let Some(body) = self.world()?.assemblies.get(&id)
+                    && body.tank.is_some()
+                    && (args.get("expected_pose").is_none()
+                        || assembly::material::support(host)? != body.solver_tick)
+                {
+                    return Err(Error::bad_argument(
+                        "A tank split needs a current pose: refresh expected and expected_pose",
+                    ));
+                }
                 let axis = match args["axis"]
                     .as_str()
                     .unwrap_or("x")
@@ -4300,15 +4407,59 @@ impl Plugin for Voxel {
             }
             "sync.apply" => {
                 let world = self.world()?;
+                if world.assemblies.values().any(|body| body.tank.is_some()) {
+                    return Err(Error::bad_argument(
+                        "Host tanks cannot receive replica state: join in a fresh player",
+                    ));
+                }
                 let effects = world.sync_apply(&args).map_err(Error::bad_argument)?;
                 Ok(json!({"effects":effects,"preview_pending":!world.pending.is_empty()}))
             }
-            "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
-            "world.restore" => {
+            "material.checkpoint" => {
                 let world = self.world()?;
-                let save = parse_checkpoint(world, args["state"].clone())?;
+                if !world.shared_save {
+                    return Err(Error::new(
+                        "No shared save: select the VOXEL plugin in Living world",
+                    ));
+                }
+                world.check_shared_save(host)?;
+                Ok(json!({"version":1, "carried":world.carried}))
+            }
+            "material.carry" => assembly::material::carried::stage(self.world()?, host, &args),
+            "material.readback" => assembly::material::carried::readback(self.world()?, host),
+            "world.save" if args["material_checkpoint"] == 1 => {
+                let world = self.world()?;
+                let tick = world.shared_tick(host)?;
+                assembly::material::carried::verify(world, &world.assemblies, &args)?;
+                Ok(json!({"state":world.try_checkpoint()?,"version":1,"fixed_tick":tick}))
+            }
+            "world.save" => Ok(json!({"state":self.world()?.try_checkpoint()?})),
+            "world.restore" => {
+                let enabled = self.render_enabled;
+                let world = self.world()?;
+                let paired = args["material_checkpoint"] == 1;
+                if paired
+                    && (!world.shared_save
+                        || world.shared_restored
+                        || world.check_shared_save(host)? != 0)
+                {
+                    return Err(Error::new(
+                        "Shared save restore needs a fresh scene: reopen Play",
+                    ));
+                }
+                assembly::material::can_save(world)?;
+                let mut save = parse_checkpoint(world, args["state"].clone())?;
+                if paired {
+                    assembly::material::carried::verify(world, &save.data.4, &args)?;
+                }
+                assembly::material::rebind(&mut save.data.4, host, enabled)?;
                 let effects = save.install(world)?;
-                Ok(json!({"effects":effects}))
+                if paired {
+                    world.shared_restored = true;
+                    Ok(json!({"effects":effects,"version":1}))
+                } else {
+                    Ok(json!({"effects":effects}))
+                }
             }
             "save" => {
                 let world = self.world()?;
@@ -4320,7 +4471,9 @@ impl Plugin for Voxel {
                 Ok(json!({"saved":true}))
             }
             "load" => {
+                let enabled = self.render_enabled;
                 let world = self.world()?;
+                assembly::material::can_save(world)?;
                 let slot = args["slot"].as_str().unwrap_or(&world.settings.save_slot);
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
@@ -4330,8 +4483,9 @@ impl Plugin for Voxel {
                 if current && checkpoint.is_err() {
                     world.autosave_blocked = true;
                 }
-                let save = checkpoint?
+                let mut save = checkpoint?
                     .ok_or_else(|| Error::new("No voxel save in this slot: select a saved slot"))?;
+                assembly::material::rebind(&mut save.data.4, host, enabled)?;
                 let effects = save.install(world)?;
                 if current {
                     world.autosave_blocked = false;
@@ -4453,6 +4607,9 @@ impl Plugin for Voxel {
                 Ok(json!({"effects":effects}))
             }
             "world.stop" => {
+                if let Some(world) = &self.world {
+                    assembly::material::can_save(world)?;
+                }
                 #[cfg(feature = "engine")]
                 if let Some(mut driver) = self.driver.take()
                     && let Some(world) = &self.world
@@ -4928,6 +5085,17 @@ impl Plugin for Voxel {
             "capture_stamp" | "preview_stamp" | "show_stamp" | "stamp_info" | "place_stamp" => {
                 Ok(self.world()?.stamp(op, args, |path| read_asset(host, path)))
             }
+            "material_probe"
+            | "material_transition"
+            | "material_installed"
+            | "material_present" => {
+                if !self.render_enabled {
+                    return Err(Error::bad_argument(
+                        "Material terrain requires fixed 3D colliders: use a native 3D world",
+                    ));
+                }
+                self.world()?.material_op(host, op, args)
+            }
             "edit_batch" | "member_edit" | "surface_edit" | "edit_history" => {
                 Ok(self.world()?.transact(op, args, |req| {
                     host.call_json("world.mesh_installation", req).ok()
@@ -5147,7 +5315,12 @@ impl Plugin for Voxel {
         }
         if ((matches!(
             op,
-            "edit_batch" | "member_edit" | "surface_edit" | "edit_history" | "place_stamp"
+            "edit_batch"
+                | "member_edit"
+                | "surface_edit"
+                | "edit_history"
+                | "place_stamp"
+                | "material_transition"
         ) && answer["status"] == "accepted")
             || matches!(
                 op,
@@ -5177,6 +5350,7 @@ impl Plugin for Voxel {
             && let Some(world) = &self.world
             && world.settings.persistent
             && !world.preview
+            && assembly::material::can_save(world).is_ok()
             && let Err(why) = world.autosave(host)
         {
             answer["effects"]

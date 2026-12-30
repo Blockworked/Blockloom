@@ -333,6 +333,10 @@ pub fn read_manifest(project: &Path, name: &str) -> Result<Manifest, String> {
 /// Reads a grid back out of the store.
 pub fn load(project: &Path, name: &str) -> Result<Grid, String> {
     let manifest = read_manifest(project, name)?;
+    read_tiles(project, name, &manifest)
+}
+
+fn read_tiles(project: &Path, name: &str, manifest: &Manifest) -> Result<Grid, String> {
     if manifest.tile != TILE {
         return Err(format!("terrain grid {name} uses {} tiles", manifest.tile));
     }
@@ -428,6 +432,83 @@ pub fn heights_for(project: Option<&Path>, spec: &super::TerrainSpec) -> super::
 /// An optional grid at a terrain's resolution, if it names one that loads.
 pub fn grid_for(project: Option<&Path>, name: &str, side: u32) -> Option<Grid> {
     referenced_grid(project, name).map(|grid| grid.resample(side))
+}
+
+/// Check every named support before Play or Build. A missing hole mask must never
+/// silently turn an opening into a solid floor.
+pub fn check_supports(project: &crate::project::Project, dir: Option<&Path>) -> Result<(), String> {
+    let Some(spec) = project
+        .living
+        .materials
+        .as_ref()
+        .filter(|_| project.living.enabled)
+    else {
+        return Ok(());
+    };
+    for id in &spec.terrain_supports {
+        let Some(actor) = project.scenes.iter().find_map(|s| s.actor(id)) else {
+            return Err(format!(
+                "Missing terrain support {id}: select a terrain actor"
+            ));
+        };
+        let Some(terrain) = actor.components.terrain() else {
+            return Err(format!("Missing support on {}: add a terrain", actor.name));
+        };
+        support_grids(dir, terrain)
+            .map_err(|error| format!("{} needs its terrain grids: {error}", actor.name))?;
+    }
+    Ok(())
+}
+
+/// A named grid that bears weight must load and match its stored content.
+pub fn support_grids(
+    project: Option<&Path>,
+    spec: &super::TerrainSpec,
+) -> Result<(super::Heightfield, Option<Grid>), String> {
+    let side = spec.resolution;
+    if !(super::MIN_RESOLUTION..=super::MAX_RESOLUTION).contains(&side)
+        || super::snap_resolution(side) != side
+    {
+        return Err("Invalid terrain resolution: choose a supported grid size".into());
+    }
+    let checked = |name: &str, kind: GridKind| -> Result<Grid, String> {
+        let invalid =
+            || "Invalid terrain support grid: restore the matching heights and holes".to_string();
+        let grid = if name.starts_with(INLINE_PREFIX) {
+            Grid::from_inline(name).ok_or_else(invalid)?
+        } else {
+            let dir = project.ok_or_else(|| {
+                "Terrain support needs its grids: open the project folder".to_string()
+            })?;
+            let manifest = read_manifest(dir, name)?;
+            if !(2..=super::MAX_RESOLUTION).contains(&manifest.side) || manifest.kind != kind {
+                return Err(invalid());
+            }
+            let grid = read_tiles(dir, name, &manifest)?;
+            if name_of(&grid) != name {
+                return Err(invalid());
+            }
+            grid
+        };
+        if grid.kind != kind {
+            return Err(invalid());
+        }
+        Ok(grid)
+    };
+    let field = if spec.heights.is_empty() {
+        super::Heightfield::flat(side, 0.)
+    } else {
+        checked(&spec.heights, GridKind::Height16)?
+            .to_heights()
+            .unwrap()
+            .resample(side)
+    };
+    let holes = if spec.holes.is_empty() {
+        None
+    } else {
+        Some(checked(&spec.holes, GridKind::Mask8)?.resample(side))
+    };
+    Ok((field, holes))
 }
 
 #[cfg(test)]

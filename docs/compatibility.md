@@ -131,7 +131,18 @@ Protocol 51 combines these features. A game using a decorative graph
 together with a continuous portal or curtain needs pack 10. This prevents
 a reader for one of the two features from dropping the other. A graph on
 its own still uses pack 9. The player checks versions before loading and
-accepts packs 1 through 10.
+accepts packs 1 through 11.
+
+Protocol 53 adds [finite material fields](architecture/materials.md).
+A saved recipe, even with Living world disabled, needs project physics
+schema 4. Removing it restores the previous guard. An enabled field needs
+pack 11 on the ordinary desktop player. Living saves use format 2 for
+the field alone, or format 3 for an explicit shared plugin checkpoint.
+Earlier Living saves still open with their original recipe. Start a new
+world to change the field or clock. Rebuild the editor and player together.
+The optional VOXEL tank also needs the native mass installation capability
+and a version 12 VOXEL checkpoint. A project without these features keeps
+its prior save and pack versions.
 
 The graph has no required gameplay mode. A player without compute can run
 the CPU visual or hide the effect, as selected on the graph. With a graph

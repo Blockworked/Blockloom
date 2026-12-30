@@ -1501,7 +1501,7 @@ impl Project {
             s.serialize_field("plugin_resources", &self.plugin_resources)?;
         }
         let guard = if scene_actors {
-            DocumentGuard::project(self)
+            DocumentGuard::saved(self)
         } else {
             DocumentGuard::Ordinary
         };
@@ -3118,7 +3118,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         plugin_resources: project.plugin_resources.clone(),
         physics: project
             .physics
-            .for_document(DocumentGuard::project(project))
+            .for_document(DocumentGuard::saved(project))
             .into_owned(),
         multiplayer: project.multiplayer.clone(),
         workbench: project.workbench.clone(),

@@ -157,7 +157,14 @@ pub fn step_vm(
         engine.fire(Event::Message(message));
     }
     for effect in &produced {
-        apply_engine_effect(&mut engine, effect, &mut effects.0);
+        // Module statements need the same fixed collider view as their reporters.
+        if matches!(effect, Effect::PluginCall { .. }) {
+            queries.scope(tick, || {
+                apply_engine_effect(&mut engine, effect, &mut effects.0)
+            });
+        } else {
+            apply_engine_effect(&mut engine, effect, &mut effects.0);
+        }
     }
     effects.0.extend(produced);
 

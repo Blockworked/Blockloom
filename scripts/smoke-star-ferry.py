@@ -79,10 +79,23 @@ def windows(env, host):
     raise TimeoutError("Both players must reach the installed state: check the display")
 
 
+def walk_to(project, session, env, seat, key, x, y):
+    for _ in range(12):
+        state = read_play(project, session).state
+        if state["position"][seat] == dict(x=x, y=y):
+            return
+        keys(env, "keydown", key)
+        time.sleep(.035)
+        keys(env, "keyup", key)
+        time.sleep(.16)
+    raise AssertionError(f"Player {seat + 1} did not reach {(x, y)} using {key}: {state}")
+
+
 def reconnect(args, env, folder):
     project, session = folder / "race", folder / "race-session"
     profile = "confirmed" if args.confirmed else "rollback"
-    sp.run([args.runtime, "--cohort-create", project, profile], env=env, check=True)
+    options = ["sluice"] if args.sluice else []
+    sp.run([args.runtime, "--cohort-create", project, profile, *options], env=env, check=True)
     players = []
 
     def join(seat):
@@ -110,16 +123,22 @@ def reconnect(args, env, folder):
         else:
             raise TimeoutError("Missing seat invites: check the host log")
         first, second = join(1), join(2)
-        for i, window in enumerate(windows(env, host)):
-            focus(env, window)
-            keys(env, "key", "--delay", "60", "space")
-            before = until(lambda cut: cut.cursor == i + 1)
+        if args.sluice:
+            focus(env, windows(env, host)[0])
+            walk_to(project, session, env, 0, "d", 3, 5)
+            before = until(lambda cut: cut.state["sluice"]["water"] == [0, 36])
+            assert before.cursor == 1
+        else:
+            for i, window in enumerate(windows(env, host)):
+                focus(env, window)
+                keys(env, "key", "--delay", "60", "space")
+                before = until(lambda cut: cut.cursor == i + 1)
         second.kill()
         second.wait(timeout=5)
         replacement = join(2)
         focus(env, windows(env, host)[1])
         current = until(lambda cut: cut.lease > before.lease and cut.high[1] > before.high[1])
-        keys(env, "key", "--delay", "60", "Right")
+        keys(env, "key", "--delay", "60", "Left" if args.sluice else "Right")
         until(lambda cut: cut.state["position"][1] != current.state["position"][1])
         for duration in (75, 122):
             first.send_signal(signal.SIGSTOP)
@@ -134,11 +153,20 @@ def reconnect(args, env, folder):
             else:
                 after = until(lambda cut: cut.lease > start.lease and cut.high[0] > pause.high[0])
             assert after.high[1] > pause.high[1]
-            assert after.run == before.run and after.cursor == 2
+            assert after.run == before.run and after.cursor == before.cursor
+            if args.sluice:
+                assert after.state["sluice"] == before.state["sluice"]
             assert first.poll() is None and replacement.poll() is None
             elapsed = pause.state["tick"] - start.state["tick"]
             print(f"Paused for {elapsed} host ticks, lease {start.lease} to {after.lease}, "
                   f"both players advanced, cursor {after.cursor}")
+        if args.sluice:
+            focus(env, windows(env, host)[0])
+            walk_to(project, session, env, 0, "a", 2, 5)
+            dry = until(lambda cut: cut.state["sluice"]["water"] == [36, 0])
+            assert dry.cursor == 2 and dry.state["sluice"]["first_wet"] == before.state["sluice"]["first_wet"]
+            assert dry.state["sluice"]["changed"] > after.state["tick"]
+            print(f"Rejoined wet at {after.state['tick']}, drained at {dry.state['tick']}")
     finally:
         for guest in players:
             if guest.poll() is None:
@@ -156,7 +184,7 @@ def play(args, env, folder, previous):
     command = [sys.executable, HERE / "star-ferry.py", "--directory", folder,
                "--runtime", args.runtime]
     if previous is None:
-        command.append("--cooperative")
+        command.append("--sluice" if args.sluice else "--cooperative")
         if args.confirmed:
             command.append("--confirmed")
 
@@ -166,15 +194,16 @@ def play(args, env, folder, previous):
                    env=env, check=True, timeout=5)
 
     def walk(seat, key, x, y):
-        for _ in range(12):
-            state = read_play(project, session).state
-            if state["position"][seat] == dict(x=x, y=y):
-                return
-            keys(env, "keydown", key)
-            time.sleep(.035)
-            keys(env, "keyup", key)
-            time.sleep(.16)
-        raise AssertionError(f"Player {seat + 1} did not reach {(x, y)} using {key}: {state}")
+        walk_to(project, session, env, seat, key, x, y)
+
+    def wait_water(drops):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            replay = read_play(project, session)
+            if replay.state["sluice"]["water"] == [36 - drops, drops]:
+                return replay
+            time.sleep(.02)
+        raise TimeoutError(f"Receiver did not reach {drops} drops: {replay.state}")
 
     with sp.Popen(command, env=env, start_new_session=True) as host:
         try:
@@ -182,18 +211,34 @@ def play(args, env, folder, previous):
             focus(env, first)
             if previous is None:
                 walk(0, "d", 3, 5)
+                if args.sluice:
+                    wet = wait_water(36)
+                    assert wet.cursor == 1 and wet.state["sluice"]["first_wet"] is not None
+                    capture("sluice")
                 walk(1, "Left", 8, 5)
                 walk(1, "Down", 8, 7)
                 focus(env, second)
                 walk(0, "d", 8, 5)
                 walk(0, "w", 8, 2)
-                walk(1, "Up", 8, 5)
+                if not args.sluice:
+                    walk(1, "Up", 8, 5)
                 capture("relay")
             else:
                 replay = read_play(project, session)
                 assert replay.run == bytes(previous["run"])
                 assert replay.term > previous["lease"]["term"]
-                assert replay.state["score"] == [1, 2] and replay.cursor == 3
+                assert replay.cursor == 3
+                if args.sluice:
+                    # Player 2 holds the inner pad across the saved cut.
+                    assert replay.state["score"] == [1, 1]
+                    assert replay.state["sluice"] == previous["state"]["sluice"]
+                    walk(1, "Up", 8, 5)
+                    dry = wait_water(0)
+                    assert dry.state["score"] == [1, 2] and dry.cursor == 5
+                    assert dry.state["sluice"]["changed"] > previous["state"]["tick"]
+                    capture("drained")
+                else:
+                    assert replay.state["score"] == [1, 2]
                 walk(0, "s", 8, 8)
                 walk(1, "Up", 8, 2)
                 capture("win")
@@ -203,14 +248,25 @@ def play(args, env, folder, previous):
             if host.poll() is None:
                 os.killpg(host.pid, signal.SIGTERM)
     native = verify(args, env, project, session)
-    assert native["state"]["score"] == ([2, 3] if previous else [1, 2])
-    assert native["event_cursor"] == (6 if previous else 3)
+    if not previous:
+        assert native["state"]["score"] == ([1, 1] if args.sluice else [1, 2])
+        assert native["event_cursor"] == 3
+        if args.sluice:
+            assert native["state"]["sluice"]["water"] == [0, 36]
     if previous:
+        assert native["state"]["score"] == [2, 3]
         assert native["state"]["intermission"] > 0
         rows = [json.loads(line) for line in (session / "match.tape").read_bytes().splitlines()[1:]]
         wins = [r for r in rows if {"Win": {"seat": 1}} in r["effects"]]
-        assert len(wins) == 1 and wins[0]["events_before"] == 4
-        print(f"Team win at tick {wins[0]['tick']}, collection 5 and win 6")
+        assert len(wins) == 1
+        if args.sluice:
+            # Walking back across inner pads can cause further wet and dry edges.
+            assert native["event_cursor"] >= 8
+            assert native["state"]["sluice"]["first_wet"] == previous["state"]["sluice"]["first_wet"]
+        else:
+            assert native["event_cursor"] == 6 and wins[0]["events_before"] == 4
+        number = wins[0]["events_before"] + len(wins[0]["effects"])
+        print(f"Team win at tick {wins[0]['tick']}, collection {number - 1} and win {number}")
     return native
 
 
@@ -218,6 +274,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, default=HERE.parent / "target/debug/blockloom-runtime")
     parser.add_argument("--confirmed", action="store_true")
+    parser.add_argument("--sluice", action="store_true",
+                        help="hold the finite pump open across a save and verify the return")
     parser.add_argument("--reconnect", action="store_true",
                         help="also replace a standalone client and suspend its partner")
     parser.add_argument("--screenshots", type=Path, help="save both views to a new directory")

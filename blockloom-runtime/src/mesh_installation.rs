@@ -1,6 +1,8 @@
 //! Fixed-step collider receipts for versioned plugin meshes.
 
-use crate::plugin_meshes::{MemberAuthority, PluginMemberTag, PluginMeshes};
+use crate::plugin_meshes::{
+    ColliderOwner, MaterialLoad, MemberAuthority, PluginMemberTag, PluginMeshes,
+};
 use bevy::prelude::*;
 use bevy_rapier3d::{prelude as rp, rapier::geometry::ColliderHandle};
 use serde_json::{Value, json};
@@ -18,10 +20,13 @@ struct Installed {
 #[derive(Default)]
 struct Receipts {
     epoch: u64,
+    session: [u8; 16],
     tick: u64,
     pending: BTreeMap<Key, bool>,
     installed: BTreeMap<Key, Installed>,
     moving: BTreeMap<Key, Option<([f32; 3], [f32; 4])>>,
+    loads: BTreeMap<Key, (u64, f32)>,
+    ordinary_frame: bool,
 }
 
 thread_local! {
@@ -29,13 +34,33 @@ thread_local! {
 }
 
 pub(crate) fn begin() {
+    crate::plugin_services::publish_mesh_poses(default());
+    crate::plugin_services::publish_mesh_joints(default());
     crate::plugin_meshes::handoff::probe::begin();
     RECEIPTS.with_borrow_mut(|r| {
         *r = Receipts {
             epoch: r.epoch.wrapping_add(1).max(1),
+            session: blockloom_core::matter::installation_id(),
             ..default()
         };
     });
+}
+
+pub(crate) fn linked(room: &blockloom_core::tilemap::RoomSpec) -> bool {
+    !room.doorway_3d.to.is_empty() || room.doorway_3d.continuous.is_some()
+}
+
+/// Before the first solve, a saved tank must already know if this scene admits it.
+#[cfg(feature = "plugins")]
+pub(crate) fn begin_scene(project: &blockloom_core::project::Project) {
+    begin();
+    let scene = project.active_scene();
+    let ordinary = scene.world.mode.is_3d()
+        && !scene
+            .actors
+            .iter()
+            .any(|actor| actor.components.room().is_some_and(linked));
+    RECEIPTS.with_borrow_mut(|r| r.ordinary_frame = ordinary);
 }
 
 pub(crate) fn counts() -> Value {
@@ -71,7 +96,17 @@ pub(crate) fn group<'a, T>(
 pub(crate) fn query(plugin: &str, input: &Value) -> Result<Value, String> {
     RECEIPTS.with_borrow(|r| {
         if input["group"].is_null() {
-            return Ok(json!({"epoch":r.epoch,"tick":r.tick}));
+            let mut answer = json!({"epoch":r.epoch,"tick":r.tick});
+            if input["material"] == true
+                && cfg!(not(any(target_arch = "wasm32", target_os = "android")))
+            {
+                answer["mesh_mass"] = json!(1);
+                answer["mesh_before_solve"] = json!(1);
+                answer["ordinary_frame"] = json!(r.ordinary_frame);
+                answer["session"] = json!(r.session);
+                answer["pending"] = json!(r.pending.keys().any(|(p, _)| p == plugin));
+            }
+            return Ok(answer);
         }
         let name = input["group"]
             .as_str()
@@ -117,6 +152,13 @@ pub(crate) fn query(plugin: &str, input: &Value) -> Result<Value, String> {
                 if let Some((position, rotation)) = pose {
                     answer["position"] = json!(position);
                     answer["rotation"] = json!(rotation);
+                    if input["material"] == true {
+                        let key = (plugin.to_owned(), name.to_owned());
+                        answer["material_revision"] = json!(r.loads.get(&key).map(|(rev, _)| rev));
+                        answer["collider_generation"] =
+                            json!(r.installed.get(&key).map(|m| m.tag.collider_generation));
+                        answer["ordinary_frame"] = json!(r.ordinary_frame);
+                    }
                 } else {
                     answer["ready"] = json!(false);
                 }
@@ -195,6 +237,83 @@ pub(crate) fn publish(
                 });
         }
     });
+}
+
+/// Read the solver's combined mass, not just what was submitted on the collider.
+pub(crate) fn publish_mass(
+    context: &rp::RapierContextColliders,
+    bodies: &rp::RapierRigidBodySet,
+    loads: &Query<(&ColliderOwner, &MaterialLoad, &rp::RapierRigidBodyHandle)>,
+    ordinary_frame: bool,
+) {
+    RECEIPTS.with_borrow_mut(|r| {
+        // A linked frame invalidates this epoch even if the connection later disappears.
+        r.ordinary_frame &= ordinary_frame;
+        r.loads.clear();
+        for (owner, load, handle) in loads {
+            let Some(member) = r.installed.get(&owner.0) else {
+                continue;
+            };
+            let Some(body) = bodies.bodies.get(handle.0) else {
+                continue;
+            };
+            let requested = &load.0;
+            if !body.is_dynamic()
+                || !body.is_enabled()
+                || member.tag.incarnation != requested.incarnation
+                || member.tag.shape_revision != requested.shape_revision
+                || context
+                    .colliders
+                    .get(member.handle)
+                    .and_then(|c| c.parent())
+                    != Some(handle.0)
+            {
+                continue;
+            }
+            let props = &body.mass_properties().local_mprops;
+            let i = props.reconstruct_inertia_matrix();
+            let actual = [
+                i.x_axis.x, i.y_axis.y, i.z_axis.z, i.y_axis.x, i.z_axis.x, i.z_axis.y,
+            ];
+            let scale = requested
+                .inertia
+                .iter()
+                .fold(0.0_f32, |v, x| v.max(x.abs()));
+            if props.inv_mass == requested.mass.recip()
+                && props.local_com.distance(requested.center.into()) <= 1e-5
+                && actual
+                    .into_iter()
+                    .zip(requested.inertia)
+                    .all(|(a, b)| (a - b).abs() <= scale * 1e-4)
+            {
+                r.loads.insert(
+                    owner.0.clone(),
+                    (requested.material_revision, props.inv_mass),
+                );
+            }
+        }
+    });
+}
+
+/// Kilograms recovered from the solver at one installed material revision.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn installed_mass(
+    plugin: &str,
+    mass: &blockloom_plugin_api::mesh::MeshMass,
+    revision: u64,
+) -> Option<(u64, f64)> {
+    RECEIPTS.with_borrow(|r| {
+        let key = (plugin.to_owned(), mass.name.clone());
+        let tag = &r.installed.get(&key)?.tag;
+        let &(rev, inv) = r.loads.get(&key)?;
+        (rev == revision
+            && !r.pending.contains_key(&key)
+            && tag.incarnation == mass.incarnation
+            && tag.shape_revision == mass.shape_revision
+            && inv.is_finite()
+            && inv > 0.)
+            .then(|| (tag.collider_generation, f64::from(inv).recip()))
+    })
 }
 
 /// Only moving members with an installed collider have a fixed-step pose here.

@@ -63,6 +63,7 @@ fn layout(world: &World) -> Value {
             if let Some(fields) = view.as_object_mut() {
                 fields.remove("entities");
                 fields.remove("ticks");
+                fields.remove("tank");
             }
             view
         })
@@ -130,7 +131,7 @@ impl Layout {
         if !ids.valid(NextIds::minimum(&assemblies, &joints, &fragments))
             || assemblies
                 .values()
-                .any(|b| !b.entities.is_empty() || !b.ticks.is_empty())
+                .any(|b| !b.entities.is_empty() || !b.ticks.is_empty() || b.tank.is_some())
         {
             return Err(invalid());
         }

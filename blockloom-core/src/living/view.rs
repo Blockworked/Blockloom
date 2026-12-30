@@ -176,6 +176,16 @@ pub struct Report {
     pub overview: Overview,
     pub region: Option<RegionView>,
     pub person: Option<PersonView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materials: Option<MaterialReport>,
+}
+
+/// Bounded, read-only inspection. Actors and clients never own these quantities.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaterialReport {
+    pub tick: u64,
+    pub rows: Vec<(String, String)>,
+    pub trouble: String,
 }
 
 /// People and trips listed before the rest is left to the search.
@@ -519,9 +529,121 @@ impl World {
         };
         Report {
             overview,
+            materials: self.material_report(),
             region: region.map(|at| region_view(&w, at, next)),
             person: person.map(|who| person_view(&w, who)),
         }
+    }
+
+    fn material_report(&self) -> Option<MaterialReport> {
+        const SHOW: usize = 24;
+        let field = self.materials()?;
+        let spec = self.spec().materials.as_ref()?;
+        let mut rows = Vec::new();
+        if let Some((i, cell)) = spec.carried() {
+            let drops = field.inventories()[i].water;
+            let grams = drops * spec.grams_per_drop;
+            rows.push((
+                "Carried water".into(),
+                format!("{} / {drops} drops / {grams} g", cell.id),
+            ));
+            if let Some(p) = self.pending_cargo() {
+                rows.push((
+                    "Waiting for body".into(),
+                    format!("{} to {} drops at tick {}", p.before, p.after, p.tick),
+                ));
+            }
+        }
+        rows.push((
+            "Owner".into(),
+            format!(
+                "{} / schema {} / topology {}",
+                spec.region, spec.version, field.topology
+            ),
+        ));
+        let water: u64 = field
+            .inventories()
+            .iter()
+            .map(|cell| u64::from(cell.water))
+            .sum();
+        let energy: u128 = field
+            .inventories()
+            .iter()
+            .map(|cell| u128::from(cell.heat))
+            .sum();
+        rows.push((
+            "Water".into(),
+            format!("{water} tokens in {} stores", spec.cells.len()),
+        ));
+        rows.push((
+            "Heat".into(),
+            format!(
+                "{energy} tokens, {} added, {} removed",
+                field.supplied, field.removed
+            ),
+        ));
+        rows.push((
+            "Work".into(),
+            format!(
+                "{} ticks pending, {} changes this tick",
+                self.behind(),
+                field.transitions().len()
+            ),
+        ));
+        for (i, site) in spec.sites.iter().enumerate() {
+            let moved = field.site_mask() & (1 << i) != 0;
+            let (position, palette, gate) = if moved {
+                (site.to, site.after, "permits")
+            } else {
+                (site.from, site.before, "blocks")
+            };
+            rows.push((
+                format!("@{} site", site.cell),
+                format!("{position:?} / ID {palette} / {gate} {}", site.valve),
+            ));
+        }
+        for (cell, inventory) in spec.cells.iter().zip(field.inventories()).take(SHOW) {
+            let mut values = format!(
+                "{}/{} water, {} heat",
+                inventory.water, cell.capacity, inventory.heat
+            );
+            for property in ["wet", "hot", "failed"] {
+                if self.material_value(&cell.id, property) == Ok(1) {
+                    values.push_str(", ");
+                    values.push_str(property);
+                }
+            }
+            if let Some(tick) = inventory.first_wet {
+                values.push_str(&format!(", first wet at {tick}"));
+            }
+            rows.push((format!("@{}", cell.id), values));
+        }
+        if spec.cells.len() > SHOW {
+            rows.push((
+                "Other stores".into(),
+                format!(
+                    "{} more. Read each with a field block.",
+                    spec.cells.len() - SHOW
+                ),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (region, key) in spec.controls() {
+            if !seen.insert(key) {
+                continue;
+            }
+            if seen.len() > SHOW {
+                rows.push(("Other controls".into(), "See the region fields".into()));
+                break;
+            }
+            let value = self.rules().controls.read(&self.s.regions, region, key)?;
+            rows.push((format!("{region} / {key}"), value.to_string()));
+        }
+        Some(MaterialReport {
+            tick: field.tick,
+            rows,
+            trouble: self.material_trouble().to_string(),
+        })
     }
 
     fn rule_lines(&self, region: u32) -> Vec<RuleLine> {

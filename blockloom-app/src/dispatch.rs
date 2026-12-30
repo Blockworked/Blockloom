@@ -231,11 +231,19 @@ impl Backend {
                     arg(&args, "simulation")?,
                 )?)
             }
-            "set_living_world" => to_json(commands::set_living_world(
-                state,
-                app,
-                arg(&args, "world")?,
-            )?),
+            "set_living_world" => {
+                let expected = if args.get("expected").is_some() || args.get("path").is_some() {
+                    Some((arg(&args, "path")?, arg(&args, "expected")?))
+                } else {
+                    None
+                };
+                to_json(commands::set_living_world(
+                    state,
+                    app,
+                    arg(&args, "world")?,
+                    expected,
+                )?)
+            }
             "watch_living_world" => to_json(commands::watch_living_world(
                 state,
                 app,

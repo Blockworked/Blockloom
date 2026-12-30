@@ -157,6 +157,100 @@ and `display.status` together, or use the
 [published surface picker](voxel-picks.md#require-a-published-surface).
 The tile's top-level `ready` remains the collision check at that cell.
 
+## Material reactions
+
+A native desktop host can change a supported cube in place or move it by
+one horizontal cell when its material changes. This uses VOXEL's terrain
+owner and the same transfer path as a deck. Leave the finite water and
+heat in the calling field. A changed palette ID carries neither water
+nor heat. Existing water levels, eighth-cell pockets, tick queues and
+actor moisture retain their own units.
+
+### Creator blocks
+
+[Material Lock](../plugins/voxel/samples/material-lock/README.md) builds a
+playable gate and a test that sweeps Walker through the opened passage.
+
+Under **Voxels**, use **probe** and **voxel change status** as reporters,
+and **apply voxel change** as a statement. Store the probe in a text
+variable. It preserves the exact tick and tile revision integers. Use
+`here` to change the material in place or `+x`, `-x`, `+z` or `-z` to move
+one cell at the same height.
+
+For a project with a living-world material cell called `bank`, a dirt
+cube at `(-1, 1, 4)` and support under both sites, use this block sequence.
+
+```text
+WHEN STARTED
+wait until (wet of @bank) = 1
+set receipt to (probe dirt at -1 1 4 as grass +x)
+if (voxel change status receipt) = ready
+    apply voxel change receipt
+    wait 0.1 seconds
+    set outcome to (voxel change status receipt)
+```
+
+The probe and statement belong in the same script step. While the status
+is `not_ready` after applying, yield and check the same receipt again.
+Use the new support only at `installed`. On `stale` or `unloaded`, check
+the current terrain and probe again. A refusal such as `occupied` leaves
+the site intact. A block reacts to an accepted field reading. A refused
+reaction leaves that reading intact. After a reload, use **is dirt at
+-1 1 4 now grass +x** to check the installed sites again.
+
+### Native host
+
+1. Run the field on a trial copy for the accepted tick. Query
+   `material_probe` with signed cell coordinates and numeric palette IDs.
+   For example, `{"from":[-1,1,4],"to":[0,1,4],"before":2,"after":3}`
+   moves dirt one cell onto clear ground and changes it to grass. Use
+   the same coordinates twice for an in-place change.
+2. On `ready`, pass the entire returned `cut` to `material_transition` in
+   that fixed step. Use a host action inside the physics query scope.
+   On `accepted`, keep the trial field, deliver all effects and retain
+   `publication`. The grid has changed. Repeating a cut while its
+   publication is current returns `duplicate` with no effects. Never
+   apply the field twice.
+   A refused transition leaves the grid unchanged. Read `reason`, keep
+   the previous field and probe again before retrying.
+3. Poll `material_installed` with the entire publication. Wait through
+   `not_ready`. Only `installed` confirms the collider groups at the
+   reported fixed tick. Inspect `tile_status.display` separately for a
+   renderer upload. If the receipt becomes `stale`, reread the owner and
+   the current support before reacting again.
+
+The Rust entry points are `World::material_probe`, `material_transition`
+and `material_installed` with the types in `blockloom_voxel::material`.
+An engine plugin can call them from `WorldDriver::step` and return the
+submission's effects from `WorldDriver::effects`.
+The read set includes the installation session, run epoch, generation, grid revision, fixed
+tick and every affected tile's installed revision. Keep the integers
+lossless. Serialize reactions and consume each publication before the
+next change. The last receipt is transient. A VOXEL checkpoint preserves
+the resulting blocks and clears the receipt on restore. Use
+`material_present` to read the installed result again and a
+[shared save](architecture/materials.md#shared-saves) to capture both
+owners together. The terrain action alone offers no script undo or
+network replay.
+
+Use unshifted, solid cubic terrain in 3D with ordinary CPU meshing
+and no active reference-frame crossings. Both materials must be plain,
+fixed colliders of equal density. Load the two sites, their neighbors, the mesh halo
+and solid columns down to `anchor_y`, at a depth of 1 through 64 cells.
+Paint, shape overrides, embedded parts, fluid, inventories and scheduled
+work exclude a site. A move requires clear tops, an empty destination
+and an instantaneous check against live
+queryable solids inset by 0.0005 cell on each face. Treat the move as an
+authored change to static terrain. It models neither a falling body nor
+a continuous push.
+
+Run `cargo test --locked -p blockloom-runtime --lib voxel_tests::material`
+for the linked fixture. It checks the water path through the first 32
+accepted intervals, a walker falling after the seam changes, both Rapier
+colliders, the Bevy mesh colors and independent actor moisture. It saves
+a common record to a scratch disk store, reopens the project in a new app
+and pumps the bank below its wet threshold.
+
 ## React to local terrain changes
 
 Use **when voxel regions change** for changes to loaded terrain, including

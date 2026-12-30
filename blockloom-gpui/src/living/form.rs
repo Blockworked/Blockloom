@@ -16,6 +16,12 @@ pub(super) enum Group {
     People,
     Crowds,
     Rules,
+    Materials,
+    Cells,
+    Links,
+    Bindings,
+    Terrain,
+    Sites,
 }
 
 impl Group {
@@ -29,6 +35,40 @@ impl Group {
         Group::Crowds,
     ];
 
+    pub const MATERIAL_LISTS: [Group; 5] = [
+        Group::Cells,
+        Group::Links,
+        Group::Bindings,
+        Group::Terrain,
+        Group::Sites,
+    ];
+
+    pub fn single(self) -> bool {
+        matches!(self, Group::World | Group::Materials)
+    }
+
+    pub fn material(self) -> bool {
+        self == Group::Materials || Self::MATERIAL_LISTS.contains(&self)
+    }
+
+    pub fn items(self, spec: &Value) -> &Value {
+        match self {
+            Group::World => spec,
+            Group::Materials => &spec["materials"],
+            group if group.material() => &spec["materials"][self.key()],
+            _ => &spec[self.key()],
+        }
+    }
+
+    pub fn items_mut(self, spec: &mut Value) -> &mut Value {
+        match self {
+            Group::World => spec,
+            Group::Materials => &mut spec["materials"],
+            group if group.material() => &mut spec["materials"][self.key()],
+            _ => &mut spec[self.key()],
+        }
+    }
+
     /// Its place in the document.
     pub fn key(self) -> &'static str {
         match self {
@@ -40,6 +80,12 @@ impl Group {
             Group::People => "entities",
             Group::Crowds => "crowds",
             Group::Rules => "rules",
+            Group::Materials => "materials",
+            Group::Cells => "cells",
+            Group::Links => "links",
+            Group::Bindings => "bindings",
+            Group::Terrain => "terrain_supports",
+            Group::Sites => "sites",
         }
     }
 
@@ -53,6 +99,12 @@ impl Group {
             Group::People => "People",
             Group::Crowds => "Crowds",
             Group::Rules => "Rules",
+            Group::Materials => "Finite materials",
+            Group::Cells => "Storage cells",
+            Group::Links => "Connections",
+            Group::Bindings => "Actor bindings",
+            Group::Terrain => "Terrain supports",
+            Group::Sites => "Terrain sites",
         }
     }
 
@@ -67,6 +119,12 @@ impl Group {
             Group::People => "Person",
             Group::Crowds => "Crowd",
             Group::Rules => "Rule",
+            Group::Materials => "Finite materials",
+            Group::Cells => "Storage cell",
+            Group::Links => "Connection",
+            Group::Bindings => "Actor binding",
+            Group::Terrain => "Terrain support",
+            Group::Sites => "Terrain site",
         }
     }
 
@@ -80,6 +138,24 @@ impl Group {
             Group::People => "Anybody or anything with a name of its own.",
             Group::Crowds => "Nearby actors that stand for a count and have no names.",
             Group::Rules => "Its steps all happen or none do.",
+            Group::Materials => {
+                "Water and heat use whole game units. Only the host runs this field. Actor moisture and VOXEL water levels stay separate."
+            }
+            Group::Cells => {
+                "A cell holds finite water in a vessel or in pores. Water adds to the load. Wetting halves the strength. Zero disables a wet threshold or strength test. Choose Ground or a supporting cell."
+            }
+            Group::Links => {
+                "Water follows fill levels or pumps one way. Set fractions in thousandths. A valve must be positive. A watched cell must match at the start of the tick. Earlier connections have priority."
+            }
+            Group::Terrain => {
+                "Choose a top-level 3D terrain with collision on. It supplies its own collider in headless play. Keep it free of manual colliders, rigid bodies, controllers and bindings."
+            }
+            Group::Sites => {
+                "Bind a store to a supported cube in the shared save plugin. The valve can open only in the second position. Use palette IDs and whole X, Y, Z cell coordinates."
+            }
+            Group::Bindings => {
+                "Choose a 3D decoration or kinematic body. Travel is the offset at full value, in whole millimetres along X, Y and Z."
+            }
         }
     }
 
@@ -94,6 +170,12 @@ impl Group {
             Group::People => "entity",
             Group::Crowds => "crowd",
             Group::Rules => "rule",
+            Group::Materials => "materials",
+            Group::Cells => "cell",
+            Group::Links => "link",
+            Group::Bindings => "binding",
+            Group::Terrain => "terrain",
+            Group::Sites => "site",
         }
     }
 }
@@ -113,6 +195,11 @@ pub(super) enum Kind {
     Of(Group),
     /// The name of an actor in the project.
     Actor,
+    ActorId,
+    Endpoint,
+    Substeps,
+    Millimetres,
+    GridPoint,
     /// The id of a scene.
     Scene,
     /// `farmland, coast`
@@ -139,7 +226,12 @@ pub(super) struct Slot {
     pub empty: &'static str,
 }
 
-const fn slot(path: &'static str, label: &'static str, kind: Kind, empty: &'static str) -> Slot {
+pub(super) const fn slot(
+    path: &'static str,
+    label: &'static str,
+    kind: Kind,
+    empty: &'static str,
+) -> Slot {
     Slot {
         path,
         label,
@@ -388,6 +480,14 @@ pub(super) fn step(does: &str) -> &'static [Slot] {
 pub(super) fn slots(group: Group, item: &Value) -> Vec<Slot> {
     let list: &[Slot] = match group {
         Group::World => WORLD,
+        Group::Materials
+        | Group::Cells
+        | Group::Links
+        | Group::Bindings
+        | Group::Terrain
+        | Group::Sites => {
+            return super::materials::slots(group, item);
+        }
         Group::Resources => &[ID, NAME],
         Group::Kinds => &[ID, NAME, slot("actor", "Appears as", Kind::Actor, "")],
         Group::Regions => &[
@@ -478,7 +578,11 @@ fn plain(value: &Value) -> String {
 
 /// A field as text. A toggle reads `true` or `false`.
 pub(super) fn text(item: &Value, slot: &Slot) -> String {
-    let value = at(item, slot.path);
+    let value = if slot.path.is_empty() {
+        item
+    } else {
+        at(item, slot.path)
+    };
     let pairs = |value: &Value| {
         let map = value.as_object().into_iter().flatten();
         map.map(|(key, value)| format!("{key} {}", plain(value)))
@@ -486,6 +590,7 @@ pub(super) fn text(item: &Value, slot: &Slot) -> String {
             .join(", ")
     };
     match slot.kind {
+        Kind::Substeps if value.is_null() => "1".into(),
         Kind::Toggle => (value == true).to_string(),
         Kind::ToggleOn => (value != false).to_string(),
         Kind::Choice(options) => match value {
@@ -497,7 +602,7 @@ pub(super) fn text(item: &Value, slot: &Slot) -> String {
             list.map(plain).collect::<Vec<_>>().join(", ")
         }
         Kind::Amounts | Kind::Fields => pairs(value),
-        Kind::Point => point(value),
+        Kind::Point | Kind::Millimetres | Kind::GridPoint => point(value),
         Kind::Points => {
             let list = value.as_array().into_iter().flatten();
             list.map(point).collect::<Vec<_>>().join("; ")
@@ -558,11 +663,34 @@ fn pair<'a>(label: &str, part: &'a str, like: &str) -> Result<(&'a str, &'a str)
 pub(super) fn write(item: &mut Value, slot: &Slot, raw: &str) -> Result<(), String> {
     let raw = raw.trim();
     let label = slot.label;
+    if slot.path.is_empty() {
+        *item = json!(raw);
+        return Ok(());
+    }
     let value = match slot.kind {
         Kind::Toggle | Kind::ToggleOn => json!(raw == "true"),
         Kind::Choice(_) if raw == "true" || raw == "false" => json!(raw == "true"),
         _ if raw.is_empty() => Value::Null,
-        Kind::Number => whole(label, raw)?,
+        Kind::Number | Kind::Endpoint | Kind::Substeps => whole(label, raw)?,
+        Kind::Millimetres | Kind::GridPoint => {
+            let parsed = raw
+                .split(',')
+                .map(|n| n.trim().parse::<i32>())
+                .collect::<Result<Vec<_>, _>>();
+            match parsed {
+                Ok(v) if v.len() == 3 => json!(v),
+                _ if matches!(slot.kind, Kind::GridPoint) => {
+                    return Err(format!(
+                        "{label} needs three whole numbers: enter X, Y, Z in cells"
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "{label} needs three whole numbers: enter X, Y, Z in mm"
+                    ));
+                }
+            }
+        }
         Kind::Decimal => raw
             .parse::<f32>()
             .ok()
@@ -607,7 +735,9 @@ pub(super) fn write(item: &mut Value, slot: &Slot, raw: &str) -> Result<(), Stri
         Kind::Json => {
             serde_json::from_str(raw).map_err(|why| format!("{label} aren't JSON: {why}"))?
         }
-        Kind::Text | Kind::Choice(_) | Kind::Of(_) | Kind::Actor | Kind::Scene => json!(raw),
+        Kind::Text | Kind::Choice(_) | Kind::Of(_) | Kind::Actor | Kind::ActorId | Kind::Scene => {
+            json!(raw)
+        }
     };
     // Another trigger has other fields.
     if slot.path == "trigger.on" {
@@ -627,7 +757,7 @@ pub(super) fn write(item: &mut Value, slot: &Slot, raw: &str) -> Result<(), Stri
     if value.is_null()
         && matches!(
             slot.kind,
-            Kind::Text | Kind::Of(_) | Kind::Actor | Kind::Scene
+            Kind::Text | Kind::Of(_) | Kind::Actor | Kind::ActorId | Kind::Scene
         )
         && map.get(key).is_some()
         && REQUIRED.contains(&key)
@@ -693,7 +823,7 @@ fn first(spec: &Value, group: Group, at: usize) -> String {
     } else {
         "id"
     };
-    plain(&spec[group.key()][at][key])
+    plain(&group.items(spec)[at][key])
 }
 
 /// A new thing for a list, ready to run where that is possible.
@@ -715,7 +845,15 @@ pub(super) fn new_item(spec: &Value, group: Group) -> Value {
         .find(|id| !taken.contains(id))
         .unwrap_or_default();
     match group {
-        Group::World => Value::Null,
+        Group::World | Group::Materials => Value::Null,
+        Group::Cells => json!({"id":id, "capacity":1000}),
+        Group::Terrain => json!(""),
+        Group::Sites => json!({"cell":first(spec,Group::Cells,0),"valve":"",
+            "from":[0,1,0],"to":[1,1,0],"before":1,"after":1}),
+        Group::Links => json!({"from":0,"to":1,"rate":10,"diffuse":125}),
+        Group::Bindings => {
+            json!({"cell": first(spec, Group::Cells, 0), "property":"water", "full":1000, "travel_mm":[0,1000,0]})
+        }
         Group::Resources | Group::Kinds => json!({"id": id}),
         Group::Regions => {
             json!({"id": id, "center": [0.0, 0.0, 0.0], "radius": 0.0, "spread": 5.0})
@@ -738,7 +876,7 @@ pub(super) fn new_item(spec: &Value, group: Group) -> Value {
 }
 
 pub(super) fn ids(spec: &Value, group: Group) -> Vec<String> {
-    let list = spec[group.key()].as_array().map_or(0, Vec::len);
+    let list = group.items(spec).as_array().map_or(0, Vec::len);
     (0..list).map(|at| first(spec, group, at)).collect()
 }
 

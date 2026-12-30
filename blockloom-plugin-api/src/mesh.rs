@@ -549,6 +549,62 @@ pub struct MeshBody {
     pub kinematic: bool,
 }
 
+/// A material transfer on one dynamic member. Zero after_tick binds a new body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshMass {
+    pub version: u8,
+    pub name: String,
+    pub incarnation: u64,
+    pub shape_revision: u64,
+    pub material_revision: u64,
+    pub after_tick: u64,
+    pub mass: f32,
+    pub center: [f32; 3],
+    /// Symmetric inertia at the centre, in local kg m², xx yy zz xy xz yz.
+    pub inertia: [f32; 6],
+    /// World centre velocity in m/s and world spin in rad/s.
+    pub velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+}
+
+impl MeshMass {
+    pub fn check(&self) -> Result<(), String> {
+        let valid_id = |id: u64| (1..(1_u64 << 53)).contains(&id);
+        if self.version != 1
+            || self.name.is_empty()
+            || self.name.len() > 256
+            || !valid_id(self.incarnation)
+            || !valid_id(self.shape_revision)
+            || !valid_id(self.material_revision)
+            || !(0.001..=1e9).contains(&self.mass)
+            || self
+                .center
+                .iter()
+                .chain(&self.velocity)
+                .chain(&self.angular_velocity)
+                .any(|x| !x.is_finite() || x.abs() > 1e5)
+            || self
+                .inertia
+                .iter()
+                .any(|x| !x.is_finite() || x.abs() > 1e14)
+        {
+            return Err(
+                "Invalid mesh mass: supply bounded version 1 moments and member revisions".into(),
+            );
+        }
+        // A volume has positive second moments. This also checks the triangle inequalities.
+        let [xx, yy, zz, xy, xz, yz] = self.inertia.map(f64::from);
+        let trace = (xx + yy + zz) * 0.5;
+        let [a, b, c] = [xx, yy, zz].map(|v| trace - v - trace * 1e-6);
+        let d = a * b * c - a * yz * yz - b * xz * xz - c * xy * xy - 2. * xy * xz * yz;
+        if trace < 1e-7 || a <= 0. || a * b <= xy * xy || d <= 0. {
+            return Err("Nonphysical mesh inertia: use a nonsingular volume tensor at the local mass centre".into());
+        }
+        Ok(())
+    }
+}
+
 /// Where a plugin moves one of its kinematic meshes this tick. The velocities
 /// are what riders and checkpoints read; the world moves the mesh by the pose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -379,6 +379,8 @@ impl Plan {
 
 #[derive(Default)]
 pub(super) struct History {
+    /// The last accepted terrain publication lives only for this generation.
+    pub material: Option<Box<crate::material::TerrainPublication>>,
     serial: u64,
     undo: VecDeque<Plan>,
     redo: Vec<Plan>,

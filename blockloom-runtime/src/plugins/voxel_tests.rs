@@ -22,11 +22,13 @@ const ID: &str = "com.blockworked.voxel";
     not(target_os = "android")
 ))]
 mod lan;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod material;
 mod navigation;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod packed;
 
-fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity) {
+fn walk_project(position: [f32; 3], settings: Value, rate: f32) -> (Project, String) {
     let mut project = Project::starter("Signed dock", Mode::ThreeD);
     project.active_scene_mut().actors.clear();
     let id = project.add_actor(Actor::new(
@@ -61,6 +63,11 @@ fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity)
     motor.space = MoveSpace::World;
     scene.set_character_motor(&id, motor, &library).unwrap();
     project.set_plugin_resource(PluginRecord::new(ID, "world", 1, settings));
+    (project, id)
+}
+
+fn play(position: [f32; 3], settings: Value, rate: f32) -> (App, String, Entity) {
+    let (project, id) = walk_project(position, settings, rate);
     let mut app = linked_world(project);
     for _ in 0..90 {
         app.update();
@@ -74,26 +81,33 @@ fn linked_voxel() -> LoadoutPlugin {
         "../../../plugins/voxel/package/schemas/voxel.json"
     ))
     .unwrap();
-    let blocks = ["collision_ready", "voxel_stroke"]
-        .into_iter()
-        .map(|id| {
-            let mut block = schema["blocks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|b| b["type_id"] == id)
-                .unwrap()
-                .clone();
-            let command = schema["commands"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|c| c["name"] == block["command"])
-                .unwrap();
-            block["op"] = command["action"]["op"].clone();
-            serde_json::from_value(block).unwrap()
-        })
-        .collect();
+    let blocks = [
+        "collision_ready",
+        "voxel_stroke",
+        "set_voxel",
+        "voxel_material_probe",
+        "voxel_material_transition",
+        "voxel_material_installed",
+    ]
+    .into_iter()
+    .map(|id| {
+        let mut block = schema["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["type_id"] == id)
+            .unwrap()
+            .clone();
+        let command = schema["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == block["command"])
+            .unwrap();
+        block["op"] = command["action"]["op"].clone();
+        serde_json::from_value(block).unwrap()
+    })
+    .collect();
     crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
     LoadoutPlugin {
         id: ID.into(),

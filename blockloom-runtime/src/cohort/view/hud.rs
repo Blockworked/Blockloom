@@ -165,7 +165,19 @@ pub(super) fn update(
             Label::Status
                 if game.arena.has_pads() && game.seat.is_some() && s.intermission == 0 =>
             {
-                if !game.arena.open(s) {
+                if let Some(pair) = s.sluice {
+                    let [source, tank] = pair.water();
+                    let hint = if game.arena.open(s) {
+                        "Gates open. Cross now."
+                    } else {
+                        "Hold a green pad to pump."
+                    };
+                    format!(
+                        "{hint}   Water {tank}/{}   Opens at {}",
+                        source + tank,
+                        game.arena.sluice_ticks
+                    )
+                } else if !game.arena.open(s) {
                     "Stand on a green pad to open the striped gates.".into()
                 } else if game.seat.is_some_and(|i| {
                     let cell = s.position[i];

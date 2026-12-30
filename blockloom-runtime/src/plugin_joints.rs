@@ -1445,6 +1445,7 @@ mod tests {
 
 #[cfg(all(test, feature = "plugins"))]
 mod voxel_integration_tests {
+    mod material;
     mod portal;
     mod split;
     mod stepper;
@@ -1493,6 +1494,13 @@ mod voxel_integration_tests {
     /// A VOXEL world with an optional project player actor dressed by the
     /// normal physics install, so the character controller and motor run.
     fn voxel_app_with_rider(rider: Option<[f32; 3]>) -> (App, Option<String>) {
+        voxel_app_with_store(rider, None)
+    }
+
+    fn voxel_app_with_store(
+        rider: Option<[f32; 3]>,
+        store: Option<&std::path::Path>,
+    ) -> (App, Option<String>) {
         let mut project = Project::starter("voxel lift", Mode::ThreeD);
         project.active_scene_mut().actors.clear();
         project.plugin_resources.push(PluginRecord::new(
@@ -1504,6 +1512,7 @@ mod voxel_integration_tests {
                 "size":[32,16,32],
                 "min_cell":[0,0,0],
                 "seed":73491,
+                "persistent":store.is_some(),
                 "voxel_size":1.0,
                 "origin":[0.0,0.0,0.0],
                 "solid":true,
@@ -1559,8 +1568,13 @@ mod voxel_integration_tests {
             );
         }
         app.world_mut().flush();
-        let services = HostServices::new(env!("CARGO_PKG_VERSION"))
+        let mut services = HostServices::new(env!("CARGO_PKG_VERSION"))
             .with_provider(Arc::new(crate::plugin_services::WorldQueries));
+        if let Some(dir) = store {
+            services = services.with_save_store(Arc::new(
+                blockloom_plugin_host::storage::DiskStore::new(dir, false),
+            ));
+        }
         let module = unsafe {
             NativeModule::from_entry(
                 blockloom_voxel::blockloom_plugin_entry_v1,

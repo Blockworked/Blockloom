@@ -9,6 +9,7 @@
 
 mod kept;
 mod near;
+mod shared;
 #[cfg(test)]
 mod tests;
 pub(crate) mod watch;
@@ -80,6 +81,13 @@ impl Key {
             serial: engine.save_serial,
         }
     }
+
+    fn matches(&self, engine: &Engine) -> bool {
+        self.serial == engine.save_serial
+            && self.slot == engine.save_slot
+            && self.branch == engine.save_branch
+            && self.project == engine.project.id
+    }
 }
 
 /// The run's living world, if the project has one.
@@ -96,6 +104,7 @@ pub struct Living {
 
 struct Open {
     world: Arc<Mutex<LivingWorld>>,
+    shared: Option<shared::Save>,
     kept: Kept,
     saves: SavePolicy,
     /// Time that passed and isn't a whole tick yet, in millionths of a
@@ -143,6 +152,7 @@ pub(crate) fn register_simulation(app: &mut App) {
     app.init_resource::<Living>()
         .init_resource::<watch::LivingReport>()
         .init_resource::<LivingProviders>()
+        .add_systems(FixedLast, shared::finish.run_if(is_authority))
         .add_systems(
             FixedUpdate,
             (
@@ -156,7 +166,15 @@ pub(crate) fn register_simulation(app: &mut App) {
 }
 
 impl Living {
-    #[cfg(test)]
+    fn current(&self, engine: &Engine) -> bool {
+        self.key.as_ref().is_some_and(|key| key.matches(engine))
+    }
+
+    /// A block can change slots after the world opened for this step.
+    pub(crate) fn world_for(&self, engine: &Engine) -> Option<&Arc<Mutex<LivingWorld>>> {
+        self.world().filter(|_| self.current(engine))
+    }
+
     pub(crate) fn world(&self) -> Option<&Arc<Mutex<LivingWorld>>> {
         self.open.as_ref().map(|open| &open.world)
     }
@@ -189,7 +207,7 @@ impl Living {
         sense::update(|sense| *sense = Default::default());
     }
 
-    fn start(&mut self, engine: &Engine, providers: &Providers, fresh: bool) {
+    fn start(&mut self, engine: &mut Engine, providers: &Providers, fresh: bool) {
         self.key = Some(Key::of(engine));
         match open(engine, providers, fresh) {
             Ok((open, repaired)) => {
@@ -201,6 +219,7 @@ impl Living {
                 sense::update(|sense| {
                     *sense = sense::LivingSense {
                         world: Some(open.world.clone()),
+                        saved_tick: open.shared.as_ref().and_then(|s| s.saved_tick),
                         ..Default::default()
                     }
                 });
@@ -208,6 +227,10 @@ impl Living {
             }
             Err(why) => {
                 report("", &why);
+                if shared::configured(engine) {
+                    engine.plugins.start_error = Some(why.clone());
+                    engine.running = false;
+                }
                 sense::update(|sense| {
                     *sense = sense::LivingSense {
                         trouble: why.clone(),
@@ -238,9 +261,10 @@ fn ticks_in(seconds: u64, tick_millis: u64) -> i64 {
 }
 
 /// Opens the save's living world, or begins one where there is none.
-fn open(engine: &Engine, providers: &Providers, fresh: bool) -> Result<(Open, String), String> {
+fn open(engine: &mut Engine, providers: &Providers, fresh: bool) -> Result<(Open, String), String> {
     let spec = &engine.project.living;
     let (mut kept, found) = Kept::open(engine, providers, fresh)?;
+    let reopening = found.is_some();
     let mut repaired = String::new();
     let mut world = match found {
         Some(opened) => {
@@ -256,6 +280,8 @@ fn open(engine: &Engine, providers: &Providers, fresh: bool) -> Result<(Open, St
             format!("The living world can't start: {}", list.join("; "))
         })?,
     };
+    world.check_materials(spec)?;
+    let participant = world.take_participant();
     if spec.changes == RuleChanges::Adopt {
         world.adopt(spec).map_err(|problems| {
             let list: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -276,18 +302,23 @@ fn open(engine: &Engine, providers: &Providers, fresh: bool) -> Result<(Open, St
     }
     let flat = engine.project.world.mode == blockloom_core::scene::Mode::TwoD;
     let near = Near::new(&world, flat);
-    let rate = engine.project.world.fixed_rate;
-    let rate = if rate.is_finite() { rate } else { 60.0 };
-    let rate = (f64::from(rate.clamp(1.0, 1000.0)) * 1000.0).round() as u64;
+    let rate =
+        blockloom_core::living::spec::Clock::fixed_millihertz(engine.project.world.fixed_rate);
+    let owed = participant.as_ref().map_or(0, |p| p.remainder);
+    if owed >= tick_millis * rate {
+        return Err("Invalid saved step fraction: restore a matching material checkpoint".into());
+    }
+    let shared = shared::begin(engine, &world, reopening, participant.as_deref())?;
     Ok((
         Open {
+            shared,
             // What it told before was told to somebody else.
             heard: world.state().noticed,
             marked: world.clock(),
             world: Arc::new(Mutex::new(world)),
             kept,
             saves,
-            owed: 0,
+            owed,
             tick: tick_millis * rate,
             rate,
             near,
@@ -330,20 +361,34 @@ impl Open {
     }
 
     /// Moves the clock and does what there is time for.
-    fn go(&mut self, passed: u64) {
+    fn go(
+        &mut self,
+        engine: &Engine,
+        passed: u64,
+        playing: bool,
+        profiler: Option<&mut crate::profile::Profiler>,
+    ) {
         let mut world = lock(&self.world);
         self.owed += passed;
         let ticks = self.owed / self.tick;
         self.owed %= self.tick;
         if ticks > 0 {
-            world.pass(ticks as i64);
+            world.pass_fixed(ticks as i64);
         }
         if world.settled() && ticks == 0 {
             return;
         }
         let budget = std::time::Duration::from_micros(world.limits().step_micros.into());
+        let before = world.tick();
         let start = Instant::now();
-        world.run(|done| done == 0 || start.elapsed() < budget);
+        let sites = match &self.shared {
+            Some(owner) if playing && world.behind() > 0 => owner.sites(engine, &world),
+            _ => Ok(None),
+        };
+        world.run_fixed_at_sites(playing, sites, |done| done == 0 || start.elapsed() < budget);
+        if let Some(profiler) = profiler {
+            profiler.living_step(&world, before, start.elapsed());
+        }
     }
 
     /// Tells the game one thing a step, so everything that hears it can ask
@@ -378,8 +423,11 @@ impl Open {
     /// and then.
     fn write(&mut self, passed: std::time::Duration) {
         if self.saves != SavePolicy::Always {
-            // Nobody will ever read it.
-            lock(&self.world).take_log();
+            let lines = lock(&self.world).take_log();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.kept.hold(lines);
+            #[cfg(target_arch = "wasm32")]
+            drop(lines);
             return;
         }
         self.since_mark += passed.as_secs_f64();
@@ -414,7 +462,11 @@ impl Open {
             };
             match verb.as_str() {
                 "living_save" => {
-                    self.copy();
+                    if let Some(shared) = &mut self.shared {
+                        shared.request();
+                    } else {
+                        self.copy();
+                    }
                     continue;
                 }
                 "living_restart" => {
@@ -430,19 +482,23 @@ impl Open {
                 sense::asked(&world, verb, actor, &args)
                     .map_or_else(Answer::Invalid, |command| world.ask(command))
             };
-            if let Answer::Invalid(why) = &answer {
-                report(actor, why);
-            }
-            let said = sense::said(&answer);
-            sense::update(|sense| {
-                if sense.answers.len() >= ANSWERS && !sense.answers.contains_key(actor) {
-                    sense.answers.clear();
-                }
-                sense.answers.insert(actor.clone(), said);
-            });
+            reply(actor, answer);
         }
         over
     }
+}
+
+fn reply(actor: &str, answer: Answer) {
+    if let Answer::Invalid(why) = &answer {
+        report(actor, why);
+    }
+    let said = sense::said(&answer);
+    sense::update(|sense| {
+        if sense.answers.len() >= ANSWERS && !sense.answers.contains_key(actor) {
+            sense.answers.clear();
+        }
+        sense.answers.insert(actor.to_owned(), said);
+    });
 }
 
 /// How the living world is doing, for a dedicated server's status line.
@@ -461,20 +517,29 @@ pub(crate) fn summary(world: &World) -> Option<serde_json::Value> {
 }
 
 /// Has the save's world open before the first block or script reads it.
-fn ready(providers: Res<LivingProviders>, mut living: ResMut<Living>, engine: NonSend<Engine>) {
+fn ready(
+    providers: Res<LivingProviders>,
+    mut living: ResMut<Living>,
+    mut engine: NonSendMut<Engine>,
+) {
     if !engine.running || !engine.project.living.enabled {
         if living.key.is_some() {
             living.close();
         }
-    } else if living.key.as_ref() != Some(&Key::of(&engine)) {
+    } else if !living.current(&engine) {
+        if living.key.is_some() && shared::configured(&engine) {
+            shared::slot_conflict(&mut living, &mut engine);
+            return;
+        }
         living.close();
-        living.start(&engine, &providers.0, false);
+        living.start(&mut engine, &providers.0, false);
     }
 }
 
 /// One fixed step of the living world.
 fn step(
     real: Res<Time<Real>>,
+    mut profiler: Option<ResMut<crate::profile::Profiler>>,
     machine: Option<Res<MachineClock>>,
     providers: Res<LivingProviders>,
     mut living: ResMut<Living>,
@@ -486,6 +551,34 @@ fn step(
     let now = machine.map_or_else(|| real.elapsed(), |clock| clock.0.elapsed());
     let paused = engine.paused;
     let mut over = std::mem::take(&mut engine.living_restart);
+    if engine.project.living.materials.is_some() && living.key.is_some() && !living.current(&engine)
+    {
+        if shared::configured(&engine) {
+            shared::slot_conflict(&mut living, &mut engine);
+            return;
+        }
+        // Reads already saw the old slot. This batch has no per-command slot.
+        if let Some(open) = &mut living.open {
+            open.near.leave(&mut engine, &mut effects);
+        }
+        living.close();
+        if engine.running && engine.project.living.enabled {
+            living.start(&mut engine, &providers.0, false);
+        }
+        let why = "Save slot changed during this step: ask the living world again next step";
+        if over {
+            report("", why);
+        }
+        for effect in &effects.0 {
+            if let Effect::Verb { actor, verb, .. } = effect
+                && (matches!(verb.as_str(), "living_save" | "living_restart")
+                    || sense::ASKS.contains(&verb.as_str()))
+            {
+                reply(actor, Answer::Invalid(why.into()));
+            }
+        }
+        return;
+    }
     if let Some(open) = &mut living.open {
         over |= open.ask(&effects);
         let since = open.since(now, wall());
@@ -494,7 +587,20 @@ fn step(
             TimePolicy::Play if paused => 0,
             TimePolicy::Play => 1_000_000,
         };
-        open.go(passed);
+        open.go(
+            &engine,
+            passed,
+            !paused && !engine.rebuild,
+            profiler.as_deref_mut(),
+        );
+        #[cfg(all(feature = "plugins", not(target_arch = "wasm32")))]
+        if !paused
+            && !engine.rebuild
+            && let Err(why) = shared::stage(open, &mut engine, profiler.as_deref_mut())
+        {
+            shared::abort(&mut engine, why);
+            return;
+        }
         open.write(since);
         if rebuilt.read().count() > 0 {
             open.near.forget();
@@ -508,17 +614,27 @@ fn step(
         }
     }
     if over {
+        if shared::configured(&engine) {
+            report(
+                "",
+                "Shared save needs both owners: stop Play and choose a new Shared save slot in Finite materials",
+            );
+            return;
+        }
         if let Some(open) = &mut living.open {
             open.near.leave(&mut engine, &mut effects);
         }
         // What is put aside is the world as it was to the last moment.
         living.close();
-        living.start(&engine, &providers.0, true);
+        living.start(&mut engine, &providers.0, true);
         return;
     }
     // A save that stops working is said once, and again when it works.
     if let Some(open) = &living.open {
-        let trouble = open.kept.trouble();
+        let mut trouble = open.kept.trouble();
+        if trouble.is_empty() && engine.project.living.materials.is_some() {
+            trouble.push_str(lock(&open.world).material_trouble());
+        }
         if trouble != living.trouble {
             if !trouble.is_empty() {
                 report("", &trouble);

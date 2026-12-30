@@ -284,6 +284,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 crate::holds::apply_hold_verbs.run_if(crate::is_3d),
                 crate::ragdoll::apply_ragdoll_verbs.run_if(crate::is_3d),
                 crate::ragdoll::follow_ragdolls.run_if(crate::is_3d),
+                crate::matter::project.run_if(is_authority),
             )
                 .chain()
                 .in_set(SimStep::Animation),
@@ -394,6 +395,14 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     );
     #[cfg(feature = "plugins")]
     {
+        // Mass, twist and any accompanying member replacements precede the next solve.
+        app.add_systems(
+            FixedUpdate,
+            crate::plugin_meshes::sync_material
+                .run_if(is_authority)
+                .before(crate::plugin_joints::apply_ops)
+                .in_set(SimStep::Joints),
+        );
         app.add_systems(
             FixedUpdate,
             crate::plugin_joints::apply_ops.in_set(SimStep::Joints),
@@ -455,6 +464,10 @@ pub(crate) fn headless(mut engine: Engine, mode: Mode, rebuild: bool) -> App {
     engine.rebuild = rebuild;
     world::begin_run(&mut engine, 0.0, 0.0);
     add_simulation(&mut app, mode, engine);
+    app.add_systems(
+        Update,
+        crate::terrain::mount_supports.after(world::rebuild_world),
+    );
     crate::performance::run_in_order(&mut app);
     app
 }
@@ -485,6 +498,10 @@ pub(crate) fn headless_server(
     )));
     app.init_resource::<crate::living::MachineClock>();
     add_simulation(&mut app, mode, engine);
+    app.add_systems(
+        Update,
+        crate::terrain::mount_supports.after(world::rebuild_world),
+    );
     // Dedicated and integrated hosts both own pause and interface state.
     app.add_systems(
         FixedUpdate,

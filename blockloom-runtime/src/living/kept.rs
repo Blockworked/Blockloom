@@ -16,17 +16,47 @@ pub(super) use web::Kept;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
+    use blockloom_core::living::spec::SavePolicy;
     use blockloom_core::living::store::{self, Keeper, Store};
     use std::path::PathBuf;
 
     /// Journal lines after which a whole new copy is due.
     const LINES: u64 = 4000;
+    /// Count the encoded size too, since a single command can carry a long script.
+    const REPAIR_BYTES: usize = 2 * 1024 * 1024;
 
     pub(crate) struct Kept(Option<Folder>);
 
     struct Folder {
         dir: PathBuf,
         keeper: Keeper,
+        repair: Option<Repair>,
+    }
+
+    /// Between explicit saves nothing may be added to the last journal on disk.
+    #[derive(Default)]
+    struct Repair {
+        lines: Vec<Logged>,
+        bytes: usize,
+        independent: bool,
+    }
+
+    impl Repair {
+        fn hold(&mut self, more: Vec<Logged>) {
+            if self.independent || more.is_empty() {
+                return;
+            }
+            if self.lines.len().saturating_add(more.len()) <= LINES as usize
+                && let Ok(batch) = serde_json::to_vec(&more)
+                && batch.len() <= REPAIR_BYTES - self.bytes
+            {
+                self.bytes += batch.len();
+                self.lines.extend(more);
+            } else {
+                self.independent = true;
+                self.lines = Vec::new();
+            }
+        }
     }
 
     impl Kept {
@@ -48,7 +78,50 @@ mod native {
             }
             .map_err(|e| e.to_string())?;
             let keeper = Keeper::new(store).map_err(|e| e.to_string())?;
-            Ok((Self(Some(Folder { dir, keeper })), opened))
+            let spec = &engine.project.living;
+            let repair = (spec.saves == SavePolicy::Asked
+                && spec
+                    .materials
+                    .as_ref()
+                    .is_some_and(|f| f.checkpoint_plugin.is_empty()))
+            .then(|| Repair {
+                independent: opened.is_none(),
+                ..Default::default()
+            });
+            Ok((
+                Self(Some(Folder {
+                    dir,
+                    keeper,
+                    repair,
+                })),
+                opened,
+            ))
+        }
+
+        pub fn hold(&mut self, lines: Vec<Logged>) {
+            if let Some(repair) = self.0.as_mut().and_then(|folder| folder.repair.as_mut()) {
+                repair.hold(lines);
+            }
+        }
+
+        #[cfg(feature = "plugins")]
+        pub(crate) fn shared(
+            &mut self,
+            saved: blockloom_core::living::world::Saved,
+        ) -> Result<u64, String> {
+            let folder = self
+                .0
+                .as_mut()
+                .ok_or("No disk save in this run: use a local Play slot")?;
+            if folder.keeper.busy() {
+                return Err("The previous save is busy: wait for its disk receipt".into());
+            }
+            Ok(folder.keeper.keep_independent(saved))
+        }
+
+        #[cfg(feature = "plugins")]
+        pub(crate) fn written(&self) -> u64 {
+            self.0.as_ref().map_or(0, |f| f.keeper.written())
         }
 
         /// Adds to the journal.
@@ -60,6 +133,17 @@ mod native {
 
         pub fn copy(&mut self, lines: Vec<Logged>, world: &mut World) {
             if let Some(folder) = &mut self.0 {
+                let lines = if let Some(repair) = &mut folder.repair {
+                    repair.hold(lines);
+                    let history = std::mem::take(repair);
+                    if history.independent {
+                        folder.keeper.keep_independent(world.save());
+                        return;
+                    }
+                    history.lines
+                } else {
+                    lines
+                };
                 folder.keeper.keep(lines, world.save());
             }
         }

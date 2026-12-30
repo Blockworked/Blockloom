@@ -26,6 +26,10 @@ pub struct LivingSense {
     pub world: Option<Arc<Mutex<World>>>,
     /// Why there is no world to read.
     pub trouble: String,
+    /// Shared saves report the disk worker's last completed ticket.
+    pub saved_tick: Option<i64>,
+    pub saving: bool,
+    pub save_error: String,
     /// Actors on screen standing in for somebody.
     pub standing: FxHashMap<String, Standing>,
     /// The last answer each asking actor got. Empty is yes.
@@ -118,6 +122,32 @@ pub fn read_field(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     use super::state::field_of;
     let (field, place) = (args[0].as_text(), args[1].as_text());
     with_world(|world| {
+        if let Some(cell) = place.trim().strip_prefix('@') {
+            if matches!(field.trim(), "saved_tick" | "saving" | "save_error")
+                && world
+                    .spec()
+                    .materials
+                    .as_ref()
+                    .is_some_and(|f| !f.checkpoint_plugin.is_empty())
+            {
+                world.material_value(cell, "tick")?;
+                return SENSE.with(|sense| {
+                    let sense = sense.borrow();
+                    let tick = sense.saved_tick.unwrap_or(-1);
+                    Ok(match field.trim() {
+                        "saving" => number(sense.saving.into()),
+                        "save_error" => text(sense.save_error.clone()),
+                        _ if tick > 1 << 53 => text(tick.to_string()),
+                        _ => number(tick),
+                    })
+                });
+            }
+            let value = world.material_value(cell, field.trim())?;
+            if value.unsigned_abs() > 1 << 53 {
+                return Ok(text(value.to_string()));
+            }
+            return Ok(number(value));
+        }
         let of = holder(world, me, &place)?;
         let s = world.state();
         let fields = match of {

@@ -472,3 +472,6 @@ mod relay;
 
 #[path = "cohort/qualification.rs"]
 mod qualification;
+
+#[path = "cohort/sluice.rs"]
+mod sluice;

@@ -2,6 +2,7 @@
 //! as one kinematic body, like a ferry. Riders stand on its exact surface,
 //! edits and rays work in its local cells, block entities ride along, and
 //! docking writes it back into the main grid at the nearest quarter turn.
+pub mod material;
 #[cfg(test)]
 mod transfer_tests;
 pub(crate) mod travel;
@@ -208,6 +209,8 @@ pub struct Assembly {
     pub angular_velocity: [f32; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) trip: Option<travel::Trip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tank: Option<Box<material::Tank>>,
     /// The point it turns about, in metres from its grid's low corner.
     pub pivot: [f32; 3],
     /// Block entities by local cell.
@@ -237,6 +240,9 @@ pub struct Assembly {
     /// Last fixed tick copied back from the native solver.
     #[serde(skip)]
     pub solver_tick: u64,
+    /// Reused member IDs can still have the prior body's pose on the lift or restore tick.
+    #[serde(skip)]
+    pose_after: Option<u64>,
 }
 
 pub fn name(id: u64) -> String {
@@ -369,6 +375,9 @@ impl Assembly {
     }
 
     pub(crate) fn advance_revision(&mut self) -> Result<(), Error> {
+        if self.tank.is_some() {
+            return Err(material::locked());
+        }
         self.shape_revision = next_id(self.shape_revision)? + 1;
         Ok(())
     }
@@ -387,7 +396,7 @@ impl Assembly {
     }
 
     pub(crate) fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
-        let (mass, center_of_mass) = mass_and_center(world, grid, self.pivot);
+        let (mass, center_of_mass) = self.moving_mass(world, grid)?;
         let dynamic = self.authority == Authority::Dynamic;
         let compound = dynamic || rigid::separate_collider(world, grid);
         rigid::effect(
@@ -409,6 +418,15 @@ impl Assembly {
                 ColliderKind::Trimesh
             },
         )
+    }
+
+    fn moving_mass(&self, world: &World, grid: &Grid) -> Result<(f32, Option<[f32; 3]>), Error> {
+        if let Some(tank) = &self.tank {
+            let packet = tank.packet(world, self, grid)?;
+            Ok((packet.mass, Some(packet.center)))
+        } else {
+            Ok(mass_and_center(world, grid, self.pivot))
+        }
     }
 
     pub(crate) fn pose(&self) -> Value {
@@ -456,8 +474,14 @@ impl Assembly {
     }
 
     pub(crate) fn version(&self, world: &World) -> Value {
-        json!({"generation":world.lod_generation,"epoch":world.coverage.epoch,
-            "assembly":self.id,"incarnation":self.incarnation,"revision":self.shape_revision})
+        let mut version = json!({"generation":world.lod_generation,"epoch":world.coverage.epoch,
+            "assembly":self.id,"incarnation":self.incarnation,"revision":self.shape_revision});
+        if let Some(tank) = &self.tank {
+            version["material_revision"] = json!(tank.revision());
+            version["collider_generation"] = json!(tank.collider_generation);
+            version["session"] = json!(world.material_session);
+        }
+        version
     }
 
     pub(crate) fn pose_stamp(&self) -> Value {
@@ -466,14 +490,18 @@ impl Assembly {
 
     fn summary(&self, world: &World) -> Value {
         let (yaw, _) = yaw_and_lean(self.rotation);
-        json!({"id":self.id,"label":self.label,"version":self.version(world),"pose":self.pose_stamp(),
+        let mut summary = json!({"id":self.id,"label":self.label,"version":self.version(world),"pose":self.pose_stamp(),
             "position":self.position,"rotation":self.rotation,
             "yaw":crate::round(yaw.to_degrees()),"velocity":self.velocity,
             "turn":crate::round(self.angular_velocity[1].to_degrees()),
             "size":self.grid.size,"cells":self.cells(world),"entities":self.entities.len(),
             "authority":self.authority.name(),"incarnation":self.incarnation,
             "shape_revision":self.shape_revision,"sockets":self.sockets.len(),
-            "seats":self.seats.len(),"solver_tick":self.solver_tick,"trip":self.trip})
+            "seats":self.seats.len(),"solver_tick":self.solver_tick,"trip":self.trip});
+        if let Some(tank) = &self.tank {
+            summary["tank"] = tank.summary(world);
+        }
+        summary
     }
 }
 
@@ -485,6 +513,10 @@ pub(crate) fn validate_expected(world: &World, id: Option<u64>, args: &Value) ->
             ["assembly", "incarnation", "revision", "generation", "epoch"]
                 .iter()
                 .all(|&k| expected[k] == now[k])
+                && (body.tank.is_none()
+                    || expected["session"] == now["session"]
+                        && expected["material_revision"] == now["material_revision"]
+                        && expected["collider_generation"] == now["collider_generation"])
                 && args
                     .get("expected_pose")
                     .is_none_or(|pose| *pose == body.pose_stamp())
@@ -522,6 +554,42 @@ pub fn assemble(
     b: [i32; 3],
     label: &str,
     authority: Authority,
+) -> Result<Value, Error> {
+    lift(world, a, b, label, authority, None)
+}
+
+/// Lift a dynamic box and declare its finite supply and local point tank.
+pub fn assemble_tank(
+    world: &mut World,
+    host: &blockloom_plugin_sdk::Host,
+    a: [i32; 3],
+    b: [i32; 3],
+    label: &str,
+    spec: material::Spec,
+) -> Result<Value, Error> {
+    let after = material::support(host)?;
+    material::carried::check_spec(world, &spec)?;
+    if world.preview
+        || world.sync.replica.is_some()
+        || world
+            .assemblies
+            .values()
+            .any(|a| a.tank.as_ref().is_some_and(|t| t.spec.owner == spec.owner))
+    {
+        return Err(Error::bad_argument(
+            "Tank owner is unavailable: choose a unique owner on the host",
+        ));
+    }
+    lift(world, a, b, label, Authority::Dynamic, Some((spec, after)))
+}
+
+fn lift(
+    world: &mut World,
+    a: [i32; 3],
+    b: [i32; 3],
+    label: &str,
+    authority: Authority,
+    tank: Option<(material::Spec, u64)>,
 ) -> Result<Value, Error> {
     if world.surface == Surface::Smooth {
         return Err(Error::bad_argument(
@@ -620,15 +688,21 @@ pub fn assemble(
         sockets: Vec::new(),
         seats: Vec::new(),
         trip: None,
+        pose_after: tank.as_ref().map(|(_, after)| *after),
+        tank: tank.map(|(spec, _)| material::Tank::new(spec)),
         moved: false,
         solver_tick: 0,
     };
     let mesh = assembly.mesh_from(world, &local)?;
+    let mut binding = Vec::new();
+    assembly.material_effect(world, &mut binding)?;
     let mut effects = change.commit(world)?;
     let version = assembly.version(world);
     world.next_assembly = id + 1;
+    world.tank_save_due |= assembly.tank.is_some();
     world.assemblies.insert(id, assembly);
     effects.push(mesh);
+    effects.extend(binding);
     effects.push(json!({"effect":"event","name":"assembled","args":[id, cells.len()]}));
     Ok(
         json!({"id":id,"value":id,"cells":cells.len(),"version":version,"authority":authority.name(),"effects":effects}),
@@ -689,6 +763,9 @@ pub fn authority(world: &mut World, id: u64, next: Authority) -> Result<Value, E
     let current = get(world, id)?.authority;
     if current == next {
         return Ok(json!({"id":id,"authority":next.name(),"effects":[]}));
+    }
+    if get(world, id)?.tank.is_some() {
+        return Err(material::locked());
     }
     if world
         .pilot
@@ -1261,12 +1338,15 @@ pub fn poses(world: &mut World, host: &blockloom_plugin_sdk::Host) {
         if assembly.authority != Authority::Dynamic {
             continue;
         }
+        if let Some(tank) = &mut assembly.tank {
+            tank.invalidate();
+        }
         if let Ok(pose) = host.call_json("world.mesh_pose", &json!({"name":name(assembly.id)})) {
             if pose["incarnation"].as_u64() != Some(assembly.incarnation)
                 || pose["shape_revision"].as_u64() != Some(assembly.shape_revision)
-                || pose["tick"]
-                    .as_u64()
-                    .is_none_or(|tick| tick < assembly.solver_tick)
+                || pose["tick"].as_u64().is_none_or(|tick| {
+                    tick < assembly.solver_tick || assembly.pose_after.is_some_and(|t| tick <= t)
+                })
             {
                 continue;
             }
@@ -1284,7 +1364,14 @@ pub fn poses(world: &mut World, host: &blockloom_plugin_sdk::Host) {
             }
             if let Some(tick) = pose["tick"].as_u64() {
                 assembly.solver_tick = tick;
+                assembly.pose_after = None;
             }
+            assembly.material_readback(
+                host,
+                world.coverage.epoch,
+                world.voxel,
+                pose["collider_generation"].as_u64().unwrap_or(0),
+            );
         }
     }
     let ids: Vec<u64> = world.joints.keys().copied().collect();
@@ -1319,6 +1406,9 @@ pub fn set(
         ));
     }
     let assembly = get(world, id)?.clone();
+    if assembly.tank.is_some() {
+        return Err(material::locked());
+    }
     let old = assembly.restore(world)?;
     let inside = old.contains(cell);
     if inside
@@ -1420,6 +1510,9 @@ pub fn set(
 /// Writes it back into the main grid at the nearest quarter turn, or changes
 /// nothing and says what is in the way.
 pub fn dock(world: &mut World, id: u64) -> Result<Value, Error> {
+    if get(world, id)?.tank.is_some() {
+        return Err(material::locked());
+    }
     if get(world, id)?.traveling() {
         return Err(Error::bad_argument(
             "Assembly in transit: wait for its trip or stop it first",
@@ -1615,6 +1708,9 @@ pub fn split(
         ));
     }
     let old = get(world, id)?.clone();
+    if let Some(tank) = &old.tank {
+        tank.ready()?;
+    }
     let source = old.restore(world)?;
     let mut low_cells = Vec::new();
     let mut high_cells = Vec::new();
@@ -1778,31 +1874,18 @@ pub fn split(
     } else {
         label.trim().to_string()
     };
-    let (velocity_low, velocity_high) = if old.authority == Authority::Kinematic {
-        (old.velocity, old.velocity)
-    } else {
-        let (_, old_com) = mass_and_center(world, &source, old.pivot);
-        let (_, low_com) = mass_and_center(world, &grid_low, pivot_low);
-        let (_, high_com) = mass_and_center(world, &grid_high, pivot_high);
-        let old_com = old_com.unwrap_or([0.0; 3]);
-        let offset = |com: Option<[f32; 3]>| {
-            let com = com.unwrap_or(old_com);
-            [0, 1, 2].map(|a| com[a] - old_com[a])
-        };
-        let dv = |delta: [f32; 3]| {
-            // Mass centres are local to the member. The solver reports world angular velocity.
-            let spin = cross(old.angular_velocity, rotate(old.rotation, delta));
-            [0, 1, 2].map(|a| old.velocity[a] + spin[a])
-        };
-        (dv(offset(low_com)), dv(offset(high_com)))
-    };
-    let low = Assembly {
+    let pose_after = old
+        .tank
+        .as_ref()
+        .map(|_| old.solver_tick)
+        .or(old.pose_after);
+    let mut low = Assembly {
         id,
         label: old.label.clone(),
         grid: grid_low.snapshot(),
         position: old.position,
         rotation: old.rotation,
-        velocity: velocity_low,
+        velocity: old.velocity,
         angular_velocity: old.angular_velocity,
         pivot: pivot_low,
         entities: entities_low,
@@ -1812,17 +1895,23 @@ pub fn split(
         shape_revision: next_id(old.shape_revision)? + 1,
         sockets: sockets_low,
         seats: seats_low,
+        tank: old
+            .tank
+            .as_ref()
+            .filter(|t| low_side(t.spec.cell))
+            .map(|t| t.partition(min_low)),
+        pose_after,
         trip: None,
         moved: false,
         solver_tick: 0,
     };
-    let high = Assembly {
+    let mut high = Assembly {
         id: new_id,
         label: new_label,
         grid: grid_high.snapshot(),
         position: old.position,
         rotation: old.rotation,
-        velocity: velocity_high,
+        velocity: old.velocity,
         angular_velocity: old.angular_velocity,
         pivot: pivot_high,
         entities: entities_high,
@@ -1832,15 +1921,39 @@ pub fn split(
         shape_revision: 1,
         sockets: sockets_high,
         seats: seats_high,
+        tank: old
+            .tank
+            .as_ref()
+            .filter(|t| !low_side(t.spec.cell))
+            .map(|t| t.partition(min_high)),
+        pose_after,
         trip: None,
         moved: false,
         solver_tick: 0,
     };
+    if old.authority == Authority::Dynamic {
+        let old_com = old.moving_mass(world, &source)?.1.unwrap_or([0.; 3]);
+        for (child, grid) in [(&mut low, &grid_low), (&mut high, &grid_high)] {
+            let (mass, center) = child.moving_mass(world, grid)?;
+            if old.tank.is_some() && (mass < 0.001 || center.is_none()) {
+                return Err(Error::bad_argument(
+                    "Tank split would change mass: leave at least one gram of shell in each piece",
+                ));
+            }
+            let center = center.unwrap_or(old_com);
+            let delta = [0, 1, 2].map(|i| center[i] - old_com[i]);
+            // Mass centres are local. The solver reports world angular velocity.
+            let spin = cross(old.angular_velocity, rotate(old.rotation, delta));
+            child.velocity = [0, 1, 2].map(|i| old.velocity[i] + spin[i]);
+        }
+    }
     // The old mesh names stay for the low piece, but its body is replaced so
     // the solver accepts the new field. Both meshes are validated before any
     // world membership or joint changes.
-    let low_mesh = low.mesh(world)?;
-    let high_mesh = high.mesh(world)?;
+    let mut meshes = vec![low.mesh_from(world, &grid_low)?];
+    low.material_effect(world, &mut meshes)?;
+    meshes.push(high.mesh_from(world, &grid_high)?);
+    high.material_effect(world, &mut meshes)?;
     let removed_joints: Vec<(u64, String)> = world
         .joints
         .values()
@@ -1865,11 +1978,11 @@ pub fn split(
     let axis_name = ["x", "y", "z"][axis];
     let low_count = low_cells.len();
     let high_count = high_cells.len();
+    world.tank_save_due |= old.tank.is_some();
     world.assemblies.insert(id, low);
     world.assemblies.insert(new_id, high);
     world.next_assembly = new_id + 1;
-    effects.push(low_mesh);
-    effects.push(high_mesh);
+    effects.extend(meshes);
     effects.push(json!({"effect":"event","name":"split","args":[id,new_id,axis_name,plane]}));
     Ok(json!({
         "id": id,
@@ -1926,6 +2039,7 @@ pub(crate) fn decode_members(
         return Err(Error::new("voxel checkpoint holds too many assemblies"));
     }
     let mut table = BTreeMap::new();
+    let mut owners = BTreeSet::new();
     for assembly in list {
         if assembly.grid.generator.is_some()
             || assembly.grid.min != [0; 3]
@@ -1950,6 +2064,14 @@ pub(crate) fn decode_members(
             ));
         }
         let grid = assembly.restore(world)?;
+        if let Some(tank) = &assembly.tank {
+            if !owners.insert(tank.spec.owner.clone()) {
+                return Err(Error::new(
+                    "Duplicate tank supply: restore one carrier per owner",
+                ));
+            }
+            tank.check(world, &assembly, &grid)?;
+        }
         if !(1..=world.settings.max_fragment_cells as u64).contains(&grid.solid_count())
             || grid
                 .solid_cells()
@@ -2088,6 +2210,7 @@ impl World {
         &mut self,
         assemblies: BTreeMap<u64, Assembly>,
     ) -> Result<Vec<Value>, Error> {
+        material::can_save(self)?;
         let mut effects = crate::pilot::revoke(self);
         effects.extend(
             self.assemblies
@@ -2096,8 +2219,10 @@ impl World {
         );
         for assembly in assemblies.values() {
             effects.push(assembly.mesh(self)?);
+            assembly.material_effect(self, &mut effects)?;
         }
         self.next_assembly = assemblies.keys().next_back().copied().unwrap_or(0) + 1;
+        self.tank_save_due = false;
         self.assemblies = assemblies;
         Ok(effects)
     }

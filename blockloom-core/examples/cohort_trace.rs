@@ -24,7 +24,12 @@ fn main() {
         arena: match map.as_str() {
             "relay" => Arena::relay(),
             "race" => Arena::default(),
-            _ => panic!("Unknown map: use race or relay"),
+            // The first wet edge coincides with seat 1 entering a barrier.
+            "sluice" => Arena {
+                sluice_ticks: 14,
+                ..Arena::relay()
+            },
+            _ => panic!("Unknown map: use race, relay or sluice"),
         },
         profile: match mode.as_str() {
             "confirmed" => Profile::Confirmed,
@@ -88,7 +93,18 @@ fn main() {
         for i in [first, 1 - first] {
             let mut input = Input::default();
             let phase = (t - 1) % 300 + 1;
-            let dir = if rules.arena.cooperative {
+            let dir = if rules.arena.sluice_ticks != 0 && t >= 350 {
+                // Dash through the opening on the wet tick. Restore at 400 while full.
+                match (i, t) {
+                    (0, 351..=358) => (1, 0),
+                    (1, 351..=365) | (0, 410) => (-1, 0),
+                    (1, 372) => {
+                        input.dash = true;
+                        (-1, 0)
+                    }
+                    _ => (0, 0),
+                }
+            } else if rules.arena.cooperative {
                 match (i, phase) {
                     (0, 1..=8 | 58..=86) => (1, 0),
                     (1, 1..=43) => (-1, 0),

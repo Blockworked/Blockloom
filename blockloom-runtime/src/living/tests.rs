@@ -747,6 +747,189 @@ fn each_save_has_its_own_world() {
     assert_eq!(world(&app, |w| w.tick()), 2);
 }
 
+fn material_project() -> Project {
+    project(json!({
+        "enabled": true, "saves": "asked", "clock": {"tick_millis": 50},
+        "materials": blockloom_core::matter::FieldSpec::demo(),
+        "regions": [{"id":"yard","fields":{"valve":0,"heat":0,"dig":0,"return":0}}]
+    }))
+}
+
+#[test]
+fn material_switch_in_the_vm_refuses_the_batch_and_projects_the_new_slot() {
+    use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand};
+    use blockloom_core::matter::Binding;
+    use blockloom_core::value::Value as V;
+    let dir = Dir::new();
+    let first = dir.0.join("first.json");
+    let second = dir.0.join("other.json");
+    let mut p = material_project();
+    let actor = p.actors[0].id.clone();
+    let lift = p.actors[1].id.clone();
+    let base = p.actors[1].placement().position[1];
+    p.living.materials.as_mut().unwrap().bindings.push(Binding {
+        actor: lift.clone(),
+        cell: "right".into(),
+        full: 120,
+        travel_mm: [0, 1000, 0],
+        ..Default::default()
+    });
+    let set = |name: &str| K::Verb {
+        verb: "living_set".into(),
+        args: vec![V::text(name), V::text("yard"), V::number(1.)],
+    };
+    let blocks = [
+        K::WhenKeyPressed { key: "s".into() },
+        set("heat"),
+        K::SwitchSaveSlot {
+            slot: V::text("other"),
+        },
+        set("dig"),
+        K::Verb {
+            verb: "living_save".into(),
+            args: vec![],
+        },
+        K::Verb {
+            verb: "living_restart".into(),
+            args: vec![],
+        },
+    ];
+    p.actors[0].push_strand(Strand::with_instructions(
+        0,
+        0,
+        blocks.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+    ));
+    let mut app = game(p, Some(&first));
+    // Only redirect disk access. The VM selects the slot and increments its serial.
+    app.add_systems(
+        FixedUpdate,
+        (move |mut engine: NonSendMut<Engine>, living: Res<Living>| {
+            if engine.save_slot == "other" && engine.save_path != second {
+                assert!(living.world_for(&engine).is_none());
+                engine.save_path.clone_from(&second);
+            }
+        })
+        .in_set(SimStep::Scripts),
+    );
+    let height = |app: &App| {
+        let w = app.world();
+        w.get::<Transform>(w.non_send::<Engine>().entities[&lift])
+            .unwrap()
+            .translation
+            .y
+    };
+    verb(&mut app, "p", "living_set", json!(["valve", "yard", 1]));
+    for _ in 0..3 {
+        app.update();
+    }
+    verb(&mut app, "p", "living_save", json!([]));
+    assert_eq!(height(&app), base + 1.);
+    let old = app.world().resource::<Living>().world().unwrap().clone();
+    let before = digest(&app);
+    press(&mut app, "s");
+    app.update();
+    assert!(
+        answer(&actor).contains("Save slot changed"),
+        "{}",
+        answer(&actor)
+    );
+    assert_eq!(lock(&old).digest(), before);
+    assert_eq!(copies(&first), 1);
+    assert_eq!(height(&app), base);
+    assert_eq!(world(&app, |w| (w.tick(), w.state().commands)), (0, 0));
+    verb(&mut app, &actor, "living_set", json!(["valve", "yard", 1]));
+    assert_eq!(answer(&actor), "");
+    app.update();
+    app.update();
+    assert_eq!(height(&app), base + 1.);
+    assert_eq!(world(&app, |w| (w.tick(), w.state().commands)), (1, 1));
+    drop(app);
+    assert!(!dir.0.join("other.living/world-1").exists());
+}
+
+#[test]
+fn material_asked_repairs_the_last_explicit_save_without_later_changes() {
+    use blockloom_core::living::store::dir_for;
+    let dir = Dir::new();
+    let save = dir.0.join("yard.json");
+    let expected = {
+        let mut app = game(material_project(), Some(&save));
+        verb(&mut app, "p", "living_save", json!([]));
+        for key in ["valve", "dig", "heat"] {
+            verb(&mut app, "p", "living_set", json!([key, "yard", 1]));
+            assert_eq!(answer("p"), "");
+            app.update();
+        }
+        for _ in 0..32 {
+            app.update();
+        }
+        let expected = digest(&app);
+        verb(&mut app, "p", "living_save", json!([]));
+        verb(&mut app, "p", "living_set", json!(["return", "yard", 1]));
+        app.update();
+        assert_ne!(digest(&app), expected);
+        expected
+    };
+    assert_eq!(copies(&save), 2);
+    std::fs::write(dir_for(&save).join("world-2"), b"damaged").unwrap();
+    let mut app = game(material_project(), Some(&save));
+    app.update();
+    assert!(!app.world().resource::<Living>().repaired.is_empty());
+    assert_eq!(digest(&app), expected);
+    world(&app, |w| {
+        assert_eq!(w.state().commands, 3);
+        assert!(w.material_value("bank", "heat").unwrap() > 0);
+        assert!(w.material_value("bank", "water").unwrap() > 0);
+        w.audit().unwrap();
+    });
+}
+
+#[test]
+fn material_asked_overflow_keeps_both_snapshots_without_claiming_a_repair() {
+    use blockloom_core::living::store::{Store, Trouble, dir_for};
+    let dir = Dir::new();
+    let save = dir.0.join("yard.json");
+    let folder = dir_for(&save);
+    let mut app = game(material_project(), Some(&save));
+    app.update();
+    let first = digest(&app);
+    verb(&mut app, "p", "living_save", json!([]));
+    // Each valve command has a preceding event cursor. Cross 4000 lines.
+    for _ in 0..21 {
+        app.world_mut()
+            .resource_mut::<PendingEffects>()
+            .0
+            .extend((0..100).map(|_| Effect::Verb {
+                actor: "p".into(),
+                verb: "living_set".into(),
+                args: vec![json!("valve"), json!("yard"), json!(1)],
+            }));
+        app.update();
+    }
+    assert_eq!(world(&app, |w| w.state().commands), 2100);
+    let second = digest(&app);
+    verb(&mut app, "p", "living_save", json!([]));
+    drop(app);
+    assert_eq!(copies(&save), 2);
+    let providers = Providers::default();
+    let read = || {
+        Store::open(&folder, &providers)
+            .unwrap()
+            .1
+            .unwrap()
+            .world
+            .digest()
+    };
+    assert_eq!(read(), second);
+    let latest = folder.join("world-2");
+    std::fs::write(&latest, b"damaged").unwrap();
+    assert!(matches!(Store::open(&folder, &providers),
+        Err(Trouble::Broken(why)) if why.contains("doesn't lead")));
+    std::fs::remove_file(latest).unwrap();
+    std::fs::remove_file(folder.join("since-2")).unwrap();
+    assert_eq!(read(), first);
+}
+
 /// A damaged save stops the living world and says so. The game goes on and
 /// the files stay as they were.
 #[test]

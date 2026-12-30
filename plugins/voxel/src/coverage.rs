@@ -54,6 +54,10 @@ pub(super) fn address(section: Cell, index: usize) -> Cell {
 }
 
 impl Coverage {
+    pub fn addresses(&self) -> impl Iterator<Item = Cell> + '_ {
+        self.tiles.keys().copied()
+    }
+
     pub fn reset(&mut self) {
         self.tiles.clear();
     }
@@ -227,6 +231,26 @@ impl Coverage {
         tile.changed = None;
         tile.sites = None;
         true
+    }
+
+    /// Recheck the complete group, including an empty replacement, at the current tick.
+    pub fn confirm(
+        &mut self,
+        at: Cell,
+        mut check: impl FnMut(&Value) -> Option<Value>,
+    ) -> Option<(u64, u64)> {
+        let tile = self.tiles.get_mut(&at)?;
+        if tile.queued || tile.submitted == 0 {
+            return None;
+        }
+        let request = json!({"epoch":self.epoch,"group":chunk_name(at,None,None),
+            "revision":tile.submitted,"count":tile.solids});
+        let answer = check(&request)?;
+        Self::accept(tile, &request, &answer).then_some((tile.installed, tile.fixed_tick))
+    }
+
+    pub fn submitted(&self, at: Cell) -> u64 {
+        self.tiles.get(&at).map_or(0, |t| t.submitted)
     }
 
     pub fn committed(

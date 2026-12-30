@@ -93,6 +93,7 @@ mod living;
 mod logic;
 mod luminance;
 mod materials;
+mod matter;
 mod model;
 pub mod module;
 mod moisture;

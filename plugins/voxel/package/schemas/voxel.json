@@ -1547,6 +1547,48 @@
       }
     },
     {
+      "name": "voxel_material_probe",
+      "summary": "Check the material, support and fixed collision at a terrain site. Store the returned receipt as text.",
+      "args": [
+        {"name": "before", "type": "text", "default": "dirt"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 1},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "after", "type": "text", "default": "grass"},
+        {"name": "direction", "type": "choice", "default": "here", "options": ["here", "+x", "-x", "+z", "-z"]}
+      ],
+      "action": {"do": "module", "op": "material_probe"}
+    },
+    {
+      "name": "voxel_material_present",
+      "summary": "Check the current state of both sites and their installed colliders, including after a reload.",
+      "args": [
+        {"name": "before", "type": "text", "default": "dirt"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 1},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "after", "type": "text", "default": "grass"},
+        {"name": "direction", "type": "choice", "default": "here", "options": ["here", "+x", "-x", "+z", "-z"]}
+      ],
+      "action": {"do": "module", "op": "material_present"}
+    },
+    {
+      "name": "voxel_material_transition",
+      "summary": "Apply a ready terrain receipt in the same fixed step. The host rechecks the complete site.",
+      "args": [
+        {"name": "receipt", "type": "text", "default": "", "max_len": 4096}
+      ],
+      "action": {"do": "module", "op": "material_transition"}
+    },
+    {
+      "name": "voxel_material_installed",
+      "summary": "Read the status of a terrain receipt. Only installed confirms the replacement colliders.",
+      "args": [
+        {"name": "receipt", "type": "text", "default": "", "max_len": 4096}
+      ],
+      "action": {"do": "module", "op": "material_installed"}
+    },
+    {
       "name": "voxel_surface",
       "summary": "Pick the first occupied cubic surface. Return its cell, material, point, normal, optional placement cell and revision as JSON.",
       "args": [
@@ -3091,6 +3133,47 @@
       }
     },
     {
+      "name": "assemble_voxel_tank",
+      "summary": "Lift a uniform solid box with an empty point tank and a finite supply. Cell coordinates are local to the lifted box.",
+      "args": [
+        {"name": "x1", "type": "int", "default": 0},
+        {"name": "y1", "type": "int", "default": 1},
+        {"name": "z1", "type": "int", "default": 0},
+        {"name": "x2", "type": "int", "default": 3},
+        {"name": "y2", "type": "int", "default": 2},
+        {"name": "z2", "type": "int", "default": 1},
+        {"name": "owner", "type": "text", "default": "cistern"},
+        {"name": "x", "type": "int", "default": 3},
+        {"name": "y", "type": "int", "default": 1},
+        {"name": "z", "type": "int", "default": 1},
+        {"name": "capacity", "type": "int", "default": 5000000, "min": 1, "max": 1000000000},
+        {"name": "grams_per_unit", "type": "int", "default": 1, "min": 1, "max": 1000000000}
+      ],
+      "action": {"do": "module", "op": "tank_lift"}
+    },
+    {
+      "name": "transfer_voxel_tank",
+      "summary": "Transfer positive units from supply or return negative units. Inlet speed is in world m/s. Set all speeds to zero when draining.",
+      "args": [
+        {"name": "owner", "type": "text", "default": "cistern"},
+        {"name": "sequence", "type": "int", "default": 1, "min": 1},
+        {"name": "amount", "type": "int", "default": 1000000, "min": -1000000000, "max": 1000000000},
+        {"name": "vx", "type": "number", "default": 0, "min": -10000, "max": 10000},
+        {"name": "vy", "type": "number", "default": 0, "min": -10000, "max": 10000},
+        {"name": "vz", "type": "number", "default": 0, "min": -10000, "max": 10000}
+      ],
+      "action": {"do": "module", "op": "tank_transfer"}
+    },
+    {
+      "name": "read_voxel_tank",
+      "summary": "Read host tank inventory, assembly, next sequence or readiness. Wait for ready to be 1 before a transfer.",
+      "args": [
+        {"name": "owner", "type": "text", "default": "cistern"},
+        {"name": "field", "type": "choice", "default": "stored", "options": ["stored", "remaining", "ready", "sequence", "assembly"]}
+      ],
+      "action": {"do": "module", "op": "tank_read"}
+    },
+    {
       "name": "travel_voxel_assembly",
       "summary": "Move and turn a kinematic assembly over a set time. Optionally make the reverse trip.",
       "args": [
@@ -4583,6 +4666,63 @@
       "help": "Builds in the empty cell in front of the first solid cube the ray meets."
     },
     {
+      "type_id": "voxel_material_probe",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "probe {before} at {x} {y} {z} as {after} {direction}",
+      "slots": [
+        {"name": "before", "type": "choice", "source": "blocks", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"], "default": "dirt"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 1},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "after", "type": "choice", "source": "blocks", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"], "default": "grass"},
+        {"name": "direction", "type": "choice", "default": "here", "options": ["here", "+x", "-x", "+z", "-z"]}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_material_probe",
+      "help": "Save the text in a variable. Use here to change a supported cube in place or move it one cell along X or Z. Requires native solid terrain and equal densities."
+    },
+    {
+      "type_id": "voxel_material_present",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "is {before} at {x} {y} {z} now {after} {direction}",
+      "slots": [
+        {"name": "before", "type": "choice", "source": "blocks", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"], "default": "dirt"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 1},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "after", "type": "choice", "source": "blocks", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"], "default": "grass"},
+        {"name": "direction", "type": "choice", "default": "here", "options": ["here", "+x", "-x", "+z", "-z"]}
+      ],
+      "returns": {"type": "bool"},
+      "command": "voxel_material_present",
+      "help": "Check whether the new material and support are present and the old cell is clear. Use this after reopening. It only describes the current scene."
+    },
+    {
+      "type_id": "voxel_material_transition",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "apply voxel change {receipt}",
+      "slots": [
+        {"name": "receipt", "type": "text", "default": "", "max_len": 4096}
+      ],
+      "command": "voxel_material_transition",
+      "help": "Apply a ready probe in the same step. Keep the original receipt for the status block."
+    },
+    {
+      "type_id": "voxel_material_installed",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "voxel change status {receipt}",
+      "slots": [
+        {"name": "receipt", "type": "text", "default": "", "max_len": 4096}
+      ],
+      "returns": {"type": "text"},
+      "command": "voxel_material_installed",
+      "help": "Check for ready before applying. Yield a tick after applying and wait for installed. Probe again on stale or unloaded."
+    },
+    {
       "type_id": "voxel_surface",
       "kind": "reporter",
       "category": "Voxels",
@@ -5209,6 +5349,54 @@
           "default": "kinematic"
         }
       ]
+    },
+    {
+      "type_id": "assemble_voxel_tank",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "lift {x1} {y1} {z1} to {x2} {y2} {z2} with tank {owner} at {x} {y} {z} stock {capacity} units of {grams_per_unit} g",
+      "command": "assemble_voxel_tank",
+      "slots": [
+        {"name": "x1", "type": "int", "default": 0},
+        {"name": "y1", "type": "int", "default": 1},
+        {"name": "z1", "type": "int", "default": 0},
+        {"name": "x2", "type": "int", "default": 3},
+        {"name": "y2", "type": "int", "default": 2},
+        {"name": "z2", "type": "int", "default": 1},
+        {"name": "owner", "type": "text", "default": "cistern"},
+        {"name": "x", "type": "int", "default": 3},
+        {"name": "y", "type": "int", "default": 1},
+        {"name": "z", "type": "int", "default": 1},
+        {"name": "capacity", "type": "int", "default": 5000000, "min": 1, "max": 1000000000},
+        {"name": "grams_per_unit", "type": "int", "default": 1, "min": 1, "max": 1000000000}
+      ]
+    },
+    {
+      "type_id": "transfer_voxel_tank",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "tank {owner} sequence {sequence} transfer {amount} units at {vx} {vy} {vz} m/s",
+      "command": "transfer_voxel_tank",
+      "slots": [
+        {"name": "owner", "type": "text", "default": "cistern"},
+        {"name": "sequence", "type": "int", "default": 1, "min": 1},
+        {"name": "amount", "type": "int", "default": 1000000, "min": -1000000000, "max": 1000000000},
+        {"name": "vx", "type": "number", "default": 0, "min": -10000, "max": 10000},
+        {"name": "vy", "type": "number", "default": 0, "min": -10000, "max": 10000},
+        {"name": "vz", "type": "number", "default": 0, "min": -10000, "max": 10000}
+      ]
+    },
+    {
+      "type_id": "read_voxel_tank",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "tank {owner} {field}",
+      "command": "read_voxel_tank",
+      "slots": [
+        {"name": "owner", "type": "text", "default": "cistern"},
+        {"name": "field", "type": "choice", "default": "stored", "options": ["stored", "remaining", "ready", "sequence", "assembly"]}
+      ],
+      "returns": {"type": "number"}
     },
     {
       "type_id": "travel_voxel_assembly",

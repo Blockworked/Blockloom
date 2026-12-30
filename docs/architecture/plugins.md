@@ -628,6 +628,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   the project recipe with the pinned choices and validates `worldgen`
   before restoring the signed pages. This also pins a stamped graph over
   Highlands. A world without stamps still saves in its earlier format.
+  A world with a finite assembly tank uses v12. `carrier_version` retains
+  the underlying checkpoint format. `carriers` checks the complete set of
+  owners, stock, bearing cells and latest complete receipts against the members.
+  Loading needs the same palette densities, blocks and a host supporting
+  `world.mesh_installation({material:true}).mesh_mass == 1`. Older worlds
+  keep their existing save formats. The host omits tank inventory and
+  receipts from LAN member layouts.
   `assemble` moves only ticks in selected cells, leaving unselected ticks
   inside the box in place. Docking remaps any part ID that collides with an
   existing part in the world grid to a fresh world ID before the first
@@ -642,7 +649,61 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and the moved sockets can be reconnected explicitly. A dynamic piece
   inherits the old rigid velocity field at its own centre of mass.
   Rotate the local centre offset into world space before applying
-  angular velocity. `assembly_socket` marks a colliding bearing cell
+  angular velocity.
+
+  The optional `assemble_voxel_tank`, `transfer_voxel_tank` and
+  `read_voxel_tank` blocks lift a dynamic box, transfer a signed number
+  of units and report quantities by supply name. Use a nonstreamed solid
+  3D cube world without linked rooms on the native host. Fill the box
+  with one block type of uniform density. Leave out parts, pending ticks,
+  seats, sockets and entities. The point tank starts empty. By default the supply starts
+  with exactly `capacity` integer units. Its stock plus `stored` stays
+  equal to capacity. Each unit weighs `grams_per_unit` grams, with a
+  maximum supply mass of one million kilograms. No legacy water cells
+  or separate material field are debited. Wait for `ready` to report 1.
+  Use `sequence` for the next operation. Supply a world velocity in m/s
+  for intake and zero inlet speeds to drain.
+
+  For the same operation from an engine driver use
+  `assembly::assemble_tank` and `assembly::material::transfer`. JSON
+  `assemble` with `authority:"dynamic"` accepts
+  `tank:{"owner":"cistern","cell":[3,1,1],"capacity":5000000,"grams_per_unit":1}`.
+  Coordinates are local to the cropped box. In `assemblies`, read the
+  row with that owner. Pass its `id`, `version` as `expected`, `pose` as
+  `expected_pose`, owner, sequence starting at 1, signed nonzero `amount`
+  and intake-only `velocity` to `assembly_transfer`. The scalar blocks
+  bind to the latest host pose in the call itself. Each tank can have
+  one pending transfer. Repeating the latest accepted or pending command is safe.
+  Conflicting, older and skipped sequences fail. A split takes both guards
+  and remaps the owner with its bearing cell. Leave at least one gram
+  of dry mass in each piece. Other geometry edits, authority
+  changes and docking are refused for tank carriers.
+
+  Receipt publication waits for fixed Rapier readback. Wait for
+  `tank.receipt.command.sequence` before spending received units. The
+  receipt records the event pose `tick`, the later readback `accepted_tick`,
+  member identity, world point, velocity, signed impulse, work and losses.
+  It keeps cumulative intake, returns, net work and dissipated energy.
+  Neither a relift nor a restore can reuse an earlier body's fixed pose.
+  Persistent autosave waits for readback. Explicit VOXEL save, restore
+  and `world.stop` requests refuse unsettled transfers. Wait for `ready`
+  before switching scenes or ending Play. The host can still unload
+  a module after a failed stop, leaving only the last settled checkpoint.
+  A [shared save](materials.md#shared-saves) can include one linked
+  provider. At start the host sends `material_checkpoint:1` with project
+  records and requires version 1 from `material.checkpoint`. For a
+  settled copy, `world.save` returns version 1, `fixed_tick` and `state`
+  without effects. `world.restore` takes this state before the first solve.
+  Keep the runtime's current installation session in every geometry guard.
+  When a [carried cell](materials.md#carried-water) is configured,
+  assemble the tank with matching units and capacity. This owner has no
+  separate supply. The host uses `material.carry` and `material.readback`
+  internally with the field tick and installation session. A save or
+  restore checks the count against `carried_water` and the last transfer
+  against `field_tick`. Keep direct transfer blocks for independent tanks.
+  See [plugin member physics](physics.md) for mechanical limits.
+
+  `assembly_socket` marks a colliding bearing cell
   with a point or a face centre. Adding or removing a socket advances
   the member revision. A shape or socket edit republishes the endpoints
   of attached joints so edits can share the first physics step with a join.
@@ -1010,6 +1071,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   checks the incarnation and shape revision, preserves the moving frame
   and submits one body mesh. Either emits one event. `assembly_id`
   resolves an unambiguous label or returns zero.
+  The native [terrain reaction](../voxel-edits.md#material-reactions)
+  operations use the same terrain transfer path. A read set checks support,
+  residency and fixed collider revisions. The host confirms the submitted
+  groups on a later fixed tick before the caller can rely on the new support.
   The optional [surface rule](../voxel-edits.md#project-tools-and-costs)
   on `surface_edit` checks live terrain filters and compiles the hit,
   costs and outputs to one plan. The host game's script supplies this

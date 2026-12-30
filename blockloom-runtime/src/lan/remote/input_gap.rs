@@ -1,3 +1,6 @@
+#[cfg(not(target_os = "android"))]
+mod material;
+
 use super::*;
 use crate::engine::Engine;
 use blockloom_core::{scene::Mode, sense};

@@ -53,8 +53,36 @@ def xy(cell):
     return octets([cell["x"], cell["y"]], 2)
 
 
-def state_bytes(s):
-    fields(s, "tick position score dash star intermission round collector facing wait draw")
+def pair_bytes(pair, tick, half):
+    if not half:
+        require(pair is None, "unexpected sluice")
+        return b""
+    fields(pair, "water filling topology changed first_wet")
+    source, tank = pair["water"]
+    fill, rev = pair["filling"], pair["topology"]
+    changed, first = pair["changed"], pair["first_wet"]
+    require(type(fill) is bool and all(type(n) is int for n in (source, tank, rev, changed))
+            and min(source, tank) >= 0 and source + tank == 2 * half, "sluice inventory")
+    # Both starts are off the pads. The first selection is return, then directions alternate.
+    require(0 <= tick < 1 << 61 and 0 <= rev <= tick
+            and (rev == 0) == (tick == 0) and fill == (rev > 0 and rev % 2 == 0)
+            and tank <= max(0, tick - 1) and (tank if fill else source) > 0,
+            "sluice direction")
+    wet = tank >= half
+    if first is None:
+        require(not wet and changed == 0, "unexpected wetting")
+    else:
+        require(type(first) is int and half < first <= changed <= tick
+                and (wet or first < changed), "sluice transition")
+        edge = half if wet else half - 1
+        require(abs(tank - edge) <= tick - changed and (changed < tick or fill == wet),
+                "sluice transfer rate")
+    return (struct.pack("<HH?", source, tank, fill) + u64(rev) + u64(changed)
+            + u64((1 << 64) - 1 if first is None else first))
+
+
+def state_bytes(s, half):
+    fields(s, "tick position score dash star intermission round collector facing wait draw sluice")
     p, q = s["position"]
     a, b = s["facing"]
     collector = 255 if s["collector"] is None else s["collector"]
@@ -63,7 +91,7 @@ def state_bytes(s):
             "state encoding")
     return (u64(s["tick"]) + xy(p) + xy(q) + octets(s["score"], 2) + octets(s["dash"], 2)
             + xy(s["star"]) + struct.pack("<HIB4b", s["intermission"], s["round"], collector, *a, *b)
-            + octets(s["wait"], 2) + u64(s["draw"]))
+            + octets(s["wait"], 2) + u64(s["draw"]) + pair_bytes(s["sluice"], s["tick"], half))
 
 
 def effect_bytes(cursor, effects):
@@ -73,6 +101,9 @@ def effect_bytes(cursor, effects):
             out.append(5)
             continue
         kind, body = next(iter(event.items()))
+        if kind == "Sluice":
+            out.extend([6, body["wet"]])
+            continue
         out.extend([{"Cross": 1, "Collect": 2, "Win": 3, "Dash": 4}[kind], body["seat"]])
         for key in ("from", "to", "at"):
             if key in body:
@@ -82,14 +113,17 @@ def effect_bytes(cursor, effects):
 
 class Arena:
     def __init__(self, data):
-        fields(data, "rows target cooperative seed gate_period")
+        data = {"sluice_ticks": 0, **data}
+        fields(data, "rows target cooperative seed gate_period sluice_ticks")
         self.rows = data["rows"]
         self.target = data["target"]
         self.coop = data["cooperative"]
         self.seed = u64(data["seed"])
         self.period = data["gate_period"]
-        require(type(self.coop) is bool and type(self.target) is int and 1 <= self.target <= 255
-                and type(self.period) is int and 1 <= self.period <= 65535, "arena settings")
+        self.half = data["sluice_ticks"]
+        require(type(self.coop) is bool and type(self.target) is int and 1 <= self.target <= 20
+                and type(self.period) is int and 1 <= self.period <= 600
+                and type(self.half) is int and 0 <= self.half <= 90, "arena settings")
         require(isinstance(self.rows, list) and 5 <= len(self.rows) <= 13
                 and 5 <= len(self.rows[0]) <= 21
                 and all(isinstance(row, str) and len(row) == len(self.rows[0]) and set(row) <= set("#.12*+=~|")
@@ -105,6 +139,8 @@ class Arena:
             self.starts.append(start)
         self.stars = cells("*")
         require(len(self.stars) >= 2, "star cells")
+        require(bool(cells("+")) == bool(cells("|")) and (not self.half or cells("+")),
+                "pressure pads and barriers")
         self.tracks = [cells("="), cells("~")]
         for track in self.tracks:
             require(len(track) >= 2 and all(p == dict(x=track[0]["x"] + i, y=track[0]["y"])
@@ -122,9 +158,12 @@ class Arena:
         raise ValueError("star selection")
 
     def start(self, tick=0, round_number=1, draw=0):
+        pair = None
+        if self.half:
+            pair = dict(water=[self.half * 2, 0], filling=False, topology=0, changed=0, first_wet=None)
         return dict(tick=tick, position=self.starts.copy(), score=[0, 0], dash=[0, 0],
                     star=self.spawn(draw), intermission=0, round=round_number, collector=None,
-                    facing=[[1, 0], [-1, 0]], wait=[0, 0], draw=draw + 1)
+                    facing=[[1, 0], [-1, 0]], wait=[0, 0], draw=draw + 1, sluice=pair)
 
     def gates(self, tick):
         positions = []
@@ -142,16 +181,34 @@ class Arena:
 
     def step(self, s, inputs):
         s["tick"] += 1
+        effects = []
+        opened = any(self.tile(p) == "+" for p in s["position"])
+        pair = s["sluice"]
+        if pair is not None:
+            # Independent recurrence for the closed pair. Integrate before either runner moves.
+            fill = opened and not s["intermission"]
+            if s["tick"] == 1 or fill != pair["filling"]:
+                pair["topology"] += 1
+            pair["filling"] = fill
+            previous = pair["water"][1]
+            tank = min(2 * self.half, max(0, previous + (1 if fill else -1)))
+            pair["water"] = [2 * self.half - tank, tank]
+            opened = tank >= self.half
+            if opened != (previous >= self.half):
+                if opened and pair["first_wet"] is None:
+                    pair["first_wet"] = s["tick"]
+                pair["changed"] = s["tick"]
+                effects.append({"Sluice": {"wet": opened}})
         if s["intermission"]:
             s["intermission"] -= 1
-            if s["intermission"]:
-                return []
-            s.update(self.start(s["tick"], s["round"] + 1, s["draw"]))
-            return ["Restart"]
+            if not s["intermission"]:
+                s.update(self.start(s["tick"], s["round"] + 1, s["draw"]))
+                s["sluice"] = pair
+                effects.append("Restart")
+            return effects
 
         old, gates = self.gates(s["tick"] - 1), self.gates(s["tick"])
-        blocked = "#" if any(self.tile(p) == "+" for p in s["position"]) else "#|"
-        effects = []
+        blocked = "#" if opened else "#|"
 
         def cross(seat, p):
             other = gates[1 - gates.index(p)]
@@ -222,7 +279,7 @@ class Replay:
         self.run = octets(cp["run"], 16)
         self.lease = lease_pair(cp["lease"])
         self.high = cp["high"]
-        self.state = cp["state"]
+        self.state = {"sluice": None, **cp["state"]}
         self.cursor = cp["event_cursor"]
         self.prefix = octets(cp["prefix"], 32)
         self.state_hash = self.hash_state()
@@ -252,7 +309,7 @@ class Replay:
         a, b = self.high
         term, generation = self.lease
         return digest(b"state", self.manifest, self.run, u64(term), u64(generation),
-                      u64(a), u64(b), state_bytes(self.state), u64(self.cursor))
+                      u64(a), u64(b), state_bytes(self.state, self.arena.half), u64(self.cursor))
 
     def commands(self, row):
         lease = lease_pair(row["lease"])

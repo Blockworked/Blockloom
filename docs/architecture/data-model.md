@@ -388,6 +388,14 @@ damping, wind acceleration, collision filter, colour and checker option.
 The particle state, contact meshes and solver handles belong to Play.
 See [authored fabric](physics.md#authored-fabric-studies-451-and-455).
 
+## Finite materials
+
+`Project.living.materials` holds an optional [field recipe](materials.md).
+Actor bindings store IDs. Storage, controls, support relationships and link
+priority travel with the recipe. Runtime quantities belong to the Living
+save. The physics schema 4 guard covers both project folders and single-file
+exports even if the switch is off. A new project omits the recipe.
+
 ## Optional simulation graph
 
 A project can store one decorative simulation. In an index or a single-file

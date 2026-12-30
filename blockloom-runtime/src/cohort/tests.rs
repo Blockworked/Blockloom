@@ -3,6 +3,7 @@ use blockloom_net::{ClientOptions, Impairment, ServerOptions};
 use std::collections::BTreeMap;
 mod processes;
 mod receipts;
+mod sluice;
 
 fn connect(room: &host::Room, rules: &Rules, manifest: sim::Hash, i: usize) -> client::Player {
     let opts = ClientOptions {
@@ -275,4 +276,22 @@ fn compact_envelopes_bound_even_full_counters_and_reject_trailing_bytes() {
     }))
     .unwrap();
     assert!(matches!(decode(&bytes),Ok(Reply::Install(b)) if b.checkpoint==cp));
+    let mut extended = serde_json::to_value(cp).unwrap();
+    extended["state"]["sluice"] = serde_json::json!({
+        "water":[180, 180], "filling":true, "topology":u64::MAX,
+        "first_wet":u64::MAX, "changed":u64::MAX
+    });
+    let cp: sim::Checkpoint = serde_json::from_value(extended).unwrap();
+    let bytes = encode(&Reply::Install(sim::Baseline {
+        seat: 1,
+        lease,
+        anchor: cp.anchor(),
+        checkpoint: cp,
+    }))
+    .unwrap();
+    assert!(matches!(decode(&bytes),Ok(Reply::Install(b)) if b.checkpoint==cp));
+    let mut larger = row;
+    larger.effects.push(Effect::Sluice { wet: true });
+    let bytes = encode(&Reply::Tick(larger.clone())).unwrap();
+    assert!(matches!(decode(&bytes),Ok(Reply::Tick(other)) if larger==other));
 }

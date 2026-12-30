@@ -77,11 +77,17 @@ pub(super) fn page(project: &Value) -> Page {
                 &arena["gate_period"],
             ),
             Setting::new("seed", "Star seed", Unsigned, &arena["seed"]),
+            Setting::new(
+                "sluice_ticks",
+                "Fill ticks (0 for instant pads)",
+                Integer(0, 90),
+                &json!(arena["sluice_ticks"].as_u64().unwrap_or(0)),
+            ),
             Setting::new("rows", "Arena layout", ArenaLayout, &arena["rows"]),
         ],
     );
     page.search.push_str(
-        " server authoritative deterministic confirmed rollback arena prediction relay pressure pad barrier",
+        " server authoritative deterministic confirmed rollback arena prediction relay pressure pad barrier sluice pump water",
     );
     page
 }
@@ -124,7 +130,9 @@ impl Page {
         };
         match key {
             "profile" => true,
-            "target" | "cooperative" | "gate_period" | "seed" | "rows" => profile.draft != SERVER,
+            "target" | "cooperative" | "gate_period" | "seed" | "rows" | "sluice_ticks" => {
+                profile.draft != SERVER
+            }
             _ => profile.draft == SERVER,
         }
     }
@@ -142,7 +150,8 @@ impl Page {
             field.draft = match (field.key.as_str(), &source) {
                 ("rows", Some(layout)) => layout.rows.join("\n"),
                 ("cooperative", Some(layout)) => layout.cooperative.to_string(),
-                ("rows" | "cooperative", None) => field.initial.clone(),
+                ("sluice_ticks", Some(layout)) if !layout.has_pads() => "0".into(),
+                ("rows" | "cooperative" | "sluice_ticks", None) => field.initial.clone(),
                 _ => continue,
             };
         }

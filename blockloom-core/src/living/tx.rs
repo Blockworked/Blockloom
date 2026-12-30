@@ -626,9 +626,18 @@ impl<'w> Tx<'w> {
         Ok(())
     }
 
-    fn set(&mut self, of: Holder, field: u32, value: Datum) {
+    fn set(&mut self, of: Holder, field: u32, value: Datum) -> Result<(), Refusal> {
+        if let Holder::Region(region) = of
+            && matches!(value, Datum::Text(_))
+            && self.rules.controls.contains(region, field)
+        {
+            return Err(Refusal::Said(format!(
+                "{} controls a material field: use a whole number",
+                self.s.tables.words.get(field)
+            )));
+        }
         if self.field(of, field) == Some(&value) {
-            return;
+            return Ok(());
         }
         let fields = match of {
             Holder::Region(region) => &mut self.s.regions[region as usize].fields,
@@ -638,6 +647,7 @@ impl<'w> Tx<'w> {
         self.b.undo.push(Undo::Field(of, field, was));
         self.b.changes.push(Change::Field { of, field, value });
         self.touch(of);
+        Ok(())
     }
 
     fn next_event(&mut self) -> EventId {
@@ -870,7 +880,7 @@ impl<'w> Tx<'w> {
                     Written::Number(formula) => Datum::Number(self.eval(formula)?),
                     Written::Text(text) => Datum::Text(text.clone()),
                 };
-                self.set(of, *field, value);
+                self.set(of, *field, value)?;
             }
             Step::Signal {
                 signal,
@@ -1466,8 +1476,7 @@ impl<'w> Tx<'w> {
     pub(super) fn named_set(&mut self, field: &str, of: &str, value: Datum) -> Result<(), Refusal> {
         let of = self.named_holder(of)?;
         let word = self.word(field)?;
-        self.set(of, word, value);
-        Ok(())
+        self.set(of, word, value)
     }
 
     /// Words are only ever added, so an undone transaction may leave one

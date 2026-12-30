@@ -20,7 +20,7 @@ mod tests;
 mod view;
 
 const STEP: Duration = Duration::from_nanos(16_666_667);
-const HELP: &str = "Choose a match action: --cohort-create PROJECT [confirmed|rollback] [cooperative], --cohort-local PROJECT SESSION, --cohort-host PROJECT SESSION [IP:port], --cohort-join PROJECT INVITE or --cohort-verify PROJECT SESSION";
+const HELP: &str = "Choose a match action: --cohort-create PROJECT [confirmed|rollback] [cooperative|sluice], --cohort-local PROJECT SESSION, --cohort-host PROJECT SESSION [IP:port], --cohort-join PROJECT INVITE or --cohort-verify PROJECT SESSION";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +77,11 @@ fn create(path: &Path, args: &[String]) -> Result<(), String> {
         Some("confirmed") => Profile::Confirmed,
         _ => return Err(HELP.into()),
     };
-    if args.len() > 2 || args.get(1).is_some_and(|v| v != "cooperative") {
+    if args.len() > 2
+        || args
+            .get(1)
+            .is_some_and(|v| v != "cooperative" && v != "sluice")
+    {
         return Err(HELP.into());
     }
     let mut project = Project::starter("Star ferry", blockloom_core::scene::Mode::TwoD);
@@ -85,10 +89,13 @@ fn create(path: &Path, args: &[String]) -> Result<(), String> {
     project.multiplayer.enabled = true;
     project.multiplayer.cohort = Some(Rules {
         profile,
-        arena: if args.len() == 2 {
-            Arena::relay()
-        } else {
-            Arena::default()
+        arena: match args.get(1).map(String::as_str) {
+            Some("sluice") => Arena {
+                sluice_ticks: 18,
+                ..Arena::relay()
+            },
+            Some(_) => Arena::relay(),
+            None => Arena::default(),
         },
     });
     std::fs::create_dir(path)

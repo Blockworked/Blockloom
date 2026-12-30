@@ -442,6 +442,79 @@ invalidates a pending draft.
 
 For the playable controls, see [authored fabric](physics.md#authored-fabric-studies-451-and-455).
 
+### Finite materials
+
+The [Finite materials panel](../../blockloom-gpui/README.md#finite-materials)
+in `blockloom-gpui/src/living/materials.rs` edits the optional
+`LivingSpec.materials` in the existing Living world draft. No field is
+allocated on opening the panel. The example adds missing controls to its
+region and preserves existing values, including case variants. The clipboard
+carries only a versioned `FieldSpec`. Region values, saved inventories and
+running actors stay in the original world.
+
+Storage cells, ordered connections, actor bindings and terrain supports
+use the living form's own editors. A connection displays cell names and
+stores zero-based indices. Removing an unused cell adjusts later indices.
+Renames update support, watch and binding references within the field.
+Actor choices show names and save ids, including the plain actor id list
+in `terrain_supports`.
+The list shows 32 items per page. A fresh CPU `Stepper` previews 60
+intervals using initial control values for up to 256 cells and 768 links.
+A change clears the preview. During Play, the existing living watch supplies
+the last host report, including material totals and pending work.
+
+A field holds edits to the living document until Apply or Drop changes,
+including changes to the clock and control region.
+`set_living_world` receives the project path, expected living document and
+replacement. The backend compares the path and old value under its project
+lock. It refuses changes during Play when either version has materials,
+checks enabled recipes against the current project's actors and clock,
+and passes the document through the living validator before the usual
+project undo, auto-save and runtime sync. Other living clients can keep
+using the existing one-argument command. The editor never advances or
+replaces a saved field on Apply.
+
+#### Native editor check
+
+Run the focused checks from the repository root. The last command needs
+a built editor and runtime, Xvfb, xdotool, DBus, AT-SPI and Python with
+dbus and Pillow. It runs in a private X11 session and prints the capture
+directory. The test changes the bank, heater and clock through the UI,
+checks two previews, refuses a capacity below the wet threshold, and
+undoes and redoes the whole field. With Play enabled, it checks the
+live wet onset and each inventory in the compressed save on both sides
+of a process restart. A later capacity change must refuse that save and
+leave its bytes intact. The output includes screenshots, accessibility
+trees, both snapshots and hashes of the binaries and evidence.
+
+```sh
+cargo test --locked -p blockloom-app --test matter_editor
+cargo test --locked -p blockloom --bin blockloom living::
+cargo build --locked -p blockloom -p blockloom-runtime
+BLOCKLOOM_TEST_PLAY=1 python3 blockloom-gpui/tests/finite_materials.py target/debug/blockloom
+```
+
+The Linux check used a private 1280 x 900 Xvfb display with
+`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` (Lavapipe).
+The bank first became wet at tick 32 in the original two-vessel preview.
+The test then set capacity to 2,500 instead of 2,000, turned on the
+heater and chose a 100 ms tick. The bank first became wet at tick 28
+in both the new preview and Play.
+
+| Editor process | First tick seen | Saved tick | Left | Right | Bank | Heat supplied | Heat removed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| New project | 4 | 32 | 6,160 | 3,226 | 614 | 1,600 | 0 |
+| Reopened project | 34 | 40 | 5,200 | 3,994 | 806 | 2,000 | 0 |
+
+The pause tick varies with UI timing. The test independently calculates
+the expected transfers up to each observed tick, then checks the live rows
+and the compressed save. Both retained 10,000 water tokens, the wet
+crossing at tick 28 and topology revision 1. A subsequent edit to capacity
+2,400 blocked adoption of the saved world. The last compressed copy stayed
+byte-identical and Undo restored the recipe. This check covers desktop
+authoring and persistence. See [material qualification](material-validation.md)
+for the separate performance work.
+
 ### Simulation graph
 
 **Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while

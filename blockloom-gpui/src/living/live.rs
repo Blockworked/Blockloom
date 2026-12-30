@@ -78,6 +78,20 @@ impl LivingPanel {
                     .into_any_element(),
             );
         }
+        if self.draft["materials"]["checkpoint_plugin"]
+            .as_str()
+            .is_some_and(|p| !p.is_empty())
+        {
+            out.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(dim)
+                    .child("Stop Play to change the shared save slot")
+                    .into_any_element(),
+            );
+            return out;
+        }
         let (label, glyph) = if self.sure {
             ("Yes, start over", "triangle-alert")
         } else {
@@ -97,9 +111,14 @@ impl LivingPanel {
     }
 
     pub(super) fn live_trouble(&self) -> Option<String> {
-        let all = &self.report.as_ref()?.overview;
+        if self.running && self.material_draft {
+            return Some("Play uses the saved world: stop and Apply to try your edits".into());
+        }
+        let report = self.report.as_ref()?;
+        let all = &report.overview;
         [&all.trouble, &all.repaired]
             .into_iter()
+            .chain(report.materials.as_ref().map(|m| &m.trouble))
             .find(|text| !text.is_empty())
             .cloned()
     }
@@ -276,7 +295,29 @@ impl LivingPanel {
             return vec![];
         };
         let all = &report.overview;
-        let mut out = vec![
+        let mut out = vec![];
+        if let Some(materials) = &report.materials {
+            let title = format!("Finite materials at tick {}", materials.tick);
+            out.push(
+                div().flex_none().child(
+                    self.title(title.clone())
+                        .id("material-tick")
+                        .role(Role::Label)
+                        .aria_value(title),
+                ),
+            );
+            for (at, (label, text)) in materials.rows.iter().enumerate() {
+                out.push(
+                    div().flex_none().child(
+                        self.pair(label.clone(), text.clone())
+                            .id(("material-reading", at))
+                            .role(Role::Label)
+                            .aria_value(format!("{label} {text}")),
+                    ),
+                );
+            }
+        }
+        out.extend([
             self.title("Everything"),
             self.pair("Time", when(all.tick, all.day_ticks)),
             self.pair(
@@ -286,7 +327,7 @@ impl LivingPanel {
                     n => format!("{} ticks", count(n)),
                 },
             ),
-        ];
+        ]);
         if all.held > 0 {
             out.push(self.pair("Clock waited", format!("{} ticks", count(all.held))));
         }

@@ -699,6 +699,7 @@ pub fn build(
     options: BuildOptions,
 ) -> Result<Build, String> {
     pack::validate_native_physics_target(project, !target.is_web() && !target.is_android())?;
+    crate::terrain::store::check_supports(project, Some(project_dir))?;
     if options.dedicated {
         check_dedicated(project, target)?;
         if options.plugins.iter().any(|p| p.entry.tier == "adapter") {
