@@ -101,18 +101,39 @@ pub fn strokes(
         }
     }
     let stands = |id: &str| ground.stands(id).map(|(at, _)| at);
-    // What is nowhere in the world hangs over the machine, in a row.
-    let over = stands(root).unwrap_or_default() + Vec3::Y * 2.0;
-    let mut free = 0.0;
     let mut spots: HashMap<&str, Vec3> = HashMap::new();
     for (part, id) in spec.parts.iter().zip(&bound.parts) {
-        let at = id.as_deref().and_then(stands).unwrap_or_else(|| {
-            free += 0.6;
-            let at = over + Vec3::X * (free - 0.6);
-            pen.ring(at, 0.12, Ink::Signal);
-            at
-        });
-        spots.insert(&part.id, at);
+        if let Some(at) = id.as_deref().and_then(stands) {
+            spots.insert(&part.id, at);
+        }
+    }
+    // What is nowhere in the world hangs over the middle of what it is wired
+    // to, and over the machine when that is nowhere either.
+    let mut hanging: Vec<Vec3> = Vec::new();
+    let mut left: Vec<&str> = (spec.parts.iter().map(|p| p.id.as_str()))
+        .filter(|id| !spots.contains_key(id))
+        .collect();
+    while !left.is_empty() {
+        let near = |id: &str| {
+            let ends = spec.wires.iter().filter_map(|wire| {
+                match (wire.from.part.as_str(), wire.to.part.as_str()) {
+                    (from, to) if from == id => spots.get(to),
+                    (from, to) if to == id => spots.get(from),
+                    _ => None,
+                }
+            });
+            let ends: Vec<Vec3> = ends.copied().collect();
+            (!ends.is_empty()).then(|| ends.iter().sum::<Vec3>() / ends.len() as f32)
+        };
+        let next = left.iter().position(|id| near(id).is_some()).unwrap_or(0);
+        let id = left.remove(next);
+        let mut at = near(id).unwrap_or_else(|| stands(root).unwrap_or_default()) + Vec3::Y;
+        while hanging.iter().any(|other| other.distance(at) < 0.4) {
+            at.y += 0.45;
+        }
+        pen.ring(at, 0.12, Ink::Signal);
+        hanging.push(at);
+        spots.insert(id, at);
     }
     for (part, id) in spec.parts.iter().zip(&bound.parts) {
         let (Does::Mover(mover), Some(id)) = (&part.does, id) else {

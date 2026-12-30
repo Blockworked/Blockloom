@@ -1460,9 +1460,12 @@ pub fn confirm(plan: &Plan, tags: &Tags, steps: &[Step], pace: &dyn Fn(&Step) ->
                 Is::Here(at) => (place == Some(at)) == cond.not,
                 _ => ideal.run.so(plan, cond) != Some(true),
             })
-            .map(|c| plan.say(c))
+            .map(|c| plan.deny(c))
     };
-    let turning = !ideal.settle(false);
+    let turning = !Ideal::new(plan).settle(false);
+    if !turning {
+        ideal.settle(false);
+    }
     for step in steps {
         let mut why = String::new();
         // What never stops has to be waited for.
@@ -1486,7 +1489,7 @@ pub fn confirm(plan: &Plan, tags: &Tags, steps: &[Step], pace: &dyn Fn(&Step) ->
                     let n = plan.spec.ways.iter().position(|w| w.id == *way);
                     match n.map(|n| so(&ideal, place, &plan.ways[n])) {
                         None => why = "there is no such way".into(),
-                        Some(Some(shut)) => why = format!("it is not so that {shut}"),
+                        Some(Some(shut)) => why = shut,
                         Some(None) => place = plan.place(to),
                     }
                 }
@@ -1505,6 +1508,8 @@ pub fn confirm(plan: &Plan, tags: &Tags, steps: &[Step], pace: &dyn Fn(&Step) ->
                         };
                     }
                 }
+                // Whatever comes next waits for what goes round anyway.
+                Step::Wait if turning => {}
                 Step::Wait => {
                     ideal.settle(true);
                 }
@@ -1537,7 +1542,7 @@ pub fn confirm(plan: &Plan, tags: &Tags, steps: &[Step], pace: &dyn Fn(&Step) ->
     let left = so(&ideal, place, &plan.goal);
     played.through = left.is_none();
     if let Some(left) = left {
-        played.why = format!("At the end it is not so that {left}");
+        played.why = format!("It ends too soon: {left}");
     }
     played
 }

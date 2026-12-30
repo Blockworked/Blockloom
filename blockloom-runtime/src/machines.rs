@@ -256,13 +256,12 @@ fn measure(
 
 /// Where a mover moved by hand stands at `at`.
 fn place(live: &Live, part: usize, mover: &Mover, at: f32) -> Option<(Vec3, Quat)> {
-    if let Drive::Rail { .. } = &mover.drive {
+    if let Drive::Rail { up, .. } = &mover.drive {
         let rail = live.bound.rails.get(part)?.as_deref()?;
         let to = blockloom_core::corridor::measure::at(rail, "0", f64::from(at), 0.0).ok()?;
-        return Some((
-            Vec3::from_array(to.place.to_array().map(|v| v as f32)),
-            Quat::from_array(to.turn().map(|v| v as f32)),
-        ));
+        let turn = Quat::from_array(to.turn().map(|v| v as f32));
+        let on = Vec3::from_array(to.place.to_array().map(|v| v as f32));
+        return Some((on + turn * Vec3::Y * *up, turn));
     }
     let carried = live.carried.get(&part)?;
     let (home, turn) = carried.home;

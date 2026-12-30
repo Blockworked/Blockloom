@@ -152,7 +152,8 @@ impl Works<'_> {
 /// The rails the cart runs on, in the world.
 fn track() -> Corridor {
     let mut corridor = Corridor::starter(Preset::Rails);
-    let y = UP - 0.1;
+    // The top of a cart that runs on them is level with the floor.
+    let y = UP - 0.49;
     let knots = [
         [0.0, y, -54.1],
         [0.4, y, -58.5],
@@ -191,7 +192,15 @@ fn carried(name: &str) -> Vec<Arc<crate::blocks::Strand>> {
         "f",
         vec![K::IfElse {
             condition: held(),
-            then_body: body(vec![set(Value::text(""))]),
+            then_body: body(vec![
+                set(Value::text("")),
+                // It is set down, not thrown.
+                K::SetVelocity {
+                    x: num(0.0),
+                    y: num(0.0),
+                    z: num(0.0),
+                },
+            ]),
             else_body: body(vec![K::If {
                 condition: op(Op::And, vec![free, near]),
                 body: body(vec![set(Value::text(name))]),
@@ -217,7 +226,7 @@ fn carried(name: &str) -> Vec<Arc<crate::blocks::Strand>> {
         op(Op::Mul, vec![op(Op::Sub, vec![aim, mine]), num(12.0)])
     };
     let hold = strand(
-        360,
+        520,
         vec![
             K::WhenStarted,
             K::Forever {
@@ -570,7 +579,10 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
     }
     let ends = [("near", 1.25), ("far", long - 1.25)];
     let runs = Mover {
-        drive: Drive::Rail { corridor: rails },
+        drive: Drive::Rail {
+            corridor: rails,
+            up: 0.12,
+        },
         stops: ends.map(|(id, at)| Stop { id: id.into(), at }).to_vec(),
         start: "near".into(),
         speed: 2.5,
@@ -662,7 +674,7 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
             ]),
         });
         player.graph.strands.push(Arc::new(strand(0, told)));
-        let work = key(420, "e", vec![act("use_control", Vec::new())]);
+        let work = key(760, "e", vec![act("use_control", Vec::new())]);
         player.graph.strands.push(Arc::new(work));
     }
     Ok(finish(project, library.clone()))

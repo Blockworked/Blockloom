@@ -202,6 +202,23 @@ impl MachinesPanel {
                     )
                     .into_any_element()
             }
+            Row::Go(label, at) => {
+                let (at, hover) = (*at, self.kit.c("hover"));
+                div()
+                    .id(("machines-go", key))
+                    .role(Role::Button)
+                    .aria_label(format!("Go to {label}"))
+                    .tab_index(0)
+                    .flex_none()
+                    .px_1()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover))
+                    .child(label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(Group::Parts, at, cx)))
+                    .into_any_element()
+            }
             Row::Card(rows, cut) => {
                 let mut inside = vec![];
                 for (n, row) in rows.iter().enumerate() {

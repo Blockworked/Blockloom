@@ -260,6 +260,21 @@ impl Plan {
         }
     }
 
+    /// That `cond` doesn't hold, as a sentence.
+    pub fn deny(&self, cond: &Cond) -> String {
+        let is = if cond.not { "is" } else { "isn't" };
+        let title = |part: usize| self.spec.parts[part].title();
+        match cond.is {
+            Is::Here(place) => {
+                let who = if cond.not { "Someone" } else { "Nobody" };
+                let place = self.spec.title(&self.spec.places[place].id);
+                format!("{who} is at {place}")
+            }
+            Is::Off(part) => format!("{} {is} off", title(part)),
+            Is::So(part, out) => format!("{} {is} {}", title(part), self.word(part, out)),
+        }
+    }
+
     pub fn word(&self, part: usize, out: Out) -> String {
         match out {
             Out::On => "on".into(),
@@ -1126,7 +1141,7 @@ pub fn bind(spec: &MachineSpec, root: &Actor, actors: &[Actor]) -> (Bound, Vec<T
                 if let Err(why) = can_move(mover, actor) {
                     out.push(Trouble::new(id, format!("{title}: {why}")));
                 }
-                if let Drive::Rail { corridor } = &mover.drive {
+                if let Drive::Rail { corridor, .. } = &mover.drive {
                     match finder.find(corridor) {
                         Ok(rail) if rail.components.contains("Corridor") => {
                             *bound.rails.last_mut().expect("just pushed") = Some(rail.id.clone());

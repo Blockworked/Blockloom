@@ -229,8 +229,13 @@ pub enum Drive {
     /// Round an axis of the actor, in degrees from how it stands. Needs a
     /// kinematic body.
     Turn { axis: [f32; 3] },
-    /// Along a corridor, in metres from its start. Needs a kinematic body.
-    Rail { corridor: String },
+    /// Along a corridor, in metres from its start, with its middle `up` metres
+    /// over the lane. Needs a kinematic body.
+    Rail {
+        corridor: String,
+        #[serde(default)]
+        up: f32,
+    },
 }
 
 impl Drive {
@@ -841,6 +846,9 @@ impl MachineSpec {
                     sane(&mut mover.settle, 0.1, 0.0, 10.0);
                     sane(&mut mover.patience, 2.0, 0.1, 600.0);
                     mover.cost.amount = mover.cost.amount.min(1_000_000);
+                    if let Drive::Rail { up, .. } = &mut mover.drive {
+                        sane(up, 0.0, -100.0, 100.0);
+                    }
                     for stop in &mut mover.stops {
                         stop.id = stop.id.trim().to_owned();
                         sane(&mut stop.at, 0.0, -100_000.0, 100_000.0);
@@ -874,7 +882,7 @@ impl MachineSpec {
         for part in &mut self.parts {
             swap(&mut part.actor);
             if let Does::Mover(mover) = &mut part.does
-                && let Drive::Rail { corridor } = &mut mover.drive
+                && let Drive::Rail { corridor, .. } = &mut mover.drive
             {
                 swap(corridor);
             }

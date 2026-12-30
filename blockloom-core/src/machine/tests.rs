@@ -787,6 +787,9 @@ fn the_gatehouse_can_be_got_through_whatever_is_done_in_it() {
     assert!(verdict.races.is_empty(), "{:?}", verdict.races);
     let said = verdict.troubles(&plan);
     assert!(said.is_empty(), "{said:#?}");
+    // A cart that never stops doesn't make the way through take for ever.
+    let played = confirm(&plan, &Tags::of(machine), &verdict.steps, &|_| 1.0);
+    assert!(played.through && played.seconds < 120.0, "{played:?}");
 }
 
 /// A button that is off again at once still counts as needed.

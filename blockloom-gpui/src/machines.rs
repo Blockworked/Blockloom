@@ -497,11 +497,28 @@ impl MachinesPanel {
         form::rows(&self.draft, &self.spec, &self.actors, group, at)
     }
 
+    /// Selects the actor of what is picked, so the scene and the inspector
+    /// show it too.
+    fn select(&mut self, cx: &mut Context<Self>) {
+        let (group, at) = self.pick;
+        let actor = match group {
+            Group::Parts => self.spec.parts.get(at).map(|p| p.actor.clone()),
+            Group::Places => self.spec.places.get(at).map(|p| p.actor.clone()),
+            Group::Cargo => self.spec.cargo.get(at).map(|c| c.actor.clone()),
+            _ => None,
+        };
+        let there = |id: &String| self.actors.iter().any(|a| a.id == *id);
+        if let Some(actor) = actor.filter(there) {
+            self.ask("select_actor", json!({"actorId": actor}), None, cx);
+        }
+    }
+
     fn pick(&mut self, group: Group, at: usize, cx: &mut Context<Self>) {
         self.finish_fields(cx);
         if self.pick != (group, at) {
             self.pick = (group, at);
             self.inputs.clear();
+            self.select(cx);
         }
         self.page = Page::Parts;
         cx.notify();

@@ -10,7 +10,7 @@ use crate::engine::{ActorId, Engine, PendingEffects};
 use crate::simulation::SimStep;
 use bevy::prelude::*;
 use blockloom_core::components::ActorComponent;
-use blockloom_core::machine::check::{Bound, bind, compile};
+use blockloom_core::machine::check::{Bound, Is, bind, compile};
 use blockloom_core::machine::run::{Happened, What};
 use blockloom_core::machine::solve::tell_step;
 use blockloom_core::machine::spec::{Does, MachineSpec, Step};
@@ -385,7 +385,15 @@ impl World {
             .iter()
             .find(|cond| run.so(&self.plan, cond) != Some(true));
         match shut {
-            Some(cond) => Err(format!("it is not so that {}", self.plan.say(cond))),
+            Some(cond) => {
+                let mut why = self.plan.deny(cond);
+                if let Is::So(part, _) | Is::Off(part) = cond.is
+                    && !run.why(part).is_empty()
+                {
+                    why = format!("{why} ({})", run.why(part));
+                }
+                Err(why)
+            }
             None => Ok(()),
         }
     }

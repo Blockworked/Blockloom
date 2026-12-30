@@ -190,6 +190,8 @@ pub(super) enum Row {
     /// Rows that belong together and can go.
     Card(Vec<Row>, Act),
     Do(&'static str, Act),
+    /// Another part to go to.
+    Go(String, usize),
 }
 
 fn number(value: &Value) -> String {
@@ -231,7 +233,7 @@ pub(super) fn write(doc: &mut Value, field: &Field, raw: &str) -> Result<(), Str
     if key == "by" {
         *above = match raw {
             "joint" => json!({"by": raw, "constraint": ""}),
-            "rail" => json!({"by": raw, "corridor": ""}),
+            "rail" => json!({"by": raw, "corridor": "", "up": 0.0}),
             _ => json!({"by": raw, "axis": [0.0, 1.0, 0.0]}),
         };
         return Ok(());
@@ -782,6 +784,12 @@ pub(super) fn rows(
                                 "Pick one",
                                 true,
                             ));
+                            out.push(sheet.field(
+                                does("drive/up"),
+                                "Above the lane (m)",
+                                Number,
+                                "0",
+                            ));
                         }
                     }
                     let stops = mover.stops.iter().map(|s| (s.id.clone(), s.id.clone()));
@@ -859,6 +867,18 @@ pub(super) fn rows(
             if !feeds.is_empty() {
                 out.push(Row::Head("Wired to".into()));
                 out.extend(feeds);
+            }
+            let fed: Vec<Row> = (spec.wires.iter().filter(|w| w.from.part == part.id))
+                .filter_map(|wire| {
+                    let at = spec.parts.iter().position(|p| p.id == wire.to.part)?;
+                    let title = spec.parts[at].title();
+                    let words = format!("{title}: {}", takes(&wire.to.port).to_lowercase());
+                    Some(Row::Go(words, at))
+                })
+                .collect();
+            if !fed.is_empty() {
+                out.push(Row::Head("Goes on to".into()));
+                out.extend(fed);
             }
         }
         Group::Wires => {
@@ -1019,6 +1039,24 @@ mod tests {
         assert!(offered("drive").contains(&"not.out".to_string()));
         // Only its own shaft is there, and it can't turn itself.
         assert_eq!(offered("follow"), vec![String::new()]);
+    }
+
+    #[test]
+    fn a_part_says_what_it_goes_on_to() {
+        let doc = gate();
+        let spec = parse(&doc).unwrap();
+        let from = &spec.wires[0].from.part;
+        let at = spec.parts.iter().position(|p| p.id == *from).unwrap();
+        let to = spec
+            .parts
+            .iter()
+            .position(|p| p.id == spec.wires[0].to.part);
+        let rows = rows(&doc, &spec, &[], Group::Parts, at);
+        let mut goes = rows.iter().filter_map(|row| match row {
+            Row::Go(_, at) => Some(*at),
+            _ => None,
+        });
+        assert_eq!(goes.next(), to);
     }
 
     #[test]

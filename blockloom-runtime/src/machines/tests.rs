@@ -812,3 +812,90 @@ fn the_gatehouse_is_played_with_its_own_keys() {
     // The crate is back where the level has it, so its door is shut.
     assert_eq!(stage.word("crate_door"), "closed");
 }
+
+/// What the plan can't know, such as a thing standing in the way of a gate, the walk finds and says.
+#[test]
+fn a_walk_says_what_the_plan_could_not_know() {
+    use blockloom_core::machine::{compile, solve};
+    let (project, root) = gated(|scene, machine| {
+        slab(scene, "Pillar", [1.6, 0.0, -0.6], [2.0, 2.0, -0.2]);
+        machine.start = "yard".into();
+        for (id, z) in [("yard", -4.0), ("hall", 4.0)] {
+            let mark = kits::place_marker(id, [0.0, 0.0, z].into(), "");
+            machine.places.push(Place {
+                id: id.into(),
+                actor: scene.add_actor(mark),
+                ..Place::default()
+            });
+        }
+        machine.ways.push(Way {
+            id: "through".into(),
+            from: "yard".into(),
+            to: "hall".into(),
+            when: vec![Term::new("gate", "open")],
+            ..Way::default()
+        });
+        machine.goal = vec![Term::new("hall", "here")];
+    });
+    let machine = project.actor(&root).unwrap().components.machine().unwrap();
+    let (plan, _) = compile(machine).unwrap_or_else(|t| panic!("{t:#?}"));
+    let verdict = solve::solve(&plan, solve::Tags::of(machine), solve::Budget::default());
+    assert!(!verdict.steps.is_empty(), "{verdict:?}");
+    let trial = play(&project, None, &root, &verdict.steps).unwrap();
+    assert!(!trial.through);
+    assert!(trial.why.contains("Gate isn't open"), "{}", trial.why);
+    assert!(trial.why.contains("ask it again"), "{}", trial.why);
+}
+
+/// Two copies of a prefab are two machines, and each moves its own gate where
+/// it stands.
+#[test]
+fn copies_of_a_prefab_are_machines_of_their_own() {
+    use blockloom_core::prefab;
+    let (mut project, root) = gated(|_, machine| {
+        if let Some(Does::Control(lever)) = machine.part_mut("lever").map(|p| &mut p.does) {
+            lever.reach = 0.0;
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let scene = project.active_scene_mut();
+    let (ours, others): (Vec<Actor>, Vec<Actor>) = (scene.actors.drain(..))
+        .partition(|a| a.id == root || a.components.parent() == Some(root.as_str()));
+    let (first, rest) = ours.split_first().unwrap();
+    assert_eq!(first.id, root);
+    let children: Vec<Actor> = (rest.iter().cloned())
+        .map(|mut child| {
+            child.components.set_parent(&root);
+            child
+        })
+        .collect();
+    prefab::write_members(dir.path(), "gate.blockprefab", first, &children).unwrap();
+    let members = prefab::read_members(dir.path(), "gate.blockprefab").unwrap();
+    scene.actors = others;
+    let mut roots = Vec::new();
+    for (n, x) in [("a", 0.0), ("b", 40.0)] {
+        let mut made = 0;
+        let mut copy = prefab::instantiate(&members, &Default::default(), || {
+            made += 1;
+            format!("{n}{made}")
+        });
+        for actor in &mut copy {
+            actor.components.placement_mut().position[0] += x;
+            actor.name = format!("{} {n}", actor.name);
+        }
+        roots.push(copy[0].id.clone());
+        scene.actors.extend(copy);
+    }
+    let mut stage = Stage::of(project, &roots[1]);
+    assert_eq!(stage.word("gate"), "closed");
+    let stood = [stage.at("Gate a"), stage.at("Gate b")];
+    assert!((stood[1].x - stood[0].x - 40.0).abs() < 0.05, "{stood:?}");
+    assert_eq!(stage.ask("Bob", "work", "lever", "", 1, 0), "");
+    stage.wait(4.0);
+    assert_eq!(stage.word("gate"), "open");
+    let now = [stage.at("Gate a"), stage.at("Gate b")];
+    assert!((now[1].x - stood[1].x - 2.2).abs() < 0.06, "{now:?}");
+    assert!(now[0].distance(stood[0]) < 0.02, "{now:?}");
+    stage.root.clone_from(&roots[0]);
+    assert_eq!(stage.word("gate"), "closed");
+}
