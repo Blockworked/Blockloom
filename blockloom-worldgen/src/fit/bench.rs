@@ -708,7 +708,7 @@ fn recipes_for(land: &Land, ground: Ground) -> Vec<Recipe> {
         }
     }
     for (n, blocks) in all.iter().enumerate() {
-        let hints = Hints::new(land, blocks);
+        let hints = Hints::new(land, land, blocks);
         for (kind, _) in stock::KINDS {
             // A second reading of the blocks is tried on the plainest kind.
             if n > 0 && kind != "hills" {

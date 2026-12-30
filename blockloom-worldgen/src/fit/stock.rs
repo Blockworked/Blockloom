@@ -286,7 +286,9 @@ pub fn blocks(
 }
 
 impl Hints {
-    pub fn new(land: &Land, blocks: &Blocks) -> Hints {
+    /// `land` says how the ground lies and `map` what covers it, which may be
+    /// two pictures of different places.
+    pub fn new(land: &Land, map: &Land, blocks: &Blocks) -> Hints {
         let mut heights: Vec<f64> = land.spots.iter().filter_map(|s| s.height).collect();
         heights.sort_by(f64::total_cmp);
         let at = |q: f64| match heights.len() {
@@ -329,7 +331,7 @@ impl Hints {
             f64::from(land.scale) * lag as f64
         };
         let (x, z) = (reach(0), reach(1));
-        let all = covers(land);
+        let all = covers(map);
         let of = |name: &str| all.iter().find(|c| c.name == name);
         let main = of(&blocks.ground)
             .map(|c| c.heights.as_slice())
@@ -360,8 +362,22 @@ impl Hints {
                 Role::Patch => patch.1 = (0.5 - c.share) * 0.9,
             }
         }
-        let cells = (w * d) as f64 * f64::from(land.scale).powi(2);
-        let things = land
+        // A map alone still tells how much of the land lies under each line.
+        let mut sea = mean(land.spots.iter().filter_map(|s| s.water));
+        if !heights.is_empty() && all.iter().all(|c| c.heights.is_empty()) {
+            let [wet, low, high] = shares;
+            sea = sea.or((wet > 0.0).then(|| at(wet)));
+            for (role, line) in &mut edges {
+                match role {
+                    Role::Low => *line = at(wet + low),
+                    Role::High => *line = at(1.0 - high),
+                    Role::Steep | Role::Patch => {}
+                }
+            }
+        }
+        let [w, d] = map.size;
+        let cells = (w * d) as f64 * f64::from(map.scale).powi(2);
+        let things = map
             .marks
             .iter()
             .flatten()
@@ -370,9 +386,9 @@ impl Hints {
             .map(|(block, m)| {
                 let mut on = BTreeMap::new();
                 for p in &m.at {
-                    let s = [0, 1].map(|a| ((p[a * 2] - land.origin[a]) / land.scale) as usize);
-                    if let Some(c) = land.at(s[0], s[1]).cover {
-                        *on.entry(land.names[c as usize].clone()).or_insert(0usize) += 1;
+                    let s = [0, 1].map(|a| ((p[a * 2] - map.origin[a]) / map.scale) as usize);
+                    if let Some(c) = map.at(s[0], s[1]).cover {
+                        *on.entry(map.names[c as usize].clone()).or_insert(0usize) += 1;
                     }
                 }
                 on.retain(|name, n| name != WATER && *n * 20 >= m.at.len());
@@ -405,7 +421,7 @@ impl Hints {
             relief,
             width: (x.min(z) * 2.6).clamp(12.0, 2048.0),
             stretch: (x.max(z) / x.min(z)).clamp(1.0, 6.0),
-            sea: mean(land.spots.iter().filter_map(|s| s.water)),
+            sea,
             edges,
             shares,
             patch,
@@ -429,7 +445,6 @@ impl Hints {
         }
         if self.unseen {
             self.relief = ((hi - lo) * 0.2).clamp(4.0, 24.0);
-            // A map still tells how much of the land lies under each line.
             let spread = self.relief * 0.34;
             let at = |share: f64| self.middle + spreads(share) * spread;
             let [wet, low, high] = self.shares;

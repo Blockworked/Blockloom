@@ -1270,7 +1270,9 @@ fn stocked(
                 ));
             }
         }
-        let mut hints = Hints::new(risen.and_then(|e| e.evidence.land()).unwrap_or(&empty), b);
+        let map = covered.and_then(|e| e.evidence.land()).unwrap_or(&empty);
+        let land = risen.and_then(|e| e.evidence.land()).unwrap_or(map);
+        let mut hints = Hints::new(land, map, b);
         hints.settle(place.within);
         for (k, _) in stock::KINDS.iter().filter(|(k, _)| kind(k)) {
             // A second reading of the blocks is tried on one kind only.

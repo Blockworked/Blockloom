@@ -232,7 +232,8 @@ fn above(projects: &Path) {
     let (kept, fit, _) = e.learn(world, "hills");
     let said = kept["summary"].as_str().unwrap();
     assert!(said.contains("can't be seen"), "{said}");
-    println!("{}", fit["summary"].as_str().unwrap());
+    let off = fit["matches"][0]["off"].as_f64().unwrap();
+    assert!(off < 1.5, "{}", fit["summary"]);
     e.tool(
         "use_worldgen",
         json!({"file": "assets/worlds/matched.blockgen"}),
