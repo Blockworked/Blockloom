@@ -146,6 +146,10 @@ Press E, wait for the landing and hold S for about half a second to
 return to the deck. Release S and press Q to ride back. The
 [other examples](architecture/physics.md#continuous-3d-portals-study-455)
 isolate the crate relay, the jump, the swinging opening and the fabric.
+The [VOXEL lift](../plugins/voxel/samples/portal-lift/README.md) puts a
+powered hinge through the same kind of opening. The
+[native checks](architecture/physics-validation.md) include the load on
+that hinge, the rider's launch velocity and the curtain's pin forces.
 
 ## Shipping
 

@@ -784,6 +784,9 @@ cargo test --release -p blockloom-runtime --lib doorways3::cost:: -- --ignored -
 
 ### Continuous 3D portals (study 455)
 
+See the [native checks](physics-validation.md) for the reference
+scenes, controls, calibration data and release measurement procedure.
+
 The native pilot admits a single two-way link in a 3D scene. It uses the
 existing Room pair, with an optional versioned `continuous` record on the
 source. The rotation triples turn the two face bases about their own fitted
@@ -792,9 +795,37 @@ A coincident mouth can still turn a body. Leave a gap and author the actual
 jambs as solid colliders. A finite rim test can deny a handoff but cannot
 supply an impulse.
 
-The ordinary schedule still uses Rapier's StepSimulation once. For an active
-pair, `doorways3/timeline.rs` controls that same step between a single backend
-sync and writeback. All bodies share the clock. Each interval starts with
+In the GPUI editor, set `BLOCKLOOM_PORTAL_LAB=1` at launch. Open a local
+copy of a single-player 3D project. Stop Play. Add two Rooms in one scene
+and position them before creating the pair.
+
+1. Select the source Room and choose **Draft a pair** under **Continuous
+   portal**. For an existing doorway use **Preview conversion**.
+2. Select **Room B**. Choose the face and offsets on each side and set
+   the opening width and height in metres. Leave both offset fields at
+   zero for a centred opening.
+3. Start with **Right** and **Left** faces, **Turn A** set to zero and
+   **Turn B** set to 37 on Y. Check both opening centres and normals.
+4. To add motion, enable **Move openings**. Each mouth travels in world
+   space along the velocity vector and turns around the angular velocity
+   vector. The two openings share a period. At 0% and 50% they pass
+   through the rest pose in opposite directions. At 25% and 75% they
+   reverse. Multiply a rate by 3/16 of the period to obtain the furthest
+   offset from rest. A rate of 1 m/s over an eight-second period travels
+   1.5 m each way. Check the four preview times and the space between them.
+5. Choose **Apply pair**. Undo restores the previous pair in one step.
+   **Edit pair** and **Remove pair** operate on the source Room. Removing
+   a pair clears the link and keeps the Rooms. A draft expires if the
+   project changes while it is open.
+
+The ordinary schedule still uses Rapier's StepSimulation once. The editor
+keeps both Rapier contexts for live 2D and 3D scene switches. It skips
+the other dimension only while its context is empty, after processing
+removals. A new body or collider in either context wakes that pipeline.
+
+For an active pair, `doorways3/timeline.rs` controls that same step
+between a single backend sync and writeback. All bodies share the clock.
+Each interval starts with
 the live owner poses, joint graph and clipped contact manifolds. The driver
 checks the candidate trajectories before and after Rapier solves. Earlier
 impact or transfer bounds shorten the interval and discard tentative physics
@@ -802,9 +833,38 @@ and contact messages. A joint correcting a pose can move nearly the same
 distance on the retry. When the same pair rejects the shorter interval
 and its predicted travel falls by less than half the expected amount,
 the next trial lasts at most half as long. A cast only cuts time.
-A new mapped impulse requires a
-manifold at the accepted pose. After a solve, the next interval projects all
+A new mapped impulse requires a manifold at the accepted pose.
+After a solve, the next interval projects all
 candidates again, including previously stationary bodies.
+
+The clock sweeps pairs of participating dynamic bodies both inside one
+room and across the opening. A gap inside Rapier's prediction range
+can still be clear at the start of a step. Both routes hold off the
+row until the gap reaches 0.1 mm after contact offsets. Both the sweep
+and the manifold subtract the sending lip before rotating a distant
+point. The solver keeps the measured gap for the first impulse.
+
+The broad phase bounds both the free trajectory and the candidate
+result from Rapier. Each shape's extent includes its skin and its
+distance from the body pivot. A rotating child can reach a neighbour
+even if its centre stays clear at both ends. Across a moving opening,
+the bound also includes the translation and rotation of that opening.
+
+Gameplay gets each accepted interval's changes in time order on the
+next tick. Within an interval, replacing a collider by its image can
+cancel a simultaneous stop and start. A real separation followed by a
+new impact on a later interval produces both events, even if the pair
+is touching again by writeback. Each Enter keeps the hit point and
+relative velocity from its own interval. The impulse field still
+reports the solver's total for that pair over the tick. Multiple
+reports for one pair in one tick share that total.
+
+A body made entirely of sensors crosses on the same clock. Its enabled
+sensors must fit the aperture. A sensor mounted on a solid follows its
+owner and does not enlarge the solid. For a curtain, triggers see the
+exposed triangles in the sensor's room. A sensor that reaches past a
+jamb can still see a strip of fabric inside the opening. A sensor
+entirely behind a lintel cannot see through the wall.
 
 The 3D Rapier patch pulls the second linear and angular rows into its owner's
 basis before applying inverse mass and inertia. A signed permutation keeps
@@ -826,8 +886,8 @@ presentation read the same crossing receipt. The pilot permits one crossing
 per body per fixed tick. Unsupported sweeps, a second transfer or exhausting
 48 trials stop the context at its accepted prefix. In integrated Play the
 same tick carries the reason to the Run log and pauses the client.
-Restart after editing attachments. Dynamic mounts, self-images and arbitrary topology are outside
-this contract.
+Restart after editing attachments. Dynamic mounts, self-images and
+arbitrary topology are outside this contract.
 
 For moving openings the two mouth poses and twists come from the same
 bounded shuttle at absolute simulation time. The transfer rotates the
@@ -835,6 +895,12 @@ incoming COM velocity relative to the sending surface and adds the
 receiving surface velocity at the mapped COM. It does the same for spin.
 The camera and the capsule use the accepted pivot time. The rider samples
 its support velocity at the foot, even when the deck crossed first.
+Jumping releases the foot at the start of the tick. The rider gets
+the initial point velocity, including the deck's spin, any belt speed
+and the motion of the opening. The deck can finish its turn while the
+rider is airborne. A step off an edge instead uses the last supported
+velocity at the end of the carry.
+
 The capsule can launch into a different gravity direction at a static
 or moving opening. The controller splits the flight at the plane, maps the
 instantaneous velocity and integrates the remainder under world gravity.
@@ -844,10 +910,20 @@ launch can leave both room boxes. The trajectory still follows world
 gravity through its apex and back into the receiving room. Landing
 cancels the inward component of the total velocity relative to the deck.
 Only the tangential part of a spent external push can survive into the
-next jump. Grounding uses the new floor normal. A moving opening checks the ballistic arc
-and the solver chords against the rim. Both rooms can block a transfer.
-The motor stops an obstructed gravity turn before changing rooms. Rotating
-supports and supports in a different room require jumping clear first.
+next jump. Grounding uses the new floor normal. A moving opening checks
+the ballistic arc and the solver chords against the rim. Both rooms can
+block a transfer. The motor stops an obstructed gravity turn before
+changing rooms.
+
+At a fixed opening or on a straight leg of a sliding pair, a translating
+deck may become a walkable ramp.
+The controller compares the transformed floor normal with world up
+and applies the authored slope limit. Contact with the same plane
+of a convex deck at both ends certifies the ride. Either end may
+cross first. When the deck is in the other room its velocity includes
+the difference between the two mouth velocities in the rider's frame.
+Jump clear before the gravity turn if an opening is accelerating or
+rotating, the deck is turning in place or the new slope exceeds the limit.
 
 Kinematic bodies sample the pivot speed over each complete motion leg.
 Rapier gets the COM velocity, spin and exact target pose together, even
@@ -958,7 +1034,7 @@ in this scene. The pin group binds at rest in the chosen frame. Apply
 saves the whole recipe as one undoable change. If the grid changes,
 restore the old resolution to recover the brush selection or choose a
 new pin layout. Make a project copy before using the pilot. A cloth
-project needs physics schema 3 and a version 8 game pack. Older players
+project needs physics schema 3 and at least game pack 8. Older players
 reject it. Projects without these components keep their old formats.
 
 The authored data is a rest grid, material parameters and particle IDs.
@@ -978,7 +1054,30 @@ socket stops that binding, including its drawing on the local client.
 Reset constructs fresh particles from the authored rest grid.
 
 The scene can run at 30 through 120 Hz. Fabric uses the rigid event
-clock with intervals of at most 1/120 s. That clock owns subdivision.
+clock with intervals of at most 1/120 s. The narrowest grid spacing
+sets the spring frequency. With 32 solver iterations the canvas uses
+at most 1.5 natural cycles per interval. A 14 by 14 sheet 9.1 cm wide
+needs eleven intervals at 120 Hz and 44 at 30 Hz. The stiffest sheet
+sets the limit for every participant, including moving sockets. The
+editor and the player reject a grid that needs more than 48 intervals
+before accounting for collisions. The editor repeats that check when
+you change the fixed rate or remove Physics to restore the default rate.
+A sweep or a retry can use up the remaining budget during Play.
+
+Collision layers apply to the material. Rays, casts, overlaps and
+closest-point queries use the refitted triangle meshes. Give each
+query a start point in the room being probed. Hits on the two halves
+report the same actor and collider ID. Each actor owns one grid and
+one set of pin targets. Edit the pin layout with Play stopped.
+
+Rapier multiplies the cached spring forces by the next interval length
+and applies the impulses across the whole lattice before relaxing its
+first row. A very short interval contributes less to the estimate of
+the next load. At rest we check both the measured
+pin impulse per second and the tension inferred from spring extension
+against the weight of the unpinned particles.
+
+The event clock owns subdivision.
 Rapier's extra impact steps depend on particle speed in the storage
 frame, which can change when a stationary sheet is seen through a moving
 opening. The pilot disables those extra steps. The admission test checks
@@ -1006,9 +1105,19 @@ original lattices. When a dynamic pin owner crosses, the original anchor
 and material index stay bound. A new frame for the attachment takes
 effect on the next interval, including any remainder of this tick.
 
-The clock checks the swept faces and thickness at the rim. A moving
-opening or a change of gravity in the material frame also cuts the step
-when a particle changes rooms. In the far room, the sampled endpoint
+The clock checks the swept faces and thickness at the rim through the
+end of each accepted interval. When the relative motion of the two
+openings or the direction of the forces changes a particle's equations,
+the clock splits at the particle crossing. Two openings can move together
+without changing the map. A trial can move a spring enough to change
+its own crossing time. For a repeated crossing of the same particle
+the driver compares the time left after that crossing on successive
+trials. If the crossing lies in the last quarter and the remaining
+time has failed to halve, the driver bisects and checks again.
+A crossing counts at the endpoint only within one microsecond and
+0.25 micrometres of remaining travel. The full rim test still runs.
+The clock permits 48 trials per tick.
+In the far room, the sampled endpoint
 maps give the inertial flight chord, including gravity, wind and damping.
 Rapier solves the springs, contacts and sockets at one pose. Before the
 mesh refit the clock maps the solved displacement into the end frame.
