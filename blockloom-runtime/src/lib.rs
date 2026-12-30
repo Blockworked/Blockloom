@@ -46,6 +46,8 @@ mod cinematic;
 mod cloth;
 mod cloud_layers;
 mod clouds;
+#[cfg(all(feature = "multiplayer", target_os = "linux", target_arch = "x86_64"))]
+mod cohort;
 mod constraints;
 mod contacts;
 mod controller;
@@ -248,6 +250,21 @@ fn rebuild_ready(
 
 /// Runs the world as its own process: the editor's child, or a built game.
 pub fn run_process() {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a.starts_with("--cohort-"))
+    {
+        #[cfg(all(feature = "multiplayer", target_os = "linux", target_arch = "x86_64"))]
+        {
+            blockloom_core::init();
+            if let Err(reason) = cohort::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+                player::fatal(&reason);
+            }
+            return;
+        }
+        #[cfg(not(all(feature = "multiplayer", target_os = "linux", target_arch = "x86_64")))]
+        player::fatal("Unsupported match player: use the Linux x64 build with multiplayer");
+    }
     // The binary never runs on a phone - the APK loads the library - but a
     // stray execution should still boot the game rather than wait on stdin.
     #[cfg(target_os = "android")]

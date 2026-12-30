@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Play the relay with X11 key events on a private display, stop, resume and win."""
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+
+HERE = Path(__file__).resolve().parent
+CHECKER = runpy.run_path(HERE / "check-cohort-trace.py")
+
+
+@contextmanager
+def display(home):
+    env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(home), XDG_SESSION_TYPE="x11",
+               XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
+               XDG_CACHE_HOME=str(home / "cache"))
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):
+        env.pop(key, None)
+    with sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x720x24",
+                   "-nolisten", "tcp", "-noreset"], env=env, stdout=sp.PIPE) as x:
+        try:
+            number = x.stdout.readline().strip()
+            if not number.isdigit():
+                raise RuntimeError("Xvfb unavailable: install an X server with -displayfd")
+            yield dict(env, DISPLAY=f":{int(number)}")
+        finally:
+            x.terminate()
+
+
+def read_play(project, session):
+    # Observe a single open file across compaction. Leave head verification to the stopped host.
+    config = json.loads((project / "project.blockloom").read_text())
+    arena = CHECKER["Arena"](config["multiplayer"]["cohort"]["arena"])
+    header, *rows = (session / "match.tape").read_bytes().split(b"\n")[:-1]
+    replay = CHECKER["Replay"](arena, json.loads(header), False)
+    for row in rows:
+        replay.advance(json.loads(row))
+    return replay
+
+
+def play(args, env, folder, previous):
+    project, session = folder / "arena", folder / "session"
+    command = [sys.executable, HERE / "star-ferry.py", "--directory", folder,
+               "--runtime", args.runtime]
+    if previous is None:
+        command.append("--cooperative")
+        if args.confirmed:
+            command.append("--confirmed")
+
+    def keys(*args):
+        sp.run(["xdotool", *args], env=env, check=True, timeout=5)
+
+    def focus(window):
+        keys("windowfocus", "--sync", window)
+        time.sleep(.35)
+
+    def capture(name):
+        if args.screenshots:
+            sp.run(["import", "-window", "root", args.screenshots / f"{name}.png"],
+                   env=env, check=True, timeout=5)
+
+    def walk(seat, key, x, y):
+        for _ in range(12):
+            state = read_play(project, session).state
+            if state["position"][seat] == dict(x=x, y=y):
+                return
+            keys("keydown", key)
+            time.sleep(.035)
+            keys("keyup", key)
+            time.sleep(.16)
+        raise AssertionError(f"Player {seat + 1} did not reach {(x, y)} using {key}: {state}")
+
+    with sp.Popen(command, env=env, start_new_session=True) as host:
+        try:
+            for _ in range(450):
+                if host.poll() is not None:
+                    raise RuntimeError("Match closed during startup: check the player log")
+                windows = [sp.run(["xdotool", "search", "--onlyvisible", "--name",
+                                   f"^Star ferry - Player {i}$"], capture_output=True,
+                                  text=True, env=env).stdout.strip() for i in (1, 2)]
+                if all(w.isdecimal() for w in windows):
+                    break
+                time.sleep(.1)
+            else:
+                raise TimeoutError("Both players must reach the installed state: check the display")
+            focus(windows[0])
+            if previous is None:
+                walk(0, "d", 3, 5)
+                walk(1, "Left", 8, 5)
+                walk(1, "Down", 8, 7)
+                focus(windows[1])
+                walk(0, "d", 8, 5)
+                walk(0, "w", 8, 2)
+                walk(1, "Up", 8, 5)
+                capture("relay")
+            else:
+                replay = read_play(project, session)
+                assert replay.run == bytes(previous["run"])
+                assert replay.term > previous["lease"]["term"]
+                assert replay.state["score"] == [1, 2] and replay.cursor == 3
+                walk(0, "s", 8, 8)
+                walk(1, "Up", 8, 2)
+                capture("win")
+            keys("key", "Escape")
+            assert host.wait(timeout=10) == 0
+        finally:
+            if host.poll() is None:
+                os.killpg(host.pid, signal.SIGTERM)
+    native = json.loads(sp.check_output([args.runtime, "--cohort-verify", project, session],
+                                       env=env, timeout=30))
+    CHECKER["check"](project, session)
+    replay = read_play(project, session)
+    assert replay.state == native["state"] and replay.prefix == bytes(native["prefix"])
+    assert replay.state["score"] == ([2, 3] if previous else [1, 2])
+    assert replay.cursor == (6 if previous else 3)
+    if previous:
+        assert replay.state["intermission"] > 0
+        rows = [json.loads(line) for line in (session / "match.tape").read_bytes().splitlines()[1:]]
+        wins = [r for r in rows if {"Win": {"seat": 1}} in r["effects"]]
+        assert len(wins) == 1 and wins[0]["events_before"] == 4
+        print(f"Team win at tick {wins[0]['tick']}, collection 5 and win 6")
+    return native
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", type=Path, default=HERE.parent / "target/debug/blockloom-runtime")
+    parser.add_argument("--confirmed", action="store_true")
+    parser.add_argument("--screenshots", type=Path, help="save both views to a new directory")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Checks are disabled: run Python without -O")
+    if args.screenshots:
+        args.screenshots.mkdir()
+    with tempfile.TemporaryDirectory(prefix="ferry-smoke-") as temp:
+        folder = Path(temp)
+        with display(folder) as env:
+            first = play(args, env, folder, None)
+            play(args, env, folder, first)
+
+
+if __name__ == "__main__":
+    main()

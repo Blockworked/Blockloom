@@ -81,6 +81,10 @@ wasmi.workspace = true
 # fall back to hard shadows as they do on WebGL2.
 bevy = { workspace = true, features = ["experimental_pbr_pcss"] }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+postcard = { version = "1.1", default-features = false, optional = true }
+tempfile = { workspace = true, optional = true }
+
 # Component-model guests (see `components` below and script_component.rs).
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"], optional = true }
@@ -161,7 +165,7 @@ xr = ["dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr"]
 # player binary that refuses Workbench-enabled packs.
 workbench = []
 # Desktop and Android LAN hosting, guest play and replication.
-multiplayer = ["dep:blockloom-net", "dep:jni", "dep:arboard", "dep:qrcodegen"]
+multiplayer = ["dep:blockloom-net", "dep:jni", "dep:arboard", "dep:qrcodegen", "dep:postcard", "dep:tempfile"]
 dedicated = ["multiplayer", "plugins"]
 # Solari's ray-traced lighting and reference path tracer. Experimental
 # upstream, so a build can leave it out; the raster rig is the fallback.

@@ -388,6 +388,13 @@ field or a game's `back` event can receive it.
 
 ### Native multiplayer
 
+The default player continues to use LAN schema 13. The optional
+[two-player arenas](arena-protocol.md) have a distinct protocol, host,
+admission check and simulation. On Linux x64 with `multiplayer` enabled,
+`run_process` handles `--cohort-*` before the ordinary player starts.
+Other targets refuse these actions. This route never loads a script
+or steps a Bevy physics world.
+
 The [LAN guide](../multiplayer-lan.md) covers player sessions and the
 headless `blockloom-server`. `lan::native` owns admission, discovery,
 snapshots and the host's input mapping. `lan::remote` applies only the
