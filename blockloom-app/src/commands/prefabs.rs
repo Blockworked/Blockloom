@@ -77,7 +77,7 @@ fn sync_instance(
         .map(|l| {
             l.overrides
                 .iter()
-                .filter_map(|o| o.strip_prefix("removed:").map(str::to_string))
+                .filter_map(|o| prefab::removed(o).map(str::to_string))
                 .collect()
         })
         .unwrap_or_default();

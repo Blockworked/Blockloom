@@ -1336,7 +1336,7 @@ Add component calls it "World generator". 3D worlds only.
 | `worldgen.graph` | blockgen asset |  | The graph to grow. |
 | `worldgen.seed` | whole number | `1` | The same seed always grows the same world. |
 | `worldgen.form` | one of `Terrain` | `Terrain` |  |
-| `worldgen.each_run` | switch | `false` | **New world every run** Grow from a seed of its own every time the game starts, over the world saved here. |
+| `worldgen.each_run` | switch | `false` | **New every run** Grow from a seed of its own every time the game starts, over the world saved here. |
 | `worldgen.seed_from` | text |  | **Seed variable** Used when `each_run` is set. A shared variable that says which world a run gets. A number in it grows that seed. With 0 in it a new seed is drawn and written there, so a saved variable keeps a player's world. |
 | `worldgen.metres` | number 0.05 to 100 | `1.0` | Advanced. Metres one step of the graph covers. |
 | `worldgen.centre` | list of number | `[0.0,0.0]` | Advanced. The graph's X and Z that lie at the actor. |

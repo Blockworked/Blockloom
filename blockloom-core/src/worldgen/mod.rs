@@ -137,7 +137,7 @@ pub struct Worldgen {
     pub surfaces: Vec<Surface>,
     /// Grow from a seed of its own every time the game starts, over the
     /// world saved here.
-    #[schema(label = "New world every run")]
+    #[schema(label = "New every run")]
     pub each_run: bool,
     /// A shared variable that says which world a run gets. A number in it
     /// grows that seed. With 0 in it a new seed is drawn and written there,
@@ -226,8 +226,8 @@ pub struct Made {
     pub key: String,
     /// Its actors, the one the others hang off first.
     pub actors: Vec<String>,
-    /// What they were when they were made.
-    pub sum: String,
+    /// What each of them was when it was made.
+    pub sums: Vec<String>,
     /// Changed or deleted by hand since: never touched or made again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub yours: bool,

@@ -251,28 +251,143 @@ pub(super) struct Maker<'a> {
     files: Vec<(String, Vec<u8>)>,
 }
 
-/// What some actors are: everything but their names and what links them to a
-/// prefab, which change without anyone changing the thing.
-fn sum(actors: &[&Actor]) -> String {
-    let plain: Vec<Actor> = actors
-        .iter()
-        .map(|actor| {
-            let mut actor = (*actor).clone();
-            actor.name.clear();
-            actor.components.remove("Prefab");
-            actor
-        })
-        .collect();
-    let text = serde_json::to_vec(&plain).unwrap_or_default();
-    content_key(&[b"grown", &text])
+/// What an actor is, for telling whether anyone changed it. Its name and the
+/// ids of its parts say nothing: a scene renames and numbers them itself.
+///
+/// A part of a prefab is where it stands and what was changed on it, because
+/// everything else is the prefab's and follows its file.
+fn sum(actor: &Actor) -> String {
+    let text = match prefab::link(actor) {
+        Some(link) => {
+            let changed = link.overrides.iter();
+            let changed: Vec<&String> = changed.filter(|o| prefab::removed(o).is_none()).collect();
+            serde_json::to_vec(&(
+                actor.placement(),
+                actor.parent(),
+                &link.member,
+                &link.instance,
+                changed,
+            ))
+        }
+        None => {
+            let mut plain = actor.clone();
+            plain.name.clear();
+            steady(&mut plain, None);
+            serde_json::to_vec(&plain)
+        }
+    };
+    let mut sum = content_key(&[b"grown", &text.unwrap_or_default()]);
+    sum.truncate(12);
+    sum
+}
+
+/// The actors of a scene by what they belong to, for settling with them.
+struct There<'a> {
+    dir: Option<&'a Path>,
+    actors: HashMap<&'a str, &'a Actor>,
+    /// By the root of the prefab copy they are part of.
+    parts: HashMap<&'a str, Vec<&'a Actor>>,
+    /// By the actor they hang off.
+    hung: HashMap<&'a str, Vec<&'a Actor>>,
+}
+
+impl<'a> There<'a> {
+    fn of(place: &Place<'a>) -> Self {
+        let mut out = Self {
+            dir: place.dir,
+            actors: HashMap::new(),
+            parts: HashMap::new(),
+            hung: HashMap::new(),
+        };
+        for actor in place.actors {
+            out.actors.insert(actor.id.as_str(), actor);
+            if let Some(parent) = actor.parent() {
+                out.hung.entry(parent).or_default().push(actor);
+            }
+            if let Some(link) = prefab::link(actor).filter(|l| !l.instance.is_empty()) {
+                let part = out.parts.entry(link.instance.as_str());
+                part.or_default().push(actor);
+            }
+        }
+        out
+    }
+
+    /// Every actor that one grown thing is now, with any its prefab gained.
+    fn all(&self, was: &'a Made) -> HashSet<&'a str> {
+        let parts = was
+            .actors
+            .first()
+            .and_then(|id| self.parts.get(id.as_str()));
+        let gained = parts.into_iter().flatten().map(|a| a.id.as_str());
+        let listed = was.actors.iter().map(String::as_str);
+        listed.chain(gained).collect()
+    }
+
+    /// Whether a copy lacks a part that its prefab has.
+    fn lacks(&self, link: &prefab::PrefabLink) -> bool {
+        let mut removed = link.overrides.iter().filter_map(|o| prefab::removed(o));
+        let Some(first) = removed.next() else {
+            return false;
+        };
+        let read = self.dir.map(|d| prefab::read_members(d, &link.source.path));
+        let Some(Ok(members)) = read else {
+            return true;
+        };
+        let has = |member: &str| members.iter().any(|m| m.id == member);
+        has(first) || removed.any(has)
+    }
+
+    /// Whether anyone moved, changed or deleted a thing since it was made, or
+    /// hung something of their own off it.
+    fn touched(&self, was: &'a Made) -> bool {
+        let Some(root) = was
+            .actors
+            .first()
+            .and_then(|id| self.actors.get(id.as_str()))
+        else {
+            return true;
+        };
+        // A prefab that lost a part takes it from its copies, so a part that
+        // is gone was deleted by hand only while the file still has it.
+        let copy = prefab::link(root);
+        if copy.is_some_and(|link| self.lacks(link)) {
+            return true;
+        }
+        let same = |(id, sum_then): (&String, &String)| match self.actors.get(id.as_str()) {
+            Some(now) => sum(now) == *sum_then,
+            None => copy.is_some(),
+        };
+        if was.actors.len() != was.sums.len() || !was.actors.iter().zip(&was.sums).all(same) {
+            return true;
+        }
+        let all = self.all(was);
+        let hung = all.iter().filter_map(|id| self.hung.get(id)).flatten();
+        hung.into_iter().any(|a| !all.contains(a.id.as_str()))
+    }
 }
 
 /// Gives every part of an actor an id that follows its own, where a copy
-/// would be given a random one.
-fn steady(actor: &mut Actor) {
+/// would be given a random one. A prefab's parts keep the ids of its file,
+/// which opening the project would give them anyway.
+fn steady(actor: &mut Actor, file: Option<&Actor>) {
     let own = actor.id.clone();
     let named = |n: usize| content_key(&[b"grown part", own.as_bytes(), &n.to_le_bytes()]);
+    let physical = |c: &&ActorComponent| {
+        matches!(
+            c,
+            ActorComponent::Collider { .. }
+                | ActorComponent::Rigidbody { .. }
+                | ActorComponent::Constraint { .. }
+        )
+    };
+    let mut filed = file.map(|f| f.components.iter().filter(physical));
     for (n, component) in actor.components.iter_mut().enumerate() {
+        if physical(&&*component)
+            && let Some(theirs) = filed.as_mut().and_then(Iterator::next)
+        {
+            *component = theirs.clone();
+            continue;
+        }
         match component {
             ActorComponent::Collider { collider } => collider.id = ColliderId(named(n)),
             ActorComponent::Rigidbody { rigidbody } => rigidbody.id = ComponentId(named(n)),
@@ -308,6 +423,16 @@ impl<'a> Maker<'a> {
             key.as_bytes(),
             &part.to_le_bytes(),
         ])
+    }
+
+    /// Wants one actor of its own, hung off the generator.
+    fn one(&mut self, key: String, mut actor: Actor) {
+        actor.components.set_parent(&self.owner.id);
+        steady(&mut actor, None);
+        self.want.push(Wanted {
+            key,
+            actors: vec![actor],
+        });
     }
 
     /// Reads a prefab's actors, once.
@@ -364,6 +489,9 @@ impl<'a> Maker<'a> {
             part += 1;
             self.id(key, part)
         });
+        for (actor, member) in actors.iter_mut().zip(&self.members[path]) {
+            steady(actor, Some(&member.actor));
+        }
         settle_at(&mut actors, &self.space, at, turn, scale);
         // Its link comes last, where an instance's is kept.
         let link = actors[0].components.get("Prefab").cloned();
@@ -436,12 +564,8 @@ impl<'a> Maker<'a> {
         actor
             .components
             .insert(ActorComponent::Collider { collider });
-        actor.components.set_parent(&self.owner.id);
         self.files.push(file);
-        self.want.push(Wanted {
-            key,
-            actors: vec![actor],
-        });
+        self.one(key, actor);
     }
 
     /// Stands a structure's prefabs with their anchor `up` metres over the
@@ -525,11 +649,7 @@ impl<'a> Maker<'a> {
             .place([middle[0], level, middle[1]], glam::Quat::IDENTITY, 1.0);
         actor.components.set_placement(at);
         actor.components.insert(ActorComponent::Water { water });
-        actor.components.set_parent(&self.owner.id);
-        self.want.push(Wanted {
-            key,
-            actors: vec![actor],
-        });
+        self.one(key, actor);
     }
 
     /// A river or a way, baked.
@@ -572,23 +692,14 @@ impl<'a> Maker<'a> {
                 collider: ColliderSpec::new(ColliderShape::Corridor),
             });
         }
-        actor.components.set_parent(&self.owner.id);
-        self.want.push(Wanted {
-            key: line.key,
-            actors: vec![actor],
-        });
+        self.one(line.key, actor);
         Ok(())
     }
 
     /// Settles what is wanted with what the last growth left and anyone did
     /// to it since. `made` gets the new receipt.
     pub fn finish(self, made: &mut Vec<Made>) -> super::Growth {
-        let there: HashMap<&str, &Actor> = self
-            .place
-            .actors
-            .iter()
-            .map(|a| (a.id.as_str(), a))
-            .collect();
+        let there = There::of(self.place);
         let mut growth = super::Growth {
             files: self.files,
             ..Default::default()
@@ -596,29 +707,27 @@ impl<'a> Maker<'a> {
         let mut want: BTreeMap<String, Vec<Actor>> =
             self.want.into_iter().map(|w| (w.key, w.actors)).collect();
         for was in self.before {
-            let now: Vec<&Actor> = was
-                .actors
-                .iter()
-                .filter_map(|id| there.get(id.as_str()).copied())
-                .collect();
-            let yours = was.yours || now.len() != was.actors.len() || sum(&now) != was.sum;
-            if yours {
+            if was.yours || there.touched(was) {
                 want.remove(&was.key);
                 made.push(Made {
                     yours: true,
                     ..was.clone()
                 });
-            } else if !want.contains_key(&was.key) {
-                growth.gone.extend(was.actors.iter().cloned());
+                continue;
             }
+            let now = want.get(&was.key).map_or(&[][..], Vec::as_slice);
+            let mut gone = there.all(was);
+            now.iter().for_each(|a| {
+                gone.remove(a.id.as_str());
+            });
+            growth.gone.extend(gone.into_iter().map(str::to_string));
         }
-        for (key, mut actors) in want {
-            actors.iter_mut().for_each(steady);
-            let all: Vec<&Actor> = actors.iter().collect();
+        growth.gone.sort();
+        for (key, actors) in want {
             made.push(Made {
                 key,
                 actors: actors.iter().map(|a| a.id.clone()).collect(),
-                sum: sum(&all),
+                sums: actors.iter().map(sum).collect(),
                 yours: false,
             });
             growth.actors.extend(actors);

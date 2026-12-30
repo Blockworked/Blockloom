@@ -255,6 +255,11 @@ pub fn removed_entry(member: &str) -> String {
     format!("removed:{member}")
 }
 
+/// The member an override entry says was deleted, if that is what it says.
+pub fn removed(entry: &str) -> Option<&str> {
+    entry.strip_prefix("removed:")
+}
+
 /// The link on `actor`, if it is an instance.
 pub fn link(actor: &Actor) -> Option<&PrefabLink> {
     actor.components.iter().find_map(|c| match c {

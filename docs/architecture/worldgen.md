@@ -54,7 +54,7 @@ running game holds it in memory (`vfs::hold`). One seed is one world in both.
 
 What grows is ordinary: Terrain layers and scatter, prefab instances,
 corridors, tiles. Everything that works on those by hand goes on working, and
-nothing at run time needs the graph unless **New world every run** is on.
+nothing at run time needs the graph unless **New every run** is on.
 
 The component keeps a receipt (`Grown`) of what it made, by keys such as
 `building/huts/3,-1` that name the rule and the place. Growing again

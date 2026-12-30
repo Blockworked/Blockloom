@@ -3,6 +3,8 @@
 //! project comes back as it was.
 
 use blockloom_app::{AppHandle, Backend};
+use blockloom_core::components::ActorComponent;
+use blockloom_core::physics::spec::{ColliderShape, ColliderSpec};
 use blockloom_core::prefab;
 use blockloom_core::project::Actor;
 use blockloom_core::scene::Visual;
@@ -74,6 +76,24 @@ impl Editor {
     }
 }
 
+/// A solid block, `up` metres over the ground.
+fn block(name: &str, size: [f32; 3], up: f32) -> Actor {
+    let mut block = Actor::new(
+        name,
+        Visual::Cuboid {
+            color: "#A07040".into(),
+            size,
+        },
+    );
+    block.components.placement_mut().position = [0.0, up, 0.0];
+    block.components.remove("Collider");
+    let shape = ColliderShape::Box { size };
+    block.components.insert(ActorComponent::Collider {
+        collider: ColliderSpec::new(shape),
+    });
+    block
+}
+
 fn write(dir: &Path, path: &str, text: &str) {
     let full = dir.join(path);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -100,14 +120,16 @@ fn a_graph_is_previewed_edited_grown_undone_saved_and_opened_again() {
     assert!(e.state()["plugins"].is_null());
 
     write(&e.dir, "assets/worlds/land.blockgen", LAND);
-    let hut = Actor::new(
-        "Hut",
-        Visual::Cuboid {
-            color: "#A07040".into(),
-            size: [6.0, 4.0, 4.0],
-        },
-    );
-    prefab::write_members(&e.dir, "assets/Hut.blockprefab", &hut, &[]).unwrap();
+    let hut = block("Hut", [6.0, 4.0, 4.0], 0.0);
+    let part = |name: &str, up: f32| {
+        let mut part = block(name, [1.0; 3], up);
+        part.components.set_parent(&hut.id);
+        part
+    };
+    let hut_of = |parts: &[Actor]| {
+        prefab::write_members(&e.dir, "assets/Hut.blockprefab", &hut, parts).unwrap();
+    };
+    hut_of(&[part("Roof", 2.5)]);
     // Opening it again finds the files put there.
     e.run("close_project", json!({}));
     e.run("open_project", json!({"path": e.dir}));
@@ -195,6 +217,10 @@ fn a_graph_is_previewed_edited_grown_undone_saved_and_opened_again() {
         "set_property",
         json!({"target": format!("actor:{}/Place", huts[0]), "path": "placement.position", "value": [1.0, 40.0, 2.0]}),
     );
+    // Deleting an actor leaves what hangs off it, so its roof goes by itself.
+    let mut roofs = e.named("Roof").into_iter();
+    let roof = roofs.find(|a| a.to_string().contains(&huts[1])).unwrap();
+    e.run("remove_actor", json!({"actorId": roof["id"]}));
     e.run("remove_actor", json!({"actorId": huts[1]}));
     let again = e.run("grow_world", json!({}));
     assert_eq!(again["yours"], 2, "{again}");
@@ -218,6 +244,58 @@ fn a_graph_is_previewed_edited_grown_undone_saved_and_opened_again() {
         tidy,
         "growing the same land writes nothing new"
     );
+
+    // Neither opening it nor its prefab's file changing is work by hand: the
+    // huts of a seed still make way for the next one's, with every part.
+    let reopen = || {
+        e.run("close_project", json!({}));
+        e.run("open_project", json!({"path": e.dir}));
+    };
+    reopen();
+    let other = e.run("grow_world", json!({"seed": 9}));
+    assert_eq!(other["yours"], 2, "{other}");
+    let stood = other["buildings"].as_u64().unwrap() as usize;
+    // A part its prefab gained is numbered as it comes in.
+    let count = |names: [&str; 3]| {
+        let actors = e.actors();
+        let called = |name: &str| {
+            let names = actors.iter().filter_map(|a| a["name"].as_str());
+            names.filter(|n| n.starts_with(name)).count()
+        };
+        names.map(called)
+    };
+    let parts = ["Hut", "Roof", "Chimney"];
+    assert_eq!(count(parts), [stood + 1, stood + 1, 0]);
+    e.run("save_project", json!({}));
+    hut_of(&[part("Chimney", 3.0)]);
+    reopen();
+    assert_eq!(count(parts), [stood + 1, 0, stood + 1]);
+    let back = e.run("grow_world", json!({"seed": 4}));
+    assert_eq!(back["yours"], 2, "{back}");
+    assert_eq!(count(parts), [ids.len(), 0, ids.len()]);
+
+    // A repainted hut and one with something hung off it are yours.
+    let huts: Vec<String> = e
+        .named("Hut")
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_owned())
+        .filter(|id| *id != huts[0])
+        .collect();
+    e.run(
+        "set_property",
+        json!({"target": format!("actor:{}/Look", huts[0]), "path": "visual.color", "value": "#3060A0"}),
+    );
+    e.run("add_actor", json!({"shape": "Cuboid", "name": "Lamp"}));
+    let lamp = e.named("Lamp")[0]["id"].clone();
+    e.run(
+        "add_actor_component",
+        json!({"actorId": lamp, "component": {"component": "Parent", "parent": huts[1]}}),
+    );
+    let next = e.run("grow_world", json!({"seed": 9}));
+    assert_eq!(next["yours"], 4, "{next}");
+    let now: Vec<Value> = e.named("Hut").iter().map(|a| a["id"].clone()).collect();
+    assert!(now.contains(&json!(huts[0])) && now.contains(&json!(huts[1])));
+    assert_eq!(e.named("Lamp").len(), 1);
 
     // The graph changing outside is something to say.
     write(

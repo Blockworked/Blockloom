@@ -44,14 +44,16 @@ Corridor afterwards.
 
 Edit what grew like anything else.
 
-- Something you moved, changed or deleted stays that way when you grow again.
+- Something you moved, changed, deleted or hung something of your own on stays
+  that way when you grow again. A change to a prefab's own file is not one of
+  these: every copy follows it, and still makes way for new land.
 - **Keep brush strokes** lays your sculpting and painting over the new land.
 - A **Kept land** area holds its ground and what stands on it.
 - A Corridor you drew yourself stays, and the new land comes to it.
 
 ## A new world every run
 
-Turn on **New world every run** and the game grows its own world when it
+Turn on **New every run** and the game grows its own world when it
 starts, in place of the one saved in the scene. Name a shared variable under
 **Seed variable** to choose which. A number in it is that seed. 0 draws a new
 one and writes it there, so saving that variable lets a player come back.

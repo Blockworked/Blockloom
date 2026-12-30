@@ -252,7 +252,7 @@ fn land() -> Actor {
         terrain: TerrainSpec {
             size: [SIZE; 2],
             height: 80.0,
-            resolution: 321,
+            resolution: 257,
             layers: vec![
                 layer("Grass", "#718F46", 0.95),
                 layer("Moss", "#48622F", 0.95),

@@ -502,7 +502,12 @@ pub(super) fn grow(
     text: &str,
     seed: i64,
 ) -> Result<Growth, String> {
-    let before = terrain(owner)?;
+    // As it reads back once saved, or the ground would be made for another.
+    let before = &{
+        let mut now = terrain(owner)?.clone();
+        now.normalize();
+        now
+    };
     let mut terrain = before.clone();
     let mut report = Report {
         seed,
