@@ -1,6 +1,8 @@
 //! Corridors that say where they join, as one graph to find a way through.
 //! Only a stated join connects two: a bridge over a road is no junction.
 
+use crate::profile::Flow;
+use crate::track::Track;
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BinaryHeap};
@@ -23,7 +25,8 @@ pub struct Join {
     /// The corridor it joins, by actor.
     #[schema(actor)]
     pub to: String,
-    /// Metres along that corridor. Past its end means its end.
+    /// Metres along that corridor, as big as it stands. Past its end means
+    /// its end.
     #[schema(label = "At", unit = "m", min = 0)]
     pub at: f32,
 }
@@ -37,6 +40,24 @@ pub struct Line {
     pub forward: bool,
     pub backward: bool,
     pub joins: Vec<Join>,
+}
+
+impl Line {
+    /// A corridor `scale` times its own size, going the ways its lanes do.
+    /// One with no lanes goes both.
+    pub fn of(track: &Track, joins: &[Join], scale: f64) -> Self {
+        let goes = |way: Flow| {
+            let lanes = track.lanes();
+            lanes.is_empty() || lanes.iter().any(|l| l.flow == way || l.flow == Flow::Both)
+        };
+        Self {
+            length: track.length() * scale,
+            closed: track.is_closed(),
+            forward: goes(Flow::Ahead),
+            backward: goes(Flow::Back),
+            joins: joins.to_vec(),
+        }
+    }
 }
 
 /// A stretch of one corridor on the way somewhere, in metres along it.

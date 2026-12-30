@@ -5,7 +5,7 @@
 use crate::check::Reach;
 use crate::compile::Ring;
 use crate::frame::Frame;
-use crate::profile::Lane;
+use crate::profile::{Flow, Lane};
 use glam::DVec3;
 use std::io::Read;
 
@@ -37,6 +37,23 @@ impl Pose {
     /// Moved `right` and `up` across the profile.
     pub fn beside(&self, right: f64, up: f64) -> DVec3 {
         self.place + self.right * right + self.up * up
+    }
+
+    /// The turn that faces -Z along the corridor with +Y up, as
+    /// `[x, y, z, w]`.
+    pub fn turn(&self) -> [f64; 4] {
+        let axes = glam::DMat3::from_cols(self.right, self.up, -self.forward);
+        glam::DQuat::from_mat3(&axes).normalize().to_array()
+    }
+
+    /// Degrees about up, 0 facing -Z, as an actor's turn is.
+    pub fn heading(&self) -> f64 {
+        libm::atan2(-self.forward.x, -self.forward.z).to_degrees()
+    }
+
+    /// Degrees above level.
+    pub fn slope(&self) -> f64 {
+        libm::asin(self.forward.y.clamp(-1.0, 1.0)).to_degrees()
     }
 }
 
@@ -261,6 +278,44 @@ impl Track {
         best.map(|(distance, along)| self.near(along, distance, p))
     }
 
+    /// Where a straight look from `from` first meets the corridor: how far
+    /// off, and how far along. Close enough to point at it with a mouse, as
+    /// it goes by the box around the profile.
+    pub fn hit(&self, from: DVec3, look: DVec3) -> Option<(f64, f64)> {
+        let look = look.try_normalize()?;
+        let mut best: Option<(f64, f64)> = None;
+        for w in self.stops.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let long = b.along - a.along;
+            let forward = (b.place - a.place) / long;
+            let wide = a.width.max(b.width);
+            let axes = [
+                (a.frame.right, self.lo[0] * wide, self.hi[0] * wide),
+                (a.frame.up, self.lo[1] - 0.01, self.hi[1] + 0.01),
+                (forward, 0.0, long),
+            ];
+            let off = from - a.place;
+            let (mut near, mut far) = (0.0f64, f64::INFINITY);
+            for (axis, lo, hi) in axes {
+                let (at, speed) = (off.dot(axis), look.dot(axis));
+                if speed.abs() < 1e-12 {
+                    if at < lo || at > hi {
+                        far = -1.0;
+                    }
+                    continue;
+                }
+                let (s, t) = ((lo - at) / speed, (hi - at) / speed);
+                near = near.max(s.min(t));
+                far = far.min(s.max(t));
+            }
+            if near <= far && best.is_none_or(|(b, _)| near < b) {
+                let along = (off + look * near).dot(forward).clamp(0.0, long);
+                best = Some((near, a.along + along));
+            }
+        }
+        best
+    }
+
     /// Places along a lane, `every` metres at most and at both ends.
     pub fn along_lane(&self, lane: &Lane, every: f64) -> Vec<Pose> {
         let long = self.length();
@@ -273,7 +328,7 @@ impl Track {
                 pose
             })
             .collect();
-        if lane.backward {
+        if lane.flow == Flow::Back {
             out.reverse();
             for pose in &mut out {
                 pose.forward = -pose.forward;

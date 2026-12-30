@@ -27,15 +27,17 @@ pub mod glb;
 pub mod network;
 pub mod path;
 pub mod profile;
+pub mod standing;
 mod sweep;
 pub mod track;
 
 pub use attach::{AttachShape, Attachment};
 pub use compile::{Bake, Inputs, Quality, Source, Stats, Trouble, TroubleKind, compile};
 pub use footprint::{Footprint, FootprintRule, Influence};
-pub use network::{Join, JoinEnd, Network};
+pub use network::{Join, JoinEnd, Leg, Line, Network};
 pub use path::{Knot, KnotMode, Path, Upright};
-pub use profile::{Lane, Preset, Profile, Strip, Surface};
+pub use profile::{Flow, Lane, Preset, Profile, Strip, Surface};
+pub use standing::{Along, Standing};
 pub use sweep::{Batch, Page, Solid};
 pub use track::{Ends, Near, Pose, Track};
 

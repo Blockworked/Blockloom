@@ -1,6 +1,7 @@
 //! The cross-section swept along a path: strips drawn and collided with,
 //! what they are made of, and the lanes other systems ask for by name.
 
+use crate::attach::{AttachShape, Attachment};
 use crate::compile::{Trouble, TroubleKind};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,17 @@ impl Default for Surface {
     }
 }
 
+/// Which way a [`Lane`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Schema)]
+pub enum Flow {
+    #[default]
+    Both,
+    /// From the start of the corridor to its end.
+    Ahead,
+    /// From its end to its start.
+    Back,
+}
+
 /// A line along the corridor that something else may want: where to drive,
 /// walk or flow. What a use means is up to whoever asks for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
@@ -110,9 +122,8 @@ pub struct Lane {
     pub offset: [f32; 2],
     #[schema(unit = "m", min = 0)]
     pub width: f32,
-    /// Runs from the end of the corridor to its start.
-    #[schema(label = "Runs backwards")]
-    pub backward: bool,
+    #[schema(label = "Runs")]
+    pub flow: Flow,
 }
 
 impl Default for Lane {
@@ -122,7 +133,7 @@ impl Default for Lane {
             usage: String::new(),
             offset: [0.0; 2],
             width: 1.0,
-            backward: false,
+            flow: Flow::Both,
         }
     }
 }
@@ -177,13 +188,13 @@ fn surface(name: &str, color: &str, roughness: f32) -> Surface {
     }
 }
 
-fn lane(name: &str, usage: &str, offset: [f32; 2], width: f32, backward: bool) -> Lane {
+fn lane(name: &str, usage: &str, offset: [f32; 2], width: f32, flow: Flow) -> Lane {
     Lane {
         name: name.into(),
         usage: usage.into(),
         offset,
         width,
-        backward,
+        flow,
     }
 }
 
@@ -214,6 +225,24 @@ impl Preset {
             Preset::Rails => "Rails",
             Preset::River => "River",
             Preset::Pipe => "Pipe",
+        }
+    }
+
+    /// What goes along it to begin with.
+    pub fn attachments(self) -> Vec<Attachment> {
+        match self {
+            Preset::Rails => vec![Attachment {
+                name: "Sleepers".into(),
+                shape: AttachShape::Box {
+                    size: [2.4, 0.14, 0.25],
+                    surface: "Wood".into(),
+                },
+                every: 0.65,
+                start: 0.3,
+                stop: 0.3,
+                ..Default::default()
+            }],
+            _ => Vec::new(),
         }
     }
 
@@ -251,8 +280,8 @@ impl Preset {
                     surface("Paint", "#F2E9C9", 0.7),
                 ],
                 lanes: vec![
-                    lane("Right", "drive", [1.6, 0.0], 3.2, false),
-                    lane("Left", "drive", [-1.6, 0.0], 3.2, true),
+                    lane("Right", "drive", [1.6, 0.0], 3.2, Flow::Ahead),
+                    lane("Left", "drive", [-1.6, 0.0], 3.2, Flow::Back),
                 ],
             },
             Preset::Path => Profile {
@@ -268,7 +297,7 @@ impl Preset {
                     ],
                 )],
                 surfaces: vec![surface("Earth", "#9A7B52", 1.0)],
-                lanes: vec![lane("Path", "walk", [0.0, 0.05], 1.6, false)],
+                lanes: vec![lane("Path", "walk", [0.0, 0.05], 1.6, Flow::Both)],
             },
             Preset::Rails => {
                 let rail = |name: &str, x: f32| Strip {
@@ -300,8 +329,9 @@ impl Preset {
                             metallic: 0.9,
                             ..surface("Steel", "#B4BAC2", 0.35)
                         },
+                        surface("Wood", "#5B4632", 1.0),
                     ],
-                    lanes: vec![lane("Track", "rail", [0.0, 0.27], 1.6, false)],
+                    lanes: vec![lane("Track", "rail", [0.0, 0.27], 1.6, Flow::Both)],
                 }
             }
             // The bed is solid and the water only drawn: what water does to
@@ -337,7 +367,7 @@ impl Preset {
                         ..surface("Water", "#2F7E9E", 0.12)
                     },
                 ],
-                lanes: vec![lane("Current", "flow", [0.0, 0.0], 8.0, false)],
+                lanes: vec![lane("Current", "flow", [0.0, 0.0], 8.0, Flow::Ahead)],
             },
             Preset::Pipe => Profile {
                 strips: vec![
@@ -355,7 +385,7 @@ impl Preset {
                     metallic: 0.6,
                     ..surface("Metal", "#8E9AA3", 0.5)
                 }],
-                lanes: vec![lane("Through", "walk", [0.0, -1.25], 1.4, false)],
+                lanes: vec![lane("Through", "walk", [0.0, -1.25], 1.4, Flow::Both)],
             },
         }
     }

@@ -325,30 +325,102 @@ fn cap(
     Ok(())
 }
 
-/// The solid triangles. Every ring corner is there once, so nothing that
-/// slides over the corridor meets an edge that isn't one.
+/// How far two faces that lean towards each other run on past the corner
+/// between them, in metres.
+const RUN_ON: f64 = 0.001;
+
+/// A solid line's corners on every ring. Faces share a corner, so what slides
+/// over them meets no edge that isn't one. In a hollow each has its own, run
+/// on into the other: engines take the corner a hollow's faces share for one
+/// that sticks out, and stop a box in the middle of a road at its far kerb.
+struct Corners {
+    /// Which point each corner is, and the one it runs on away from.
+    each: Vec<(usize, Option<usize>)>,
+    /// The two corners of each face.
+    faces: Vec<[u32; 2]>,
+    /// The corner at each point, where its faces share one.
+    shared: Vec<Option<u32>>,
+}
+
+impl Corners {
+    fn new(line: &Line) -> Self {
+        let n = line.points.len();
+        let hollow = |p: usize| {
+            if !line.closed && (p == 0 || p == n - 1) {
+                return false;
+            }
+            let ([qx, qy], [x, y], [rx, ry]) = (
+                line.points[(p + n - 1) % n],
+                line.points[p],
+                line.points[(p + 1) % n],
+            );
+            // The way on, against the way the face before it looks.
+            (rx - x) * (qy - y) + (ry - y) * (x - qx) > 1e-9
+        };
+        let mut out = Self {
+            each: Vec::new(),
+            faces: vec![[0; 2]; line.edges()],
+            shared: vec![None; n],
+        };
+        for p in 0..n {
+            let (before, after) = ((p + n - 1) % n, (p + 1) % n);
+            let mut corner = |from: Option<usize>| {
+                out.each.push((p, from));
+                out.each.len() as u32 - 1
+            };
+            let (end, start) = if hollow(p) {
+                (corner(Some(before)), corner(Some(after)))
+            } else {
+                let one = corner(None);
+                out.shared[p] = Some(one);
+                (one, one)
+            };
+            if before < line.edges() {
+                out.faces[before][1] = end;
+            }
+            if p < line.edges() {
+                out.faces[p][0] = start;
+            }
+        }
+        out
+    }
+
+    fn place(&self, ring: &Ring, line: &Line) -> impl Iterator<Item = [f32; 3]> {
+        self.each.iter().map(|&(p, from)| {
+            let at = ring.point(line, p);
+            arr(match from {
+                Some(from) => at + unit(at - ring.point(line, from)) * RUN_ON,
+                None => at,
+            })
+        })
+    }
+}
+
+/// The solid triangles.
 pub(crate) fn solid(rings: &[Ring], lines: &[Line], closed: bool) -> Result<Solid, Trouble> {
     let mut out = Solid::default();
     let last = rings.len() - 1;
     let count = if closed { last } else { rings.len() };
-    let mut bases = vec![0u32; lines.len()];
-    for (l, line) in lines.iter().enumerate().filter(|(_, l)| l.solid) {
-        let n = line.points.len() as u32;
+    let mut corners: Vec<Option<(u32, Corners)>> = Vec::with_capacity(lines.len());
+    for line in lines {
+        if !line.solid {
+            corners.push(None);
+            continue;
+        }
+        let of = Corners::new(line);
+        let n = of.each.len() as u32;
         let base = out.positions.len() as u32;
-        bases[l] = base;
         for ring in &rings[..count] {
-            for p in 0..line.points.len() {
-                out.positions.push(arr(ring.point(line, p)));
-            }
+            out.positions.extend(of.place(ring, line));
         }
         for i in 0..last as u32 {
             let (near, far) = (base + i * n, base + (i + 1) % count as u32 * n);
-            for e in 0..line.edges() as u32 {
-                let f = (e + 1) % n;
+            for &[e, f] in &of.faces {
                 out.indices.extend([near + e, near + f, far + f]);
                 out.indices.extend([near + e, far + f, far + e]);
             }
         }
+        corners.push(Some((base, of)));
     }
     if closed {
         return Ok(out);
@@ -357,16 +429,18 @@ pub(crate) fn solid(rings: &[Ring], lines: &[Line], closed: bool) -> Result<Soli
         if !(capped(line) && line.solid) {
             continue;
         }
-        // A hole that isn't solid still cuts the end, so it needs corners.
         for (ring, at, first) in [(&rings[0], 0, true), (&rings[last], last as u32, false)] {
             for t in filled(lines, i, ring)? {
+                // A hollow, or a hole that isn't solid but still cuts the
+                // end, has no corner to share.
                 let mut corner = |(l, p): (usize, usize)| {
-                    if lines[l].solid {
-                        bases[l] + at * lines[l].points.len() as u32 + p as u32
-                    } else {
+                    let shared = corners[l].as_ref().and_then(|(base, of)| {
+                        Some(base + at * of.each.len() as u32 + of.shared[p]?)
+                    });
+                    shared.unwrap_or_else(|| {
                         out.positions.push(arr(ring.point(&lines[l], p)));
                         out.positions.len() as u32 - 1
-                    }
+                    })
                 };
                 let [a, b, c] = t.map(&mut corner);
                 out.indices

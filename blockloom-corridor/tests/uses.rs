@@ -492,3 +492,52 @@ fn a_laid_out_path_can_be_set_on_the_ground() {
     back.reverse();
     assert_eq!(back, path);
 }
+
+#[test]
+fn a_corridor_stood_in_the_world_measures_in_the_worlds_metres() {
+    use blockloom_corridor::{Along, Standing};
+    use glam::{DQuat, DVec3};
+    let source = Source {
+        path: Path::through([[0.0; 3], [0.0, 0.0, -40.0]]),
+        ..Default::default()
+    };
+    let bake = compile(&source, &Inputs::default()).unwrap();
+    // Twice the size and turned to face east.
+    let road = Standing {
+        track: &bake.track,
+        place: DVec3::new(100.0, 5.0, 0.0),
+        turn: DQuat::from_rotation_y(-std::f64::consts::FRAC_PI_2),
+        scale: 2.0,
+    };
+    let near = |a: DVec3, b: DVec3| assert!((a - b).length() < 1e-4, "{a} {b}");
+    assert!((road.length() - 80.0).abs() < 1e-6);
+    near(
+        road.at(30.0, Ends::Usual).unwrap().place,
+        DVec3::new(130.0, 5.0, 0.0),
+    );
+    let there = road.nearest(DVec3::new(130.0, 6.0, 3.0));
+    assert!((there.along - 30.0).abs() < 1e-4 && (there.right - 3.0).abs() < 1e-4);
+    assert!((there.above - 1.0).abs() < 1e-4);
+    near(
+        road.on(Along::Right(3.0), 30.0, 1.0).unwrap().place,
+        DVec3::new(130.0, 6.0, 3.0),
+    );
+    // Each lane counts from where its traffic comes in, and faces its way.
+    let right = road.on(Along::Lane("right"), 10.0, 0.0).unwrap();
+    near(right.place, DVec3::new(110.0, 5.0, 3.2));
+    near(right.forward, DVec3::X);
+    let left = road.on(Along::Lane("Left"), 10.0, 0.0).unwrap();
+    near(left.place, DVec3::new(170.0, 5.0, -3.2));
+    near(left.forward, DVec3::NEG_X);
+    assert!(road.on(Along::Lane("bus"), 0.0, 0.0).is_none());
+    // Looking straight down on it, and past its edge.
+    let (far, along) = road
+        .hit(DVec3::new(120.0, 25.0, 1.0), DVec3::NEG_Y)
+        .unwrap();
+    assert!((far - 20.0).abs() < 0.6 && (along - 20.0).abs() < 1e-3);
+    assert!(
+        road.hit(DVec3::new(120.0, 25.0, 30.0), DVec3::NEG_Y)
+            .is_none()
+    );
+    assert!(road.hit(DVec3::new(120.0, 25.0, 1.0), DVec3::Y).is_none());
+}

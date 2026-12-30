@@ -345,13 +345,36 @@ fn crossing_over_itself_is_fine_and_crossing_through_itself_is_not() {
     assert!(both[1].along - both[0].along > 50.0);
 }
 
+/// The first corner within two millimetres of each: in a hollow, faces run on
+/// past their corner instead of sharing it.
+fn met(positions: &[[f32; 3]]) -> Vec<u32> {
+    let mut cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+    let mut out = Vec::new();
+    for (i, p) in positions.iter().enumerate() {
+        let cell = p.map(|v| (v / 0.01).floor() as i32);
+        let near = (0..27).find_map(|k| {
+            let [x, y, z] = [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1];
+            let there = cells.get(&[cell[0] + x, cell[1] + y, cell[2] + z])?;
+            let close = |j: &&u32| v(positions[**j as usize]).distance(v(*p)) < 0.002;
+            there.iter().find(close).copied()
+        });
+        out.push(near.unwrap_or_else(|| {
+            cells.entry(cell).or_default().push(i as u32);
+            i as u32
+        }));
+    }
+    out
+}
+
 /// Every edge of a closed-up shape is shared by two triangles that run along
 /// it opposite ways, and it holds a positive volume.
 fn closed_up(positions: &[[f32; 3]], indices: &[u32]) -> f64 {
+    let same = met(positions);
     let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
     let mut volume = 0.0;
     for t in indices.as_chunks::<3>().0 {
-        let [a, b, c] = [0, 1, 2].map(|i| v(positions[t[i] as usize]));
+        let t = t.map(|i| same[i as usize]);
+        let [a, b, c] = t.map(|i| v(positions[i as usize]));
         volume += a.dot(b.cross(c)) / 6.0;
         for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             *edges.entry((p, q)).or_default() += 1;
@@ -386,7 +409,7 @@ fn solids_are_closed_up_and_face_out() {
             })
             .sum();
         assert!(
-            (volume - area * 30.0).abs() < 0.01,
+            (volume - area * 30.0).abs() < area * 30.0 * 0.002,
             "{preset:?} {volume} {}",
             area * 30.0
         );
@@ -557,11 +580,11 @@ fn the_same_source_bakes_to_the_same_bytes_everywhere() {
 }
 
 const SUMS: [u64; 5] = [
-    1711347135123324242,
-    257710463186370178,
-    9544433595233317861,
-    4771633142151236083,
-    5245916688788256275,
+    6272860829917066483,
+    4437941783472616830,
+    17525178503399956422,
+    17330306906786150308,
+    14209285521305711645,
 ];
 
 #[test]
