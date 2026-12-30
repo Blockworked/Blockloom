@@ -58,19 +58,37 @@ def check(binary, root, arena, mode):
     print(f"{arena} {mode} 20/20 x 600 ticks, {dict(effects)}, "
           f"canonical SHA256 {hashlib.sha256((run / 'canonical').read_bytes()).hexdigest()}",
           flush=True)
+    return control
+
+
+def compare_rules(first, second, arena, mode):
+    # State hash and prefix include the executable. Compare the actual rule bytes across builds.
+    for (tick, phase, expected), (_, _, actual) in zip(first, second, strict=True):
+        if phase in ("input", "state", "effects") and actual != expected:
+            raise ValueError(f"{arena} {mode} builds differ at tick {tick} in {phase}")
+    print(f"{arena} {mode} builds agree on inputs, state bodies and effects through tick 600",
+          flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="path to the cohort_trace example")
+    parser.add_argument("--also", type=Path, help="repeat with a second build and compare rule bytes")
     parser.add_argument("--output", type=Path, help="new directory to keep all compared traces")
     args = parser.parse_args()
+    if args.also and args.also.samefile(args.binary):
+        parser.error("Same executable: choose two different builds")
     with tempfile.TemporaryDirectory() as directory:
         target = args.output or Path(directory) / "runs"
         target.mkdir()
+        if args.also:
+            (target / "second").mkdir()
         for arena in ("race", "relay"):
             for mode in ("confirmed", "rollback"):
-                check(args.binary.resolve(), target, arena, mode)
+                first = check(args.binary.resolve(), target, arena, mode)
+                if args.also:
+                    second = check(args.also.resolve(), target / "second", arena, mode)
+                    compare_rules(first, second, arena, mode)
 
 
 if __name__ == "__main__":
