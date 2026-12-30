@@ -20,8 +20,11 @@ pub struct Print {
     /// The lowest and highest it wants the ground anywhere.
     pub heights: (f64, f64),
     /// The most blocks it climbs over one.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "only the editor's checks ask")
+    )]
     pub steep: f64,
-    pub length: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +84,6 @@ impl Print {
                         / (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]).max(1e-6)
                 })
                 .fold(0.0, f64::max),
-            length: track.length(),
         })
     }
 
