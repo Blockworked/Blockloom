@@ -35,8 +35,9 @@ pub struct Rule {
     pub chance: f64,
     /// Quarter turns the example shows.
     pub turns: BTreeSet<u8>,
-    /// The lowest and highest ground it was seen on.
-    pub floor: (i32, i32),
+    /// The lowest and highest ground it was seen on, where the new land has
+    /// the example's heights.
+    pub floor: Option<(i32, i32)>,
     /// How many cells of it stand below the ground around it.
     pub sunk: i32,
     /// Too big, or cuts into the ground: placed as a structure.
@@ -237,10 +238,11 @@ pub fn infer(
             jitter,
             chance,
             turns: stamps.iter().map(|s| s.turn).collect(),
-            floor: (
-                floors.iter().copied().min().unwrap_or(0),
-                floors.iter().copied().max().unwrap_or(0),
-            ),
+            floor: floors
+                .iter()
+                .copied()
+                .min()
+                .zip(floors.iter().copied().max()),
             sunk,
             structure,
             seen: stamps.len(),
@@ -279,9 +281,12 @@ impl Rule {
 
     /// The rule as one entry of the graph's `structures`.
     fn structure(&self, within: [i32; 2]) -> String {
-        let room = ((self.floor.1 - self.floor.0) / 2).max(6);
-        let lo = (self.floor.0 - room).max(within[0]);
-        let hi = (self.floor.1 + room).min(within[1] - 1).min(lo + 511);
+        let (lo, hi) = self.floor.map_or((within[0], within[1]), |(lo, hi)| {
+            let room = ((hi - lo) / 2).max(6);
+            (lo - room, hi + room)
+        });
+        let lo = lo.max(within[0]);
+        let hi = hi.min(within[1] - 1).min(lo + 511);
         let rotate = self.turns.len() > 1;
         let mut piece = json!({"type": "prefab", "file": self.stamp});
         if self.sunk != 0 {
@@ -307,10 +312,10 @@ impl Rule {
             self.id,
             self.seen,
             far,
-            if self.on.is_empty() || self.structure {
-                format!("ground from Y {} to {}", self.floor.0, self.floor.1)
-            } else {
-                self.on.join(" or ")
+            match self.floor.filter(|_| self.structure) {
+                Some((lo, hi)) => format!("ground from Y {lo} to {hi}"),
+                None if self.structure || self.on.is_empty() => "dry ground".into(),
+                None => self.on.join(" or "),
             },
             match self.jitter {
                 j if j <= 0.25 => "in even rows",

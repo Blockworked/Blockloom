@@ -749,7 +749,14 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
         .filter(|e| !e.is(Job::Check) && stamps_wanted)
         .filter_map(|e| Some((e.evidence.land()?, e.evidence.stamps.as_slice())))
         .collect();
-    let (rules, left) = placing::infer(&shown, &prefabs);
+    let (mut rules, left) = placing::infer(&shown, &prefabs);
+    for rule in &mut rules {
+        // A village from other land knows nothing of how high this one is.
+        let here = |e: &&Example| e.evidence.stamps.iter().any(|s| s.stamp == rule.stamp);
+        if !examples.iter().filter(|e| e.is(Job::Fit)).any(|e| here(&e)) {
+            rule.floor = None;
+        }
+    }
     notes.extend(left);
     let size = shown
         .iter()

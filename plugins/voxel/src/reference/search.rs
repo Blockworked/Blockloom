@@ -729,8 +729,23 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Puts finished fits in order on seeds the fitting never saw.
+    /// Puts finished fits in order on seeds the fitting never saw. Where a
+    /// recipe stood before runs too, so a fit that only suited its own
+    /// seeds doesn't replace it.
     pub fn pick(&self, fits: &mut Vec<Fit>) {
+        for n in 0..self.recipes.len() {
+            let Some(fit) = fits.iter().find(|f| f.recipe == n) else {
+                continue;
+            };
+            let at = self.recipes[n].start();
+            let span = fit.span.iter().zip(&at);
+            fits.push(Fit {
+                recipe: n,
+                miss: f64::INFINITY,
+                span: span.map(|(s, a)| [s[0].min(*a), s[1].max(*a)]).collect(),
+                at,
+            });
+        }
         let asks: Vec<_> = fits.iter().map(|f| (f.recipe, f.at.clone())).collect();
         for (fit, reads) in fits.iter_mut().zip(self.reads(&asks, &PICK)) {
             fit.miss = reads.map_or(f64::INFINITY, |r| {

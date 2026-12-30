@@ -973,6 +973,12 @@ mod tests {
         let mut state = json!({"project_path":"/project","plugins":{"panels":[panel]}});
         let mut call = Call::new(&panel, 0, json!({"name":"gate"}));
         assert_eq!(call.command().0, "plugin_call");
+        // Only what changes nothing by itself may run beside later edits.
+        for (index, beside) in [(0, json!(true)), (1, json!(null))] {
+            let request = super::Request::Panel(Call::new(&panel, index, json!({})));
+            let (_, args) = super::super::tagged(&mut Default::default(), request);
+            assert_eq!(args["_proposal"], beside);
+        }
         let review = json!({"target":"assets/stamps/gate.blockstamp","revision":"a1"});
         call.apply = Some(review.clone());
         call.scope = Some(Box::new(super::preview::Scope {
