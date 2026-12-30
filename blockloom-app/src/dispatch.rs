@@ -859,6 +859,12 @@ impl Backend {
                 arg::<Option<String>>(&args, "actorId")?.filter(|id| !id.is_empty()),
                 arg(&args, "seed")?,
             )?),
+            "add_land" => to_json(commands::worldgen::add_land(
+                state,
+                app,
+                arg(&args, "form")?,
+                arg(&args, "name")?,
+            )?),
             "use_worldgen_graph" => to_json(commands::worldgen::use_graph(
                 state,
                 app,

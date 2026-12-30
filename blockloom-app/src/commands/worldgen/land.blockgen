@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "parameters": {
+    "land_height": {"value": 16, "min": 0, "max": 60, "unit": "metres", "help": "How high the land lies between its rises and falls"},
+    "relief": {"value": 22, "min": 0, "max": 80, "unit": "metres", "help": "How far hills rise and hollows fall from that"},
+    "width": {"value": 110, "min": 20, "max": 600, "unit": "metres", "help": "How far it is from one hill to the next"},
+    "sea_level": {"value": 9, "min": 0, "max": 60, "unit": "metres", "help": "Open ground below this height is under water"}
+  },
+  "climate": {"temperature": 0, "moisture": 0},
+  "exports": {
+    "land": {"type": "sum", "inputs": [
+      {"parameter": "land_height"},
+      {"type": "multiply", "inputs": [
+        {"parameter": "relief"},
+        {"type": "noise2d", "scale": {"parameter": "width"}, "octaves": 5, "persistence": 0.42, "seed": "land"}]}]}
+  },
+  "biomes": [{
+    "name": "country",
+    "terrain": {"type": "sum", "inputs": [{"type": "import", "name": "land"}, {"type": "multiply", "inputs": [-1, {"type": "y"}]}]},
+    "materials": {"type": "solidity",
+      "solid": {"type": "queue", "queue": [
+        {"type": "range",
+          "density": {"type": "sum", "inputs": [{"type": "y"}, {"type": "multiply", "inputs": [-1, {"parameter": "sea_level"}]}]},
+          "ranges": [{"to": 1.5, "material": "sand"}]},
+        "grass"]},
+      "empty": {"type": "horizontal", "top": {"parameter": "sea_level"}, "material": "water"}},
+    "props": [
+      {"id": "trees", "positions": {"type": "triangular", "spacing": 9, "jitter": 0.8, "seed": "trees"}, "on": ["grass"], "chance": 0.45,
+        "prop": {"type": "object", "name": "Tree", "scale": [0.8, 1.5], "radius": 1.2}},
+      {"id": "bushes", "positions": {"type": "triangular", "spacing": 8, "jitter": 0.9, "seed": "bushes"}, "on": ["grass"], "chance": 0.25,
+        "prop": {"type": "object", "name": "Bush", "scale": [0.7, 1.4], "radius": 0.8}}]
+  }]
+}

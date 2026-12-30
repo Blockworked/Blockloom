@@ -226,6 +226,28 @@ fn a_graph_is_previewed_edited_grown_undone_saved_and_opened_again() {
         &LAND.replace("\"value\": 14", "\"value\": 9"),
     );
     assert!(e.problems().contains("grow it again"), "{}", e.problems());
+
+    // Land from nothing, twice: each has a graph of its own, and one undo
+    // takes it out again.
+    let before = e.state()["project"]["actors"].clone();
+    let made = e.run("add_land", json!({}));
+    assert_eq!(made["graph"], "assets/worlds/land-2.blockgen", "{made}");
+    assert!(made["summary"].as_str().unwrap().contains("Tree"), "{made}");
+    let land = e.named("Land").len();
+    let crags = e.run("add_land", json!({"form": "Solid", "name": "Fells"}));
+    assert_eq!(crags["graph"], "assets/worlds/crags.blockgen", "{crags}");
+    assert_eq!(e.named("Fells").len(), 1);
+    let state = e.state();
+    let actors = state["project"]["actors"].as_array().unwrap().iter();
+    let ground = actors.filter(|a| a["name"].as_str().unwrap().starts_with("Ground "));
+    assert!(ground.count() >= 16);
+    e.run("save_project", json!({}));
+    let report = e.run("validate_project", json!({"path": e.dir}));
+    assert_eq!(report["valid"], true, "{report}");
+    e.run("undo", json!({}));
+    assert_eq!((e.named("Fells").len(), e.named("Land").len()), (0, land));
+    e.run("undo", json!({}));
+    assert_eq!(e.state()["project"]["actors"], before);
     e.run("close_project", json!({}));
     std::fs::remove_dir_all(&data).ok();
 }

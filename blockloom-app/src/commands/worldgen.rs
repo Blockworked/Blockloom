@@ -228,6 +228,81 @@ pub(crate) fn grow_world(
     Ok(answer)
 }
 
+/// `add-land`: a new graph to start from, an actor that grows it and what it
+/// grew, as one undo step. The graph's file stays after an undo, as any new
+/// asset does.
+pub(crate) fn add_land(
+    state: &SharedState,
+    app: &AppHandle,
+    form: Option<Form>,
+    name: Option<String>,
+) -> Result<Value, String> {
+    let mut s = lock(state)?;
+    ready(&s)?;
+    let dir = project_dir(&s)?;
+    let project = s.project().ok_or(NO_PROJECT)?;
+    if !project.world.mode.is_3d() {
+        return Err(
+            "Land grows on a Tilemap in a 2D scene: add one, then use-worldgen-graph".into(),
+        );
+    }
+    let form = form.unwrap_or_default();
+    let (stem, called, text) = match form {
+        Form::Terrain => ("land", "Land", include_str!("worldgen/land.blockgen")),
+        Form::Solid => ("crags", "Crags", include_str!("worldgen/crags.blockgen")),
+        Form::Side | Form::Above => {
+            return Err("Tiles grow on a Tilemap: add one, then use-worldgen-graph".into());
+        }
+    };
+    let path = (1..)
+        .map(|n| match n {
+            1 => format!("assets/worlds/{stem}.blockgen"),
+            n => format!("assets/worlds/{stem}-{n}.blockgen"),
+        })
+        .find(|path| !dir.join(path).exists())
+        .ok_or("There is no name left for the graph")?;
+    let mut actor = Actor::blank(
+        name.filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| called.into()),
+        project.world.mode,
+    );
+    actor.components.remove("Look");
+    let id = actor.id.clone();
+    if form == Form::Terrain {
+        let mut terrain = blockloom_core::terrain::TerrainSpec::default();
+        terrain.normalize();
+        actor.components.insert(ActorComponent::Terrain { terrain });
+    }
+    actor.components.insert(ActorComponent::Worldgen {
+        worldgen: Box::new(worldgen::Worldgen {
+            graph: path.clone(),
+            form,
+            ..Default::default()
+        }),
+    });
+    let mut actors = project.actors.clone();
+    actors.push(actor);
+    let place = Place {
+        dir: Some(&dir),
+        actors: &actors,
+    };
+    let growth = worldgen::grow_from(place, &id, None, Some(text))?;
+    blockloom_core::files::write_atomic(&dir.join(&path), text)?;
+    store::put(&dir, &growth.files)?;
+    super::reindex(&dir);
+    growth.apply(&mut actors);
+
+    push_undo(&mut s);
+    if let Some(project) = s.project_mut() {
+        project.actors = actors;
+    }
+    s.selected_actor = Some(id.clone());
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(json!({"actor": id, "graph": path, "summary": summary(&growth.report)}))
+}
+
 fn ready(s: &AppState) -> Result<(), String> {
     match s.running || s.paused {
         true => Err("Stop the game to grow a world".into()),
