@@ -296,6 +296,11 @@ Linux player in each folder matched the build byte for byte (SHA-256
 The player used the plugins feature. The tests did not use a system
 installation or the full distribution profile.
 
+The hardware runs and these desktop exports predate the extra check of
+the queued reply's ticket at consumption in `a00e7fdc`. The native CI
+run for that commit passed the regression that puts an old reply in a
+current slot. The browser and Android runs below used that commit.
+
 The headless **Complete the trail** tests finished in 74, 83 and 110
 fixed ticks respectively. Players that reported pack versions 5 and 6
 refused all four version 9 packs without modifying them. Both older
@@ -319,6 +324,10 @@ reopening it, we finished the puzzle in Play. The Run log reported
 again produced `1d33b2b51bc7`. Disabling GPU produced `4efb3fcb5756`
 on CPU. Undoing both edits, saving and playing restored `56e279ba25b0`
 and the GPU path.
+
+The desktop checker also ran this blend in the Linux export. One trial
+produced 89 checked GPU steps with a median request latency of 55.432 ms,
+130 steps with CPU forced and no publication with the effect disabled.
 
 ### Player timing
 
@@ -395,3 +404,37 @@ All six exports passed in both modes, including 118 moves and twelve
 resets. This checks fallback while WebGPU draws the game. No graph
 dispatch ran on a browser GPU. The browser test verifies movement
 through actor positions. Pixel comparisons ran on native Vulkan.
+
+## Android fallback
+
+Use `just android-runtime-check /path/to/ndk` to check the offline and
+multiplayer libraries for ARM64 and x86_64 and the ARM64 Meta Room
+plugin. All five checks passed locally with NDK 27.3.13750724 and Rust
+warnings treated as errors. This step does not launch the game.
+
+With the standard Android tools set up, build an x86_64 APK of a sample
+using `just android-build "path/to/Ink drift" android-dist x86_64-linux-android`.
+Use a disposable emulator with a keyboard. Check logcat for
+`Simulation cde868147ae8 on CPU fallback` after the world loads. Follow
+the route above and press R. For a GPU-only copy check that the
+decoration is hidden and the puzzle still works.
+
+For the local run we built the offline x86_64 release library from
+`a00e7fdc` with the plugins and XR features. Its SHA-256 was
+`61cfe65cb39e5ea7adc693d7d294414f52158c263b64bb6504cde0ca9a33265b`.
+The installed SDK had platform 35. We used the core APK assembler with
+build tools 35.0.0 and expanded `configChanges="allKnown"` into the
+18 flags recognized by that platform in the test manifests. They kept
+target SDK 36. We verified each debug signature and compared the library
+and version 9 game pack in each APK byte for byte with the inputs.
+
+An isolated Android 15 emulator used software Vulkan (llvmpipe) at
+960 x 540. The three samples and the Ink blend logged their CPU
+revisions. The GPU-only island copy logged that it hid the effect.
+All five reached the completion message with WASD and reset with R.
+All five also finished with the on-screen stick and reset button.
+We checked the player and every pad at the start, finish and reset.
+For Ink drift we also checked them after each of the nine stick moves.
+The island start screens with and without the decoration differed at
+385,946 pixels. This run covers the emulator fallback. Physical devices,
+headsets and distribution packages built with SDK 36 remain untested.
