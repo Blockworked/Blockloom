@@ -8,10 +8,12 @@ remains the default. There is no capability upgrade from a LAN snapshot.
 
 ## Admission
 
-`blockloom-core/src/multiplayer/cohort.rs` and its submodules contain
-the entire deterministic domain. Both profiles run the same two-seat
-integer rules. The arena has one public map, two permanent players, one
-shared 60 Hz clock and five finite kinds of effect. The host alone
+`blockloom-core/src/multiplayer/cohort.rs` and its submodules own the
+deterministic domain. The [sluice](../multiplayer-arenas.md#pump-the-sluice)
+also uses the closed pair in `blockloom-core/src/matter/solve/pair.rs`.
+Both profiles run the same two-seat integer rules. The arena has one
+public map, two permanent players, one shared 60 Hz clock and six kinds
+of effect. The host alone
 chooses the inputs and seals the tick. A Confirmed client presents the
 sealed result. A Rollback client can also present its own predicted cell.
 
@@ -108,6 +110,23 @@ gate crossings at each traversed cell. A runner can share a cell with
 the other player. Gate transport moves to the paired cell without an
 immediate return trip.
 
+For nonzero `sluice_ticks` append `pump-pair-v1` and the single-byte
+threshold to the manifest's map and rules bytes. A 1 to 90 tick threshold
+sets each capacity to twice that many drops. The supply starts full. A
+held pad pumps one drop to the receiver before either runner moves. An
+unoccupied pad set or intermission returns one drop. Limit transfer to the
+donor's stock and receiver's space. Fire the threshold effect before movement
+effects. Keep the pair's history through restarts. A rebase cannot erase a
+first wetting, rewind a transition, or skip more than one drop per tick.
+
+The last confirmed positions and intermission fix the next pump direction.
+Replay that step when checking a later baseline. If its topology count
+shows no further switches, replay up to one tankful and compare the
+entire pair, including both crossing stamps. Beyond saturation this
+direction cannot change the pair. If the pump switched again, only
+the first step and bounds on later changes can be checked locally.
+The host remains responsible for the missing inputs.
+
 Only a new landing can score. Award at most one star per tick, giving
 seat zero priority on a tie. Cooperative scoring alternates the next
 eligible runner. The win belongs to the team in that mode. Enumerate
@@ -126,6 +145,7 @@ part preceded by its own unsigned 64-bit byte length.
 | Domain | Committed fields in order |
 | --- | --- |
 | State body, 39 bytes | Tick u64, two xy byte pairs, scores, dash timers, star xy, intermission u16, round u32, eligible seat or 255, two facing pairs, two move timers, next draw u64 |
+| Sluice suffix on the state body, 29 bytes when enabled | Supply and receiver u16 each, filling byte, topology u64, last crossing u64, first wet tick u64 or u64::MAX |
 | `state` | Manifest, run, last sealed term, generation, both accepted sequence maxima, state body, event cursor |
 | `origin` | Manifest, run and initial state hash |
 | `prefix` | Manifest, previous prefix, accepted input bytes, state hash and ordered effect bytes |
@@ -135,7 +155,7 @@ part preceded by its own unsigned 64-bit byte length.
 `Receipt::input_bytes` includes both presence bits and every present
 command's run, seat, sequence, lease, observation and controls.
 `Receipt::effect_bytes` includes the prior cursor, count and typed
-payloads for Cross, Collect, Win, Dash and Restart. Occurrence identity
+payloads for Cross, Collect, Win, Dash, Restart and Sluice (tag 6, wet byte). Occurrence identity
 is `(run, events_before + 1 + ordinal)`. Equal positions or a later
 matching state cannot conceal a different accepted history.
 

@@ -6,7 +6,7 @@
 use super::{auto_save, emit, lock, project_dir, push_undo, sync_runtime};
 use crate::AppHandle;
 use crate::state::{AppState, SharedState};
-use blockloom_core::machine::check::{self, PortType, bind, compile, ports, states};
+use blockloom_core::machine::check::{self, PortType, bind, claimed, compile, ports, states};
 use blockloom_core::machine::draw::strokes;
 use blockloom_core::machine::kits::{self, Kit, Made, Spot};
 use blockloom_core::machine::make::{self, Brief, Offer, pace, scene_mark};
@@ -73,7 +73,7 @@ pub(crate) fn watch(s: &AppState) -> MachineWatch {
 pub(crate) fn troubles(project: &Project) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for scene in &project.scenes {
-        for (id, trouble) in check::in_scene(&scene.actors) {
+        for (id, trouble) in check::in_scene(&scene.actors, &project.living) {
             let name = scene.actor(&id).map_or("Machine", |a| a.name.as_str());
             let severity = if trouble.warning { "warning" } else { "error" };
             out.push((
@@ -458,6 +458,9 @@ pub(crate) fn check_machine(state: &SharedState, id: String) -> Result<Value, St
         "wants": [],
     });
     let (bound, mut found) = bind(machine, actor, &scene.actors);
+    if let Some(project) = lock(state)?.project() {
+        found.extend(claimed(machine, &bound, &project.living));
+    }
     found.extend(look(machine, &bound, &scene.actors, &settings));
     let plan = match compile(machine) {
         Err(troubles) => {

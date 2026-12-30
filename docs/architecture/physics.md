@@ -443,6 +443,50 @@ edits preserve the joint entity and member body. `publish_fixed_joints` runs aft
 generation to `world.mesh_pose` before post-physics plugin hooks. Removing or
 replacing a member drops its installed joints, and old endpoints never rebind.
 
+Native plugins can opt a dynamic member into explicit mass properties with
+a version 1 `mesh_mass` effect. Bind with `after_tick=0` immediately after
+its fresh mesh. Later changes require the installed incarnation, geometry,
+next material revision and the last accepted fixed tick. Mesh order is
+preserved through `SimStep::Joints` before the next Rapier solve, including
+when several fixed steps run in one frame. The existing collider receives
+one replacement mass, local COM and symmetric local inertia at that COM
+(`xx yy zz xy xz yz`, kg m²), together with world linear and angular
+velocities. A request to `world.mesh_installation` with `material:true`
+reports the installed revision only after validating the actual parent's
+mass, COM and full inertia. Rapier's f32 inverse mass must match exactly.
+The COM tolerance is 1e-5 m and the tensor tolerance is 1e-4 of its largest
+absolute entry. A load wakes a sleeping body and refreshes its contact
+anchors because Rapier stores them relative to the COM.
+
+The [VOXEL tank](plugins.md) models an attached point load inside a dry
+uniform cuboid. The source is an external injector at the bearing. At
+event time add the signed parcel momentum to linear momentum and its
+moment about the new centre to angular momentum. Solve the full tensor
+for spin. An outgoing parcel takes the velocity of the rotating bearing.
+`work_j` is signed parcel kinetic energy at the boundary and
+`dissipated_j` is the inelastic intake loss, reported separately from
+the game's heat inventory. Subsequent gravity, contacts and supports
+run in the ordinary solver. Inventory is integer, projection uses f64
+and the live solver uses f32. Transfers below the solver's mass resolution
+are refused. Linked rooms, moving-source reactions, slosh, buoyancy from
+the parcel and deterministic rollback of this solver are unsupported.
+For a [carried field cell](materials.md#carried-water) the host reads the
+inverse mass at both solves. The signed change in kg must agree with
+`(after - before) * grams_per_drop / 1000` within four f32 epsilons
+times the larger total body mass. The change must itself exceed this
+tolerance. A tiny last partial transfer can therefore fail. Choose a
+drop size that the heaviest body can resolve.
+
+Run `cargo test --locked -p blockloom-runtime --lib voxel_integration_tests::material`
+to check installed properties, point velocities, momentum about two
+origins, energy, support and custody across a rotating split and restore.
+The rotating fixture limits point velocity error to 1e-5 m/s. Per kg
+of moving mass including the exchanged parcel, it requires linear and
+angular momentum errors below 2e-5 m/s and 2e-4 m²/s and a kinetic
+energy residual below 2e-4 J/kg. It checks the installed twist before
+Rapier's gyroscopic step. The support fixture compares the same sleeping
+beam with and without an off-centre intake and inspects solver contacts.
+
 A slider constrains the two sockets to translate along their common axis.
 For each end, the runtime looks up its actual contact pairs. A contact
 can support the member if it has a positive upward impulse, a separation
@@ -502,6 +546,22 @@ preset, crates, rope pendulum, motor wheel, 3D door, snapping weld, trigger zone
 all components). `create-project ... sample=physics-playground` and the New
 Project dialog's "Start from" use it. Tests: core (plans clean in both
 dimensions, pack round trip), app (opens runnable), runtime (plays 240 ticks).
+
+[Sluice yard](../sluice-yard.md) is a 3D sample in `physics/sample/sluice.rs`.
+The host drives four kinematic actors from finite stores. The parcel is a
+dynamic body. Only contact with its trigger can set the cargo flag. The
+recipe and block controls live in the project. `tests/sluice_yard.rs`
+compares the button and key paths after reopening the project, and the
+sample's playmode test adds gravity, deck motion and trigger events.
+
+`living.materials.terrain_supports` names unparented static Terrain actors
+by ID. In headless Play and tests, `terrain::mount_supports` installs their
+stock Rapier heightfields as children when their actors spawn. The
+rendered path builds its own children as usual. Both paths use
+`terrain::ground_bundle` for sampling and cutout cells. Empty height and
+hole references mean a flat, uncut surface. A nonempty reference must
+load with the correct type and stored identity before Play or Build. Sculpting
+is an editor operation. The material field does not remesh a terrain.
 
 Genre templates live in `physics/genres.rs` beside it and go through the same
 `sample::build`; `sample::modes` says which dimensions each fits, and the dialog

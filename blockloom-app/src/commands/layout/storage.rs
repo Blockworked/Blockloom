@@ -172,7 +172,7 @@ fn inventory(dir: &Path, expected: &Files) -> Result<(), String> {
                 )
             {
                 pending.push(relative);
-            } else if kind.is_dir()
+            } else if (kind.is_dir()
                 && matches!(
                     relative.as_str(),
                     ".git"
@@ -183,19 +183,17 @@ fn inventory(dir: &Path, expected: &Files) -> Result<(), String> {
                         | ".blockloom/cooked"
                         | ".blockloom/runtime"
                         | ".blockloom/backups"
-                )
-            {
-                continue;
-            } else if kind.is_file()
-                && matches!(
-                    relative.as_str(),
-                    ".git"
-                        | "Cargo.lock"
-                        | ".blockloom/lock.json"
-                        | ".blockloom/revision.json"
-                        | ".blockloom/hub.json"
-                        | ".blockloom/focus.json"
-                )
+                ))
+                || (kind.is_file()
+                    && matches!(
+                        relative.as_str(),
+                        ".git"
+                            | "Cargo.lock"
+                            | ".blockloom/lock.json"
+                            | ".blockloom/revision.json"
+                            | ".blockloom/hub.json"
+                            | ".blockloom/focus.json"
+                    ))
             {
                 continue;
             } else if kind.is_file() && relative == ide::MANIFEST_FILE {

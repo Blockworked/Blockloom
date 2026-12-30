@@ -33,8 +33,10 @@ pub fn register(app: &mut App) {
         .insert_resource(shared.clone())
         .init_resource::<GpuMemory>()
         .add_systems(PreUpdate, sync);
-    // An allocator report walks every allocation, and only the editor shows it.
-    let watched = crate::bridge::attached();
+    // An allocator report walks every allocation. Leave it off for timing runs.
+    let watched = crate::bridge::attached()
+        || (std::env::var_os("BLOCKLOOM_PROFILE_SECONDS").is_some()
+            && std::env::var("BLOCKLOOM_PROFILE_MEMORY").is_ok_and(|v| v == "1"));
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         if watched {
             render.init_resource::<MemoryClock>().add_systems(
@@ -197,7 +199,7 @@ pub struct GpuMemory {
 fn sync(
     shared: Res<GpuShared>,
     scaling: Option<Res<crate::quality::Scaling>>,
-    profiler: Option<Res<crate::profile::Profiler>>,
+    mut profiler: Option<ResMut<crate::profile::Profiler>>,
     mut memory: ResMut<GpuMemory>,
     mut diagnostics: Diagnostics,
 ) {
@@ -208,11 +210,17 @@ fn sync(
         || scaling.is_some_and(|s| s.settings.dynamic_resolution || s.settings.auto_drop);
     for ms in pending.frames.drain(..) {
         diagnostics.add_measurement(&FRAME_GPU, || ms);
+        if let Some(p) = profiler.as_mut() {
+            p.gpu_span(ms);
+        }
     }
     if pending.timestamps.is_some() {
         memory.timestamps = pending.timestamps;
     }
     if let Some(sample) = pending.memory.take() {
+        if let Some(p) = profiler.as_mut() {
+            p.gpu_memory(sample);
+        }
         memory.sample = Some(sample);
     }
 }

@@ -9,25 +9,41 @@ use std::time::{Duration, Instant};
 
 mod controller;
 
-struct Guest {
-    app: App,
+pub(super) struct Guest {
+    pub(super) app: App,
     motors: ControllerState,
     _editor: std::sync::mpsc::Sender<blockloom_protocol::EditorMessage>,
 }
 
 impl Guest {
     fn join(host: &App) -> Self {
+        Self::connection(host)()
+    }
+
+    pub(super) fn connection(host: &App) -> impl FnOnce() -> Self + Send + 'static {
         let source = host.world().non_send::<Engine>();
         let target = JoinTarget {
             invite: crate::lan::status(source).invite.unwrap(),
             trusted: crate::lan::own_build(source),
         };
+        let project = source.project.clone();
+        let directory = source.project_dir.clone();
+        let loadout = source.plugins.loadout.clone();
+        move || Self::connect(target, project, directory, loadout)
+    }
+
+    fn connect(
+        target: JoinTarget,
+        project: Project,
+        directory: Option<std::path::PathBuf>,
+        loadout: blockloom_plugin_api::loadout::Loadout,
+    ) -> Self {
         let remote = RemoteServer::connect(&target).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::ThreeD);
-        engine.project = source.project.clone();
-        engine.project_dir = source.project_dir.clone();
-        engine.plugins.loadout = source.plugins.loadout.clone();
+        engine.project = project;
+        engine.project_dir = directory;
+        engine.plugins.loadout = loadout;
         engine.authority = false;
         let mut motors = ControllerState::default();
         let mut app = motors.scope(|| crate::simulation::headless(engine, Mode::ThreeD, true));
@@ -49,7 +65,7 @@ impl Guest {
         }
     }
 
-    fn update(&mut self) {
+    pub(super) fn update(&mut self) {
         self.motors.scope(|| self.app.update());
         assert!(
             !self.app.world().non_send::<Engine>().authority,
@@ -57,11 +73,11 @@ impl Guest {
         );
     }
 
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         self.app.world().non_send::<Engine>().plugins.replica
     }
 
-    fn member(&mut self, name: &str) -> Option<(Entity, u64, Vec3)> {
+    pub(super) fn member(&mut self, name: &str) -> Option<(Entity, u64, Vec3)> {
         let key = PluginBody::new(ID, name);
         let world = self.app.world_mut();
         let mut q = world.query::<(
@@ -110,7 +126,7 @@ fn edit(host: &mut App, op: &str, value: Value) {
     }
 }
 
-fn open(host: &mut App) {
+pub(super) fn open(host: &mut App) {
     {
         let mut e = host.world_mut().non_send_mut::<Engine>();
         e.project.multiplayer.enabled = true;

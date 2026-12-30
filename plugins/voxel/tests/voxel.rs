@@ -149,7 +149,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 74);
+    assert_eq!(blocks().len(), 81);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -161,6 +161,10 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "height",
         "cast",
         "surface_pick",
+        "material_probe",
+        "material_transition",
+        "material_installed",
+        "material_present",
         "display_surface_pick",
         "surface_info",
         "surface_edit",
@@ -193,6 +197,9 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "last_broken_entity",
         "daylight",
         "assemble",
+        "tank_lift",
+        "tank_transfer",
+        "tank_read",
         "assembly_trip",
         "assembly_motion",
         "assembly_place",
@@ -215,6 +222,39 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     ] {
         assert!(ops.contains(op), "{op}");
     }
+}
+
+#[test]
+fn material_tank_block_requires_native_mass_support_before_taking_voxels() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let before = world.query(ID, "world.save", &json!({})).unwrap();
+    let result = world.run_block(
+        ID,
+        "assemble_voxel_tank",
+        &[
+            json!(2),
+            json!(4),
+            json!(2),
+            json!(5),
+            json!(4),
+            json!(3),
+            json!("stock"),
+            json!(3),
+            json!(0),
+            json!(1),
+            json!(2000),
+            json!(1),
+        ],
+        "me",
+    );
+    assert!(
+        result.iter().any(|outcome| matches!(outcome,
+            Outcome::Log { text: message, .. } | Outcome::Error { message, .. }
+                if message.contains("Tank physics is unavailable"))),
+        "{result:?}"
+    );
+    assert_eq!(world.query(ID, "world.save", &json!({})).unwrap(), before);
 }
 
 #[test]

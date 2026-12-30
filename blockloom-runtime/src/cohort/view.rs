@@ -140,6 +140,7 @@ fn sprite(handle: Handle<Image>, size: Vec2) -> Sprite {
 
 #[derive(Component)]
 enum Piece {
+    Water(Cell),
     Relay {
         cell: Cell,
         pad: bool,
@@ -187,12 +188,22 @@ fn open(
                     b'|' => &barriers,
                     _ => continue,
                 };
+                let cell = Cell {
+                    x: x as u8,
+                    y: y as u8,
+                };
+                if tag == b'|' && game.arena.sluice_ticks != 0 {
+                    commands.spawn((
+                        Piece::Water(cell),
+                        Sprite::from_color(
+                            Color::srgb_u8(84, 218, 254),
+                            Vec2::new(tile * 0.12, tile * 0.8),
+                        ),
+                    ));
+                }
                 commands.spawn((
                     Piece::Relay {
-                        cell: Cell {
-                            x: x as u8,
-                            y: y as u8,
-                        },
+                        cell,
                         pad: tag == b'+',
                         faces: faces.clone(),
                     },
@@ -312,6 +323,13 @@ fn draw(
         let pose_at = Transform::from_translation;
         let transform =
             match *piece {
+                Piece::Water(cell) => {
+                    let [source, tank] = state.sluice.unwrap().water();
+                    let height = f32::from(tank) / f32::from(source + tank);
+                    let offset = Vec2::new(-0.38, (height - 1.) * 0.4) * grid.tile;
+                    pose_at((grid.point(cell) + offset).extend(0.75))
+                        .with_scale(Vec3::new(1., height, 1.))
+                }
                 Piece::Relay {
                     cell,
                     pad,
@@ -407,7 +425,7 @@ fn burst(mut commands: Commands, game: Res<MatchView>, grid: Res<Grid>, controls
             Effect::Win { seat } => {
                 scatter(game.confirmed.position[seat as usize], Color::WHITE, 24)
             }
-            Effect::Restart => (),
+            Effect::Sluice { .. } | Effect::Restart => (),
         }
     }
 }

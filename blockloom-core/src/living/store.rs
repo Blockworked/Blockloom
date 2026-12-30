@@ -265,6 +265,22 @@ impl Store {
     /// led up to it since the last call. The copy before stays until the
     /// next one. When it can't, the old journal goes on.
     pub fn keep(&mut self, lines: Vec<Logged>, saved: &Saved) -> Result<(), Trouble> {
+        self.keep_copy(Some(lines), saved)
+    }
+
+    fn keep_copy(&mut self, lines: Option<Vec<Logged>>, saved: &Saved) -> Result<(), Trouble> {
+        saved.check_participant().map_err(Trouble::Broken)?;
+        let lines = if saved.participant.is_some() {
+            None
+        } else {
+            lines
+        };
+        if lines.is_none() {
+            // No complete history. Keep the last good journal intact,
+            // including if this copy fails and must be tried again.
+            self.journal = None;
+            self.owed.clear();
+        }
         let over = self.over;
         if over {
             put_aside(&self.dir)?;
@@ -277,7 +293,9 @@ impl Store {
             self.journal = None;
         }
         let mut follows = None;
-        if self.journal.is_some() {
+        if self.journal.is_some()
+            && let Some(lines) = lines
+        {
             self.owed.extend(lines);
             self.owed.push(mark_of(&saved.state));
             if self.write_owed().is_ok() {
@@ -537,6 +555,7 @@ impl Journal {
 
 /// A whole copy as one checked, packed block of bytes.
 pub fn copy_bytes(saved: &Saved) -> Result<Vec<u8>, Trouble> {
+    saved.check_participant().map_err(Trouble::Broken)?;
     let odd = |e: String| Trouble::Disk(format!("the world couldn't be written: {e}"));
     let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
     serde_json::to_writer(std::io::BufWriter::new(&mut packed), saved)
@@ -578,7 +597,7 @@ fn read_copy(path: &Path) -> Result<Saved, String> {
 
 enum Job {
     Append(u64, Vec<Logged>),
-    Keep(u64, Vec<Logged>, Box<Saved>),
+    Keep(u64, Option<Vec<Logged>>, Box<Saved>),
 }
 
 #[derive(Debug, Default)]
@@ -634,7 +653,7 @@ impl Keeper {
                             }
                             (ticket, store.append(lines))
                         }
-                        Job::Keep(ticket, lines, saved) => (ticket, store.keep(lines, &saved)),
+                        Job::Keep(ticket, lines, saved) => (ticket, store.keep_copy(lines, &saved)),
                     };
                     let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
                     said.tried = ticket;
@@ -677,6 +696,15 @@ impl Keeper {
     }
 
     pub fn keep(&mut self, lines: Vec<Logged>, saved: Saved) -> u64 {
+        self.enqueue_copy(Some(lines), saved)
+    }
+
+    /// Start a new journal without claiming the last one can recover this copy.
+    pub fn keep_independent(&mut self, saved: Saved) -> u64 {
+        self.enqueue_copy(None, saved)
+    }
+
+    fn enqueue_copy(&mut self, lines: Option<Vec<Logged>>, saved: Saved) -> u64 {
         self.lines = 0;
         self.copy = self.give(|ticket| Job::Keep(ticket, lines, Box::new(saved)));
         self.copy

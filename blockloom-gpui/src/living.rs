@@ -1,8 +1,8 @@
 //! The Living world panel: the world's document in fields, and the world
-//! itself while the game runs. A change goes to the project as soon as the
-//! whole document is in order, in one undo step.
+//! itself while the game runs. Worlds with a material field wait for Apply.
 mod form;
 mod live;
+mod materials;
 
 use crate::{
     Editor, frame,
@@ -26,7 +26,7 @@ const WIDE: f64 = 560.;
 const ROOMY: f64 = 980.;
 
 pub(super) enum Action {
-    Save(Box<LivingSpec>),
+    Save(Value),
     /// What to hear about from the running world, or nothing.
     Watch(Option<Focus>),
     Restart,
@@ -62,6 +62,12 @@ pub(super) struct LivingPanel {
     pick: (Group, usize),
     inputs: HashMap<(Spot, &'static str), Input>,
     actors: Vec<String>,
+    actor_ids: Vec<(String, String)>,
+    material_draft: bool,
+    material_preview: Vec<String>,
+    page_start: HashMap<Group, usize>,
+    project_path: String,
+    arena: bool,
     scenes: Vec<(String, String)>,
     running: bool,
     report: Option<Report>,
@@ -84,7 +90,7 @@ impl Editor {
                 return;
             }
             match event {
-                Action::Save(world) => this.request("set_living_world", json!({"world": world}), cx),
+                Action::Save(args) => this.request("set_living_world", args.clone(), cx),
                 Action::Watch(focus) => {
                     let look = focus.clone().unwrap_or_default();
                     this.request(
@@ -146,6 +152,12 @@ impl LivingPanel {
             pick: (Group::World, 0),
             inputs: HashMap::new(),
             actors: vec![],
+            actor_ids: vec![],
+            material_draft: false,
+            material_preview: vec![],
+            page_start: HashMap::new(),
+            project_path: String::new(),
+            arena: false,
             scenes: vec![],
             running: false,
             report: None,
@@ -159,11 +171,21 @@ impl LivingPanel {
         let project = &state["project"];
         let mut changed = false;
         // Also after an undo, or a change made elsewhere.
-        if self.seen != project["living"] {
+        let path = state["project_path"].as_str().unwrap_or_default();
+        if self.project_path != path || self.seen != project["living"] {
+            if self.project_path != path {
+                self.page_start.clear();
+                self.pick = (Group::World, 0);
+                self.inputs.clear();
+            }
+            self.project_path = path.to_owned();
+            self.material_draft = false;
+            self.material_preview.clear();
             self.seen = project["living"].clone();
             let world: LivingSpec = serde_json::from_value(self.seen.clone()).unwrap_or_default();
             let next = serde_json::to_value(world).unwrap_or_default();
             if self.draft != next {
+                self.inputs.clear();
                 self.draft = next;
                 self.refused = None;
             }
@@ -175,6 +197,22 @@ impl LivingPanel {
             all.filter_map(|one| one[key].as_str().map(str::to_owned))
                 .collect()
         };
+        let arena = !project["multiplayer"]["cohort"].is_null();
+        changed |= self.arena != arena;
+        self.arena = arena;
+        let ids: Vec<_> = project["actors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|actor| {
+                Some((
+                    actor["id"].as_str()?.to_owned(),
+                    actor["name"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        changed |= self.actor_ids != ids;
+        self.actor_ids = ids;
         let mut actors = list(&project["actors"], "name");
         actors.sort_by_key(|name| name.to_lowercase());
         actors.dedup();
@@ -220,9 +258,10 @@ impl LivingPanel {
     /// Lets go of what is no longer there and looks at the rest again.
     fn settle(&mut self) {
         let (group, at) = self.pick;
-        if group != Group::World {
+        if !group.single() {
             let count = self.count(group);
             match count {
+                0 if group.material() => self.pick = (Group::Materials, 0),
                 0 => self.pick = (Group::World, 0),
                 _ => self.pick.1 = at.min(count - 1),
             }
@@ -238,14 +277,13 @@ impl LivingPanel {
     }
 
     fn count(&self, group: Group) -> usize {
-        self.draft[group.key()].as_array().map_or(0, Vec::len)
+        group.items(&self.draft).as_array().map_or(0, Vec::len)
     }
 
     fn item(&self) -> &Value {
-        match self.pick {
-            (Group::World, _) => &self.draft,
-            (group, at) => &self.draft[group.key()][at],
-        }
+        let (group, at) = self.pick;
+        let list = group.items(&self.draft);
+        if group.single() { list } else { &list[at] }
     }
 
     pub(super) fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
@@ -288,9 +326,23 @@ impl LivingPanel {
         let mut next = self.draft.clone();
         self.refused = edit(&mut next).err();
         if self.refused.is_none() && next != self.draft {
-            self.draft = next;
-            self.settle();
-            self.save(cx);
+            let materials = !self.draft["materials"].is_null() || !next["materials"].is_null();
+            if self.running && (materials || self.material_draft) {
+                self.refused =
+                    Some("Materials are in use: stop Play before editing the world".into());
+            } else if self.arena && materials {
+                self.refused =
+                    Some("Arenas cannot run materials: choose Server authoritative".into());
+            } else {
+                // Its controls and clock are part of the same edit.
+                self.material_draft |= materials;
+                self.material_preview.clear();
+                self.draft = next;
+                self.settle();
+                if !self.material_draft {
+                    self.save(cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -300,18 +352,29 @@ impl LivingPanel {
         if let Ok(world) = form::parse(&self.draft)
             && !(world.enabled && faults)
         {
-            cx.emit(Action::Save(Box::new(world)));
+            let mut args = json!({"world": world});
+            if self.material_draft || world.materials.is_some() {
+                args["path"] = json!(self.project_path);
+                args["expected"] = match &self.seen {
+                    Value::Null => json!(LivingSpec::default()),
+                    other => other.clone(),
+                };
+            }
+            cx.emit(Action::Save(args));
         }
     }
 
     /// Whether what is on screen isn't the project's yet.
     fn held(&self) -> bool {
-        self.on() && self.problems.iter().any(|p| !p.warning)
+        self.material_draft || self.on() && self.problems.iter().any(|p| !p.warning)
     }
 
     fn drop_draft(&mut self, cx: &mut Context<Self>) {
         let world: LivingSpec = serde_json::from_value(self.seen.clone()).unwrap_or_default();
         self.draft = serde_json::to_value(world).unwrap_or_default();
+        self.material_draft = false;
+        self.material_preview.clear();
+        self.inputs.clear();
         self.refused = None;
         self.settle();
         cx.notify();
@@ -323,27 +386,45 @@ impl LivingPanel {
         if copy {
             let id = item["id"].clone();
             item = self.item().clone();
-            if group != Group::Crowds {
+            if !matches!(
+                group,
+                Group::Crowds | Group::Links | Group::Bindings | Group::Terrain | Group::Sites
+            ) {
                 item["id"] = id;
             }
         }
-        self.pick = (group, self.count(group));
+        let before = self.pick;
+        if before.0 != group {
+            self.inputs.clear();
+        }
+        let count = self.count(group);
+        self.pick = (group, count);
         self.change(cx, |draft| {
-            if draft[group.key()].is_null() {
-                draft[group.key()] = json!([]);
+            let values = group.items_mut(draft);
+            if values.is_null() {
+                *values = json!([]);
             }
-            if let Some(list) = draft[group.key()].as_array_mut() {
+            if let Some(list) = values.as_array_mut() {
                 list.push(item);
             }
             Ok(())
         });
+        if self.count(group) == count {
+            self.pick = before;
+        } else if group.material() {
+            self.page_start
+                .insert(group, count / materials::PAGE * materials::PAGE);
+        }
     }
 
     fn remove(&mut self, cx: &mut Context<Self>) {
         let (group, at) = self.pick;
         self.inputs.clear();
         self.change(cx, |draft| {
-            if let Some(list) = draft[group.key()].as_array_mut()
+            if group == Group::Cells {
+                materials::unlink_cell(draft, at)?;
+            }
+            if let Some(list) = group.items_mut(draft).as_array_mut()
                 && at < list.len()
             {
                 list.remove(at);
@@ -352,7 +433,7 @@ impl LivingPanel {
         });
     }
 
-    /// Rules due at once in a phase run in this order.
+    /// Rule order and connection priority are authored.
     fn shift(&mut self, by: isize, cx: &mut Context<Self>) {
         let (group, at) = self.pick;
         let Some(to) = at
@@ -364,7 +445,7 @@ impl LivingPanel {
         self.finish_fields(cx);
         self.pick.1 = to;
         self.change(cx, |draft| {
-            if let Some(list) = draft[group.key()].as_array_mut() {
+            if let Some(list) = group.items_mut(draft).as_array_mut() {
                 list.swap(at, to);
             }
             Ok(())
@@ -435,10 +516,11 @@ impl LivingPanel {
         };
         let (group, at) = self.pick;
         self.change(cx, |draft| {
-            let item = match group {
-                Group::World => draft,
-                _ => &mut draft[group.key()][at],
-            };
+            if group == Group::Cells && path == "id" {
+                materials::rename_cell(draft, at, raw.trim())?;
+            }
+            let list = group.items_mut(draft);
+            let item = if group.single() { list } else { &mut list[at] };
             let item = match spot {
                 None => item,
                 Some((branch, at)) => &mut item[branch][at],
@@ -459,6 +541,19 @@ impl LivingPanel {
             }
             Kind::Of(group) => same(form::ids(&self.draft, group)),
             Kind::Actor => same(self.actors.clone()),
+            Kind::ActorId => self.actor_ids.clone(),
+            Kind::Substeps => {
+                return Some(same(vec!["1".into(), "2".into(), "4".into(), "8".into()]));
+            }
+            Kind::Endpoint => {
+                return Some(
+                    form::ids(&self.draft, Group::Cells)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, id)| (at.to_string(), id))
+                        .collect(),
+                );
+            }
             Kind::Scene => self.scenes.clone(),
             _ => return None,
         };
@@ -604,7 +699,15 @@ impl LivingPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<StitchControl> {
-        let at = options.iter().position(|(v, _)| *v == value);
+        let mut at = options.iter().position(|(v, _)| *v == value);
+        if at.is_none() && self.pick.0 == Group::Materials && slot.path == "region" {
+            use blockloom_core::living::Id;
+            if let Ok(region) = Id::parse(&value) {
+                at = options
+                    .iter()
+                    .position(|(v, _)| Id::parse(v).as_ref() == Ok(&region));
+            }
+        }
         let index = at.unwrap_or_else(|| {
             options.push((value.clone(), format!("{value} (missing)")));
             options.len() - 1
@@ -703,11 +806,27 @@ impl LivingPanel {
                     .px_2()
                     .truncate()
                     .text_color(kit.c("danger"))
-                    .children(trouble),
+                    .children(trouble.map(|text| {
+                        div()
+                            .id("living-error")
+                            .role(Role::Alert)
+                            .aria_label(text.clone())
+                            .truncate()
+                            .child(text)
+                    })),
             );
         match self.page {
             Page::Live => row.children(self.live_bar(cx)),
             Page::Rules => row
+                .when(self.material_draft && !self.running && !self.arena, |row| {
+                    row.child(self.button(
+                        "living-material-apply",
+                        "Apply",
+                        "check",
+                        cx,
+                        Self::apply_materials,
+                    ))
+                })
                 .when(self.held(), |row| {
                     row.child(self.button(
                         "living-drop",
@@ -787,11 +906,26 @@ impl LivingPanel {
             Group::World.title().into(),
             self.problems
                 .iter()
-                .filter(|p| !p.place.contains(':'))
+                .filter(|p| !p.place.contains(':') && p.place != "materials")
                 .map(|p| !p.warning)
                 .max(),
         ));
-        for group in Group::LISTS {
+        let material_fault = self
+            .problems
+            .iter()
+            .filter(|p| p.place == "materials")
+            .map(|p| !p.warning)
+            .max();
+        list = list.child(row(
+            Group::Materials,
+            0,
+            Group::Materials.title().into(),
+            material_fault,
+        ));
+        let material_lists = Group::MATERIAL_LISTS
+            .into_iter()
+            .filter(|_| !self.draft["materials"].is_null());
+        for group in material_lists.chain(Group::LISTS) {
             let count = self.count(group);
             list = list.child(
                 div()
@@ -817,6 +951,11 @@ impl LivingPanel {
                                 Group::Kinds => "Add a kind",
                                 Group::People => "Add a person",
                                 Group::Routes => "Add a route",
+                                Group::Cells => "Add a storage cell",
+                                Group::Links => "Add a connection",
+                                Group::Bindings => "Bind an actor",
+                                Group::Terrain => "Add terrain support",
+                                Group::Sites => "Add terrain site",
                                 _ => "Add a crowd",
                             },
                             "plus",
@@ -828,15 +967,28 @@ impl LivingPanel {
                         .on_click(cx.listener(move |this, _, _, cx| this.add(group, false, cx))),
                     ),
             );
-            for at in 0..count {
-                let item = &self.draft[group.key()][at];
+            let range = if group.material() && count > materials::PAGE {
+                let at = self
+                    .page_start
+                    .get(&group)
+                    .copied()
+                    .unwrap_or_default()
+                    .min((count - 1) / materials::PAGE * materials::PAGE);
+                let end = (at + materials::PAGE).min(count);
+                list = list.child(self.material_pager(group, at, end, count, cx));
+                at..end
+            } else {
+                0..count
+            };
+            for at in range {
+                let item = &group.items(&self.draft)[at];
                 let id = match group {
                     Group::Crowds => item["resource"].as_str(),
                     _ => item["id"].as_str(),
                 };
                 let fault = self.said(group, id.unwrap_or_default());
                 let fault = fault.iter().map(|p| !p.warning).max();
-                list = list.child(row(group, at, form::title(item, group), fault));
+                list = list.child(row(group, at, self.item_title(group, item), fault));
             }
         }
         list.list_scroll_y(window, cx)
@@ -972,9 +1124,10 @@ impl LivingPanel {
 
     fn details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (group, at) = self.pick;
-        let item = self.item().clone();
+        let item = self.item();
         let mut rows: Vec<AnyElement> = vec![];
-        for slot in form::slots(group, &item) {
+        let slots = form::slots(group, item);
+        for slot in slots {
             rows.push(self.field(None, slot, window, cx).into_any_element());
         }
         if self.width >= ROOMY {
@@ -982,8 +1135,11 @@ impl LivingPanel {
             let grid = div().flex().flex_none().flex_wrap().gap_1().children(cells);
             rows = vec![grid.into_any_element()];
         }
-        let own = item["provider"].as_str().is_none_or(str::is_empty);
-        if group == Group::Rules && own {
+        if group == Group::Materials {
+            rows.extend(self.material_tools(cx));
+        }
+        if group == Group::Rules && self.item()["provider"].as_str().is_none_or(str::is_empty) {
+            let item = self.item().clone();
             let conditional = item["if"].as_str().is_some_and(|text| !text.is_empty());
             for branch in ["steps", "else"] {
                 let count = item[branch].as_array().map_or(0, Vec::len);
@@ -1009,9 +1165,10 @@ impl LivingPanel {
             }
         }
         let kit = &self.kit;
+        let item = self.item();
         let title = match group {
-            Group::World => group.title().to_string(),
-            _ => format!("{}: {}", group.one(), form::title(&item, group)),
+            Group::World | Group::Materials => group.title().to_string(),
+            _ => format!("{}: {}", group.one(), self.item_title(group, item)),
         };
         let id = match group {
             Group::Crowds => item["resource"].as_str(),
@@ -1021,7 +1178,12 @@ impl LivingPanel {
             Group::World => self
                 .problems
                 .iter()
-                .filter(|p| !p.place.contains(':'))
+                .filter(|p| !p.place.contains(':') && p.place != "materials")
+                .collect(),
+            g if g.material() => self
+                .problems
+                .iter()
+                .filter(|p| p.place == "materials")
                 .collect(),
             _ => self.said(group, id.unwrap_or_default()),
         };
@@ -1032,8 +1194,8 @@ impl LivingPanel {
                 .child(problem.message.clone())
         });
         let mut buttons = div().flex().flex_none().flex_wrap().gap_1().pt_1();
-        if group != Group::World {
-            if group == Group::Rules {
+        if !group.single() {
+            if matches!(group, Group::Rules | Group::Links) {
                 buttons = buttons
                     .when(at > 0, |d| {
                         d.child(
@@ -1051,11 +1213,13 @@ impl LivingPanel {
                     });
             }
             buttons = buttons
-                .child(
-                    self.button("living-copy", "Duplicate", "copy", cx, move |t, cx| {
-                        t.add(group, true, cx)
-                    }),
-                )
+                .when(group != Group::Terrain, |d| {
+                    d.child(
+                        self.button("living-copy", "Duplicate", "copy", cx, move |t, cx| {
+                            t.add(group, true, cx)
+                        }),
+                    )
+                })
                 .child(self.button("living-remove", "Remove", "trash", cx, Self::remove));
         }
         div()
@@ -1090,9 +1254,12 @@ impl LivingPanel {
         if let Some(refused) = &self.refused {
             return Some(refused.clone());
         }
-        let fault = self.problems.iter().find(|p| !p.warning)?;
-        self.on()
-            .then(|| format!("Not in the project yet: {fault}"))
+        if let Some(fault) = self.problems.iter().find(|p| !p.warning)
+            && (self.on() || self.material_draft)
+        {
+            return Some(format!("Not in the project yet: {fault}"));
+        }
+        None
     }
 }
 
@@ -1134,6 +1301,9 @@ impl Render for LivingPanel {
             .child(bar)
             .children(below.map(|text| {
                 div()
+                    .id("living-error")
+                    .role(Role::Alert)
+                    .aria_label(text.clone())
                     .flex_none()
                     .px_2()
                     .py_1()

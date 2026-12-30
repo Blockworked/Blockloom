@@ -163,6 +163,7 @@ impl Receipt {
                 Effect::Win { seat } => out.extend([3, seat]),
                 Effect::Dash { seat } => out.extend([4, seat]),
                 Effect::Restart => out.push(5),
+                Effect::Sluice { wet } => out.extend([6, wet.into()]),
             }
         }
         out

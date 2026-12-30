@@ -18,7 +18,22 @@ fn times(label: &str, mut measurements: Vec<Duration>) {
 #[test]
 #[ignore = "native timings, run separately with --release --ignored --nocapture"]
 fn cost_of_one_receipt_and_full_reprediction() {
-    let r = rules(Profile::Rollback);
+    for r in [
+        rules(Profile::Rollback),
+        Rules {
+            profile: Profile::Rollback,
+            arena: Arena {
+                sluice_ticks: 18,
+                ..Arena::relay()
+            },
+        },
+    ] {
+        eprintln!("Fill ticks {}", r.arena.sluice_ticks);
+        measure(r);
+    }
+}
+
+fn measure(r: Rules) {
     let mut h = host(&r);
     for t in 0..600 {
         for (seat, dx) in [(0, 1), (1, -1)] {

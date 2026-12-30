@@ -123,10 +123,14 @@ reducer says of every part and why it waits.
 
 ## Not here yet
 
-- **Coupled materials.** Parts that bend, burn or break belong to that work.
-  A solver would come in where `measure` reads and `carry` writes, for the parts
-  it owns, and the reducer wouldn't know the difference. Until then a part is a
-  rigid body.
+- **Coupled materials.** The materials of the living world (`matter`, in
+  [Living world](living-world.md)) have their own stores and move bodies of their
+  own through `bindings`. A machine reads and writes none of that yet. It would
+  come in at two places: a store whose amount is a cell's inventory, taken and
+  given back in one of its transactions, and a mover that `matter` carries, where
+  `measure` reads and `carry` writes. The reducer wouldn't know the difference.
+  Until then one body has one owner: a mover whose actor the materials move is
+  refused (`check::claimed`), and a part is a rigid body.
 - 2D. A machine in a 2D scene is refused with a reason.
 - Machines in arenas and rollback play.
 - Reading terrain, meshes and corridors when looking for what is in the way.

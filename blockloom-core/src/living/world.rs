@@ -5,6 +5,7 @@
 use super::calendar::{Calendar, Due, Strategy};
 use super::expr::Expr;
 use super::id::Id;
+use super::materials;
 use super::provider::{Call, Providers};
 use super::rng::{self, Dice};
 use super::rules::*;
@@ -31,6 +32,8 @@ const PER_MILLION: u64 = 1_000_000;
 pub struct Saved {
     pub state: State,
     pub spec: Arc<LivingSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) participant: Option<Box<super::checkpoint::Participant>>,
 }
 
 /// What the world accepted from outside, in order. With a save it is enough
@@ -49,6 +52,9 @@ pub enum Logged {
     Clock {
         clock: i64,
         tick: i64,
+        /// A material step may be followed by same-tick work still in the queue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
         /// Something in `tick` was still to be done.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         half: bool,
@@ -95,13 +101,15 @@ pub struct Progress {
 
 pub struct World {
     pub(super) spec: Arc<LivingSpec>,
-    rules: Compiled,
+    pub(super) rules: Compiled,
     providers: Providers,
     warnings: Vec<Problem>,
     pub(super) s: State,
     limits: Limits,
     calendar: Calendar,
     strategy: Strategy,
+    /// Publish quiet stocks at each accepted material cut.
+    material_laws: bool,
     /// Which use of each timer and wait the calendar's entry is for.
     waiting_gen: Vec<u32>,
     /// Random waits to look at again when a region changes.
@@ -110,6 +118,9 @@ pub struct World {
     log: Vec<Logged>,
     /// Ticks the clock didn't take because the world was too far behind.
     held: i64,
+    pub(super) material_trouble: String,
+    pub(super) restored: Option<Box<super::checkpoint::Participant>>,
+    pending_cargo: Option<Box<super::checkpoint::PendingCargo>>,
 }
 
 impl World {
@@ -120,7 +131,8 @@ impl World {
         let resources = tables.resources.len();
         let regions = tables.regions.len();
         let state = State {
-            format: FORMAT,
+            format: materials::format(spec),
+            materials: materials::start(spec)?,
             dice: rng::VERSION,
             seed: spec.clock.seed,
             rules: rules.digest.clone(),
@@ -166,10 +178,16 @@ impl World {
 
     /// A saved world, going on with the rules it was saved with.
     pub fn open(saved: Saved, providers: &Providers) -> Result<Self, String> {
-        let Saved { mut state, spec } = saved;
-        if state.format != FORMAT {
+        saved.check_participant()?;
+        let Saved {
+            mut state,
+            spec,
+            participant,
+        } = saved;
+        let expected = materials::format(&spec);
+        if state.format != expected {
             return Err(format!(
-                "this world was saved in format {} and this version reads {FORMAT}: start a new world",
+                "this world was saved in format {} and its rules need {expected}: restore a matching world",
                 state.format
             ));
         }
@@ -199,8 +217,13 @@ impl World {
         state.events = state.events.filed();
         state.check()?;
         state.audit()?;
+        state.audit_materials(&spec, &rules.controls)?;
+        if state.materials.is_some() && !material_receipts_match(&state) {
+            return Err("Material commands and receipts disagree: restore a complete save".into());
+        }
         state.index();
         let mut world = Self::around(state, spec, rules, warnings, providers.clone());
+        world.restored = participant;
         world.fill_calendar();
         Ok(world)
     }
@@ -217,6 +240,7 @@ impl World {
         Self {
             calendar: Calendar::new(strategy, s.tick),
             strategy,
+            material_laws: false,
             spec,
             rules,
             providers,
@@ -228,6 +252,9 @@ impl World {
             scratch: Scratch::default(),
             log: Vec::new(),
             held: 0,
+            material_trouble: String::new(),
+            restored: None,
+            pending_cargo: None,
         }
     }
 
@@ -477,6 +504,8 @@ impl World {
 
     fn fill_calendar(&mut self) {
         self.calendar = Calendar::new(self.strategy, self.s.tick);
+        self.material_laws =
+            self.s.materials.is_some() && self.rules.listens.iter().any(|r| !r.laws.is_empty());
         self.watch_rates();
         for slot in 0..self.s.timers.len() {
             self.calendar
@@ -509,14 +538,33 @@ impl World {
     /// the current tick. Nothing before it is touched. Answers whether they
     /// were different.
     pub fn adopt(&mut self, spec: &LivingSpec) -> Result<bool, Vec<Problem>> {
+        if self.pending_cargo.is_some() {
+            return Err(vec![materials::problem(
+                "Moving load in progress: wait for solver readback before changing rules".into(),
+            )]);
+        }
+        if self.restored.is_some() {
+            return Err(vec![materials::problem(
+                "Shared save is still opening: restore the plugin before changing rules".into(),
+            )]);
+        }
+        self.check_materials(spec)
+            .map_err(|why| vec![materials::problem(why)])?;
+        let words = self.s.tables.words.len();
         let mut tables = self.s.tables.clone();
-        let (rules, warnings) = compile(spec, &mut tables, &self.providers)?;
+        let (mut rules, warnings) = compile(spec, &mut tables, &self.providers)?;
         self.warnings = warnings;
         if rules.digest == self.s.rules && *spec == *self.spec {
             return Ok(false);
         }
         // Nobody changes the rules halfway through a tick.
         self.run_to(self.s.last.0);
+        // A waiting command can introduce a field after the preflight.
+        if self.s.materials.is_some() && self.s.tables.words.len() != words {
+            tables = self.s.tables.clone();
+            (rules, self.warnings) = compile(spec, &mut tables, &self.providers)?;
+        }
+        self.note_cut();
         self.log.push(Logged::Rules {
             tick: self.s.tick,
             spec: Box::new(spec.clone()),
@@ -583,10 +631,28 @@ impl World {
     /// past the limit it may fall behind, so time slows down instead of
     /// piling up. Answers how many of the ticks it took.
     pub fn pass(&mut self, ticks: i64) -> i64 {
-        let room = (self.limits.behind - self.behind()).max(0);
+        self.pass_with_limit(ticks, self.limits.behind)
+    }
+
+    /// A coupled provider can commit at most one boundary per solve. While
+    /// one waits, count subsequent intervals as held instead of permanent debt.
+    pub fn pass_fixed(&mut self, ticks: i64) -> i64 {
+        let paired = self
+            .spec
+            .materials
+            .as_ref()
+            .is_some_and(|f| !f.checkpoint_plugin.is_empty());
+        self.pass_with_limit(ticks, if paired { 1 } else { self.limits.behind })
+    }
+
+    fn pass_with_limit(&mut self, ticks: i64, limit: i64) -> i64 {
+        if self.restored.is_some() {
+            return 0;
+        }
+        let room = (limit - self.behind()).max(0);
         let taken = ticks.clamp(0, room).min(i64::MAX / 4 - self.s.clock);
         self.s.clock += taken;
-        self.held += (ticks - taken).max(0);
+        self.held = self.held.saturating_add((ticks - taken).max(0));
         taken
     }
 
@@ -602,8 +668,16 @@ impl World {
         if !clock.away || ticks <= 0 {
             return 0;
         }
-        let taken = ticks.min(clock.away_limit);
+        let owed = if self.s.materials.is_some() {
+            self.behind()
+        } else {
+            0
+        };
+        let taken = ticks
+            .min((clock.away_limit - owed).max(0))
+            .min((i64::MAX / 4 - self.s.clock).max(0));
         let dropped = ticks - taken;
+        self.note_cut();
         self.go_away(self.s.tick, taken, dropped);
         self.log.push(Logged::Away {
             tick: self.s.tick,
@@ -618,7 +692,11 @@ impl World {
     /// since the last note. A clock set back counts as none.
     pub fn see(&mut self, now: i64) -> i64 {
         let was = std::mem::replace(&mut self.s.seen, now);
-        if was == 0 { 0 } else { (now - was).max(0) }
+        if was == 0 {
+            0
+        } else {
+            now.saturating_sub(was).max(0)
+        }
     }
 
     fn go_away(&mut self, tick: i64, ticks: i64, dropped: i64) {
@@ -632,15 +710,93 @@ impl World {
     /// Runs what is due, in order, until the world reaches its clock or
     /// `go_on` says stop. It asks between events, never inside one, and
     /// stopping early changes when things are worked out and nothing else.
-    pub fn run(&mut self, mut go_on: impl FnMut(u64) -> bool) -> Progress {
+    pub fn run(&mut self, go_on: impl FnMut(u64) -> bool) -> Progress {
+        self.run_through(self.s.clock, Ok(None), go_on)
+    }
+
+    /// Bound drives need a physics step for every accepted interval. Events
+    /// at the same tick may still run while the budget allows.
+    pub fn run_fixed_step(&mut self, playing: bool, go_on: impl FnMut(u64) -> bool) -> Progress {
+        self.run_fixed_at_sites(playing, Ok(None), go_on)
+    }
+
+    /// For the fixed-step host only. Observe all terrain sites at the installed
+    /// frontier before a step. A missing observation holds the whole interval.
+    pub fn run_fixed_at_sites(
+        &mut self,
+        playing: bool,
+        sites: Result<Option<u32>, String>,
+        go_on: impl FnMut(u64) -> bool,
+    ) -> Progress {
+        let end = if self
+            .spec
+            .materials
+            .as_ref()
+            .is_some_and(|f| !f.bindings.is_empty() || !f.checkpoint_plugin.is_empty())
+        {
+            self.s.clock.min(self.s.tick + i64::from(playing))
+        } else {
+            self.s.clock
+        };
+        if playing
+            && self
+                .spec
+                .materials
+                .as_ref()
+                .is_some_and(|f| !f.sites.is_empty())
+            && self
+                .pending_cargo
+                .as_ref()
+                .is_some_and(|p| sites.as_ref().ok().copied().flatten() != Some(p.change.site_mask))
+        {
+            // Nothing moved while waiting for the body. Re-plan from the old cut.
+            self.pending_cargo = None;
+        }
+        self.run_through(end, sites, go_on)
+    }
+
+    fn run_through(
+        &mut self,
+        end: i64,
+        sites: Result<Option<u32>, String>,
+        mut go_on: impl FnMut(u64) -> bool,
+    ) -> Progress {
         let mut events = 0;
         loop {
-            if !go_on(events) {
+            if self.pending_cargo.is_some() || !go_on(events) {
                 break;
             }
-            let Some(due) = self.calendar.pop(self.s.clock) else {
-                if self.s.tick < self.s.clock {
-                    self.s.tick = self.s.clock;
+            // Coupled worlds cross one interval at a time, before the next Weather phase.
+            let through = if self.s.materials.is_some() {
+                self.s.tick
+            } else {
+                end
+            };
+            let Some(due) = self.pop(through) else {
+                if self.s.materials.is_some() && self.s.tick < end {
+                    let sample = match &sites {
+                        Ok(mask) => *mask,
+                        Err(why) => {
+                            self.material_trouble.clone_from(why);
+                            break;
+                        }
+                    };
+                    match self.s.advance_field(&mut self.rules.controls, sample) {
+                        Ok(Some(proposal)) => {
+                            self.pending_cargo = Some(proposal);
+                            self.material_trouble.clear();
+                        }
+                        Ok(None) => {
+                            self.material_trouble.clear();
+                            events += 1;
+                            continue;
+                        }
+                        Err(why) => self.material_trouble = why,
+                    }
+                    break;
+                }
+                if self.s.tick < end {
+                    self.s.tick = end;
                 }
                 break;
             };
@@ -648,13 +804,38 @@ impl World {
                 events += 1;
             }
         }
+        if self.material_laws && events != 0 {
+            self.settle_all();
+        }
         Progress {
             events,
             behind: self.behind(),
         }
     }
 
-    /// [`World::run`] to the end.
+    pub fn pending_cargo(&self) -> Option<&super::checkpoint::CargoChange> {
+        self.pending_cargo.as_ref().map(|p| &p.change)
+    }
+
+    pub(super) fn pending_field(&self) -> Option<&crate::matter::Field> {
+        self.pending_cargo.as_ref().map(|p| &p.trial)
+    }
+
+    /// Only the fixed-step host may call this after checking the installed member receipt.
+    pub fn accept_cargo(&mut self, change: &super::checkpoint::CargoChange) -> Result<(), String> {
+        if self.pending_cargo() != Some(change) || self.s.tick as u64 + 1 != change.tick {
+            return Err("Stale moving load: confirm only the currently pending interval".into());
+        }
+        let pending = self.pending_cargo.take().unwrap();
+        Arc::make_mut(self.s.materials.as_mut().unwrap()).field = pending.trial;
+        self.s.publish_interval();
+        if self.material_laws {
+            self.settle_all();
+        }
+        Ok(())
+    }
+
+    /// [`World::run`] to the end, or to the next required external receipt.
     pub fn catch_up(&mut self) -> Progress {
         self.run(|_| true)
     }
@@ -665,6 +846,22 @@ impl World {
         let clock = std::mem::replace(&mut self.s.clock, to);
         self.catch_up();
         self.s.clock = clock.max(to);
+    }
+
+    /// Canceled entries don't count against a material command's budget on replay.
+    fn pop(&mut self, through: i64) -> Option<Due> {
+        loop {
+            let due = self.calendar.pop(through)?;
+            if self.s.materials.is_none()
+                || match due.key.class {
+                    TIMER => true,
+                    RANDOM => self.waiting_gen[due.slot as usize] == due.gen_,
+                    _ => self.s.events.get(due.slot, due.gen_).is_some(),
+                }
+            {
+                return Some(due);
+            }
+        }
     }
 
     fn handle(&mut self, due: Due) -> bool {
@@ -709,7 +906,7 @@ impl World {
                 self.happen(due.slot, &key);
             }
         }
-        self.s.done += 1;
+        self.s.accepted();
         true
     }
 
@@ -1329,22 +1526,60 @@ impl World {
 
     // ── Commands ────────────────────────────────────────────────────────
 
+    fn command_round(&self, tick: i64, from: &str) -> Option<u32> {
+        let mut after = if self.s.last.0 == tick {
+            self.s.last.1
+        } else {
+            0
+        };
+        // Region sorts before sequence. A queued valve write must precede
+        // the same sender's next command even when its region sorts later.
+        if self.s.materials.is_some()
+            && let Some((_, previous)) = self
+                .s
+                .senders
+                .get(from)
+                .and_then(|s| s.receipts.last_key_value())
+            && previous.outcome == Outcome::Waiting
+        {
+            let event = self.s.events.iter().find(|e| e.id == previous.event)?;
+            if event.key.tick != tick {
+                return None;
+            }
+            after = after.max(event.key.round);
+        }
+        after.checked_add(1)
+    }
+
     /// Asks the world for something. It happens at the moment the world has
     /// got to, which is what whoever asks can see, however far ahead the
     /// clock is. Only in the middle of a crowded tick does it wait a turn.
     pub fn ask(&mut self, mut command: CommandSpec) -> Answer {
+        if self.restored.is_some() {
+            return Answer::Invalid(
+                "Shared save is still opening: restore its plugin before sending commands".into(),
+            );
+        }
         command.from = command.from.trim().to_string();
         command.once = command.once.trim().to_string();
         if command.from.is_empty() {
             return Answer::Invalid("Nobody is asking: say who, in from".to_string());
         }
-        let asked = fingerprint(&command);
+        let asked = fingerprint(&command, self.s.materials.is_some());
+        let sender = self.s.senders.get(&command.from);
         if !command.once.is_empty()
             && let Some(receipt) = self.s.once.get(&command.once)
         {
+            if self.s.materials.is_some()
+                && (receipt.asked != asked
+                    || sender
+                        .and_then(|s| s.receipts.get(&command.number))
+                        .is_some_and(|r| r.event != receipt.event))
+            {
+                return Answer::Reused;
+            }
             return Answer::Again(receipt.clone());
         }
-        let sender = self.s.senders.get(&command.from);
         if command.number == 0 {
             command.number = sender.map_or(1, |s| s.next.max(1));
         }
@@ -1356,18 +1591,33 @@ impl World {
                     Answer::Reused
                 };
             }
-            if command.number <= sender.floor {
+            // A missing lower sequence cannot undo a later valve setting.
+            if command.number <= sender.floor
+                || (self.s.materials.is_some() && command.number < sender.next)
+            {
                 return Answer::Expired;
             }
+        }
+        if command.number == u64::MAX || self.s.commands == u64::MAX {
+            return Answer::Invalid(
+                "Command counter exhausted: use a new sender or start a new world".into(),
+            );
+        }
+        if self.pending_cargo.is_some() {
+            return Answer::Invalid("Moving load in progress: retry after solver readback".into());
         }
         if let Err(message) = self.check(&command) {
             return Answer::Invalid(message);
         }
-        let (last, round) = self.s.last;
-        let tick = self.s.tick.max(last);
-        let round = if last == tick { round + 1 } else { 1 };
+        let tick = self.s.tick.max(self.s.last.0);
+        let Some(round) = self.command_round(tick, &command.from) else {
+            return Answer::Invalid(
+                "Command order is unavailable: restore a complete world or start a new one".into(),
+            );
+        };
         let number = self.s.commands + 1;
         let caught_up = self.s.tick >= self.s.clock;
+        self.note_cut();
         self.log.push(Logged::Command {
             tick,
             round,
@@ -1379,7 +1629,7 @@ impl World {
         // Whatever is left of the round before comes first, as far as an
         // answer right now is worth.
         for _ in 0..AT_ONCE {
-            let Some(due) = self.calendar.pop(tick) else {
+            let Some(due) = self.pop(tick) else {
                 break;
             };
             let mine = due.key.from == COMMANDS && due.key.number == number;
@@ -1390,6 +1640,9 @@ impl World {
         }
         if caught_up {
             self.s.tick = self.s.clock;
+        }
+        if self.material_laws {
+            self.settle_all();
         }
         let receipt = if once.is_empty() {
             self.s.senders[&from].receipts.get(&seq)
@@ -1441,7 +1694,7 @@ impl World {
             &command,
             Receipt {
                 event: id,
-                asked: fingerprint(&command),
+                asked: fingerprint(&command, self.s.materials.is_some()),
                 outcome: Outcome::Waiting,
             },
         );
@@ -1470,8 +1723,23 @@ impl World {
         }
         let sender = self.s.senders.entry(command.from.clone()).or_default();
         sender.next = sender.next.max(command.number + 1);
+        let pending = receipt.outcome == Outcome::Waiting;
         sender.receipts.insert(command.number, receipt);
-        while sender.receipts.len() > self.limits.receipts.max(1) {
+        let mut keep = self.limits.receipts.max(1);
+        if self.s.materials.is_some() && sender.receipts.len() > keep {
+            // A backlog must not evict the last completed answer.
+            if pending {
+                return;
+            }
+            let waiting = sender
+                .receipts
+                .values()
+                .rev()
+                .take_while(|r| r.outcome == Outcome::Waiting)
+                .count();
+            keep = keep.saturating_add(waiting);
+        }
+        while sender.receipts.len() > keep {
             // One still waiting is never forgotten.
             let oldest = sender
                 .receipts
@@ -1496,7 +1764,7 @@ impl World {
             command,
             Receipt {
                 event: id,
-                asked: fingerprint(command),
+                asked: fingerprint(command, self.s.materials.is_some()),
                 outcome,
             },
         );
@@ -1575,13 +1843,22 @@ impl World {
         std::mem::take(&mut self.log)
     }
 
+    /// A control can be asked between two events at the same tick.
+    fn note_cut(&mut self) {
+        if self.s.materials.is_some() {
+            let cut = self.mark(false);
+            self.log.push(cut);
+        }
+    }
+
     /// A journal line for where the world has got to.
     pub fn mark(&mut self, digest: bool) -> Logged {
         Logged::Clock {
             clock: self.s.clock,
             tick: self.s.tick,
+            cursor: self.s.cursor(),
             half: self.calendar.waits(self.s.tick),
-            digest: if digest && self.settled() {
+            digest: if digest && (self.s.materials.is_some() || self.settled()) {
                 self.digest()
             } else {
                 String::new()
@@ -1594,6 +1871,12 @@ impl World {
     /// at the moment it had, and a digest that comes out different means
     /// something here isn't what it was.
     pub fn replay(&mut self, log: &[Logged]) -> Result<(), String> {
+        if self.s.format == PAIRED_FORMAT && !log.is_empty() {
+            return Err(
+                "A Living journal cannot replay plugin physics: restore the full shared save"
+                    .into(),
+            );
+        }
         for line in log {
             match line {
                 Logged::Command {
@@ -1602,13 +1885,23 @@ impl World {
                     number,
                     command,
                 } => {
-                    if *number != self.s.commands + 1 || *tick < self.s.tick {
+                    if self.s.commands.checked_add(1) != Some(*number) || *tick < self.s.tick {
                         return Err(format!(
                             "command {number} doesn't follow what came before it"
                         ));
                     }
-                    self.s.clock = self.s.clock.max(*tick);
-                    self.queue(*tick, *round, *number, command.clone());
+                    if self.s.materials.is_some() {
+                        if command.number == 0
+                            || *tick != self.s.tick
+                            || self.command_round(*tick, &command.from) != Some(*round)
+                            || !matches!(self.ask(command.clone()), Answer::Did(_))
+                        {
+                            return Err("A control doesn't follow the saved events: restore the whole world".into());
+                        }
+                    } else {
+                        self.s.clock = self.s.clock.max(*tick);
+                        self.queue(*tick, *round, *number, command.clone());
+                    }
                 }
                 Logged::Away {
                     tick,
@@ -1616,10 +1909,26 @@ impl World {
                     dropped,
                     seen,
                 } => {
+                    if self.s.materials.is_some()
+                        && (!self.spec.clock.away
+                            || *tick != self.s.tick
+                            || *ticks < 0
+                            || *dropped < 0
+                            || *ticks > (self.spec.clock.away_limit - self.behind()).max(0)
+                            || *ticks > i64::MAX / 4 - self.s.clock)
+                    {
+                        return Err("Invalid time away: restore the complete journal".into());
+                    }
                     self.go_away(*tick, *ticks, *dropped);
                     self.s.seen = *seen;
                 }
                 Logged::Rules { tick, spec } => {
+                    if self.s.materials.is_some() && *tick != self.s.tick {
+                        return Err(
+                            "Rules do not follow the accepted tick: restore the complete journal"
+                                .into(),
+                        );
+                    }
                     self.run_to(*tick);
                     self.adopt(spec).map_err(|_| {
                         "the rules it changed to don't run any more: an engine plugin it uses is missing"
@@ -1629,6 +1938,7 @@ impl World {
                 Logged::Clock {
                     clock,
                     tick,
+                    cursor,
                     half,
                     digest,
                     seen,
@@ -1636,10 +1946,28 @@ impl World {
                     if *clock < self.s.clock || tick > clock || *tick < self.s.tick {
                         return Err("its clock runs backwards".to_string());
                     }
-                    // What comes next may belong in the rest of that tick.
-                    let over = tick - i64::from(*half);
-                    if over > self.s.tick || !half {
-                        self.run_to(over);
+                    match (self.s.cursor(), cursor) {
+                        (Some(now), Some(end)) if *end >= now && *clock <= i64::MAX / 4 => {
+                            self.s.clock = *tick;
+                            self.run(|n| n < *end - now);
+                            if self.s.tick != *tick || self.s.cursor() != *cursor {
+                                return Err(
+                                    "Missing material events: restore the complete journal".into(),
+                                );
+                            }
+                        }
+                        (None, None) => {
+                            // What comes next may belong in the rest of that tick.
+                            let over = tick - i64::from(*half);
+                            if over > self.s.tick || !half {
+                                self.run_to(over);
+                            }
+                        }
+                        _ => {
+                            return Err(
+                                "Mismatched material cursor: restore the complete journal".into()
+                            );
+                        }
                     }
                     self.s.clock = *clock;
                     self.s.seen = *seen;
@@ -1666,13 +1994,14 @@ impl World {
         Saved {
             state,
             spec: self.spec.clone(),
+            participant: None,
         }
     }
 
     /// Works every steady rule out to the end of the current tick. Reading
     /// is all it is: the world is the same before and after.
     fn settle_all(&mut self) {
-        let key = Key {
+        let mut key = Key {
             tick: if self.behind() == 0 {
                 self.s.tick
             } else {
@@ -1685,6 +2014,13 @@ impl World {
             from: u32::MAX,
             number: u64::MAX,
         };
+        // A save at the material barrier must not apply a law ahead of Weather.
+        if self.s.materials.is_some()
+            && let Some(next) = self.pop(self.s.tick)
+        {
+            key = next.key;
+            self.calendar.push(next);
+        }
         for region in 0..self.s.regions.len() {
             for i in 0..self.s.regions[region].steady.len() {
                 let resource = self.s.regions[region].steady[i].resource;
@@ -1721,6 +2057,10 @@ impl World {
             Holder::Region(region) => {
                 let region = &self.s.regions[region as usize];
                 let had = region.stock[resource as usize];
+                // Coupled worlds already settled to the next pending event.
+                if self.material_laws {
+                    return had;
+                }
                 let Some(steady) = region.steady.iter().find(|r| r.resource == resource) else {
                     return had;
                 };
@@ -1776,7 +2116,8 @@ impl World {
 
     /// The ledger, checked against everything held anywhere.
     pub fn audit(&self) -> Result<(), String> {
-        self.s.audit()
+        self.s.audit()?;
+        self.s.audit_materials(&self.spec, &self.rules.controls)
     }
 }
 
@@ -1789,8 +2130,9 @@ pub fn mark_of(s: &State) -> Logged {
     Logged::Clock {
         clock: s.clock,
         tick: s.tick,
+        cursor: s.cursor(),
         half: waiting,
-        digest: if s.clock == s.tick && !waiting {
+        digest: if s.materials.is_some() || (s.clock == s.tick && !waiting) {
             digest_of(s)
         } else {
             String::new()
@@ -1817,6 +2159,8 @@ pub fn digest_of(s: &State) -> String {
         senders: &'a BTreeMap<String, Sender>,
         once: &'a BTreeMap<String, Receipt>,
         ledger: &'a Ledger,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        materials: Option<(i64, &'a Tables, &'a MaterialState)>,
     }
     #[derive(Serialize)]
     struct Body<'a> {
@@ -1861,6 +2205,10 @@ pub fn digest_of(s: &State) -> String {
         senders: &s.senders,
         once: &s.once,
         ledger: &s.ledger,
+        materials: s
+            .materials
+            .as_deref()
+            .map(|state| (s.clock, &s.tables, state)),
     })
 }
 
@@ -1916,12 +2264,81 @@ fn hash(value: &impl Serialize) -> String {
         .collect()
 }
 
+/// A waiting control and its receipt must survive the same cut.
+fn material_receipts_match(s: &State) -> bool {
+    let mut pending = BTreeMap::new();
+    for event in s.events.iter() {
+        let What::Command(c) = &event.what else {
+            continue;
+        };
+        let Some(r) = s
+            .senders
+            .get(&c.from)
+            .and_then(|sender| sender.receipts.get(&c.number))
+        else {
+            return false;
+        };
+        if r.event != event.id
+            || r.outcome != Outcome::Waiting
+            || r.asked != fingerprint(c, true)
+            || !c.once.is_empty() && s.once.get(&c.once) != Some(r)
+            || event.key.tick != s.tick
+            || event.key.from != COMMANDS
+            || event.key.number != event.id.number
+            || event.key.class != EVENT
+            || event.key.phase != Phase::Weather
+            || Id::parse(&c.region).ok().and_then(|id| s.region(&id)) != Some(event.key.region)
+            || pending.insert(event.id.number, event.key.round).is_some()
+        {
+            return false;
+        }
+    }
+    let mut latest = 0;
+    for sender in s.senders.values() {
+        let mut round = 0;
+        let mut number = 0;
+        let mut sequence = sender.floor;
+        for (&seq, receipt) in &sender.receipts {
+            if seq <= sequence || receipt.event.from != COMMANDS || receipt.event.number <= number {
+                return false;
+            }
+            sequence = seq;
+            number = receipt.event.number;
+            match receipt.outcome {
+                Outcome::Waiting => {
+                    let Some(next) = pending.remove(&number) else {
+                        return false;
+                    };
+                    if next <= round || next < s.last.1 {
+                        return false;
+                    }
+                    round = next;
+                }
+                Outcome::Done { tick } | Outcome::Refused { tick, .. } => {
+                    if round != 0 || !(0..=s.tick).contains(&tick) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if number == 0 || sequence.checked_add(1) != Some(sender.next) {
+            return false;
+        }
+        latest = latest.max(number);
+    }
+    pending.is_empty() && latest == s.commands
+}
+
 /// Names what a command asks for, apart from who asks and when.
-fn fingerprint(command: &CommandSpec) -> String {
+fn fingerprint(command: &CommandSpec, bind_once: bool) -> String {
     hash(&CommandSpec {
         from: String::new(),
         number: 0,
-        once: String::new(),
+        once: if bind_once {
+            command.once.clone()
+        } else {
+            String::new()
+        },
         ..command.clone()
     })
 }

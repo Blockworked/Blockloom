@@ -28,8 +28,9 @@ def stop(process):
         process.wait()
 
 
-def launch(exe, out, player, scale):
-    print(f"Room layout captures in {out}", flush=True)
+def launch(exe, out, player, scale, script=__file__):
+    label = "Room layout" if script == __file__ else Path(script).stem
+    print(f"{label} captures in {out}", flush=True)
     if player:
         from layout_evidence import record_run, receipt_hash
         from layout_player import inventory
@@ -67,7 +68,7 @@ def launch(exe, out, player, scale):
         )
         try:
             env["DISPLAY"] = f":{int(server.stdout.readline())}"
-            sp.run(["dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()),
+            sp.run(["dbus-run-session", "--", sys.executable, str(Path(script).resolve()),
                     str(exe), "--out", str(out), "--private", str(server.pid),
                     *(["--player", "--scale", str(scale)] if player else [])],
                    check=True, env=env, cwd=home, stdin=sp.DEVNULL)
@@ -79,7 +80,7 @@ def launch(exe, out, player, scale):
         record_run(exe, receipt, out, scale)
 
 
-def session(pid, exe, out, player, scale):
+def session(pid, exe, out, player, scale, exercise_project=None, initial_args=()):
     number = int(os.environ["DISPLAY"].removeprefix(":"))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.connect(f"/tmp/.X11-unix/X{number}")
@@ -101,7 +102,7 @@ def session(pid, exe, out, player, scale):
         with (out / filename).open("w") as log:
             app = sp.Popen(command, stdout=log, stderr=sp.STDOUT)
             try:
-                return exercise(app, bus, out, player, scale, reopen)
+                return (exercise_project or exercise)(app, bus, out, player, scale, reopen)
             except Exception:
                 capture(out, bus, "failure")
                 raise
@@ -109,7 +110,7 @@ def session(pid, exe, out, player, scale):
                 stop(app)
 
     try:
-        saved = instance([exe], "game.log" if player else "editor.log")
+        saved = instance([exe, *initial_args], "game.log" if player else "editor.log")
         if saved:
             service.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(False), dbus_interface=PROPS)
             instance([exe, "--project", saved[0]], "reopened.log", saved)

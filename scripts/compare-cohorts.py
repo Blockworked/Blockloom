@@ -30,6 +30,25 @@ def records(path):
     return result
 
 
+def check_sluice(rows, sample):
+    edges = [(r["tick"], e["Sluice"]["wet"]) for r in rows
+             for e in r["effects"] if "Sluice" in e]
+    if edges != [(22, True), (140, False), (372, True), (425, False)]:
+        raise ValueError(f"Unexpected sluice edges {edges}")
+    if rows[371]["effects"] != [{"Sluice": {"wet": True}}, {"Dash": {"seat": 1}}]:
+        raise ValueError("Wet edge must precede the dash through the barrier")
+    states = {t: body for t, phase, body in sample if phase == "state"}
+    for t, body in states.items():
+        if len(body) != 68:
+            raise ValueError(f"Missing sluice state at tick {t}")
+    if states[22][10:12] != bytes([11, 5]) or states[372][10:12] != bytes([9, 5]):
+        raise ValueError("Partner did not enter the barrier on its opening tick")
+    for t in (400, 401):
+        source, tank, filling, _, changed, first = struct.unpack_from("<HH?QQQ", states[t], 39)
+        if (source, tank, filling, changed, first) != (0, 28, True, 372, 22):
+            raise ValueError(f"Full sluice or wetting history lost at host restore tick {t}")
+
+
 def check(binary, root, arena, mode):
     control = None
     for repeat in range(20):
@@ -44,9 +63,11 @@ def check(binary, root, arena, mode):
             rows = [json.loads(line) for line in tape.splitlines()[1:]]
             effects = Counter(e if isinstance(e, str) else next(iter(e))
                               for row in rows for e in row["effects"])
-            expected = ("Win", "Collect", "Restart") if arena == "relay" else ("Cross", "Dash")
+            expected = ("Cross", "Dash") if arena == "race" else ("Win", "Collect", "Restart")
             if len(rows) != 600 or any(not effects[e] for e in expected):
                 raise ValueError(f"{arena}/{mode} insufficient exercise {effects}")
+            if arena == "sluice":
+                check_sluice(rows, sample)
             continue
         for (tick, phase, expected_bytes), (_, _, actual) in zip(control, sample, strict=True):
             if expected_bytes != actual:
@@ -83,7 +104,7 @@ def main():
         target.mkdir()
         if args.also:
             (target / "second").mkdir()
-        for arena in ("race", "relay"):
+        for arena in ("race", "relay", "sluice"):
             for mode in ("confirmed", "rollback"):
                 first = check(args.binary.resolve(), target, arena, mode)
                 if args.also:

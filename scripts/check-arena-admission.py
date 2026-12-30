@@ -23,6 +23,8 @@ def change(project, case):
         rules["arena"]["rows"][1] = "#...########....#"
     elif case == "seed":
         rules["arena"]["seed"] += 1
+    elif case == "sluice":
+        rules["arena"]["sluice_ticks"] = 18
     elif case == "project":
         saved["id"] = uuid.uuid4().hex
     elif case == "scene":
@@ -49,7 +51,7 @@ def check(args, root):
     game, session = root / "arena", root / "session"
     sp.run([args.runtime, "--cohort-create", game, "rollback", "cooperative"],
            env=env, timeout=30, check=True)
-    cases = ["profile", "map", "seed", "project", "scene", "assets", "plugin"]
+    cases = ["profile", "map", "seed", "sluice", "project", "scene", "assets", "plugin"]
     if args.other_runtime:
         cases.append("executable")
     for case in cases:

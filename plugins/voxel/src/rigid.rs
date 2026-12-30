@@ -154,19 +154,25 @@ pub fn compound(grid: &Grid, voxel: f32, pivot: Point) -> Result<Compound, Error
     Ok(out)
 }
 
+pub(crate) fn density(world: &World, block: Block) -> f64 {
+    if block == 0 {
+        return 0.;
+    }
+    world
+        .settings
+        .palette_density
+        .get(usize::from(block) - 1)
+        .copied()
+        .unwrap_or(1000.)
+}
+
 pub(crate) fn mass_and_center(world: &World, grid: &Grid, pivot: Point) -> (f32, Option<Point>) {
     let v = f64::from(world.voxel);
     let mut mass = 0.;
     let mut moment = [0.; 3];
     for (cell, block) in grid.solid_cells() {
         let mut add = |block: Block, volume: f32, center: Point| {
-            let density = world
-                .settings
-                .palette_density
-                .get(block as usize - 1)
-                .copied()
-                .unwrap_or(1000.);
-            let m = density * f64::from(volume) * v.powi(3);
+            let m = density(world, block) * f64::from(volume) * v.powi(3);
             if m.is_finite() && m > 0. {
                 mass += m;
                 for a in 0..3 {

@@ -812,3 +812,30 @@ fn a_moment_is_enough_to_be_needed() {
     let verdict = look(&machine);
     assert!(verdict.holds() && verdict.idle.is_empty(), "{verdict:#?}");
 }
+
+/// One body has one owner, whoever came first.
+#[test]
+fn a_gate_that_materials_move_is_refused() {
+    use crate::living::LivingSpec;
+    use crate::matter::{Binding, FieldSpec};
+    let project = crate::physics::sample::build("gatehouse", "x", crate::scene::Mode::ThreeD);
+    let project = project.unwrap();
+    let actors = &project.active_scene().actors;
+    let lift = actors.iter().find(|a| a.name == "Lift").unwrap();
+    let mut living = LivingSpec {
+        enabled: true,
+        materials: Some(FieldSpec {
+            bindings: vec![Binding {
+                actor: lift.id.clone(),
+                ..Binding::default()
+            }],
+            ..FieldSpec::default()
+        }),
+        ..LivingSpec::default()
+    };
+    let found = crate::machine::check::in_scene(actors, &living);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.message.contains("materials already") && !found[0].1.warning);
+    living.enabled = false;
+    assert!(crate::machine::check::in_scene(actors, &living).is_empty());
+}

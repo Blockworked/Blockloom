@@ -1104,6 +1104,32 @@ pub struct Bound {
     pub rails: Vec<Option<String>>,
 }
 
+/// Movers whose actor the world's materials move already. Two that each say
+/// where one body stands would pull it to and fro, so only one may.
+pub fn claimed(
+    spec: &MachineSpec,
+    bound: &Bound,
+    living: &crate::living::LivingSpec,
+) -> Vec<Trouble> {
+    let materials = living.materials.as_ref().filter(|_| living.enabled);
+    let moved = |id: &String| materials.is_some_and(|m| m.bindings.iter().any(|b| b.actor == *id));
+    let parts = spec.parts.iter().zip(&bound.parts);
+    parts
+        .filter(|(part, actor)| {
+            matches!(part.does, Does::Mover(_)) && actor.as_ref().is_some_and(moved)
+        })
+        .map(|(part, _)| {
+            let title = part.title();
+            Trouble::new(
+                &part.id,
+                format!(
+                    "{title} is moved by the world's materials already: take one of them off it"
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Finds a machine's actors and says which can't do what they are there for.
 pub fn bind(spec: &MachineSpec, root: &Actor, actors: &[Actor]) -> (Bound, Vec<Trouble>) {
     let finder = Finder::new(root, actors);
@@ -1254,7 +1280,7 @@ fn can_move(mover: &Mover, actor: &Actor) -> Result<(), String> {
 }
 
 /// Everything wrong with every machine of a scene, by actor.
-pub fn in_scene(actors: &[Actor]) -> Vec<(String, Trouble)> {
+pub fn in_scene(actors: &[Actor], living: &crate::living::LivingSpec) -> Vec<(String, Trouble)> {
     let mut out = Vec::new();
     for actor in actors {
         for component in actor.components.iter() {
@@ -1265,7 +1291,9 @@ pub fn in_scene(actors: &[Actor]) -> Vec<(String, Trouble)> {
                 continue;
             }
             let mut found = troubles(machine);
-            found.extend(bind(machine, actor, actors).1);
+            let (bound, wrong) = bind(machine, actor, actors);
+            found.extend(wrong);
+            found.extend(claimed(machine, &bound, living));
             out.extend(found.into_iter().map(|t| (actor.id.clone(), t)));
         }
     }

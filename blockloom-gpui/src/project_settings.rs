@@ -380,9 +380,9 @@ impl Settings {
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Arena layout"))
             .child(buttons)
-            .child(hint("Presets change the layout and cooperative play. Restore brings back both saved values. Apply to keep your edits."))
+            .child(hint("Presets change the layout and cooperative play. Star ferry resets fill ticks to zero. Restore brings back all three saved values."))
             .child(hint("Enter 5 to 13 rows of equal width, 5 to 21 cells each. Use # for walls and . for floor. Place 1 and 2 once each and * at two or more star locations."))
-            .child(hint("Give = and ~ one horizontal track each, at least two cells long. Stand on a + pad to open every | barrier for your partner."))
+            .child(hint("Give = and ~ one horizontal track each, at least two cells long. Hold a + pad for the chosen fill time to open every | barrier."))
             .child(layout)
     }
 

@@ -77,6 +77,10 @@ pub enum Effect {
     MeshVisibility { name: String, visible: bool },
     /// Moves one of the plugin's kinematic meshes, carrying what rides on it.
     MeshPose(blockloom_plugin_api::mesh::MeshPose),
+    /// Install new material moments and the resulting velocities together.
+    MeshMass(blockloom_plugin_api::mesh::MeshMass),
+    /// Submit this plugin's named terrain replacements before the next physics solve.
+    MeshBeforeSolve { names: Vec<String> },
     /// Installs or updates a native joint between two plugin member sockets.
     MeshJoint(blockloom_plugin_api::mesh::MeshJoint),
     /// Removes the plugin's joint of that name.
@@ -1169,6 +1173,10 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                 Ok(Effect::MeshPose(pose)) if pose.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", pose.check().unwrap_err()),
+                },
+                Ok(Effect::MeshMass(mass)) if mass.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", mass.check().unwrap_err()),
                 },
                 Ok(Effect::MeshJoint(joint)) if joint.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),

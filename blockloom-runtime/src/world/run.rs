@@ -55,6 +55,12 @@ pub fn pump_editor(
                 &engine.project,
                 !cfg!(any(target_arch = "wasm32", target_os = "android")) && !crate::xr::asked(),
             )
+            .and_then(|_| {
+                blockloom_core::terrain::store::check_supports(
+                    &engine.project,
+                    engine.project_dir.as_deref(),
+                )
+            })
         {
             bridge::send(&RuntimeMessage::Error {
                 actor: String::new(),
@@ -741,6 +747,21 @@ pub(crate) fn apply_save_slot_switch(engine: &mut Engine, actor: &str, slot: &st
 pub(crate) fn apply_save_slot_delete(engine: &mut Engine, actor: &str, slot: &str) {
     use blockloom_core::save;
     let slot = save::normalize_slot(slot);
+    if slot == engine.save_slot
+        && engine.project.living.enabled
+        && engine
+            .project
+            .living
+            .materials
+            .as_ref()
+            .is_some_and(|m| !m.checkpoint_plugin.is_empty())
+    {
+        bridge::send(&RuntimeMessage::Error {
+            actor: actor.to_string(),
+            message: "This slot holds the active shared save: start Play in another slot before deleting it".into(),
+        });
+        return;
+    }
     #[cfg(target_arch = "wasm32")]
     {
         if let Err(message) = crate::web::delete_save_slot_in(
@@ -794,10 +815,16 @@ pub(crate) fn apply_set_language(engine: &mut Engine, language: &str) {
 pub(crate) fn load_saved_data(engine: &mut Engine) {
     use blockloom_core::locale::{DEFAULT_LANGUAGE, Localization};
     use blockloom_core::save;
-    // A fresh run opens the default slot speaking the project's language.
-    // A slot name doubles as a profile name, so "Slot 1" and a player name
-    // are the same file either way.
-    engine.save_slot = save::DEFAULT_SLOT.to_string();
+    // A shared checkpoint needs both owners in the chosen slot before the first script.
+    let living = &engine.project.living;
+    engine.save_slot = living
+        .materials
+        .as_ref()
+        .filter(|m| living.enabled && !m.checkpoint_plugin.is_empty())
+        .map_or_else(
+            || save::DEFAULT_SLOT.to_string(),
+            |m| save::normalize_slot(&m.checkpoint_slot),
+        );
     engine.save_serial = engine.save_serial.wrapping_add(1);
     let language =
         Localization::normalize_language(engine.project.localization.language_or_default());

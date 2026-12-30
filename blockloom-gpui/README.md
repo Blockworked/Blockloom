@@ -541,6 +541,90 @@ For an unchanged built-in effect, click **Export graph** first.
 For a hand-edited shader, use **New graph** to start separately or keep
 editing the WESL file outside Blockloom.
 
+### Finite materials
+
+For a playable example, open [Sluice yard](../docs/sluice-yard.md) from
+the project library.
+
+To try the water transfer, open a fresh 3D project. Stop Play and choose
+**Living world > Set up > Finite materials**. Drag the top of the bottom
+panel up for more room.
+
+1. Choose **Add two vessels and a bank**, then **Turn on**. The left vessel
+   starts full with 10,000 water tokens. The right vessel and bank start dry.
+2. Choose **Preview 60 ticks**. Check where the water went and when the bank
+   got wet. The preview starts from the storage cells every time. It holds
+   the initial controls fixed and leaves rules, actors and saves alone.
+3. Choose **Edit controls** to go to **Regions > yard > Fields**. Enter
+   `valve 1, dig 0, heat 1, return 0`. Return to **Finite materials** and
+   preview again. The vessels exchange water, the bank stays dry and
+   the heater adds 50 heat tokens per tick. Set `dig 1` to
+   reconnect the bank. A heater at zero removes up to 25 per tick. In Play,
+   have your rules set `valve` and `dig` to 0 and `return` to 1 to pump water
+   back to the left vessel.
+4. With a field attached, **Apply** writes the entire living draft in one
+   project undo step. **Drop changes** discards it. Press F5 and look under
+   **While playing > Everything** for the host's tick, water and heat accounts,
+   queued ticks, storage cells and controls. The default world tick lasts
+   one second.
+
+For your own layout, choose **Start with one cell** instead of the example.
+Use **Storage cells** to add a vessel or pore space. Set **Wet at** to a
+positive water threshold. A wet bearing has half its dry strength. Water
+adds one unit of load per token. **Rests on** sends the cell's load to a
+supporting cell. Leave it on **Ground** to end the chain. Zero strength
+turns the failure test off. The cell becomes hot at 1,000 heat tokens plus
+its **Latent heat**.
+
+Under **Connections**, choose both cells. **Water per tick** caps the flow.
+**Passive flow** and **Heat exchange** use thousandths. Keep each sum at
+a cell at or below 1,000. **Pump one way** sends water from the first cell
+to the second. **Earlier** gives a connection priority. A named valve needs
+a positive number in the control region. Set **Watch cell** and **Open when**
+to gate the same connection on a cell's state at the start of the tick.
+**Add missing controls** creates new controls at zero. More than one
+**Water substep** needs equal capacities, passive flow and no controls,
+heating or support links.
+
+To move something with the water, choose **Bind an actor** and select a
+top-level 3D decoration or kinematic body. For the right vessel choose
+**Water**, **Full value** 10,000 and **Travel (mm)** `0, 1000, 0`. A full
+vessel lifts the actor one metre from its authored position. The binding
+drives the actor one way. Use one binding per actor. Choose a full value
+of 1 for **Wet**, **Hot**, **Failed** or **Open**. **Open** means a passive
+connection to that cell is open. **Changed** reads the last tick its wet,
+hot or failure state changed. **Topology** reads the field's revision.
+In **Clock and limits**, use **With the game**, turn off **Time away counts**
+and allow at least one physics step per world tick.
+
+For a terrain surface that must also support bodies in a headless game,
+choose **Add terrain support** and select its actor. Use a top-level 3D
+terrain with collision enabled. Leave out manual colliders, rigid bodies,
+controllers and actor bindings on that actor.
+
+**Copy field** and **Paste field** exchange a recipe up to 1 MiB. Check
+actor references and initial controls in the destination. **Remove field**
+leaves region fields in place. A saved field needs its original recipe
+and clock. After changing either, choose a fresh save slot or confirm
+**While playing > Start over**. The panel's preview handles up to 256
+cells and 768 connections.
+Use Play for larger fields. The live panel lists up to 24 cells and 24
+controls. Finite materials use the server-authoritative game. VOXEL water
+levels and actor moisture keep their own behaviour.
+
+For a single linked provider, see [Shared saves](../docs/architecture/materials.md#shared-saves).
+Select **Shared save plugin**, use **With the game**, turn off time away
+and save only when asked. To start a fresh run, stop Play and enter an
+unused **Shared save slot** before pressing Apply. Leave it blank to
+return to the default slot. The ordinary Start over action cannot reset
+a shared body and its field.
+
+Use **Carried cell** and **Grams per drop** for a moving tank. Start
+with an empty cell, connect it by controlled pumps, and use the same
+owner, capacity and grams per unit on the tank block. A waiting transfer
+stays separate from the accepted reading. Preview alone cannot confirm
+that a body can accept a change in mass.
+
 ### Simulation graph
 
 Stop Play and choose **Tools > Simulation graph**. Each project can have

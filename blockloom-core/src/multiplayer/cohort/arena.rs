@@ -1,4 +1,9 @@
 use super::*;
+use crate::matter::PumpPair;
+
+fn instant(ticks: &u8) -> bool {
+    *ticks == 0
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -8,6 +13,9 @@ pub struct Arena {
     pub cooperative: bool,
     pub seed: u64,
     pub gate_period: u16,
+    /// Zero keeps instant pads. Otherwise hold a pad for this many fill ticks.
+    #[serde(default, skip_serializing_if = "instant")]
+    pub sluice_ticks: u8,
 }
 
 impl Default for Arena {
@@ -32,6 +40,7 @@ impl Default for Arena {
             cooperative: false,
             seed: 467,
             gate_period: 36,
+            sluice_ticks: 0,
         }
     }
 }
@@ -65,6 +74,7 @@ pub enum Effect {
     Win { seat: u8 },
     Dash { seat: u8 },
     Restart,
+    Sluice { wet: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +91,8 @@ pub struct State {
     facing: [[i8; 2]; 2],
     wait: [u8; 2],
     draw: u64,
+    #[serde(default)]
+    pub sluice: Option<PumpPair>,
 }
 
 impl State {
@@ -100,6 +112,9 @@ impl State {
         }
         out.extend(self.wait);
         out.extend(self.draw.to_le_bytes());
+        if let Some(pair) = self.sluice {
+            pair.encode(&mut out);
+        }
         out
     }
 }
@@ -133,7 +148,20 @@ impl Arena {
     }
 
     pub fn open(&self, state: &State) -> bool {
+        if self.sluice_ticks != 0 {
+            return state
+                .sluice
+                .is_some_and(|pair| pair.water()[1] >= self.sluice_ticks.into());
+        }
+        self.pressed(state)
+    }
+
+    fn pressed(&self, state: &State) -> bool {
         state.position.iter().any(|&c| self.tile(c) == Some(b'+'))
+    }
+
+    pub(super) fn filling(&self, state: &State) -> bool {
+        state.intermission == 0 && self.sluice_ticks != 0 && self.pressed(state)
     }
 
     fn cells(&self, symbol: u8) -> impl Iterator<Item = Cell> + '_ {
@@ -166,6 +194,12 @@ impl Arena {
                     .into(),
             );
         }
+        if self.sluice_ticks > 90 || self.sluice_ticks != 0 && !self.has_pads() {
+            return Err(
+                "Invalid sluice: use 1 to 90 ticks with pads and gates, or zero for instant pads"
+                    .into(),
+            );
+        }
         if self.cells(b'1').count() != 1
             || self.cells(b'2').count() != 1
             || self.cells(b'*').count() < 2
@@ -174,7 +208,7 @@ impl Arena {
                 "Missing arena markers: place one start per player and at least two stars".into(),
             );
         }
-        for symbol in [b'=', b'~'] {
+        for symbol in *b"=~" {
             let cells: Vec<_> = self.cells(symbol).collect();
             if cells.len() < 2
                 || cells
@@ -256,7 +290,7 @@ impl Arena {
 
     /// Tick t samples both endpoints before movement. A moving gate can sweep a stationary player.
     pub fn gates(&self, tick: u64) -> [Cell; 2] {
-        [b'=', b'~'].map(|tag| {
+        (*b"=~").map(|tag| {
             let mut track = self.cells(tag);
             let mut start = track.next().unwrap();
             let end = track.count() as u64;
@@ -267,7 +301,7 @@ impl Arena {
     }
 
     fn starts(&self) -> [Cell; 2] {
-        [b'1', b'2'].map(|c| self.cells(c).next().unwrap())
+        (*b"12").map(|c| self.cells(c).next().unwrap())
     }
 
     pub(super) fn initial(&self) -> Result<State, String> {
@@ -284,6 +318,7 @@ impl Arena {
             facing: [[1, 0], [-1, 0]],
             wait: [0; 2],
             draw: 0,
+            sluice: (self.sluice_ticks != 0).then(|| PumpPair::new(self.sluice_ticks)),
         };
         self.spawn(&mut s, None)?;
         Ok(s)
@@ -315,6 +350,11 @@ impl Arena {
     }
 
     pub(super) fn valid_state(&self, s: &State) -> bool {
+        match (self.sluice_ticks, s.sluice) {
+            (0, None) => (),
+            (n, Some(pair)) if pair.valid(s.tick, n) => (),
+            _ => return false,
+        }
         let total = u16::from(s.score[0]) + u16::from(s.score[1]);
         let won = if self.cooperative {
             total == u16::from(self.target)
@@ -341,11 +381,18 @@ impl Arena {
 
     pub(super) fn step(&self, s: &mut State, inputs: [Input; 2]) -> Result<Vec<Effect>, String> {
         let before = self.gates(s.tick);
+        let mut effects = Vec::new();
+        // Both runners use the same gate cut. Drain during intermission.
+        let fill = self.filling(s);
+        if let Some(pair) = &mut s.sluice
+            && let Some(wet) = pair.step(s.tick, self.sluice_ticks, fill)?
+        {
+            effects.push(Effect::Sluice { wet });
+        }
         s.tick = s
             .tick
             .checked_add(1)
             .ok_or("Tick counter exhausted: start a new match")?;
-        let mut effects = Vec::new();
         if s.intermission > 0 {
             s.intermission -= 1;
             if s.intermission == 0 {

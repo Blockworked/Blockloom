@@ -18,7 +18,7 @@ const DECK_SOCKET: Vec3 = Vec3::new(-2.25, 1., 0.5);
 const TURN: [f32; 3] = [37., -17., 19.];
 
 // Seal a private copy so the player verifies the checkout's manifest, schemas and code.
-fn stock(id: &str) -> Loadout {
+pub(super) fn stock(id: &str) -> Loadout {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let src = root.join("plugins/voxel");
     let dir = std::env::temp_dir().join(format!("blockloom-voxel-portal-{id}"));
@@ -51,7 +51,7 @@ fn stock(id: &str) -> Loadout {
     loadout
 }
 
-fn lift(
+pub(super) fn lift(
     mut project: Project,
     loadout: Loadout,
     turned: bool,

@@ -251,6 +251,7 @@ pub struct Compiled {
     /// Ticks in a day.
     pub day: i64,
     pub digest: String,
+    pub(super) controls: super::materials::Controls,
 }
 
 /// Looks names up while compiling, and remembers what was touched.
@@ -821,6 +822,10 @@ pub fn compile(
         day: spec.clock.day_ticks.max(1),
         ..Default::default()
     };
+    match super::materials::Controls::compile(spec, tables) {
+        Ok(controls) => compiled.controls = controls,
+        Err(message) => problems.push(super::materials::problem(message)),
+    }
     for (rule, id) in spec.rules.iter().zip(&rules) {
         let Some(id) = id else { continue };
         if !rule.enabled {
@@ -1477,19 +1482,26 @@ fn digest(spec: &LivingSpec, compiled: &Compiled) -> String {
         kind.name = String::new();
     }
     spec.crowds.clear();
-    spec.limits = Limits::default();
-    spec.clock = Clock {
-        day_ticks: spec.clock.day_ticks,
-        seed: spec.clock.seed,
-        ..Default::default()
+    if spec.materials.is_none() {
+        spec.limits = Limits::default();
+        spec.clock = Clock {
+            day_ticks: spec.clock.day_ticks,
+            seed: spec.clock.seed,
+            ..Default::default()
+        };
+    }
+    // The recipe can be much larger than the field. Keep the same byte order.
+    use sha2::{Digest, Sha256};
+    let mut stream = std::io::BufWriter::new(Sha256::new());
+    let mut digest = match serde_json::to_writer(&mut stream, &spec) {
+        Ok(()) => stream.into_inner().expect("in-memory digest"),
+        Err(_) => Sha256::new(),
     };
-    let mut text = serde_json::to_string(&spec).unwrap_or_default();
     for rule in &compiled.rules {
         if let Body::Provider { code, .. } = &rule.body {
-            text.push_str(&format!("|{}@{}", code.id(), code.version()));
+            digest.update(format!("|{}@{}", code.id(), code.version()));
         }
     }
-    use sha2::Digest;
-    let hash = sha2::Sha256::digest(text.as_bytes());
+    let hash = digest.finalize();
     hash.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }

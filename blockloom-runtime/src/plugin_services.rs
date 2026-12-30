@@ -17,6 +17,7 @@
 //! - `physics.cast {shape, from, to, skip?, mask?, triggers?}` sweeps a ball,
 //!   box or capsule (`radius`, `half_height`, `rotation?` or `up?`) and answers
 //!   the nearest hit like `physics.ray`; triggers are ignored unless asked.
+//!   `require_live: true` refuses the approximate sensor fallback.
 //! - `world.actor {actor}` answers `{found, position?, rotation?, clone?,
 //!   controller?, guest_epoch?}` from the sensed actor snapshot.
 //!   An empty LAN seat has epoch zero. Local actors omit it.
@@ -293,14 +294,21 @@ fn cast(input: &Value) -> Result<Value, String> {
         if let Some(why) = outcome.error {
             return Err(why);
         }
-        return Ok(match outcome.hits.first() {
+        let mut result = match outcome.hits.first() {
             None => json!({"hit": false}),
             Some(hit) => {
                 let mut found = hit_json(hit);
                 found["hit"] = json!(true);
                 found
             }
-        });
+        };
+        if input["require_live"] == true {
+            result["live"] = json!(true);
+        }
+        return Ok(result);
+    }
+    if input["require_live"] == true {
+        return Err("No authoritative physics query: retry in the fixed simulation step".into());
     }
     let m = mask(input, skip);
     Ok(sense::read(|s| match ray_hit(s, from, to, skip, m) {

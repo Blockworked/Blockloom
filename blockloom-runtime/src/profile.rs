@@ -20,6 +20,8 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use web_time::Instant;
 pub(crate) mod meshes;
+#[cfg(all(feature = "plugins", target_os = "linux"))]
+mod thread_cost;
 pub(crate) mod uploads;
 
 #[derive(Resource)]
@@ -36,13 +38,17 @@ pub struct Profiler {
     sampling: Option<Instant>,
     last: Option<Instant>,
     frames: Vec<f64>,
+    #[cfg(target_os = "linux")]
+    process: ProcessTimes,
     gpu: Vec<f64>,
+    memory: GpuPeaks,
     fixed: Vec<f64>,
     /// Each pass's summed measurements, how many, and when the last came.
     passes: BTreeMap<String, (f64, usize, Instant)>,
     /// Main-world CPU per frame, and its `Update` spans.
     main: Vec<f64>,
     spans: BTreeMap<String, Vec<f64>>,
+    materials: MaterialTimes,
     done: bool,
 }
 
@@ -54,7 +60,131 @@ pub fn passes_wanted() -> bool {
             && std::env::var("BLOCKLOOM_PROFILE_PASSES").map_or(true, |v| v != "0"))
 }
 
+#[derive(Default, Serialize)]
+struct GpuPeaks {
+    samples: usize,
+    allocated: Option<u64>,
+    reserved: Option<u64>,
+    targets: u64,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct ProcessTimes {
+    last: Option<u64>,
+    intervals: Vec<f64>,
+}
+
+#[cfg(target_os = "linux")]
+fn cpu_nanos(clock: libc::clockid_t) -> Option<u64> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes to a valid timespec.
+    (unsafe { libc::clock_gettime(clock, &mut time) } == 0)
+        .then_some(time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64)
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessTimes {
+    // All player threads between frame observations, excluding the compositor.
+    fn record(&mut self) {
+        let Some(now) = cpu_nanos(libc::CLOCK_PROCESS_CPUTIME_ID) else {
+            self.last = None;
+            return;
+        };
+        if let Some(last) = self.last.replace(now) {
+            self.intervals.push(now.saturating_sub(last) as f64 / 1e6);
+        }
+    }
+}
+
+#[derive(Default)]
+struct MaterialTimes {
+    calls: Vec<f64>,
+    mass_stage: Vec<f64>,
+    mass_readback: Vec<f64>,
+    #[cfg(all(feature = "plugins", target_os = "linux"))]
+    mass_thread: Vec<thread_cost::Cost>,
+    ticks: i64,
+    cells: usize,
+    peak_debt: i64,
+    pending: i64,
+    held: i64,
+    refused: usize,
+}
+
 impl Profiler {
+    #[cfg(all(feature = "plugins", not(target_arch = "wasm32")))]
+    pub(crate) fn mass_step(
+        profiler: Option<&mut Self>,
+        readback: bool,
+        operation: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(p) = profiler.filter(|p| p.sampling.is_some() && !p.done) else {
+            return operation();
+        };
+        #[cfg(target_os = "linux")]
+        let before = thread_cost::sample();
+        let start = Instant::now();
+        operation()?;
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        let m = &mut p.materials;
+        #[cfg(target_os = "linux")]
+        if let Some(cost) = thread_cost::difference(before, readback, ms) {
+            m.mass_thread.push(cost);
+        }
+        if readback {
+            m.ticks += 1;
+            m.pending = (m.pending - 1).max(0);
+            m.mass_readback.push(ms);
+        } else {
+            m.mass_stage.push(ms);
+        }
+        Ok(())
+    }
+
+    // Record each completed readback once, including multiple returns per frame.
+    pub(crate) fn gpu_span(&mut self, ms: f64) {
+        if self.sampling.is_some() && !self.done {
+            self.gpu.push(ms);
+        }
+    }
+
+    pub(crate) fn gpu_memory(&mut self, sample: crate::gpu::MemorySample) {
+        if self.sampling.is_some() && !self.done {
+            let p = &mut self.memory;
+            p.samples += 1;
+            p.allocated = p.allocated.max(sample.allocated);
+            p.reserved = p.reserved.max(sample.reserved);
+            p.targets = p.targets.max(sample.targets());
+        }
+    }
+
+    /// The host's Living work slice, including rules at the accepted boundary.
+    pub(crate) fn living_step(
+        &mut self,
+        world: &blockloom_core::living::World,
+        before: i64,
+        elapsed: std::time::Duration,
+    ) {
+        if self.sampling.is_none() || self.done {
+            return;
+        }
+        let Some(field) = world.materials() else {
+            return;
+        };
+        let m = &mut self.materials;
+        m.calls.push(elapsed.as_secs_f64() * 1000.);
+        m.cells = field.inventories().len();
+        m.ticks += world.tick() - before;
+        m.pending = world.behind();
+        m.peak_debt = m.peak_debt.max(m.pending);
+        m.held = world.held();
+        m.refused += usize::from(!world.material_trouble().is_empty());
+    }
+
     pub fn from_env() -> Option<Self> {
         let seconds = std::env::var("BLOCKLOOM_PROFILE_SECONDS")
             .ok()?
@@ -77,11 +207,15 @@ impl Profiler {
             sampling: None,
             last: None,
             frames: Vec::new(),
+            #[cfg(target_os = "linux")]
+            process: ProcessTimes::default(),
             gpu: Vec::new(),
+            memory: GpuPeaks::default(),
             fixed: Vec::new(),
             passes: BTreeMap::new(),
             main: Vec::new(),
             spans: BTreeMap::new(),
+            materials: MaterialTimes::default(),
             done: false,
         })
     }
@@ -162,6 +296,8 @@ pub fn sample(
         return;
     }
     let sampling = *p.sampling.get_or_insert(now);
+    #[cfg(target_os = "linux")]
+    p.process.record();
     if let Some(last) = last.filter(|_| now > sampling) {
         p.frames
             .push(now.duration_since(last).as_secs_f64() * 1000.0);
@@ -180,10 +316,7 @@ pub fn sample(
         if let Some(store) = &diagnostics {
             for d in store.iter() {
                 let name = d.path().as_str();
-                let Some(value) = d.value() else { continue };
-                if d.path() == &crate::gpu::FRAME_GPU {
-                    p.gpu.push(value);
-                } else if name.starts_with("render/")
+                if name.starts_with("render/")
                     && [
                         "/elapsed_gpu",
                         "/elapsed_cpu",
@@ -240,6 +373,7 @@ pub fn sample(
         "fps": p.frames.len() as f64 / seconds.max(1e-9),
         "frame_ms": stats(&p.frames),
         "gpu_ms": stats(&p.gpu),
+        "gpu_samples": p.gpu.len(),
         "fixed_ms": stats(&p.fixed),
         "main_ms": stats(&p.main),
         "update_spans_ms": spans,
@@ -258,6 +392,28 @@ pub fn sample(
         "msaa": cameras.iter().map(|m| m.samples()).max(),
         "server": if crate::server::integrated() { "integrated" } else { "direct" },
     });
+    #[cfg(target_os = "linux")]
+    {
+        summary["process_cpu_ms"] = json!(stats(&p.process.intervals));
+        summary["process_cpu_samples"] = json!(p.process.intervals.len());
+    }
+    if p.memory.samples != 0 {
+        summary["gpu_peak_bytes"] = json!(&p.memory);
+    }
+    let m = &p.materials;
+    if !m.calls.is_empty() {
+        summary["materials"] = json!({
+            "cells":m.cells,"accepted":m.ticks,"calls":m.calls.len(),
+            "mass_attempts":m.mass_stage.len(),"mass_accepted":m.mass_readback.len(),
+            "mass_stage_ms":stats(&m.mass_stage),"mass_readback_ms":stats(&m.mass_readback),
+            "living_ms":stats(&m.calls),"peak_debt":m.peak_debt,
+            "owed":m.pending,"held":m.held,"refused":m.refused,
+        });
+        #[cfg(all(feature = "plugins", target_os = "linux"))]
+        if !m.mass_thread.is_empty() {
+            summary["materials"]["mass_thread"] = json!(m.mass_thread);
+        }
+    }
     if let Some(trace) = &p.uploads {
         summary["cloth_uploads"] = trace.summary();
     }

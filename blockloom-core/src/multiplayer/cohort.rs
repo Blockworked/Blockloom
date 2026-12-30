@@ -74,6 +74,11 @@ impl Rules {
         for row in &self.arena.rows {
             bytes.extend(row.as_bytes());
         }
+        // Preserve the original manifest and canonical state for instant pads.
+        if self.arena.sluice_ticks != 0 {
+            bytes.extend(b"pump-pair-v1");
+            bytes.push(self.arena.sluice_ticks);
+        }
         Ok(hash(
             b"linux-x64/arena1/60hz/2-seats/120/sha256-draw1",
             &[

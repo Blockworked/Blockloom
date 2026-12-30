@@ -56,6 +56,18 @@ impl Replica {
             || (next.state.tick == self.confirmed.state.tick && *next != self.confirmed)
             || (next.state.tick > self.confirmed.state.tick && !next.lease.follows(self.lease))
             || next.event_cursor < self.confirmed.event_cursor
+            || match (self.confirmed.state.sluice, next.state.sluice) {
+                (None, None) => false,
+                (Some(old), Some(pair)) => !pair.follows(
+                    old,
+                    self.confirmed.state.tick,
+                    next.state.tick - self.confirmed.state.tick,
+                    self.rules.arena.sluice_ticks,
+                    next.event_cursor - self.confirmed.event_cursor,
+                    self.rules.arena.filling(&self.confirmed.state),
+                ),
+                _ => true,
+            }
             || (0..2).any(|i| next.high[i] < self.confirmed.high[i])
             || !b.lease.follows(self.lease)
             || b.lease == self.lease

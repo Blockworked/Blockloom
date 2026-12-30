@@ -172,7 +172,8 @@ fn baked_layout_reopens_and_keeps_the_hand_edit() {
 fn bad_contracts_never_stage_assets() {
     let dir = tempdir().unwrap();
     let original = blank();
-    let cases: &[(fn(&mut Spec), Status)] = &[
+    type InvalidSpec = (fn(&mut Spec), Status);
+    let cases: &[InvalidSpec] = &[
         (|s| s.rooms[2].id = "entry".into(), Status::Invalid),
         (|s| s.rooms[2].cell = [0, 0], Status::Invalid),
         (|s| s.rooms[2].cell = [i32::MIN, 0], Status::Invalid),

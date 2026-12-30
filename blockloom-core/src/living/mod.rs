@@ -17,8 +17,10 @@
 //! Nothing in here knows about actors, cameras, frames or files being open.
 
 pub mod calendar;
+pub mod checkpoint;
 pub mod expr;
 pub mod id;
+mod materials;
 pub mod provider;
 pub mod rng;
 pub mod rules;

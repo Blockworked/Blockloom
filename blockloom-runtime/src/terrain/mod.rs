@@ -320,6 +320,48 @@ pub fn wanted(engine: &Engine, actor: &str) -> Option<TerrainSpec> {
     engine.actor(actor)?.components.terrain().cloned()
 }
 
+/// A headless authority has no terrain renderer. Mount only the heightfields
+/// named by this project, using the same child collider as a rendered world.
+pub(crate) fn mount_supports(
+    mut commands: Commands,
+    mut engine: NonSendMut<Engine>,
+    mut manager: ResMut<crate::ui::UiManager>,
+    added: Query<(), Added<ActorId>>,
+) {
+    if !engine.authority || !engine.running || !engine.project.living.enabled {
+        return;
+    }
+    let Some(spec) = &engine.project.living.materials else {
+        return;
+    };
+    for id in &spec.terrain_supports {
+        let Some(&root) = engine
+            .entities
+            .get(id)
+            .filter(|&&root| added.contains(root))
+        else {
+            continue;
+        };
+        let Some(terrain) = wanted(&engine, id).filter(|t| t.collision) else {
+            continue;
+        };
+        match store::support_grids(engine.project_dir.as_deref(), &terrain) {
+            Ok((field, holes)) => {
+                commands.spawn(ground_bundle(root, terrain.shape(), &field, holes.as_ref()));
+            }
+            Err(message) => {
+                crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
+                    actor: id.clone(),
+                    message,
+                });
+                crate::world::end_run(&mut engine, &mut manager);
+                crate::bridge::send(&blockloom_protocol::RuntimeMessage::Stopped);
+                return;
+            }
+        }
+    }
+}
+
 /// Starts a build for every terrain actor that needs one, and takes down
 /// terrains whose actor lost or changed its component.
 #[allow(clippy::too_many_arguments)]
@@ -703,13 +745,28 @@ pub fn to_bevy(mesh: &TerrainMesh) -> Mesh {
 
 /// The ground as one fixed heightfield collider, holes left open.
 fn spawn_collider(world: &mut World, root: Entity, geometry: &Geometry) -> Entity {
+    world
+        .spawn(ground_bundle(
+            root,
+            geometry.shape,
+            &geometry.field,
+            geometry.holes.as_ref(),
+        ))
+        .id()
+}
+
+fn ground_bundle(
+    root: Entity,
+    shape: Shape,
+    samples: &Heightfield,
+    holes: Option<&Grid>,
+) -> impl Bundle + use<> {
     use bevy_rapier3d::rapier::parry::shape::{HeightField, HeightFieldCellStatus, SharedShape};
     use bevy_rapier3d::rapier::parry::utils::Array2;
-    let shape = geometry.shape;
     let side = shape.side as usize;
-    let heights = Array2::new(side, side, collider_heights(&geometry.field, &shape));
+    let heights = Array2::new(side, side, collider_heights(samples, &shape));
     let mut field = HeightField::new(heights, Vec3::new(shape.size[0], 1.0, shape.size[1]));
-    if let Some(holes) = geometry.holes.as_ref().and_then(Grid::mask) {
+    if let Some(holes) = holes.and_then(Grid::mask) {
         for j in 0..side - 1 {
             for i in 0..side - 1 {
                 if holes[j * side + i] > 127 {
@@ -718,15 +775,13 @@ fn spawn_collider(world: &mut World, root: Entity, geometry: &Geometry) -> Entit
             }
         }
     }
-    world
-        .spawn((
-            TerrainCollider,
-            rp::RigidBody::Fixed,
-            rp::Collider::from(SharedShape::new(field)),
-            Transform::default(),
-            ChildOf(root),
-        ))
-        .id()
+    (
+        TerrainCollider,
+        rp::RigidBody::Fixed,
+        rp::Collider::from(SharedShape::new(field)),
+        Transform::default(),
+        ChildOf(root),
+    )
 }
 
 /// Streams finer chunk levels in for chunks under an active cell, and back

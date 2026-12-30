@@ -94,6 +94,7 @@ mod logic;
 mod luminance;
 pub mod machines;
 mod materials;
+mod matter;
 mod model;
 pub mod module;
 mod moisture;

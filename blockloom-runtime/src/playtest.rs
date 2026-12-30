@@ -121,7 +121,9 @@ pub fn run_test(project: &Project, name: &str, max_ticks: u64) -> TestOutcome {
 }
 
 fn run_test_with(project: &Project, name: &str, max_ticks: u64, host: TestHost) -> TestOutcome {
-    if let Err(reason) = blockloom_core::pack::validate_native_physics(project) {
+    if let Err(reason) = blockloom_core::pack::validate_native_physics(project).and_then(|_| {
+        blockloom_core::terrain::store::check_supports(project, host.project_dir.as_deref())
+    }) {
         return TestOutcome {
             name: name.trim().to_string(),
             passed: false,

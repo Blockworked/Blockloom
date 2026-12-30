@@ -4,9 +4,10 @@ A game can have a world that goes on by itself: villages that grow food and
 trade, people with names who travel and remember, herds that spread and
 starve. It goes on when the player is in another scene, when nobody is near,
 and, if you want, while the game is closed. It is off until you turn it on,
-and it doesn't decide what your game is about. Three samples show how
-different it can be: **Two villages**, **Wild meadows** and **Thaw valley**, a
-river with a dam, all in the New project list.
+and it doesn't decide what your game is about. Try **Two villages**,
+**Wild meadows** or **Thaw valley** in the New project list. In
+[Sluice yard](sluice-yard.md) you move water between two vessels,
+soak and heat a clay bank and lift a parcel.
 
 ## The Living world panel
 
@@ -24,6 +25,35 @@ with the reason. Pick a region or a person to see what is due there and what
 happened, each line with the rule behind it. **Start over** begins a new world.
 The old one is put aside next to the save once the new one is saved, and the
 last three stay there.
+
+## Finite materials
+
+Choose **Set up > Finite materials** to add storage cells, connect them
+and move actors with the results. With a field attached, **Apply** saves
+the entire living draft as one edit. See the
+[editor walkthrough](../blockloom-gpui/README.md#finite-materials) for
+the two-vessel example and its 60-tick preview.
+
+In Play, use the usual **set field** block on a region to open a valve or
+run a heater. Give each control a whole number. A change on one tick first
+affects the next tick. Read `water` from `@bank` with the Living world
+field reporter to find out how much is in the pores. Use `wet`, `hot` or
+`failed` to check the bank's condition. The `@` selects a cell by its
+exact id. You can read a cell this way. To change it, use its controls.
+
+Look under **While playing > Everything** for the latest accepted tick,
+the water and heat totals, and how much work is waiting. Each save slot
+keeps the material field with the world. Changing the storage recipe or
+clock requires a fresh world. To keep the old one, restore the previous
+settings or switch save slots.
+
+To move water onto a real body, see
+[Material Lock](../plugins/voxel/samples/material-lock/README.md).
+It uses one [carried store](architecture/materials.md#carried-water)
+and one shared save. Set up the tank before opening its valve. If the
+field reports `waiting` on that cell, check that a matching assembly
+is installed. Pressing Stop does not save the simulation. Use the Living
+save block and wait until `saving` is zero with no `save_error`.
 
 ## What a world is made of
 

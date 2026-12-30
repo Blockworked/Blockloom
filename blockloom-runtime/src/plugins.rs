@@ -30,6 +30,8 @@ use blockloom_plugin_api::mesh::MeshSubmission;
 use blockloom_plugin_api::rendering::InstanceData;
 use blockloom_plugin_api::schema::Stage;
 use blockloom_protocol::RuntimeMessage;
+#[cfg(all(feature = "plugins", not(target_arch = "wasm32")))]
+pub(crate) mod checkpoint;
 use serde_json::Value;
 #[cfg(feature = "plugins")]
 use serde_json::json;
@@ -93,6 +95,14 @@ impl LodBridge {
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 #[allow(clippy::large_enum_variant)]
 pub enum MeshOp {
+    BeforeSolve {
+        plugin: String,
+        names: Vec<String>,
+    },
+    Mass {
+        plugin: String,
+        mass: blockloom_plugin_api::mesh::MeshMass,
+    },
     Handoff {
         plugin: String,
         change: blockloom_plugin_api::lod::MeshHandoff,
@@ -168,6 +178,8 @@ pub struct PluginHost {
     /// Local start failures also need to reach players who have no run log.
     pub(crate) start_error: Option<String>,
     pub meshes: Vec<MeshOp>,
+    pub(crate) mass_pending: bool,
+    pub(crate) terrain_pending: bool,
     pub joints: Vec<JointOp>,
     pub pilots: Vec<PilotOp>,
     /// How many times a preview module has been started, so what was cast
@@ -231,6 +243,14 @@ impl PluginHost {
 #[cfg(feature = "plugins")]
 #[allow(clippy::large_enum_variant)]
 enum Applied {
+    MeshBeforeSolve {
+        plugin: String,
+        names: Vec<String>,
+    },
+    MeshMass {
+        plugin: String,
+        mass: blockloom_plugin_api::mesh::MeshMass,
+    },
     Handoff {
         plugin: String,
         change: blockloom_plugin_api::lod::MeshHandoff,
@@ -369,6 +389,8 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                 Effect::MeshHandoff(change) => Applied::Handoff { plugin, change },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
+                Effect::MeshMass(mass) => Applied::MeshMass { plugin, mass },
+                Effect::MeshBeforeSolve { names } => Applied::MeshBeforeSolve { plugin, names },
                 Effect::MeshJoint(joint) => Applied::MeshJoint { plugin, joint },
                 Effect::RemoveMeshJoint { name } => Applied::RemoveMeshJoint { plugin, name },
                 Effect::Pilot(effect) => Applied::Pilot { plugin, effect },
@@ -402,6 +424,8 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             match &mut outcome {
                 Applied::Broadcast(_)
                 | Applied::Event { .. }
+                | Applied::MeshMass { .. }
+                | Applied::MeshBeforeSolve { .. }
                 | Applied::MeshJoint { .. }
                 | Applied::RemoveMeshJoint { .. }
                 | Applied::Pilot { .. }
@@ -437,6 +461,8 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 actor,
             }),
             Applied::Mesh { .. }
+            | Applied::MeshMass { .. }
+            | Applied::MeshBeforeSolve { .. }
             | Applied::Handoff { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
@@ -455,6 +481,17 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             }
             Applied::Mesh { plugin, mesh } => {
                 engine.plugins.meshes.push(MeshOp::Put { plugin, mesh })
+            }
+            Applied::MeshBeforeSolve { plugin, names } => {
+                engine.plugins.terrain_pending = true;
+                engine
+                    .plugins
+                    .meshes
+                    .push(MeshOp::BeforeSolve { plugin, names });
+            }
+            Applied::MeshMass { plugin, mass } => {
+                engine.plugins.mass_pending = true;
+                engine.plugins.meshes.push(MeshOp::Mass { plugin, mass });
             }
             Applied::Handoff { plugin, change } => engine
                 .plugins
@@ -520,6 +557,23 @@ fn event_arg(value: &Value) -> String {
 #[cfg(feature = "plugins")]
 fn records_for(engine: &Engine, plugin: &str, preview: bool) -> Value {
     let mut records = records_of(&engine.project, plugin, preview);
+    if !preview
+        && engine.project.living.enabled
+        && engine
+            .project
+            .living
+            .materials
+            .as_ref()
+            .is_some_and(|f| f.checkpoint_plugin == plugin)
+    {
+        records["material_checkpoint"] = json!(1);
+        let field = engine.project.living.materials.as_ref().unwrap();
+        if let Some((_, c)) = field.carried() {
+            records["carried"] = json!({
+                "owner":c.id, "capacity":c.capacity, "grams_per_unit":field.grams_per_drop
+            });
+        }
+    }
     if engine.lan.is_plugin_server() {
         records["dedicated"] = Value::Bool(true);
     }
@@ -730,10 +784,14 @@ pub fn scene_changed(engine: &mut Engine) {
             begin(engine);
             return;
         }
-        crate::mesh_installation::begin();
-        let outcomes = world
-            .borrow_mut()
-            .restart_scene(&|plugin| records_for(engine, plugin, false));
+        // Stop hooks save the previous solver's committed state before the next epoch.
+        let epoch = std::cell::OnceCell::new();
+        let begin_epoch = || crate::mesh_installation::begin_scene(&engine.project);
+        let outcomes = world.borrow_mut().restart_scene(&|plugin| {
+            epoch.get_or_init(begin_epoch);
+            records_for(engine, plugin, false)
+        });
+        epoch.get_or_init(begin_epoch);
         engine.plugins.start_error = start_error(&outcomes);
         engine.plugins.meshes.push(MeshOp::Clear);
         engine.plugins.joints.push(JointOp::Clear);
@@ -921,7 +979,7 @@ pub(crate) fn server_step(engine: &mut Engine, dt: f64) -> Result<(), String> {
 /// Starts the opened modules and hosts them for the run.
 #[cfg(feature = "plugins")]
 pub(crate) fn install(engine: &mut Engine, mut world: WorldPlugins) {
-    crate::mesh_installation::begin();
+    crate::mesh_installation::begin_scene(&engine.project);
     if engine.lan.is_plugin_server()
         && let Err(why) = check_server(engine, &mut world)
     {

@@ -70,6 +70,37 @@ five stars altogether.
 project. For the default rollback profile omit `--confirmed`. To resume
 the example above, pass only `--directory /tmp/ferry-relay`.
 
+### Pump the sluice
+
+```sh
+python3 scripts/star-ferry.py --sluice --directory /tmp/ferry-sluice
+```
+
+Stand on a green pad to fill the blue gauge. A closed pair of vessels
+holds 36 drops in total. At 18 drops in the receiver both barriers open.
+Leave the pad and the receiver drains. The gate stays open until fewer
+than 18 remain. Use `--confirmed` when creating a match to wait for
+each move. To reopen it, pass only `--directory /tmp/ferry-sluice`.
+
+In Project settings choose the relay layout and set **Fill ticks** to
+1 through 90. That number is the wet threshold. Both stores have twice
+that capacity. The supply starts full and the receiver empty. Zero keeps
+the original instant pads.
+
+On each tick the positions at the last confirmed boundary determine the
+pump direction. Any occupied pad selects intake. An empty set of pads or
+an intermission selects return. The [finite field](architecture/materials.md)
+moves at most one drop. Then both players move using the resulting gate.
+The pair persists across rounds. A confirmed `Sluice` effect marks each
+wet or dry crossing. The gauge, barriers, other runner and effect stream
+stay at the last confirmed state during prediction.
+
+The executable, profile, layout and fill setting must match. The match
+store and receipt history own the two counts, pump direction, topology,
+first wetting tick and last transition. This Linux x64 profile admits only
+this closed pair. General Living worlds, VOXEL geometry, Rapier bodies,
+script-driven material inputs and external stores remain outside matches.
+
 ## Author a map
 
 Open **Project settings > Multiplayer** in a project with a single
@@ -77,7 +108,7 @@ empty 2D scene at 60 Hz. For a starter project, remove Player and Ground.
 Choose **Confirmed arena** or **Rollback
 arena**. The layout buttons fill in the rows and team setting. Edit
 the rows, star target, seed and gate interval, then apply your changes.
-Use **Restore layout** to undo a draft layout and team setting.
+Use **Restore layout** to undo a draft layout, fill time and team setting.
 Switching back to server authority removes the saved arena once you
 apply. LAN stays off until you enable it.
 

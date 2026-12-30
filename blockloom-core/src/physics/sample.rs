@@ -14,10 +14,11 @@ pub mod gatehouse;
 pub mod lily_pad;
 mod living;
 mod simulation;
+mod sluice;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 22] = [
+pub const SAMPLES: [&str; 23] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -32,6 +33,7 @@ pub const SAMPLES: [&str; 22] = [
     "two-villages",
     "wild-meadows",
     "thaw-valley",
+    "sluice-yard",
     "lift-tower",
     "shifting-ground",
     "ferry-crossing",
@@ -46,9 +48,8 @@ pub const SAMPLES: [&str; 22] = [
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
-        | "lift-tower" | "shifting-ground" | "ferry-crossing" | "corridor-valley" | "gatehouse" => {
-            &[Mode::ThreeD]
-        }
+        | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
+        | "corridor-valley" | "gatehouse" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -76,6 +77,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "two-villages" => living::two_villages(name, mode),
         "wild-meadows" => living::wild_meadows(name, mode),
         "thaw-valley" => living::thaw_valley(name, mode),
+        "sluice-yard" => sluice::build(name, mode),
         "lift-tower" => ways::lift_tower(name, mode),
         "shifting-ground" => ways::shifting_ground(name, mode),
         "ferry-crossing" => ways::ferry_crossing(name, mode),

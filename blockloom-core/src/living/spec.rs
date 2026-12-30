@@ -23,6 +23,9 @@ fn is_zero(value: &i64) -> bool {
 pub struct LivingSpec {
     pub enabled: bool,
     pub clock: Clock,
+    /// Finite inventory driven by the world's regions and accepted clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materials: Option<crate::matter::FieldSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<ResourceSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -97,6 +100,14 @@ pub struct Clock {
     pub away_limit: i64,
     /// The world's dice. Two worlds with the same seed roll the same.
     pub seed: u64,
+}
+
+impl Clock {
+    /// The integer fixed rate used for accumulating Play time and saving its remainder.
+    pub fn fixed_millihertz(rate: f32) -> u64 {
+        let rate = if rate.is_finite() { rate } else { 60.0 };
+        (f64::from(rate.clamp(1.0, 1000.0)) * 1000.0).round() as u64
+    }
 }
 
 impl Default for Clock {

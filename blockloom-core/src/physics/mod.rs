@@ -72,6 +72,7 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA_VERSION: u32 = 1;
 const CONTINUOUS_PORTAL_SCHEMA: u32 = 2;
 const CLOTH_SCHEMA: u32 = 3;
+const MATERIAL_SCHEMA: u32 = 4;
 
 /// The strongest reader requirement among the actors written to disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,9 +82,18 @@ pub(crate) enum DocumentGuard {
     Ordinary,
     ContinuousPortals = CONTINUOUS_PORTAL_SCHEMA,
     Cloth = CLOTH_SCHEMA,
+    Materials = MATERIAL_SCHEMA,
 }
 
 impl DocumentGuard {
+    pub(crate) fn saved(project: &crate::project::Project) -> Self {
+        if project.living.materials.is_some() {
+            Self::Materials
+        } else {
+            Self::project(project)
+        }
+    }
+
     pub(crate) fn actor(actor: &crate::project::Actor) -> Self {
         if actor.components.deformable_surface().is_some() {
             Self::Cloth
@@ -179,7 +189,10 @@ impl PhysicsSettings {
     pub fn check_version(&self) -> Result<(), String> {
         match (self.schema_version, self.portal_base_schema) {
             (0..=SCHEMA_VERSION, None)
-            | (CONTINUOUS_PORTAL_SCHEMA | CLOTH_SCHEMA, Some(0..=SCHEMA_VERSION)) => Ok(()),
+            | (
+                CONTINUOUS_PORTAL_SCHEMA | CLOTH_SCHEMA | MATERIAL_SCHEMA,
+                Some(0..=SCHEMA_VERSION),
+            ) => Ok(()),
             _ => Err(format!(
                 "This project uses unsupported physics schema {}: update Blockloom to open it",
                 self.schema_version

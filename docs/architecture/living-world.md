@@ -69,6 +69,65 @@ that is what whoever asks can see. So it doesn't wait for a world that is
 behind: what is due before it in the same moment is worked out on the spot, up
 to 256 events, and only a moment more crowded than that makes it wait.
 
+## Finite materials
+
+An optional `LivingSpec.materials` names a region and a finite field. With
+the living world off the recipe stays in the project. With no recipe, ordinary
+worlds keep their existing file format and can still jump between sparse
+events. See `blockloom-core/src/living/materials.rs` for the connection to
+`crate::matter`.
+
+Each valve and heater reads an ordinary whole-number field on that region.
+Give each one a starting number. Positive opens or heats, zero closes or
+cools. Use the usual **set field** block or a rule. A text assignment to a
+control refuses its whole transaction. A control written at tick N first
+affects the interval ending at N + 1. All rounds at N run first, followed
+by the material step and then the Weather phase at N + 1. A failed step
+leaves the inventory, clock frontier and pending interval in place. The
+inspector shows the reason and the controls can still be changed.
+
+Read **water of @right** with the Living world field reporter. The `@`
+selects a store by its exact cell ID. Read `capacity`, `heat`, `wet`, `hot`,
+`stress`, `failed`, `open`, `changed`, `topology` and `tick` the same way.
+`moved` reports the last installed position observed for a [terrain
+site](materials.md#terrain-sites). It gives 1 for the second position.
+`supported` counts just the load from other cells. `first_wet` gives the first
+wet tick, zero for an initially wet cell and -1 until first wetting.
+`temperature` plus stored `latent` gives `heat`. The field totals `supplied`
+and `removed` count external heating and cooling across all cells.
+Flags are 0 or 1. Amounts are integer gameplay tokens. The reporter returns
+text above the exact integer range of a block number. Store targets are
+read-only. The region's stock, actor Moisture and VOXEL levels are separate.
+
+This field always keeps every cell. There is no camera test or coarse
+update. One whole interval counts as one event against the existing work
+budget. A world coming back after time away admits only the room left
+under `away_limit`, including previously pending ticks. The inspector shows
+the debt and how many ticks did not count. A bound on work between events
+does not bound the cost of one large field.
+
+With actor drives, the runtime's `run_fixed_step` accepts at most one
+material interval before the next physics step. Pausing or rebuilding
+holds the next interval. Same-tick work can still settle. Remaining
+intervals stay owed through save and reopen.
+
+Field-only saves use format 2. The field, its accounts, the region controls,
+the clock debt and the event cursor share one checkpoint. The digest
+also covers the name tables and limits on commands and events. The journal
+records the cursor before each command, even between two events on the
+same tick. Reloading resumes from that accepted cut. A reused command ID
+or `once` name with a changed payload is refused. The recipe and clock
+are pinned, including when the world keeps its old rules. Restore the
+matching project or start a new world to change them.
+
+Format 3 is reserved for [shared saves](materials.md#shared-saves).
+These are independent explicit copies with one linked provider. A partial
+copy cannot run, append events or replace a settled world.
+
+Run `cargo test --locked -p blockloom-core --test living_materials` to
+exercise the calendar, block reports, controller failures, interrupted
+ticks, save repair and legacy format.
+
 ## On the road
 
 A trip counts the ticks it still has to go. `hold` stops it where it is, until

@@ -5,6 +5,9 @@
 
 pub(crate) mod draw;
 pub(crate) mod handoff;
+mod mass;
+#[cfg(feature = "plugins")]
+pub(crate) use mass::MaterialLoad;
 
 use crate::bridge;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
@@ -352,6 +355,72 @@ pub fn apply_poses(
     engine.plugins.meshes = rest;
 }
 
+/// Read backward so a later ordinary edit to the same tile stays in Update.
+#[cfg(feature = "plugins")]
+fn material_batches(operations: Vec<MeshOp>) -> (Vec<MeshOp>, Vec<MeshOp>) {
+    // A new scene may reuse names. Never move a replacement across a reset.
+    if operations.iter().any(|op| matches!(op, MeshOp::Clear)) {
+        return (operations, Vec::new());
+    }
+    let mut requested = HashMap::<String, HashSet<String>>::new();
+    let (mut fixed, mut later) = (Vec::new(), Vec::new());
+    for op in operations.into_iter().rev() {
+        let selected = match op {
+            MeshOp::BeforeSolve { plugin, names } => {
+                requested.entry(plugin).or_default().extend(names);
+                continue;
+            }
+            MeshOp::Put {
+                ref plugin,
+                ref mesh,
+            } => requested
+                .get(plugin)
+                .is_some_and(|set| set.contains(&mesh.name)),
+            MeshOp::Remove {
+                ref plugin,
+                ref name,
+            }
+            | MeshOp::Visibility {
+                ref plugin,
+                ref name,
+                ..
+            } => requested.get(plugin).is_some_and(|set| set.contains(name)),
+            _ => false,
+        };
+        if selected {
+            fixed.push(op);
+        } else {
+            later.push(op);
+        }
+    }
+    fixed.reverse();
+    later.reverse();
+    (fixed, later)
+}
+
+/// Publish material changes before Rapier even during several solves per frame.
+#[cfg(feature = "plugins")]
+pub(crate) fn sync_material(mut commands: Commands, mut engine: NonSendMut<Engine>) {
+    if engine.plugins.mass_pending {
+        // A member and its mass update form one ordered batch.
+        commands.run_system_cached(sync);
+        return;
+    }
+    if !engine.plugins.terrain_pending {
+        return;
+    }
+    engine.plugins.terrain_pending = false;
+    let (fixed, later) = material_batches(std::mem::take(&mut engine.plugins.meshes));
+    engine.plugins.meshes = fixed;
+    commands.run_system_cached(sync);
+    // Restore the ordinary queue after sync has consumed the selected replacements.
+    if !later.is_empty() {
+        commands.queue(move |world: &mut World| {
+            world.non_send_mut::<Engine>().plugins.meshes.extend(later);
+        });
+    }
+}
+
 /// Applies the queued mesh operations in the order the plugins made them.
 pub fn sync(
     mut commands: Commands,
@@ -376,6 +445,8 @@ pub fn sync(
     {
         return;
     }
+    engine.plugins.mass_pending = false;
+    engine.plugins.terrain_pending = false;
     let operations = std::mem::take(&mut engine.plugins.meshes);
     // Intermediate mesh updates in one batch are not member replacements: a
     // joint waiting for a brand-new member may still bind after this sync.
@@ -408,8 +479,14 @@ pub fn sync(
             commands.entity(entity).despawn();
         }
     }
+    let mut created = None;
     for op in operations {
+        let fresh = created.take();
         match op {
+            MeshOp::BeforeSolve { .. } => continue,
+            MeshOp::Mass { plugin, mass } => {
+                mass::apply(&mut commands, &state, plugin, mass, fresh);
+            }
             MeshOp::Handoff { plugin, change } => {
                 state.handoff(&mut commands, plugin, change);
             }
@@ -591,6 +668,9 @@ pub fn sync(
                     main.insert(&mut root);
                 }
                 let entity = root.id();
+                if reuse.is_none() {
+                    created = Some(entity);
+                }
                 let parts = extras
                     .into_iter()
                     .map(|surface| (surface.attach(&mut commands, entity), surface))
@@ -999,16 +1079,18 @@ pub fn publish_fixed_poses(
     mut state: ResMut<PluginMeshes>,
     doors: Res<crate::doorways3::Doorways3>,
     query: Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
-    contexts: Query<&rp::RapierContextColliders>,
+    contexts: Query<(&rp::RapierContextColliders, &rp::RapierRigidBodySet)>,
     shapes: Query<(&rp::Collider, &rp::RapierColliderHandle, &PluginMemberTag)>,
+    loads: Query<(&ColliderOwner, &MaterialLoad, &rp::RapierRigidBodyHandle)>,
 ) {
     if doors.stopped.is_some() {
         crate::plugin_services::publish_mesh_poses(default());
         return;
     }
     state.tick = state.tick.wrapping_add(1);
-    if let Ok(context) = contexts.single() {
+    if let Ok((context, bodies)) = contexts.single() {
         crate::mesh_installation::publish(&state, context, &shapes);
+        crate::mesh_installation::publish_mass(context, bodies, &loads, !doors.active());
     }
     let poses = pose_map(&state, &query, state.tick, true);
     crate::plugin_services::publish_mesh_poses(poses);

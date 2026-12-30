@@ -63,7 +63,7 @@ fn hanging_weight_matches_pin_rows_and_settled_extension_at_authored_resolutions
                 let mut total = 0.;
                 for (i, p) in s.particles().iter().enumerate() {
                     total += f64::from(p.mass());
-                    assert_eq!(p.is_pinned(), i as u32 % rows == 0);
+                    assert_eq!(p.is_pinned(), (i as u32).is_multiple_of(rows));
                     if p.is_pinned() {
                         max_error =
                             max_error.max(p.position().distance(spec.rest(i as u32).into()));

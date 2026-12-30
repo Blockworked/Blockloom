@@ -21,7 +21,7 @@ use crate::queries::d3::World3;
 use crate::simulation::{SimStep, is_authority};
 use bevy::prelude::*;
 use blockloom_core::components::ActorComponent;
-use blockloom_core::machine::check::{Bound, bind, compile};
+use blockloom_core::machine::check::{Bound, bind, claimed, compile};
 use blockloom_core::machine::run::{Act, Ask, Happened, Measure, Motor, Phase, Run, Told, What};
 use blockloom_core::machine::sense::{MachineSense, Near, View};
 use blockloom_core::machine::spec::{Control, Does, Drive, MachineSpec, Mover, allows, tags};
@@ -168,7 +168,8 @@ impl Live {
                 return live;
             }
         };
-        let (bound, troubles) = bind(spec, root, &actors);
+        let (bound, mut troubles) = bind(spec, root, &actors);
+        troubles.extend(claimed(spec, &bound, &engine.project.living));
         live.bound = bound;
         if let Some(trouble) = troubles.into_iter().find(|t| !t.warning) {
             live.trouble = trouble.message;

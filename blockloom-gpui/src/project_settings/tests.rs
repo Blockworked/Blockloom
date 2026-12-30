@@ -149,6 +149,35 @@ fn arena_profiles_are_explicit_and_preserve_custom_rules() {
 }
 
 #[test]
+fn sluice_needs_pads_and_is_inactive_outside_the_arena() {
+    use super::model::multiplayer::Layout;
+    let mut game = Project::starter("Sluice", Mode::TwoD);
+    game.actors.clear();
+    let project = json!(game);
+    let mut forms = pages(&project);
+    let page = edit(&mut forms, "multiplayer", "profile", "Confirmed");
+    assert!(page.visible("sluice_ticks"));
+    let page = edit(&mut forms, "multiplayer", "sluice_ticks", "18");
+    assert!(
+        multiplayer_form(page, &project)
+            .unwrap_err()
+            .contains("pads")
+    );
+    let page = forms.iter_mut().find(|p| p.group == "multiplayer").unwrap();
+    page.draft_layout(Layout::Relay);
+    let parsed = multiplayer_form(page, &project).unwrap();
+    assert_eq!(parsed["cohort"]["arena"]["sluice_ticks"], 18);
+    page.draft_layout(Layout::StarFerry);
+    assert!(
+        multiplayer_form(page, &project).unwrap()["cohort"]["arena"]
+            .get("sluice_ticks")
+            .is_none()
+    );
+    let page = edit(&mut forms, "multiplayer", "profile", "Authoritative");
+    assert!(!page.visible("sluice_ticks"));
+}
+
+#[test]
 fn arena_layout_presets_leave_custom_seed_score_and_gate_timing_intact() {
     use super::model::multiplayer::Layout;
     use blockloom_core::multiplayer::cohort::Arena;

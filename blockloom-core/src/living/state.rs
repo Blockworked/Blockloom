@@ -13,6 +13,11 @@ use std::sync::Arc;
 /// Goes up when a saved world is written differently.
 pub const FORMAT: u32 = 1;
 
+/// An older engine must refuse a coupled save before it can drop the ledger.
+pub const MATERIAL_FORMAT: u32 = 2;
+/// Whole snapshots with a required plugin participant, never a journal alone.
+pub const PAIRED_FORMAT: u32 = 3;
+
 /// Room nobody set a limit on. Far under what an i64 holds, so a few of them
 /// still add up.
 pub const NO_LIMIT: i64 = 1 << 60;
@@ -679,6 +684,14 @@ impl<'de> Deserialize<'de> for Events {
     }
 }
 
+/// The ledger and the exact cut through the world's ordered events.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterialState {
+    pub field: crate::matter::Field,
+    /// Includes commands and discrete events, excludes lazily evaluated laws.
+    pub cursor: u64,
+}
+
 /// The whole world, as saved.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
@@ -706,6 +719,8 @@ pub struct State {
     pub senders: BTreeMap<String, Sender>,
     pub once: BTreeMap<String, Receipt>,
     pub ledger: Ledger,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Arc<MaterialState>>,
     pub history: Vec<Arc<VecDeque<Arc<Entry>>>>,
     /// Entries each region let go of to stay in its limit.
     pub forgotten: Vec<u64>,

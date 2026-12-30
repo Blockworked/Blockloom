@@ -112,6 +112,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Gatehouse",
             "Get past linked gates, a crate door, a charged lift, a bridge and a rail cart. Open Machines to rewire them.",
         ),
+        "sluice-yard" => (
+            "Sluice yard",
+            "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
+        ),
         "lift-tower" => (
             "Lift tower",
             "Couriers share one lift between three floors. Ride with them, or press 1, 2 or 3 to send it.",
@@ -511,6 +515,7 @@ mod tests {
                     | "doorways"
                     | "lily-pad-launch"
                     | "two-villages"
+                    | "sluice-yard"
                     | "lift-tower"
                     | "shifting-ground"
                     | "ferry-crossing"
@@ -529,6 +534,7 @@ mod tests {
                         | "vr-starter"
                         | "vr-co-op"
                         | "two-villages"
+                        | "sluice-yard"
                         | "lift-tower"
                         | "shifting-ground"
                         | "ferry-crossing"

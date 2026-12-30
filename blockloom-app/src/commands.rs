@@ -1061,10 +1061,29 @@ pub(crate) fn set_living_world(
     state: &SharedState,
     app: &AppHandle,
     world: blockloom_core::living::LivingSpec,
+    expected: Option<(String, blockloom_core::living::LivingSpec)>,
 ) -> Result<LivingCheck, String> {
     let mut s = lock(state)?;
-    let project = s.project().ok_or("Open a project first")?;
-    let check = check_living(&world);
+    let project = s
+        .project()
+        .ok_or("No project is open: open a project first")?;
+    if let Some((path, old)) = expected
+        && (s
+            .project_dir()
+            .is_none_or(|dir| dir.to_string_lossy() != path)
+            || project.living != old)
+    {
+        return Err("The project changed: reopen Living world and check its settings".into());
+    }
+    if project.living != world {
+        if project.multiplayer.cohort.is_some() && !world.is_default() {
+            return Err("Arenas cannot run a living world: choose Server authoritative".into());
+        }
+        if s.running && (world.materials.is_some() || project.living.materials.is_some()) {
+            return Err("Materials are in use: stop Play before editing the world".into());
+        }
+    }
+    let check = project_living_check(project, &world);
     if world.enabled && !check.problems.is_empty() {
         return Err(check.problems.join("; "));
     }
@@ -1137,6 +1156,24 @@ pub fn check_living(world: &blockloom_core::living::LivingSpec) -> LivingCheck {
     check
 }
 
+fn project_living_check(
+    project: &Project,
+    world: &blockloom_core::living::LivingSpec,
+) -> LivingCheck {
+    let mut check = check_living(world);
+    if let Some(field) = &world.materials {
+        if let Err(issue) = field.validate_project(project)
+            && !check.problems.iter().any(|p| p.ends_with(&issue))
+        {
+            check.problems.push(issue);
+        }
+        if let Err(issue) = field.validate_clock(project, &world.clock) {
+            check.problems.push(issue);
+        }
+    }
+    check
+}
+
 /// Checks a living world without changing the project: the one given, or
 /// the project's own.
 pub(crate) fn check_living_world(
@@ -1145,7 +1182,10 @@ pub(crate) fn check_living_world(
 ) -> Result<LivingCheck, String> {
     let s = lock(state)?;
     let project = s.project().ok_or("Open a project first")?;
-    Ok(check_living(world.as_ref().unwrap_or(&project.living)))
+    Ok(project_living_check(
+        project,
+        world.as_ref().unwrap_or(&project.living),
+    ))
 }
 
 /// Adds a system at the end of the list with a new file made from its

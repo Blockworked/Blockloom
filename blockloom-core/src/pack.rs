@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 10;
+pub const PACK_VERSION: u32 = 11;
+const PACK_MATERIALS: u32 = 11;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -142,7 +143,7 @@ pub fn has_native_physics(project: &Project) -> bool {
 
 fn native_pack_version(project: &Project) -> Option<u32> {
     match DocumentGuard::project(project) {
-        DocumentGuard::Ordinary => None,
+        DocumentGuard::Ordinary | DocumentGuard::Materials => None,
         _ if project.simulation.is_some() => Some(PACK_SIMULATION_PHYSICS),
         DocumentGuard::ContinuousPortals => Some(PACK_CONTINUOUS_PORTALS),
         DocumentGuard::Cloth => Some(PACK_CLOTH),
@@ -240,10 +241,25 @@ pub fn validate_native_physics_target(
     native_desktop: bool,
 ) -> Result<(), String> {
     project.multiplayer.require_standard_player()?;
+    if project.living.enabled
+        && let Some(spec) = &project.living.materials
+    {
+        if !native_desktop || has_native_physics(project) {
+            return Err("Finite materials need ordinary desktop physics: choose a desktop target without VR, continuous portals or cloth".into());
+        }
+        spec.validate_project(project)?;
+        spec.validate_clock(project, &project.living.clock)?;
+        if let Some(problem) = crate::living::rules::check(&project.living)
+            .into_iter()
+            .find(|p| !p.warning)
+        {
+            return Err(problem.message);
+        }
+    }
     for scene in &project.scenes {
         let guard = DocumentGuard::actors(&scene.actors);
         let feature = match guard {
-            DocumentGuard::Ordinary => continue,
+            DocumentGuard::Ordinary | DocumentGuard::Materials => continue,
             DocumentGuard::ContinuousPortals => "Continuous portals",
             DocumentGuard::Cloth => "Deformable surfaces",
         };
@@ -368,7 +384,11 @@ impl GamePack {
             pack = pack.max(PACK_SIMULATION);
         }
         if project.living.enabled {
-            pack = pack.max(PACK_LIVING);
+            pack = pack.max(if project.living.materials.is_some() {
+                PACK_MATERIALS
+            } else {
+                PACK_LIVING
+            });
         }
         if let Some(required) = native_pack_version(&project) {
             pack = pack.max(required);
@@ -398,6 +418,13 @@ impl GamePack {
 
     fn check_physics_version(&self) -> Result<(), String> {
         self.project.multiplayer.require_standard_player()?;
+        let materials = self.project.living.enabled && self.project.living.materials.is_some();
+        if materials != (self.pack == PACK_MATERIALS) {
+            return Err("Material settings do not match this pack: rebuild the game".into());
+        }
+        if materials {
+            validate_native_physics(&self.project)?;
+        }
         let required = native_pack_version(&self.project);
         let advertised = matches!(
             self.pack,
@@ -501,7 +528,9 @@ impl GamePack {
 
     fn check_simulation(&self) -> Result<(), String> {
         let Some(graph) = &self.project.simulation else {
-            if self.pack >= PACK_SIMULATION || self.simulation_revision.is_some() {
+            if matches!(self.pack, PACK_SIMULATION | PACK_SIMULATION_PHYSICS)
+                || self.simulation_revision.is_some()
+            {
                 return Err("Missing simulation: rebuild the game".into());
             }
             return Ok(());
