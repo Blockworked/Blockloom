@@ -131,6 +131,8 @@ pub(crate) struct AppState {
     /// The machine the Machines panel has open, and what was worked out for
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
+    /// Variants of creatures nobody took or turned down yet.
+    pub(crate) creatures: crate::commands::creatures::Nursery,
     pub(crate) block_run: BlockRun,
     /// What the window was last sent of [`Self::block_view`].
     pub(crate) block_run_sent: Option<BlockRun>,

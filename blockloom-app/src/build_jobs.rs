@@ -277,6 +277,7 @@ mod tests {
                 watch_blocks: false,
                 living_watch: Default::default(),
                 machines: Default::default(),
+                creatures: Default::default(),
                 block_run: Default::default(),
                 block_run_sent: None,
                 interface_edit: None,

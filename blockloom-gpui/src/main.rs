@@ -11,6 +11,7 @@ mod backend;
 mod block_run;
 mod build_game;
 mod commands;
+mod creatures;
 mod cutscenes;
 mod devices;
 mod dialogs;
@@ -96,6 +97,7 @@ struct Editor {
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
+    creatures: Option<Entity<creatures::CreaturesPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -241,11 +243,15 @@ impl Editor {
                             }
                             this.sync_living_run(cx);
                             this.sync_machines_run(cx);
+                            this.sync_creatures_run(cx);
                         }
                         match reply.panel {
                             Some(backend::PanelReply::Layout(id, result)) => {
                                 let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
                                 layout::receive(form, &this.commands, id, result, cx);
+                            }
+                            Some(backend::PanelReply::Creatures(token, result)) => {
+                                this.creatures_reply(token, result, cx);
                             }
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
@@ -378,6 +384,7 @@ impl Editor {
                             this.cutscenes = None;
                             this.living = None;
                             this.machines = None;
+                            this.creatures = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -389,6 +396,7 @@ impl Editor {
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
                         this.sync_machines(cx);
+                        this.sync_creatures(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -450,6 +458,7 @@ impl Editor {
             cutscenes: None,
             living: None,
             machines: None,
+            creatures: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -1053,6 +1062,9 @@ impl Render for Editor {
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(creatures) = &self.creatures {
+                creatures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(living) = &self.living {
                 living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1190,9 +1202,11 @@ impl Render for Editor {
         self.show_cutscenes(cx);
         self.show_living(cx);
         self.show_machines(cx);
+        self.show_creatures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)
+            || self.panel_visible_anywhere(&workspace::PanelId::Creatures)
             || self.inspecting_blend();
         if self.watching_metrics != watch {
             self.watching_metrics = watch;

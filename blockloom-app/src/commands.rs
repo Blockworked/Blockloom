@@ -54,6 +54,7 @@ mod adapter_check;
 mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod corridors;
+pub(crate) mod creatures;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
 pub(crate) mod layout;

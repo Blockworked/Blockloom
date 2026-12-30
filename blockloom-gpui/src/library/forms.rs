@@ -112,6 +112,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Gatehouse",
             "Get past linked gates, a crate door, a charged lift, a bridge and a rail cart. Open Machines to rewire them.",
         ),
+        "terrarium" => (
+            "Terrarium",
+            "Made-up creatures grow, breed and change over generations in a glass box. Open Creatures to design your own.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -526,6 +530,7 @@ mod tests {
                     | "corridor-valley"
                     | "sketched-valley"
                     | "gatehouse"
+                    | "terrarium"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -546,6 +551,7 @@ mod tests {
                         | "corridor-valley"
                         | "sketched-valley"
                         | "gatehouse"
+                        | "terrarium"
                 ) {
                     ""
                 } else {

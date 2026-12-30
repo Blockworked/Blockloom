@@ -988,6 +988,62 @@ impl Backend {
                 state,
                 arg(&args, "actorId")?,
             )?),
+            "create_creature_family" => to_json(commands::creatures::create_family(
+                state,
+                app,
+                arg(&args, "kit")?,
+                arg(&args, "name")?,
+                arg(&args, "region")?,
+                arg(&args, "stuff")?,
+            )?),
+            "edit_creature_family" => to_json(commands::creatures::edit_family(
+                state,
+                app,
+                arg(&args, "id")?,
+                arg(&args, "family")?,
+                arg(&args, "was")?,
+            )?),
+            "remove_creature_family" => to_json(commands::creatures::remove_family(
+                state,
+                app,
+                arg(&args, "id")?,
+            )?),
+            "check_creature_family" => {
+                to_json(commands::creatures::check_family(state, arg(&args, "id")?)?)
+            }
+            "propose_creatures" => to_json(commands::creatures::propose(
+                state,
+                arg(&args, "id")?,
+                arg::<Option<_>>(&args, "wish")?.unwrap_or_default(),
+            )?),
+            "edit_creature_variant" => to_json(commands::creatures::edit_offer(
+                state,
+                arg(&args, "variant")?,
+                arg(&args, "genes")?,
+            )?),
+            "reject_creature_variant" => {
+                to_json(commands::creatures::reject(state, arg(&args, "variant")?)?)
+            }
+            "adopt_creature_variant" => to_json(commands::creatures::adopt(
+                state,
+                app,
+                arg(&args, "variant")?,
+                arg(&args, "name")?,
+            )?),
+            "place_creature" => to_json(commands::creatures::place(
+                state,
+                app,
+                arg(&args, "id")?,
+                arg(&args, "variant")?,
+                arg(&args, "name")?,
+                arg(&args, "at")?,
+                arg(&args, "turn")?,
+            )?),
+            "try_creature" => to_json(commands::creatures::try_creature(
+                state,
+                arg(&args, "id")?,
+                arg(&args, "variant")?,
+            )?),
             "duplicate_actor" => to_json(commands::duplicate_actor(
                 state,
                 app,

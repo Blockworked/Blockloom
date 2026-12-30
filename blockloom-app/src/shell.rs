@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|terrarium",
                 required: false,
             },
             ArgSpec {
@@ -2493,6 +2493,195 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &["try_machine"],
         summary: "Play the shortest way through a machine in a world of its own, with real physics and someone who walks it. Changes nothing.",
         args: &[A],
+    },
+    CommandSpec {
+        name: "create-creature-family",
+        cmd: "create_creature_family",
+        aliases: &["create_creature_family"],
+        summary: "Add a family of made-up creatures to the living world: a recipe, a few to begin with, and whatever they need to live that isn't there yet (a kind, food, a region, rules). Everything it adds is ordinary and can be edited.",
+        args: &[
+            ArgSpec {
+                name: "kit",
+                ty: "crawler|strider|reed (default: crawler)",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "region",
+                ty: "region id (default: the first)",
+                required: false,
+            },
+            ArgSpec {
+                name: "stuff",
+                ty: "[food, hard material, name of the actors it feeds at] (default: [nectar, shell, Feeder])",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-creature-family",
+        cmd: "edit_creature_family",
+        aliases: &["edit_creature_family"],
+        summary: "Replace a whole family: {id, name, kind, body: record|real, most, recipe: {root, parts, genes, breeding, mind}, starts}. Those alive keep the recipe they were born under. Refused when `was` isn't its mark any more.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: true,
+            },
+            ArgSpec {
+                name: "family",
+                ty: "object, as in living.creatures.families",
+                required: true,
+            },
+            ArgSpec {
+                name: "was",
+                ty: "mark from check-creature-family",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-creature-family",
+        cmd: "remove_creature_family",
+        aliases: &["remove_creature_family"],
+        summary: "Take a family out, with the rules that are only for its kind.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "family id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "check-creature-family",
+        cmd: "check_creature_family",
+        aliases: &["check_creature_family"],
+        summary: "What is wrong with a family, the body it grows, its measures and what isn't known about it yet. Changes nothing.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "family id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "propose-creatures",
+        cmd: "propose_creatures",
+        aliases: &["propose_creatures"],
+        summary: "Offer variants of a family that keep every limit, or say what the others failed on. Locked genes stay. Nothing is added until adopt-creature-variant.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: true,
+            },
+            ArgSpec {
+                name: "wish",
+                ty: "object {how?: sample|nudge, count?, seed?, keep?: [gene], bounds?: [{measure: parts|feet|eyes|leaves|height|width|length|grams|speed|cost, least?, most?}], prefer?: measure}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-creature-variant",
+        cmd: "edit_creature_variant",
+        aliases: &["edit_creature_variant"],
+        summary: "Set some genes of an offered variant by hand and look at it anew. Answers it under its new id.",
+        args: &[
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: true,
+            },
+            ArgSpec {
+                name: "genes",
+                ty: "object {gene id: number}",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "reject-creature-variant",
+        cmd: "reject_creature_variant",
+        aliases: &["reject_creature_variant"],
+        summary: "Turn a variant down. It isn't offered again while the family's recipe stays as it is.",
+        args: &[ArgSpec {
+            name: "variant",
+            ty: "variant id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "adopt-creature-variant",
+        cmd: "adopt_creature_variant",
+        aliases: &["adopt_creature_variant"],
+        summary: "Take a variant: into its own family for those born from now on, or, with a name, as a family of its own. Refused when the family changed since it was made.",
+        args: &[
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: true,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string: makes a new family",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "place-creature",
+        cmd: "place_creature",
+        aliases: &["place_creature"],
+        summary: "Put a whole body of a family or a variant into the open 3D scene as ordinary actors, bodies and joints. The living world knows nothing of it.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: false,
+            },
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[x, y, z] in the world: where its feet stand",
+                required: false,
+            },
+            ArgSpec {
+                name: "turn",
+                ty: "degrees round",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "try-creature",
+        cmd: "try_creature",
+        aliases: &["try_creature"],
+        summary: "Stand a family's body or a variant on real physics in a world of its own: whether every part holds, how far it walks, and whether a part that is lost grows back. Changes nothing.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: false,
+            },
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "create-corridor",

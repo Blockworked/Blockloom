@@ -103,18 +103,31 @@ same number of trials in four places. What it picked is judged in 24 places and
 with dice it never saw, over five seeds. A success lives to the end with three
 young. **Tried first** lets it try its eight best once in each new place.
 
-LAB_TABLE
+| Way, tried first | Crawler 32 | Crawler 128 | Strider 32 | Strider 128 | Reed 32 | Reed 128 |
+| --- | --- | --- | --- | --- | --- | --- |
+| As written | 52.9% | 52.9% | 55.8% | 55.8% | 22.5% | 22.5% |
+| Random samples | 63.3% | 61.2% | 63.8% | 64.2% | 27.1% | 27.9% |
+| Small changes | 60.4% | 57.9% | 63.8% | 62.9% | 21.2% | 26.2% |
+| Random archive | 63.8% | 66.7% | 71.7% | 71.7% | 30.8% | 33.3% |
+| MAP-Elites | 65% | 66.7% | 71.2% | 72.1% | 35% | 31.2% |
 
 What the study asked for is ten points over the best simple way before an
-evolutionary search is worth its keep. MAP-Elites doesn't get there on any body.
-Once a pick may be tried where it will live, keeping the best of each kind of body
-out of plain random samples does as well. So `propose` offers samples and small
-changes and checks them, and the search stays in the lab.
+evolutionary search is worth its keep. MAP-Elites doesn't get there on any body: it
+is at most 4 points over a **random archive**, which keeps the best of each kind of
+body out of plain random samples, and the numbers themselves are good to about 6
+points. Without trying first it is at most 4 over the best simple way. So
+`propose` offers samples and small changes and checks them, and the search stays
+in the lab.
 
 Inherited change was measured the same way: how many lines are still there after
 6,000 ticks when each gene changes so often.
 
-LINES_TABLE
+| Change in 1,000 | Crawler | Strider | Reed |
+| --- | --- | --- | --- |
+| 0 | 69.4% | 33.3% | 48.6% |
+| 50 | 72.2% | 29.2% | 48.6% |
+| 150 | 72.2% | 30.6% | 45.8% |
+| 400 | 76.4% | 29.2% | 47.2% |
 
 It makes no difference to survival that this can see. It makes them differ from
 each other, and that is what it is for. Don't promise more in a game's text.
