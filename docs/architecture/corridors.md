@@ -92,7 +92,10 @@ along the way, stay the last bake's until then.
 
 The same edits are commands (`create-corridor`, `add-knot`, `set-knot`,
 `join-corridor`, `corridor-report` and the rest), so the shell and MCP can do
-all of it. The Corridor section of the inspector shows what it baked to.
+all of it. The Corridor section of the inspector shows what it baked to, and
+the knots, strips, surfaces, lanes, attachments and joins as lists whose items
+open one at a time (`components/items.rs`; another component's lists take an
+entry in `LISTS`). A strip's points are lines of `across, up`.
 
 ## Reading one
 

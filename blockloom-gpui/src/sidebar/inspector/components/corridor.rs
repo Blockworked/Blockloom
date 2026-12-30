@@ -60,22 +60,12 @@ pub(super) fn panel(kit: &Kit, actor: &str, corridor: &Value, cx: &Context<Inspe
             .child(label)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone())))
     };
-    let mut actions = div()
-        .flex()
-        .flex_wrap()
-        .gap_1()
-        .child(action(
-            "corridor-add-knot",
-            "Add knot",
-            "plus",
-            ("add_knot", json!({"actorId": actor})),
-        ))
-        .child(action(
-            "corridor-bake",
-            "Bake now",
-            "refresh-cw",
-            ("bake_corridor", json!({"actorId": actor})),
-        ));
+    let mut actions = div().flex().flex_wrap().gap_1().child(action(
+        "corridor-bake",
+        "Bake now",
+        "refresh-cw",
+        ("bake_corridor", json!({"actorId": actor})),
+    ));
     if edited && !corridor["baked"].is_null() {
         actions = actions.child(action(
             "corridor-discard",
