@@ -20,10 +20,6 @@ pub struct Print {
     /// The lowest and highest it wants the ground anywhere.
     pub heights: (f64, f64),
     /// The most blocks it climbs over one.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "only the editor's checks ask")
-    )]
     pub steep: f64,
 }
 
