@@ -541,3 +541,44 @@ pub fn join(machine: &mut MachineSpec, label: &str, made: &Made) -> Option<Strin
     machine.parts.push(Part::new(&id, label, &made.actor, does));
     Some(id)
 }
+
+/// What an actor that is already in the scene can be: a mover when it hangs
+/// on a hinge or a slider or is moved by hand, a plate when it is a trigger,
+/// and something to work otherwise.
+pub fn adopt(actor: &Actor) -> Does {
+    let drawn = actor
+        .components
+        .constraints()
+        .enumerate()
+        .find(|(_, c)| matches!(c.kind, ConstraintKind::Hinge | ConstraintKind::Slider));
+    if let Some((i, spec)) = drawn {
+        let hinge = spec.kind == ConstraintKind::Hinge;
+        // From where it stands to the far end of what its limits let it.
+        let far = match spec.limit.enabled {
+            true if spec.limit.max.abs() >= spec.limit.min.abs() => spec.limit.max,
+            true => spec.limit.min,
+            false if hinge => 90.0,
+            false => 1.0,
+        };
+        let drive = Drive::Joint {
+            constraint: spec.handle(i),
+        };
+        let speed = if hinge { 90.0 } else { 1.5 };
+        let mut does = mover(drive, stops(("closed", 0.0), ("open", far)), speed);
+        if hinge && let Some(Does::Mover(mover)) = &mut does {
+            (mover.pickup, mover.within) = (240.0, 2.5);
+        }
+        return does.expect("a mover is a part");
+    }
+    let body = actor.components.rigidbody().map(|r| r.body_type);
+    if body == Some(BodyType::Kinematic) {
+        let drive = Drive::Slide {
+            axis: [0.0, 1.0, 0.0],
+        };
+        return mover(drive, stops(("down", 0.0), ("up", 2.0)), 1.5).expect("a mover is a part");
+    }
+    if actor.components.colliders().any(|c| c.trigger) {
+        return Does::Plate(Plate::default());
+    }
+    Does::Control(Control::default())
+}

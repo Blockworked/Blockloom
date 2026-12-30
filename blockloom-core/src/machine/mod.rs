@@ -14,9 +14,10 @@
 //!   way.
 //! - [`kits`] makes the actors, [`make`] fits whole machines between places,
 //!   and [`repair`] looks for the smallest change that puts one right.
-//! - [`sense`] is what blocks read.
+//! - [`sense`] is what blocks read, and [`draw`] what the scene view shows.
 
 pub mod check;
+pub mod draw;
 pub mod kits;
 pub mod make;
 pub mod repair;

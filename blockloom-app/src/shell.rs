@@ -2283,6 +2283,218 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[A],
     },
     CommandSpec {
+        name: "create-machine",
+        cmd: "create_machine",
+        aliases: &["create_machine"],
+        summary: "Make an empty machine: an actor with a Machine, to add parts to. Machines are 3D.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[x, y, z] in the world",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-machine-part",
+        cmd: "add_machine_part",
+        aliases: &["add_machine_part"],
+        summary: "Add a part to a machine: one made from a kit, an actor of the scene that already is one (its hinge, slider, kinematic body or trigger says what it does), or one that is nowhere in the world. A crate becomes cargo.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "kit",
+                ty: "door|gate|lift|platform|turntable|lever|button|plate|crate|lamp|tank, or {kit, wide?, high?, deep?, long?, open?, run?, rise?}",
+                required: false,
+            },
+            ArgSpec {
+                name: "actor",
+                ty: "id or name of an actor in the scene",
+                required: false,
+            },
+            ArgSpec {
+                name: "does",
+                ty: "object {kind: control|plate|mover|logic|light|store|flow, ...}",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[x, y, z] in the world: the floor under it",
+                required: false,
+            },
+            ArgSpec {
+                name: "turn",
+                ty: "degrees round",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-machine-part",
+        cmd: "remove_machine_part",
+        aliases: &["remove_machine_part"],
+        summary: "Take a part out of a machine, with its wires and rules. Its actor stays unless andActor is on.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "part",
+                ty: "part id",
+                required: true,
+            },
+            ArgSpec {
+                name: "andActor",
+                ty: "boolean (default: off)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "wire-machine",
+        cmd: "wire_machine",
+        aliases: &["wire_machine"],
+        summary: "Join an output of one part to an input of another: signals to signals, shafts to shafts, stock to stock. check-machine lists the ports.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "from",
+                ty: "part.output, such as lever.on",
+                required: true,
+            },
+            ArgSpec {
+                name: "to",
+                ty: "part.input, such as gate.drive",
+                required: true,
+            },
+            ArgSpec {
+                name: "ratio",
+                ty: "number (shafts only: how far the far end goes for each metre or degree)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "unwire-machine",
+        cmd: "unwire_machine",
+        aliases: &["unwire_machine"],
+        summary: "Take a wire out of a machine.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "wire",
+                ty: "wire id",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-machine",
+        cmd: "edit_machine",
+        aliases: &["edit_machine"],
+        summary: "Replace a machine's whole document. Refused when the machine isn't at that revision any more.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "machine",
+                ty: "object (see the Machine component)",
+                required: true,
+            },
+            ArgSpec {
+                name: "revision",
+                ty: "number the document was read at",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "open-machine",
+        cmd: "open_machine",
+        aliases: &["open_machine"],
+        summary: "Draw a machine in the scene view and follow it while the game runs. Leave actorId out to stop.",
+        args: &[ArgSpec {
+            name: "actorId",
+            ty: "id",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "check-machine",
+        cmd: "check_machine",
+        aliases: &["check_machine"],
+        summary: "What is wrong with a machine, the shortest way through it and the shortest way to get stuck. Works through every state it can get into, and changes nothing.",
+        args: &[A],
+    },
+    CommandSpec {
+        name: "offer-machines",
+        cmd: "offer_machines",
+        aliases: &["offer_machines"],
+        summary: "Work out whole machines that get a player from one place to another past a wall, a gap or a climb. Every offer was checked and played through. Nothing is added until take-machine-offer.",
+        args: &[ArgSpec {
+            name: "brief",
+            ty: "object {places: [actor, actor, ...], name?, locks?: [lever|timer|order|crate|charge|airlock], steps?, seed?, offers?}",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "show-machine-offer",
+        cmd: "show_machine_offer",
+        aliases: &["show_machine_offer"],
+        summary: "Outline an offer in the scene view. Leave offer out to show none.",
+        args: &[ArgSpec {
+            name: "offer",
+            ty: "offer id",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "take-machine-offer",
+        cmd: "take_machine_offer",
+        aliases: &["take_machine_offer"],
+        summary: "Add an offer to the scene as ordinary actors. Refused when the scene changed since it was worked out.",
+        args: &[ArgSpec {
+            name: "offer",
+            ty: "offer id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "repair-machine",
+        cmd: "repair_machine",
+        aliases: &["repair_machine"],
+        summary: "Look for the smallest changes that make a machine work while keeping everything its author insists on. Changes nothing.",
+        args: &[A],
+    },
+    CommandSpec {
+        name: "use-machine-repair",
+        cmd: "use_machine_repair",
+        aliases: &["use_machine_repair"],
+        summary: "Make one of the changes repair-machine found.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "repair",
+                ty: "number: its place in the list, from 0",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "try-machine",
+        cmd: "try_machine",
+        aliases: &["try_machine"],
+        summary: "Play the shortest way through a machine in a world of its own, with real physics and someone who walks it. Changes nothing.",
+        args: &[A],
+    },
+    CommandSpec {
         name: "create-corridor",
         cmd: "create_corridor",
         aliases: &["create_corridor"],

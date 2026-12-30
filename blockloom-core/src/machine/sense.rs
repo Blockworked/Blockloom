@@ -53,6 +53,16 @@ pub struct View {
     pub answers: Vec<(String, u64, String)>,
 }
 
+/// One running machine, as the editor's panel shows it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Watched {
+    /// The machine's actor.
+    pub machine: String,
+    pub view: View,
+    /// What happened, the last of it last.
+    pub log: Vec<String>,
+}
+
 impl View {
     pub fn of(plan: &Plan, run: &Run, bound: &Bound) -> Self {
         let parts = plan

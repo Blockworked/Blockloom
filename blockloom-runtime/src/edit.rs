@@ -2137,6 +2137,11 @@ pub fn draw(
         &posed,
     );
 
+    for stroke in &engine.machine_watch.strokes {
+        let color = crate::scene_gizmos::machine_ink(stroke.ink);
+        lines.line(Vec3::from(stroke.a), Vec3::from(stroke.b), color);
+    }
+
     for shape in &editor.overlay_shapes {
         draw_overlay_shape(&mut lines, shape);
     }

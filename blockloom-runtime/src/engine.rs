@@ -649,6 +649,8 @@ pub struct Engine {
     pub block_watch: blockloom_protocol::BlockWatch,
     /// What the editor looks at in the living world.
     pub living_watch: blockloom_protocol::LivingWatch,
+    /// The machine the editor has open, and its lines.
+    pub machine_watch: blockloom_protocol::MachineWatch,
     /// The editor asked for a new living world.
     pub living_restart: bool,
     /// The scene open in the editor before Play started switching scenes.
@@ -802,6 +804,7 @@ impl Engine {
             play_origin: None,
             block_watch: Default::default(),
             living_watch: Default::default(),
+            machine_watch: Default::default(),
             living_restart: false,
             pending_scene: None,
             scene_start_pending: false,

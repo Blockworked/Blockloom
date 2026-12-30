@@ -128,6 +128,9 @@ pub(crate) struct AppState {
     pub(crate) watch_blocks: bool,
     /// What the Living world panel looks at.
     pub(crate) living_watch: blockloom_protocol::LivingWatch,
+    /// The machine the Machines panel has open, and what was worked out for
+    /// it. Nothing of it is in the project until somebody takes it.
+    pub(crate) machines: crate::commands::machines::Bench,
     pub(crate) block_run: BlockRun,
     /// What the window was last sent of [`Self::block_view`].
     pub(crate) block_run_sent: Option<BlockRun>,
@@ -251,6 +254,18 @@ impl AppState {
                 self.living_watch.clone(),
             ));
             runtime.watching_living.clone_from(&self.living_watch);
+        }
+    }
+
+    pub(crate) fn send_machine_watch(&mut self) {
+        let watch = crate::commands::machines::watch(self);
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.watching_machine != watch
+        {
+            runtime.send(&blockloom_protocol::EditorMessage::WatchMachine(
+                watch.clone(),
+            ));
+            runtime.watching_machine = watch;
         }
     }
 

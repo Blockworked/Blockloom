@@ -42,6 +42,7 @@ use std::sync::Arc;
 #[cfg(test)]
 mod tests;
 pub mod trial;
+pub(crate) mod watch;
 
 /// How long a saved machine may go unwritten after something changed.
 const WRITE_EVERY: u32 = 30;
@@ -104,6 +105,7 @@ impl Machines {
 
 pub(crate) fn register_simulation(app: &mut App) {
     app.init_resource::<Machines>()
+        .init_resource::<watch::MachineReport>()
         .add_systems(Update, forget.after(crate::world::rebuild_world))
         .add_systems(
             FixedUpdate,
@@ -116,7 +118,7 @@ pub(crate) fn register_simulation(app: &mut App) {
             FixedUpdate,
             (
                 carry.in_set(SimStep::Animation),
-                tell.in_set(SimStep::ClearEffects),
+                (tell, watch::report).chain().in_set(SimStep::ClearEffects),
             )
                 .run_if(is_authority),
         );

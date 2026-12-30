@@ -301,6 +301,7 @@ fn edits(from: &Edit) -> Vec<Edit> {
             }
         }
     }
+    unfed(spec, from.adds.len(), &mut offer);
     for (n, part) in spec.parts.iter().enumerate() {
         let mut change = |about: String, cost: f32, does: Does| {
             let mut next = spec.clone();
@@ -435,6 +436,64 @@ fn edits(from: &Edit) -> Vec<Edit> {
         );
     }
     out
+}
+
+/// Something that would go by a signal and has none: wire it to what is
+/// there, or put a lever by it.
+fn unfed(
+    spec: &MachineSpec,
+    added: usize,
+    offer: &mut impl FnMut(String, f32, MachineSpec, Vec<Add>),
+) {
+    let fed = |part: &str, port: &str| {
+        (spec.wires.iter()).any(|w| w.to.part == part && w.to.port == port)
+    };
+    let used = |part: &str| spec.wires.iter().any(|w| w.from.part == part);
+    for part in &spec.parts {
+        let port = match &part.does {
+            Does::Mover(mover) => {
+                let goes = |stop: &Stop| fed(&part.id, &format!("go:{}", stop.id));
+                if fed(&part.id, "follow") || mover.stops.iter().any(goes) {
+                    continue;
+                }
+                "drive"
+            }
+            Does::Logic(logic) if logic.op == LogicOp::Latch => "set",
+            Does::Logic(_) => "in",
+            Does::Flow(_) => "run",
+            _ => continue,
+        };
+        if fed(&part.id, port) {
+            continue;
+        }
+        for other in spec.parts.iter().filter(|p| p.id != part.id) {
+            let out = match &other.does {
+                Does::Control(_) | Does::Plate(_) => "on",
+                Does::Logic(_) => "out",
+                _ => continue,
+            };
+            let mut next = spec.clone();
+            next.wire((&other.id, out), (&part.id, port));
+            let cost = if used(&other.id) { 2.2 } else { 1.0 };
+            let about = format!("Wire {} to {}", other.title(), part.title());
+            offer(about, cost, next, Vec::new());
+        }
+        for (place, _) in far_sides(spec, &part.id, "") {
+            let mut next = spec.clone();
+            let label = format!("Lever at {}", spec.title(&place));
+            let id = next.fresh_id(&label);
+            let does = Does::Control(Control {
+                place: place.clone(),
+                ..Control::default()
+            });
+            let actor = format!("{NEW}{added}");
+            next.parts.push(Part::new(&id, &label, &actor, does));
+            next.wire((&id, "on"), (&part.id, port));
+            let about = format!("Put a lever at {} for {}", spec.title(&place), part.title());
+            let kit = Kit::Lever;
+            offer(about, 3.0, next, vec![Add { kit, label, place }]);
+        }
+    }
 }
 
 fn lower(text: &str) -> String {

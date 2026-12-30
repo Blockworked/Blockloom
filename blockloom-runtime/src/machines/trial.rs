@@ -126,6 +126,40 @@ pub fn play(project: &Project, machine: &str, steps: &[Step]) -> Result<Trial, S
         .map_err(|_| "The trial broke off: play it by hand to see why".to_string())?
 }
 
+/// `blockloom-runtime --try-machine <pack file> <actor id>`: works out the way
+/// through that machine, plays it, and prints how it went as one JSON line.
+pub fn main(args: &[String]) -> i32 {
+    use blockloom_core::machine::solve::{Budget, Tags, solve};
+    let (Some(file), Some(machine)) = (args.get(2), args.get(3)) else {
+        eprintln!("--try-machine needs a pack file and a machine's id");
+        return 2;
+    };
+    let played = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| blockloom_core::pack::GamePack::from_json(&text, file))
+        .and_then(|pack| {
+            let actor = pack.project.actor(machine);
+            let spec = actor.and_then(|a| a.components.machine());
+            let spec = spec.ok_or("That machine isn't in the open scene")?;
+            let (plan, _) = compile(spec).map_err(first)?;
+            let verdict = solve(&plan, Tags::of(spec), Budget::default());
+            if verdict.steps.is_empty() {
+                return Err("There is no way through it to try: check it first".into());
+            }
+            play(&pack.project, machine, &verdict.steps)
+        });
+    match played {
+        Ok(trial) => {
+            println!("{}", serde_json::to_string(&trial).unwrap_or_default());
+            i32::from(!trial.through)
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            2
+        }
+    }
+}
+
 fn play_here(project: Project, machine: &str, steps: &[Step]) -> Result<Trial, String> {
     let mut world = World::new(project, machine)?;
     let mut out = Trial::default();

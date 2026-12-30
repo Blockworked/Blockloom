@@ -884,6 +884,84 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
             )?),
+            "create_machine" => to_json(commands::machines::create_machine(
+                state,
+                app,
+                arg(&args, "name")?,
+                arg(&args, "at")?,
+            )?),
+            "add_machine_part" => to_json(commands::machines::add_part(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "kit")?,
+                arg(&args, "actor")?,
+                arg(&args, "does")?,
+                arg(&args, "name")?,
+                arg(&args, "at")?,
+                arg(&args, "turn")?,
+            )?),
+            "remove_machine_part" => to_json(commands::machines::remove_part(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "part")?,
+                arg::<Option<bool>>(&args, "andActor")?.unwrap_or(false),
+            )?),
+            "wire_machine" => to_json(commands::machines::wire(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "from")?,
+                arg(&args, "to")?,
+                arg(&args, "ratio")?,
+            )?),
+            "unwire_machine" => to_json(commands::machines::unwire(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "wire")?,
+            )?),
+            "edit_machine" => to_json(commands::machines::edit_machine(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "machine")?,
+                arg(&args, "revision")?,
+            )?),
+            "open_machine" => to_json(commands::machines::open_machine(
+                state,
+                app,
+                arg::<Option<String>>(&args, "actorId")?.filter(|id| !id.is_empty()),
+            )?),
+            "check_machine" => to_json(commands::machines::check_machine(
+                state,
+                arg(&args, "actorId")?,
+            )?),
+            "offer_machines" => {
+                to_json(commands::machines::offer(state, app, arg(&args, "brief")?)?)
+            }
+            "show_machine_offer" => to_json(commands::machines::show_offer(
+                state,
+                app,
+                arg::<Option<String>>(&args, "offer")?.filter(|id| !id.is_empty()),
+            )?),
+            "take_machine_offer" => to_json(commands::machines::take_offer(
+                state,
+                app,
+                arg(&args, "offer")?,
+            )?),
+            "repair_machine" => to_json(commands::machines::repair(state, arg(&args, "actorId")?)?),
+            "use_machine_repair" => to_json(commands::machines::use_repair(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "repair")?,
+            )?),
+            "try_machine" => to_json(commands::machines::try_machine(
+                state,
+                arg(&args, "actorId")?,
+            )?),
             "duplicate_actor" => to_json(commands::duplicate_actor(
                 state,
                 app,

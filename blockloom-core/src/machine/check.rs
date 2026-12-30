@@ -927,6 +927,36 @@ fn shafts(spec: &MachineSpec, inputs: &[Inputs], out: &mut Vec<Trouble>) {
     }
 }
 
+/// Whether what `wire` carries comes straight back to where it is from, with
+/// nothing on the way that takes a moment.
+pub fn goes_round(spec: &MachineSpec, wire: &Wire) -> bool {
+    let shaft = wire.to.port == "follow";
+    let passes = |id: &str| {
+        spec.part(id).is_some_and(|p| match &p.does {
+            Does::Logic(l) => !shaft && matches!(l.op, LogicOp::All | LogicOp::Any | LogicOp::Not),
+            Does::Mover(_) => shaft,
+            _ => false,
+        })
+    };
+    let mut seen = HashSet::new();
+    let mut next = vec![wire.to.part.as_str()];
+    while let Some(at) = next.pop() {
+        if !passes(at) || !seen.insert(at) {
+            continue;
+        }
+        if at == wire.from.part {
+            return true;
+        }
+        let onward = spec.wires.iter().filter(|w| w.from.part == at);
+        next.extend(
+            onward
+                .filter(|w| (w.to.port == "follow") == shaft)
+                .map(|w| w.to.part.as_str()),
+        );
+    }
+    false
+}
+
 /// Logic that answers at once, each after everything it reads. A loop with
 /// nothing in it that takes a moment has no answer.
 fn in_order(spec: &MachineSpec, inputs: &[Inputs], out: &mut Vec<Trouble>) -> Vec<usize> {
