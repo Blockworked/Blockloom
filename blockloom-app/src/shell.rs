@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|firefly-trail|ink-drift|island-hopper",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|firefly-trail|ink-drift|island-hopper|corridor-valley",
                 required: false,
             },
             ArgSpec {
@@ -2186,6 +2186,195 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         cmd: "unlink_material",
         aliases: &["unlink_material"],
         summary: "Keep an actor's material as it is but stop it following its file.",
+        args: &[A],
+    },
+    CommandSpec {
+        name: "create-corridor",
+        cmd: "create_corridor",
+        aliases: &["create_corridor"],
+        summary: "Make a road, path, rail line, river or pipe: an actor with a Corridor through the points you give and a collider of its shape. Answers what it baked to.",
+        args: &[
+            ArgSpec {
+                name: "preset",
+                ty: "Road|Path|Rails|River|Pipe",
+                required: true,
+            },
+            ArgSpec {
+                name: "points",
+                ty: "[[x, y, z], ...] in the world (default: 20 m ahead)",
+                required: false,
+            },
+            ArgSpec {
+                name: "closed",
+                ty: "boolean (joins the end to the start, default: off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-knot",
+        cmd: "add_knot",
+        aliases: &["add_knot"],
+        summary: "Carry a corridor on from its end, or from its start: straight ahead as far again unless you say where. Places are in the corridor's own space.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "start",
+                ty: "boolean (default: off, at the end)",
+                required: false,
+            },
+            ArgSpec {
+                name: "knot",
+                ty: "object {at?, mode?: Auto|Smooth, back?, ahead?, width?, bank?}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "insert-knot",
+        cmd: "insert_knot",
+        aliases: &["insert_knot"],
+        summary: "Add a knot part way along a corridor without changing its shape.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "metres",
+                ty: "number",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "set-knot",
+        cmd: "set_knot",
+        aliases: &["set_knot"],
+        summary: "Move one knot of a corridor, or set its handles, width factor or bank in degrees. Setting a handle makes it Smooth.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "knot",
+                ty: "number (see corridor-report)",
+                required: true,
+            },
+            ArgSpec {
+                name: "change",
+                ty: "object {at?, mode?: Auto|Smooth, back?, ahead?, width?, bank?}",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-knot",
+        cmd: "remove_knot",
+        aliases: &["remove_knot"],
+        summary: "Take a knot out of a corridor.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "knot",
+                ty: "number (see corridor-report)",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "join-corridor",
+        cmd: "join_corridor",
+        aliases: &["join_corridor"],
+        summary: "Tie an end of a corridor to another one, so routes lead from one to the other. Crossing is not joining. Leave to out to untie the end.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "end",
+                ty: "Start|End",
+                required: true,
+            },
+            ArgSpec {
+                name: "to",
+                ty: "id",
+                required: false,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "number (metres along the other, default: where the end is)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "bake-corridor",
+        cmd: "bake_corridor",
+        aliases: &["bake_corridor"],
+        summary: "Bake a corridor now, or all of them, whatever changed: after its texture or model files changed, or when it bakes by hand.",
+        args: &[ArgSpec {
+            name: "actorId",
+            ty: "id",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "discard-corridor-edit",
+        cmd: "discard_corridor_edit",
+        aliases: &["discard_corridor_edit"],
+        summary: "Drop an edit that couldn't be baked, back to the corridor in use.",
+        args: &[A],
+    },
+    CommandSpec {
+        name: "corridor-report",
+        cmd: "corridor_report",
+        aliases: &["corridor_report"],
+        summary: "What each corridor baked to (length, rings, triangles, revision), or why it couldn't and where.",
+        args: &[ArgSpec {
+            name: "actorId",
+            ty: "id",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "use-corridor-profile",
+        cmd: "use_corridor_profile",
+        aliases: &["use_corridor_profile"],
+        summary: "Give a corridor a stock cross-section, or make it follow a .blockprofile file.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "profile",
+                ty: "Road|Path|Rails|River|Pipe, or an asset path",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "save-corridor-profile",
+        cmd: "save_corridor_profile",
+        aliases: &["save_corridor_profile"],
+        summary: "Save a corridor's cross-section as a .blockprofile (default assets/profiles/<name>.blockprofile) and make it follow the file.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "apply-corridor-profile",
+        cmd: "apply_corridor_profile",
+        aliases: &["apply_corridor_profile"],
+        summary: "Write a corridor's cross-section into its file and rebuild every other corridor following it (their overrides stay).",
+        args: &[A],
+    },
+    CommandSpec {
+        name: "unlink-corridor-profile",
+        cmd: "unlink_corridor_profile",
+        aliases: &["unlink_corridor_profile"],
+        summary: "Keep a corridor's cross-section but stop it following its file.",
         args: &[A],
     },
     CommandSpec {

@@ -1,3 +1,4 @@
+use super::corridor;
 use super::{Backend, GROUPS, Inspector, Spec, Value, available, checked, json, merge, selected};
 use blockloom_core::{registry::default_component, scene::Mode};
 
@@ -138,4 +139,20 @@ fn component_commands_target_the_actor_and_undo_independently() {
     run("select_actor", json!({"actorId":other}));
     assert!(edit("add", Value::Null, Value::Null).is_err());
     backend.shutdown();
+}
+
+#[test]
+fn a_corridor_says_what_it_is_or_what_is_wrong_with_it() {
+    let mut value = json!(default_component("Corridor", Mode::ThreeD).unwrap())["corridor"].take();
+    assert_eq!(corridor::status(&value), ("Not baked yet.".into(), false));
+    value["baked"] = json!({"stats": {"length": 41.26, "triangles": 900}});
+    assert_eq!(
+        corridor::status(&value),
+        ("41.3 m, 900 triangles".into(), false)
+    );
+    value["baked"]["source"] = json!({});
+    assert!(corridor::status(&value).0.contains("wait"));
+    value["refused"] = json!({"trouble": {"message": "Too tight: widen it"}});
+    let (line, trouble) = corridor::status(&value);
+    assert!(trouble && line.ends_with("Too tight: widen it") && line.starts_with("The last good"));
 }

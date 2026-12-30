@@ -38,6 +38,7 @@ impl Problem {
         match self.source.as_str() {
             "project" => "Project",
             "plugins" => "Plugins",
+            "corridors" => "Corridors",
             "scripts" => "Script",
             "blocks" => "Block",
             "imports" => "Import",

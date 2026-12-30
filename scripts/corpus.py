@@ -39,6 +39,7 @@ ENTRIES = {
     "first-person": ("sample", ("first-person", "ThreeD")),
     "vr-starter": ("sample", ("vr-starter", "ThreeD")),
     "ui-puzzle": ("sample", ("ui-puzzle", "TwoD")),
+    "corridor-valley": ("sample", ("corridor-valley", "ThreeD")),
 }
 
 

@@ -8,6 +8,7 @@
 //! taken in order before the game's own input systems see them, so a press
 //! and its release inside one frame still make a click.
 
+pub(crate) mod corridor;
 pub mod reel;
 
 use crate::engine::{ActorId, Dimension, Engine, PhysicsPose, PrevPose};
@@ -106,6 +107,8 @@ enum Handle {
     Face(usize, bool),
     /// A volume's outer blend edge.
     Feather,
+    /// One of a corridor's grips.
+    Corridor(corridor::Part),
 }
 
 /// A volume grip being dragged: the line it slides along, how far along
@@ -140,6 +143,7 @@ struct Drag {
     size: f32,
     stretch: Vec3,
     grip: Option<Grip>,
+    shaping: Option<corridor::Shaping>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -276,6 +280,12 @@ impl Default for SceneEditor {
 }
 
 impl SceneEditor {
+    /// The corridor whose grip is held.
+    pub(crate) fn shaping(&self) -> Option<&str> {
+        let drag = self.drag.as_ref()?;
+        drag.shaping.as_ref().map(|_| drag.actor.as_str())
+    }
+
     /// Where parallax shows an actor, off its pose.
     fn shown(&self, id: &str) -> Vec3 {
         self.parallax.get(id).copied().unwrap_or(Vec3::ZERO)
@@ -434,6 +444,7 @@ pub fn interact(
     windows: Query<&Window, With<PrimaryWindow>>,
     target: Option<Res<crate::preview::PreviewTarget>>,
     terrains: Option<Res<crate::terrain::TerrainIndex>>,
+    corridors: Option<Res<crate::corridors::Corridors>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
     >,
@@ -496,6 +507,7 @@ pub fn interact(
                         &actors,
                         &posed,
                         terrains.as_deref(),
+                        corridors.as_deref(),
                     );
                 } else {
                     // The release is where the drag ends, not where the
@@ -769,6 +781,7 @@ fn press(
     actors: &Query<(&ActorId, &Visibility)>,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     terrains: Option<&crate::terrain::TerrainIndex>,
+    corridors: Option<&crate::corridors::Corridors>,
 ) {
     let alt = editor.held(&["AltLeft", "AltRight"]);
     let flat = matches!(lens, Lens::Flat { .. });
@@ -823,7 +836,7 @@ fn press(
         }
         0 => {
             if let Some(handle) = hovered(engine, editor, lens, at, px_scale, posed) {
-                start_drag(engine, editor, lens, handle, at, posed);
+                start_drag(engine, editor, lens, handle, at, px_scale, posed);
                 return;
             }
             let picked = pick(
@@ -833,6 +846,7 @@ fn press(
                 actors,
                 posed,
                 terrains,
+                corridors,
                 &editor.parallax,
                 &editor.screens,
             );
@@ -852,7 +866,7 @@ fn press(
             }
             // A press on an actor with the move tool out drags it straight away.
             if editor.view.tool == SceneTool::Move {
-                start_drag(engine, editor, lens, Handle::Body, at, posed);
+                start_drag(engine, editor, lens, Handle::Body, at, px_scale, posed);
             }
         }
         1 if flat => editor.nav = Some(Nav::Pan),
@@ -962,6 +976,18 @@ fn frame_selected(
         .and_then(|actor| actor.visual());
     match mode {
         Mode::ThreeD => {
+            let along = editor
+                .selected
+                .as_deref()
+                .and_then(|id| engine.actor(id))
+                .and_then(|actor| actor.components.corridor())
+                .and_then(|corridor| corridor::middle(&corridor.source.path, &transform));
+            if let Some((middle, radius)) = along {
+                let fly = &mut editor.fly;
+                fly.focus = radius.max(4.0) * 1.6;
+                fly.position = middle - fly.forward() * fly.focus;
+                return;
+            }
             let radius = visual
                 .map(|visual| (half_extents3(visual) * transform.scale.abs()).length())
                 .unwrap_or(transform.scale.max_element() * 0.5)
@@ -1006,6 +1032,7 @@ fn pick(
     actors: &Query<(&ActorId, &Visibility)>,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     terrains: Option<&crate::terrain::TerrainIndex>,
+    corridors: Option<&crate::corridors::Corridors>,
     parallax: &HashMap<String, Vec3>,
     screens: &HashMap<String, ScreenAt>,
 ) -> Option<String> {
@@ -1046,7 +1073,15 @@ fn pick(
             _ => match lens {
                 Lens::Flat { scale, .. } => hit_2d(visual, &pose, ray.origin.truncate(), *scale)
                     .map(|_| -pose.translation.z),
-                Lens::Deep { .. } => hit_3d(visual, &pose, ray),
+                // A corridor is picked where it runs, not where it starts.
+                Lens::Deep { .. } => match corridors.and_then(|c| c.standing(&id.0, &pose)) {
+                    Some(on) => {
+                        let [from, look] = [ray.origin, *ray.direction]
+                            .map(|v| v.to_array().map(f64::from).into());
+                        on.hit(from, look).map(|(far, _)| far as f32)
+                    }
+                    None => hit_3d(visual, &pose, ray),
+                },
             },
         };
         if let Some(distance) = hit
@@ -1218,8 +1253,12 @@ fn hovered(
     }
     // A grip is a small target that can sit on a gizmo arrow, so it wins.
     let grab = GRAB_PX * px_scale;
+    let shapes = corridor::grips(engine, editor, lens, px_scale, posed)
+        .into_iter()
+        .map(|(part, point)| (Handle::Corridor(part), point));
     volume_grips(engine, editor, lens, posed)
         .into_iter()
+        .chain(shapes)
         .filter_map(|(handle, point)| Some((lens.screen(point)?.distance(at), handle)))
         .filter(|(distance, _)| *distance <= grab)
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -1443,12 +1482,14 @@ fn set_volume(engine: &mut Engine, actor: &str, spec: VolumeSpec) {
 
 // ─── Dragging ──────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn start_drag(
-    engine: &Engine,
+    engine: &mut Engine,
     editor: &mut SceneEditor,
     lens: &Lens,
     handle: Handle,
     at: Vec2,
+    px_scale: f32,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
 ) {
     let Some(actor) = editor.selected.clone() else {
@@ -1482,7 +1523,16 @@ fn start_drag(
         size,
         stretch: Vec3::from(stretch),
         grip: None,
+        shaping: None,
     };
+    if let Handle::Corridor(part) = handle {
+        let ray = lens.ray(at);
+        drag.shaping = corridor::press(engine, &drag.actor, &start, lens, px_scale, part, ray);
+        if drag.shaping.is_some() {
+            editor.drag = Some(drag);
+        }
+        return;
+    }
     if let Some((spec, pose)) = selected_volume(engine, editor, posed)
         && let Some((origin, dir, start_len)) = grip_line(&spec, &pose, handle)
     {
@@ -1581,6 +1631,13 @@ fn update_drag(
         editor.drag = None;
         return;
     };
+    if let Some(shaping) = &drag.shaping {
+        if let Some(ray) = lens.ray(at) {
+            let grid = snapping.then_some(view.grid);
+            corridor::slide(engine, shaping, &drag.actor, &drag.start, lens, ray, grid);
+        }
+        return;
+    }
     let mut next = drag.start;
     if let Some(grip) = &drag.grip {
         let Some(ray) = lens.ray(at) else {
@@ -1786,9 +1843,15 @@ fn finish_drag(
     editor: &mut SceneEditor,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
 ) {
-    let Some(drag) = editor.drag.take() else {
+    let Some(mut drag) = editor.drag.take() else {
         return;
     };
+    if let Some(shaping) = drag.shaping.take() {
+        editor
+            .outbox
+            .extend(corridor::finish(engine, shaping, drag.actor));
+        return;
+    }
     if !drag.moved {
         return;
     }
@@ -1838,9 +1901,13 @@ fn cancel_drag(
     editor: &mut SceneEditor,
     posed: &mut Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
 ) {
-    let Some(drag) = editor.drag.take() else {
+    let Some(mut drag) = editor.drag.take() else {
         return;
     };
+    if let Some(shaping) = drag.shaping.take() {
+        corridor::cancel(engine, shaping, &drag.actor);
+        return;
+    }
     if let Some(grip) = drag.grip {
         set_volume(engine, &drag.actor, grip.start);
     }
@@ -1925,6 +1992,7 @@ pub fn draw(
     >,
     mut lines: Gizmos,
     mut handles: Gizmos<HandleGizmos>,
+    mut outline_of: Local<corridor::Outline>,
 ) {
     // A playing cutscene has the view to itself.
     if !editing(&engine, &editor) || (editor.following() && editor.reel_playing()) {
@@ -2057,6 +2125,17 @@ pub fn draw(
             handles.rect(isometry, Vec2::splat(radius * 2.0), color);
         }
     }
+
+    corridor::draw(
+        &mut lines,
+        &mut handles,
+        &engine,
+        &editor,
+        &mut outline_of,
+        &lens,
+        px_scale,
+        &posed,
+    );
 
     for shape in &editor.overlay_shapes {
         draw_overlay_shape(&mut lines, shape);

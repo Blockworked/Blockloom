@@ -11,6 +11,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Parallax", "Parallax"),
             ("EncounterZone", "Encounter zone"),
             ("Persist", "Persist across scenes"),
+            ("Corridor", "Corridor"),
         ],
     ),
     (
@@ -49,6 +50,8 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
 pub(super) fn available(tag: &str, three: bool) -> bool {
     match tag {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
+        // Baked by the desktop editor; a browser has nowhere to keep one.
+        "Corridor" => three && cfg!(not(target_arch = "wasm32")),
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" => three,
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
@@ -328,6 +331,7 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Water { water } => water.normalize(),
         Buoyancy { buoyancy } => buoyancy.normalize(),
         JobSpot { job_spot } => job_spot.normalize(),
+        Corridor { corridor } => corridor.normalize(),
         Passage { passage } => passage.normalize(),
         Grabbable { grabbable } => grabbable.normalize(),
         VrPlayer { vr_player } => vr_player.normalize(),

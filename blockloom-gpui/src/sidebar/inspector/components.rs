@@ -1,4 +1,5 @@
 //! Actor components without a dedicated editor use their native registry fields.
+mod corridor;
 pub(super) mod model;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
@@ -396,6 +397,7 @@ impl Panel {
                 "Conveyor" => "move walkway platform",
                 "Brain" => "ai enemy patrol",
                 "Passage" => "npc door doorway crowd queue bottleneck",
+                "Corridor" => "road path rail track river pipe tunnel bridge spline curve",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -629,6 +631,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "CharacterMotor" => "Give a character walking, running and jumping.",
         "PlayerCamera" => "Make the camera follow player movement smoothly.",
         "EncounterZone" => "Start encounters when players enter an area.",
+        "Corridor" => {
+            "Sweep a road, path, rail line, river or pipe along knots you can drag in the scene view. Give the actor a Corridor collider to make it solid."
+        }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Passage" => {
             "Mark a doorway or gap that characters walk through one at a time. Its X runs across the opening."
@@ -682,6 +687,7 @@ impl Panel {
                 "Water" | "Moisture" | "Buoyancy" => "droplets",
                 "Hazard" => "triangle-alert",
                 "JobSpot" => "user",
+                "Corridor" => "route",
                 _ => "box",
             };
             let toggle = inspector
@@ -725,6 +731,11 @@ impl Panel {
                 .flex_col()
                 .gap_1()
                 .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
+                .when(tag == "Corridor", |b| {
+                    let actor = self.scope["actorId"].as_str().unwrap_or_default();
+                    let corridor = &self.parts[tag]["corridor"];
+                    b.child(corridor::panel(kit, actor, corridor, cx))
+                })
                 .child(detail.form.clone());
             if tag == "EncounterZone" {
                 let actor_id = self.scope["actorId"]

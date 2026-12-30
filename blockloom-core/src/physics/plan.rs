@@ -458,6 +458,26 @@ fn plan_collider(
         let mesh_shape = MeshShape::from_cooked(&cooked, signed.to_array());
         let volume = mesh_shape.volume();
         (PlannedShape::Mesh(mesh_shape), volume)
+    } else if let ColliderShape::Corridor = shape {
+        let Some(corridor) = actor.components.corridor() else {
+            return fail("A Corridor collider needs the actor's Corridor component".into());
+        };
+        let cooked = match lookup.corridor(corridor) {
+            Ok(cooked) => cooked,
+            Err(why) => return fail(format!("\"{}\" can't be collided with: {why}", actor.name)),
+        };
+        let (signed, _, _) = own.to_scale_rotation_translation();
+        let sides = signed.abs();
+        if sides.max_element() - sides.min_element() > 1e-3 * sides.max_element() {
+            return fail(format!(
+                "\"{}\" is stretched, and a corridor can only be scaled evenly: give it one scale and set its width on the profile",
+                actor.name
+            ));
+        }
+        (
+            PlannedShape::Mesh(MeshShape::from_cooked(&cooked, signed.to_array())),
+            0.0,
+        )
     } else if planar {
         let Some(solid) = geometry::solid2(&shape, [scale.x, scale.y]) else {
             return fail(format!("{} has no 2D form", shape.label()));

@@ -52,6 +52,7 @@ use std::sync::atomic::Ordering;
 
 mod adapter_check;
 pub(crate) mod coedit;
+pub(crate) mod corridors;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
 pub(crate) mod materials;
@@ -90,6 +91,7 @@ fn commit(s: &mut AppState) {
     prefabs::mark_overrides(s);
     materials::mark_overrides(s);
     environments::mark_overrides(s);
+    corridors::settle(s, blockloom_core::corridor::Look::Source);
     if let Some(open) = &mut s.open {
         open.tracker.commit(&open.project);
     }
@@ -601,7 +603,7 @@ pub(crate) fn open_project(
                         + environments::sync_scenes(&mut open.project, &dir, None)
                 })
                 .unwrap_or(0);
-            if changed > 0 {
+            if corridors::refresh(&mut s) || changed > 0 {
                 auto_save(&mut s);
             }
         }
@@ -615,6 +617,7 @@ pub(crate) fn open_project(
             if let Err(e) = blockloom_core::terrain::store::prune(&dir, &keep) {
                 tracing::warn!("Couldn't tidy the terrain store: {e}");
             }
+            corridors::tidy(project, &dir);
         }
     }
     emit(app, &mut s);
@@ -656,7 +659,7 @@ pub(crate) fn create_project(
     let dir = project::create_project(&project, &parent)?;
     if let Some(sample) = sample.as_deref().map(str::trim) {
         for (relative, bytes) in blockloom_core::physics::sample::files(sample) {
-            let file = dir.join(relative);
+            let file = dir.join(&relative);
             if let Some(folder) = file.parent() {
                 std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
             }
@@ -673,6 +676,9 @@ pub(crate) fn create_project(
     s.workbench_rehearsal = None;
     s.workbench_status = None;
     s.open = Some(OpenProject::new(project, dir, revision, owns_lock, false));
+    if corridors::refresh(&mut s) {
+        auto_save(&mut s);
+    }
     s.library = library::list();
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
         sync_ide(&dir);
@@ -1319,6 +1325,9 @@ pub(crate) fn reload_project(
         open.dirty.store(false, Ordering::SeqCst);
     }
     loaded_from_disk(&mut s);
+    if corridors::refresh(&mut s) {
+        auto_save(&mut s);
+    }
     sync_runtime(&mut s);
     emit(app, &mut s);
     Ok(ReloadReport {
@@ -2601,6 +2610,31 @@ pub(crate) fn place_from_view(
     sync_runtime(s);
 }
 
+/// A path in `folder` for a new file named after `name` that nothing has yet.
+fn new_asset_path(dir: &Path, folder: &str, name: &str, extension: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = match stem.trim() {
+        "" => "Untitled",
+        stem => stem,
+    };
+    (1..)
+        .map(|n| match n {
+            1 => format!("{folder}/{stem}.{extension}"),
+            n => format!("{folder}/{stem} {n}.{extension}"),
+        })
+        .find(|path| !dir.join(path).exists())
+        .expect("an unused name always exists")
+}
+
 /// Adds an actor with a default look for `shape` - see [`default_visual`].
 pub(crate) fn add_actor(
     state: &SharedState,
@@ -3272,6 +3306,9 @@ pub(crate) fn run_project(
 ) -> Result<(), String> {
     plugins::refresh_imports(state, app);
     let mut s = lock(state)?;
+    if corridors::refresh(&mut s) {
+        auto_save(&mut s);
+    }
     let Some(project) = s.project().cloned() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
@@ -4530,6 +4567,14 @@ pub(crate) fn run_build_game(
             let mut extras = plugins::run_build_hooks(state, app, &dir, &project, target)?;
             blockloom_core::build_control::step("Cooking collision")?;
             extras.extend(physics::collision_extras(&project, Path::new(&dir))?);
+            extras.extend(
+                corridors::build_files(&project, Path::new(&dir))?
+                    .into_iter()
+                    .map(|to| build::ExtraFile {
+                        from: Path::new(&dir).join(&to),
+                        to,
+                    }),
+            );
             extras
         },
     };
@@ -6427,6 +6472,13 @@ fn runtime_stale(s: &mut AppState) {
     if let Some(open) = &mut s.open {
         open.tracker.runtime_stale();
     }
+}
+
+/// Puts the world back to the document, after it showed something the
+/// document didn't take.
+pub(crate) fn resync_runtime(s: &mut AppState) {
+    runtime_stale(s);
+    sync_runtime(s);
 }
 
 /// What the scene view should outline: an actor, or a screen.
