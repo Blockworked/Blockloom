@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+import zlib
 
 spec = importlib.util.spec_from_file_location("loom_engine", Path(__file__).with_name("loom-engine.py"))
 loom = importlib.util.module_from_spec(spec)
@@ -24,6 +25,8 @@ class Bucket:
 
     def __init__(self):
         self.objects = {}
+        self.writes = []
+        self.fail_on = None
 
     def get_object(self, *, Bucket, Key):
         if Key not in self.objects:
@@ -31,12 +34,16 @@ class Bucket:
         return {"Body": io.BytesIO(self.objects[Key])}
 
     def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch=None):
+        if Key == self.fail_on:
+            raise RuntimeError(f"interrupted write to {Key}")
         if Bucket == loom.BUCKET and Key == "engines/current.json" and IfNoneMatch is None:
             self.objects[Key] = Body
+            self.writes.append(Key)
             return
         if Bucket != loom.BUCKET or IfNoneMatch != "*" or Key in self.objects:
             raise AssertionError("unsafe write")
         self.objects[Key] = Body
+        self.writes.append(Key)
 
 
 class EngineTests(unittest.TestCase):
@@ -69,6 +76,137 @@ class EngineTests(unittest.TestCase):
         for data in [self.raw[:-1], self.raw + b"game", self.raw.replace(b"player.js", b"assets.js")]:
             with self.assertRaises(ValueError):
                 loom.player_entries(gzip.compress(data))
+
+    def test_malformed_and_truncated_engine_packs_are_rejected(self):
+        expected = {"player.js": b"glue", "player-worker.js": b"worker", "player.wasm": b"\0asm"}
+        self.assertEqual(loom.player_entries(self.data), expected)
+
+        def archive(entries):
+            return b"".join(len(field).to_bytes(4, "little") + field for field in entries)
+
+        fields = [b"player.js", b"glue", b"player-worker.js", b"worker", b"player.wasm", b"\0asm"]
+        malformed = {
+            "empty": b"",
+            "truncated value": self.raw[:-1],
+            "truncated header": self.raw[:3],
+            "wrong entry": self.raw.replace(b"player.js", b"assets.js"),
+            "zero length": b"\0\0\0\0" + self.raw,
+            "oversized length": (512 * 1024**2).to_bytes(4, "little") + self.raw,
+            "missing entry": archive(fields[:4]),
+            "trailing data": self.raw + b"game",
+            "bad wasm magic": self.raw.replace(b"\0asm", b"XXXX"),
+        }
+        for label, contents in malformed.items():
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    loom.player_entries(gzip.compress(contents))
+
+        corrupt = bytearray(self.data)
+        corrupt[len(corrupt) // 2] ^= 0xFF
+        for label, compressed in {
+            "truncated gzip": self.data[:-4],
+            "half gzip": self.data[:len(self.data) // 2],
+            "not gzip": b"not a gzip archive",
+            "corrupt deflate": bytes(corrupt),
+        }.items():
+            with self.subTest(label=label):
+                with self.assertRaises((ValueError, EOFError, OSError, zlib.error)):
+                    loom.player_entries(compressed)
+
+    def test_mismatched_hashes_are_rejected(self):
+        original = loom.pair(self.root)
+        wrong = "player-" + "0" * 64 + ".pack"
+        wrong_pack = self.pack.with_name(wrong)
+        wrong_frame = wrong_pack.with_name(wrong + ".html")
+        self.pack.rename(wrong_pack)
+        self.frame.rename(wrong_frame)
+        with self.assertRaisesRegex(ValueError, "digest"):
+            loom.pair(self.root)
+        wrong_pack.rename(self.pack)
+        wrong_frame.rename(self.frame)
+        self.assertEqual(loom.pair(self.root), original)
+
+        nonce = b"7" * 32
+        frame = io.BytesIO(self.html.replace(loom.NONCE, nonce))
+        frame.headers = {"Content-Security-Policy":
+                         f"script-src 'nonce-{nonce.decode()}'; sandbox allow-scripts allow-pointer-lock"}
+        for index, served in enumerate((self.data[:-1], self.data + b"extra", b"different player")):
+            with self.subTest(served=index):
+                with patch.object(loom, "urlopen", side_effect=[io.BytesIO(served)]):
+                    with self.assertRaisesRegex(ValueError, "Served player mismatch"):
+                        loom.verify(self.name, self.data, self.html)
+        with patch.object(loom, "urlopen", side_effect=[io.BytesIO(self.data), frame]):
+            loom.verify(self.name, self.data, self.html)
+
+    def test_interrupted_publication_is_retryable(self):
+        client = Bucket()
+        pack_key = "engines/" + self.name
+        frame_key = pack_key + ".html"
+        pair = loom.pair(self.root)
+
+        client.fail_on = pack_key
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            loom.register(client, *pair)
+        self.assertEqual(client.objects, {})
+        self.assertEqual(client.writes, [])
+
+        client.fail_on = frame_key
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            loom.register(client, *pair)
+        self.assertEqual(client.objects, {pack_key: self.data})
+        self.assertEqual(client.writes, [pack_key])
+
+        client.fail_on = None
+        client.writes.clear()
+        loom.register(client, *pair)
+        self.assertEqual(client.objects, {pack_key: self.data, frame_key: self.html})
+        self.assertEqual(client.writes, [frame_key])
+
+        client.objects = {pack_key: b"different"}
+        client.writes.clear()
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            loom.register(client, *pair)
+        self.assertEqual(client.objects, {pack_key: b"different"})
+        self.assertEqual(client.writes, [])
+
+        client.objects = {frame_key: b"different"}
+        client.writes.clear()
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            loom.register(client, *pair)
+        self.assertEqual(client.objects, {frame_key: b"different"})
+        self.assertEqual(client.writes, [])
+
+        current = "engines/current.json"
+        client = Bucket()
+        client.objects[current] = b"old"
+        client.fail_on = frame_key
+        with patch.object(loom, "verify") as verify:
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                loom.register_examples(client, *pair)
+            verify.assert_not_called()
+        self.assertEqual(client.objects, {current: b"old", pack_key: self.data})
+
+        client.fail_on = None
+        with patch.object(loom, "verify", side_effect=ValueError("invalid launcher")):
+            with self.assertRaisesRegex(ValueError, "invalid launcher"):
+                loom.register_examples(client, *pair)
+        self.assertEqual(client.objects, {current: b"old", pack_key: self.data, frame_key: self.html})
+
+        expected = {"file": self.name, "bytes": len(self.data)}
+        response = io.BytesIO(json.dumps(expected).encode())
+        client.fail_on = current
+        with patch.object(loom, "verify"), \
+                patch.object(loom, "urlopen", return_value=response) as urlopen:
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                loom.register_examples(client, *pair)
+            urlopen.assert_not_called()
+        self.assertEqual(client.objects[current], b"old")
+
+        client.fail_on = None
+        with patch.object(loom, "verify"), \
+                patch.object(loom, "urlopen", return_value=io.BytesIO(json.dumps(expected).encode())):
+            loom.register_examples(client, *pair)
+        self.assertEqual(json.loads(client.objects[current]), expected)
 
     def test_all_editors_must_ship_the_same_player_and_web_target(self):
         releases = [{"target": t, "asset": t + ".zip"} for t in ("linux", "windows", "macos")]
