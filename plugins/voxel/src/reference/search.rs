@@ -733,11 +733,11 @@ impl<'a> Search<'a> {
     /// recipe stood before runs too, so a fit that only suited its own
     /// seeds doesn't replace it.
     pub fn pick(&self, fits: &mut Vec<Fit>) {
-        for n in 0..self.recipes.len() {
+        for (n, recipe) in self.recipes.iter().enumerate() {
             let Some(fit) = fits.iter().find(|f| f.recipe == n) else {
                 continue;
             };
-            let at = self.recipes[n].start();
+            let at = recipe.start();
             let span = fit.span.iter().zip(&at);
             fits.push(Fit {
                 recipe: n,

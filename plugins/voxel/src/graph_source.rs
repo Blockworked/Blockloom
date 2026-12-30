@@ -563,11 +563,6 @@ pub fn outline(source: &Source) -> Value {
 }
 
 #[cfg(test)]
-mod growing {
-    use super::*;
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
