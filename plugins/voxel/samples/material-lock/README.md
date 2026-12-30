@@ -47,10 +47,12 @@ python3 -B plugins/voxel/samples/material-lock/check.py "$project" \
 ```
 
 The test sweeps Walker into the closed gate, opens the valve and checks
-both cells and the collider receipt. It tries to load the beam while the
-bank is cold, during the phase change and once hot. It casts a short ray
-at the tip before and after loading, checks cooling, then sweeps Walker
-through the opening.
+both cells and the collider receipt. It tries to load the beam before the
+channel opens, while the bank is cold and during the phase change. It
+casts a short ray at the tip before and after loading, checks cooling,
+the source store and water totals, reapplies the cut receipt and repeats
+the load to check neither duplicates effects, then sweeps Walker through
+the opening.
 
 ### Check editor Play
 
@@ -127,10 +129,12 @@ cmp "$yard/loads/cold.world" "$yard/upgrade/cold.world"
 python3 -B scripts/summarize-materials.py transfers "$yard/upgrade"
 ```
 
-`check.py` also checks 17 broken versions in temporary folders. It syncs
+`check.py` also checks 20 broken versions in temporary folders. It syncs
 each copy offline. Every change must fail at its own milestone. A missing
-inlet must fail admission. A switched-off pump, too little ballast or an
-extra support must keep the beam level.
+inlet must fail admission. A pump enabled before the gate opens, a pump
+connected to the left vessel and extra starting water must fail stock or
+gate checks. A switched-off pump, too little ballast or an extra support
+must keep the beam level.
 
 Edit Walker's blocks and the Living world settings to change the puzzle.
 The two main links move up to 120 water tokens each per 50 ms interval.
