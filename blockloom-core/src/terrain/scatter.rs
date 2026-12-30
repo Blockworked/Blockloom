@@ -151,6 +151,12 @@ pub struct ScatterLayer {
     /// A density map in the terrain store; empty grows everywhere the
     /// rules allow.
     pub density_map: String,
+    /// Places in the terrain store that something gave this layer, such as a
+    /// World generator. It stands there, thinned by the density map, and
+    /// scatters nothing of its own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(skip)]
+    pub placed: String,
     pub seed: u32,
 }
 
@@ -181,6 +187,7 @@ impl Default for ScatterLayer {
             billboard_distance: 160.0,
             cull_distance: 450.0,
             density_map: String::new(),
+            placed: String::new(),
             seed: 1,
         }
     }
@@ -216,6 +223,7 @@ impl ScatterLayer {
         self.billboard_distance =
             finite(self.billboard_distance, 160.0).clamp(self.lod1_distance, self.cull_distance);
         self.density_map = self.density_map.trim().to_string();
+        self.placed = self.placed.trim().to_string();
     }
 }
 
@@ -430,6 +438,62 @@ pub struct Instance {
     pub scale: f32,
     /// Multiplied over the layer's color.
     pub tint: f32,
+}
+
+/// Every instance of a scatter layer that was given its places, up to
+/// `limit`. They stand on the ground as it is now, wherever it is not cut
+/// away, painted out or under another actor.
+pub fn placed_instances(
+    ground: &Ground,
+    layer: &ScatterLayer,
+    spots: &[super::store::Spot],
+    density_map: Option<&[u8]>,
+    avoid: &[Avoid],
+    limit: usize,
+) -> Vec<Instance> {
+    let mut out = Vec::new();
+    for spot in spots {
+        let [x, z] = spot.at;
+        // Rolled from where it stands, so painting one out moves no other.
+        let roll = |salt| {
+            unit(hash(
+                x.to_bits() ^ layer.seed,
+                z.to_bits().rotate_left(16),
+                salt,
+            ))
+        };
+        if !ground.shape.contains(x, z) || ground.hole(x, z) {
+            continue;
+        }
+        if density_map.is_some() && roll(1) >= Ground::density(density_map, ground.nearest(x, z)) {
+            continue;
+        }
+        let Some(y) = ground.field.height_at(ground.shape, x, z) else {
+            continue;
+        };
+        if avoid.iter().any(|a| {
+            let (dx, dz) = (x - a.center[0], z - a.center[1]);
+            let keep = a.radius + layer.radius * spot.scale;
+            dx * dx + dz * dz < keep * keep
+        }) {
+            continue;
+        }
+        let normal = glam::Vec3::from(ground.field.normal_at(ground.shape, x, z));
+        let up = glam::Vec3::Y.lerp(normal, layer.align).normalize();
+        let yaw = glam::Quat::from_rotation_y(spot.turn * std::f32::consts::TAU);
+        let size = layer.scale[0] + (layer.scale[1] - layer.scale[0]) * roll(2);
+        let scale = spot.scale * size;
+        out.push(Instance {
+            position: [x, y - layer.sink * scale, z],
+            rotation: (glam::Quat::from_rotation_arc(glam::Vec3::Y, up) * yaw).to_array(),
+            scale,
+            tint: 1.0 + (roll(3) * 2.0 - 1.0) * layer.tint,
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 /// Every instance of a scatter layer, up to `limit`.

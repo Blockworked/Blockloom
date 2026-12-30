@@ -67,6 +67,19 @@ pub enum Cut {
     Water(Matter),
 }
 
+/// A river from where it starts to where it ends or joins a bigger one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stream {
+    /// Where its bed lies, downstream in order.
+    pub bed: Vec<[f64; 3]>,
+    /// Half the width of its bed at each.
+    pub half: Vec<f64>,
+    /// How far its water stands over the bed, and what it is.
+    pub water: Option<(f64, Matter)>,
+    /// How far out its banks go for each one up.
+    pub bank: f64,
+}
+
 type Key = (usize, i32, i32);
 
 #[derive(Debug, Default)]
@@ -339,6 +352,65 @@ impl Graph {
         near
     }
 
+    /// Every river with a part between `lo` and `hi`, each whole.
+    pub fn streams(&self, lo: [f64; 2], hi: [f64; 2]) -> Vec<Stream> {
+        let mut out = Vec::new();
+        for (n, r) in self.rivers.rules.iter().enumerate() {
+            let cell = |v: f64| (v.floor() as i32).div_euclid(r.spacing);
+            let (from, to) = (lo.map(|v| cell(v) - 1), hi.map(|v| cell(v) + 1));
+            // The one that brings a node most water runs on through it.
+            let main = |c: [i32; 2]| {
+                let mut best: Option<([i32; 2], u32)> = None;
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let o = [c[0] + dx, c[1] + dz];
+                        if o == c || self.river_drain(n, o) != Some(c) {
+                            continue;
+                        }
+                        let flow = self.river_flow(n, o);
+                        if best.is_none_or(|(_, f)| flow > f) {
+                            best = Some((o, flow));
+                        }
+                    }
+                }
+                best.map(|(o, _)| o)
+            };
+            let inside = |c: [i32; 2]| (0..2).all(|a| (from[a]..=to[a]).contains(&c[a]));
+            for z in from[1]..=to[1] {
+                for x in from[0]..=to[0] {
+                    let start = [x, z];
+                    // Not its first node in view: another one goes through it.
+                    if self.river_drain(n, start).is_none() || main(start).is_some_and(inside) {
+                        continue;
+                    }
+                    let mut stream = Stream {
+                        bed: Vec::new(),
+                        half: Vec::new(),
+                        water: r.water,
+                        bank: r.bank,
+                    };
+                    let mut at = start;
+                    while let Some(next) = self.river_drain(n, at) {
+                        for s in self.river_stretches(n, at).iter() {
+                            if stream.bed.is_empty() {
+                                stream.bed.push(s.a);
+                                stream.half.push(s.half.0);
+                            }
+                            stream.bed.push(s.b);
+                            stream.half.push(s.half.1);
+                        }
+                        if main(next) != Some(at) || !inside(next) {
+                            break;
+                        }
+                        at = next;
+                    }
+                    out.push(stream);
+                }
+            }
+        }
+        out
+    }
+
     /// What rivers do to cell `p`, solid before them.
     pub(super) fn river_cut(&self, near: &[Stretch], p: [f64; 3]) -> Cut {
         if near.is_empty() {
@@ -417,6 +489,37 @@ mod tests {
         }
         assert!(seas > hollows, "{seas} reach the sea, {hollows} a hollow");
         assert!(widest >= 8, "{widest} nodes gather at a mouth");
+    }
+
+    #[test]
+    fn streams_run_down_whole_and_share_no_stretch() {
+        let g = graph();
+        let streams = g.streams([-300.0, -200.0], [200.0, 200.0]);
+        assert!(streams.len() > 4, "{}", streams.len());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut wet = 0;
+        for s in &streams {
+            assert_eq!(s.bed.len(), s.half.len());
+            assert!(s.bed.windows(2).all(|w| w[1][1] < w[0][1]), "it runs down");
+            assert!(s.half.iter().all(|h| (1.0..=4.0).contains(h)));
+            for w in s.bed.windows(2) {
+                let key = [w[0][0], w[0][2], w[1][0], w[1][2]].map(f64::to_bits);
+                assert!(seen.insert(key), "two streams share a stretch");
+                // Its water is there wherever the land reaches up to it.
+                let mid = [0, 2].map(|a| (w[0][a] + w[1][a]) / 2.0);
+                let read = super::super::field::Reading {
+                    within: [-64, 128],
+                    caves: false,
+                    hollows: false,
+                };
+                let spot = g.land_at(mid[0], mid[1], &read).unwrap();
+                let bed = (w[0][1] + w[1][1]) / 2.0;
+                assert!(spot.over != 0 || spot.height < bed, "{mid:?}");
+                wet += usize::from(spot.over != 0);
+            }
+        }
+        assert!(streams.iter().any(|s| s.bed.len() > 6), "one gathers others");
+        assert!(wet * 2 > seen.len(), "{wet} of {}", seen.len());
     }
 
     /// The highest whole cell under the river bed at `p`, and the land height.

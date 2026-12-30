@@ -6,7 +6,7 @@
 //! document the editor will send back, so that reload draws at once.
 
 use super::material::TerrainMaterial;
-use super::{Built, Geometry, TerrainCache, TerrainChunk, Terrained, paint_from, raycast};
+use super::{Built, Geometry, Maps, TerrainCache, TerrainChunk, Terrained, paint_from, raycast};
 use crate::culling::LodGroup;
 use crate::edit::{SceneEditor, editing};
 use crate::engine::Engine;
@@ -332,13 +332,12 @@ fn predict(
     } else {
         built.geometry.clone()
     };
-    let predicted = paint_from(
-        &spec,
-        geometry,
-        grids.splat,
-        grids.grass,
-        grids.scatter,
-        &built.avoid,
-    );
+    let maps = Maps {
+        splat: grids.splat,
+        grass: grids.grass,
+        scatter: grids.scatter,
+        spots: built.spots.clone(),
+    };
+    let predicted = paint_from(&spec, geometry, maps, &built.avoid);
     Some((spec, predicted))
 }

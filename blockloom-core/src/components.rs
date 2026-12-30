@@ -73,6 +73,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Probe",
     "Terrain",
     "Corridor",
+    "Worldgen",
     "Sprite",
     "Fracture",
     "Water",
@@ -525,6 +526,11 @@ pub enum ActorComponent {
     Corridor {
         corridor: Box<crate::corridor::Corridor>,
     },
+    /// Grows a `.blockgen` graph into the scene: the actor's own Terrain, and
+    /// the plants, buildings, water and ways on it.
+    Worldgen {
+        worldgen: Box<crate::worldgen::Worldgen>,
+    },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -613,6 +619,7 @@ impl ActorComponent {
             ActorComponent::Probe { .. } => "Probe",
             ActorComponent::Terrain { .. } => "Terrain",
             ActorComponent::Corridor { .. } => "Corridor",
+            ActorComponent::Worldgen { .. } => "Worldgen",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1181,6 +1188,14 @@ impl Components {
     pub fn corridor_mut(&mut self) -> Option<&mut crate::corridor::Corridor> {
         match self.get_mut("Corridor") {
             Some(ActorComponent::Corridor { corridor }) => Some(corridor),
+            _ => None,
+        }
+    }
+
+    /// What grows this actor's land, if something does.
+    pub fn worldgen(&self) -> Option<&crate::worldgen::Worldgen> {
+        match first!(self, Worldgen) {
+            Some(ActorComponent::Worldgen { worldgen }) => Some(worldgen),
             _ => None,
         }
     }

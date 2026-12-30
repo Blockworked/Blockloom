@@ -2918,6 +2918,7 @@ dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
+ "blockloom-worldgen",
  "blockstitch-core",
  "crc32fast",
  "dirs 7.0.0",

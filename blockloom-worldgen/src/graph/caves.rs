@@ -181,6 +181,10 @@ impl Caves {
         &self.networks[n]
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.pieces.is_empty() && self.networks.is_empty()
+    }
+
     /// The pieces that can touch column `x`, `z`.
     pub fn near(&self, x: f64, z: f64) -> Vec<Piece> {
         let hits =

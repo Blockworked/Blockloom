@@ -129,6 +129,8 @@ pub struct Site {
     pub lo: [i64; 3],
     pub hi: [i64; 3],
     pub bed: Option<f64>,
+    /// It stands on whatever ground is there, one above its anchor's floor.
+    pub grounded: bool,
 }
 
 #[derive(Debug, Default)]
@@ -562,6 +564,7 @@ impl Graph {
             lo,
             hi,
             bed: rule.bed,
+            grounded: matches!(rule.height, Height::Floor(..)),
         }
     }
 

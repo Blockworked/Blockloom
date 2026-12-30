@@ -772,6 +772,11 @@ impl Scene {
             {
                 corridor.normalize();
             }
+            if let Some(ActorComponent::Worldgen { worldgen }) =
+                actor.components.get_mut("Worldgen")
+            {
+                worldgen.normalize();
+            }
             if let Some(ActorComponent::Animation { animation }) =
                 actor.components.get_mut("Animation")
             {

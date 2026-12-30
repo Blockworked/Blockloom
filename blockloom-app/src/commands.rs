@@ -621,7 +621,7 @@ pub(crate) fn open_project(
             && !attached
             && let Some(project) = s.project()
         {
-            let keep = blockloom_core::terrain::store::project_names(project);
+            let keep = blockloom_core::terrain::store::kept_names(project);
             if let Err(e) = blockloom_core::terrain::store::prune(&dir, &keep) {
                 tracing::warn!("Couldn't tidy the terrain store: {e}");
             }

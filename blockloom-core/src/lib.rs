@@ -145,6 +145,7 @@ pub mod web_build;
 pub mod wind;
 pub mod wire;
 pub mod workbench;
+pub mod worldgen;
 
 /// Registers Blockloom's own reporter blocks with blockstitch, so a saved
 /// project using them evaluates. Every entry point calls it; twice is fine.

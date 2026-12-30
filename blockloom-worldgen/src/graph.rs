@@ -42,6 +42,7 @@ use positions::{Cell, Cells, Q};
 use prefab::Prefabs;
 use rivers::{Cut, Rivers, Stretch};
 use structures::Structures;
+pub use rivers::Stream;
 pub use structures::{Built, Chest, Plan as Placement, Site};
 
 pub mod parameters;
@@ -332,6 +333,11 @@ impl Graph {
     /// Each export's imports and the nodes they copy in, by name.
     pub fn fanout(&self) -> &BTreeMap<String, Fanout> {
         &self.fanout
+    }
+
+    /// Whether any cave runs through it.
+    pub fn has_caves(&self) -> bool {
+        !self.caves.is_empty()
     }
 
     /// The ways it lays over its finished land, which cube worlds don't have.

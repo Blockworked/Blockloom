@@ -1,0 +1,467 @@
+//! What a growth puts in the scene beside the ground: buildings from
+//! prefabs, water, rivers and ways, each hung off the generator's actor.
+//!
+//! Every one has a key that the same seed always gives it, and its actors'
+//! ids come from that key, so two growths of a seed are the same scene down
+//! to the last id. One that was moved, changed or deleted since it was made
+//! is yours from then on.
+
+use super::ground::Line;
+use super::{Made, Place, Space, Worldgen};
+use crate::components::ActorComponent;
+use crate::corridor::{Corridor, Preset, ground as bedding, shelf, source_key};
+use crate::physics::cook::{content_key, load::load_mesh};
+use crate::physics::ids::{ColliderId, ComponentId, ConstraintId};
+use crate::physics::spec::{ColliderShape, ColliderSpec};
+use crate::prefab::{self, Member};
+use crate::project::Actor;
+use crate::resources::{ResourceIndex, ResourceRef};
+use crate::scene::{Placement, Visual};
+use crate::water::{WaterKind, WaterSpec};
+use blockloom_worldgen::graph::Site;
+use blockloom_worldgen::graph::prefab::{Prefab, Prefabs, paths};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+/// A box in metres, lowest corner first.
+type Bounds = [glam::Vec3; 2];
+
+fn over(bounds: &mut Option<Bounds>, p: glam::Vec3) {
+    let b = bounds.get_or_insert([p; 2]);
+    *b = [b[0].min(p), b[1].max(p)];
+}
+
+/// The box a prefab stands in, in its root's own space.
+pub fn footprint(dir: Option<&Path>, members: &[Member]) -> Option<Bounds> {
+    let root = Space::of(&members.first()?.actor.placement());
+    let mut out = None;
+    for member in members {
+        let Some(mut own) = member.actor.visual().and_then(|v| extent(dir, v)) else {
+            continue;
+        };
+        let at = member.actor.placement();
+        let stretch = glam::Vec3::from(at.stretch);
+        own = own.map(|p| p * stretch);
+        let space = Space::of(&at);
+        for k in 0..8 {
+            let pick = |bit: usize, a: usize| own[(k >> bit) & 1][a];
+            let corner = glam::Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2));
+            let world = space.at + space.turn * (corner * space.scale);
+            let mut local = root.inward(world.to_array());
+            if member.id.is_empty() {
+                // The root's own size counts whatever it is placed at.
+                local = corner;
+            }
+            over(
+                &mut out,
+                local
+                    * if member.id.is_empty() {
+                        root.scale
+                    } else {
+                        1.0
+                    },
+            );
+        }
+    }
+    out
+}
+
+/// How far a look reaches around its actor.
+fn extent(dir: Option<&Path>, visual: &Visual) -> Option<Bounds> {
+    let half = |x: f32, y: f32, z: f32| {
+        let h = glam::Vec3::new(x, y, z);
+        Some([-h, h])
+    };
+    match visual {
+        Visual::Cuboid {
+            size: [x, y, z], ..
+        } => half(x / 2.0, y / 2.0, z / 2.0),
+        Visual::Sphere { radius, .. } => half(*radius, *radius, *radius),
+        Visual::Capsule { radius, height, .. } => half(*radius, height / 2.0 + radius, *radius),
+        Visual::Plane { size: [x, z], .. } => half(x / 2.0, 0.0, z / 2.0),
+        Visual::Rect { size: [x, y], .. } | Visual::Image { size: [x, y], .. } => {
+            half(x / 2.0, y / 2.0, 0.0)
+        }
+        Visual::Circle { radius, .. } => half(*radius, *radius, 0.0),
+        Visual::Model { path, scale, .. } => {
+            let read = || {
+                let full = crate::assets::resolve(dir?, path)?;
+                let bytes = crate::vfs::read(&full).ok()?;
+                let mesh = load_mesh(path, &bytes, &|_| None).ok()?;
+                let mut out = None;
+                for p in &mesh.positions {
+                    over(&mut out, glam::Vec3::from(*p) * glam::Vec3::from(*scale));
+                }
+                out
+            };
+            read().or_else(|| half(scale[0] / 2.0, scale[1] / 2.0, scale[2] / 2.0))
+        }
+        Visual::Tilemap { tilemap } => {
+            let [x, y] = tilemap.size();
+            half(x / 2.0, y / 2.0, 0.0)
+        }
+    }
+}
+
+/// The prefabs a graph names, as the room each takes.
+pub(super) fn prefabs(dir: Option<&Path>, text: &str, metres: f32) -> Result<Prefabs, String> {
+    let mut out = Prefabs::new();
+    for path in paths(text) {
+        let dir = dir.ok_or("Save the project first: a prefab is a file in it")?;
+        if !prefab::is_prefab(&path) {
+            return Err(format!(
+                "{path} is made of cubes: name a .blockprefab for a world without them"
+            ));
+        }
+        let members = prefab::read_members(dir, &path)?;
+        let [lo, hi] = footprint(Some(dir), &members)
+            .ok_or_else(|| format!("{path} has nothing to see, so nowhere to stand"))?;
+        // Whole graph steps around its anchor, each a step wide.
+        let near = |v: f32| (v / metres + 0.499).round() as i32;
+        let bytes = serde_json::to_vec(&members.iter().map(|m| &m.actor).collect::<Vec<_>>())
+            .map_err(|e| e.to_string())?;
+        let solid = Prefab::solid(
+            [near(lo.x).min(0), near(lo.y).min(0), near(lo.z).min(0)],
+            [hi.x, hi.y, hi.z].map(|v| ((v / metres - 0.499).round() as i32).max(0)),
+            &bytes,
+        );
+        let solid = solid.map_err(|e| format!("{path}: {e}"))?;
+        out.insert(path, std::sync::Arc::new(solid));
+    }
+    Ok(out)
+}
+
+/// Every corridor hung off the generator's actor by hand, over its land.
+pub(super) fn authored(place: &Place, owner: &Actor) -> Result<Vec<Line>, String> {
+    let mine: HashSet<&str> = owner
+        .components
+        .worldgen()
+        .and_then(|w| w.grown.as_deref())
+        .into_iter()
+        .flat_map(|g| &g.made)
+        .filter(|m| !m.yours)
+        .flat_map(|m| m.actors.iter().map(String::as_str))
+        .collect();
+    let space = Space::of(&owner.placement());
+    let mut out = Vec::new();
+    for actor in place.actors {
+        let Some(corridor) = actor.components.corridor() else {
+            continue;
+        };
+        if actor.parent() != Some(owner.id.as_str()) || mine.contains(actor.id.as_str()) {
+            continue;
+        }
+        let at = actor.placement();
+        let own = Space::of(&at);
+        let turn = space.turn.inverse() * own.turn;
+        let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
+        let at = Placement {
+            position: space.inward(at.position).to_array(),
+            rotation: [x, y, z].map(f32::to_degrees),
+            scale: at.scale / space.scale.max(1e-6),
+            ..Placement::default()
+        };
+        let profile = &corridor.source.profile;
+        let preset = Preset::ALL.into_iter().find(|p| p.profile() == *profile);
+        let beds = preset.map_or_else(
+            || {
+                vec![bedding::Bed {
+                    rule: crate::corridor::kernel::FootprintRule {
+                        half: None,
+                        fade: 6.0,
+                        height: -0.15,
+                    },
+                    fill: 2.5,
+                }]
+            },
+            bedding::beds,
+        );
+        let named = (actor.id.clone(), actor.name.clone());
+        out.push(Line::new(named, corridor.source.clone(), at, &beds)?);
+    }
+    Ok(out)
+}
+
+/// One thing to have in the scene.
+struct Wanted {
+    key: String,
+    actors: Vec<Actor>,
+}
+
+/// Collects what a growth makes, then settles it with what is there.
+pub(super) struct Maker<'a> {
+    place: &'a Place<'a>,
+    owner: &'a Actor,
+    space: Space,
+    metres: f32,
+    before: &'a [Made],
+    index: Option<ResourceIndex>,
+    members: BTreeMap<String, Vec<Member>>,
+    want: Vec<Wanted>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+/// What some actors are: everything but their names and what links them to a
+/// prefab, which change without anyone changing the thing.
+fn sum(actors: &[&Actor]) -> String {
+    let plain: Vec<Actor> = actors
+        .iter()
+        .map(|actor| {
+            let mut actor = (*actor).clone();
+            actor.name.clear();
+            actor.components.remove("Prefab");
+            actor
+        })
+        .collect();
+    let text = serde_json::to_vec(&plain).unwrap_or_default();
+    content_key(&[b"grown", &text])
+}
+
+/// Gives every part of an actor an id that follows its own, where a copy
+/// would be given a random one.
+fn steady(actor: &mut Actor) {
+    let own = actor.id.clone();
+    let named = |n: usize| content_key(&[b"grown part", own.as_bytes(), &n.to_le_bytes()]);
+    for (n, component) in actor.components.iter_mut().enumerate() {
+        match component {
+            ActorComponent::Collider { collider } => collider.id = ColliderId(named(n)),
+            ActorComponent::Rigidbody { rigidbody } => rigidbody.id = ComponentId(named(n)),
+            ActorComponent::Constraint { constraint } => constraint.id = ConstraintId(named(n)),
+            ActorComponent::EncounterZone { zone_id, .. } => *zone_id = named(n),
+            ActorComponent::Water { water } => water.normalize(),
+            ActorComponent::Corridor { corridor } => corridor.normalize(),
+            _ => {}
+        }
+    }
+}
+
+impl<'a> Maker<'a> {
+    pub fn new(place: &'a Place<'a>, owner: &'a Actor, spec: &'a Worldgen) -> Self {
+        Self {
+            place,
+            owner,
+            space: Space::of(&owner.placement()),
+            metres: spec.metres,
+            before: spec.grown.as_deref().map_or(&[], |g| &g.made),
+            index: None,
+            members: BTreeMap::new(),
+            want: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    fn id(&self, key: &str, part: usize) -> String {
+        content_key(&[
+            b"grown actor",
+            self.owner.id.as_bytes(),
+            key.as_bytes(),
+            &part.to_le_bytes(),
+        ])
+    }
+
+    /// Stands a structure's prefabs with their anchor `up` metres over the
+    /// generator.
+    pub fn building(&mut self, key: &str, site: &Site, up: f64) -> Result<(), String> {
+        let dir = self.place.dir.ok_or("Save the project first")?;
+        let spec = self
+            .owner
+            .components
+            .worldgen()
+            .expect("only a generator grows");
+        let base = site.built.iter().map(|b| b.at[1]).min().unwrap_or(0);
+        for (n, piece) in site.built.iter().enumerate() {
+            if !self.members.contains_key(&piece.file) {
+                let read = prefab::read_members(dir, &piece.file)?;
+                self.members.insert(piece.file.clone(), read);
+            }
+            let index = self.index.get_or_insert_with(|| ResourceIndex::load(dir));
+            let known = index.resources.get(&piece.file);
+            let source = ResourceRef {
+                id: known.map_or_else(String::new, |r| r.id.clone()),
+                path: piece.file.clone(),
+            };
+            let key = match n {
+                0 => format!("building/{key}"),
+                n => format!("building/{key}/{n}"),
+            };
+            let mut part = 0;
+            let members = &self.members[&piece.file];
+            let mut actors = prefab::instantiate(members, &source, || {
+                part += 1;
+                self.id(&key, part)
+            });
+            let [x, z] = spec.spot_of([piece.at[0] as f64, piece.at[2] as f64]);
+            let y = up + (piece.at[1] - base) as f64 * f64::from(self.metres);
+            let yaw = f32::from(piece.turns) * std::f32::consts::FRAC_PI_2;
+            settle_at(&mut actors, &self.space, [x, y, z], yaw);
+            actors[0].components.set_parent(&self.owner.id);
+            self.want.push(Wanted { key, actors });
+        }
+        Ok(())
+    }
+
+    /// Standing water at one height.
+    pub fn lake(&mut self, level: f64, lo: [f64; 2], hi: [f64; 2], sea: bool) {
+        let size = [0, 1].map(|a| (hi[a] - lo[a] + 2.0) as f32);
+        let middle = [0, 1].map(|a| (hi[a] + lo[a]) / 2.0);
+        let key = format!("water/{level:.1}");
+        let mut water = WaterSpec {
+            kind: if sea {
+                WaterKind::Ocean
+            } else {
+                WaterKind::Lake
+            },
+            size,
+            depth: 24.0,
+            ..WaterSpec::default()
+        };
+        if !sea {
+            // A pond doesn't carry a swell.
+            water.waves.amplitude = 0.06;
+            water.waves.wavelength = 5.0;
+        }
+        let mut actor = Actor::blank(if sea { "Sea" } else { "Lake" }, crate::scene::Mode::ThreeD);
+        actor.id = self.id(&key, 0);
+        bare(&mut actor);
+        let at = self.space.place([middle[0], level, middle[1]], 0.0, 1.0);
+        actor.components.set_placement(at);
+        actor.components.insert(ActorComponent::Water { water });
+        actor.components.set_parent(&self.owner.id);
+        self.want.push(Wanted {
+            key,
+            actors: vec![actor],
+        });
+    }
+
+    /// A river or a way, baked.
+    pub fn corridor(&mut self, line: Line) -> Result<(), String> {
+        let mut source = line.source;
+        // Its actor stands at its start, so it can be found and moved.
+        let start = source.path.knots[0].at;
+        for knot in &mut source.path.knots {
+            knot.at = [0, 1, 2].map(|a| knot.at[a] - start[a]);
+        }
+        source.normalize();
+        let solid = source.profile.strips.iter().any(|s| s.solid);
+        let inputs = self
+            .place
+            .dir
+            .map(|dir| shelf::inputs(dir, &source))
+            .transpose()
+            .map_err(|t| t.message)?
+            .unwrap_or_default();
+        let made = shelf::baked(&source, &inputs).map_err(|t| t.message);
+        let (mut baked, files) = made.map_err(|why| format!("{}: {why}", line.name))?;
+        baked.source_key = source_key(&source);
+        self.files.extend(files);
+        let mut actor = Actor::blank(&line.name, crate::scene::Mode::ThreeD);
+        actor.id = self.id(&line.key, 0);
+        bare(&mut actor);
+        let at = self.space.place(start.map(f64::from), 0.0, 1.0);
+        actor.components.set_placement(at);
+        actor.components.insert(ActorComponent::Corridor {
+            corridor: Box::new(Corridor {
+                source,
+                baked: Some(baked),
+                ..Corridor::default()
+            }),
+        });
+        if solid {
+            actor.components.insert(ActorComponent::Collider {
+                collider: ColliderSpec::new(ColliderShape::Corridor),
+            });
+        }
+        actor.components.set_parent(&self.owner.id);
+        self.want.push(Wanted {
+            key: line.key,
+            actors: vec![actor],
+        });
+        Ok(())
+    }
+
+    /// Settles what is wanted with what the last growth left and anyone did
+    /// to it since. `made` gets the new receipt.
+    pub fn finish(self, made: &mut Vec<Made>) -> super::Growth {
+        let there: HashMap<&str, &Actor> = self
+            .place
+            .actors
+            .iter()
+            .map(|a| (a.id.as_str(), a))
+            .collect();
+        let mut growth = super::Growth {
+            files: self.files,
+            ..Default::default()
+        };
+        let mut want: BTreeMap<String, Vec<Actor>> =
+            self.want.into_iter().map(|w| (w.key, w.actors)).collect();
+        for was in self.before {
+            let now: Vec<&Actor> = was
+                .actors
+                .iter()
+                .filter_map(|id| there.get(id.as_str()).copied())
+                .collect();
+            let yours = was.yours || now.len() != was.actors.len() || sum(&now) != was.sum;
+            if yours {
+                want.remove(&was.key);
+                made.push(Made {
+                    yours: true,
+                    ..was.clone()
+                });
+            } else if !want.contains_key(&was.key) {
+                growth.gone.extend(was.actors.iter().cloned());
+            }
+        }
+        for (key, mut actors) in want {
+            actors.iter_mut().for_each(steady);
+            let all: Vec<&Actor> = actors.iter().collect();
+            made.push(Made {
+                key,
+                actors: actors.iter().map(|a| a.id.clone()).collect(),
+                sum: sum(&all),
+                yours: false,
+            });
+            growth.actors.extend(actors);
+        }
+        growth
+    }
+}
+
+/// Leaves an actor that is its own component and nothing else.
+fn bare(actor: &mut Actor) {
+    for name in ["Look", "Body", "Rigidbody", "Collider"] {
+        actor.components.remove(name);
+    }
+}
+
+/// Moves a prefab's actors so its root stands at a spot, the others with it.
+fn settle_at(actors: &mut [Actor], space: &Space, at: [f64; 3], yaw: f32) {
+    let was = Space::of(&actors[0].placement());
+    let own = actors[0].placement();
+    let to = {
+        // The root keeps the turn and size it was saved with.
+        let spun = space.place(at, yaw, own.scale);
+        let turn = Space::of(&spun).turn * was.turn;
+        let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
+        Placement {
+            rotation: [x, y, z].map(|v| (v.to_degrees() * 1e4).round() / 1e4),
+            stretch: own.stretch,
+            ..spun
+        }
+    };
+    let now = Space::of(&to);
+    let by = now.turn * was.turn.inverse();
+    let grow = now.scale / was.scale.max(1e-6);
+    for actor in actors.iter_mut().skip(1) {
+        let p = actor.placement();
+        let from = Space::of(&p);
+        let turn = by * from.turn;
+        let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
+        actor.components.set_placement(Placement {
+            position: (now.at + by * ((from.at - was.at) * grow)).to_array(),
+            rotation: [x, y, z].map(|v| (v.to_degrees() * 1e4).round() / 1e4),
+            scale: p.scale * grow,
+            stretch: p.stretch,
+        });
+    }
+    actors[0].components.set_placement(to);
+}

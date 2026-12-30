@@ -169,6 +169,21 @@ fn put(dir: &Path, baked: &Baked, files: &[Vec<u8>; 3]) -> Result<(), String> {
     Ok(())
 }
 
+/// Bakes `source` and answers its receipt with what to put on the shelf, by
+/// path in the project.
+pub fn baked(source: &Source, inputs: &Inputs) -> Result<Made, Trouble> {
+    let (baked, files) = make(source, inputs, key(source, inputs))?;
+    let files = Piece::ALL
+        .into_iter()
+        .zip(files)
+        .filter_map(|(piece, bytes)| Some((path(&baked, piece)?, bytes)))
+        .collect();
+    Ok((baked, files))
+}
+
+/// A bake's receipt and its files.
+pub type Made = (Baked, Vec<(String, Vec<u8>)>);
+
 /// Bakes `source` onto the shelf and answers its receipt.
 pub fn bake(dir: &Path, source: &Source, inputs: &Inputs, key: String) -> Result<Baked, Trouble> {
     let (baked, files) = make(source, inputs, key)?;

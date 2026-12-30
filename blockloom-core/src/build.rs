@@ -2219,12 +2219,11 @@ fn copy_terrain(project: &Project, project_dir: &Path, game: &Path) -> Result<us
     let mut copied: HashSet<String> = HashSet::new();
     let mut count = 0;
     for name in &names {
-        let Ok(manifest) = store::read_manifest(project_dir, name) else {
-            continue;
-        };
-        let files = [format!("{name}.json")]
+        let tiles =
+            store::read_manifest(project_dir, name).map_or_else(|_| Vec::new(), |m| m.tiles);
+        let files = [format!("{name}.json"), format!("{name}.spots")]
             .into_iter()
-            .chain(manifest.tiles.iter().map(|tile| format!("{tile}.tile")));
+            .chain(tiles.iter().map(|tile| format!("{tile}.tile")));
         for file in files {
             if !copied.insert(file.clone()) {
                 continue;
