@@ -6,7 +6,7 @@
 
 use super::bounds::Proof;
 use super::cubic::{Floor, classify};
-use super::{Cache, Graph, Near, P, Plan, name_seed};
+use super::{Cache, Graph, Near, Plan, name_seed};
 use crate::grid::Block;
 use std::collections::BTreeMap;
 
@@ -38,6 +38,11 @@ pub struct Stand {
     pub foot: Block,
     /// Nothing, water included, covers the floor.
     pub dry: bool,
+    /// How many cells of `foot` stand on one another there.
+    pub tall: i32,
+    /// The block that caps it, when another does, and how far that
+    /// reaches from the foot.
+    pub crown: Option<(Block, i32)>,
 }
 
 /// One placed structure, by its anchor.
@@ -191,11 +196,26 @@ impl Graph {
                     continue;
                 };
                 let at = [x, found.ground.top + 1, z];
-                let mut foot = 0;
+                let mut cells = Vec::new();
                 self.prop(rule.prop, at, h, &mut |cell, block| {
-                    if cell == at && foot == 0 {
-                        foot = block;
-                    }
+                    cells.push((cell, block));
+                });
+                let block = |c: [i32; 3]| {
+                    let first = cells.iter().find(|(cell, b)| *cell == c && *b != 0);
+                    first.map_or(0, |(_, b)| *b)
+                };
+                let foot = block(at);
+                let tall = (0..)
+                    .take_while(|y| foot != 0 && block([x, at[1] + y, z]) == foot)
+                    .count() as i32;
+                let cap = block([x, at[1] + tall, z]);
+                let crown = (cap != 0 && cap != foot).then(|| {
+                    let far = cells
+                        .iter()
+                        .filter(|(_, b)| *b == cap)
+                        .map(|(c, _)| (c[0] - x).abs().max((c[2] - z).abs()))
+                        .max();
+                    (cap, far.unwrap_or(0))
                 });
                 out.push(Stand {
                     rule: n,
@@ -203,6 +223,8 @@ impl Graph {
                     on: floor.block,
                     foot,
                     dry: found.ground.over == 0,
+                    tall,
+                    crown,
                 });
             }
         }
@@ -233,14 +255,31 @@ impl Graph {
         self.biomes.iter().any(|b| !b.props.is_empty())
     }
 
-    /// Whether prop rule `n`, in the graph's order, places a prefab.
-    pub fn stamps_prefab(&self, n: usize) -> bool {
-        self.biomes
-            .iter()
-            .flat_map(|b| &b.props)
-            .nth(n)
-            .is_some_and(|r| matches!(self.p[r.prop], P::Prefab(_)))
+    /// The id of prop rule `n`, in the graph's order, if it has one.
+    pub fn prop_id(&self, n: usize) -> Option<&str> {
+        let rule = self.biomes.iter().flat_map(|b| &b.props).nth(n)?;
+        rule.id.as_deref()
     }
+
+    /// How many structures the graph lists.
+    pub fn structure_count(&self) -> usize {
+        self.structures.count()
+    }
+}
+
+/// The points a prop's `grid` positions give at `chance`, on ground that
+/// takes them all.
+pub fn scatter(
+    spacing: i32,
+    jitter: f64,
+    chance: f64,
+    seed: u32,
+    lo: [i32; 2],
+    hi: [i32; 2],
+) -> Vec<[i32; 2]> {
+    let mut at = super::positions::lattice((spacing, jitter, seed, false), lo, hi);
+    at.retain(|[x, z]| super::unit(super::hash(!seed, *x, 0, *z)) < chance);
+    at
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ mod regions;
 mod rivers;
 pub mod runs;
 mod structures;
-#[cfg_attr(not(feature = "engine"), allow(dead_code))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod survey;
 use caves::{Carve, Caves, Piece};
 use positions::{Cell, Cells, Q};
@@ -335,6 +335,12 @@ impl Graph {
     /// fields, values equal to their default, exports nobody imports.
     pub fn ignored(&self) -> &[String] {
         &self.ignored
+    }
+
+    /// Whether both make the same cells from the same seed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn makes_the_same(&self, other: &Graph) -> bool {
+        self.shape() == other.shape()
     }
 
     /// Everything compiled, id and caches aside: two graphs with the same
@@ -1241,6 +1247,22 @@ pub fn parse_with(
         .retain(|key, _| used.contains_key(&format!("{key}#0")));
     graph.ignored = ignored;
     graph.kept = kept;
+    Ok(graph)
+}
+
+/// The graph `doc` compiles to without the trial compiles that name it, for
+/// trying many values of one recipe: the same cells `parse_with` makes, but
+/// no generator id.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn draft(
+    doc: &Value,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+    prefabs: &Prefabs,
+) -> Result<Graph, String> {
+    let mut doc = parameters::resolve(doc.clone())?;
+    let pinned = prefab::pins::resolve(&mut doc, prefabs)?;
+    let (graph, _) = compile(&doc, seed, block, pinned.as_ref().unwrap_or(prefabs))?;
     Ok(graph)
 }
 

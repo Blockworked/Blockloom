@@ -403,6 +403,11 @@ impl Rule {
 }
 
 impl Structures {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) fn count(&self) -> usize {
+        self.rules.len()
+    }
+
     pub(super) fn parse(list: &Value, b: &mut Builder) -> Result<Structures, String> {
         let list = list
             .as_array()

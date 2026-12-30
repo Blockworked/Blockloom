@@ -56,6 +56,8 @@ mod mesher;
 mod navigate;
 pub mod palette;
 pub mod ray;
+#[cfg(not(target_arch = "wasm32"))]
+mod reference;
 mod regions;
 pub mod registry;
 mod relight;
@@ -3548,31 +3550,95 @@ fn read_bytes(host: &Host, path: &str) -> Result<Vec<u8>, String> {
     blockworld::base64(answer["data"].as_str().unwrap_or(""))
 }
 
+/// What a creator keeps beside the project's assets, read through the
+/// editor. A game has no such service, so none of it can be asked for there.
+#[cfg(not(target_arch = "wasm32"))]
+struct ProjectFiles<'a>(&'a Host);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ProjectFiles<'_> {
+    fn read(&self, path: &str, form: &str) -> Result<Value, String> {
+        if path.is_empty() {
+            return Err("pick a file under references first".into());
+        }
+        let answer = self
+            .0
+            .call_json("references.read", &json!({"path": path, "as": form}))
+            .map_err(|e| format!("{path} can't be read ({e})"))?;
+        match answer["error"].as_str() {
+            Some(error) => Err(format!("{path}: {error}")),
+            None => Ok(answer),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl reference::ask::Files for ProjectFiles<'_> {
+    fn text(&self, path: &str) -> Result<String, String> {
+        let answer = self.read(path, "text")?;
+        Ok(answer["text"].as_str().unwrap_or("").to_string())
+    }
+
+    fn picture(&self, path: &str) -> Result<reference::evidence::Picture, String> {
+        let answer = self.read(path, "pixels")?;
+        let edge = |key: &str| answer[key].as_u64().unwrap_or(0) as usize;
+        let (width, height) = (edge("width"), edge("height"));
+        let rgba = blockworld::base64(answer["rgba"].as_str().unwrap_or(""))?;
+        if width == 0 || height == 0 || rgba.len() != width * height * 4 {
+            return Err(format!("{path} is not a picture this can read"));
+        }
+        Ok(reference::evidence::Picture {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    fn asset(&self, path: &str) -> Result<String, String> {
+        read_asset(self.0, path)
+    }
+
+    fn prefabs(
+        &self,
+        world: &World,
+        paths: &[String],
+    ) -> Result<graphgen::prefab::Prefabs, String> {
+        read_prefabs(self.0, world, paths)
+    }
+}
+
 /// The prefabs a `.blockgen` names, read from the project's files.
 fn load_prefabs(
     host: &Host,
     world: &World,
     text: &str,
 ) -> Result<graphgen::prefab::Prefabs, String> {
-    let paths = graphgen::prefab::paths(text);
+    read_prefabs(host, world, &graphgen::prefab::paths(text))
+}
+
+fn read_prefabs(
+    host: &Host,
+    world: &World,
+    paths: &[String],
+) -> Result<graphgen::prefab::Prefabs, String> {
     let stamps = paths.iter().filter(|p| p.ends_with(".blockstamp")).count();
     graphgen::prefab::pins::check_budget(stamps, 0)?;
     let mut bytes = 0usize;
     paths
-        .into_iter()
+        .iter()
         .map(|path| {
             let prefab = if path.ends_with(".blockstamp") {
-                edit::prefab_stamp(world, &path, |p| {
+                edit::prefab_stamp(world, path, |p| {
                     let text = read_asset(host, p)?;
                     bytes += text.len();
                     graphgen::prefab::pins::check_budget(stamps, bytes)?;
                     Ok(text)
                 })
             } else {
-                read_bytes(host, &path).and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
+                read_bytes(host, path).and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
             }
             .map_err(|why| format!("prefab {path}: {why}"))?;
-            Ok((path, std::sync::Arc::new(prefab)))
+            Ok((path.clone(), std::sync::Arc::new(prefab)))
         })
         .collect()
 }
@@ -3842,6 +3908,20 @@ impl Plugin for Voxel {
                 }
                 world
                     .stamp_editor(op, &args, |p| read_asset(host, p))
+                    .map_err(Error::bad_argument)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "reference.capture" => {
+                let (world, _) = Self::project_world(host, &args["$project"], 0)?;
+                reference::ask::capture(&world, &args, &ProjectFiles(host))
+                    .map_err(Error::bad_argument)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "reference.match" => {
+                let settings = settings_of(host, &args["$project"])?;
+                let world = World::new(&settings).map_err(Error::new)?;
+                let blank = || World::new(&settings).map(|w| w.grid);
+                reference::ask::fit(&world, &args, &ProjectFiles(host), &blank)
                     .map_err(Error::bad_argument)
             }
             "editor.check" => {
