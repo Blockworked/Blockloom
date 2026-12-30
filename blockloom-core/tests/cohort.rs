@@ -440,6 +440,20 @@ fn one_writer_reopens_with_history_and_rejects_corruption() {
     restored.seal().unwrap();
     drop(restored);
     let bytes = std::fs::read(&tape).unwrap();
+    let mut oversized = vec![b' '; 4001];
+    oversized.extend_from_slice(&bytes);
+    std::fs::write(&tape, oversized).unwrap();
+    assert!(
+        open().is_err(),
+        "reject oversized headers before deserializing"
+    );
+    let mut oversized = bytes.clone();
+    oversized.splice(bytes.len() - 1..bytes.len() - 1, [b' '; 4001]);
+    std::fs::write(&tape, oversized).unwrap();
+    assert!(
+        open().is_err(),
+        "reject oversized receipts before deserializing"
+    );
     let last = bytes[..bytes.len() - 1]
         .iter()
         .rposition(|&byte| byte == b'\n')

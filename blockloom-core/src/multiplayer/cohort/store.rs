@@ -8,6 +8,7 @@ use std::{
 };
 
 const MAX_FILE: u64 = 1024 * 1024;
+const MAX_RECORD: usize = 4000;
 const BAD: &str = "Incomplete match save: restore the intact session directory";
 const FILE: &str = "match.tape";
 const HEAD: &str = "match.head";
@@ -51,7 +52,12 @@ fn read(dir: &Path, arena: Arena, manifest: Hash) -> Result<Authority, String> {
     File::open(dir.join(FILE))
         .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_FILE || bytes.pop() != Some(b'\n') {
+    if bytes.len() as u64 > MAX_FILE
+        || bytes.pop() != Some(b'\n')
+        || bytes
+            .split(|&b| b == b'\n')
+            .any(|line| line.len() > MAX_RECORD)
+    {
         return Err(BAD.into());
     }
     let mut head = Vec::new();
@@ -82,7 +88,7 @@ fn read(dir: &Path, arena: Arena, manifest: Hash) -> Result<Authority, String> {
 
 fn line(value: &impl Serialize) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-    if bytes.len() > 4000 {
+    if bytes.len() > MAX_RECORD {
         return Err("Match record exceeds its budget: stop and check the arena schema".into());
     }
     bytes.push(b'\n');

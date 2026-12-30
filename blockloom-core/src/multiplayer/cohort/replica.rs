@@ -49,11 +49,14 @@ impl Replica {
     }
 
     pub fn rebase(&mut self, b: Baseline) -> Result<(), String> {
+        let next = &b.checkpoint;
         if b.seat as usize != self.seat
-            || b.checkpoint.run != self.confirmed.run
-            || b.checkpoint.state.tick < self.confirmed.state.tick
-            || (b.checkpoint.state.tick == self.confirmed.state.tick
-                && b.checkpoint != self.confirmed)
+            || next.run != self.confirmed.run
+            || next.state.tick < self.confirmed.state.tick
+            || (next.state.tick == self.confirmed.state.tick && *next != self.confirmed)
+            || (next.state.tick > self.confirmed.state.tick && !next.lease.follows(self.lease))
+            || next.event_cursor < self.confirmed.event_cursor
+            || (0..2).any(|i| next.high[i] < self.confirmed.high[i])
             || !b.lease.follows(self.lease)
             || b.lease == self.lease
         {

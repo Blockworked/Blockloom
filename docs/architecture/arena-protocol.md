@@ -61,8 +61,10 @@ A transport acknowledgement cannot open this barrier.
 
 A new lease can cover the same sealed tick. It cannot move a live
 replica backwards, change the run or seat, or replace a confirmed tick
-with a different checkpoint at that tick. Previously published effects
-are already represented in the installed cursor. A new player does not
+with a different checkpoint at that tick. Even at a later tick the sealed
+writer, both accepted command counters and the effect cursor cannot go
+backwards. Previously published effects are already represented in the
+installed cursor. A new player does not
 replay past celebrations. Rejoining requires the current invite. Closing
 the host rotates both invitations on the next open.
 
