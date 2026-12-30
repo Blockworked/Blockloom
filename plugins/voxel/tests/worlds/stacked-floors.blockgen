@@ -1,0 +1,13 @@
+{
+  "biome_map": 0, "transition": 0,
+  "biomes": [{"name": "all",
+    "terrain": {"type": "max", "inputs": [
+      {"type": "less", "inputs": [{"type": "y"}, 0]},
+      {"type": "multiply", "inputs": [
+        {"type": "greater", "inputs": [{"type": "y"}, 95]},
+        {"type": "less", "inputs": [{"type": "y"}, 104]}]}]},
+    "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+      {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 2, "material": "dirt"}], "min_space": 4},
+      {"type": "depth", "from": "ceiling", "layers": [{"thickness": 1, "material": "sand"}]},
+      "stone"]}}}]
+}

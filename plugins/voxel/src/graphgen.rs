@@ -27,6 +27,8 @@ mod bounds;
 mod caves;
 pub mod corridor;
 mod network;
+#[cfg(test)]
+mod pinned;
 mod positions;
 pub mod prefab;
 mod regions;

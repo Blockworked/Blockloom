@@ -1,0 +1,68 @@
+{
+  "version": 2,
+  "transition": 8,
+  "exports": {
+    "hills": {"type": "sum", "inputs": [
+      24,
+      {"type": "multiply", "inputs": [{"type": "noise2d", "scale": 90, "octaves": 4, "seed": "hills"}, 22]}
+    ]},
+    "road": {"type": "corridor", "points": [[-90, 26, -40], [0, 24, 10], [100, 28, 30]], "width": 5, "fade": 8},
+    "bed": {"type": "corridor", "points": [[-90, 26, -40], [0, 24, 10], [100, 28, 30]], "width": 5, "fade": 8, "returns": "height"},
+    "ground": {"type": "mix", "inputs": [
+      {"type": "import", "name": "hills"},
+      {"type": "import", "name": "bed"},
+      {"type": "import", "name": "road"}
+    ]},
+    "land": {"type": "sum", "inputs": [
+      {"type": "import", "name": "ground"},
+      {"type": "multiply", "inputs": [{"type": "y"}, -1]}
+    ]}
+  },
+  "climate": {
+    "temperature": {"type": "noise2d", "scale": 200, "seed": "warm"},
+    "moisture": {"type": "noise2d", "scale": 160, "seed": "wet"}
+  },
+  "regions": {"size": 256, "sites": 4, "jitter": 0.2, "warp": 6, "spawn": "green", "rare": ["high"]},
+  "caves": [{"points": [[-40, 30, -30], [0, 10, 0], [36, 8, 24]], "radius": 5, "wander": 0.4}],
+  "cave_networks": [{"top": -1, "bottom": -128, "seed": "net", "links": 0.4, "entrances": 0.3, "entrance_top": 40,
+    "water": {"material": "water", "level": -90}}],
+  "rivers": [{"height": {"type": "import", "name": "ground"}, "sea": 6, "spacing": 64, "seed": "rivers", "width": [3, 7],
+    "depth": 3, "water": {"depth": 2}, "bed": "sand"}],
+  "biomes": [
+    {"name": "green", "temperature": [-1, 0.1], "moisture": [-1, 1],
+     "terrain": {"type": "import", "name": "land"},
+     "materials": {"type": "solidity",
+       "solid": {"type": "queue", "queue": [
+         {"type": "range", "density": {"type": "import", "name": "road"}, "ranges": [{"from": 0.9, "to": 2, "material":
+           {"type": "depth", "layers": [{"thickness": 1, "material": "basalt"}]}}]},
+         {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 3, "material": "dirt"}]},
+         {"type": "depth", "from": "ceiling", "layers": [{"thickness": 2, "material": "moss"}]},
+         "stone"]},
+       "empty": {"type": "horizontal", "top": 8, "bottom": 0, "material": "water"}},
+     "props": [
+       {"id": "trees", "positions": {"type": "triangular", "spacing": 9, "jitter": 0.6, "seed": "trees"}, "on": ["grass"], "chance": 0.7, "blend": true,
+        "where": {"type": "less", "inputs": [{"type": "import", "name": "road"}, 0.1]},
+        "prop": {"type": "weighted", "entries": [
+          {"weight": 3, "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": [4, 6]}},
+          {"weight": 1, "prop": {"type": "sphere", "radius": 2, "offset": [0, 1, 0], "material": "stone"}}]}},
+       {"positions": {"type": "grid", "spacing": 6, "jitter": 0.8, "seed": "tufts"}, "on": ["grass"], "chance": 0.4,
+        "prop": {"type": "column", "material": "moss", "height": [1, 2]}}]},
+    {"name": "high", "temperature": [0.1, 1], "moisture": [-1, 0],
+     "terrain": {"type": "sum", "inputs": [{"type": "import", "name": "land"}, 6]},
+     "materials": {"type": "solidity", "solid": {"type": "weighted", "seed": "rock", "entries": [
+       {"weight": 5, "material": "stone"}, {"weight": 1, "material": "basalt"}]}}},
+    {"name": "dry", "temperature": [0.1, 1], "moisture": [0, 1],
+     "terrain": {"type": "import", "name": "land"},
+     "materials": {"type": "solidity", "solid": "sand"}}
+  ],
+  "structures": [
+    {"name": "tower", "spacing": 96, "chance": 0.8, "floor": [0, 60], "rotate": true, "priority": 1,
+     "pieces": [
+       {"type": "box", "from": [-3, -2, -3], "to": [3, 9, 3], "material": "basalt", "hollow": true},
+       {"type": "box", "from": [0, 0, -3], "to": [0, 1, -3], "material": "air"},
+       {"type": "chest", "at": [1, 0, 1], "material": "wood"}]},
+    {"name": "hut", "seed": "huts", "positions": {"type": "occurrence", "density": 0.7, "seed": "huts",
+       "positions": {"type": "grid", "spacing": 60, "jitter": 0.6}}, "floor": [0, 60], "rotate": true,
+     "pieces": [{"type": "prefab", "files": [{"file": "hut.blockworld", "weight": 2}, {"file": "shed.blockworld"}], "at": [0, 0, 0]}]}
+  ]
+}

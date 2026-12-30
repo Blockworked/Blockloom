@@ -1,0 +1,15 @@
+{
+  "version": 2, "transition": 0,
+  "climate": {"temperature": 0, "moisture": 0},
+  "biomes": [{"name": "flat",
+    "terrain": {"type": "less", "inputs": [{"type": "y"}, -2]},
+    "materials": {"type": "solidity", "solid": "stone"},
+    "props": [{"positions": {"type": "grid", "spacing": 1}, "chance": 1,
+               "prop": {"type": "column", "material": "wood", "height": 2}}]}],
+  "structures": [
+    {"name": "tower", "spacing": 64, "floor": [-40, 40], "rotate": true, "seed": "towers",
+     "pieces": [
+       {"type": "box", "from": [-2, 0, -2], "to": [2, 20, 2], "material": "basalt", "hollow": true},
+       {"type": "box", "from": [0, 1, -2], "to": [0, 2, -2], "material": "air"}]}
+  ]
+}

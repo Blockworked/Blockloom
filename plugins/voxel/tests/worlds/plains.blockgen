@@ -1,0 +1,26 @@
+{
+  "constants": {"base": 20, "water": 18},
+  "exports": {"hills": {"type": "noise2d", "scale": 40, "octaves": 3, "seed": "hills"}},
+  "biome_map": {"type": "noise2d", "scale": 200, "seed": "biomes"},
+  "default_biome": "plains",
+  "transition": 6,
+  "biomes": [
+    {"name": "plains", "min": -2, "max": 0.1,
+     "terrain": {"type": "sum", "inputs": [
+        {"type": "multiply", "inputs": [{"type": "import", "name": "hills"}, 4]},
+        {"type": "curve", "points": [[-10, 10], [10, -10]],
+         "input": {"type": "base_height", "name": "base"}}]},
+     "materials": {"type": "solidity",
+        "solid": {"type": "queue", "queue": [
+           {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 3, "material": "dirt"}]},
+           "stone"]},
+        "empty": {"type": "horizontal", "base": "water", "bottom": 0, "top": 1, "material": "water"}},
+     "props": [{"positions": {"type": "triangular", "spacing": 9, "jitter": 0.6, "seed": "trees"},
+                "on": ["grass"], "chance": 0.8,
+                "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": [4, 5], "radius": 2}}]},
+    {"name": "desert", "min": 0.1, "max": 2,
+     "terrain": {"type": "curve", "points": [[-10, 10], [10, -10]],
+         "input": {"type": "base_height", "name": "base"}},
+     "materials": {"type": "solidity", "solid": "sand"}}
+  ]
+}
