@@ -466,7 +466,7 @@ pub(crate) fn headless(mut engine: Engine, mode: Mode, rebuild: bool) -> App {
     add_simulation(&mut app, mode, engine);
     app.add_systems(
         Update,
-        crate::terrain::mount_supports.after(world::rebuild_world),
+        crate::terrain::mount_grounds.after(world::rebuild_world),
     );
     crate::performance::run_in_order(&mut app);
     app
@@ -500,7 +500,7 @@ pub(crate) fn headless_server(
     add_simulation(&mut app, mode, engine);
     app.add_systems(
         Update,
-        crate::terrain::mount_supports.after(world::rebuild_world),
+        crate::terrain::mount_grounds.after(world::rebuild_world),
     );
     // Dedicated and integrated hosts both own pause and interface state.
     app.add_systems(

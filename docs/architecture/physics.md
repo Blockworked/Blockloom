@@ -555,12 +555,14 @@ compares the button and key paths after reopening the project, and the
 sample's playmode test adds gravity, deck motion and trigger events.
 
 `living.materials.terrain_supports` names unparented static Terrain actors
-by ID. In headless Play and tests, `terrain::mount_supports` installs their
-stock Rapier heightfields as children when their actors spawn. The
-rendered path builds its own children as usual. Both paths use
-`terrain::ground_bundle` for sampling and cutout cells. Empty height and
-hole references mean a flat, uncut surface. A nonempty reference must
-load with the correct type and stored identity before Play or Build. Sculpting
+by ID. Where no window draws the world (the server every Play runs on,
+headless Play and tests) `terrain::mount_grounds` gives every Terrain with
+collision its stock Rapier heightfield, and its solid scatter, as children
+when its actor spawns or its terrain changes. The rendered path builds its own
+children as usual. Both paths use `terrain::ground_bundle` for sampling and
+cutout cells. Empty height and hole references mean a flat, uncut surface. A
+nonempty reference of a named support must load with the correct type and
+stored identity before Play or Build; any other terrain falls back to flat. Sculpting
 is an editor operation. The material field does not remesh a terrain.
 
 Genre templates live in `physics/genres.rs` beside it and go through the same

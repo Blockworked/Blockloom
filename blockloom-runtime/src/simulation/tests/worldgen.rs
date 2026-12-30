@@ -10,7 +10,7 @@ use blockloom_core::corridor::{measure, shelf};
 use blockloom_core::physics::motor;
 use blockloom_core::project::Project;
 use blockloom_core::scene::Visual;
-use blockloom_core::terrain::{TerrainSpec, store};
+use blockloom_core::terrain::{ScatterLayer, TerrainSpec, store};
 use blockloom_core::value::Evaluated;
 use blockloom_core::vfs;
 use blockloom_core::worldgen::skin::Skin;
@@ -150,14 +150,6 @@ fn feet(app: &App, player: &str) -> Vec3 {
     pose.0.translation
 }
 
-/// Gives a Terrain its solid, which only a drawn world builds by itself.
-fn settle(app: &mut App, dir: &Path, land: &Actor) {
-    let root = app.world().non_send::<Engine>().entities.get(&land.id);
-    let root = *root.expect("the land is in the scene");
-    let terrain = land.components.terrain().unwrap();
-    crate::terrain::solid(app.world_mut(), root, dir, terrain);
-}
-
 /// Walks the player from spot to spot, and never through the ground.
 fn follow(app: &mut App, player: &str, spots: &[Vec3], ground: impl Fn(Vec3) -> f32) {
     let mut next = 0;
@@ -183,6 +175,60 @@ fn follow(app: &mut App, player: &str, spots: &[Vec3], ground: impl Fn(Vec3) -> 
 }
 
 #[test]
+fn a_world_nobody_looks_at_has_the_same_ground_and_trunks() {
+    use crate::terrain::{Geometry, TerrainCollider, paint};
+    use bevy_rapier3d::prelude as rp;
+    let (dir, mut project) = project("unseen");
+    let tree = ScatterLayer {
+        spacing: 9.0,
+        collide: true,
+        ..ScatterLayer::default()
+    };
+    let bush = ScatterLayer {
+        collide: false,
+        ..tree.clone()
+    };
+    let land = project.actor_mut("land").unwrap();
+    land.components.remove("Worldgen");
+    let Some(ActorComponent::Terrain { terrain }) = land.components.get_mut("Terrain") else {
+        unreachable!()
+    };
+    terrain.scatter = vec![tree, bush];
+    let terrain = terrain.clone();
+    let geometry = std::sync::Arc::new(Geometry::build(Some(&dir), &terrain));
+    let drawn = paint(Some(&dir), &terrain, geometry, &[]).scatter;
+    assert!(drawn[0].len() > 50, "{}", drawn[0].len());
+
+    let mut app = headless(engine(&dir, &project), Mode::ThreeD, true);
+    let solids = |app: &mut App| {
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let grounds = world.query::<&TerrainCollider>().iter(world).count();
+        let root = world.non_send::<Engine>().entities["land"];
+        let mut all = world.query::<(&ChildOf, &rp::Collider)>();
+        let hung = all.iter(world).filter(|(of, _)| of.parent() == root);
+        (grounds, hung.count())
+    };
+    assert_eq!(solids(&mut app), (1, 1 + drawn[0].len()));
+
+    // The land changes under a run, and then stops being solid at all.
+    let change = |app: &mut App, to: &dyn Fn(&mut TerrainSpec)| {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        let land = engine.project.actor_mut("land").unwrap();
+        let Some(ActorComponent::Terrain { terrain }) = land.components.get_mut("Terrain") else {
+            unreachable!()
+        };
+        to(terrain);
+    };
+    change(&mut app, &|t| t.scatter.clear());
+    assert_eq!(solids(&mut app), (1, 1));
+    change(&mut app, &|t| t.collision = false);
+    assert_eq!(solids(&mut app), (0, 0));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn the_new_land_is_solid_and_its_road_is_walked_from_end_to_end() {
     let (dir, mut project) = project("walk");
     for seed in [3, 4] {
@@ -201,7 +247,6 @@ fn the_new_land_is_solid_and_its_road_is_walked_from_end_to_end() {
 
         let mut app = headless(engine, Mode::ThreeD, true);
         app.update();
-        settle(&mut app, &dir, &land);
         follow(&mut app, "Player", &road[2..road.len() - 3], |p| {
             let up = field.height_at(&terrain.shape(), p.x, p.z);
             up.unwrap_or(0.0)
@@ -245,7 +290,6 @@ fn the_sketched_valley_is_walked_to_its_inn_whatever_the_seed() {
 
         let mut app = headless(engine, Mode::ThreeD, true);
         app.update();
-        settle(&mut app, &dir, &land);
         for _ in 0..90 {
             app.update();
         }

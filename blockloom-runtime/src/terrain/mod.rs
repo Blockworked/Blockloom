@@ -28,7 +28,7 @@ use blockloom_core::terrain::scatter::{
     Avoid, Ground, Instance, placed_instances, scatter_instances,
 };
 use blockloom_core::terrain::store::{self, Grid, Spot};
-use blockloom_core::terrain::{Heightfield, Shape, TerrainSpec, bake_weights};
+use blockloom_core::terrain::{Heightfield, ScatterLayer, Shape, TerrainSpec, bake_weights};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -91,7 +91,7 @@ pub struct Chunk {
 }
 
 impl Geometry {
-    fn build(dir: Option<&Path>, spec: &TerrainSpec) -> Geometry {
+    pub(crate) fn build(dir: Option<&Path>, spec: &TerrainSpec) -> Geometry {
         let field = store::heights_for(dir, spec);
         let holes = store::grid_for(dir, &spec.holes, spec.resolution);
         Self::from_parts(field, holes, spec)
@@ -324,45 +324,132 @@ pub fn wanted(engine: &Engine, actor: &str) -> Option<TerrainSpec> {
     engine.actor(actor)?.components.terrain().cloned()
 }
 
-/// A headless authority has no terrain renderer. Mount only the heightfields
-/// named by this project, using the same child collider as a rendered world.
-pub(crate) fn mount_supports(
+/// The solids a windowless simulation gave a terrain, and from what.
+#[derive(Component)]
+pub(crate) struct Mounted {
+    spec: TerrainSpec,
+    parts: Vec<Entity>,
+}
+
+/// The solid half of every terrain, where no window draws it: a server,
+/// headless Play and tests. The ground and whatever scatter collides are the
+/// same as a drawn world's, so nobody falls through what the player sees.
+///
+/// A ground named as a material support has to load whole, or the run ends.
+#[allow(clippy::type_complexity)]
+pub(crate) fn mount_grounds(
     mut commands: Commands,
     mut engine: NonSendMut<Engine>,
     mut manager: ResMut<crate::ui::UiManager>,
-    added: Query<(), Added<ActorId>>,
+    actors: Query<(Entity, &ActorId, &Transform), Or<(Added<ActorId>, With<Mounted>)>>,
+    placed: Query<(&ActorId, &Transform)>,
+    mounted: Query<&Mounted>,
 ) {
-    if !engine.authority || !engine.running || !engine.project.living.enabled {
-        return;
-    }
-    let Some(spec) = &engine.project.living.materials else {
-        return;
-    };
-    for id in &spec.terrain_supports {
-        let Some(&root) = engine
-            .entities
-            .get(id)
-            .filter(|&&root| added.contains(root))
-        else {
+    for (root, id, transform) in &actors {
+        let now = engine.actor(&id.0).and_then(|a| a.components.terrain());
+        let now = now.filter(|t| t.collision);
+        let was = mounted.get(root).ok();
+        if was.map(|m| &m.spec) == now {
             continue;
-        };
-        let Some(terrain) = wanted(&engine, id).filter(|t| t.collision) else {
-            continue;
-        };
-        match store::support_grids(engine.project_dir.as_deref(), &terrain) {
-            Ok((field, holes)) => {
-                commands.spawn(ground_bundle(root, terrain.shape(), &field, holes.as_ref()));
+        }
+        let spec = now.cloned();
+        if let Some(was) = was {
+            for &part in &was.parts {
+                commands.entity(part).try_despawn();
             }
+            commands.entity(root).remove::<Mounted>();
+        }
+        let Some(spec) = spec else {
+            continue;
+        };
+        let dir = engine.project_dir.clone();
+        let dir = dir.as_deref();
+        let grids = if bears(&engine, &id.0) {
+            store::support_grids(dir, &spec)
+        } else {
+            let holes = store::grid_for(dir, &spec.holes, spec.resolution);
+            Ok((store::heights_for(dir, &spec), holes))
+        };
+        let (field, holes) = match grids {
+            Ok(grids) => grids,
             Err(message) => {
                 crate::bridge::send(&blockloom_protocol::RuntimeMessage::Error {
-                    actor: id.clone(),
+                    actor: id.0.clone(),
                     message,
                 });
                 crate::world::end_run(&mut engine, &mut manager);
                 crate::bridge::send(&blockloom_protocol::RuntimeMessage::Stopped);
                 return;
             }
+        };
+        let shape = spec.shape();
+        let ground = ground_bundle(root, shape, &field, holes.as_ref());
+        let mut parts = vec![commands.spawn(ground).id()];
+        if spec.scatter.iter().any(|layer| layer.collide) {
+            let ground = Ground {
+                field: &field,
+                shape: &shape,
+                weights: None,
+                holes: holes.as_ref().and_then(Grid::mask),
+            };
+            let avoid = avoid_list(&engine, &id.0, transform, &placed);
+            for (layer, instances) in standing(dir, &spec, ground, &avoid) {
+                for instance in &instances {
+                    let trunk = vegetation::trunk(layer, instance);
+                    parts.push(commands.spawn((trunk, ChildOf(root))).id());
+                }
+            }
         }
+        commands.entity(root).insert(Mounted { spec, parts });
+    }
+}
+
+/// Whether a running material field stands on this terrain.
+fn bears(engine: &Engine, actor: &str) -> bool {
+    let living = &engine.project.living;
+    let materials = living.materials.as_ref().filter(|_| living.enabled);
+    engine.authority
+        && engine.running
+        && materials.is_some_and(|m| m.terrain_supports.iter().any(|id| id == actor))
+}
+
+/// Where the scatter that collides stands, a layer at a time.
+fn standing<'a>(
+    dir: Option<&Path>,
+    spec: &'a TerrainSpec,
+    ground: Ground,
+    avoid: &[Avoid],
+) -> Vec<(&'a ScatterLayer, Vec<Instance>)> {
+    let painted = store::grid_for(dir, &spec.splat, spec.resolution);
+    let painted = painted.as_ref().and_then(Grid::to_weights);
+    let weights = bake_weights(ground.field, ground.shape, &spec.layers, painted.as_deref());
+    let ground = Ground {
+        weights: Some(&weights),
+        ..ground
+    };
+    let solid = spec.scatter.iter().filter(|layer| layer.collide);
+    let stood = solid.map(|layer| {
+        let map = store::grid_for(dir, &layer.density_map, spec.resolution);
+        let spots = store::spots_for(dir, &layer.placed);
+        let spots = spots.as_deref();
+        (layer, scattered(&ground, layer, map.as_ref(), spots, avoid))
+    });
+    stood.collect()
+}
+
+/// The instances of one scatter layer: where its spots say, or by its rules.
+fn scattered(
+    ground: &Ground,
+    layer: &ScatterLayer,
+    map: Option<&Grid>,
+    spots: Option<&[Spot]>,
+    avoid: &[Avoid],
+) -> Vec<Instance> {
+    let avoid = if layer.avoid_actors { avoid } else { &[] };
+    let map = map.and_then(Grid::mask);
+    match spots {
+        Some(spots) => placed_instances(ground, layer, spots, map, avoid, SCATTER_LIMIT),
+        None => scatter_instances(ground, layer, map, avoid, SCATTER_LIMIT),
     }
 }
 
@@ -536,13 +623,10 @@ pub fn paint_from(
         .enumerate()
         .map(|(k, layer)| {
             let map = scatter_maps.get(k).and_then(Option::as_ref);
-            let avoid = if layer.avoid_actors { avoid } else { &[] };
+            let spots = spots.get(k).and_then(Option::as_ref);
+            let spots = spots.map(|s| s.as_slice());
             let ground = geometry.ground(Some(&weights));
-            let map = map.and_then(Grid::mask);
-            match spots.get(k).and_then(Option::as_ref) {
-                Some(spots) => placed_instances(&ground, layer, spots, map, avoid, SCATTER_LIMIT),
-                None => scatter_instances(&ground, layer, map, avoid, SCATTER_LIMIT),
-            }
+            scattered(&ground, layer, map, spots, avoid)
         })
         .collect();
     Built {
@@ -808,12 +892,6 @@ fn ground_bundle(
         Transform::default(),
         ChildOf(root),
     )
-}
-
-/// The solid a drawn world gives a terrain, for a simulation with no window.
-#[cfg(test)]
-pub(crate) fn solid(world: &mut World, root: Entity, dir: &Path, spec: &TerrainSpec) {
-    spawn_collider(world, root, &Geometry::build(Some(dir), spec));
 }
 
 /// Streams finer chunk levels in for chunks under an active cell, and back

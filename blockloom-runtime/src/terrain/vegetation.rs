@@ -19,7 +19,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::material::hex_to_linear;
-use blockloom_core::terrain::scatter::{grass_blades, grass_mesh};
+use blockloom_core::terrain::scatter::{Instance, grass_blades, grass_mesh};
 use blockloom_core::terrain::store::Grid;
 use blockloom_core::terrain::{ScatterLayer, ScatterShape, TerrainSpec};
 use std::collections::HashSet;
@@ -267,6 +267,32 @@ pub struct PendingModel {
     tint: f32,
 }
 
+/// What an instance of a layer collides as, and how far over its foot.
+fn solid(layer: &ScatterLayer) -> (rp::Collider, Vec3) {
+    let r = layer.radius.max(0.05);
+    let half = shape_height(layer.shape) * 0.5;
+    let rock = layer.shape == ScatterShape::Rock;
+    let solid = if rock && layer.model.is_empty() {
+        rp::Collider::ball(r)
+    } else {
+        rp::Collider::cylinder(half, r)
+    };
+    (solid, Vec3::Y * if rock { r * 0.5 } else { half })
+}
+
+/// An instance as its solid alone, for a world nobody looks at.
+pub fn trunk(layer: &ScatterLayer, instance: &Instance) -> impl Bundle + use<> {
+    let (solid, lift) = solid(layer);
+    let at = Transform::from_translation(Vec3::from(instance.position))
+        .with_rotation(Quat::from_array(instance.rotation))
+        .with_scale(Vec3::splat(instance.scale));
+    (
+        rp::RigidBody::Fixed,
+        solid,
+        at * Transform::from_translation(lift),
+    )
+}
+
 /// Places every scatter layer's instances under the root. Answers what it
 /// spawned and how many instances.
 pub fn spawn_scatter(
@@ -365,23 +391,9 @@ pub fn spawn_scatter(
                 parts.push((Part::Billboard, entity));
             }
             if layer.collide {
-                let r = layer.radius.max(0.05);
-                let collider = if layer.shape == ScatterShape::Rock && layer.model.is_empty() {
-                    rp::Collider::ball(r)
-                } else {
-                    rp::Collider::cylinder(height * 0.5, r)
-                };
-                let lift = if layer.shape == ScatterShape::Rock {
-                    r * 0.5
-                } else {
-                    height * 0.5
-                };
-                world.spawn((
-                    rp::RigidBody::Fixed,
-                    collider,
-                    Transform::from_xyz(0.0, lift, 0.0),
-                    ChildOf(holder),
-                ));
+                let (solid, lift) = solid(layer);
+                let lift = Transform::from_translation(lift);
+                world.spawn((rp::RigidBody::Fixed, solid, lift, ChildOf(holder)));
             }
             world.entity_mut(holder).insert(ScatterInstance {
                 levels: order.clone(),
