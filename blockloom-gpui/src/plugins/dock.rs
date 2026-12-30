@@ -313,10 +313,17 @@ impl Plugins {
         if !self.message.is_empty() {
             body = body.child(self.note(self.message.clone(), false));
         }
-        if self.pending.is_empty() {
+        if self.only_proposals() {
             body = self.panels_view(body, column, cx);
         } else {
             body = body.child(self.note("Applying plugin changes…", false));
+        }
+        let scale = self.panels.scroll_scale();
+        let scroll = self.panels.scroll();
+        if let Some(anchor) = self.panels.take_reveal() {
+            anchor.scroll_to(window, cx);
+            // The anchor moves on the next frame, which nothing else may ask for.
+            window.request_animation_frame();
         }
         div()
             .relative()
@@ -335,7 +342,7 @@ impl Plugins {
                         .id(("docked-panel", self.panels.selected))
                         .min_h_0()
                         .flex_1()
-                        .list_scroll_y_with_scale(window, cx, self.panels.scroll_scale())
+                        .tracked_list_scroll(window, cx, scale, Some(scroll))
                         .child(body),
                 ),
             )

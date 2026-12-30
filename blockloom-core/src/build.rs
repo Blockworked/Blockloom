@@ -2926,6 +2926,57 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn nothing_kept_for_reference_ships() {
+        const MARK: &[u8] = b"REFERENCE_SENTINEL";
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        let root = temp("references");
+        let (project, dir, player) = a_project(&root);
+        let kept = dir.join(project::REFERENCES_DIR);
+        std::fs::create_dir_all(kept.join("photos")).unwrap();
+        for file in ["valley.blockref", "matched.blockmatch", "photos/valley.png"] {
+            std::fs::write(kept.join(file), MARK).unwrap();
+        }
+        let made = build(
+            &project,
+            &dir,
+            a_target(),
+            &player,
+            &root,
+            BuildOptions::default(),
+        )
+        .unwrap();
+        let mut files = Vec::new();
+        walk(&made.dir, &mut files);
+        assert!(files.iter().any(|f| f.ends_with("sprites/ball.png")));
+        for file in &files {
+            let data = std::fs::read(file).unwrap();
+            assert!(
+                !data.windows(MARK.len()).any(|w| w == MARK),
+                "{}",
+                file.display()
+            );
+        }
+        let zip = zip::ZipArchive::new(std::fs::File::open(&made.archive).unwrap()).unwrap();
+        for name in zip.file_names() {
+            let name = name.unwrap();
+            assert!(
+                !name.contains("valley") && !name.contains("matched"),
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The platform under test: this machine, so the paths a build reads from
     /// are the ones Play writes to.
     fn a_target() -> &'static Target {

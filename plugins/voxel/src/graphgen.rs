@@ -25,6 +25,7 @@ mod cubic;
 
 mod bounds;
 mod caves;
+pub mod corridor;
 mod network;
 mod positions;
 pub mod prefab;
@@ -32,6 +33,8 @@ mod regions;
 mod rivers;
 pub mod runs;
 mod structures;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub mod survey;
 use caves::{Carve, Caves, Piece};
 use positions::{Cell, Cells, Q};
 use prefab::Prefabs;
@@ -105,6 +108,8 @@ enum D {
     Anchor(Id, bool),
     /// Cells around a positions tree's points.
     Cells(positions::Cells),
+    /// A swept corridor's hold on a column, or the height it wants there.
+    Corridor(corridor::Corridor),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,8 +167,20 @@ enum Positions {
     Tree(usize),
 }
 
+/// What a prop rule rolls its places from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rolls {
+    /// Seeds the rule's own positions.
+    seed: u32,
+    /// Tells its rolls from another rule's at the same anchor.
+    salt: i32,
+}
+
 #[derive(Debug, Clone)]
 struct PropRule {
+    /// A name its rolls follow, so rules listed around it never move it and
+    /// it never moves them. Without one its place among the unnamed does.
+    id: Option<String>,
     positions: Positions,
     chance: f64,
     /// Thin out through a biome edge by the biome's weight at the anchor,
@@ -321,6 +338,12 @@ impl Graph {
     /// fields, values equal to their default, exports nobody imports.
     pub fn ignored(&self) -> &[String] {
         &self.ignored
+    }
+
+    /// Whether both make the same cells from the same seed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn makes_the_same(&self, other: &Graph) -> bool {
+        self.shape() == other.shape()
     }
 
     /// Everything compiled, id and caches aside: two graphs with the same
@@ -591,6 +614,7 @@ impl Graph {
                 self.eval(*i, [0, 1, 2].map(|k| p[k] + a[k] * sign), c)
             }
             D::Cells(cells) => self.cell(id, cells, p, c),
+            D::Corridor(c) => c.eval(x, z),
         }
     }
 
@@ -938,21 +962,15 @@ impl Graph {
                 }
             }
         };
-        let reach = self
-            .biomes
-            .iter()
-            .flat_map(|b| &b.props)
-            .map(|r| (r, r.extent))
-            .collect::<Vec<_>>();
-        for (n, (rule, extent)) in reach.into_iter().enumerate() {
-            let rule_seed = name_seed(seed, &format!("prop{n}"));
+        for (rolls, rule) in self.prop_rules(seed) {
+            let extent = rule.extent;
             for anchor in rule.anchors(
                 self,
-                rule_seed,
+                rolls.seed,
                 [x - extent, z - extent],
                 [x + extent, z + extent],
             ) {
-                self.place(seed, rule, n, anchor, height, &mut write);
+                self.place(seed, rule, rolls.salt, anchor, height, &mut write);
             }
         }
         let column = Arc::new(blocks);
@@ -965,6 +983,32 @@ impl Graph {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
+    /// Every prop rule in placing order, with what it rolls from.
+    fn prop_rules(&self, seed: u32) -> Vec<(Rolls, &PropRule)> {
+        let mut unnamed = 0;
+        self.biomes
+            .iter()
+            .flat_map(|b| &b.props)
+            .map(|rule| {
+                let rolls = match &rule.id {
+                    Some(id) => Rolls {
+                        seed: name_seed(seed, &format!("prop:{id}")),
+                        salt: name_seed(0, id) as i32,
+                    },
+                    None => {
+                        let n = unnamed;
+                        unnamed += 1;
+                        Rolls {
+                            seed: name_seed(seed, &format!("prop{n}")),
+                            salt: n,
+                        }
+                    }
+                };
+                (rolls, rule)
+            })
+            .collect()
+    }
+
     /// Whether `rule` grows on a floor whose biome is `biome` (the centre
     /// biome `centre` or an overlay) given its roll `h`, already under the
     /// rule's chance. A blended rule grows where its own biome has weight,
@@ -994,12 +1038,12 @@ impl Graph {
         &self,
         seed: u32,
         rule: &PropRule,
-        n: usize,
+        salt: i32,
         [ax, az]: [i32; 2],
         height: i32,
         write: &mut impl FnMut([i32; 3], Block),
     ) {
-        let h = hash(name_seed(seed, "props"), ax, n as i32, az);
+        let h = hash(name_seed(seed, "props"), ax, salt, az);
         if unit(h) >= rule.chance {
             return;
         }
@@ -1210,6 +1254,22 @@ pub fn parse_with(
     Ok(graph)
 }
 
+/// The graph `doc` compiles to without the trial compiles that name it, for
+/// trying many values of one recipe: the same cells `parse_with` makes, but
+/// no generator id.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn draft(
+    doc: &Value,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+    prefabs: &Prefabs,
+) -> Result<Graph, String> {
+    let mut doc = parameters::resolve(doc.clone())?;
+    let pinned = prefab::pins::resolve(&mut doc, prefabs)?;
+    let (graph, _) = compile(&doc, seed, block, pinned.as_ref().unwrap_or(prefabs))?;
+    Ok(graph)
+}
+
 #[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
@@ -1373,6 +1433,8 @@ fn compile(
         p: Vec::new(),
         q: Vec::new(),
         named: BTreeMap::new(),
+        prop_ids: BTreeSet::new(),
+        corridors: BTreeMap::new(),
         prefabs,
         block,
         used: Default::default(),
@@ -1919,6 +1981,7 @@ fn children(d: &D) -> Vec<Id> {
         | D::Noise3(_)
         | D::Cell2 { .. }
         | D::WhiteNoise(_)
+        | D::Corridor(_)
         | D::Distance => Vec::new(),
         D::Sum(v) | D::Multiply(v) | D::Min(v) | D::Max(v) => v.clone(),
         D::Abs(c)
@@ -1965,6 +2028,8 @@ struct Builder<'a> {
     p: Vec<P>,
     q: Vec<Q>,
     named: BTreeMap<String, usize>,
+    prop_ids: BTreeSet<String>,
+    corridors: BTreeMap<String, Arc<corridor::Print>>,
     prefabs: &'a Prefabs,
     block: &'a dyn Fn(&str) -> Result<Block, String>,
     /// Every block name resolved, for the generator id.
@@ -2170,6 +2235,7 @@ impl Builder<'_> {
             "distance" => D::Distance,
             "anchor" => D::Anchor(one(self)?, v["reversed"].as_bool().unwrap_or(false)),
             "positions_cell" => self.cell_node(v)?,
+            "corridor" => D::Corridor(corridor::Corridor::read(v, &mut self.corridors)?),
             "import" => {
                 let name = v["name"].as_str().unwrap_or("").to_string();
                 if self.importing.contains(&name) {
@@ -2414,8 +2480,24 @@ impl Builder<'_> {
             None | Some(Value::Null) => None,
             Some(d) => Some(self.density(d)?),
         };
+        let id = match v.get("id") {
+            None | Some(Value::Null) => None,
+            Some(id) => {
+                let id = id
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or("a prop rule's id is a word")?;
+                if !self.prop_ids.insert(id.to_string()) {
+                    return Err(format!(
+                        "two prop rules have the id {id}: give each its own"
+                    ));
+                }
+                Some(id.to_string())
+            }
+        };
         let (prop, extent) = self.prop(&v["prop"])?;
         Ok(PropRule {
+            id,
             positions,
             chance: num(v, "chance", 1.0)?.clamp(0.0, 1.0),
             blend: match v.get("blend") {

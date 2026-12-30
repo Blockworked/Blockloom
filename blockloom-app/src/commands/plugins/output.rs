@@ -8,7 +8,7 @@ fn stale() -> String {
     "The project, inputs or preview changed: preview again before applying".into()
 }
 
-fn path(folder: &str, extension: &str, args: &Value) -> Result<String, String> {
+fn path(folder: &str, extension: &str, private: bool, args: &Value) -> Result<String, String> {
     let name = args["name"].as_str().unwrap_or_default();
     let reserved = ["CON", "AUX", "PRN", "NUL"].contains(&name.to_ascii_uppercase().as_str())
         || (name.len() == 4
@@ -23,7 +23,8 @@ fn path(folder: &str, extension: &str, args: &Value) -> Result<String, String> {
     {
         return Err("Invalid asset name: use 1 to 64 letters, digits, underscores or hyphens without a path or extension".into());
     }
-    Ok(format!("assets/{folder}/{name}.{extension}"))
+    let root = if private { "" } else { "assets/" };
+    Ok(format!("{root}{folder}/{name}.{extension}"))
 }
 
 fn appended(project: &Value, resource: &str, field: &str, output: &Value) -> Result<Value, String> {
@@ -57,16 +58,28 @@ fn review(spec: &EditorOutput, request: &Value, answer: &Value) -> Result<Value,
         return Ok(Value::Null);
     }
     let (target, label) = match spec {
-        EditorOutput::CreateText { folder, extension } => {
-            if !out.as_str().is_some_and(|text| {
-                !text.is_empty() && text.len() as u64 <= super::super::MAX_TEXT_ASSET
-            }) {
+        EditorOutput::CreateText {
+            folder,
+            extension,
+            private,
+            record,
+        } => {
+            let document = |v: &Value| {
+                v.as_str().is_some_and(|text| {
+                    !text.is_empty() && text.len() as u64 <= super::super::MAX_TEXT_ASSET
+                })
+            };
+            if !document(out) || record.is_some() && !document(&answer["record"]) {
                 return Err(
                     "Invalid asset output: preview a nonempty document of at most 4 MiB".into(),
                 );
             }
+            let args = &request["query"]["args"];
+            if let Some(r) = record {
+                path(&r.folder, &r.extension, true, args)?;
+            }
             (
-                path(folder, extension, &request["query"]["args"])?,
+                path(folder, extension, *private, args)?,
                 "Create file".into(),
             )
         }
@@ -103,14 +116,18 @@ fn create(dir: &Path, relative: &str, text: &str) -> Result<(), String> {
     let root = dir.canonicalize().map_err(|e| e.to_string())?;
     let file = blockloom_core::assets::resolve(&root, relative).ok_or_else(stale)?;
     let folder = file.parent().ok_or_else(stale)?;
+    // One folder deep, in assets or beside them.
     let assets = root.join("assets");
-    if !folder.parent().is_some_and(|dir| dir == assets) {
-        return Err(stale());
-    }
+    let parents: &[&Path] = match folder.parent() {
+        Some(dir) if dir == assets => &[assets.as_path(), folder],
+        Some(dir) if dir == root && folder != assets => &[folder],
+        _ => return Err(stale()),
+    };
     let error = |e: std::io::Error| {
         format!("Cannot create {relative} ({e}): choose a new name in a writable folder")
     };
-    for path in [assets.as_path(), folder] {
+    for path in parents {
+        let path = *path;
         match fs::create_dir(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -128,6 +145,23 @@ fn create(dir: &Path, relative: &str, text: &str) -> Result<(), String> {
     temp.as_file().sync_all().map_err(error)?;
     temp.persist_noclobber(&file).map_err(|e| error(e.error))?;
     Ok(())
+}
+
+/// The document and its record, or neither.
+fn create_both(
+    dir: &Path,
+    document: (&str, &str),
+    record: Option<(String, &str)>,
+) -> Result<(), String> {
+    if let Some((path, text)) = &record {
+        create(dir, path, text)?;
+    }
+    create(dir, document.0, document.1).inspect_err(|_| {
+        if let Some((path, _)) = &record {
+            // Made a moment ago by the line above, never one that was there.
+            let _ = fs::remove_file(dir.join(path));
+        }
+    })
 }
 
 fn prepare(s: &AppState, command: &str, args: &Value) -> Result<Query, String> {
@@ -165,9 +199,18 @@ pub(crate) fn apply(
     let target = expected["target"].as_str().ok_or_else(stale)?;
     let output = &answer["output"];
     match query.output.as_ref().ok_or_else(stale)? {
-        EditorOutput::CreateText { .. } => {
+        EditorOutput::CreateText { record, .. } => {
             let dir = &s.open.as_ref().ok_or_else(stale)?.dir;
-            create(dir, target, output.as_str().ok_or_else(stale)?)?;
+            let text = output.as_str().ok_or_else(stale)?;
+            let beside = record
+                .as_ref()
+                .map(|r| {
+                    let path = path(&r.folder, &r.extension, true, &args)?;
+                    let text = answer["record"].as_str().ok_or_else(stale)?;
+                    Ok::<_, String>((path, text))
+                })
+                .transpose()?;
+            create_both(dir, (target, text), beside)?;
             reindex(dir);
             runtime_stale(&mut s);
         }
@@ -200,12 +243,49 @@ mod tests {
     fn creating_a_document_never_overwrites_and_rejects_paths() {
         let root = tempfile::tempdir().unwrap();
         for name in ["", "a.b", "../outside", "a/b", "Lpt1", "con", "a:b", "a\\b"] {
-            assert!(path("stamps", "blockstamp", &json!({"name":name})).is_err());
+            assert!(path("stamps", "blockstamp", false, &json!({"name":name})).is_err());
         }
-        let rel = path("stamps", "blockstamp", &json!({"name":"arch-2"})).unwrap();
+        let rel = path("stamps", "blockstamp", false, &json!({"name":"arch-2"})).unwrap();
         create(root.path(), &rel, "one").unwrap();
         assert!(create(root.path(), &rel, "two").is_err());
         assert_eq!(fs::read_to_string(root.path().join(rel)).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_private_document_stays_out_of_the_assets_and_a_record_comes_with_its_document() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |p: &str| root.path().join(p);
+        let args = json!({"name":"isle"});
+        let rel = path("references", "blockref", true, &args).unwrap();
+        assert_eq!(rel, "references/isle.blockref");
+        create(root.path(), &rel, "seen").unwrap();
+        assert_eq!(fs::read_to_string(at(&rel)).unwrap(), "seen");
+        assert!(!at("assets").exists());
+
+        let world = path("worlds", "blockgen", false, &args).unwrap();
+        let record = path("references", "blockmatch", true, &args).unwrap();
+        create_both(
+            root.path(),
+            (&world, "graph"),
+            Some((record.clone(), "how")),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(at(&world)).unwrap(), "graph");
+        assert_eq!(fs::read_to_string(at(&record)).unwrap(), "how");
+        // A record that is there stops the document, and the other way
+        // round the new record goes again.
+        fs::remove_file(at(&world)).unwrap();
+        assert!(create_both(root.path(), (&world, "new"), Some((record.clone(), "x"))).is_err());
+        assert!(!at(&world).exists());
+        assert_eq!(fs::read_to_string(at(&record)).unwrap(), "how");
+        fs::write(at(&world), "mine").unwrap();
+        fs::remove_file(at(&record)).unwrap();
+        assert!(create_both(root.path(), (&world, "new"), Some((record.clone(), "x"))).is_err());
+        assert!(!at(&record).exists());
+        assert_eq!(fs::read_to_string(at(&world)).unwrap(), "mine");
+        for bad in ["assets/x.blockref", "x.blockref", "a/b/c.blockref"] {
+            assert!(create(root.path(), bad, "x").is_err(), "{bad}");
+        }
     }
 
     #[cfg(unix)]

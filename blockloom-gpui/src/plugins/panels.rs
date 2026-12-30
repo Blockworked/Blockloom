@@ -150,6 +150,11 @@ impl Call {
         }
     }
 
+    /// Worked out beside the editor, to be looked at before it changes anything.
+    pub(super) fn is_proposal(&self) -> bool {
+        self.apply.is_none() && output(&self.panel, self.index)
+    }
+
     pub(super) fn is_edit(&self) -> bool {
         self.command.is_some()
     }
@@ -220,6 +225,12 @@ struct Offer {
 
 // Keep the confirmation beside the picture when the form can fit both.
 fn review_size(available: f32, width: u32, height: u32) -> (bool, f32, f32) {
+    // More detail than the small view can show: give it the form's width.
+    if width >= height && width > 240 {
+        let times = (available / width as f32).floor().clamp(1., 2.);
+        let wide = available.min(width as f32 * times);
+        return (false, wide, (wide * height as f32 / width as f32).max(1.));
+    }
     let paired = available >= 400.;
     let max = if paired { available * 0.4 } else { available };
     let edge = max.min((width.max(height) as f32 * 2.).clamp(144., 240.));
@@ -257,9 +268,20 @@ pub(super) struct Panels {
     pub(super) boards: HashMap<String, super::board::BoardState>,
     pub(super) graphs: super::graphs::Graphs,
     pub(super) solids: HashMap<(usize, usize), super::solids::Slot>,
+    scrolls: HashMap<usize, ScrollHandle>,
+    /// The review that just arrived, to be brought into view once.
+    reveal: Option<((usize, usize), ScrollAnchor)>,
 }
 
 impl Panels {
+    pub(super) fn scroll(&mut self) -> ScrollHandle {
+        self.scrolls.entry(self.selected).or_default().clone()
+    }
+
+    pub(super) fn take_reveal(&mut self) -> Option<ScrollAnchor> {
+        self.reveal.take().map(|(_, anchor)| anchor)
+    }
+
     pub(super) fn scroll_scale(&self) -> f64 {
         // A pending preview or review can collapse the list mid-glide. Scroll these forms directly.
         if self.definitions.get(self.selected).is_some_and(|panel| {
@@ -292,6 +314,10 @@ impl Panels {
                     review: answer["review"].clone(),
                     picture,
                 });
+                if scope.draft.is_none() {
+                    let anchor = ScrollAnchor::for_handle(self.scroll());
+                    self.reveal = Some(((scope.panel, call.index), anchor));
+                }
             }
         } else if let Some(image) = picture {
             self.pictures.insert(call.name(), image);
@@ -543,6 +569,19 @@ impl Plugins {
             });
         });
         cx.notify();
+    }
+
+    /// Only answers to look at are on their way, so the forms stay usable.
+    pub(super) fn only_proposals(&self) -> bool {
+        self.pending
+            .values()
+            .all(|r| matches!(r, Request::Panel(call) if call.is_proposal()))
+    }
+
+    fn working(&self, panel: &Value, j: usize) -> bool {
+        self.pending
+            .values()
+            .any(|r| matches!(r, Request::Panel(call) if call.index == j && call.panel == *panel))
     }
 
     fn review_view(
@@ -812,6 +851,14 @@ impl Plugins {
                                 })
                                 .child(
                                     div()
+                                        .id(("panel-run", j))
+                                        .anchor_scroll(
+                                            panels
+                                                .reveal
+                                                .as_ref()
+                                                .filter(|(at, _)| *at == (i, j))
+                                                .map(|(_, anchor)| anchor.clone()),
+                                        )
                                         .flex()
                                         .items_center()
                                         .gap_2()
@@ -834,6 +881,12 @@ impl Plugins {
                                                 .child(self.note(format!("{owner}/{name}"), false)),
                                         ),
                                 )
+                                .when(proposal && self.working(panel, j), |row| {
+                                    row.child(self.note(
+                                        "Working on it. After a change above, preview again.",
+                                        false,
+                                    ))
+                                })
                                 .when_some(
                                     if proposal {
                                         None
@@ -952,6 +1005,12 @@ mod tests {
         let mut state = json!({"project_path":"/project","plugins":{"panels":[panel]}});
         let mut call = Call::new(&panel, 0, json!({"name":"gate"}));
         assert_eq!(call.command().0, "plugin_call");
+        // Only what changes nothing by itself may run beside later edits.
+        for (index, beside) in [(0, json!(true)), (1, json!(null))] {
+            let request = super::Request::Panel(Call::new(&panel, index, json!({})));
+            let (_, args) = super::super::tagged(&mut Default::default(), request);
+            assert_eq!(args["_proposal"], beside);
+        }
         let review = json!({"target":"assets/stamps/gate.blockstamp","revision":"a1"});
         call.apply = Some(review.clone());
         call.scope = Some(Box::new(super::preview::Scope {
@@ -979,7 +1038,9 @@ mod tests {
     fn a_review_keeps_a_readable_picture_and_room_for_confirmation() {
         assert_eq!(super::review_size(596., 80, 80), (true, 160., 160.));
         assert_eq!(super::review_size(240., 4, 1024), (false, 1., 240.));
-        assert_eq!(super::review_size(400., 512, 256), (true, 160., 80.));
+        assert_eq!(super::review_size(400., 240, 120), (true, 160., 80.));
+        assert_eq!(super::review_size(400., 512, 256), (false, 400., 200.));
+        assert_eq!(super::review_size(770., 292, 194), (false, 584., 388.));
         assert_eq!(super::review_size(110., 32, 32), (false, 110., 110.));
     }
 

@@ -2,6 +2,7 @@
   "preflight": ["world"],
   "editor_queries": [
     "capture_selection", "plan_stamp",
+    "add_reference", "match_reference",
     "preview_worldgen", "worldgen_catalog", "outline_worldgen", "set_worldgen_value", "expose_worldgen_value"
   ],
   "resources": [
@@ -1663,6 +1664,134 @@
       ],
       "editor_output": {"kind": "append_lines", "resource": "world", "field": "edits"},
       "action": {"do": "module", "op": "editor.preview_stamp"}
+    },
+    {
+      "name": "add_reference",
+      "summary": "Keep an example of the land you want. It is saved under references, beside the project's assets, and never ships with a game.",
+      "args": [
+        {"name": "name", "type": "text", "max_len": 64, "default": "example"},
+        {"name": "from", "type": "enum", "tag": "kind",
+          "default": {"kind": "world", "x0": 0, "z0": 0, "x1": 159, "z1": 159, "every": 1, "things": [], "stamps": []},
+          "variants": [
+            {"name": "world", "description": "Part of this project's world as it is built, with every edit made by hand.", "fields": [
+              {"name": "x0", "type": "int", "default": 0}, {"name": "z0", "type": "int", "default": 0},
+              {"name": "x1", "type": "int", "default": 159}, {"name": "z1", "type": "int", "default": 159},
+              {"name": "every", "type": "int", "min": 1, "max": 64, "default": 1, "description": "Read one column in this many. Props and stamps are only found at 1."},
+              {"name": "stamps", "type": "list", "item": {"type": "asset", "kind": "blockstamp"}, "max_len": 16, "default": [], "description": "Stamps to look for, so a match can place them the same way."},
+              {"name": "things", "type": "list", "item": {"type": "text", "max_len": 64}, "max_len": 32, "default": [], "ui": {"advanced": true}, "description": "Blocks that stand on the land, such as trunks and leaves. Leave empty to have them worked out."}]},
+            {"name": "graph", "description": "Land another graph grows.", "fields": [
+              {"name": "file", "type": "asset", "kind": "blockgen", "default": ""},
+              {"name": "seed", "type": "text", "max_len": 32, "default": "", "description": "Empty uses the world's seed."},
+              {"name": "x0", "type": "int", "default": 0}, {"name": "z0", "type": "int", "default": 0},
+              {"name": "x1", "type": "int", "default": 159}, {"name": "z1", "type": "int", "default": 159}]},
+            {"name": "heights", "description": "A height picture: brighter is higher.", "fields": [
+              {"name": "picture", "type": "asset", "kind": "image", "default": "", "description": "A picture under references."},
+              {"name": "width", "type": "int", "min": 16, "max": 32768, "default": 256, "ui": {"label": "Blocks wide"}, "description": "How many blocks the whole picture is wide."},
+              {"name": "every", "type": "int", "min": 1, "max": 64, "default": 2, "description": "Read one column in this many. An example holds up to 512 a side."},
+              {"name": "x0", "type": "int", "default": 0, "ui": {"advanced": true}}, {"name": "z0", "type": "int", "default": 0, "ui": {"advanced": true}},
+              {"name": "black", "type": "optional", "inner": {"type": "number"}, "default": null, "ui": {"label": "Black is at"}, "description": "The height black stands for. Leave both empty when only the shape is known."},
+              {"name": "white", "type": "optional", "inner": {"type": "number"}, "default": null, "ui": {"label": "White is at"}, "description": "The height white stands for."},
+              {"name": "relief", "type": "number", "min": 1, "max": 2048, "default": 32, "description": "Blocks from black up to white when their heights are left empty."}]},
+            {"name": "map", "description": "A map drawn in flat colors, seen from above.", "fields": [
+              {"name": "picture", "type": "asset", "kind": "image", "default": "", "description": "A picture under references."},
+              {"name": "legend", "type": "list", "max_len": 24, "item": {"type": "struct", "fields": [
+                {"name": "color", "type": "color", "default": "#5aa050"},
+                {"name": "block", "type": "text", "max_len": 64, "default": "grass", "description": "A block, or water."}]},
+                "default": [{"color": "#5aa050", "block": "grass"}, {"color": "#d8c878", "block": "sand"}, {"color": "#3f76c4", "block": "water"}], "description": "Which color is which. A color left out counts as unknown."},
+              {"name": "width", "type": "int", "min": 16, "max": 32768, "default": 256, "ui": {"label": "Blocks wide"}, "description": "How many blocks the whole picture is wide."},
+              {"name": "every", "type": "int", "min": 1, "max": 64, "default": 2, "description": "Read one column in this many. An example holds up to 512 a side."},
+              {"name": "x0", "type": "int", "default": 0, "ui": {"advanced": true}}, {"name": "z0", "type": "int", "default": 0, "ui": {"advanced": true}},
+              {"name": "heights", "type": "asset", "kind": "image", "default": "", "ui": {"label": "Heights"}, "description": "A height picture of the same place, if there is one."},
+              {"name": "black", "type": "optional", "inner": {"type": "number"}, "default": null, "ui": {"label": "Black is at"}, "description": "The height black stands for. Leave both empty when only the shape is known."},
+              {"name": "white", "type": "optional", "inner": {"type": "number"}, "default": null, "ui": {"label": "White is at"}, "description": "The height white stands for."},
+              {"name": "relief", "type": "number", "min": 1, "max": 2048, "default": 32, "description": "Blocks from black up to white when their heights are left empty."}]},
+            {"name": "view", "description": "A drawing or photo taken from the ground, with sky over the land.", "fields": [
+              {"name": "picture", "type": "asset", "kind": "image", "default": "", "description": "A picture under references."},
+              {"name": "legend", "type": "list", "max_len": 24, "item": {"type": "struct", "fields": [
+                {"name": "color", "type": "color", "default": "#5aa050"},
+                {"name": "block", "type": "text", "max_len": 64, "default": "grass", "description": "A block, or water or sky."}]},
+                "default": [{"color": "#8fb8e0", "block": "sky"}, {"color": "#5aa050", "block": "grass"}], "description": "Which color is which. A color left out counts as unknown."},
+              {"name": "across", "type": "number", "min": 10, "max": 150, "default": 70, "ui": {"label": "Degrees"}, "description": "How wide the view is. A phone's is about 70."},
+              {"name": "horizon", "type": "number", "min": 0, "max": 100, "default": 50, "ui": {"label": "Horizon %"}, "description": "How far down the picture the horizon lies."},
+              {"name": "eye", "type": "number", "min": 0.1, "max": 500, "default": 2, "ui": {"label": "Eye height"}, "description": "Blocks from the ground up to where it was seen from."}]}
+          ]},
+        {"name": "note", "type": "text", "max_len": 2000, "default": "", "ui": {"widget": "multiline"}, "description": "Where it comes from and whether you may use it. Only you see this."}
+      ],
+      "editor_output": {"kind": "create_text", "folder": "references", "extension": "blockref", "private": true},
+      "action": {"do": "module", "op": "reference.capture"}
+    },
+    {
+      "name": "match_reference",
+      "summary": "Turn a graph's numbers until its land is like your examples, on seeds it was not fitted on. The result is an ordinary graph you can go on editing.",
+      "args": [
+        {"name": "name", "type": "text", "max_len": 64, "default": "matched"},
+        {"name": "examples", "type": "list", "max_len": 8, "item": {"type": "struct", "fields": [
+          {"name": "file", "type": "asset", "kind": "blockref", "default": ""},
+          {"name": "use", "type": "choice", "options": ["fit", "stamps", "check"], "default": "fit", "description": "Fit matches its land and its stamps. Stamps takes only how its stamps are placed. Check only tells how well the result carries over."}]}, "default": []},
+        {"name": "start", "type": "choice", "options": ["any", "file", "hills", "peaks", "ridges", "mesas", "isles", "dunes"], "default": "any", "description": "Any tries every kind of land that comes with the tool. File turns the numbers of a graph you have."},
+        {"name": "file", "type": "asset", "kind": "blockgen", "default": "", "ui": {"visible_when": {"field": "start", "equals": "file"}}, "description": "The graph to start from; empty uses the world's. It stays as it is: the match is a new file."},
+        {"name": "keep", "type": "list", "item": {"type": "text", "max_len": 128}, "max_len": 64, "default": [], "ui": {"label": "Leave alone"}, "description": "Parameters, or places in the file such as /constants/sea."},
+        {"name": "wants", "type": "list", "max_len": 16, "default": [], "ui": {"label": "Rules to keep"}, "item": {"type": "enum", "tag": "rule", "variants": [
+            {"name": "ground", "description": "How much of an area one block covers, in percent.", "fields": [
+              {"name": "block", "type": "choice", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "water"], "source": "blocks", "default": "grass"},
+              {"name": "x0", "type": "int", "default": 0}, {"name": "z0", "type": "int", "default": 0},
+              {"name": "x1", "type": "int", "default": 127}, {"name": "z1", "type": "int", "default": 127},
+              {"name": "least", "type": "number", "min": 0, "max": 100, "default": 0}, {"name": "most", "type": "number", "min": 0, "max": 100, "default": 100},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]},
+            {"name": "water", "description": "How much of an area lies under water, in percent.", "fields": [
+              {"name": "x0", "type": "int", "default": 0}, {"name": "z0", "type": "int", "default": 0},
+              {"name": "x1", "type": "int", "default": 127}, {"name": "z1", "type": "int", "default": 127},
+              {"name": "least", "type": "number", "min": 0, "max": 100, "default": 0}, {"name": "most", "type": "number", "min": 0, "max": 100, "default": 100},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]},
+            {"name": "height", "description": "The lowest and highest the ground of an area may be.", "fields": [
+              {"name": "x0", "type": "int", "default": 0}, {"name": "z0", "type": "int", "default": 0},
+              {"name": "x1", "type": "int", "default": 127}, {"name": "z1", "type": "int", "default": 127},
+              {"name": "least", "type": "number", "default": 0}, {"name": "most", "type": "number", "default": 64},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]},
+            {"name": "count", "description": "How many of a prop stand in an area, told by the block at its foot.", "fields": [
+              {"name": "block", "type": "choice", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "water"], "source": "blocks", "default": "wood"},
+              {"name": "x0", "type": "int", "default": 0}, {"name": "z0", "type": "int", "default": 0},
+              {"name": "x1", "type": "int", "default": 127}, {"name": "z1", "type": "int", "default": 127},
+              {"name": "least", "type": "number", "min": 0, "default": 0}, {"name": "most", "type": "number", "min": 0, "default": 1000},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]},
+            {"name": "flat_spot", "description": "A dry, level square near a place.", "fields": [
+              {"name": "x", "type": "int", "default": 0}, {"name": "z", "type": "int", "default": 0},
+              {"name": "within", "type": "int", "min": 0, "max": 512, "default": 48}, {"name": "size", "type": "int", "min": 1, "max": 64, "default": 9},
+              {"name": "uneven", "type": "int", "min": 0, "max": 16, "default": 1},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]},
+            {"name": "route", "description": "A way on foot from one place to another, up to 192 blocks.", "fields": [
+              {"name": "from_x", "type": "int", "default": 0}, {"name": "from_z", "type": "int", "default": 0},
+              {"name": "to_x", "type": "int", "default": 64}, {"name": "to_z", "type": "int", "default": 0},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]},
+            {"name": "clear", "description": "A box of cells where nothing is generated.", "fields": [
+              {"name": "from", "type": "vec3", "default": [0, 64, 0]}, {"name": "to", "type": "vec3", "default": [8, 72, 8]},
+              {"name": "must", "type": "bool", "default": true, "description": "Off makes it a wish: nothing is held back when it fails."},
+              {"name": "seeds", "type": "choice", "options": ["every", "world"], "default": "every", "description": "Every looks at the world's seed and eight more."}]}
+          ]}},
+        {"name": "hold", "type": "list", "max_len": 8, "default": [], "ui": {"label": "Built places"}, "description": "Boxes whose floor the land must meet, on every seed. The graph gets nodes that level the ground under them.", "item": {"type": "struct", "fields": [
+          {"name": "from", "type": "vec3", "default": [0, 32, 0]}, {"name": "to", "type": "vec3", "default": [8, 40, 8]},
+          {"name": "ease", "type": "int", "min": 1, "max": 256, "default": 12, "description": "Blocks over which the land around goes back to its own shape."}]}},
+        {"name": "ways", "type": "list", "max_len": 8, "default": [], "ui": {"label": "Drawn roads"}, "description": "Ways the land must follow, on every seed: roads, tracks or river beds. The points can be those of a corridor.", "item": {"type": "struct", "fields": [
+          {"name": "points", "type": "list", "max_len": 256, "default": [], "item": {"type": "vec3", "default": [0, 32, 0]}, "description": "Where its surface runs, in order."},
+          {"name": "width", "type": "int", "min": 1, "max": 64, "default": 3},
+          {"name": "ease", "type": "int", "min": 1, "max": 256, "default": 8, "description": "Blocks over which the land beside it goes back to its own shape."},
+          {"name": "block", "type": "text", "max_len": 64, "default": "", "description": "What its top is made of. Empty keeps the land's own ground."}]}},
+        {"name": "stamps", "type": "bool", "default": true, "ui": {"label": "Place stamps"}, "description": "Place the stamps found in the examples the way they stood there."},
+        {"name": "blocks", "type": "list", "max_len": 32, "default": [], "ui": {"label": "Stand-ins", "advanced": true}, "item": {"type": "struct", "fields": [
+          {"name": "example", "type": "text", "max_len": 64, "default": ""},
+          {"name": "use", "type": "choice", "options": ["stone", "dirt", "grass", "sand", "wood", "leaves", "water"], "source": "blocks", "default": "grass"}]}, "description": "Which of this world's blocks to use for one an example shows."},
+        {"name": "effort", "type": "choice", "options": ["quick", "normal", "thorough"], "default": "normal"},
+        {"name": "pick", "type": "int", "min": 1, "max": 3, "default": 1, "ui": {"label": "Match to use"}, "description": "1 is the best. The answer lists the others when they are worth a look."},
+        {"name": "again", "type": "asset", "kind": "blockmatch", "default": "", "ui": {"label": "Repeat"}, "description": "Asks what that match asked, and leaves the settings above aside but for the name and which match to create."}
+      ],
+      "editor_output": {"kind": "create_text", "folder": "worlds", "extension": "blockgen", "record": {"folder": "references", "extension": "blockmatch"}},
+      "action": {"do": "module", "op": "reference.match"}
     },
     {
       "name": "voxel_capture_stamp",
@@ -3919,6 +4048,15 @@
       "items": [
         {"kind": "command", "command": "preview_worldgen", "label": "Preview", "preview_of": "outline_worldgen"},
         {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
+      ]
+    },
+    {
+      "name": "references",
+      "title": "World from a reference",
+      "description": "Show the land you want, then have a graph's numbers turned to match it. Pictures run example first, then the match on two seeds, then other matches. Everything under references stays out of exported games.",
+      "items": [
+        {"kind": "command", "command": "add_reference", "label": "Add an example"},
+        {"kind": "command", "command": "match_reference", "label": "Match examples"}
       ]
     },
     {

@@ -8,6 +8,11 @@ use crate::graphgen::parameters;
 use blockloom_plugin_sdk::serde_json::{self, Map, Value, json};
 use std::collections::BTreeMap;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod splice;
+#[cfg(not(target_arch = "wasm32"))]
+pub use splice::{append_item, append_member, wrap};
+
 /// Where a value sits in the source, in bytes, and whether it is a scalar
 /// an edit may replace.
 #[derive(Clone, Copy, Debug, PartialEq)]

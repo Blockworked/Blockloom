@@ -21,7 +21,7 @@ fn int(args: &Value, key: &str, default: i32) -> Result<i32, String> {
 }
 
 /// sRGB bytes for a scene-linear color.
-fn srgb(color: [f32; 3]) -> [u8; 3] {
+pub(crate) fn srgb(color: [f32; 3]) -> [u8; 3] {
     color.map(|c| {
         let s = if c <= 0.003_130_8 {
             c * 12.92

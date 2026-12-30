@@ -148,6 +148,19 @@ impl Prefab {
         }
     }
 
+    /// Its cells after `turns` quarter turns, or `None` when one of its
+    /// blocks has no such facing.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn turned(&self, turns: u8) -> Option<Vec<([i32; 3], Block)>> {
+        let (cells, yaw) = self.oriented(turns % 4).ok()?;
+        Some(
+            cells
+                .iter()
+                .map(|&(at, id)| (turn_cell(at, yaw), id))
+                .collect(),
+        )
+    }
+
     /// The highest block id it holds.
     pub fn highest(&self) -> Block {
         self.cells.iter().map(|(_, b)| *b).max().unwrap_or(0)

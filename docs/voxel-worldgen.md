@@ -332,6 +332,7 @@ Positive means solid.
 | `positions_cell` | `positions`, `max_distance`, `flat`, `returns`, `density`, `default` |
 | `anchor` | `reversed` |
 | `distance` | how far the cell is from 0, 0, 0 |
+| `corridor` | `points`, `width`, `fade`, `returns` |
 | `warp` | noise fields plus `strength`, moves x and z |
 
 Seeds are text (or numbers) mixed with the world seed. Nodes that don't
@@ -363,6 +364,23 @@ across at every point of the `rocks` tree:
    15, {"type": "scale", "scale": -1, "input": {"type": "anchor", "input": {"type": "distance"}}},
    {"type": "multiply", "inputs": [{"type": "noise3d", "scale": 12, "seed": "rough"}, 3]}]}}
 ```
+
+`corridor` runs a [corridor](architecture/corridors.md) through its points
+and says how it bears on a column. `returns: "weight"` is 1 across `width`
+blocks and falls to 0 over `fade` more on each side. `returns: "height"` is
+the height it wants there. Mix the two with a biome's terrain and the land
+comes to the road, whatever the seed:
+
+```json
+{"type": "mix", "inputs": [
+  {"type": "import", "name": "hills"},
+  {"type": "sum", "inputs": [
+    {"type": "corridor", "points": [[0, 34, 0], [40, 26, 30], [80, 30, 60]], "width": 4, "returns": "height"},
+    {"type": "multiply", "inputs": [-1, {"type": "y"}]}]},
+  {"type": "corridor", "points": [[0, 34, 0], [40, 26, 30], [80, 30, 60]], "width": 4}]}
+```
+
+Give a corridor in the scene the same points to lay its road on that land.
 
 ## Positions
 
@@ -403,10 +421,13 @@ A provider is a block name (`air` and `empty` are air) or typed:
 
 ## Props
 
-A prop rule is `{positions, prop, on, chance, where}`. `positions` is a
+A prop rule is `{id, positions, prop, on, chance, where}`. `positions` is a
 [positions tree](#positions), read for x and z. A prop stands on the column's surface, only where the
 surface block is in `on` (any when empty) and `where` (a density) is
 positive, and belongs to the biome at its anchor. Props fill air only.
+An optional `id`, unique in the graph, seeds the rule by name. A rule
+without one is seeded by its place among the others without one, so adding
+a named rule anywhere leaves every other prop where it was.
 
 With `"blend": true` a rule thins out through its biome's edge instead of
 stopping where the centre biome changes: it can grow wherever its biome has
@@ -736,6 +757,12 @@ but only the first visit contributes claims. It keeps up to 32 plans,
 64 source entries and 4,096 distinct pages for claim tracking.
 `truncated` marks a partial report. Request a tighter slice to inspect
 the rest. GPUI shows the first matching prefab and its plan counts.
+
+### Start from an example
+
+[World from a reference](voxel-references.md) turns a graph's numbers
+until its land is like a built place, a height picture, a map or a drawing,
+and checks rules such as a walkable route on seeds it wasn't fitted on.
 
 ## Cards and one-value edits
 

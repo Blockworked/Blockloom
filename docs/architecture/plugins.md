@@ -79,12 +79,20 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   host services. Native engine plugins still run with full user access.
   The editor checks both the plugin and operation on the reply and limits
   it to 16 MiB. VOXEL uses this for world generation and stamp previews.
+  A query with project storage can also call the host service
+  `references.read` with a `path` under `references/` and `as` set to
+  `text` or `pixels`. The host decodes the picture. A running game has no
+  such service. A query may take 90 seconds, so GPUI asks for proposals
+  off its command thread and the project stays editable.
   A panel can name a typed asset widget with
   `{"kind":"asset","resource":"world","field":"block_set"}`.
 - **Applying a preview**. An editor query command can declare
   `editor_output`. The `create_text` kind names one asset folder and a
   block document extension. Its text argument `name` supplies the file
-  stem. The `append_lines` kind names a resource and text list field
+  stem. With `"private": true` the folder lies beside `assets`, where no
+  build or project archive reads. A `record` with its own `folder` and
+  `extension` is always private. The query returns it as `record`, and the
+  host creates both files or neither. The `append_lines` kind names a resource and text list field
   belonging to the same plugin. Return `output` as a string or array of
   strings respectively. A null output gives a preview with no action.
   The host supplies a `review` object covering the destination, normalized

@@ -153,14 +153,18 @@ fn check_player(player: &Path, request: &Value) -> std::io::Result<Value> {
         .stdout(output.try_clone()?)
         .stderr(Stdio::null())
         .spawn()?;
+    // A question may set real work going; a check before Play may not.
+    let patience = Duration::from_secs(if request.get("query").is_some() {
+        90
+    } else {
+        20
+    });
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(status)) => return Err(std::io::Error::other(status.to_string())),
-            Ok(None) if start.elapsed() < Duration::from_secs(20) => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
+            Ok(None) if start.elapsed() < patience => std::thread::sleep(Duration::from_millis(10)),
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
