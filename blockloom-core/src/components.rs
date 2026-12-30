@@ -70,6 +70,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Volume",
     "Probe",
     "Terrain",
+    "Corridor",
     "Sprite",
     "Fracture",
     "Water",
@@ -515,6 +516,11 @@ pub enum ActorComponent {
     /// Heightmap ground centred on the actor, with painted layers, grass
     /// and scattered trees and rocks. 3D only.
     Terrain { terrain: TerrainSpec },
+    /// A road, rail line, river, path or pipe swept along knots, drawn and
+    /// measured from one bake. A `Collider` shaped `Corridor` makes it solid.
+    Corridor {
+        corridor: Box<crate::corridor::Corridor>,
+    },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -601,6 +607,7 @@ impl ActorComponent {
             ActorComponent::Volume { .. } => "Volume",
             ActorComponent::Probe { .. } => "Probe",
             ActorComponent::Terrain { .. } => "Terrain",
+            ActorComponent::Corridor { .. } => "Corridor",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1147,6 +1154,21 @@ impl Components {
     pub fn terrain(&self) -> Option<&TerrainSpec> {
         match first!(self, Terrain) {
             Some(ActorComponent::Terrain { terrain }) => Some(terrain),
+            _ => None,
+        }
+    }
+
+    /// The road, river or the like swept along the actor's knots.
+    pub fn corridor(&self) -> Option<&crate::corridor::Corridor> {
+        match first!(self, Corridor) {
+            Some(ActorComponent::Corridor { corridor }) => Some(corridor),
+            _ => None,
+        }
+    }
+
+    pub fn corridor_mut(&mut self) -> Option<&mut crate::corridor::Corridor> {
+        match self.get_mut("Corridor") {
+            Some(ActorComponent::Corridor { corridor }) => Some(corridor),
             _ => None,
         }
     }

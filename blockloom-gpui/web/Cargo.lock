@@ -876,6 +876,7 @@ version = "0.0.1"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
+ "blockloom-corridor",
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
@@ -908,6 +909,18 @@ dependencies = [
  "wgsl-parse",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "blockloom-corridor"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
+ "blockloom-schema-derive",
+ "glam 0.32.1",
+ "libm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

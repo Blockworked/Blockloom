@@ -60,6 +60,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     crate::catchup::register(app);
     crate::grab::register_simulation(app);
     crate::holds::register_simulation(app);
+    crate::corridors::register_simulation(app);
     crate::vr_player::register_simulation(app);
     app.insert_resource(Dimension(mode))
         .init_resource::<PendingEffects>()
@@ -486,6 +487,7 @@ pub(crate) fn headless_server(
 
 #[cfg(test)]
 mod tests {
+    mod corridors;
     mod doorways;
     mod doorways3;
     mod grab;

@@ -248,6 +248,8 @@ pub enum ColliderShape {
     },
     /// The heightfield of the actor's own Terrain component.
     Terrain,
+    /// The solid of the actor's own Corridor component.
+    Corridor,
     // 2D
     Rect {
         size: [f32; 2],
@@ -288,7 +290,8 @@ impl ColliderShape {
             | ColliderShape::Capsule { .. }
             | ColliderShape::ConvexHull { .. }
             | ColliderShape::TriangleMesh { .. }
-            | ColliderShape::Terrain => mode == Mode::ThreeD,
+            | ColliderShape::Terrain
+            | ColliderShape::Corridor => mode == Mode::ThreeD,
             _ => mode == Mode::TwoD,
         }
     }
@@ -305,6 +308,7 @@ impl ColliderShape {
             self,
             ColliderShape::TriangleMesh { .. }
                 | ColliderShape::Terrain
+                | ColliderShape::Corridor
                 | ColliderShape::Edge { .. }
                 | ColliderShape::Chain { .. }
         )
@@ -318,6 +322,7 @@ impl ColliderShape {
             ColliderShape::ConvexHull { .. } => "Convex hull",
             ColliderShape::TriangleMesh { .. } => "Triangle mesh",
             ColliderShape::Terrain => "Terrain",
+            ColliderShape::Corridor => "Corridor",
             ColliderShape::Rect { .. } => "Rectangle",
             ColliderShape::Circle { .. } => "Circle",
             ColliderShape::Capsule2d { .. } => "Capsule 2D",

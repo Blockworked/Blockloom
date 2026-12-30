@@ -11,6 +11,7 @@ pub(super) fn button(kind: AssetKind, path: &str) -> Option<(&'static str, &'sta
         AssetKind::Image => Some(("Use on selected actor", "image")),
         AssetKind::Model => Some(("Use on selected actor", "box")),
         AssetKind::Material => Some(("Use on selected actor", "palette")),
+        AssetKind::Profile => Some(("Use on selected corridor", "route")),
         AssetKind::Lighting => Some(("Use in open scene", "sun")),
         AssetKind::Environment => Some(("Use in open scene", "cloud")),
         AssetKind::Screen => Some(("Place in scene", "app-window")),
@@ -30,7 +31,7 @@ pub(super) fn command(state: &Value, path: &str) -> Result<Command, String> {
     if sound
         || matches!(
             kind,
-            AssetKind::Material | AssetKind::Image | AssetKind::Model
+            AssetKind::Material | AssetKind::Image | AssetKind::Model | AssetKind::Profile
         )
     {
         let actor = state["selected_actor"]
@@ -169,6 +170,10 @@ pub(crate) fn apply(backend: &Backend, mut args: Value) -> Result<Value, String>
         AssetKind::Material => backend.dispatch(
             "assign_material",
             json!({"path":path,"actorId":args["actorId"]}),
+        ),
+        AssetKind::Profile => backend.dispatch(
+            "use_corridor_profile",
+            json!({"profile":path,"actorId":args["actorId"]}),
         ),
         AssetKind::Lighting => backend.dispatch(
             "set_scene_lighting_asset",

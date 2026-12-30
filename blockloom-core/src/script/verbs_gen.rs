@@ -307,6 +307,31 @@ impl Actor {
         self.verb_number("hosting_lan", &[]).map(|n| n != 0.0)
     }
 
+    /// Moves an actor to a place along a corridor and faces it along it. Line is a lane's name, or metres to the right of the middle. A lane that runs back counts from its own start. Call it each tick with a growing number to drive a cart.
+    pub fn place_on_corridor(&self, actor: &str, corridor: &str, metres: f64, line: &str, up: f64) {
+        self.verb("place_on_corridor", &[PluginArg::from(actor), PluginArg::from(corridor), PluginArg::from(metres), PluginArg::from(line), PluginArg::from(up)]);
+    }
+
+    /// How many metres long a corridor is.
+    pub fn corridor_length(&self, corridor: &str) -> Option<f64> {
+        self.verb_number("corridor_length", &[PluginArg::from(corridor)])
+    }
+
+    /// Where a corridor is so many metres along: x, y or z, its heading in degrees, its slope in degrees (up is positive) or how many times as wide as its profile. Line is a lane's name, or metres to the right of the middle.
+    pub fn corridor_at(&self, reading: &str, corridor: &str, metres: f64, line: &str) -> Option<f64> {
+        self.verb_number("corridor_at", &[PluginArg::from(reading), PluginArg::from(corridor), PluginArg::from(metres), PluginArg::from(line)])
+    }
+
+    /// Where an actor is beside a corridor: metres along it, metres right of the middle, metres above it, or metres away from its middle.
+    pub fn corridor_near(&self, reading: &str, actor: &str, corridor: &str) -> Option<f64> {
+        self.verb_number("corridor_near", &[PluginArg::from(reading), PluginArg::from(actor), PluginArg::from(corridor)])
+    }
+
+    /// The shortest way over corridors that are joined, from the one nearest an actor to the one nearest a target: metres in all (-1 when none leads there), the corridor to take now, how far along it to leave it, or the one after it. Only a join leads from one corridor to another, never a crossing.
+    pub fn corridor_route(&self, reading: &str, actor: &str, target: &str) -> Option<String> {
+        self.verb_text("corridor_route", &[PluginArg::from(reading), PluginArg::from(actor), PluginArg::from(target)])
+    }
+
     /// Walks me up to an actor along a path and waits until I am really there or it is clear I won't be: ask have I arrived at, or how my approach went, next. Counts where physics left me, so pushing at a closed door or standing on the floor above isn't arriving. It ends early when nowhere near enough can be walked to. My Brain's own moves wait meanwhile, unless its tree has a Go on with approach step.
     pub fn approach(&self, target: &str, speed: f64, within: f64, seconds: f64) {
         self.verb("approach", &[PluginArg::from(target), PluginArg::from(speed), PluginArg::from(within), PluginArg::from(seconds)]);

@@ -1,3 +1,5 @@
+use super::corridor;
+use super::items::{self, Add, LISTS};
 use super::{Backend, GROUPS, Inspector, Spec, Value, available, checked, json, merge, selected};
 use blockloom_core::{registry::default_component, scene::Mode};
 
@@ -138,4 +140,105 @@ fn component_commands_target_the_actor_and_undo_independently() {
     run("select_actor", json!({"actorId":other}));
     assert!(edit("add", Value::Null, Value::Null).is_err());
     backend.shutdown();
+}
+
+#[test]
+fn a_corridor_says_what_it_is_or_what_is_wrong_with_it() {
+    let mut value = json!(default_component("Corridor", Mode::ThreeD).unwrap())["corridor"].take();
+    assert_eq!(corridor::status(&value), ("Not baked yet.".into(), false));
+    value["baked"] = json!({"stats": {"length": 41.26, "triangles": 900}});
+    assert_eq!(
+        corridor::status(&value),
+        ("41.3 m, 900 triangles".into(), false)
+    );
+    value["baked"]["source"] = json!({});
+    assert!(corridor::status(&value).0.contains("wait"));
+    value["refused"] = json!({"trouble": {"message": "Too tight: widen it"}});
+    let (line, trouble) = corridor::status(&value);
+    assert!(trouble && line.ends_with("Too tight: widen it") && line.starts_with("The last good"));
+}
+
+#[test]
+fn a_corridors_lists_open_item_by_item_and_write_back_what_they_hold() {
+    let valley = {
+        let mut c = blockloom_core::corridor::Corridor::starter(Default::default());
+        c.source.attachments = blockloom_core::corridor::Preset::Road.attachments();
+        c.source.attachments.push(Default::default());
+        json!({"component": "Corridor", "corridor": c})
+    };
+    let own = Spec::new("Corridor", true).form(&valley);
+    let shown = serde_json::to_string(&own.fields).unwrap();
+    for name in [
+        "knots",
+        "strips",
+        "surfaces",
+        "lanes",
+        "attachments",
+        "joins",
+    ] {
+        assert!(!shown.contains(&format!("\"name\":\"{name}\"")), "{name}");
+    }
+    for list in LISTS {
+        let mut all = items::items(&valley, list).to_vec();
+        if let Add::Last(fresh) = list.add {
+            all.push(fresh(&valley, all.len()));
+        }
+        assert!(!all.is_empty(), "{}", list.path);
+        for item in &all {
+            let spec = (list.spec)(&valley, item);
+            let held = json!({ "item": item });
+            let form = spec.form(&held);
+            assert_eq!(
+                &spec.record(&held, form.value)["item"],
+                item,
+                "{}",
+                list.path
+            );
+        }
+        let next = items::with_items(&valley, list, all.clone());
+        let next = json!(checked(next).unwrap());
+        assert_eq!(items::items(&next, list).len(), all.len(), "{}", list.path);
+    }
+
+    // A box's size is three named numbers, and what it's made of is a pick.
+    let list = LISTS
+        .iter()
+        .find(|l| l.path.ends_with("attachments"))
+        .unwrap();
+    let post = &items::items(&valley, list)[0];
+    let spec = (list.spec)(&valley, post);
+    let form = spec.form(&json!({ "item": post }));
+    let text = serde_json::to_string(&form.fields).unwrap();
+    assert!(
+        form.value["shape"]["size"]["1"].is_number(),
+        "{}",
+        form.value
+    );
+    assert!(
+        text.contains("\"type\":\"choice\"") && !text.contains("vec3"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_strips_points_are_lines_of_two_numbers() {
+    let mut strip = json!(blockloom_core::corridor::kernel::Strip::default());
+    strip["points"] = json!([[-3.0, 0.15f32], [3.0, 0.15f32]]);
+    let list = LISTS.iter().find(|l| l.path.ends_with("strips")).unwrap();
+    let held = json!({ "item": strip });
+    let spec = (list.spec)(&json!({}), &strip);
+    let mut shown = spec.display(&held);
+    assert_eq!(shown["points"], "-3, 0.15\n3, 0.15");
+    shown["points"] = "-3,0.2\n\n 3 , 0.25\n4,1".into();
+    let next = spec.record(&held, shown.clone());
+    assert_eq!(
+        next["item"]["points"],
+        json!([[-3.0, 0.2], [3.0, 0.25], [4.0, 1.0]])
+    );
+
+    let corridor = json!(default_component("Corridor", Mode::ThreeD).unwrap());
+    shown["points"] = "3 and a bit".into();
+    let bad = spec.record(&held, shown)["item"].take();
+    let refused = checked(items::with_items(&corridor, list, vec![bad])).unwrap_err();
+    assert!(refused.contains("check the edited field"), "{refused}");
 }

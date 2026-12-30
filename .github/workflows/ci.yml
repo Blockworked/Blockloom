@@ -62,6 +62,7 @@ jobs:
         run: >
           cargo clippy --all-targets
           -p blockloom-core -p blockloom-protocol -p blockloom-app -p blockloom-runtime
+          -p blockloom-corridor
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
           -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
           -p blockloom-meta-room
@@ -76,6 +77,7 @@ jobs:
         run: >
           cargo test --no-fail-fast
           -p blockloom-core -p blockloom-protocol -p blockloom-app -p blockloom-runtime
+          -p blockloom-corridor
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
           -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
           -p blockloom-meta-room

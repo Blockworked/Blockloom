@@ -441,6 +441,14 @@ impl Backend {
             } => {
                 crate::commands::place_from_view(&mut s, &actor, placement, offset, volume);
             }
+            RuntimeMessage::CorridorShaped { actor, base, path } => {
+                let done = crate::commands::corridors::shape_from_view(&mut s, &actor, &base, path);
+                if let Err(message) = done {
+                    s.push_log(LogLine::error("Blockloom".to_string(), message));
+                    // The world still shows the drag; the document wins.
+                    crate::commands::resync_runtime(&mut s);
+                }
+            }
             RuntimeMessage::TerrainStroke { actor, stroke } => {
                 if let Err(message) = crate::commands::terrain_stroke(&mut s, &actor, stroke) {
                     s.push_log(LogLine::error("Blockloom".to_string(), message));

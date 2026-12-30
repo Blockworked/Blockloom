@@ -663,6 +663,7 @@ fn glyph(kind: AssetKind) -> &'static str {
         Prefab => "package",
         Material => "palette",
         Environment => "cloud",
+        Profile => "route",
         Screen => "app-window",
         Font => "file-type",
         Shader => "sparkles",

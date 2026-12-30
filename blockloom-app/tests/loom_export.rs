@@ -539,7 +539,7 @@ fn a_copy_spells_out_body_parts_and_refuses_what_hands_do() {
     use blockloom_core::physics::sample;
     let root = tempfile::tempdir().unwrap();
     for (path, bytes) in sample::files("third-person") {
-        fs::create_dir_all(root.path().join(path).parent().unwrap()).unwrap();
+        fs::create_dir_all(root.path().join(&path).parent().unwrap()).unwrap();
         fs::write(root.path().join(path), bytes).unwrap();
     }
     let mut p = sample::build("third-person", "Runner", Mode::ThreeD).unwrap();

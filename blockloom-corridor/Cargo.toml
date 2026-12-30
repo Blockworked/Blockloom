@@ -1,0 +1,15 @@
+[package]
+name = "blockloom-corridor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Swept corridors: an editable path and profile turned into one bounded mesh, collider and distance table. No engine, no files, wasm-safe."
+
+[dependencies]
+blockloom-plugin-api = { path = "../blockloom-plugin-api" }
+blockloom-schema-derive = { path = "../blockloom-schema-derive" }
+glam.workspace = true
+# The same sine on every computer, so a bake is the same file everywhere.
+libm = "0.2"
+serde.workspace = true
+serde_json.workspace = true

@@ -38,6 +38,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Encounter zone](#encounterzone)
 - [Probe](#probe)
 - [Terrain](#terrain)
+- [Corridor](#corridor)
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
@@ -167,7 +168,7 @@ An actor may carry more than one. Made by its own command rather than from defau
 | `collider.name` | text |  |  |
 | `collider.enabled` | switch | `true` |  |
 | `collider.geometry` | one of `Shape`, `FromLook` |  |  |
-| `collider.geometry (Shape).shape` | one of `Box`, `Sphere`, `Capsule`, `ConvexHull`, `TriangleMesh`, `Terrain`, `Rect`, `Circle`, `Capsule2d`, `Polygon`, `Edge`, `Chain` and 1 more |  |  |
+| `collider.geometry (Shape).shape` | one of `Box`, `Sphere`, `Capsule`, `ConvexHull`, `TriangleMesh`, `Terrain`, `Corridor`, `Rect`, `Circle`, `Capsule2d`, `Polygon`, `Edge` and 2 more |  |  |
 | `collider.geometry (Shape).shape (Box).size` | x y z |  |  |
 | `collider.geometry (Shape).shape (Sphere).radius` | number |  |  |
 | `collider.geometry (Shape).shape (Capsule).radius` | number |  |  |
@@ -1252,6 +1253,77 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 | `terrain.scatter[].cull_distance` | number |  | Metres past which nothing draws. |
 | `terrain.scatter[].density_map` | text |  | A density map in the terrain store; empty grows everywhere the rules allow. |
 | `terrain.scatter[].seed` | whole number from 0 |  |  |
+
+## Corridor
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `corridor` | record |  |  |
+| `corridor.path` | record |  |  |
+| `corridor.path.knots` | list of record |  |  |
+| `corridor.path.knots[].at` | x y z (m) |  | Where it is, from the corridor's actor. |
+| `corridor.path.knots[].mode` | one of `Auto`, `Smooth` |  |  |
+| `corridor.path.knots[].back` | x y z (m) |  | Used when `mode` is `Smooth`. The handle towards the knot before, from this one. |
+| `corridor.path.knots[].ahead` | x y z (m) |  | Used when `mode` is `Smooth`. The handle towards the next knot, from this one. |
+| `corridor.path.knots[].width` | number from 0.01 |  | **Width ×** How wide the profile is here: 1 as drawn, 2 twice as wide. |
+| `corridor.path.knots[].bank` | number (°) |  | Lean to the right, in degrees. |
+| `corridor.path.closed` | switch | `false` | Joins the last knot to the first. |
+| `corridor.path.upright` | one of `Level`, `Carried` | `Level` |  |
+| `corridor.path.up` | x y z | `[0.0,1.0,0.0]` | Used when `upright` is `Carried`. Which way is up at the start of a carried path. |
+| `corridor.profile` | record |  |  |
+| `corridor.profile.strips` | list of record |  |  |
+| `corridor.profile.strips[].name` | text |  |  |
+| `corridor.profile.strips[].points` | list of list of number |  |  |
+| `corridor.profile.strips[].closed` | switch |  | Joins the last point to the first, which makes it an outline. |
+| `corridor.profile.strips[].inside` | switch |  | Used when `closed` is set. Faces the middle of its outline, as the inside of a pipe does. It cuts a hole in the ends of the outline around it. |
+| `corridor.profile.strips[].caps` | switch |  | **Close the ends** Used when `closed` is set. Closes the two ends of the corridor across this outline. |
+| `corridor.profile.strips[].surface` | text |  | The name of the surface it is made of. |
+| `corridor.profile.strips[].smooth` | switch |  | **Round** Shades it as one round shape, with no edge at its points. |
+| `corridor.profile.strips[].drawn` | switch |  | **Drawn** |
+| `corridor.profile.strips[].solid` | switch |  | **Solid** |
+| `corridor.profile.strips[].fixed` | switch |  | **Keeps its width** Keeps its place and size where a knot makes the corridor wider, as a rail does. |
+| `corridor.profile.surfaces` | list of record |  |  |
+| `corridor.profile.surfaces[].name` | text |  |  |
+| `corridor.profile.surfaces[].color` | color |  |  |
+| `corridor.profile.surfaces[].texture` | image asset |  | A PNG or JPEG in the project, repeated along the corridor. |
+| `corridor.profile.surfaces[].repeat` | list of number |  | **Repeats every** How far one repeat of the texture goes across and along. 0 across spreads it once over the strip. |
+| `corridor.profile.surfaces[].roughness` | number 0 to 1 |  |  |
+| `corridor.profile.surfaces[].metallic` | number 0 to 1 |  |  |
+| `corridor.profile.surfaces[].opacity` | number 0 to 1 |  |  |
+| `corridor.profile.surfaces[].both_sides` | switch |  | **Both sides** Draws the back of it too. |
+| `corridor.profile.lanes` | list of record |  |  |
+| `corridor.profile.lanes[].name` | text |  |  |
+| `corridor.profile.lanes[].usage` | text |  | **Use** What it is for, such as `walk`, `drive`, `rail` or `flow`. |
+| `corridor.profile.lanes[].offset` | list of number |  | Metres to the right of the path and above it. |
+| `corridor.profile.lanes[].width` | number from 0 (m) |  |  |
+| `corridor.profile.lanes[].flow` | one of `Both`, `Ahead`, `Back` |  | **Runs** |
+| `corridor.attachments` | list of record | `[]` | Things set along it at even steps or at one place. |
+| `corridor.attachments[].name` | text |  |  |
+| `corridor.attachments[].shape` | one of `Box`, `Model` |  |  |
+| `corridor.attachments[].shape (Box).size` | x y z (m) |  | Across, up and along. |
+| `corridor.attachments[].shape (Box).surface` | text |  | The name of the profile surface it is made of. |
+| `corridor.attachments[].shape (Model).path` | model asset |  |  |
+| `corridor.attachments[].shape (Model).scale` | number from 0.001 | `1.0` |  |
+| `corridor.attachments[].every` | number from 0 (m) |  | Metres from one to the next. 0 sets a single one at the start. |
+| `corridor.attachments[].fit` | switch |  | **Fit to the length** Used when `every` is set. Spaces them a little wider or closer so the last one ends up at the end. |
+| `corridor.attachments[].start` | number from 0 (m) |  | **Starts at** Metres from the start to the first. |
+| `corridor.attachments[].stop` | number from 0 (m) |  | **Stops before the end** Metres left free at the end. |
+| `corridor.attachments[].offset` | list of number |  | Metres to the right of the path and above it. |
+| `corridor.attachments[].both_sides` | switch |  | **Both sides** Sets another one on the other side. |
+| `corridor.attachments[].turn` | number (°) |  | Turned about its own up. |
+| `corridor.attachments[].upright` | switch |  | **Stands upright** Stands straight up however the corridor leans or climbs. |
+| `corridor.attachments[].solid` | switch |  | **Solid** |
+| `corridor.quality` | record |  | Advanced. |
+| `corridor.quality.deviation` | number 0.0005 to 1 (m) | `0.009999999776482582` | **Off by at most** How far the flat pieces may be from the true curve, at the path and at the edges of the profile. |
+| `corridor.quality.turn` | number 0.5 to 45 (°) | `6.0` | **Turn per ring** How far one ring may be turned from the last. |
+| `corridor.quality.step` | number 0.05 to 1000 (m) | `8.0` | **Longest piece** The longest a flat piece may be. |
+| `corridor.joins` | list of record | `[]` | Corridors its ends lead onto. Crossing one is not joining it. |
+| `corridor.joins[].end` | one of `End`, `Start` |  | **This end** The end of this corridor that joins. |
+| `corridor.joins[].to` | actor |  | The corridor it joins, by actor. |
+| `corridor.joins[].at` | number from 0 (m) |  | **At** Metres along that corridor, as big as it stands. Past its end means its end. |
+| `corridor.by_hand` | switch | `false` | **Bake by hand** Advanced. Edits wait for a bake asked for by hand. |
 
 ## Fracture
 
