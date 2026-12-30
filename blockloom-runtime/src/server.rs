@@ -683,6 +683,8 @@ fn receive(
             sensors.lan_hosting = s.lan_hosting;
         });
         sensors.actors = blockloom_core::sense::take_actors();
+        // Characters live here too, and an approach waits on what they know.
+        sensors.npcs = blockloom_core::sense::update_npcs(std::mem::take);
         blockloom_core::sense::publish(sensors);
     }
 }
@@ -2004,6 +2006,54 @@ mod tests {
         // The client's own VM never ran a step.
         let engine = client.world().non_send::<Engine>();
         assert!(!engine.authority);
+    }
+
+    /// A walk takes longer than the client's next input, which must not make
+    /// the server forget that it is under way.
+    #[test]
+    fn an_approach_lasts_until_it_arrives_while_input_comes_in() {
+        let mut project = walker(Mode::TwoD);
+        let mut post = Actor::blank("post", Mode::TwoD);
+        post.id = "post".into();
+        post.components.placement_mut().position = [150.0, 0.0, 0.0];
+        project.actors.push(post);
+        let verb = |name: &str, args: Vec<Value>| InstructionKind::Verb {
+            verb: name.into(),
+            args,
+        };
+        let arrived = [Value::text("arrived_at"), Value::text("post")];
+        project.actors[0].graph.strands = vec![Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(verb(
+                    "approach",
+                    vec![
+                        Value::text("post"),
+                        Value::number(100.0),
+                        Value::number(20.0),
+                        Value::number(10.0),
+                    ],
+                )),
+                Instruction::new(InstructionKind::If {
+                    condition: Value::op(
+                        Op::from_name(blockloom_core::verbs::OPERATOR),
+                        arrived.to_vec(),
+                    ),
+                    body: vec![Instruction::new(InstructionKind::Move {
+                        steps: Value::number(1000.0),
+                    })]
+                    .into(),
+                }),
+            ],
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+        let mut server = IntegratedServer::start(project, Mode::TwoD);
+        let (x, _) = x_after(&mut server, 240, false);
+        assert!(x > 900.0, "it stands at {x}");
     }
 
     /// A key the client saw go down starts the server's `when key pressed`
