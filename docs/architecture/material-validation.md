@@ -342,9 +342,9 @@ discharging twice.
 
 | Headless update | Median across runs | Run range |
 | --- | ---: | ---: |
-| p50 | 0.639 ms | 0.632 to 0.659 |
-| p95 | 0.697 ms | 0.685 to 0.716 |
-| p99 | 0.811 ms | 0.744 to 0.826 |
+| p50 | 0.625 ms | 0.608 to 0.644 |
+| p95 | 0.702 ms | 0.690 to 0.736 |
+| p99 | 0.833 ms | 0.808 to 0.869 |
 
 The rotating-body tests reconstruct linear momentum, angular momentum
 about two origins and kinetic energy from mass samples. A 4,800 kg
@@ -372,10 +372,10 @@ windows. These short runs describe publication age and cost only.
 
 | World and operation | Fixed ticks to install | To install, ms | Four updates, ms | CPU, ms |
 | --- | ---: | ---: | ---: | ---: |
-| Resident edit batch | 2 | 0.873 | 1.347 | 1.802 |
-| Resident transition | 1 | 0.664 | 1.410 | 1.943 |
-| Streamed edit batch | 3 | 1.090 | 1.336 | 1.855 |
-| Streamed transition | 1 | 0.586 | 1.249 | 1.675 |
+| Resident edit batch | 2 | 0.810 | 1.235 | 1.667 |
+| Resident transition | 1 | 0.661 | 1.398 | 1.927 |
+| Streamed edit batch | 3 | 1.090 | 1.332 | 1.833 |
+| Streamed transition | 1 | 0.614 | 1.344 | 1.822 |
 
 Both arms queued at most 3,128 bytes of vertex and index data. The edit
 batch peaked at two pending colliders. The transition installed in the
@@ -410,6 +410,31 @@ effect once, matched its host at each accepted cut and ended with
 | Confirmed | 36, 30, 31 | 110, 111, 112 | 182, 177, 178 | 23 | 1,446 |
 | Rollback | 31, 30, 31 | 108, 107, 113 | 182, 177, 179 | 29 | 2,574 |
 
+The wet restart matrix uses both profiles, round-trip settings of
+0, 50, 100 and 200 ms and loss settings of 0, 2, 5 and 10 percent.
+Both directions use the transport's impairment function with duplication
+at half the loss rate and up to 20 ms of jitter for nonzero delay.
+After both guests see the first wet effect, the test closes both
+connections and the writing host. It reopens the wet checkpoint,
+reconnects both players and walks off the pad. The expected water,
+direction changes, threshold ticks and effects are derived directly
+from the previous accepted position on every tick.
+
+All 32 matches restored the exact wet cut, delivered one wet and one
+dry effect per client across both sessions and reopened again with
+36 drops in the supply. Each row spans 16 runs.
+
+| Mode | Wet tick | Restart tick | Dry tick | Last tick | Largest input depth | Peak stream bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Confirmed | 27 to 56 | 27 to 73 | 34 to 107 | 175 to 201 | 72 | 510 |
+| Rollback | 27 to 44 | 27 to 71 | 34 to 105 | 175 to 196 | 97 | 280 |
+
+Separately the original arena passed its 32-match impairment matrix.
+The two independent-process matches reached ticks 340 and 318 with
+six ordered effects each. The wet restart matrix uses real loopback
+connections in one process and a clean host shutdown. The exported
+game check covers interruption on the server-authoritative path.
+
 | Separate windowed runs | Confirmed | Rollback |
 | --- | ---: | ---: |
 | Closed and reopened at tick | 362 | 367 |
@@ -424,7 +449,7 @@ kept the lease. The second renewed it without a second wet effect. The
 independent checker examined 153 and 154 receipts respectively after
 the final persisted baseline. In a separate release pass over 1,000
 corrections of depth 120, median local prediction time was 28.56 us
-with instant pads and 44.37 us with the 18-tick pump. This only times
+with instant pads and 44.18 us with the 18-tick pump. This only times
 correction and prediction in memory.
 
 On this Linux machine the debug and release builds agreed on inputs,
@@ -440,6 +465,11 @@ python3 -B scripts/compare-cohorts.py target/debug/examples/cohort_trace \
   --also "$bin/examples/cohort_trace" --output "$out/traces"
 cargo test --locked --release -p blockloom-core --test cohort \
   qualification::cost_of_one_receipt_and_full_reprediction -- --ignored --nocapture
+cargo test --locked -p blockloom-runtime --lib -- cohort::tests::sluice:: \
+  --include-ignored --test-threads=1 --nocapture
+cargo test --locked --release -p blockloom-runtime --lib -- \
+  cohort::tests::gameplay_matrix cohort::tests::processes::independent_players \
+  --ignored --test-threads=1 --nocapture
 python3 -B scripts/check-arena-admission.py --runtime target/debug/blockloom-runtime \
   --other-runtime "$bin/blockloom-runtime"
 python3 -B scripts/smoke-star-ferry.py --sluice --reconnect \
