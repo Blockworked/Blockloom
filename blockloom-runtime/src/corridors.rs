@@ -241,6 +241,7 @@ fn open(
     match shelf::picture(dir, corridor, from()) {
         Ok(path) => {
             let file = crate::world::asset_path(Some(dir), &path);
+            let file = crate::worldgen::asset_path(file);
             Some(assets.load(GltfAssetLabel::Scene(0).from_asset(file)))
         }
         Err(why) => {

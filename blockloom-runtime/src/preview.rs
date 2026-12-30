@@ -766,6 +766,7 @@ impl PreviewTarget {
 pub(crate) fn run_offscreen(mode: blockloom_core::scene::Mode, engine: crate::engine::Engine) {
     use bevy::{app::ScheduleRunnerPlugin, window::ExitCondition};
     let mut app = App::new();
+    crate::worldgen::add_source(&mut app);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {

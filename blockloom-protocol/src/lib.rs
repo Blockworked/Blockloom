@@ -225,6 +225,11 @@ pub enum EditorMessage {
     Patch {
         change: Box<blockloom_core::change::Change>,
     },
+    /// The seeds the next run's World generators grow from, by actor, where
+    /// they would draw their own: a server grows the world its client did.
+    Worlds {
+        seeds: std::collections::BTreeMap<String, i64>,
+    },
     /// Temporary authored UI preview. None returns to the scene view.
     InterfaceDesign {
         design: Option<InterfaceDesign>,

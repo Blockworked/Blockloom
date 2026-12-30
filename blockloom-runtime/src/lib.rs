@@ -208,6 +208,7 @@ mod web_server;
 pub use wasm_bindgen;
 mod workbench;
 mod world;
+mod worldgen;
 #[cfg_attr(
     not(headset),
     // Only a player that can draw to a headset uses all of it.
@@ -407,6 +408,7 @@ fn run_launch(launch: Launch) {
         display::add_vulkan_extensions(&mut vulkan);
         app.insert_resource(vulkan);
     }
+    worldgen::add_source(&mut app);
     let plugins = DefaultPlugins
         .set(WindowPlugin {
             primary_window: Some(Window {

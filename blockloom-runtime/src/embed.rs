@@ -134,6 +134,7 @@ fn run_embedded(embedded: Embedded, child: bool) {
     if child && std::env::var_os("RUST_LOG").is_some() {
         app.add_plugins(bevy::log::LogPlugin::default());
     }
+    crate::worldgen::add_source(&mut app);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {

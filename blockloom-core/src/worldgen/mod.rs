@@ -95,6 +95,12 @@ pub struct Worldgen {
     /// world saved here.
     #[schema(label = "New world every run")]
     pub each_run: bool,
+    /// A shared variable that says which world a run gets. A number in it
+    /// grows that seed. With 0 in it a new seed is drawn and written there,
+    /// so a saved variable keeps a player's world.
+    #[schema(label = "Seed variable", show_if = "each_run")]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub seed_from: String,
     /// Metres one step of the graph covers.
     #[schema(min = 0.05, max = 100.0, advanced)]
     pub metres: f32,
@@ -123,6 +129,7 @@ impl Default for Worldgen {
             seed: 1,
             form: Form::default(),
             each_run: false,
+            seed_from: String::new(),
             metres: 1.0,
             centre: [0.0; 2],
             floor: 0.0,
@@ -172,6 +179,7 @@ impl Worldgen {
     pub fn normalize(&mut self) {
         let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         self.graph = self.graph.trim().to_string();
+        self.seed_from = self.seed_from.trim().to_string();
         self.metres = finite(self.metres, 1.0).clamp(0.05, 100.0);
         self.centre = self.centre.map(|v| finite(v, 0.0).clamp(-8e6, 8e6));
         self.floor = finite(self.floor, 0.0).clamp(-8e6, 8e6);
