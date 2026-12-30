@@ -6,6 +6,7 @@ license.workspace = true
 description = "The API an engine-tier plugin is written against: Bevy, Blockloom's core and the module contract."
 
 [dependencies]
+blockloom-worldgen = { path = "../blockloom-worldgen", optional = true }
 blockloom-runtime = { path = "../blockloom-runtime", default-features = false }
 # Re-exported so an engine plugin can also host a `Plugin` (SDK) module in-process.
 blockloom-plugin-sdk = { path = "../blockloom-plugin-sdk" }
@@ -17,6 +18,8 @@ blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 default = []
 # The desktop player's whole feature set.
 desktop = ["blockloom-runtime/default"]
+# The sealed VOXEL adapter compiles its reference tools against the kit.
+stock-voxel = ["dep:blockloom-worldgen", "blockloom-worldgen/fit"]
 # Allows a native XR adapter to use the player's session types directly.
 xr = ["blockloom-runtime/xr", "blockloom-runtime/plugins"]
 # The web and Android players' set, with the project runtime's own entry.

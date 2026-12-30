@@ -260,6 +260,9 @@ check the resulting ZIP against the top-level size and SHA-256 for that target.
 Smaller releases still ship as one ZIP.
 
 The kit also links the release's VOXEL package into one host player.
+Capture enables `blockloom-engine/stock-voxel` so the prebuilt Worldgen
+library includes `fit` for VOXEL's reference tools. The installed linker
+uses rustc directly and cannot add dependency features at link time.
 `project_runtime::stock` stages the package, license and engine source
 with the same seal as `just voxel-plugin`. It puts the player and
 `player.json` in `engine/stock/<set>/`. After native deployment and

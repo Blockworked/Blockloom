@@ -2973,6 +2973,7 @@ dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-sdk",
  "blockloom-runtime",
+ "blockloom-worldgen",
 ]
 
 [[package]]
