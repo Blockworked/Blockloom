@@ -1,5 +1,6 @@
 mod cost;
 mod joint_motion;
+mod multiplayer;
 mod oblique;
 mod portal_lab;
 mod portal_rider;

@@ -105,6 +105,45 @@ at 0.25 m/s after a 1 N s impulse at 4 ms. In the native runs the
 two first intervals lasted 4.000107 ms in one room and 3.999995 ms
 across the opening. No actor changed rooms.
 
+### Replay two crossings on the integrated server
+
+Run the Study 467 boundary check on a native desktop build.
+
+```sh
+cargo test --locked -p blockloom-runtime --no-default-features --features dedicated --lib doorways3::multiplayer -- --test-threads=1 --include-ignored --nocapture
+```
+
+Each run builds a fresh VM and Rapier world. One starts from the authored
+scene, one from the project saved, reopened and packed, and a third moves
+the key press from tick 4 to tick 6. At 60 Hz the entrance sweeps over
+the resting sphere at 103 ms. The key launches the second sphere at 1 m/s.
+Solving for the intersection with the entrance at `x = -t` gives 112 ms
+for the first two runs and 128.667 ms for the delayed launch. That moves
+only the second crossing from tick 7 to tick 8. Host ticks start at 1,
+while crossing receipts count completed steps starting at 0.
+
+The exit rises at 0.2 m/s and turns at 20 degrees/s. The test checks
+the velocity of the exit at the crossing point, the transformed spin,
+the work added to both spheres and each accepted step's total duration.
+It compares the two actors' pose updates, portal intervals and ordered
+crossing anchors across the first two runs. One display samples between
+the crossings. Another waits and consumes ticks 7 and 8 together. Both
+must turn once per actor, keep physics on the authority and suppress
+local motor preview while the link moves.
+
+With the ignored comparison included, the harness launches 20 fresh
+processes. Each records 12 steps for each of the three authorities.
+All 720 records matched their respective controls on Linux x86-64.
+The comparison reconstructs published poses across partial updates
+and checks them against the current authority pose every step.
+See [the native validation record](multiplayer-validation.md) for
+the build and scope of this run.
+
+This exercises a single-player integrated link. Multiplayer packaging
+and both opt-in arena profiles must refuse this scene. Equality of the
+observed fields on one machine does not qualify Rapier state for rollback
+or cross-platform replay.
+
 ### Load the same VOXEL bearing in both rooms
 
 The stock lift compares angle, speed, seating and motor load as the deck
