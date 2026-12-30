@@ -121,6 +121,14 @@ pub fn run_test(project: &Project, name: &str, max_ticks: u64) -> TestOutcome {
 }
 
 fn run_test_with(project: &Project, name: &str, max_ticks: u64, host: TestHost) -> TestOutcome {
+    if let Err(reason) = blockloom_core::pack::validate_native_physics(project) {
+        return TestOutcome {
+            name: name.trim().to_string(),
+            passed: false,
+            reason,
+            ticks: 0,
+        };
+    }
     blockloom_core::value::register_blockloom_operators();
     let mode = project.world.mode;
     let (_sender, incoming) = std::sync::mpsc::channel();

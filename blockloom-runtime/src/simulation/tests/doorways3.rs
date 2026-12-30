@@ -1,5 +1,11 @@
 mod cost;
+mod joint_motion;
+mod oblique;
+mod portal_lab;
+mod portal_rider;
 mod queries;
+mod rotation;
+mod translation;
 mod view;
 
 use super::*;

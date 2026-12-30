@@ -12,6 +12,7 @@
 //! contacts, sleeping) never appears here.
 
 use blockloom_schema_derive::Schema;
+pub mod cloth;
 pub mod contacts;
 pub mod controller;
 pub mod cook;
@@ -67,9 +68,49 @@ pub use validate::{PhysicsIssue, Severity, validate_scene};
 
 use serde::{Deserialize, Serialize};
 
-/// The physics schema this build writes. A project with no physics components
-/// and no stored materials is written exactly as before and reads as schema 0.
+/// Ordinary physics edits stamp schema 1. Untouched projects still read as 0.
 pub const SCHEMA_VERSION: u32 = 1;
+const CONTINUOUS_PORTAL_SCHEMA: u32 = 2;
+const CLOTH_SCHEMA: u32 = 3;
+
+/// The strongest reader requirement among the actors written to disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u32)]
+pub(crate) enum DocumentGuard {
+    #[default]
+    Ordinary,
+    ContinuousPortals = CONTINUOUS_PORTAL_SCHEMA,
+    Cloth = CLOTH_SCHEMA,
+}
+
+impl DocumentGuard {
+    pub(crate) fn actor(actor: &crate::project::Actor) -> Self {
+        if actor.components.deformable_surface().is_some() {
+            Self::Cloth
+        } else if actor
+            .components
+            .room()
+            .is_some_and(|r| r.doorway_3d.continuous.is_some())
+        {
+            Self::ContinuousPortals
+        } else {
+            Self::Ordinary
+        }
+    }
+
+    pub(crate) fn actors(actors: &[crate::project::Actor]) -> Self {
+        actors.iter().map(Self::actor).max().unwrap_or_default()
+    }
+
+    pub(crate) fn project(project: &crate::project::Project) -> Self {
+        project
+            .scenes
+            .iter()
+            .map(|s| Self::actors(&s.actors))
+            .max()
+            .unwrap_or_default()
+    }
+}
 
 /// Which collision behavior a project asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Schema)]
@@ -89,6 +130,10 @@ pub struct PhysicsSettings {
     /// 0 for a project that has none of this yet.
     #[serde(default)]
     pub schema_version: u32,
+    /// Keep the schema 2 spelling so removing the last guarded component restores the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(skip)]
+    pub portal_base_schema: Option<u32>,
     #[serde(default)]
     pub profile: CompatibilityProfile,
     #[serde(default)]
@@ -112,14 +157,33 @@ impl PhysicsSettings {
         self.schema_version = SCHEMA_VERSION;
     }
 
+    pub(crate) fn for_document(&self, guard: DocumentGuard) -> std::borrow::Cow<'_, Self> {
+        if guard == DocumentGuard::Ordinary || self.schema_version > SCHEMA_VERSION {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut saved = self.clone();
+        saved.portal_base_schema = Some(self.schema_version);
+        saved.schema_version = guard as u32;
+        std::borrow::Cow::Owned(saved)
+    }
+
+    pub(crate) fn into_project(mut self) -> Result<Self, String> {
+        self.check_version()?;
+        if let Some(base) = self.portal_base_schema.take() {
+            self.schema_version = base;
+        }
+        Ok(self)
+    }
+
     /// An error for a document written by a newer Blockloom.
     pub fn check_version(&self) -> Result<(), String> {
-        if self.schema_version > SCHEMA_VERSION {
-            return Err(format!(
-                "This project uses physics schema {}, but this Blockloom understands up to {SCHEMA_VERSION}. Update Blockloom to open it.",
+        match (self.schema_version, self.portal_base_schema) {
+            (0..=SCHEMA_VERSION, None)
+            | (CONTINUOUS_PORTAL_SCHEMA | CLOTH_SCHEMA, Some(0..=SCHEMA_VERSION)) => Ok(()),
+            _ => Err(format!(
+                "This project uses unsupported physics schema {}: update Blockloom to open it",
                 self.schema_version
-            ));
+            )),
         }
-        Ok(())
     }
 }

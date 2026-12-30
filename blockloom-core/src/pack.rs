@@ -16,14 +16,18 @@
 //! Resources folder on macOS. `game/` is handed to the runtime as the project
 //! folder, so assets and built libraries keep their project spelling.
 
-use crate::project::Project;
+use crate::physics::DocumentGuard;
+use crate::physics::doorway3::Doorway3;
+use crate::project::{Actor, Project, Scene};
+use crate::scene::BodyKind;
+use crate::tilemap::{RoomBounds, RoomFace, RoomSpec};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 9;
+pub const PACK_VERSION: u32 = 10;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -44,8 +48,17 @@ const PACK_MULTIPLAYER: u32 = 5;
 /// A pack with a living world, which older players would leave standing still.
 const PACK_LIVING: u32 = 6;
 
+/// A native single-player game with an event-time doorway.
+const PACK_CONTINUOUS_PORTALS: u32 = 7;
+
+/// Native cloth, with or without a continuous portal in the same scene.
+const PACK_CLOTH: u32 = 8;
+
 /// The player compiles the embedded graph from its typed source.
 const PACK_SIMULATION: u32 = 9;
+
+/// A visual simulation in a game requiring the native physics readers.
+const PACK_SIMULATION_PHYSICS: u32 = 10;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -107,6 +120,224 @@ pub fn project_has_encounter_zones(project: &Project) -> bool {
     })
 }
 
+fn continuous_room(scene: &Scene) -> Option<(&Actor, &RoomSpec)> {
+    scene.actors.iter().find_map(|actor| {
+        let room = actor.components.room()?;
+        room.doorway_3d.continuous.as_ref()?;
+        Some((actor, room))
+    })
+}
+
+pub fn has_continuous_portals(project: &Project) -> bool {
+    project
+        .scenes
+        .iter()
+        .any(|scene| continuous_room(scene).is_some())
+}
+
+/// These scenes depend on the native single-player fixed-step simulation.
+pub fn has_native_physics(project: &Project) -> bool {
+    DocumentGuard::project(project) != DocumentGuard::Ordinary
+}
+
+fn native_pack_version(project: &Project) -> Option<u32> {
+    match DocumentGuard::project(project) {
+        DocumentGuard::Ordinary => None,
+        _ if project.simulation.is_some() => Some(PACK_SIMULATION_PHYSICS),
+        DocumentGuard::ContinuousPortals => Some(PACK_CONTINUOUS_PORTALS),
+        DocumentGuard::Cloth => Some(PACK_CLOTH),
+    }
+}
+
+fn portal_room_bounds(scene: &Scene, actor: &Actor, room: &RoomSpec) -> Result<RoomBounds, String> {
+    // The authored (source, destination) IDs identify the link even after reordering actors.
+    if actor.id.is_empty()
+        || actor.id.trim() != actor.id
+        || scene.actors.iter().filter(|a| a.id == actor.id).count() != 1
+    {
+        return Err(format!(
+            "{} has an invalid portal room ID: give each room a unique, nonempty actor ID",
+            actor.name
+        ));
+    }
+    let pose = actor.placement();
+    let body = actor.physics();
+    if actor.parent().is_some()
+        || pose.scale != 1.
+        || pose.stretch != [1.; 3]
+        || !matches!(body.body, BodyKind::None | BodyKind::Static)
+        || body.character_controller
+        || actor.components.rigidbody().is_some()
+        || actor.components.character_controller().is_some()
+        || actor.components.character_motor().is_some()
+    {
+        return Err(format!(
+            "{} cannot host a continuous portal: use a static room with no parent, controller or Rigidbody and set its scale and stretch to 1",
+            actor.name
+        ));
+    }
+    let bounds = room.bounds(pose.position, pose.scale3(), false);
+    // RoomSpec::normalize must not resize either endpoint after admission.
+    if room.size.iter().any(|&d| d < 1.)
+        || room.depth < 0.01
+        || !(0..3).all(|axis| {
+            bounds.min[axis].is_finite()
+                && bounds.max[axis].is_finite()
+                && bounds.min[axis] < bounds.max[axis]
+        })
+    {
+        return Err(format!(
+            "{} has invalid portal room dimensions: use a finite position, width and height of at least 1 m, and depth of at least 0.01 m",
+            actor.name
+        ));
+    }
+    Ok(bounds)
+}
+
+// Legacy doors shrink and slide to fit the face. Continuous portals keep the authored gap.
+fn fits_face(bounds: RoomBounds, face: RoomFace, size: [f32; 2], offset: [f32; 2]) -> bool {
+    let axes = match face {
+        RoomFace::Left | RoomFace::Right => [2, 1],
+        RoomFace::Top | RoomFace::Bottom => [0, 2],
+        RoomFace::Front | RoomFace::Back => [0, 1],
+    };
+    axes.into_iter().enumerate().all(|(i, axis)| {
+        let half = (bounds.max[axis] - bounds.min[axis]) * 0.5;
+        offset[i].abs() <= half - size[i] * 0.5
+    })
+}
+
+fn validate_cloth_scene(scene: &Scene) -> Result<(), String> {
+    if !(30.0..=120.0).contains(&scene.world.fixed_rate) {
+        return Err(format!(
+            "{} has an unsupported cloth timestep: set the fixed rate to 30 through 120 Hz",
+            scene.name
+        ));
+    }
+    for actor in &scene.actors {
+        if let Some(surface) = actor.components.deformable_surface() {
+            surface.validate_owner(actor, &scene.actors, scene.world.mode)?;
+            surface
+                .interval_limit(scene.world.fixed_rate.recip())
+                .map_err(|message| format!("{}: {message}", actor.name))?;
+        }
+        if let Some(room) = actor.components.room()
+            && room.doorway_3d.continuous.is_none()
+            && !room.doorway_3d.to.trim().is_empty()
+        {
+            return Err(format!(
+                "{} uses a legacy doorway with cloth: select a continuous portal or remove the doorway",
+                scene.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Play and Build must agree on every scene, including scenes entered later.
+pub fn validate_native_physics_target(
+    project: &Project,
+    native_desktop: bool,
+) -> Result<(), String> {
+    for scene in &project.scenes {
+        let guard = DocumentGuard::actors(&scene.actors);
+        let feature = match guard {
+            DocumentGuard::Ordinary => continue,
+            DocumentGuard::ContinuousPortals => "Continuous portals",
+            DocumentGuard::Cloth => "Deformable surfaces",
+        };
+        if !native_desktop {
+            return Err(format!(
+                "{feature} need a desktop player: choose a desktop target and turn off VR"
+            ));
+        }
+        if project.multiplayer.enabled {
+            return Err(format!(
+                "{feature} need single-player physics: turn off multiplayer in Project settings"
+            ));
+        }
+        if guard == DocumentGuard::Cloth {
+            validate_cloth_scene(scene)?;
+        }
+        let Some((source, room)) = continuous_room(scene) else {
+            continue;
+        };
+        if !scene.world.mode.is_3d() {
+            return Err(format!(
+                "{} has a continuous portal in 2D: switch the scene to 3D or remove the portal",
+                scene.name
+            ));
+        }
+        let link = &room.doorway_3d;
+        let Some((target, other)) = scene
+            .actor(&link.to)
+            .filter(|actor| !link.to.trim().is_empty() && actor.id != source.id)
+            .and_then(|actor| actor.components.room().map(|room| (actor, room)))
+        else {
+            return Err(format!(
+                "{} has no valid portal destination: choose a different room in {}",
+                source.name, scene.name
+            ));
+        };
+        let links = scene
+            .actors
+            .iter()
+            .filter_map(|actor| actor.components.room())
+            .filter(|room| {
+                let link = &room.doorway_3d;
+                link.continuous.is_some() || !link.to.trim().is_empty()
+            });
+        if links.count() != 1 {
+            return Err(format!(
+                "{} has multiple doorway links: keep just one two-way continuous portal",
+                scene.name
+            ));
+        }
+        let a = portal_room_bounds(scene, source, room)?;
+        let b = portal_room_bounds(scene, target, other)?;
+        if (0..3).all(|i| a.min[i] < b.max[i] && b.min[i] < a.max[i]) {
+            return Err(format!(
+                "{} and {} overlap: move the portal rooms apart",
+                source.name, target.name
+            ));
+        }
+        let motion = link.continuous.and_then(|spec| spec.motion);
+        if let Some(motion) = motion {
+            motion
+                .validate()
+                .map_err(|error| format!("{}: {error}", source.name))?;
+        }
+        let Some(door) = Doorway3::new(a, b, link) else {
+            return Err(format!(
+                "{} has an invalid continuous portal: use version 1, positive opening sizes and finite offsets and rotations",
+                source.name
+            ));
+        };
+        if !fits_face(a, link.face, link.size, link.offset)
+            || !fits_face(b, link.to_face, link.size, link.to_offset)
+        {
+            return Err(format!(
+                "{} has a portal outside its room face: reduce the size or offsets to fit both faces",
+                source.name
+            ));
+        }
+        if !door.openings_separate(motion) {
+            return Err(format!(
+                "{} has potentially intersecting openings: move the mouths apart or reduce their travel",
+                source.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_native_physics(project: &Project) -> Result<(), String> {
+    validate_native_physics_target(project, true)
+}
+
+pub use validate_native_physics as validate_continuous_portals;
+pub use validate_native_physics_target as validate_continuous_portal_target;
+
 /// Prepares a project for packaging. When `seal_workbench` is true (sealed
 /// play-only export), Workbench settings are forced to `Off` so no creation
 /// policy or authoring surface ships in the pack.
@@ -138,6 +369,9 @@ impl GamePack {
         if project.living.enabled {
             pack = pack.max(PACK_LIVING);
         }
+        if let Some(required) = native_pack_version(&project) {
+            pack = pack.max(required);
+        }
         Self {
             pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
@@ -151,11 +385,35 @@ impl GamePack {
 
     pub fn bind_multiplayer(&mut self, root: &Path) -> Result<(), String> {
         if self.project.multiplayer.enabled {
+            validate_native_physics(&self.project)?;
             crate::multiplayer::players::check_inputs(&self.project.settings.input)?;
             let digest = crate::multiplayer::source_digest(root)?;
             self.pack = self.pack.max(PACK_MULTIPLAYER);
             self.project.multiplayer.packed_content = Some(digest.clone());
             self.multiplayer_content = Some(digest);
+        }
+        Ok(())
+    }
+
+    fn check_physics_version(&self) -> Result<(), String> {
+        let required = native_pack_version(&self.project);
+        let advertised = matches!(
+            self.pack,
+            PACK_CONTINUOUS_PORTALS | PACK_CLOTH | PACK_SIMULATION_PHYSICS
+        )
+        .then_some(self.pack);
+        if required != advertised {
+            return Err(
+                "Native physics settings do not match the pack version: rebuild the game".into(),
+            );
+        }
+        if required.is_some() {
+            if self.multiplayer_content.is_some() {
+                return Err(
+                    "Native single-player physics cannot use multiplayer data: rebuild for one player".into(),
+                );
+            }
+            validate_native_physics(&self.project)?;
         }
         Ok(())
     }
@@ -207,8 +465,7 @@ impl GamePack {
         }
         let header: PackHeader =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        // Versions 7 and 8 require the continuous portal and cloth readers.
-        if !matches!(header.pack, PACK_BASE..=PACK_LIVING | PACK_SIMULATION) {
+        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) {
             return Err(format!(
                 "{origin} is a version {} game pack: use a player that supports it or rebuild the game",
                 header.pack
@@ -216,6 +473,8 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        pack.check_physics_version()
+            .map_err(|e| format!("{origin}: {e}"))?;
         pack.check_simulation()
             .map_err(|e| format!("{origin}: {e}"))?;
         // Later packs may be games for one player.
@@ -240,7 +499,7 @@ impl GamePack {
 
     fn check_simulation(&self) -> Result<(), String> {
         let Some(graph) = &self.project.simulation else {
-            if self.pack == PACK_SIMULATION || self.simulation_revision.is_some() {
+            if self.pack >= PACK_SIMULATION || self.simulation_revision.is_some() {
                 return Err("Missing simulation: rebuild the game".into());
             }
             return Ok(());
@@ -256,6 +515,7 @@ impl GamePack {
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
+        self.check_physics_version()?;
         self.check_simulation()?;
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
@@ -288,7 +548,547 @@ pub fn beside_exe() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::ActorComponent;
     use crate::scene::Mode;
+    use crate::tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3};
+
+    fn room_actor<'a>(project: &'a mut Project, named: &str) -> &'a mut Actor {
+        project
+            .active_scene_mut()
+            .actors
+            .iter_mut()
+            .find(|actor| actor.name == named)
+            .unwrap()
+    }
+
+    fn link<'a>(project: &'a mut Project, named: &str) -> &'a mut RoomDoorway3 {
+        let actor = room_actor(project, named);
+        let Some(ActorComponent::Room { room }) = actor.components.get_mut("Room") else {
+            panic!("missing room {named}");
+        };
+        &mut room.doorway_3d
+    }
+
+    #[test]
+    fn continuous_portals_require_an_exact_fit_on_each_face() {
+        let mut project = portal_project();
+        for (size, offset, to_offset) in [
+            ([3.1, 1.], [0.; 2], [0.; 2]),
+            ([1., 3.1], [0.; 2], [0.; 2]),
+            ([1.5; 2], [-1.26, 0.], [0.; 2]),
+            ([1.5; 2], [0.; 2], [0., 1.26]),
+        ] {
+            let portal = link(&mut project, "Hall");
+            portal.size = size;
+            portal.offset = offset;
+            portal.to_offset = to_offset;
+            assert!(
+                validate_continuous_portals(&project)
+                    .unwrap_err()
+                    .contains("fit")
+            );
+        }
+        let portal = link(&mut project, "Hall");
+        portal.size = [3.; 2];
+        portal.offset = [-0.5, 0.];
+        portal.to_offset = [0., 0.5];
+        validate_continuous_portals(&project).unwrap();
+    }
+
+    #[test]
+    fn continuous_portals_require_two_stable_static_room_ids() {
+        fn reject(p: &Project, named: &str, change: impl FnOnce(&mut Actor)) {
+            let mut altered = p.clone();
+            change(room_actor(&mut altered, named));
+            assert!(validate_continuous_portals(&altered).is_err());
+        }
+
+        let mut project = portal_project();
+        let source = room_actor(&mut project, "Hall").id.clone();
+        let target = room_actor(&mut project, "Shaft").id.clone();
+        project.active_scene_mut().actors.reverse();
+        validate_continuous_portals(&project).unwrap();
+        let (actor, room) = continuous_room(project.active_scene()).unwrap();
+        assert_eq!((&actor.id, &room.doorway_3d.to), (&source, &target));
+
+        for named in ["Hall", "Shaft"] {
+            let mut duplicate = project.clone();
+            let copy = room_actor(&mut duplicate, named).clone();
+            duplicate.active_scene_mut().actors.push(copy);
+            assert!(validate_continuous_portals(&duplicate).is_err());
+            reject(&project, named, |a| a.id.clear());
+            reject(&project, named, |a| {
+                a.components.placement_mut().stretch[1] = -1.
+            });
+            reject(&project, named, |a| a.components.placement_mut().scale = 2.);
+            let parent = if named == "Hall" { &target } else { &source };
+            reject(&project, named, |a| a.components.set_parent(parent));
+            reject(&project, named, |a| {
+                a.components.insert(ActorComponent::Rigidbody {
+                    rigidbody: Default::default(),
+                });
+            });
+            for body in [BodyKind::Dynamic, BodyKind::Kinematic, BodyKind::Static] {
+                let mut altered = project.clone();
+                room_actor(&mut altered, named)
+                    .components
+                    .set_physics(crate::scene::Physics {
+                        body,
+                        ..Default::default()
+                    });
+                assert_eq!(
+                    validate_continuous_portals(&altered).is_ok(),
+                    body == BodyKind::Static
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_portals_separate_interiors_and_finite_rotated_mouths() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        portal.to_face = RoomFace::Left;
+        portal.to_offset = [0.; 2];
+        portal.offset = [0.; 2];
+        portal.continuous = Some(ContinuousPortal::default());
+        let move_shaft = |p: &mut Project, x| {
+            room_actor(p, "Shaft").components.placement_mut().position[0] = x;
+        };
+        move_shaft(&mut project, 0.9);
+        assert!(
+            validate_continuous_portals(&project)
+                .unwrap_err()
+                .contains("overlap")
+        );
+        // The rooms touch. Coplanar openings are valid only when separated.
+        move_shaft(&mut project, 1.);
+        assert!(
+            validate_continuous_portals(&project)
+                .unwrap_err()
+                .contains("openings")
+        );
+        link(&mut project, "Hall").to_offset[1] = 1.51;
+        validate_continuous_portals(&project).unwrap();
+
+        move_shaft(&mut project, 1.5);
+        let portal = link(&mut project, "Hall");
+        portal.to_offset = [0.; 2];
+        portal.continuous.as_mut().unwrap().to_rotation[2] = 90.;
+        assert!(
+            validate_continuous_portals(&project)
+                .unwrap_err()
+                .contains("openings")
+        );
+
+        // Parallel tilted rectangles with overlapping world boxes still have a gap.
+        let spec = link(&mut project, "Hall").continuous.as_mut().unwrap();
+        spec.rotation[2] = 45.;
+        spec.to_rotation[2] = 45.;
+        validate_continuous_portals(&project).unwrap();
+    }
+
+    fn portal_project() -> Project {
+        let mut project = crate::physics::sample::build("doorways", "Hall", Mode::ThreeD).unwrap();
+        link(&mut project, "Hall").continuous = Some(ContinuousPortal {
+            rotation: [7., -12., 61.],
+            to_rotation: [-31., 14., 3.],
+            ..Default::default()
+        });
+        project
+    }
+
+    #[test]
+    fn portal_motion_checks_the_whole_path_including_between_the_turnarounds() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        portal.to_face = RoomFace::Left;
+        portal.offset = [0.; 2];
+        portal.to_offset = [0.; 2];
+        portal.continuous = Some(ContinuousPortal::default());
+        let mut check = |velocity, to_velocity| {
+            let spec = link(&mut project, "Hall").continuous.as_mut().unwrap();
+            spec.motion = Some(PortalMotion {
+                velocity,
+                to_velocity,
+                ..Default::default()
+            });
+            validate_continuous_portals(&project)
+        };
+        // The mouths sit 2 m apart at rest. One travels 3 m in each direction.
+        let err = check([2., 0., 0.], [0.; 3]).unwrap_err();
+        assert!(err.contains("intersecting openings"), "{err}");
+        assert!(check([0.; 3], [2., 0., 0.]).is_err());
+        check([2., 0., 0.], [2., 0., 0.]).unwrap();
+        // Their X projections coincide only after their Y projections have separated.
+        check([2., 3., 0.], [0.; 3]).unwrap();
+    }
+
+    #[test]
+    fn portal_motion_checks_mid_swing_overlap_and_slender_clearances() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        portal.to_face = RoomFace::Left;
+        portal.offset = [0.; 2];
+        portal.to_offset = [0.; 2];
+        portal.continuous = Some(ContinuousPortal::default());
+        let mut check = |gap: f32, motion| {
+            room_actor(&mut project, "Shaft")
+                .components
+                .placement_mut()
+                .position[0] = 1. + gap;
+            link(&mut project, "Hall")
+                .continuous
+                .as_mut()
+                .unwrap()
+                .motion = Some(motion);
+            validate_continuous_portals(&project)
+        };
+        // At rest and both turnarounds the planes are parallel. At 90 degrees
+        // the source edge reaches 0.75 m towards the destination.
+        let swing = PortalMotion {
+            angular_velocity: [0., 0., 120.],
+            ..Default::default()
+        };
+        for gap in [0.5, 0.75, 0.75005] {
+            assert!(
+                check(gap, swing)
+                    .unwrap_err()
+                    .contains("intersecting openings")
+            );
+        }
+        check(0.752, swing).unwrap();
+        check(
+            0.752,
+            PortalMotion {
+                period: 120.,
+                angular_velocity: [0., 0., 180.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Rotation around the face normals keeps even a narrow gap open.
+        let spin = PortalMotion {
+            period: 120.,
+            angular_velocity: [180., 0., 0.],
+            to_angular_velocity: [-180., 0., 0.],
+            ..Default::default()
+        };
+        check(0.001, spin).unwrap();
+    }
+
+    #[test]
+    fn portal_motion_preserves_static_documents_and_rejects_unsupported_rates() {
+        let mut project = portal_project();
+        let portal = link(&mut project, "Hall");
+        let old = serde_json::to_value(&*portal).unwrap();
+        assert!(old["continuous"].get("motion").is_none());
+        assert_eq!(
+            serde_json::from_value::<RoomDoorway3>(old).unwrap(),
+            *portal
+        );
+        let motion: PortalMotion = serde_json::from_str(r#"{"velocity":[1,0,0]}"#).unwrap();
+        assert_eq!(
+            motion,
+            PortalMotion {
+                velocity: [1., 0., 0.],
+                ..Default::default()
+            }
+        );
+        portal.continuous.as_mut().unwrap().motion = Some(motion);
+        let pack = GamePack::new(project.clone());
+        let text = serde_json::to_string(&pack).unwrap();
+        let mut read = GamePack::from_json(&text, "moving").unwrap();
+        assert_eq!(
+            link(&mut read.project, "Hall").continuous.unwrap().motion,
+            Some(motion)
+        );
+        let spinning = PortalMotion {
+            angular_velocity: [108., 144., 0.],
+            to_angular_velocity: [0., 0., -180.],
+            ..motion
+        };
+        link(&mut project, "Hall")
+            .continuous
+            .as_mut()
+            .unwrap()
+            .motion = Some(spinning);
+        let pack = GamePack::new(project.clone());
+        assert_eq!(pack.pack, PACK_CONTINUOUS_PORTALS);
+        let json = serde_json::to_string(&pack).unwrap();
+        let mut read = GamePack::from_json(&json, "spinning").unwrap();
+        assert_eq!(
+            link(&mut read.project, "Hall").continuous.unwrap().motion,
+            Some(spinning)
+        );
+        assert!(validate_continuous_portal_target(&read.project, false).is_err());
+        read.project.multiplayer.enabled = true;
+        assert!(validate_continuous_portals(&read.project).is_err());
+        for bad in [
+            PortalMotion {
+                period: 0.49,
+                ..motion
+            },
+            PortalMotion {
+                period: 120.01,
+                ..motion
+            },
+            PortalMotion {
+                period: f32::NAN,
+                ..motion
+            },
+            PortalMotion {
+                velocity: [12., 12., 0.],
+                ..motion
+            },
+            PortalMotion {
+                to_velocity: [f32::INFINITY, 0., 0.],
+                ..motion
+            },
+            PortalMotion {
+                velocity: [0., 0., f32::NAN],
+                ..motion
+            },
+            PortalMotion {
+                angular_velocity: [0., 180.01, 0.],
+                ..motion
+            },
+            PortalMotion {
+                to_angular_velocity: [128., 0., 128.],
+                ..motion
+            },
+            PortalMotion {
+                angular_velocity: [f32::INFINITY, 0., 0.],
+                ..motion
+            },
+            PortalMotion {
+                to_angular_velocity: [0., f32::NAN, 0.],
+                ..motion
+            },
+        ] {
+            let spec = link(&mut project, "Hall").continuous.as_mut().unwrap();
+            spec.motion = Some(bad);
+            assert!(validate_continuous_portals(&project).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_visual_graph_and_native_physics_require_both_readers() {
+        use crate::project::{export_project, read_project, read_project_dir, save_project};
+        use crate::simulation::{Graph, Preset};
+
+        for cloth in [false, true] {
+            let mut project = portal_project();
+            if cloth {
+                let mut curtain = Actor::blank("Canvas", Mode::ThreeD);
+                curtain
+                    .components
+                    .insert(ActorComponent::DeformableSurface {
+                        surface: Default::default(),
+                    });
+                project.add_actor(curtain);
+            }
+            let before = GamePack::new(project.clone());
+            assert_eq!(
+                before.pack,
+                if cloth {
+                    PACK_CLOTH
+                } else {
+                    PACK_CONTINUOUS_PORTALS
+                }
+            );
+            project.simulation = Some(Graph::preset(Preset::Fireflies));
+            let temp = tempfile::tempdir().unwrap();
+            save_project(&project, temp.path()).unwrap();
+            let saved = read_project_dir(temp.path()).unwrap();
+            let file = temp.path().join("Mixed.blockloom");
+            export_project(&saved, &file).unwrap();
+            let loaded = read_project(&file).unwrap();
+            assert_eq!(loaded.simulation, project.simulation);
+            let pack = GamePack::new(loaded);
+            let path = pack_path(temp.path());
+            assert_eq!(pack.pack, PACK_SIMULATION_PHYSICS);
+            pack.write(&path).unwrap();
+            let mut read = GamePack::read(&path).unwrap();
+            assert_eq!(read, pack);
+            assert_eq!(
+                link(&mut read.project, "Hall").continuous,
+                link(&mut project, "Hall").continuous
+            );
+            for old in [PACK_CONTINUOUS_PORTALS, PACK_CLOTH, PACK_SIMULATION] {
+                let mut invalid = pack.clone();
+                invalid.pack = old;
+                assert!(invalid.write(&path).is_err());
+                let text = serde_json::to_string(&invalid).unwrap();
+                assert!(GamePack::from_json(&text, "downgraded").is_err());
+                assert_eq!(GamePack::read(&path).unwrap(), pack);
+            }
+            read.project.simulation = None;
+            assert!(read.write(&path).is_err());
+            assert_eq!(GamePack::new(read.project).pack, before.pack);
+            let mut graph_only = Project::starter("Graph", Mode::ThreeD);
+            graph_only.simulation = project.simulation;
+            read = GamePack::new(graph_only);
+            assert_eq!(read.pack, PACK_SIMULATION);
+            read.pack = PACK_SIMULATION_PHYSICS;
+            assert!(read.write(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn continuous_portals_alone_raise_the_doorway_pack_version() {
+        let mut project = portal_project();
+        let spec = link(&mut project, "Hall").continuous.take();
+        let legacy = GamePack::new(project.clone());
+        assert_eq!(legacy.pack, PACK_BASE);
+        assert!(
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("\"continuous\"")
+        );
+        assert!(validate_continuous_portal_target(&legacy.project, false).is_ok());
+
+        link(&mut project, "Hall").continuous = spec;
+        let mut pack = GamePack::new(project);
+        assert_eq!(pack.pack, PACK_CONTINUOUS_PORTALS);
+        let dir = tempfile::tempdir().unwrap();
+        let path = pack_path(dir.path());
+        pack.write(&path).unwrap();
+        let mut read = GamePack::read(&path).unwrap();
+        assert_eq!(link(&mut read.project, "Hall").continuous, spec);
+        assert!(read.multiplayer_content.is_none());
+
+        pack.pack = PACK_BASE;
+        let downgraded = serde_json::to_string(&pack).unwrap();
+        assert!(GamePack::from_json(&downgraded, "downgraded").is_err());
+        assert!(pack.write(&path).is_err());
+        assert_eq!(GamePack::read(&path).unwrap().pack, PACK_CONTINUOUS_PORTALS);
+    }
+
+    #[test]
+    fn continuous_portals_validate_both_ends_before_normalization() {
+        let mut project = portal_project();
+        let original = link(&mut project, "Hall").clone();
+        for invalid in [
+            RoomDoorway3 {
+                to: "missing".into(),
+                ..original.clone()
+            },
+            RoomDoorway3 {
+                size: [0., 1.],
+                ..original.clone()
+            },
+            RoomDoorway3 {
+                continuous: Some(ContinuousPortal {
+                    version: 2,
+                    ..Default::default()
+                }),
+                ..original.clone()
+            },
+        ] {
+            *link(&mut project, "Hall") = invalid;
+            let pack = GamePack::new(project.clone());
+            let json = serde_json::to_string(&pack).unwrap();
+            assert!(GamePack::from_json(&json, "invalid").is_err());
+        }
+        *link(&mut project, "Hall") = original.clone();
+        link(&mut project, "Hall")
+            .continuous
+            .as_mut()
+            .unwrap()
+            .to_rotation[0] = f32::NAN;
+        assert!(validate_continuous_portals(&project).is_err());
+
+        *link(&mut project, "Hall") = original;
+        let hall = continuous_room(project.active_scene())
+            .unwrap()
+            .0
+            .id
+            .clone();
+        link(&mut project, "Shaft").to = hall;
+        assert!(validate_continuous_portals(&project).is_err());
+        link(&mut project, "Shaft").to.clear();
+        project.active_scene_mut().world.mode = Mode::TwoD;
+        assert!(validate_continuous_portals(&project).is_err());
+    }
+
+    #[test]
+    fn continuous_portals_refuse_network_and_unsupported_targets_before_export() {
+        let mut project = Project::starter("Menu", Mode::TwoD);
+        project.scenes.push(portal_project().active_scene().clone());
+        assert!(validate_continuous_portal_target(&project, true).is_ok());
+        assert!(validate_continuous_portal_target(&project, false).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        for triple in ["wasm32-unknown-unknown", "aarch64-linux-android"] {
+            let err = crate::build::build(
+                &project,
+                dir.path(),
+                crate::build::target(triple).unwrap(),
+                &dir.path().join("unused"),
+                dir.path(),
+                Default::default(),
+            )
+            .unwrap_err();
+            assert!(err.contains("desktop"), "{err}");
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
+        project.multiplayer.enabled = true;
+        let mut pack = GamePack::new(project);
+        let err = pack.bind_multiplayer(dir.path()).unwrap_err();
+        assert!(err.contains("multiplayer"), "{err}");
+        assert!(GamePack::from_json(&serde_json::to_string(&pack).unwrap(), "network").is_err());
+    }
+
+    #[test]
+    fn living_world_packs_keep_their_version_and_support_native_physics() {
+        let round_trip = |pack: &GamePack| {
+            GamePack::from_json(&serde_json::to_string(pack).unwrap(), "living world")
+        };
+        let mut project = Project::starter("Valley", Mode::ThreeD);
+        project.living.enabled = true;
+        let mut pack = GamePack::new(project);
+        assert_eq!(pack.pack, 6);
+        assert_eq!(round_trip(&pack).unwrap(), pack);
+        pack.project.multiplayer.enabled = true;
+        assert!(round_trip(&pack).unwrap_err().contains("hash"));
+        pack.multiplayer_content = Some("a".repeat(64));
+        assert_eq!(
+            round_trip(&pack)
+                .unwrap()
+                .project
+                .multiplayer
+                .packed_content,
+            pack.multiplayer_content
+        );
+
+        let mut project = portal_project();
+        project.living.enabled = true;
+        let mut pack = GamePack::new(project);
+        assert_eq!(pack.pack, 7);
+        assert_eq!(round_trip(&pack).unwrap(), pack);
+        pack.pack = PACK_LIVING;
+        assert!(round_trip(&pack).is_err());
+    }
+
+    #[test]
+    fn multiplayer_packs_still_require_their_content_hash() {
+        let mut pack = GamePack::new(Project::starter("LAN", Mode::ThreeD));
+        pack.pack = PACK_MULTIPLAYER;
+        pack.project.multiplayer.enabled = true;
+        let json = serde_json::to_string(&pack).unwrap();
+        assert!(
+            GamePack::from_json(&json, "bad")
+                .unwrap_err()
+                .contains("hash")
+        );
+        pack.multiplayer_content = Some("a".repeat(64));
+        let json = serde_json::to_string(&pack).unwrap();
+        let restored = GamePack::from_json(&json, "network").unwrap();
+        assert_eq!(
+            restored.project.multiplayer.packed_content,
+            pack.multiplayer_content
+        );
+    }
 
     #[test]
     fn a_pack_round_trips_through_a_file() {
@@ -328,12 +1128,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = pack_path(&dir);
 
-        let mut pack = GamePack::new(Project::starter("Pond", Mode::TwoD));
-        pack.pack = PACK_VERSION + 1;
-        pack.write(&path).unwrap();
+        // A future writer may use an entirely different payload.
+        let version = PACK_VERSION + 1;
+        std::fs::write(&path, format!(r#"{{"pack":{version}}}"#)).unwrap();
 
         let error = GamePack::read(&path).unwrap_err();
-        assert!(error.contains("game pack"), "{error}");
+        assert!(
+            error.contains(&format!("version {version} game pack")),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

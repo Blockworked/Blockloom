@@ -3,6 +3,10 @@ pub(crate) mod camera;
 mod draw;
 mod dynamics;
 mod queries;
+mod reports;
+pub(crate) use reports::read as contact_reports;
+pub(crate) mod sweep;
+mod timeline;
 use crate::doorways::DoorProxy;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
@@ -13,17 +17,53 @@ use bevy_rapier3d::prelude as rp;
 use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{PLANE_EPSILON, Side};
 use blockloom_core::physics::doorway3::{Doorway3, Frame3};
-use blockloom_core::tilemap::{RoomBounds, RoomDoorway3, RoomSpec};
+use blockloom_core::tilemap::{PortalMotion, RoomBounds, RoomDoorway3, RoomSpec};
 pub(crate) use draw::draw;
 pub use dynamics::solve;
+#[cfg(test)]
+pub(crate) use timeline::configure_reference;
+pub(crate) use timeline::{CrossingReceipt, install, scheduled};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Link {
     rooms: [RoomBounds; 2],
     door: Doorway3,
+    continuous: bool,
+    rest: Doorway3,
+    motion: Option<PortalMotion>,
 }
 
 impl Link {
+    fn at(mut self, time: f64) -> Self {
+        if self.motion.is_some() {
+            self.door = self.rest.sample(self.motion, time).door;
+        }
+        self
+    }
+
+    // Subtract the source centre before turning, so the room spacing cannot erase a small gap.
+    fn contact_point(&self, side: Side, p: Vec3) -> Vec3 {
+        let src: Vec3 = self.door.openings[side as usize].centre.to_array().into();
+        let dst: Vec3 = self.door.openings[side.other() as usize]
+            .centre
+            .to_array()
+            .into();
+        dst + rotate(self.door.map(side), p - src)
+    }
+
+    fn contains(&self, side: Side, p: Vec3) -> bool {
+        if self.rooms[side as usize].contains(p.to_array()) {
+            return true;
+        }
+        if !self.continuous {
+            return false;
+        }
+        let opening = self.door.openings[side as usize];
+        let at = p.to_array().into();
+        let depth = opening.depth(at);
+        (-opening.half.length()..=PLANE_EPSILON).contains(&depth) && opening.overlaps(at, default())
+    }
+
     fn sides(&self) -> [(Side, RoomBounds); 2] {
         [(Side::A, self.rooms[0]), (Side::B, self.rooms[1])]
     }
@@ -33,9 +73,18 @@ impl Link {
 pub(crate) struct RoomLinks {
     inputs: Vec<(String, [RoomBounds; 2], RoomDoorway3)>,
     links: Vec<Link>,
+    revision: u64,
 }
 
 impl RoomLinks {
+    fn sample(&mut self, time: f64) {
+        for link in &mut self.links {
+            if link.motion.is_some() {
+                *link = link.at(time);
+            }
+        }
+    }
+
     pub(crate) fn transition(&self, from: Vec3, to: Vec3) -> Option<Frame3> {
         if from == to {
             return None;
@@ -47,10 +96,10 @@ impl RoomLinks {
             .flat_map(|link| {
                 link.sides()
                     .into_iter()
-                    .filter(move |(side, room)| {
-                        room.contains(from.to_array())
-                            && !room.contains(to.to_array())
-                            && link.rooms[side.other() as usize].contains(to.to_array())
+                    .filter(move |(side, _)| {
+                        link.contains(*side, from)
+                            && !link.contains(*side, to)
+                            && link.contains(side.other(), to)
                     })
                     .map(|(side, _)| link.door.map(side))
             })
@@ -101,14 +150,22 @@ impl RoomLinks {
                 continue;
             };
             let [a, b] = door.openings;
-            if !door.is_plain() && !links.iter().any(|old| old.door.openings == [b, a]) {
+            if (spec.continuous.is_some() || !door.is_plain())
+                && !links.iter().any(|old| old.door.openings == [b, a])
+            {
                 links.push(Link {
                     rooms: *rooms,
+                    continuous: spec.continuous.is_some(),
+                    rest: door,
+                    motion: spec.continuous.and_then(|s| s.motion),
                     door,
                 });
             }
         }
         let changed = self.links != links;
+        if changed {
+            self.revision += 1;
+        }
         self.links = links;
         changed
     }
@@ -122,7 +179,13 @@ pub fn rotate(map: Frame3, v: Vec3) -> Vec3 {
     Mat3::from_cols_array(&map.rotation.to_cols_array()) * v
 }
 
-fn as_pose(map: Frame3) -> Pose {
+// Equivalent antipodal quaternions can appear as the sampled frame crosses a basis branch.
+pub(crate) fn short_spin(from: Quat, to: Quat) -> Vec3 {
+    let delta = to * from.inverse();
+    if delta.w < 0. { -delta } else { delta }.to_scaled_axis()
+}
+
+pub(crate) fn as_pose(map: Frame3) -> Pose {
     let rotation = Mat3::from_cols_array(&map.rotation.to_cols_array());
     Pose::from_parts(
         map.translation.to_array().into(),
@@ -164,11 +227,19 @@ struct CopyState {
     pose: Transform,
     kind: rp::RigidBody,
     surface: Surface,
+    driven: bool,
     seen: bool,
 }
 
 impl CopyState {
-    fn refresh(&mut self, commands: &mut Commands, kind: rp::RigidBody, surface: Surface) {
+    fn refresh(
+        &mut self,
+        commands: &mut Commands,
+        kind: rp::RigidBody,
+        driven: bool,
+        surface: Surface,
+    ) {
+        self.driven = driven;
         self.seen = true;
         if self.kind != kind {
             commands.entity(self.entity).insert(kind);
@@ -184,9 +255,28 @@ impl CopyState {
 #[derive(Resource, Default)]
 pub struct Doorways3 {
     rooms: RoomLinks,
+    pub(crate) elapsed: f64,
+    pub(crate) previous_elapsed: f64,
+    pub(crate) contact_work: f32,
+    pub(crate) joint_work: f32,
+    routes: HashMap<bevy_rapier3d::rapier::dynamics::ImpulseJointHandle, Side>,
+    pub(crate) receipts: EntityHashMap<CrossingReceipt>,
+    pub(crate) samples: EntityHashMap<Vec<(f32, Transform)>>,
+    pub(crate) joint_impulses: EntityHashMap<rp::ImpulseJointImpulses>,
+    pub(crate) segment_dt: Option<f32>,
+    #[cfg(test)]
+    pub(crate) accepted_intervals: Vec<f32>,
+    #[cfg(test)]
+    pub(crate) last_accepted_trial: usize,
+    epoch: Option<u64>,
+    pending_refresh: bool,
+    pub(crate) stopped: Option<&'static str>,
     links_changed: bool,
     pub crossed: EntityHashMap<Pose>,
     pub contacts: dynamics::Contacts,
+    intervals: reports::Samples,
+    pub(crate) impulses: HashMap<(Entity, Entity), f32>,
+    pub(crate) admission: crate::cloth::Admission,
     pub triggers: crate::contacts::TriggerPairs,
     pub previous_triggers: crate::contacts::TriggerPairs,
     sources: Vec<[Vec<dynamics::Source>; 2]>,
@@ -201,6 +291,62 @@ pub struct Doorways3 {
 }
 
 impl Doorways3 {
+    pub(crate) fn has_continuous_pair(&self) -> bool {
+        self.pair().is_some()
+    }
+
+    pub(crate) fn motion(&self) -> Option<(Doorway3, PortalMotion)> {
+        let link = self.pair()?;
+        Some((link.rest, link.motion?))
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.rooms.revision
+    }
+
+    pub(crate) fn continuous(&self, origin: Vec3) -> Option<(Doorway3, Side)> {
+        let link = self.pair()?;
+        let side = [Side::A, Side::B]
+            .into_iter()
+            .find(|&s| link.contains(s, origin))?;
+        Some((link.door, side))
+    }
+
+    fn pair(&self) -> Option<Link> {
+        match self.rooms.links.as_slice() {
+            [link] if link.continuous => Some(*link),
+            _ => None,
+        }
+    }
+
+    fn refresh(&mut self, engine: &Engine, level: &Level, poses: &Query<&Transform>) {
+        if self.epoch != Some(engine.scene_serial) {
+            self.epoch = Some(engine.scene_serial);
+            self.elapsed = 0.;
+            self.previous_elapsed = 0.;
+            self.rooms = RoomLinks {
+                revision: engine.scene_serial,
+                ..default()
+            };
+            self.pending_refresh = true;
+            self.stopped = None;
+            self.receipts.clear();
+            self.samples.clear();
+            self.crossed.clear();
+            self.routes.clear();
+        }
+        if self.pair().is_some() {
+            // The rest poses and the authored trajectory stay fixed until restart.
+            let mut next = RoomLinks::default();
+            next.refresh(level, engine, poses);
+            if next.inputs != self.rooms.inputs {
+                self.stopped = Some("Portal attachment changed during Play: restart the scene");
+            }
+        } else {
+            self.pending_refresh |= self.rooms.refresh(level, engine, poses);
+        }
+    }
+
     fn retire_unseen(&mut self, commands: &mut Commands, hooks: &Query<&rp::ActiveHooks>) {
         self.copies.retain(|key, copy| {
             if std::mem::take(&mut copy.seen) {
@@ -227,6 +373,11 @@ impl Doorways3 {
 
     /// Initial joint route. Breadth first, with room id order breaking ties.
     pub fn between(&self, from: Vec3, to: Vec3) -> Option<Pose> {
+        if self.has_continuous_pair() {
+            let (door, side) = self.continuous(from)?;
+            let (_, other) = self.continuous(to)?;
+            return (side != other).then(|| as_pose(door.map(side)));
+        }
         let owner = |point: Vec3| {
             self.rooms
                 .links
@@ -262,12 +413,24 @@ impl Doorways3 {
         None
     }
 
+    pub(crate) fn cloth_frame(
+        &self,
+        chart: &crate::cloth::Chart,
+        entity: Entity,
+    ) -> Option<Frame3> {
+        let pair = self.pair()?;
+        (entity != chart.root).then(|| pair.door.map(chart.side))
+    }
+
     pub fn source_frame(&self, proxy: &DoorProxy) -> Frame3 {
         self.rooms.links[proxy.link].door.map(proxy.region)
     }
 
     // A local sensor behind the open face must not see the part in the other room.
     pub fn local_intersection(&self, ctx: &rp::PairFilterContextView) -> bool {
+        if let Some(visible) = self.admission.sensor(self, ctx) {
+            return visible;
+        }
         let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
         let Some((link, side)) = span(ctx.rigid_body1()).or_else(|| span(ctx.rigid_body2())) else {
             return true;
@@ -302,6 +465,7 @@ impl Doorways3 {
             return false;
         };
         !self.links_changed
+            && !self.rooms.links[span.0].continuous
             && self.prior_spans.get(&body) == Some(span)
             && !support.is_some_and(|h| raw.bodies[h].is_dynamic() || raw.bodies[h].is_moving())
             && proxies
@@ -313,9 +477,20 @@ impl Doorways3 {
         if self.rooms.links.is_empty() {
             return;
         }
+        if self.admission.clip(ctx) {
+            return;
+        }
         let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
         let (a, b) = (ctx.collider1(), ctx.collider2());
         let (scenery, second, active) = match (span(ctx.rigid_body1()), span(ctx.rigid_body2())) {
+            // Both trajectories are swept by the event clock. A speculative local
+            // impulse would change the motion before either body reaches the gap.
+            (Some((i, _)), Some((j, _))) if i == j && self.rooms.links[i].continuous => {
+                if let Some(points) = ctx.solver_contacts_mut() {
+                    points.retain(|p| p.dist <= timeline::CONTACT_TOLERANCE);
+                }
+                return;
+            }
             (Some(s), _)
                 if !ctx
                     .raw
@@ -343,16 +518,54 @@ impl Doorways3 {
         };
         let opening = self.rooms.links[active.0].door.openings[active.1 as usize];
         let proxy = proxies.get(scenery).ok();
+        // A kinematic owner can reach over the lip just like a dynamic body.
+        let driven = self.has_continuous_pair()
+            && proxy.map_or_else(
+                || {
+                    let h = if second {
+                        ctx.raw.rigid_body2
+                    } else {
+                        ctx.raw.rigid_body1
+                    };
+                    h.is_some_and(|h| ctx.raw.bodies[h].is_kinematic())
+                },
+                |p| self.copies.get(p).is_some_and(|c| c.driven),
+            );
         if let Some(points) = ctx.solver_contacts_mut() {
             if proxy.is_some_and(|p| (p.link, p.region) != active) {
                 points.clear();
                 return;
             }
+            // The event clock sweeps the prescribed path. Its tangent can hit early.
+            // Leave ordinary same-room supports to Rapier, including an active motor stop.
+            let swept = driven || (proxy.is_some() && self.rooms.links[active.0].motion.is_some());
             points.retain(|c| {
+                if swept && c.dist > timeline::CONTACT_TOLERANCE {
+                    return false;
+                }
+                if driven {
+                    let p = (c.anchor1 + c.anchor2) * 0.5;
+                    return proxy.is_none() || opening.overlaps(p.to_array().into(), default());
+                }
                 let anchor = if second { c.anchor2 } else { c.anchor1 };
                 opening.keep_anchor(proxy.is_some(), anchor.to_array().into())
             });
         }
+    }
+}
+
+pub(crate) fn before_motor(
+    engine: NonSend<Engine>,
+    level: Res<Level>,
+    mut doors: ResMut<Doorways3>,
+    poses: Query<&Transform>,
+) {
+    if level
+        .rooms
+        .values()
+        .any(|room| room.doorway_3d.continuous.is_some())
+    {
+        doors.refresh(&engine, &level, &poses);
     }
 }
 
@@ -362,11 +575,13 @@ pub fn sync(
     level: Res<Level>,
     mut doors: ResMut<Doorways3>,
     poses: Query<&Transform>,
+    previous: Query<&rp::RapierRigidBodySet>,
     parents: Query<(
         Ref<Transform>,
         Option<&rp::RigidBody>,
         Has<rp::RigidBodyDisabled>,
     )>,
+    timestep: Option<Res<rp::TimestepMode>>,
     hooks: Query<&rp::ActiveHooks>,
     sensors: Query<(), With<rp::Sensor>>,
     shapes: Query<
@@ -386,6 +601,7 @@ pub fn sync(
         ),
         (
             Without<DoorProxy>,
+            Without<rp::DeformableCollider>,
             Without<rp::ColliderDisabled>,
             Without<rp::RigidBodyDisabled>,
         ),
@@ -395,9 +611,30 @@ pub fn sync(
     doors.retired.clear();
     std::mem::swap(&mut doors.spans, &mut doors.prior_spans);
     doors.spans.clear();
-    doors.links_changed = doors.rooms.refresh(&level, &engine, &poses);
+    doors.refresh(&engine, &level, &poses);
+    doors.previous_elapsed = doors.elapsed;
+    doors.contact_work = 0.;
+    doors.joint_work = 0.;
+    let continuous = doors.has_continuous_pair();
+    let previous = continuous.then(|| previous.single().ok()).flatten();
+    let moving = doors.pair().is_some_and(|l| l.motion.is_some());
+    let sweep_dt = match timestep.as_deref() {
+        Some(rp::TimestepMode::Fixed { dt, .. }) => *dt,
+        _ => f32::INFINITY,
+    };
+    doors.links_changed = std::mem::take(&mut doors.pending_refresh);
+    doors.receipts.clear();
+    doors.samples.clear();
+    #[cfg(test)]
+    {
+        doors.accepted_intervals.clear();
+        doors.last_accepted_trial = 0;
+    }
+    doors.joint_impulses.clear();
+    doors.impulses.clear();
+    doors.intervals.clear();
     let has_sensors = !sensors.is_empty();
-    if doors.links_changed || doors.had_sensors != has_sensors {
+    if moving || doors.links_changed || doors.had_sensors != has_sensors {
         doors.scenery.clear();
         doors.had_sensors = has_sensors;
     }
@@ -455,6 +692,14 @@ pub fn sync(
                 (entity, local, false, kinds.map(|v| &v[i]))
             };
             let dynamic = kind == Some(&rp::RigidBody::Dynamic);
+            let driven = continuous
+                && matches!(
+                    kind,
+                    Some(
+                        rp::RigidBody::KinematicPositionBased
+                            | rp::RigidBody::KinematicVelocityBased
+                    )
+                );
             let scale = scales.map(|v| v[i]);
             let key = ShapeKey {
                 collider: entity,
@@ -462,6 +707,7 @@ pub fn sync(
                 scale,
             };
             let proxy_kind = || match kind {
+                _ if moving || driven => rp::RigidBody::KinematicVelocityBased,
                 None | Some(rp::RigidBody::Fixed) => rp::RigidBody::Fixed,
                 _ => rp::RigidBody::KinematicPositionBased,
             };
@@ -476,6 +722,7 @@ pub fn sync(
                 )
             };
             if !dynamic
+                && !driven
                 && !new_shape
                 && !moved
                 && !root_changed
@@ -492,7 +739,7 @@ pub fn sync(
                     region,
                 };
                 if let Some(copy) = doors.copies.get_mut(&id) {
-                    copy.refresh(&mut commands, proxy_kind(), surface(copy.surface.0));
+                    copy.refresh(&mut commands, proxy_kind(), driven, surface(copy.surface.0));
                     continue;
                 }
             }
@@ -503,7 +750,27 @@ pub fn sync(
             } else {
                 *local
             };
-            let mut cacheable = !dynamic;
+            // The target may already be outside the opening. Keep the image for the
+            // entire prescribed path, starting at the owner's last accepted pose.
+            let prior = if driven {
+                previous.and_then(|set| set.bodies.get(*set.entity2body().get(&body)?))
+            } else {
+                None
+            };
+            let origin = prior.map_or(root.translation, |b| b.translation());
+            let start_pose = prior.map_or(pose, |b| {
+                let t = Transform {
+                    translation: b.translation(),
+                    rotation: *b.rotation(),
+                    scale: root.scale,
+                };
+                if children.is_some() {
+                    t.mul_transform(*local)
+                } else {
+                    t
+                }
+            });
+            let mut cacheable = !dynamic && !driven;
             let mut placement = None;
             let size = match scale {
                 Some(rp::ColliderScale::Absolute(s)) => s,
@@ -524,15 +791,46 @@ pub fn sync(
             let half = bounds.half_extents().to_array().into();
             let centre = bounds.center().to_array().into();
             for (index, link) in doors.rooms.links.iter().enumerate() {
+                let owner = if driven {
+                    [origin, root.translation].into_iter().find_map(|p| {
+                        [Side::A, Side::B]
+                            .into_iter()
+                            .find(|&s| link.contains(s, p))
+                    })
+                } else {
+                    None
+                };
                 for (side, room) in link.sides() {
                     let opening = link.door.openings[side as usize];
-                    let owned = room.contains(root.translation.to_array());
+                    let owned = link.contains(side, root.translation);
                     let scenery = !dynamic
-                        && !(0..3).any(|axis| {
-                            bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
-                        });
+                        && owner.map_or_else(
+                            || {
+                                !(0..3).any(|axis| {
+                                    bounds.maxs[axis] < room.min[axis]
+                                        || bounds.mins[axis] > room.max[axis]
+                                })
+                            },
+                            |s| s == side,
+                        );
                     let overlaps = opening.overlaps(centre, half);
-                    if (dynamic && owned) || (has_sensors && scenery && overlaps) {
+                    // A fixed shape outside the swept prism needs no collision image this tick.
+                    let reachable = scenery
+                        && (driven
+                            || link.motion.is_some_and(|motion| {
+                                if !sweep_dt.is_finite()
+                                    || kind.is_some_and(|k| *k != rp::RigidBody::Fixed)
+                                {
+                                    return true;
+                                }
+                                let extent = (centre - opening.centre).length() + half.length();
+                                let travel = (motion.linear(side).length()
+                                    + motion.angular(side).length() * extent)
+                                    * sweep_dt;
+                                let pad = travel + skin.map_or(0., |s| s[i].0);
+                                opening.overlaps(centre, half + pad)
+                            }));
+                    if (dynamic && owned) || (has_sensors && scenery && (overlaps || reachable)) {
                         cacheable = false;
                         doors.sources[index][side as usize].push(dynamics::Source {
                             entity,
@@ -541,13 +839,14 @@ pub fn sync(
                             dynamic,
                         });
                     }
-                    if !overlaps {
+                    // A coupled impulse can send a body into the opening later in this tick.
+                    if !(overlaps || dynamic && owned && link.continuous || reachable) {
                         continue;
                     }
                     let distance = opening.depth(centre);
                     let radius = opening.normal.abs().dot(half);
                     if dynamic {
-                        if owned && distance + radius > 0. {
+                        if owned && (link.continuous || distance + radius > 0.) {
                             doors.spans.entry(body).or_insert((index, side));
                             let flags = hooks.get(entity).copied().unwrap_or_default();
                             let required = modify
@@ -566,8 +865,10 @@ pub fn sync(
                     }
                     if sensors.is_some()
                         || !scenery
-                        || distance > radius + PLANE_EPSILON
-                        || -distance > radius + 2. * opening.half.max_element()
+                        || !moving
+                            && !driven
+                            && (distance > radius + PLANE_EPSILON
+                                || -distance > radius + 2. * opening.half.max_element())
                     {
                         continue;
                     }
@@ -579,11 +880,11 @@ pub fn sync(
                         link: index,
                         region: side.other(),
                     };
-                    let transform = mapped(pose, link.door.map(side));
+                    let transform = mapped(start_pose, link.door.map(side));
                     let proxy_kind = proxy_kind();
                     let surface = surface(rp::ColliderScale::Absolute(size));
                     if let Some(copy) = doors.copies.get_mut(&key) {
-                        copy.refresh(&mut commands, proxy_kind, surface);
+                        copy.refresh(&mut commands, proxy_kind, driven, surface);
                         if new_shape {
                             commands.entity(copy.entity).insert(shape.clone());
                         }
@@ -613,6 +914,7 @@ pub fn sync(
                                 pose: transform,
                                 kind: proxy_kind,
                                 surface,
+                                driven,
                                 seen: true,
                             },
                         );
@@ -647,7 +949,7 @@ pub fn cross(
         Without<rp::RigidBodyDisabled>,
     >,
 ) {
-    if !engine.running || engine.paused || doors.rooms.links.is_empty() {
+    if !engine.running || engine.paused || doors.rooms.links.is_empty() || doors.pair().is_some() {
         return;
     }
     let Ok(mut world) = context.single_mut() else {

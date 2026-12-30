@@ -9,6 +9,26 @@ use bevy::camera::primitives::MeshAabb;
 use bevy::mesh::MeshTag;
 use blockloom_core::scene::Visual;
 
+impl RoomLinks {
+    pub(crate) fn surface_door(&self) -> Option<Doorway3> {
+        match self.links.as_slice() {
+            [link] if link.continuous => Some(link.door),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn split_surface(
+        mesh: &Mesh,
+        pose: &Transform,
+        door: Doorway3,
+        binding: Side,
+    ) -> Option<(Option<Mesh>, Mesh)> {
+        // Cloth retains jamb overhang in its binding chart. Both cameras give flush faces to A.
+        let opening = door.openings[binding as usize];
+        split::split_with_flush(mesh, pose, opening, Some(Side::A), binding == Side::A)
+    }
+}
+
 #[derive(PartialEq)]
 enum Look {
     Plain(Handle<InstancedMaterial>, MeshTag),
@@ -39,7 +59,7 @@ struct Cut {
     far: Handle<Mesh>,
     draw: Entity,
     look: Look,
-    key: (Transform, Doorway3, Side),
+    key: (Transform, Doorway3, Side, bool),
     seen: bool,
 }
 
@@ -48,7 +68,7 @@ pub(crate) struct Drawings {
     cuts: EntityHashMap<Cut>,
 }
 
-fn through(links: &[Link], pose: &Transform, half: Vec3) -> Option<(Doorway3, Side)> {
+fn through(links: &[Link], pose: &Transform, half: Vec3) -> Option<(Doorway3, Side, bool)> {
     let centre = pose.translation.to_array().into();
     let axes = pose.compute_affine().matrix3;
     let size =
@@ -56,13 +76,13 @@ fn through(links: &[Link], pose: &Transform, half: Vec3) -> Option<(Doorway3, Si
             .to_array()
             .into();
     for link in links {
-        for (side, room) in link.sides() {
+        for (side, _) in link.sides() {
             let face = link.door.openings[side as usize];
-            if room.contains(pose.translation.to_array())
-                && face.depth(centre) + face.normal.abs().dot(size) > 0.
-                && face.overlaps(centre, size)
-            {
-                return Some((link.door, side));
+            let front = face.depth(centre) + face.normal.abs().dot(size);
+            let crosses =
+                front > 0. || (link.continuous && side == Side::B && front >= -PLANE_EPSILON);
+            if crosses && link.contains(side, pose.translation) && face.overlaps(centre, size) {
+                return Some((link.door, side, link.continuous));
             }
         }
     }
@@ -112,7 +132,7 @@ pub(crate) fn draw(
             let Ok(pose) = poses.get(entity) else {
                 continue;
             };
-            let Some((door, side)) =
+            let Some((door, side, continuous)) =
                 through(&rooms.links, pose, crate::world::half_extents3(visual))
             else {
                 continue;
@@ -126,7 +146,7 @@ pub(crate) fn draw(
                 (_, _, _, Some(h)) => Look::Graph(h.0.clone()),
                 _ => continue,
             };
-            let key = (*pose, door, side);
+            let key = (*pose, door, side, continuous);
             let mut old = cuts.get_mut(&entity);
             let original = match old {
                 Some(ref cut) if mesh.0 == cut.near => cut.original.clone(),
@@ -141,10 +161,14 @@ pub(crate) fn draw(
                 cut.seen = true;
                 continue;
             }
-            let Some([near, far]) = meshes
-                .get(&original)
-                .and_then(|asset| split::split(asset, pose, door.openings[side as usize]))
-            else {
+            let Some((near, far)) = meshes.get(&original).and_then(|asset| {
+                split::split(
+                    asset,
+                    pose,
+                    door.openings[side as usize],
+                    continuous.then_some(side),
+                )
+            }) else {
                 continue;
             };
             let far_pose = mapped(*pose, door.map(side));
@@ -159,14 +183,18 @@ pub(crate) fn draw(
                     look.attach(&mut commands, cut.draw);
                     cut.look = look;
                 }
-                *meshes.get_mut(&cut.near).unwrap() = near;
+                match near {
+                    Some(mesh) if cut.near == Handle::default() => cut.near = meshes.add(mesh),
+                    Some(mesh) => *meshes.get_mut(&cut.near).unwrap() = mesh,
+                    None => cut.near = Handle::default(),
+                }
                 *meshes.get_mut(&cut.far).unwrap() = far;
                 mesh.0 = cut.near.clone();
                 cut.original = original;
                 cut.key = key;
                 cut.seen = true;
             } else {
-                let near = meshes.add(near);
+                let near = near.map(|mesh| meshes.add(mesh)).unwrap_or_default();
                 let far = meshes.add(far);
                 let draw = commands
                     .spawn((

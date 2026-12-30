@@ -154,6 +154,24 @@ pub struct QueryAccess<'w, 's> {
 }
 
 impl QueryAccess<'_, '_> {
+    // A third-person boom meets the displayed aperture and the same Rapier colliders.
+    pub(crate) fn camera_scope<R>(
+        &self,
+        tick: u64,
+        rooms: Option<&crate::doorways3::RoomLinks>,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        if let Some(rooms) = rooms
+            && self.layers.as_ref().and_then(|l| l.mode)
+                == Some(blockloom_core::scene::Mode::ThreeD)
+        {
+            let view = self.three.camera(rooms);
+            blockloom_core::physics::query::with_service(&view, tick, f)
+        } else {
+            self.scope(tick, f)
+        }
+    }
+
     /// Runs `f` with queries answering for the world as it stood after `tick`.
     /// With no physics world built (a project that has not started) queries
     /// report that instead of an empty world.
@@ -191,18 +209,35 @@ pub mod d3 {
     /// The 3D world's query access, as a system parameter.
     #[derive(SystemParam)]
     pub struct World3<'w, 's> {
+        charts: Query<'w, 's, &'static crate::cloth::Chart>,
         doors: Option<Res<'w, crate::doorways3::Doorways3>>,
         context: rp::ReadRapierContext<'w, 's>,
         lookups: Lookups<'w, 's>,
     }
 
-    impl World3<'_, '_> {
-        pub fn service(&self) -> View3<'_, '_, '_> {
-            View3(self)
+    impl<'w, 's> World3<'w, 's> {
+        pub fn service(&self) -> View3<'_, 'w, 's> {
+            View3 {
+                world: self,
+                doors: self.doors.as_deref().and_then(|d| d.query_links()),
+            }
+        }
+
+        pub(super) fn camera<'a>(
+            &'a self,
+            rooms: &'a crate::doorways3::RoomLinks,
+        ) -> View3<'a, 'w, 's> {
+            View3 {
+                world: self,
+                doors: Some(rooms),
+            }
         }
     }
 
-    pub struct View3<'a, 'w, 's>(&'a World3<'w, 's>);
+    pub struct View3<'a, 'w, 's> {
+        world: &'a World3<'w, 's>,
+        doors: Option<&'a crate::doorways3::RoomLinks>,
+    }
 
     fn vec(v: [f32; 3]) -> Vec3 {
         Vec3::from(v)
@@ -273,12 +308,12 @@ pub mod d3 {
             limit: usize,
             scenery: bool,
         ) -> QueryOutcome {
-            let world = self.0;
+            let world = self.world;
             let Ok(context) = world.context.single() else {
                 return QueryOutcome::failed("the physics world is not built yet");
             };
             let lookups = &world.lookups;
-            let doors = world.doors.as_deref().filter(|d| d.active());
+            let doors = self.doors;
             let origin = match request {
                 QueryRequest::Ray { from, .. } | QueryRequest::Cast { from, .. } => vec(*from),
                 QueryRequest::Overlap { at, .. } => vec(*at),
@@ -287,8 +322,15 @@ pub mod d3 {
             let predicate =
                 |entity: Entity, raw: &bevy_rapier3d::rapier::geometry::Collider| -> bool {
                     if let Some(doors) = doors
+                        && let Ok(chart) = world.charts.get(entity)
+                        && doors.behind_chart(origin, chart.side)
+                    {
+                        return false;
+                    }
+                    if let Some(doors) = doors
                         && let Some(parent) = raw.parent()
                         && context.rigidbody_set.bodies[parent].is_dynamic()
+                        && !context.rigidbody_set.bodies[parent].is_soft_frame()
                         && doors.behind_wall(
                             origin,
                             context.rigidbody_set.bodies[parent].translation(),

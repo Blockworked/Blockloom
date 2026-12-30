@@ -48,6 +48,9 @@ impl GuestPlugins {
         let file = crate::player::locate_pack(path)
             .ok_or_else(|| format!("{} doesn't hold a Blockloom game", path.display()))?;
         let pack = blockloom_core::pack::GamePack::read(&file)?;
+        if blockloom_core::pack::has_native_physics(&pack.project) {
+            return Err("This build uses single-player physics: play it locally".into());
+        }
         let dir = file.parent().unwrap_or(std::path::Path::new("."));
         crate::api::link_engine_modules();
         let loadout =

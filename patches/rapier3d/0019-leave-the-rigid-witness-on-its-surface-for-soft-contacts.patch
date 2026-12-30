@@ -1,0 +1,18 @@
+--- a/src/geometry/narrow_phase/pair_update.rs
++++ b/src/geometry/narrow_phase/pair_update.rs
+@@ -690,7 +690,14 @@
+                 let manifold_points = &mut manifold.points;
+                 for sc in &mut manifold.data.solver_contacts {
+                     let shift = (sc.anchor2 - sc.anchor1).dot(normal) - sc.dist;
+-                    let p1 = sc.anchor1 + normal * shift;
++                    // A soft row tracks the triangle and uses the rigid witness for torque.
++                    // Put the thickness on the mesh in either pair order.
++                    let p1 = if co2.is_deformable_collider() && !co1.is_deformable_collider() {
++                        sc.anchor2 -= normal * shift;
++                        sc.anchor1
++                    } else {
++                        sc.anchor1 + normal * shift
++                    };
+ 
+                     // Freeze the solver's lever arms (world-space, CoM-relative; plain
+                     // world for a world-attached side) at this full update. They stay

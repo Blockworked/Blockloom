@@ -18,6 +18,17 @@ Going backwards is not promised.
 A built game is a snapshot. It keeps running as built, whatever the editor
 does later; rebuild it to pick up a newer engine.
 
+Existing 2D and 3D doorways keep their physics and pack version. A project
+with `doorway_3d.continuous` needs at least physics schema 2 and game pack 7.
+A project with `DeformableSurface` needs schema 3 and at least pack 8, including
+when both features are present. Older editors refuse the project. Removing
+the last curtain or portal restores the lowest applicable version on save.
+The portal's version 1 settings
+take `rotation` and `to_rotation` in XYZ degrees. Use one two-way link per
+opted-in 3D scene and a matching desktop player with multiplayer and VR off.
+Rebuild export platforms and Android players with the editor so their pack
+version checks agree.
+
 ## Interfaces may change before 1.0, with a note
 
 These are versioned and can break between 0.x releases:
@@ -90,17 +101,22 @@ editor and runtime together. A built game with a living world is pack version
 are packed as before. The world is saved beside the save file in a folder of
 its own and has its own format version.
 
+Editor protocol 49 admits the optional continuous doorway record and
+authored curtains in a project load. Use a matching runtime with the editor.
+
 Editor protocol 50 carries an optional decorative simulation graph. Rebuild
-the editor and runtime together. A game with a graph uses pack 9, which
+the editor and runtime together. A game with just a graph uses pack 9, which
 older players refuse. Without a graph the project index and pack versions
 stay as before. Folders and single-file exports with a graph store scripts
 and the graph together under `systems`. Editors that expect a script list
 there refuse to open these files. To use an older editor, remove the
 graph in a separate copy first.
 
-Protocol 49 and packs 7 and 8 are reserved for the continuous portal
-and cloth builds. This player checks the pack version before decoding
-the project. It accepts versions 1 through 6 and 9.
+Protocol 51 combines these features. A game using a decorative graph
+together with a continuous portal or curtain needs pack 10. This prevents
+a reader for one of the two features from dropping the other. A graph on
+its own still uses pack 9. The player checks versions before loading and
+accepts packs 1 through 10.
 
 The graph has no required gameplay mode. A player without compute can run
 the CPU visual or hide the effect, as selected on the graph. With a graph

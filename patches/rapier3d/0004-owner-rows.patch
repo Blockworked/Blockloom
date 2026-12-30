@@ -1,0 +1,301 @@
+--- a/src/dynamics/joint/generic_joint.rs
++++ b/src/dynamics/joint/generic_joint.rs
+@@ -300,5 +300,5 @@
+ /// A generic joint.
+ pub struct GenericJoint {
+-    /// World of body two into world of body one. Rotation must map axes to axes.
++    /// Proper rigid map from the second world into the first.
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+     pub second_to_first: Option<Pose>,
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -6,5 +6,5 @@
+ use crate::dynamics::solver::{joint_data_num_constraints, joint_num_constraints};
+ use crate::dynamics::{GenericJoint, ImpulseJoint, IntegrationParameters, JointIndex};
+-use crate::math::{ANG_DIM, Real, SPATIAL_DIM};
++use crate::math::{ANG_DIM, Matrix, Real, SPATIAL_DIM};
+ use crate::prelude::RigidBodySet;
+ 
+@@ -17,8 +17,13 @@
+ };
+ 
+-// Snap the signed permutation to keep repeated solves from adding energy.
+-pub(crate) fn mapped_axes(rotation: crate::math::Rotation) -> crate::math::Matrix {
+-    let r = crate::math::Matrix::from_quat(rotation);
+-    crate::math::Matrix::from_cols(r.x_axis.round(), r.y_axis.round(), r.z_axis.round())
++// Preserve the signed-permutation path. Otherwise pull rows back to the second owner.
++pub(crate) fn mapped_axes(rotation: crate::math::Rotation) -> (Matrix, Option<Matrix>) {
++    let r = Matrix::from_quat(rotation);
++    let signed = Matrix::from_cols(r.x_axis.round(), r.y_axis.round(), r.z_axis.round());
++    if r.abs_diff_eq(signed, 4.0 * Real::EPSILON) {
++        (signed, None)
++    } else {
++        (r, Some(r.transpose()))
++    }
+ }
+ 
+@@ -107,10 +112,14 @@
+         let rb1 = bodies.get_pose(self.body1);
+         let mut rb2 = bodies.get_pose(self.body2);
++        let mut pullback = None;
+         if let Some(map) = self.joint.second_to_first {
+-            let r = mapped_axes(map.rotation);
++            let (r, to_owner) = mapped_axes(map.rotation);
+             rb2.translation = r * rb2.translation + map.translation;
+             rb2.rotation = (map.rotation * rb2.rotation).normalize();
+-            rb2.im = (r * rb2.im).abs();
+-            rb2.ii = rb2.ii.quadform(&r.transpose());
++            pullback = to_owner;
++            if pullback.is_none() {
++                rb2.im = (r * rb2.im).abs();
++                rb2.ii = rb2.ii.quadform(&r.transpose());
++            }
+         }
+         let frame1 = rb1.pose() * self.joint.local_frame1;
+@@ -146,5 +155,5 @@
+             let t = n.any_orthonormal_vector();
+             let basis = Rotation::from_mat3(&Matrix::from_cols(n, t, n.cross(t))).normalize();
+-            let r = mapped_axes(map.rotation);
++            let (r, _) = mapped_axes(map.rotation);
+             let v2 = bodies.get_vel(self.body2);
+             let v1 = bodies.get_vel(self.body1);
+@@ -170,10 +179,18 @@
+                     &first, &second, &world_com1, &world_com2, crate::dynamics::JointAxesMask::LIN_AXES.bits(),
+                 );
++                // Roundoff at a locked normal must not turn into an enormous transverse impulse.
++                let mobility = |body: &JointSolverBody<Real, 1>, p: crate::math::Vector| {
++                    body.im.max_element() + (body.ii.m11 + body.ii.m22 + body.ii.m33)
++                        * (p - body.world_com).length_squared()
++                };
++                let null_bound = (8.0 * Real::EPSILON).powi(2) * (
++                    mobility(&joint_body1, first.translation) + mobility(&joint_body2, second.translation)
++                );
+                 let make_row = |axis, id| {
+                     let mut row = helper.lock_linear(
+                         params, [self.joint_id], &joint_body1, &joint_body2, axis, id, 0.0, 0.0,
+                     );
+-                    JointConstraintHelper::finalize_constraints(core::slice::from_mut(&mut row));
+-                    if pending {
++                    JointConstraint::finalize(core::slice::from_mut(&mut row), &joint_body2, pullback);
++                    if pending || row.inv_lhs <= 0.0 || row.inv_lhs * null_bound >= 1.0 {
+                         row.impulse_bounds = [0.0; 2];
+                     }
+@@ -190,5 +207,6 @@
+                     continue;
+                 }
+-                let angular = row.ang_jac2.dot(r * v2.angular) - row.ang_jac1.dot(v1.angular);
++                let spin2 = if pullback.is_some() { v2.angular } else { r * v2.angular };
++                let angular = row.ang_jac2.dot(spin2) - row.ang_jac1.dot(v1.angular);
+                 let speed = n.dot(r * v2.linear - v1.linear) + angular;
+                 // Extrapolate the impact tangent back to the start of this substep.
+@@ -229,4 +247,5 @@
+             &joint_body1,
+             &joint_body2,
++            pullback,
+             &frame1,
+             &frame2,
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_helper.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_helper.rs
+@@ -675,16 +675,18 @@
+     /// Orthogonalize the constraints and set their inv_lhs field.
+     pub fn finalize_constraints<const LANES: usize>(constraints: &mut [JointConstraint<N, LANES>]) {
++        let Some(first) = constraints.first() else { return };
++        let imsum = first.im1 + first.im2;
++        Self::finalize_with(constraints, |a, b| a.gdot(imsum.component_mul(&b)));
++    }
++
++    pub(super) fn finalize_with<const LANES: usize>(
++        constraints: &mut [JointConstraint<N, LANES>],
++        linear_dot: impl Fn(N::Vector, N::Vector) -> N,
++    ) {
+         let len = constraints.len();
+-
+-        if len == 0 {
+-            return;
+-        }
+-
+-        let imsum = constraints[0].im1 + constraints[0].im2;
+-
+         // Use the modified Gram-Schmidt orthogonalization.
+         for j in 0..len {
+             let c_j = &mut constraints[j];
+-            let dot_jj = c_j.lin_jac.gdot(imsum.component_mul(&c_j.lin_jac))
++            let dot_jj = linear_dot(c_j.lin_jac, c_j.lin_jac)
+                 + c_j.ii_ang_jac1.gdot(c_j.ang_jac1)
+                 + c_j.ii_ang_jac2.gdot(c_j.ang_jac2);
+@@ -704,5 +706,5 @@
+                 let (c_i, c_j) = constraints.index_mut_const(i, j);
+ 
+-                let dot_ij = c_i.lin_jac.gdot(imsum.component_mul(&c_j.lin_jac))
++                let dot_ij = linear_dot(c_i.lin_jac, c_j.lin_jac)
+                     + c_i.ii_ang_jac1.gdot(c_j.ang_jac1)
+                     + c_i.ii_ang_jac2.gdot(c_j.ang_jac2);
+--- a/src/dynamics/solver/joint_constraint/joint_velocity_constraint.rs
++++ b/src/dynamics/solver/joint_constraint/joint_velocity_constraint.rs
+@@ -4,5 +4,5 @@
+     GenericJoint, IntegrationParameters, JointAxesMask, JointGraphEdge, JointIndex,
+ };
+-use crate::math::{ANG_DIM, DIM, Real, SPATIAL_DIM};
++use crate::math::{ANG_DIM, DIM, Matrix, Real, SPATIAL_DIM};
+ use crate::utils::{ComponentMul, DotProduct, ScalarType, SimdRealCopy};
+ 
+@@ -101,5 +101,18 @@
+         solver_vel2: &mut SolverVel<N>,
+     ) {
+-        let dlinvel = self.lin_jac.gdot(solver_vel2.linear - solver_vel1.linear);
++        self.solve_with_axis(solver_vel1, solver_vel2, None);
++    }
++
++    pub(crate) fn solve_with_axis(
++        &mut self,
++        solver_vel1: &mut SolverVel<N>,
++        solver_vel2: &mut SolverVel<N>,
++        second_axis: Option<N::Vector>,
++    ) {
++        let dlinvel = if let Some(axis) = second_axis {
++            axis.gdot(solver_vel2.linear) - self.lin_jac.gdot(solver_vel1.linear)
++        } else {
++            self.lin_jac.gdot(solver_vel2.linear - solver_vel1.linear)
++        };
+         let dangvel =
+             self.ang_jac2.gdot(solver_vel2.angular) - self.ang_jac1.gdot(solver_vel1.angular);
+@@ -111,5 +124,16 @@
+         self.impulse = total_impulse;
+ 
++        self.apply_impulse(solver_vel1, solver_vel2, second_axis, delta_impulse);
++    }
++
++    pub(crate) fn apply_impulse(
++        &self,
++        solver_vel1: &mut SolverVel<N>,
++        solver_vel2: &mut SolverVel<N>,
++        second_axis: Option<N::Vector>,
++        delta_impulse: N,
++    ) {
+         let lin_impulse = self.lin_jac * delta_impulse;
++        let lin_impulse2 = second_axis.map_or(lin_impulse, |axis| axis * delta_impulse);
+         let ii_ang_impulse1 = self.ii_ang_jac1 * delta_impulse;
+         let ii_ang_impulse2 = self.ii_ang_jac2 * delta_impulse;
+@@ -117,5 +141,5 @@
+         solver_vel1.linear += lin_impulse.component_mul(&self.im1);
+         solver_vel1.angular += ii_ang_impulse1;
+-        solver_vel2.linear -= lin_impulse.component_mul(&self.im2);
++        solver_vel2.linear -= lin_impulse2.component_mul(&self.im2);
+         solver_vel2.angular -= ii_ang_impulse2;
+     }
+@@ -133,16 +157,29 @@
+         solver_vel2: &mut SolverVel<N>,
+     ) {
+-        let lin_impulse = self.lin_jac * self.impulse;
+-        let ii_ang_impulse1 = self.ii_ang_jac1 * self.impulse;
+-        let ii_ang_impulse2 = self.ii_ang_jac2 * self.impulse;
+-
+-        solver_vel1.linear += lin_impulse.component_mul(&self.im1);
+-        solver_vel1.angular += ii_ang_impulse1;
+-        solver_vel2.linear -= lin_impulse.component_mul(&self.im2);
+-        solver_vel2.angular -= ii_ang_impulse2;
++        self.apply_impulse(solver_vel1, solver_vel2, None, self.impulse);
+     }
+ }
+ 
+ impl JointConstraint<Real, 1> {
++    pub(super) fn finalize(
++        rows: &mut [Self],
++        body2: &JointSolverBody<Real, 1>,
++        pullback: Option<Matrix>,
++    ) {
++        let Some(rt) = pullback else {
++            return JointConstraintHelper::finalize_constraints(rows);
++        };
++        let Some(first) = rows.first() else { return };
++        let (im1, im2) = (first.im1, first.im2);
++        for row in rows.iter_mut() {
++            row.ang_jac2 = rt * row.ang_jac2;
++            row.ii_ang_jac2 = body2.ii * row.ang_jac2;
++        }
++        // Keep both mobility operators in owner axes, including zeroes for locks.
++        JointConstraintHelper::finalize_with(rows, |a, b| {
++            a.dot(im1 * b) + (rt * a).dot(im2 * (rt * b))
++        });
++    }
++
+     pub fn update(
+         params: &IntegrationParameters,
+@@ -150,4 +187,5 @@
+         body1: &JointSolverBody<Real, 1>,
+         body2: &JointSolverBody<Real, 1>,
++        pullback: Option<Matrix>,
+         frame1: &Pose,
+         frame2: &Pose,
+@@ -250,5 +288,5 @@
+         }
+ 
+-        JointConstraintHelper::finalize_constraints(&mut out[start..len]);
++        Self::finalize(&mut out[start..len], body2, pullback);
+ 
+         let start = len;
+@@ -353,5 +391,5 @@
+             len += 1;
+         }
+-        JointConstraintHelper::finalize_constraints(&mut out[start..len]);
++        Self::finalize(&mut out[start..len], body2, pullback);
+ 
+         len
+--- a/src/dynamics/solver/staged_island_solver/solve.rs
++++ b/src/dynamics/solver/staged_island_solver/solve.rs
+@@ -114,7 +114,9 @@
+             let mut va = vs.solver_bodies.get_vel(a);
+             let mut vb = vs.solver_bodies.get_vel(b);
+-            let r = crate::dynamics::solver::joint_constraint::mapped_axes(map.rotation);
+-            vb.linear = r * vb.linear;
+-            vb.angular = r * vb.angular;
++            let (r, pullback) = crate::dynamics::solver::joint_constraint::mapped_axes(map.rotation);
++            if pullback.is_none() {
++                vb.linear = r * vb.linear;
++                vb.angular = r * vb.angular;
++            }
+             if wo_bias {
+                 for row in rows.iter_mut() {
+@@ -130,5 +132,5 @@
+                     for row in normals.iter_mut() {
+                         let old = row.impulse;
+-                        row.solve_generic(&mut va, &mut vb);
++                        row.solve_with_axis(&mut va, &mut vb, pullback.map(|rt| rt * row.lin_jac));
+                         delta = delta.max((row.impulse - old).abs());
+                         peak = peak.max(row.impulse.abs());
+@@ -138,5 +140,5 @@
+                         let old = [pair[0].impulse, pair[1].impulse];
+                         for row in pair.iter_mut() {
+-                            row.solve_generic(&mut va, &mut vb);
++                            row.solve_with_axis(&mut va, &mut vb, pullback.map(|rt| rt * row.lin_jac));
+                         }
+                         // Project onto the Coulomb disk and apply only the correction.
+@@ -146,6 +148,6 @@
+                             for row in pair.iter_mut() {
+                                 let total = row.impulse * scale;
+-                                row.impulse = total - row.impulse;
+-                                row.warmstart_generic(&mut va, &mut vb);
++                                let axis = pullback.map(|rt| rt * row.lin_jac);
++                                row.apply_impulse(&mut va, &mut vb, axis, total - row.impulse);
+                                 row.impulse = total;
+                             }
+@@ -160,12 +162,15 @@
+             } else {
+                 for row in rows {
++                    let axis = pullback.map(|rt| rt * row.lin_jac);
+                     if warmstart_joints {
+-                        row.warmstart_generic(&mut va, &mut vb);
++                        row.apply_impulse(&mut va, &mut vb, axis, row.impulse);
+                     }
+-                    row.solve_generic(&mut va, &mut vb);
++                    row.solve_with_axis(&mut va, &mut vb, axis);
+                 }
+             }
+-            vb.linear = r.transpose() * vb.linear;
+-            vb.angular = r.transpose() * vb.angular;
++            if pullback.is_none() {
++                vb.linear = r.transpose() * vb.linear;
++                vb.angular = r.transpose() * vb.angular;
++            }
+             vs.solver_bodies.set_vel(a, va);
+             vs.solver_bodies.set_vel(b, vb);

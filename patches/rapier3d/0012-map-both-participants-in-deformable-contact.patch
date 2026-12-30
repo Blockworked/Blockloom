@@ -1,0 +1,112 @@
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh_accessors.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh_accessors.rs
+@@ -68,8 +68,8 @@
+         own.into_iter().chain(ids.iter().copied())
+     }
+ 
+-    /// The two vertices of an edge id (see [`Self::element_edge_ids`]).
+-    pub(crate) fn edge_vertices(&self, edge: u32) -> [u32; 2] {
++    /// Endpoints of an edge from this mesh's contact candidates.
++    pub fn edge_vertices(&self, edge: u32) -> [u32; 2] {
+         #[cfg(feature = "dim3")]
+         if !self.is_wire() {
+             return self.edges[edge as usize];
+--- a/src/dynamics/solver/soft_constraint/soft_contact.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact.rs
+@@ -27,6 +27,7 @@
+ /// slots (`u32::MAX`: frozen at `frozen_pos`), barycentric weights, inverse masses.
+ #[derive(Copy, Clone, Debug)]
+ pub(crate) struct SoftContactElement {
++    pub frame: Option<crate::dynamics::SoftMeshFrame>,
+     pub particles: [u32; CONTACT_ANCHORS],
+     pub weights: [Real; CONTACT_ANCHORS],
+     pub im_particles: [Real; CONTACT_ANCHORS],
+@@ -161,7 +162,7 @@
+                 };
+                 p += x * e.weights[k];
+             }
+-            p
++            e.frame.map_or(p, |f| f.pose * p)
+         } else if self.body == u32::MAX {
+             self.body_point0
+         } else {
+@@ -185,7 +186,12 @@
+         let drift = self
+             .frame
+             .map_or(Vector::ZERO, |f| f.motion.velocity_at(self.surface_point0));
+-        let delta = (ps - self.surface_point0 + drift * solved_dt) - (po - self.body_point0);
++        let other = self
++            .element
++            .as_ref()
++            .and_then(|e| e.frame)
++            .map_or(Vector::ZERO, |f| f.motion.velocity_at(self.body_point0));
++        let delta = (ps - self.surface_point0 + (drift - other) * solved_dt) - (po - self.body_point0);
+         let dist = self.dist0 + delta.gdot(self.dir);
+ 
+         // Effective masses (the other side's mass properties are step-constant, read once the
+@@ -324,6 +330,7 @@
+         }
+         if let Some(e) = &self.element {
+             if !other_fem {
++                let dir = e.frame.map_or(dir, |f| f.pose.rotation.inverse() * dir);
+                 for k in 0..CONTACT_ANCHORS {
+                     let id = e.particles[k];
+                     if id != u32::MAX && (id as usize) < bodies.len() {
+@@ -361,6 +368,9 @@
+                 if id != u32::MAX {
+                     vo += bodies.get_vel(id).linear * e.weights[k];
+                 }
++            }
++            if let Some(f) = e.frame {
++                vo = f.pose.rotation * vo + f.motion.velocity_at(self.body_point0);
+             }
+             dvel -= dir.gdot(vo);
+         } else if self.body != u32::MAX {
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_edge_contacts.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_edge_contacts.rs
+@@ -210,7 +210,7 @@
+                         tangent_impulse: warm_tangent_world,
+                     });
+                     let contact = SoftContact {
+-                        frame: None,
++                        frame: mesh.frame,
+                         source: SoftContactSource {
+                             collider1: surface_handle,
+                             collider2: other_surface_handle,
+@@ -226,6 +226,7 @@
+                         frozen_pos,
+                         body: u32::MAX,
+                         element: Some(SoftContactElement {
++                            frame: other_mesh.frame,
+                             particles: particles2,
+                             weights: weights2,
+                             im_particles: im_particles2,
+--- a/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_vertex_contacts.rs
++++ b/src/dynamics/solver/soft_constraint/soft_contact_assembly/soft_contact_assembly_vertex_contacts.rs
+@@ -226,7 +226,8 @@
+             // The vertex side: its own solver body when the body collides through its cells'
+             // boundary, the particles of the cell holding it when it collides through a skin.
+             let (vertex_anchors, vertex_weights) = vb_mesh.vertex_anchors(vb, v);
+-            let vertex_element = vb_mesh.is_skinned().then(|| {
++            // Mapped vertices also need a pullback when this is a single direct particle.
++            let vertex_element = (vb_mesh.is_skinned() || vb_mesh.frame.is_some()).then(|| {
+                 let particles: [u32; CONTACT_ANCHORS] = core::array::from_fn(|k| {
+                     if vertex_anchors[k] == u32::MAX {
+                         u32::MAX
+@@ -237,6 +238,7 @@
+                     }
+                 });
+                 SoftContactElement {
++                    frame: vb_mesh.frame,
+                     particles,
+                     weights: vertex_weights,
+                     im_particles: core::array::from_fn(|k| {
+@@ -460,7 +462,7 @@
+                     tangent_impulse: warm_tangent_world,
+                 });
+                 out.contacts.push(SoftContact {
+-                    frame: None,
++                    frame: eb_mesh.frame,
+                     source: SoftContactSource {
+                         collider1: surface_handle,
+                         collider2: other_surface_handle,

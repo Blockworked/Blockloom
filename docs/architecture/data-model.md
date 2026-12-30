@@ -4,7 +4,7 @@ The saved document: resources, prefabs, linked assets, game settings, components
 
 ## Saving
 
-`project::save_project` writes every scene file, then the index, each through
+`project::save_project` writes every scene file, then the new index, each through
 `files::write_atomic` (temp file, fsync, rename), so a crash leaves each file
 whole; a document writer should use it rather than `std::fs::write`.
 Bookkeeping that is rebuilt if lost (revision, owner lock) uses
@@ -325,6 +325,57 @@ position`, and the matching script reads) answer that frame live: the
 parent's world transform inverted onto the child's world position, or the
 world position itself for an actor hanging off nothing.
 
+### Native portal fixtures
+
+`RoomDoorway3.continuous` is an optional versioned extension of the
+single source room's two-way link. Omission preserves the legacy document,
+face fitting and crossing policy. The pilot stays out of the generic property
+inspector. The native example generator writes separate game packs. Opening
+the existing Doorways project never upgrades it.
+
+The project index and embedded exports use physics schema 2 for continuous
+portals and 3 for authored curtains. The highest requirement across all
+scenes wins. `portal_base_schema` records the original 0 or 1 for loading.
+Adding or removing either component marks the index for autosave. Before
+writing a scene that requires a newer schema, the writer atomically raises
+the guard on the old index. A failed save retains its scene references and
+older editors refuse to load the new data. Removing both features restores
+the ordinary schema, including an omitted default physics section.
+
+`continuous.motion` is optional. Omission keeps both mouths stationary and
+leaves existing portal documents unchanged. The two static room actors
+define the rest poses. The mouth centres follow `velocity` and `to_velocity`
+in world metres per second, each limited to 16 m/s. `period` defaults to
+8 seconds and must be between 0.5 and 120 seconds. `angular_velocity`
+and `to_angular_velocity` are world rotation vectors. The direction gives
+the axis through the moving centre and the length gives the speed in
+degrees per second, up to 180. All four vectors default to zero.
+
+Both mouths start at rest position with the authored velocities. They
+travel at constant speed for the first eighth of the period and reverse
+smoothly around the quarter period. The maximum distance from rest is
+the speed times three sixteenths of the period. The same formula gives
+the maximum angle from the authored orientation. The second half mirrors
+the first. Sampling always rotates the rest pose about the world axis.
+The velocity correction includes the spin at each mapped contact point.
+
+Admission checks separation over the full cycle. For rotating openings
+it bounds the motion of each corner from the midpoint of an interval,
+then subdivides uncertain intervals. If separation remains uncertain
+after 2,048 intervals, Play and Build refuse the link. Move the mouths
+farther apart or shorten the travel.
+
+### Authored curtains
+
+`ActorComponent::DeformableSurface` stores a version 1 rectangular rest
+grid with 6 to 14 particles on each axis. Pins are column-major particle
+indices. A nonempty target is a local actor ID. The empty string means
+world anchors. Reset derives each socket in its target's rest frame.
+The saved recipe contains the dimensions, mass per area, margin,
+damping, wind acceleration, collision filter, colour and checker option.
+The particle state, contact meshes and solver handles belong to Play.
+See [authored fabric](physics.md#authored-fabric-studies-451-and-455).
+
 ## Optional simulation graph
 
 A project can store one decorative simulation. In an index or a single-file
@@ -333,7 +384,8 @@ cannot open and strip the graph. Without a graph it stays a list or absent.
 The editor and runtime exchange the two fields separately. The header diff carries the entire
 graph through undo, partial save, the editor stream and runtime reload.
 The graph travels with the project and uses no external shader files.
-Game pack 9 carries the same typed source and its executable digest.
+Game packs 9 and 10 carry the same typed source and its executable digest.
+Version 10 also requires the continuous portal and cloth readers.
 Build and pack opening compile it and compare the digest. Generated code
 and live buffer contents are never deserialized as executable input.
 

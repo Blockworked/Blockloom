@@ -112,12 +112,16 @@ impl Window {
         let centre = Vec3::from_array(face.centre.to_array());
         let exit = Vec3::from_array(door.openings[side.other() as usize].centre.to_array());
         let offset = axes.transpose() * (viewer.translation - centre);
+        // A turned opening can cut across its room bounds. Never push its back face past the eye.
+        if !offset.is_finite() || offset.z < -PLANE_EPSILON {
+            return None;
+        }
         // Far from the origin a millimetre can round back onto the eye.
         let precision = centre.abs().max(exit.abs()).max_element() * f32::EPSILON * 4.;
         let push = (MIN_DEPTH.max(precision) - offset.z).max(0.);
         let centre = centre - axes.z_axis * push;
         let distance = axes.z_axis.dot(viewer.translation - centre);
-        if distance >= camera.far {
+        if !distance.is_finite() || distance <= 0. || distance >= camera.far {
             return None;
         }
         let panel = Transform {
@@ -159,6 +163,7 @@ impl Window {
             centre: shift - offset.truncate(),
             half: extent * 0.5,
             depth: distance,
+            clip_depth: distance,
             far: camera.far,
         };
         let size = (pixels.round() / SIZE_STEP as f32)
@@ -178,6 +183,20 @@ impl Window {
             near: distance * 0.9 / slope,
         })
     }
+
+    // A owns the flush face. Resolve its depth tie without moving a projected edge.
+    pub(super) fn show_flush_face(&mut self, side: Side, eye: Vec3) {
+        let bias = 2. * PLANE_EPSILON;
+        if side == Side::A {
+            // Slide the panel corners along their eye rays behind the material.
+            let step = bias / self.lens.depth;
+            self.panel.translation += (self.panel.translation - eye) * step;
+            self.panel.scale *= Vec3::new(1. + step, 1. + step, 1.);
+        } else {
+            // Looking back from B, keep A's coplanar surface inside the exit frustum.
+            self.lens.clip_depth -= bias;
+        }
+    }
 }
 
 /// A perspective frustum whose near rectangle need not be centred on the optical axis.
@@ -186,6 +205,7 @@ pub(super) struct Lens {
     centre: Vec2,
     half: Vec2,
     depth: f32,
+    clip_depth: f32,
     far: f32,
 }
 
@@ -197,7 +217,7 @@ impl CameraProjection for Lens {
             Vec4::X * scale.x,
             Vec4::Y * scale.y,
             shift.extend(0.).extend(-1.),
-            Vec4::Z * self.depth,
+            Vec4::Z * self.clip_depth,
         )
     }
 

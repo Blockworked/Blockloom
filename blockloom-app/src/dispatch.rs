@@ -873,6 +873,7 @@ impl Backend {
                     arg(&args, "name")?,
                     component,
                     arg::<Option<bool>>(&args, "separateUndo")?.unwrap_or(false),
+                    arg(&args, "portalRevision")?,
                 )?)
             }
             "remove_actor_component" => to_json(commands::remove_actor_component(
@@ -880,6 +881,7 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
                 arg(&args, "name")?,
+                arg(&args, "portalRevision")?,
             )?),
             // ── Physics ────────────────────────────────────────────────────
             "add_collider" => to_json(commands::physics::add_collider(

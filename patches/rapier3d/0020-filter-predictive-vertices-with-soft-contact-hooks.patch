@@ -1,0 +1,39 @@
+--- a/src/geometry/narrow_phase/pair_update.rs
++++ b/src/geometry/narrow_phase/pair_update.rs
+@@ -539,6 +539,7 @@
+             &mut rigid.manifolds
+         };
+ 
++        let mut soft_contacts = rigid.soft.as_deref_mut();
+         for manifold in solver_manifolds {
+             let world_pos1 = manifold.subshape_pos1().prepend_to(&co1.pos);
+             let world_pos2 = manifold.subshape_pos2().prepend_to(&co2.pos);
+@@ -660,6 +661,7 @@
+                         friction: &mut modifiable_friction,
+                         restitution: &mut modifiable_restitution,
+                         user_data: &mut modifiable_user_data,
++                        soft: soft_contacts.take(),
+                     }),
+                 };
+ 
+--- a/src/pipeline/physics_hooks.rs
++++ b/src/pipeline/physics_hooks.rs
+@@ -83,6 +83,18 @@
+     // NOTE: we keep this a &'a mut u32 to emphasize the
+     // fact that this can be modified.
+     pub user_data: &'a mut u32,
++    pub(crate) soft: Option<&'a mut crate::geometry::soft_contacts::SoftRigidContacts>,
++}
++
++#[cfg(feature = "alloc")]
++impl ModifiableManifold<'_> {
++    /// Filter the pair's predictive soft vertices. Call on every manifold.
++    /// Only the first receives these candidates, which are shared across faces.
++    pub fn retain_soft_vertices(&mut self, mut keep: impl FnMut(u32) -> bool) {
++        if let Some(soft) = self.soft.as_mut() {
++            soft.vertices.retain(|v| keep(v.vertex));
++        }
++    }
+ }
+ 
+ #[cfg(feature = "alloc")]

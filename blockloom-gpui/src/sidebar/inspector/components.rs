@@ -1,5 +1,7 @@
 //! Actor components without a dedicated editor use their native registry fields.
+mod cloth;
 pub(super) mod model;
+mod portals;
 use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
 use blockloom_app::Backend;
@@ -20,6 +22,8 @@ pub(super) struct Panel {
     parts: Value,
     encounter_trace: Value,
     workbench_rehearsal: Value,
+    portal: Option<portals::Portal>,
+    curtain: Option<cloth::Curtain>,
     expanded: std::collections::HashMap<&'static str, Detail>,
     pending: Option<&'static str>,
     pub(super) picker: Entity<picker::Picker>,
@@ -33,7 +37,12 @@ impl Panel {
                 cx.notify();
             });
         }
-        for detail in self.expanded.values() {
+        for detail in self
+            .expanded
+            .values()
+            .chain(self.portal.iter().filter_map(|p| p.draft.as_ref()))
+            .chain(self.curtain.iter().filter_map(|c| c.draft.as_ref()))
+        {
             detail.form.update(cx, |f, cx| {
                 f.width = width;
                 cx.notify();
@@ -107,6 +116,8 @@ impl Inspector {
                 parts: json!({}),
                 encounter_trace: Value::Null,
                 workbench_rehearsal: Value::Null,
+                portal: None,
+                curtain: None,
                 open: false,
                 search: None,
                 query: String::new(),
@@ -152,6 +163,12 @@ impl Inspector {
                 .retain(|k, _| parts.iter().any(|c| c["component"] == *k));
             changed = true;
         }
+        if self.three_d && !panel.parts["Room"].is_null() {
+            changed |= portals::sync(&mut panel.portal, state);
+        } else {
+            panel.portal = None;
+        }
+        changed |= cloth::sync(&mut panel.curtain, state, parts);
         if !changed {
             return;
         }
@@ -361,6 +378,7 @@ impl Inspector {
             cx.emit(command);
         } else {
             match entry.tag {
+                cloth::TAG => self.show_curtain(cx),
                 "Animation" => self.show_animation(cx),
                 "Player" => {
                     self.open_player(window, cx);
@@ -389,6 +407,7 @@ impl Panel {
                 "Player" => {
                     "character controller motor walk run jump sprint crouch platformer top down first person third person"
                 }
+                cloth::TAG => "cloth fabric wind pin pins sheet deformable surface",
                 "Body" => "fall bounce gravity friction collision trigger",
                 "Animation" => "animate sprite frames",
                 "Room" => "boundary level area trigger",
@@ -441,6 +460,13 @@ impl Panel {
         }
         if let Some(actor) = inspector.selected.as_ref().filter(|a| a.render.is_none()) {
             push("Render", "Render", "Appearance", Some(actor.add_render()));
+        }
+        if let Some(curtain) = &self.curtain {
+            if !curtain.attached() {
+                push(cloth::TAG, "Curtain", "Deformable surface", None);
+            } else if !self.query.is_empty() {
+                push(cloth::TAG, "Curtain", ATTACHED, None);
+            }
         }
         for &(group, items) in GROUPS {
             for &(tag, label) in items {
@@ -614,6 +640,7 @@ mod tests;
 
 pub(super) fn purpose(tag: &str) -> &'static str {
     match tag {
+        cloth::TAG => "Paint pins on a sheet of canvas and attach it to the world or an actor.",
         "Body" => "Edit physics or upgrade to separate Rigidbody and Collider components.",
         "Player" => "Set up a character controller, motor and camera together.",
         "Animation" => "Add clips and switch between animation states.",
@@ -669,6 +696,9 @@ impl Panel {
         cx: &Context<Inspector>,
     ) -> Stateful<Div> {
         let kit = &inspector.kit;
+        if let Some(curtain) = &self.curtain {
+            body = curtain.attach(body, inspector, cx);
+        }
         for &(tag, label) in GROUPS.iter().flat_map(|(_, items)| *items) {
             if self.parts[tag].is_null() {
                 continue;
@@ -692,12 +722,21 @@ impl Panel {
                     if let Some(panel) = &mut this.components
                         && panel.expanded.remove(tag).is_some()
                     {
+                        if tag == "Room"
+                            && let Some(portal) = &mut panel.portal
+                        {
+                            portal.draft = None;
+                        }
                         cx.notify();
                     } else {
                         this.open_component(tag, cx);
                         this.reveal_section(tag);
                     }
                 }));
+            let portal = self.portal.as_ref().filter(|_| tag == "Room");
+            let paired = tag == "Room"
+                && (!self.parts[tag]["room"]["doorway_3d"]["continuous"].is_null()
+                    || portal.is_some_and(|p| p.paired()));
             let args = json!({"scope":self.scope,"tag":tag,"action":"remove"});
             let bar = div()
                 .flex_none()
@@ -705,16 +744,19 @@ impl Panel {
                 .items_center()
                 .bg(kit.c("panelRaised"))
                 .child(toggle)
-                .when(detail.is_some(), |b| {
-                    b.child(
-                        tool(kit, "Remove component", "trash-2", false, false)
-                            .id(SharedString::from(format!("remove-{tag}")))
-                            .aria_label(format!("Remove {label}"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(("_gpui_component", args.clone()))
-                            })),
-                    )
-                });
+                .when(
+                    detail.is_some() && !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    |b| {
+                        b.child(
+                            tool(kit, "Remove component", "trash-2", false, false)
+                                .id(SharedString::from(format!("remove-{tag}")))
+                                .aria_label(format!("Remove {label}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(("_gpui_component", args.clone()))
+                                })),
+                        )
+                    },
+                );
             body = body.child(bar);
             let Some(detail) = detail else {
                 continue;
@@ -725,7 +767,17 @@ impl Panel {
                 .flex_col()
                 .gap_1()
                 .child(div().text_color(kit.c("textDim")).child(purpose(tag)))
-                .child(detail.form.clone());
+                .when(
+                    !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    |body| body.child(detail.form.clone()),
+                );
+            if let Some(portal) = portal {
+                content = content.child(portal.view(inspector, cx));
+            } else if paired {
+                content = content.child(
+                    "This room has a continuous portal. Use the matching test editor to edit it.",
+                );
+            }
             if tag == "EncounterZone" {
                 let actor_id = self.scope["actorId"]
                     .as_str()

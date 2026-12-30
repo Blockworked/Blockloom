@@ -104,7 +104,7 @@ fn simulation_storage_refuses_legacy_readers_without_changing_ordinary_system_li
 
 #[test]
 fn simulation_reader_refuses_unrelated_pack_formats_before_decoding() {
-    for version in [0, 7, 8, 10] {
+    for version in [0, blockloom_core::pack::PACK_VERSION + 1, u32::MAX] {
         let header = format!(r#"{{"pack":{version},"project":null}}"#);
         let error = GamePack::from_json(&header, "test").unwrap_err();
         assert!(

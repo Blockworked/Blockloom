@@ -19,6 +19,8 @@ pub(super) fn controller(app: &mut App) -> Entity {
 
 pub(super) fn hold(app: &mut App, pad: Entity, buttons: &[Button]) {
     let mut gamepad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+    // Headless worlds lack Bevy's input plugin. Clear old edges so a release cannot replay a tap.
+    gamepad.digital_mut().clear();
     for button in Button::all() {
         if buttons.contains(&button) {
             gamepad.digital_mut().press(button);

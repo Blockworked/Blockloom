@@ -298,6 +298,7 @@ fn next_life() -> u64 {
 
 #[derive(Debug, Clone)]
 enum Transition {
+    Boundary,
     Started {
         a: Endpoint,
         b: Endpoint,
@@ -330,6 +331,13 @@ pub struct ContactTracker {
 impl ContactTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keep earlier accepted events ahead of a later interval in the same tick.
+    pub fn next_interval(&mut self) {
+        if !self.transitions.is_empty() {
+            self.transitions.push(Transition::Boundary);
+        }
     }
 
     /// The backend saw two shapes begin to touch.
@@ -418,9 +426,13 @@ impl ContactTracker {
     /// decides who gets a Stay. `awake` says whether an endpoint's body is moving
     /// or could be; a pair where neither side is awake is quiet.
     pub fn end_tick(&mut self, tick: u64, awake: impl Fn(&Endpoint) -> bool) {
-        let start = self.outbox.len();
+        let mut start = self.outbox.len();
         for transition in std::mem::take(&mut self.transitions) {
             match transition {
+                Transition::Boundary => {
+                    self.order_since(start);
+                    start = self.outbox.len();
+                }
                 Transition::Started {
                     a,
                     b,
@@ -524,6 +536,12 @@ impl ContactTracker {
             }
         }
         if transitions {
+            self.order_since(start);
+        }
+    }
+
+    fn order_since(&mut self, start: usize) {
+        if self.outbox.len() > start + 1 {
             self.outbox.make_contiguous()[start..]
                 .sort_by(|a, b| a.pair_id().cmp(&b.pair_id()).then(a.phase.cmp(&b.phase)));
         }
@@ -959,6 +977,36 @@ mod tests {
             [(1, ContactPhase::Enter), (3, ContactPhase::Stay)]
         );
         assert!(t.is_touching("ball", "floor"));
+    }
+
+    #[test]
+    fn a_later_recontact_cannot_be_sorted_before_the_exit_that_caused_it() {
+        let mut tracker = ContactTracker::new();
+        let a = end("x", "left");
+        let b = scenery("z", "right");
+        tracker.started(a.clone(), b.clone(), ContactKind::Collision, None);
+        tracker.end_tick(1, awake);
+        tracker.stopped(&a.collider, &b.collider);
+        tracker.next_interval();
+        tracker.started(a, b, ContactKind::Collision, None);
+        tracker.next_interval();
+        tracker.started(
+            end("a", "low"),
+            scenery("b", "high"),
+            ContactKind::Trigger,
+            None,
+        );
+        tracker.end_tick(2, awake);
+        assert_eq!(
+            phases(&tracker.deliver(3)),
+            [
+                (1, ContactPhase::Enter),
+                (2, ContactPhase::Exit),
+                (2, ContactPhase::Enter),
+                (2, ContactPhase::Enter),
+            ]
+        );
+        assert_eq!(tracker.pairs_between("left", "right"), 1);
     }
 
     #[test]

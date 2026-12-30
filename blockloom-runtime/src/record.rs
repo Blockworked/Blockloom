@@ -86,3 +86,80 @@ pub fn record(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::JsonServer;
+    use blockloom_core::scene::Mode;
+    use blockloom_protocol::{EditorMessage, encode};
+
+    #[test]
+    fn prewarmed_playground_keeps_the_saved_stack() {
+        let project =
+            blockloom_core::physics::sample::build("physics-playground", "Stack", Mode::ThreeD)
+                .unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "blockloom-stack-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/corpus/playground-3d.json")).unwrap();
+        let ticks = expected["ticks"].as_u64().unwrap();
+        let mut server = JsonServer::new(Mode::ThreeD, project.world.fixed_rate, |app| {
+            app.insert_resource(Recorder {
+                ticks,
+                out: path.clone(),
+                seen: 0,
+                done: false,
+            });
+        });
+        // The player starts an idle authority, loads the scene, then starts it after warmup.
+        for _ in 0..2 {
+            server.step().unwrap();
+        }
+        server
+            .editor(&encode(&EditorMessage::Load {
+                project: Box::new(project.clone()),
+                dir: None,
+            }))
+            .unwrap();
+        for _ in 0..2 {
+            server.step().unwrap();
+        }
+        server.editor(&encode(&EditorMessage::Start)).unwrap();
+        let end = ticks + 2;
+        assert!((0..end).any(|_| server.step().is_none()));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual["ticks"], expected["ticks"]);
+        for item in expected["actors"].as_array().unwrap() {
+            let actor = project
+                .actors
+                .iter()
+                .find(|a| item["id"] == a.name)
+                .unwrap();
+            let entry = actual["actors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == actor.id)
+                .unwrap();
+            let at = |v: &serde_json::Value| {
+                Vec3::from_array(serde_json::from_value(v["position"].clone()).unwrap())
+            };
+            assert!(
+                at(item).abs_diff_eq(at(entry), 0.01),
+                "{} {:?} vs {:?}",
+                actor.name,
+                at(entry),
+                at(item)
+            );
+        }
+    }
+}

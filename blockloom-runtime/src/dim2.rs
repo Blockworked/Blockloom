@@ -1035,6 +1035,7 @@ pub fn track_contacts(
         .read()
         .map(|message| match message {
             rp::CollisionEvent::Started(a, b, flags) => crate::contacts::Seen {
+                interval: 0,
                 a: *a,
                 b: *b,
                 started: true,
@@ -1043,6 +1044,7 @@ pub fn track_contacts(
                 removed: false,
             },
             rp::CollisionEvent::Stopped(a, b, flags) => crate::contacts::Seen {
+                interval: 0,
                 a: *a,
                 b: *b,
                 started: false,
@@ -1158,7 +1160,14 @@ pub fn track_contacts(
                     .is_ok_and(|(_, sleeping)| !sleeping.is_some_and(|s| s.sleeping))
             })
     };
-    crate::contacts::track(&mut engine, &seen, who, payload, refresh, awake);
+    crate::contacts::track(
+        &mut engine,
+        &seen,
+        who,
+        |event| payload(event.a, event.b),
+        refresh,
+        awake,
+    );
 }
 
 /// Freezes the physics pipeline while paused or stopped so bodies stop falling

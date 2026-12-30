@@ -374,6 +374,74 @@ Added cards read the output and the base colour and are relinked on the
 canvas. The world generation board (`node_canvas.rs` on its branch) should
 become a read-only adapter onto this canvas once both merge.
 
+### Continuous portal tests
+
+On a disposable 3D project, start the native editor with
+`BLOCKLOOM_PORTAL_LAB=1`. Stop playback, select **Hall** in the Doorways
+sample and expand **Room**. **Preview conversion** starts a local draft.
+For an empty doorway choose **Draft a pair** and pick another Room as B.
+The controls use metres for the shared size and the two offsets. Enter
+world XYZ angles in degrees to turn each opening about its fitted center.
+Leave a real gap in each wall and add solid colliders for the jambs.
+
+The panel resolves both openings through `Doorway3::new`. It shows the
+effective size, center, outward normal and up vector at each end. If a
+legacy opening shrinks or slides, the panel shows how much its size or
+offset changed. The pilot requires the requested
+size and offsets to fit both faces. It supports one pair per scene for
+native single-player tests with a matching editor and runtime. This
+geometry preview does not certify a player build or wall clearance.
+
+Leave **Move openings** off for a static pair. Turning it on reveals a
+shared period from 0.5 to 120 seconds and two world-space velocity
+vectors per opening. Each linear velocity has a maximum magnitude of
+16 m/s. Each angular velocity gives a rotation axis and signed rates in
+degrees per second, with a maximum magnitude of 180 degrees per second.
+A zero vector keeps that part of the motion fixed.
+
+Both openings follow the same back-and-forth cycle, starting at the
+authored poses with the specified velocities. **Cycle preview** samples
+the runtime's `Doorway3::sample` at quarter cycles. At 25% and 75% the
+openings reverse direction. At 50% they pass their starting poses in
+reverse. Leave space for the full sweep. This motion moves the openings
+only. Room actors and their walls stay in place. Turn **Move openings**
+off and apply to clear the motion while keeping the pair.
+
+**Apply pair** sends one `set_actor_component` for the source Room. The
+backend compares the draft revision, selection and folder ownership under
+the project lock, then checks every scene with `validate_continuous_portals`
+before recording undo. Edits, undo, reload and Play expire the draft even
+before idle save. Selecting the receiver shows both ends read-only.
+**Remove pair** clears the two-way link. Use it before moving, resizing,
+duplicating or deleting either room or switching this scene to 2D.
+Undo restores the previous Room.
+Without the opt-in, normal projects retain their existing doorway controls.
+
+To try a round trip in Doorways, set **Turn A** to 37 degrees on X,
+keep the other five angles at zero and apply the pair. Press Play.
+Tap D to send the crate into the shaft. When it comes to rest, tap A
+to retract the teal paddle. Let it finish, then tap S to return the crate.
+The crate should arrive back in the hall with its original orientation.
+
+### Authoring a curtain
+
+With the same native opt-in, stop Play and select a 3D actor with no
+physics, parent or scale change. Choose **Add component**, then **Curtain**.
+The top centre of the sheet follows the actor's rest placement. Use
+**Top edge** to hang it or **Free all** to release every point. Drag
+across empty lattice points to set pins. Start on a pin to erase. The
+arrow keys move the cursor and Space toggles its pin.
+
+Choose World or a pin actor in the same scene. Use an animated actor for
+a prescribed rail or a dynamic body that should feel the load. After a
+custom pin layout, changing the grid requires choosing a new layout or
+returning to the original resolution. **Apply curtain** commits the whole
+draft in one undo step. **Edit curtain** reopens it. **Remove** restores
+the original Look during Play. A new selection, edit or Play session
+invalidates a pending draft.
+
+For the playable controls, see [authored fabric](physics.md#authored-fabric-studies-451-and-455).
+
 ### Simulation graph
 
 **Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while

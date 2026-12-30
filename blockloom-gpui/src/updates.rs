@@ -101,6 +101,7 @@ impl Dirty {
                     self.selection = true;
                 }
                 "plugins" if state["plugins"]["blocks"] != value["blocks"] => self.canvas = true,
+                "portal_revision" => self.selection = true,
                 "log" => self.log = true,
                 "status" => self.status = true,
                 "running" => {

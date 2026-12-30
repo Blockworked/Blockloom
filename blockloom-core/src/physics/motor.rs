@@ -512,7 +512,18 @@ impl MotorState {
         intent: &MovementIntent,
         env: &MotorEnv,
     ) -> MotorPlan {
+        self.plan_from(spec, intent, env, None)
+    }
+
+    fn plan_from(
+        &mut self,
+        spec: &CharacterMotorSpec,
+        intent: &MovementIntent,
+        env: &MotorEnv,
+        takeoff: Option<[f32; 3]>,
+    ) -> MotorPlan {
         let dt = env.dt;
+        let mut carry = env.carry;
         let up = env.up;
         let top_down = spec.top_down && env.mode == Mode::TwoD;
         let mut plan = MotorPlan::default();
@@ -690,6 +701,13 @@ impl MotorState {
                         if started_grounded {
                             // Spend the continuous support episode once.
                             self.carrier = support_velocity.unwrap_or([0.0; 3]);
+                            if support_velocity.is_some()
+                                && let Some(v) = takeoff
+                            {
+                                // Release precedes this tick's deck arc. Use the starting tangent.
+                                self.carrier = v;
+                                carry = scale(v, dt);
+                            }
                             self.support_episode = 0;
                             self.support_tick = None;
                             self.support_continuous = false;
@@ -741,7 +759,7 @@ impl MotorState {
         };
         let total = add(add(self.velocity, active_carrier), self.external);
         let mut step = scale(total, dt);
-        step = add(step, env.carry);
+        step = add(step, carry);
         plan.displacement = step;
         self.face = (spec.turn_speed > 0.0 && length(horizontal) > 0.1 && env.mode == Mode::ThreeD)
             .then(|| (-horizontal[0]).atan2(-horizontal[2]));
@@ -767,7 +785,7 @@ impl MotorState {
         self.wall = None;
         let rising = dot(add(add(self.velocity, self.carrier), self.external), up);
         let mut floor: Option<(&controller::ControllerHit, f32)> = None;
-        for hit in &result.hits {
+        for (index, hit) in result.hits.iter().enumerate() {
             // The normal points at the controller: moving into the surface
             // is a negative dot, which is the part to cancel.
             let surface = match CollisionFlags::classify(hit.normal, up, env.slope_limit) {
@@ -778,10 +796,29 @@ impl MotorState {
             // A floor only stops the fall (below); walking up a slope keeps
             // its speed, since the controller already slid along it.
             if surface != Surface::Floor {
+                let target = result.surface_velocities.get(index).map(|&v| {
+                    let base = if self.grounded {
+                        env.support_sample.map_or([0.; 3], |s| s.velocity)
+                    } else {
+                        [0.; 3]
+                    };
+                    let total = add(add(self.velocity, self.carrier), self.external);
+                    dot(total, hit.normal).max(dot(sub(v, base), hit.normal))
+                });
                 for velocity in [&mut self.velocity, &mut self.carrier, &mut self.external] {
                     let into = dot(*velocity, hit.normal);
                     if into < 0.0 {
                         *velocity = sub(*velocity, scale(hit.normal, into));
+                    }
+                }
+                if let Some(target) = target {
+                    // A moving image cancels only inward speed relative to its surface.
+                    let clipped = add(add(self.velocity, self.carrier), self.external);
+                    let correction = scale(hit.normal, target - dot(clipped, hit.normal));
+                    if self.grounded {
+                        self.velocity = add(self.velocity, correction);
+                    } else {
+                        self.carrier = add(self.carrier, correction);
                     }
                 }
             }
@@ -894,6 +931,8 @@ impl MotorState {
 struct Tracked {
     spec: CharacterMotorSpec,
     state: MotorState,
+    /// World up after a tilted crossing, for camera and actor-relative intent.
+    tilt: Option<glam::Quat>,
     intent: MovementIntent,
     /// The controller's standing height, to come back to from a crouch.
     standing_height: Option<f32>,
@@ -939,6 +978,7 @@ pub fn register(actor: &str, spec: CharacterMotorSpec) {
             Tracked {
                 spec,
                 state: MotorState::default(),
+                tilt: None,
                 intent: MovementIntent::default(),
                 standing_height: None,
                 stature: None,
@@ -1007,12 +1047,166 @@ pub fn carry_idle(actor: &str, carry: [f32; 3]) {
     let lift = state
         .as_ref()
         .and_then(|m| lift_for(m, carry, spec.up_unit(mode)));
-    controller::sweep(actor, controller::MoveMode::Move, carry, lift);
+    controller::sweep(actor, controller::MoveMode::Move, carry, lift, None);
 }
 
 /// The actor that holds the motor up, for platform carry.
 pub fn support_of(actor: &str) -> Option<String> {
     REGISTRY.with(|registry| registry.borrow().motors.get(actor)?.state.support.clone())
+}
+
+/// The tangent basis used by the camera and actor after a tilted crossing.
+pub fn tilt_of(actor: &str) -> Option<[f32; 4]> {
+    REGISTRY.with(|registry| Some(registry.borrow().motors.get(actor)?.tilt?.to_array()))
+}
+
+pub(super) fn cross_portal(
+    actor: &str,
+    map: super::doorway3::Frame3,
+    bias: [f32; 3],
+    before: [f32; 3],
+    up: [f32; 3],
+    flight_up: Option<[f32; 3]>,
+) {
+    use glam::{Quat, Vec3};
+    let turn = |v: [f32; 3]| (map.rotation * Vec3::from(v)).to_array();
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor) else {
+            return;
+        };
+        let from = Quat::from_rotation_arc(Vec3::Y, before.into());
+        let to = Quat::from_rotation_arc(Vec3::Y, up.into());
+        t.tilt = (up != [0., 1., 0.]).then_some(to);
+        let s = &mut t.state;
+        s.velocity = turn(s.velocity);
+        s.external = turn(s.external);
+        s.carrier = turn(s.carrier);
+        // Grounded transport is already in the support's pose delta.
+        if !s.grounded {
+            s.carrier = add(s.carrier, bias);
+        }
+        s.vertical = dot(s.velocity, flight_up.unwrap_or(up));
+        if s.grounded {
+            s.ground_normal = turn(s.ground_normal);
+            if let Some(world_up) = flight_up {
+                s.slope = dot(s.ground_normal, world_up)
+                    .clamp(-1., 1.)
+                    .acos()
+                    .to_degrees();
+            }
+        } else {
+            s.ground_normal = flight_up.unwrap_or_else(|| turn(s.ground_normal));
+        }
+        s.steep = s.steep.map(turn);
+        s.wall = s.wall.map(turn);
+        s.face = s.face.map(|yaw| {
+            let old = from * Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+            let look = to.inverse() * (map.rotation * old);
+            (-look.x).atan2(-look.z)
+        });
+    });
+}
+
+/// Adopt the verified endpoint floor without emitting another move or landing event.
+pub fn settle_support(
+    actor: &str,
+    previous: Option<&str>,
+    previous_velocity: [f32; 3],
+    floor: &str,
+    velocity: [f32; 3],
+    normal: [f32; 3],
+    up: [f32; 3],
+) {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor) else {
+            return;
+        };
+        let s = &mut t.state;
+        if !s.grounded {
+            return;
+        }
+        let support = (!floor.is_empty()).then_some(floor);
+        if s.landed || previous != support {
+            // Inward speed is relative to the contact point of the new floor.
+            let carrier = if s.landed {
+                s.carrier
+            } else {
+                previous_velocity
+            };
+            // Settle removed the downward steering speed using the stationary-floor rule.
+            let incoming = if s.landed {
+                sub(s.velocity, scale(up, s.fall_speed))
+            } else {
+                s.velocity
+            };
+            let relative = add(add(incoming, s.external), sub(carrier, velocity));
+            let into = dot(relative, normal).min(0.);
+            if s.landed {
+                s.fall_speed = -into;
+            }
+            let clipped = sub(relative, scale(normal, into));
+            // A later jump replaces steering. It must not uncover a spent normal push.
+            if into < 0. {
+                s.external = sub(s.external, scale(normal, dot(s.external, normal)));
+            }
+            s.velocity = sub(clipped, s.external);
+            s.vertical = dot(s.velocity, up);
+            s.carrier = [0.; 3];
+            s.support_episode = 0;
+            s.support_tick = None;
+            s.support_continuous = false;
+        }
+        s.support = support.map(str::to_owned);
+        s.ground_normal = normal;
+        s.slope = dot(normal, up).clamp(-1., 1.).acos().to_degrees();
+    });
+}
+
+/// A contact earlier in the slide cannot carry the rider after the edge.
+pub fn lost_support(actor: &str, sample: Option<SupportSample>, up: [f32; 3]) {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor) else {
+            return;
+        };
+        let s = &mut t.state;
+        if !s.grounded {
+            return;
+        }
+        controller::lost_ground(actor);
+        s.grounded = false;
+        s.support = None;
+        s.ground_normal = up;
+        s.slope = 0.;
+        s.support_episode = 0;
+        s.support_tick = None;
+        if s.landed {
+            // Rapier predicts grounding slightly beyond the skin.
+            s.landed = false;
+            s.velocity = sub(s.velocity, scale(up, s.fall_speed));
+            s.vertical = dot(s.velocity, up);
+            s.fall_speed = 0.;
+            s.last_events.retain(|event| *event != MotorEvent::Land);
+            if let Some(i) = registry
+                .outbox
+                .iter()
+                .rposition(|(a, e)| a == actor && *e == MotorEvent::Land)
+            {
+                registry.outbox.remove(i);
+            }
+        } else {
+            s.carrier = sample
+                .filter(|_| s.support_continuous)
+                .map_or([0.; 3], |s| s.velocity);
+            s.support_continuous = false;
+            s.last_events.push(MotorEvent::LeftGround);
+            registry
+                .outbox
+                .push((actor.to_owned(), MotorEvent::LeftGround));
+        }
+    });
 }
 
 /// One motor statement, the way every adapter (blocks, compiled logic,
@@ -1333,17 +1527,43 @@ pub fn drive(
     carry: [f32; 3],
     support_sample: Option<SupportSample>,
 ) -> Result<Driven, String> {
+    drive_inner(actor, yaw, carry, support_sample, false, None)
+}
+
+/// A refused portal sweep spends neither a jump nor the support episode.
+pub fn drive_continuous(
+    actor: &str,
+    yaw: f32,
+    carry: [f32; 3],
+    support_sample: Option<SupportSample>,
+    takeoff: Option<[f32; 3]>,
+) -> Result<Driven, String> {
+    drive_inner(actor, yaw, carry, support_sample, true, takeoff)
+}
+
+fn drive_inner(
+    actor: &str,
+    yaw: f32,
+    carry: [f32; 3],
+    support_sample: Option<SupportSample>,
+    continuous: bool,
+    takeoff: Option<[f32; 3]>,
+) -> Result<Driven, String> {
     let Some((gravity, dt, mode, _)) = controller::service_info() else {
         return Err("a motor only moves while the game is running".to_string());
     };
     let Some(controller_spec) = controller::spec_of(actor) else {
         return Err("a CharacterMotor needs a CharacterController on the same actor".to_string());
     };
-    let up = controller_spec.up_unit(mode);
+    let exterior = continuous.then(|| controller::exterior_up(actor)).flatten();
+    let axis = controller_spec.up_unit(mode);
+    let up = exterior.unwrap_or(axis);
     // Take the motor out so the controller calls below can borrow the registry.
     let Some(mut t) = REGISTRY.with(|registry| registry.borrow_mut().motors.remove(actor)) else {
         return Err("this actor has no CharacterMotor".to_string());
     };
+    let checkpoint = continuous.then(|| (t.clone(), controller::checkpoint(actor)));
+    let mut refused = None;
     let walk = t.walk.take();
     let outcome = (|| {
         if !t.spec.enabled || !controller_spec.enabled {
@@ -1354,12 +1574,12 @@ pub fn drive(
         // Headroom for standing: a sweep up by the height the stance gives back.
         let headroom = if t.state.crouching {
             let extra = (standing - controller_spec.height).max(0.0);
-            controller::probe_move(actor, scale(up, extra))
-                .is_none_or(|got| dot(got, up) >= extra - 1e-3)
+            controller::probe_move(actor, scale(axis, extra))
+                .map_or(exterior.is_none(), |got| dot(got, axis) >= extra - 1e-3)
         } else {
             true
         };
-        let env = MotorEnv {
+        let mut env = MotorEnv {
             mode,
             up,
             gravity,
@@ -1371,6 +1591,14 @@ pub fn drive(
             slope_limit: controller_spec.slope_limit,
         };
         let mut intent = t.intent;
+        if let Some(tilt) = t.tilt
+            && walk.is_none()
+            && t.spec.space != MoveSpace::World
+        {
+            let basis = tilt * glam::Quat::from_rotation_y(yaw);
+            intent.direction = (basis * glam::Vec3::from(intent.direction)).to_array();
+            env.yaw = 0.;
+        }
         if let Some(velocity) = walk {
             let top = if t.state.crouching {
                 t.spec.crouch_speed
@@ -1386,7 +1614,15 @@ pub fn drive(
         let pressed = intent.crouch;
         intent.crouch |= t.stature.is_some_and(|s| s.crouched);
         t.intent.jump_pressed = false;
-        let mut plan = t.state.plan(&t.spec, &intent, &env);
+        let before_vertical = dot(t.state.velocity, up);
+        let cutting = t.state.jumping && !intent.jump_held;
+        let mut plan = t.state.plan_from(&t.spec, &intent, &env, takeoff);
+        if let Some(tilt) = t.tilt
+            && t.spec.turn_speed > 0.
+        {
+            let v = tilt.inverse() * glam::Vec3::from(t.state.velocity);
+            t.state.face = (v.x * v.x + v.z * v.z > 0.01).then(|| (-v.x).atan2(-v.z));
+        }
         if let Some(height) = plan.height {
             let target = if height <= 0.0 {
                 standing
@@ -1409,7 +1645,7 @@ pub fn drive(
             let body = t.stature.map_or(stance, |s| s.height.min(stance));
             // Following every tremor would remake the capsule every tick.
             let slack = if t.stature.is_some() { 0.03 } else { 1e-4 };
-            let fits = fit(actor, controller_spec.radius, body, slack, up, mode);
+            let fits = fit(actor, controller_spec.radius, body, slack, axis, mode);
             t.fitted = t.stature.is_some() || !fits;
         }
         let mut events = std::mem::take(&mut plan.events);
@@ -1423,8 +1659,47 @@ pub fn drive(
         } else {
             None
         };
-        let result = controller::sweep(actor, MoveMode::Move, plan.displacement, lift);
+        let carrier = if t.state.grounded {
+            support_sample.map_or([0.; 3], |s| s.velocity)
+        } else {
+            t.state.carrier
+        };
+        let flight = exterior.and_then(|_| {
+            if plan.height.is_some()
+                || t.fitted
+                || t.stature.is_some()
+                || t.state.grounded && !t.state.support_continuous
+            {
+                return None;
+            }
+            // Spend control and drag once. The cast integrates gravity over the
+            // actual free intervals, starting with the launch or pre-fall speed.
+            let mut initial = t.state.velocity;
+            if !t.state.grounded && !events.contains(&MotorEvent::Jump) {
+                let vertical = if cutting && t.state.vertical > 0. {
+                    before_vertical * t.spec.jump_cut
+                } else {
+                    before_vertical
+                };
+                initial = add(initial, scale(up, vertical - dot(initial, up)));
+            }
+            let velocity = add(add(initial, t.state.external), carrier);
+            let acceleration = scale(gravity, t.spec.gravity_scale);
+            if dot(add(velocity, scale(acceleration, dt)), up) < -t.spec.terminal_fall_speed {
+                return None;
+            }
+            Some(controller::Flight {
+                velocity,
+                gravity: acceleration,
+                support_normal: t.state.grounded.then_some(t.state.ground_normal),
+            })
+        });
+        let result = controller::sweep(actor, MoveMode::Move, plan.displacement, lift, flight);
         if result.error.is_none() {
+            if result.flight_up.is_some() {
+                t.state.velocity = sub(sub(result.velocity, carrier), t.state.external);
+                t.state.vertical = dot(t.state.velocity, up);
+            }
             let (more, snap) = t.state.settle(&t.spec, &result, &env, dt);
             events.extend(more);
             // Rapier can report grounded inside the skin without naming the floor.
@@ -1447,7 +1722,7 @@ pub fn drive(
                 t.state.ground_normal = floor.normal;
                 t.state.slope = dot(floor.normal, up).clamp(-1., 1.).acos().to_degrees();
             }
-            if let Some(distance) = snap {
+            if let Some(distance) = snap.filter(|_| result.flight_up.is_none()) {
                 use controller::GroundSnap;
                 let floor = match controller::ground_snap(actor, &result, distance) {
                     GroundSnap::Floor { actor, normal, .. } => {
@@ -1479,6 +1754,12 @@ pub fn drive(
                     t.state.ground_normal = normal;
                 }
             }
+        } else if let Some((before, Some(controller))) = checkpoint {
+            t = before;
+            controller::restore(actor, controller);
+            refused = result.error.clone();
+            t.state.warning = result.error;
+            events.clear();
         } else {
             t.state.warning = result.error.clone();
         }
@@ -1496,7 +1777,10 @@ pub fn drive(
         }
         registry.motors.insert(actor.to_string(), t);
     });
-    Ok(outcome)
+    match refused {
+        Some(reason) => Err(reason),
+        None => Ok(outcome),
+    }
 }
 
 /// The layout [`MotorState::encode`] writes, first byte of every encoding.

@@ -3,7 +3,8 @@
 //! seat's input; the server answers each fixed tick with that tick's effects
 //! and the settled pose of every actor. Nothing here draws.
 
-use crate::engine::{ActorId, Engine, PendingEffects, PhysicsPose};
+use crate::doorways3::camera::{CrossingPose, PortalInterval};
+use crate::engine::{ActorId, Engine, PendingEffects, PhysicsPose, PrevPose};
 use crate::motor::SeatStep;
 use crate::simulation::SimStep;
 use bevy::prelude::*;
@@ -30,13 +31,16 @@ pub struct ClientInput {
     #[serde(default)]
     pub switches: Vec<(String, String)>,
     pub view: SeatView,
+    /// The integrated tick whose settled tangent frame the view angles use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_tick: Option<u64>,
     /// True on Play <-> Create or blur boundaries so the server resets Seat 0's
     /// motor without synthesizing a jump-cut release.
     #[serde(default)]
     pub reset_seat0_motor: bool,
 }
 
-/// Where a player's camera looks, in radians about +Y. A motor that moves
+/// Where a player's camera looks, in radians about local up. A motor that moves
 /// with the camera, or a first-person camera that turns the body, needs the
 /// seat's own view: the server draws nothing and has no camera of its own.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -52,6 +56,22 @@ pub struct SeatView {
 pub struct SeatViews(pub std::collections::HashMap<u8, SeatView>);
 
 impl SeatViews {
+    /// Transport the integrated player's cached view between redraws.
+    pub(crate) fn transport(&mut self, actor: &str, yaw: impl Fn(f32) -> f32) {
+        let Some(view) = self.0.get_mut(&0) else {
+            return;
+        };
+        if let Some((Some(who), _)) = &view.facing
+            && who != actor
+        {
+            return;
+        }
+        view.yaw = view.yaw.map(&yaw);
+        if let Some((_, angle)) = &mut view.facing {
+            *angle = yaw(*angle);
+        }
+    }
+
     /// The camera yaw and body facing a motor driven by `seat` follows.
     pub fn for_motor(&self, seat: u8, actor: &str) -> (Option<f32>, Option<f32>) {
         let Some(view) = self.0.get(&seat) else {
@@ -97,6 +117,14 @@ pub struct ServerTick {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captions: Vec<blockloom_core::hearing::Caption>,
     pub poses: Vec<ActorPose>,
+    #[serde(skip)]
+    pub(crate) cloth: crate::cloth::Frames,
+    /// Segment anchors travel with their settled poses on the integrated link.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) crossings: Vec<(String, CrossingPose)>,
+    /// Present even on ticks without crossings if the mouths move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) portal_interval: Option<PortalInterval>,
     /// `poses` holds only who changed since the last tick, not everyone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
@@ -154,7 +182,7 @@ pub struct SeatAck {
 
 /// A transform as ten numbers (translation, rotation, scale) for a worker's
 /// messages.
-mod transform_wire {
+pub(crate) mod transform_wire {
     use bevy::prelude::*;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -417,6 +445,7 @@ struct Link {
     frame: u64,
     jump_held: bool,
     tick: u64,
+    last_view_turn: u64,
     effects: Vec<Effect>,
     last_scene: String,
     last_switch_serial: u64,
@@ -459,6 +488,7 @@ impl SteppedServer {
             frame: 0,
             jump_held: false,
             tick: 0,
+            last_view_turn: 0,
             effects: Vec::new(),
             last_scene,
             last_switch_serial,
@@ -660,7 +690,10 @@ fn receive(
                         &mut effects.0,
                     );
                 }
-                views.0.insert(0, input.view.clone());
+                // Keep the transported view until the client has seen that turn.
+                if input.view_tick.unwrap_or_default() >= link.last_view_turn {
+                    views.0.insert(0, input.view);
+                }
                 newest = Some(input.sensors);
             }
             Err(TryRecvError::Empty) => break,
@@ -739,6 +772,9 @@ fn send_tick(
     ),
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
+    doors: Option<Res<crate::doorways3::Doorways3>>,
+    previous: Query<&PrevPose>,
+    cloth: Query<(&ActorId, &crate::cloth::Surface)>,
     // Whether the last tick was sent by a running world.
     mut ran: Local<Option<bool>>,
 ) {
@@ -779,6 +815,37 @@ fn send_tick(
             None
         }
     });
+    let mut crossings = Vec::new();
+    let mut portal_interval = None;
+    if !engine.running || engine.rebuild || scene.is_some() {
+        link.last_view_turn = 0;
+    }
+    if engine.running
+        && !engine.rebuild
+        && let Some(doors) = doors
+    {
+        portal_interval = doors.presentation_interval(engine.paused);
+        let mut ordered: Vec<_> = doors.receipts.iter().collect();
+        ordered.sort_unstable_by_key(|(_, receipt)| receipt.ordinal);
+        for (&entity, receipt) in ordered {
+            if let Ok((id, ..)) = actors.get(entity)
+                && let Ok(start) = previous.get(entity)
+            {
+                if engine
+                    .actor(&id.0)
+                    .is_some_and(|a| a.components.camera().is_some())
+                    && blockloom_core::physics::controller::spec_of(&id.0).is_some()
+                {
+                    link.last_view_turn = link.tick;
+                }
+                let samples = doors.samples.get(&entity).map_or(&[][..], Vec::as_slice);
+                crossings.push((
+                    id.0.clone(),
+                    CrossingPose::new(start.0, receipt, samples, engine.paused),
+                ));
+            }
+        }
+    }
     let tick = ServerTick {
         #[cfg(all(feature = "multiplayer", not(target_arch = "wasm32")))]
         lobby: engine
@@ -795,6 +862,16 @@ fn send_tick(
         effects: std::mem::take(&mut link.effects),
         captions,
         poses,
+        cloth: if engine.running && !engine.rebuild && !engine.scene_start_pending {
+            cloth
+                .iter()
+                .filter_map(|(actor, s)| Some((actor.0.clone(), s.update()?)))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        crossings,
+        portal_interval,
         partial,
         roster: None,
         scene,
@@ -839,6 +916,9 @@ pub struct Following {
     /// Where the server last left each actor, applied after this world's own
     /// step.
     pub(crate) poses: Poses,
+    pub(crate) crossings: Vec<(String, CrossingPose)>,
+    pub(crate) crossing_batch: bool,
+    pub(crate) portal_interval: Option<PortalInterval>,
     pub last_tick: u64,
     #[cfg(test)]
     pub trace: Option<Vec<(Instant, ServerTick)>>,
@@ -912,6 +992,9 @@ impl Following {
         Self {
             server: std::sync::Mutex::new(server),
             poses: Poses::default(),
+            crossings: Vec::new(),
+            crossing_batch: false,
+            portal_interval: None,
             last_tick: 0,
             #[cfg(test)]
             trace: None,
@@ -1329,9 +1412,16 @@ fn take_ticks(
     mut own: ResMut<crate::vr_player::OwnSeat>,
     transforms: Query<&Transform, With<ActorId>>,
     colors: Query<&roster::LiveColor>,
+    mut cloth: Query<&mut crate::cloth::Surface>,
     time: Res<Time>,
 ) {
     let ticks = following.server.lock().expect("server link").ticks();
+    following.crossings.clear();
+    // A drained batch has no single interpolation interval. Keep every camera turn and snap.
+    following.crossing_batch = ticks.len() != 1
+        || ticks
+            .first()
+            .is_some_and(|tick| Some(tick.tick) != following.last_tick.checked_add(1));
     // A world that isn't running draws the document, not the server's run.
     if !engine.running {
         // Later ticks only say what changed, so these still count.
@@ -1341,12 +1431,19 @@ fn take_ticks(
             }
         }
         following.poses.everyone = true;
+        following.portal_interval = None;
         following.prediction = Default::default();
         following.presses.clear();
         return;
     }
     let seat = following.seat();
     let remote = following.remote();
+    // An idle tick has no new interval to interpolate. Keep the accepted end.
+    following.portal_interval = if remote {
+        None
+    } else {
+        following.portal_interval.map(PortalInterval::hold)
+    };
     following.prediction.set_seat(seat, remote);
     own.set_if_neq(crate::vr_player::OwnSeat(seat));
     let now = time.elapsed_secs_f64();
@@ -1371,6 +1468,8 @@ fn take_ticks(
             // Anything still queued belongs to the outgoing scene and would
             // otherwise hit the incoming interface before its own effects.
             effects.0.clear();
+            following.crossings.clear();
+            following.portal_interval = None;
             following.presses.clear();
             crate::world::apply_remote_scene_switch(
                 &mut engine,
@@ -1384,6 +1483,9 @@ fn take_ticks(
             {
                 hearing.switching();
             }
+        }
+        if !remote && !engine.rebuild {
+            crate::cloth::receive(&engine, &mut cloth, tick.cloth);
         }
         // Only the authority runs the VM. Its bridge leaves editor output to the client.
         for effect in tick.effects.into_iter().filter(for_clients) {
@@ -1400,7 +1502,27 @@ fn take_ticks(
         if !tick.poses.is_empty() || tick.roster.is_some() {
             following.poses.take(tick.poses, tick.partial);
         }
-        if let Some(seat) = tick.seat {
+        if !remote {
+            following.portal_interval = if let Some(next) = tick.portal_interval {
+                following.crossing_batch =
+                    following.crossing_batch || !next.follows(following.portal_interval);
+                Some(if following.crossing_batch {
+                    next.hold()
+                } else {
+                    next
+                })
+            } else {
+                None
+            };
+            following.crossings.extend(tick.crossings);
+        }
+        if let Some(mut seat) = tick.seat {
+            // Never rewind an interpolated crossing to the final chart during preview.
+            if following.portal_interval.is_some()
+                || following.crossings.iter().any(|(id, _)| id == &seat.actor)
+            {
+                seat.motor.clear();
+            }
             following.prediction.acknowledge(seat);
         }
         if let (Some(now), Some(held)) = (tick.held, held.as_deref_mut()) {
@@ -1677,11 +1799,14 @@ fn send_input(
             }
         }
     }
+    let view_tick = (!link.remote() && facing.1.is_some() && !fenced && !neutral_sync)
+        .then_some(following.last_tick);
     link.send(ClientInput {
         sensors,
         events,
         switches: std::mem::take(&mut engine.client_scene_switches),
         view,
+        view_tick,
         reset_seat0_motor,
     });
 }
@@ -1741,6 +1866,7 @@ mod tests {
                 events: Vec::new(),
                 switches: Vec::new(),
                 view: SeatView::default(),
+                view_tick: None,
                 reset_seat0_motor: false,
             });
             got.extend(server.ticks());
@@ -1831,6 +1957,7 @@ mod tests {
                     yaw: Some(0.5),
                     facing: Some((Some("Player".into()), 1.0)),
                 },
+                view_tick: None,
                 reset_seat0_motor: false,
             };
             let mut got: Vec<ServerTick> = Vec::new();
@@ -1868,6 +1995,151 @@ mod tests {
                 .any(|e| matches!(e, Effect::Move { .. }))
         );
         assert!(server.input("{").is_err(), "bad input names itself");
+    }
+
+    #[test]
+    fn a_delayed_camera_cannot_undo_a_portal_turn_or_swallow_button_edges() {
+        use bevy::ecs::system::RunSystemOnce;
+        use blockloom_core::input::ActionSense;
+        let mut server = JsonServer::new(Mode::ThreeD, 60., |_| {});
+        let view = |yaw| SeatView {
+            yaw: Some(yaw),
+            facing: Some((Some("Rider".into()), yaw)),
+        };
+        let world = server.server.app.world_mut();
+        let mut seats = world.resource_mut::<SeatViews>();
+        seats.0.insert(0, view(0.25));
+        seats.0.insert(1, view(0.75));
+        seats.transport("Other camera", |angle| angle - 1.);
+        assert_eq!(seats.0[&0], view(0.25));
+        seats.transport("Rider", |angle| angle + 1.);
+        assert_eq!(seats.0[&1], view(0.75));
+        world.resource_mut::<Link>().last_view_turn = 11;
+
+        for (tick, held, expected) in [
+            (Some(10), true, 1.25),
+            (None, false, 1.25),
+            (Some(11), true, 0.5),
+            (Some(12), false, 0.5),
+        ] {
+            let mut input = ClientInput {
+                view: view(0.5),
+                view_tick: tick,
+                ..default()
+            };
+            input.sensors.actions.insert(
+                "Jump".into(),
+                ActionSense {
+                    pressed: held,
+                    held,
+                    released: !held,
+                    ..default()
+                },
+            );
+            server
+                .input(&serde_json::to_string(&input).unwrap())
+                .unwrap();
+            let world = server.server.app.world_mut();
+            world.run_system_once(receive).unwrap();
+            assert_eq!(world.resource::<SeatViews>().0[&0], view(expected));
+            assert_eq!(world.resource::<Link>().jump_held, held);
+            blockloom_core::sense::read(|s| {
+                let jump = &s.actions["Jump"];
+                assert_eq!((jump.pressed, jump.released), (held, !held));
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BLOCKLOOM_PORTAL_FIXTURES from the portal_lab example"]
+    fn portal_lab_rider_keeps_the_accepted_heading_until_the_camera_catches_up() {
+        use blockloom_core::pack::GamePack;
+        blockloom_core::init();
+        let path = std::path::PathBuf::from(std::env::var_os("BLOCKLOOM_PORTAL_FIXTURES").expect(
+            "Missing fixtures: run the portal_lab example and set BLOCKLOOM_PORTAL_FIXTURES",
+        ))
+        .join("rider/game.pack");
+        let project = GamePack::read(&path).unwrap().project;
+        let actor = project
+            .actors
+            .iter()
+            .find(|a| a.name == "Rider")
+            .unwrap()
+            .id
+            .clone();
+        let mut server = JsonServer::new(Mode::ThreeD, 60., |_| {});
+        for message in [
+            EditorMessage::Load {
+                project: Box::new(project),
+                dir: None,
+            },
+            EditorMessage::Start,
+        ] {
+            server
+                .editor(&blockloom_protocol::encode(&message))
+                .unwrap();
+        }
+        for _ in 0..30 {
+            server.step().unwrap();
+        }
+        let send = |server: &mut JsonServer, view_tick, yaw, launch| {
+            let mut input = ClientInput {
+                view: SeatView {
+                    yaw: Some(yaw),
+                    facing: Some((Some(actor.clone()), yaw)),
+                },
+                view_tick,
+                ..default()
+            };
+            if launch {
+                input.events.push(Event::Key("e".into()));
+            }
+            server
+                .input(&serde_json::to_string(&input).unwrap())
+                .unwrap();
+            server
+                .step()
+                .unwrap()
+                .iter()
+                .map(|json| serde_json::from_str::<ServerTick>(json).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut seen = server.server.app.world().resource::<Link>().tick;
+        let turn = (0..180)
+            .find_map(|i| {
+                let ticks = send(&mut server, Some(seen), 0., i == 0);
+                for tick in ticks {
+                    seen = tick.tick;
+                    if tick.crossings.iter().any(|(id, _)| id == &actor) {
+                        return Some(tick.tick);
+                    }
+                }
+                None
+            })
+            .expect("rider never crossed");
+        let target = -std::f32::consts::FRAC_PI_2;
+        for (view_tick, input, expected) in [
+            (Some(turn - 1), 0., target),
+            (None, 0., target),
+            (Some(turn), -1.2, -1.2),
+        ] {
+            send(&mut server, view_tick, input, false);
+            let world = server.server.app.world();
+            assert_eq!(world.resource::<Link>().last_view_turn, turn);
+            let (yaw, facing) = world.resource::<SeatViews>().for_motor(0, &actor);
+            for angle in [yaw, facing] {
+                assert!(
+                    (angle.unwrap() - expected).abs() < 0.0001,
+                    "{angle:?} vs {expected}"
+                );
+            }
+            let entity = world.non_send::<Engine>().entities[&actor];
+            let direction = world.get::<PhysicsPose>(entity).unwrap().0.forward();
+            assert!(
+                direction.abs_diff_eq(Quat::from_rotation_y(expected) * Vec3::NEG_Z, 0.0001),
+                "{direction:?} vs {expected}"
+            );
+        }
     }
 
     #[test]

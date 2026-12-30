@@ -11,7 +11,8 @@ them.
   drive a sprite in a 2D world or a mesh in a 3D one. A project says which it
   is, and a `z` coordinate is simply ignored in 2D.
 - **Real physics.** Every actor can be static, dynamic or kinematic, with
-  gravity, bounce and friction, via Rapier.
+  gravity, bounce and friction, via Rapier. Try the native single-player
+  [moving portal and curtain examples](docs/physics.md#try-a-moving-portal-and-a-curtain).
 - **Blocks that sense the world.** `key down?`, `touching?`, `distance to`,
   `my x position`, `timer`, the mouse - all readable inside any value slot.
 - **[Sound](docs/audio.md).** Make sound effects, place them on actors,

@@ -1,0 +1,156 @@
+--- a/src/dynamics/soft_body/collision_mesh/collision_mesh.rs
++++ b/src/dynamics/soft_body/collision_mesh/collision_mesh.rs
+@@ -66,6 +66,16 @@
+     pub pose: crate::math::Pose,
+     /// Velocity field at the mapped witness, in mesh space.
+     pub motion: crate::dynamics::MappedMotion,
++}
++
++impl SoftMeshFrame {
++    pub(crate) fn is_valid(self) -> bool {
++        self.pose.translation.is_finite()
++            && self.pose.rotation.is_normalized()
++            && self.motion.origin.is_finite()
++            && self.motion.linear.is_finite()
++            && self.motion.angular.is_finite()
++    }
+ }
+ 
+ /// A mesh a soft body collides through: a polyline (2D) or triangle mesh (3D) whose vertices
+--- a/src/dynamics/soft_body/soft_body_meshes.rs
++++ b/src/dynamics/soft_body/soft_body_meshes.rs
+@@ -10,6 +10,9 @@
+         collider: crate::geometry::ColliderHandle,
+         frame: Option<super::SoftMeshFrame>,
+     ) -> bool {
++        if frame.is_some_and(|f| !f.is_valid() || self.uses_fem()) {
++            return false;
++        }
+         let Some(mesh) = self.mesh_of_mut(collider) else {
+             return false;
+         };
+--- a/src/dynamics/soft_body/soft_body_motion.rs
++++ b/src/dynamics/soft_body/soft_body_motion.rs
+@@ -1,5 +1,5 @@
+ //! Moving a soft body's particles from outside: pinning, attachments to rigid bodies, user forces and impulses.
+-use super::SoftBody;
++use super::{SoftBody, SoftMeshFrame};
+ use crate::dynamics::{RigidBodyHandle, RigidBodySet};
+ use crate::math::{Real, Vector};
+ #[cfg(not(feature = "std"))]
+@@ -17,6 +17,9 @@
+     pub body: RigidBodyHandle,
+     /// The attachment point in the rigid body's local frame.
+     pub local_anchor: Vector,
++    /// Transient map from the particle lift to the rigid socket's room.
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) frame: Option<SoftMeshFrame>,
+     /// Accumulated impulse of the last step (warm-start state), one per world axis.
+     pub(crate) impulse: Vector,
+ }
+@@ -26,6 +29,17 @@
+     /// pulling the particle back toward the anchor).
+     pub fn impulse(&self) -> Vector {
+         self.impulse
++    }
++
++    /// The equal and opposite impulse on the particle, in material coordinates.
++    pub fn particle_impulse(&self) -> Vector {
++        self.frame
++            .map_or(-self.impulse, |f| f.pose.rotation.inverse() * -self.impulse)
++    }
++
++    /// Current map into the rigid body's room.
++    pub fn frame(&self) -> Option<SoftMeshFrame> {
++        self.frame
+     }
+ }
+ 
+@@ -60,10 +74,36 @@
+             particle: i as u32,
+             body,
+             local_anchor,
++            frame: None,
+             impulse: Vector::ZERO,
+         });
+         self.attachments_modified = true;
+         self.modified = true;
++    }
++
++    /// Drive an existing attachment by index, without detaching it or changing its particle.
++    /// Only the rigid owner changes room. Its socket stays in body coordinates.
++    pub fn set_particle_socket(
++        &mut self,
++        index: usize,
++        local_anchor: Vector,
++        frame: Option<SoftMeshFrame>,
++    ) -> bool {
++        if !local_anchor.is_finite() || frame.is_some_and(|f| !f.is_valid() || self.uses_fem()) {
++            return false;
++        }
++        let Some(pin) = self.attachments.get_mut(index) else {
++            return false;
++        };
++        if pin.local_anchor != local_anchor || pin.frame != frame {
++            if pin.local_anchor != local_anchor || pin.frame.is_some() != frame.is_some() {
++                pin.impulse = Vector::ZERO;
++            }
++            pin.local_anchor = local_anchor;
++            pin.frame = frame;
++            self.modified = true;
++        }
++        true
+     }
+ 
+     /// Detaches the `i`-th particle from every rigid body it was attached to with
+--- a/src/dynamics/solver/soft_constraint/soft_attachment.rs
++++ b/src/dynamics/solver/soft_constraint/soft_attachment.rs
+@@ -15,6 +15,7 @@
+     /// Index of the soft body in the solver's awake list, and of the attachment in it.
+     pub soft_body: u32,
+     pub attachment: u32,
++    pub frame: Option<crate::dynamics::SoftMeshFrame>,
+     /// The particle's solver slot and inverse mass.
+     pub particle: u32,
+     pub im_particle: Real,
+@@ -86,6 +87,7 @@
+     /// `wo_bias`: relax pass (no position correction).
+     pub fn update(&mut self, bodies: &SolverBodies, wo_bias: bool) {
+         let particle = bodies.get_pose(self.particle).translation;
++        let particle = self.frame.map_or(particle, |f| f.pose * particle);
+         let anchor = self.anchor(bodies);
+         let mut lhs = match &self.fem {
+             Some(fem) => fem.inv_mass,
+@@ -132,7 +134,10 @@
+                 }
+             }
+         } else if (self.particle as usize) < bodies.len() {
+-            bodies.vels[self.particle as usize].linear -= impulse * self.im_particle;
++            let pull = self
++                .frame
++                .map_or(impulse, |f| f.pose.rotation.inverse() * impulse);
++            bodies.vels[self.particle as usize].linear -= pull * self.im_particle;
+         }
+         if self.body != u32::MAX && (self.body as usize) < bodies.len() {
+             let v = &mut bodies.vels[self.body as usize];
+@@ -151,6 +156,10 @@
+     #[inline]
+     pub fn solve(&mut self, bodies: &mut SolverBodies, pool: &[Vector]) {
+         let vp = bodies.get_vel(self.particle).linear;
++        let vp = self.frame.map_or(vp, |f| {
++            let particle = f.pose * bodies.get_pose(self.particle).translation;
++            f.pose.rotation * vp + f.motion.velocity_at(particle)
++        });
+         let va = if self.body == u32::MAX {
+             Vector::ZERO
+         } else {
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_rigid_coupling.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_rigid_coupling.rs
+@@ -197,6 +197,7 @@
+                         .push(super::soft_attachment::SoftAttachmentConstraint {
+                             soft_body: ai as u32,
+                             attachment: k as u32,
++                            frame: attachment.frame,
+                             particle,
+                             im_particle,
+                             fem: None,

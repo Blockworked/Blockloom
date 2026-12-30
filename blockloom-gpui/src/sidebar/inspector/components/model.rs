@@ -56,9 +56,9 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
 
 pub(in super::super) struct Spec {
     pub key: String,
-    multi: bool,
-    fields: Vec<Value>,
-    axes: Vec<String>,
+    pub(super) multi: bool,
+    pub(super) fields: Vec<Value>,
+    pub(super) axes: Vec<String>,
 }
 
 impl Spec {
@@ -117,6 +117,85 @@ impl Spec {
             fields,
             axes,
         }
+    }
+
+    pub(super) fn portal(rooms: &[(&str, &str)]) -> Self {
+        use blockloom_core::tilemap::{ContinuousPortal, PortalMotion, RoomDoorway3};
+        let mut spec = Self::of::<RoomDoorway3>("link");
+        for field in &mut spec.fields {
+            let (label, axes) = match field["name"].as_str() {
+                Some("to") => {
+                    field["type"] = "choice".into();
+                    field["options"] = json!(rooms.iter().map(|(id, _)| id).collect::<Vec<_>>());
+                    field["ui"]["option_labels"] = Value::Object(
+                        rooms
+                            .iter()
+                            .map(|&(id, name)| (id.into(), name.into()))
+                            .collect(),
+                    );
+                    ("Room B", None)
+                }
+                Some("size") => ("Opening", Some(["Width", "Height"])),
+                Some("face") => ("Face A", None),
+                Some("to_face") => ("Face B", None),
+                Some("offset") => ("Offset A", Some(["First", "Second"])),
+                Some("to_offset") => ("Offset B", Some(["First", "Second"])),
+                _ => continue,
+            };
+            field["ui"]["label"] = label.into();
+            if let Some(labels) = axes
+                && let Some(parts) = field["fields"].as_array_mut()
+            {
+                for (axis, label) in parts.iter_mut().zip(labels) {
+                    axis["ui"]["label"] = label.into();
+                    axis["ui"]["unit"] = "m".into();
+                }
+            }
+        }
+        let mut turns = vec![
+            json!({"name":"rotation","type":"vec3","ui":{"label":"Turn A"}}),
+            json!({"name":"to_rotation","type":"vec3","ui":{"label":"Turn B"}}),
+        ];
+        adapt(
+            &mut turns,
+            &json!(ContinuousPortal::default()),
+            "/continuous",
+            &mut spec.axes,
+        );
+        for turn in &mut turns {
+            for axis in turn["fields"].as_array_mut().unwrap() {
+                axis["ui"]["unit"] = "°".into();
+            }
+        }
+        let mut motion = vec![
+            json!({"name":"period","type":"number","ui":{"label":"Period","unit":"s"}}),
+            json!({"name":"velocity","type":"vec3","ui":{"label":"Velocity A"}}),
+            json!({"name":"angular_velocity","type":"vec3","ui":{"label":"Angular velocity A"}}),
+            json!({"name":"to_velocity","type":"vec3","ui":{"label":"Velocity B"}}),
+            json!({"name":"to_angular_velocity","type":"vec3","ui":{"label":"Angular velocity B"}}),
+        ];
+        adapt(
+            &mut motion,
+            &json!(PortalMotion::default()),
+            "/continuous/motion",
+            &mut spec.axes,
+        );
+        for field in &mut motion {
+            let unit = match field["name"].as_str() {
+                Some("velocity" | "to_velocity") => "m/s",
+                Some("angular_velocity" | "to_angular_velocity") => "°/s",
+                _ => continue,
+            };
+            for axis in field["fields"].as_array_mut().unwrap() {
+                axis["ui"]["unit"] = unit.into();
+            }
+        }
+        turns.push(json!({"name":"moving","type":"bool","ui":{"label":"Move openings"}}));
+        turns.push(json!({"name":"motion","type":"struct","fields":motion,
+            "ui":{"label":"Prescribed motion","visible_when":{"field":"moving","equals":true}}}));
+        spec.fields.push(json!({"name":"continuous","type":"struct",
+            "ui":{"label":"Orientation and motion"},"fields":turns}));
+        spec
     }
 
     pub fn display(&self, component: &Value) -> Value {

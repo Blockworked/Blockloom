@@ -1042,6 +1042,50 @@ pub enum RoomFace {
     Back,
 }
 
+/// Versioned native pilot. Euler XYZ degrees turn each basis about its fitted centre.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousPortal {
+    pub version: u32,
+    pub rotation: [f32; 3],
+    pub to_rotation: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<PortalMotion>,
+}
+
+impl Default for ContinuousPortal {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            rotation: [0.; 3],
+            to_rotation: [0.; 3],
+            motion: None,
+        }
+    }
+}
+
+/// Prescribed world-space rates at the centre of the shuttle, in m/s and degrees/s.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortalMotion {
+    pub period: f32,
+    pub velocity: [f32; 3],
+    pub to_velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+    pub to_angular_velocity: [f32; 3],
+}
+
+impl Default for PortalMotion {
+    fn default() -> Self {
+        Self {
+            period: 8.,
+            velocity: [0.; 3],
+            to_velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            to_angular_velocity: [0.; 3],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(default)]
 pub struct RoomDoorway3 {
@@ -1058,6 +1102,9 @@ pub struct RoomDoorway3 {
     pub to_offset: [f32; 2],
     /// Opening width and height in metres.
     pub size: [f32; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(skip)]
+    pub continuous: Option<ContinuousPortal>,
 }
 
 impl Default for RoomDoorway3 {
@@ -1069,6 +1116,7 @@ impl Default for RoomDoorway3 {
             to_face: RoomFace::Left,
             to_offset: [0.; 2],
             size: [2., 3.],
+            continuous: None,
         }
     }
 }
@@ -1080,6 +1128,10 @@ impl RoomDoorway3 {
 
     fn normalize(&mut self) {
         self.to = self.to.trim().to_string();
+        if self.continuous.is_some() {
+            // Preserve invalid dimensions so admission can diagnose them.
+            return;
+        }
         for value in self.offset.iter_mut().chain(&mut self.to_offset) {
             if !value.is_finite() {
                 *value = 0.;

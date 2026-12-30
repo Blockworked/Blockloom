@@ -383,6 +383,11 @@ pub fn validate_scene_with(
 
     for actor in actors {
         let id = actor.id.as_str();
+        if let Some(surface) = actor.components.deformable_surface()
+            && let Err(message) = surface.validate_owner(actor, actors, mode)
+        {
+            issues.push(PhysicsIssue::error(message).on(id).of("DeformableSurface"));
+        }
         let bodies = actor
             .components
             .iter()

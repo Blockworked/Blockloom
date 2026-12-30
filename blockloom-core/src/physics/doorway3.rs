@@ -1,9 +1,18 @@
 //! Rectangular openings on axis-aligned room faces. The map preserves handedness.
+mod motion;
+mod separation;
+mod transport;
+pub use motion::{DoorSample3, FrameMotion3, ShuttleSegment};
+pub use transport::{FrameLoad3, FrameStep3};
+
 use super::doorway::{PLANE_EPSILON, Side};
 use crate::tilemap::{RoomBounds, RoomDoorway3, RoomFace};
 use glam::{Mat3, Vec2, Vec3};
 
-/// Signed axis permutations keep the opening centres exact even far from the origin.
+/// Maximum attempted intervals per fixed tick on the shared Rapier clock.
+pub const MAX_EVENT_STEPS: usize = 48;
+
+/// A proper rigid map. Legacy faces use exact signed axis permutations.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame3 {
     pub rotation: Mat3,
@@ -69,9 +78,10 @@ impl Opening3 {
     }
 
     pub fn overlaps(self, p: Vec3, radius: Vec3) -> bool {
-        let delta = (p - self.centre).abs() - radius;
-        delta.dot(self.right.abs()) <= self.half.x + PLANE_EPSILON
-            && delta.dot(self.up.abs()) <= self.half.y + PLANE_EPSILON
+        let delta = p - self.centre;
+        let gap = |axis: Vec3| delta.dot(axis).abs() - radius.dot(axis.abs());
+        gap(self.right) <= self.half.x + PLANE_EPSILON
+            && gap(self.up) <= self.half.y + PLANE_EPSILON
     }
 
     pub fn keep_anchor(self, proxy: bool, anchor: Vec3) -> bool {
@@ -123,6 +133,21 @@ impl Doorway3 {
         }
         a.fit(half, link.offset);
         b.fit(half, link.to_offset);
+        if let Some(spec) = link.continuous {
+            if spec.version != 1 || spec.motion.is_some_and(|m| m.validate().is_err()) {
+                return None;
+            }
+            for (opening, angles) in [(&mut a, spec.rotation), (&mut b, spec.to_rotation)] {
+                let [x, y, z] = angles.map(f32::to_radians);
+                let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, x, y, z).normalize();
+                if !turn.is_finite() {
+                    return None;
+                }
+                opening.right = turn * opening.right;
+                opening.up = turn * opening.up;
+                opening.normal = turn * opening.normal;
+            }
+        }
         Some(Self { openings: [a, b] })
     }
 
@@ -139,7 +164,7 @@ impl Doorway3 {
 
     pub fn is_plain(self) -> bool {
         let [a, b] = self.openings;
-        a.centre == b.centre && a.normal == -b.normal
+        a.centre == b.centre && a.normal == -b.normal && a.up == b.up && a.right == -b.right
     }
 }
 
@@ -204,5 +229,33 @@ mod tests {
         assert!(!a.keep_anchor(false, a.centre + Vec3::Z));
         assert!(a.keep_anchor(true, a.centre + Vec3::Z));
         assert!(!a.keep_anchor(true, origin));
+    }
+
+    #[test]
+    fn continuous_pair_is_proper_and_preserves_legacy_wire_shape() {
+        let mut link = RoomDoorway3::default();
+        let legacy = serde_json::to_value(&link).unwrap();
+        assert!(legacy.get("continuous").is_none());
+        assert_eq!(
+            serde_json::from_value::<RoomDoorway3>(legacy).unwrap(),
+            link
+        );
+        link.continuous = Some(crate::tilemap::ContinuousPortal {
+            to_rotation: [37., 0., 0.],
+            ..Default::default()
+        });
+        let twisted = Doorway3::new(room(-4.), room(4.), &link).unwrap();
+        assert!(!twisted.is_plain());
+        let lip = twisted.openings[1];
+        assert!(lip.overlaps(lip.centre + lip.up * 1.4, Vec3::ZERO));
+        assert!(!lip.overlaps(lip.centre + lip.right * 1.4, Vec3::ZERO));
+        link.continuous.as_mut().unwrap().rotation = [15., -43., 28.];
+        let door = Doorway3::new(room(-4.), room(12.), &link).unwrap();
+        let m = door.map(Side::A);
+        assert!((m.rotation.determinant() - 1.).abs() < 1e-6);
+        let p = Vec3::new(0.8, -1.2, 0.6);
+        assert!(door.map(Side::B).point(m.point(p)).distance(p) < 3e-6);
+        link.continuous.as_mut().unwrap().version = 2;
+        assert!(Doorway3::new(room(-4.), room(12.), &link).is_none());
     }
 }

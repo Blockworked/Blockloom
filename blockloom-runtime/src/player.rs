@@ -63,7 +63,7 @@ impl Launch {
             Ok(pack) => pack,
             Err(e) => fatal(&e),
         };
-        validate_pack_workbench(&pack);
+        validate_pack(&pack, !crate::xr::asked());
         // The pack's own folder is the project folder as far as the rest of
         // the runtime is concerned, so assets and script libraries resolve
         // exactly as they do when the editor plays a project.
@@ -92,7 +92,7 @@ impl Launch {
     /// browser entry point's whole job. Web builds ship SDR-only, since no
     /// browser swapchain takes the HDR takeover.
     pub fn from_pack(mut pack: GamePack) -> Self {
-        validate_pack_workbench(&pack);
+        validate_pack(&pack, false);
         pack.hdr = false;
         Self::Web {
             pack: Box::new(pack),
@@ -102,7 +102,7 @@ impl Launch {
     /// The same pack from the APK's assets: the Android entry point's whole
     /// job. Android builds ship SDR-only, like web ones.
     pub fn from_android(mut pack: GamePack) -> Self {
-        validate_pack_workbench(&pack);
+        validate_pack(&pack, false);
         pack.hdr = false;
         Self::Android {
             pack: Box::new(pack),
@@ -231,10 +231,11 @@ pub(crate) fn locate_pack(path: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Verifies that the pack's Workbench configuration is valid and supported by
-/// this player binary. A player compiled without the `workbench` feature
-/// refuses any pack that requires Workbench support instead of running half-sealed.
-fn validate_pack_workbench(pack: &GamePack) {
+/// Refuse unsupported features before starting the renderer or integrated server.
+fn validate_pack(pack: &GamePack, native_desktop: bool) {
+    if let Err(err) = pack::validate_native_physics_target(&pack.project, native_desktop) {
+        fatal(&err);
+    }
     if let Err(err) = pack.project.workbench.validate() {
         fatal(&err);
     }

@@ -51,6 +51,11 @@ struct Group {
 }
 
 impl History {
+    pub(crate) fn next_change(&self, back: bool) -> Option<&Change> {
+        let entry = if back { &self.undo } else { &self.redo }.last()?;
+        Some(&entry.change)
+    }
+
     pub(crate) fn link_layout(&mut self, inverse: crate::commands::layout::Inverse) {
         // The layout can advance a pin without changing the room actors.
         if self.undo.is_empty() {
@@ -173,6 +178,8 @@ impl Unpublished {
 /// The committed copy and everything that keys off it.
 #[derive(Default)]
 pub(crate) struct Tracker {
+    /// A stopped portal draft expires on every document change, even an undo before autosave.
+    pub(crate) portal_revision: Option<String>,
     /// Advances on edits and history movement, including undo to identical bytes.
     pub(crate) generation: u64,
     /// The document as of the last commit. `None` until the first one,
@@ -216,6 +223,7 @@ impl Tracker {
     /// Takes `project` as committed without recording anything: what a
     /// fresh open or a load from disk does.
     pub(crate) fn reset(&mut self, project: &Project) {
+        self.portal_revision = crate::commands::portals::new_revision();
         self.generation = self.generation.wrapping_add(1);
         self.shadow = Some(project.clone());
         self.mark = None;
@@ -293,6 +301,7 @@ impl Tracker {
         if change.is_empty() {
             return None;
         }
+        self.portal_revision = crate::commands::portals::new_revision();
         self.generation = self.generation.wrapping_add(1);
         change.apply(shadow, true);
         self.unsaved.add(&change);
@@ -345,6 +354,7 @@ impl Tracker {
     /// Files, the frontend and the world catch up with a `project` that
     /// history already moved.
     fn follow(&mut self, project: &Project) {
+        self.portal_revision = crate::commands::portals::new_revision();
         self.generation = self.generation.wrapping_add(1);
         let shadow_change = self
             .shadow

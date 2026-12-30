@@ -48,15 +48,38 @@ UVs. `BatchPolicy` holds every threshold. Counts reach the profiler as
 After pose interpolation and LOD selection, `doorways3/draw.rs` checks
 dynamic and kinematic boxes, planes, spheres and capsules against the live
 room openings. A triangle past the face moves to the far room only where
-it lies inside the opening. Both pieces keep the original winding, normals
-and UVs. The far draw shares the surface and instance tag. It has no actor
-id, rigid body or collider. Animated model scenes and tilemaps stay whole.
+it lies inside the opening. Both pieces keep the original winding, normals,
+UVs and optional tangents. The far draw shares the surface and instance tag.
+It has no actor id, rigid body or collider. Animated model scenes and
+tilemaps stay whole.
+
+A continuous pair clips in the opening's local axes after subtracting its
+centre. Side A keeps coplanar faces and the material outside the four jambs.
+Side B gets the intersection of the other half-space and the rectangular
+aperture. Changing the actor's room swaps which piece is drawn locally
+without changing which room owns a triangle. To keep a flush face visible
+from A, the renderer moves the panel a fraction of a millimetre behind it
+along the eye rays. From B it admits that surface at the exit clip plane.
 
 The two meshes are private to a cut. The shared source mesh stays intact.
 The renderer reuses the pair while the actor moves and restores the current
 source when the cut ends. The render test in `doorways3::view` compares
 the silhouettes on either side of handover. Set `BLOCKLOOM_DOORWAY_3D_FRAME`
 and `BLOCKLOOM_DOORWAY_3D_CUT` to PNG paths to save the start and midpoint.
+
+### Fabric at a doorway
+
+Each curtain owns its render mesh. `cloth::render` samples the material
+points on the pin actor's display clock, rebuilds the normals, tangents
+and bounds, then clips the deformed triangles. Both pieces share the
+rest grid's UVs. The cut subtracts the mouth centre before projecting a
+fold into the other room. At a moving opening the camera, guide and
+sheet all sample the same accepted interval. Pause or a gap in the
+history holds the endpoint. The material keeps moving off camera.
+
+Set `BLOCKLOOM_CLOTH_VIEWS` to an empty output directory for the native
+GPU comparisons. They check silhouette and checker coverage in addition
+to the per-instance mesh and shadow checks.
 
 ## Doorway views
 
@@ -81,11 +104,29 @@ Shrinking waits an extra step to prevent flicker at size boundaries.
 Each pass reuses its camera, panel and material. Linear HDR colour passes
 through the world camera's tone mapper once. Level of detail uses the
 nearer eye for objects visible through an exit. Looking away, closing a
-link or leaving a room releases unused passes.
+link or leaving a room releases unused passes. A continuous opening can
+reuse its target only for the same viewer, link, side and topology revision.
+
+The [accepted crossing](runtime.md#continuous-doorway-steps) turns the
+player camera's full orientation and smoothed eye at the same sample as
+the body. Head offsets and trailing booms can pass through the opening
+independently. Motor input uses the settled body's tangent frame throughout.
+
+For a moving pair, the renderer evaluates both openings from their rest
+poses at the interpolated simulation time. Eye routing, panel cropping,
+mesh clipping and exit markers all read those same openings. A moving
+lip recuts a stationary object even while its body sleeps. The camera
+turns at the accepted crossing using the map at that event. Third-person
+boom casts use the local Rapier query service with openings sampled
+at display time. Gameplay queries keep the settled openings.
 
 Set `BLOCKLOOM_DOORWAY_VIEWS` to an existing directory to save the GPU
 test's views from both rooms, the sideways shift, the crossing and the
-foreground occlusion check. Run the ignored `doorways3::view` test on a
+foreground occlusion check. The same test compares an oblique opening
+with an unfolded marker under the same projection, including a moving
+pair on its straight leg and at the turnaround. It switches the owner
+of a stationary crate with a jamb overhang or a coplanar face and compares
+the pixels from both rooms. Run the ignored `doorways3::view` test on a
 machine with a graphics adapter.
 
 ## Plugin texture sampling

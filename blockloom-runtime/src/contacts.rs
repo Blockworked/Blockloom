@@ -13,6 +13,7 @@ use blockloom_core::physics::{
 
 /// One begin or end the backend reported.
 pub struct Seen {
+    pub interval: usize,
     pub a: Entity,
     pub b: Entity,
     pub started: bool,
@@ -140,13 +141,18 @@ pub fn track<'a>(
     engine: &mut Engine,
     seen: &[Seen],
     who: impl Fn(&Engine, Entity) -> Option<Who<'a>>,
-    payload: impl Fn(Entity, Entity) -> Option<ContactPayload>,
+    payload: impl Fn(&Seen) -> Option<ContactPayload>,
     refresh: impl FnOnce(&mut Refresh<'_>),
     awake: impl Fn(&Engine, &Endpoint) -> bool,
 ) {
     let mut tracker = std::mem::take(&mut engine.contacts);
     let touched = std::mem::take(&mut engine.filter_touched);
+    let mut interval = 0;
     for report in seen {
+        if report.interval != interval {
+            tracker.next_interval();
+            interval = report.interval;
+        }
         let (Some(first), Some(second)) = (who(engine, report.a), who(engine, report.b)) else {
             continue;
         };
@@ -160,7 +166,7 @@ pub fn track<'a>(
                 ContactKind::Collision
             };
             let body = match kind {
-                ContactKind::Collision => payload(report.a, report.b),
+                ContactKind::Collision => payload(report),
                 ContactKind::Trigger => None,
             };
             tracker.started(a, b, kind, body);
@@ -225,6 +231,7 @@ pub fn merge_handovers(
         let mut change = |a: Entity, b: Entity, sensor| {
             net.insert((a.min(b), a.max(b), sensor), 0i32);
             seen.push(Seen {
+                interval: 0,
                 a,
                 b,
                 started,

@@ -51,6 +51,7 @@ use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 mod adapter_check;
+mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
@@ -58,6 +59,7 @@ pub(crate) mod layout;
 pub(crate) mod materials;
 pub(crate) mod physics;
 pub(crate) mod plugins;
+pub(crate) mod portals;
 pub(crate) mod prefabs;
 pub(crate) mod problems;
 pub(crate) mod registry;
@@ -142,6 +144,7 @@ fn loaded_from_disk(s: &mut AppState) {
     s.layout.clear();
     commit(s);
     if let Some(open) = &mut s.open {
+        open.tracker.portal_revision = portals::new_revision();
         open.tracker.unsaved = Default::default();
     }
 }
@@ -867,6 +870,17 @@ pub(crate) fn set_multiplayer(
     settings.validate()?;
     let mut s = lock(state)?;
     let project = s.project().ok_or("Open a project first")?;
+    if settings.enabled && project.scenes.iter().any(cloth::has_surface) {
+        return Err(
+            "Curtains need a single player: remove the curtains before enabling multiplayer".into(),
+        );
+    }
+    if settings.enabled && blockloom_core::pack::has_continuous_portals(project) {
+        return Err(
+            "Continuous portals need a single player: remove the pair before enabling multiplayer"
+                .into(),
+        );
+    }
     if project.multiplayer == settings {
         return Ok(());
     }
@@ -1404,6 +1418,9 @@ pub(crate) fn set_mode(
     if s.project().is_none_or(|project| project.world.mode == mode) {
         return Ok(());
     }
+    if mode == Mode::TwoD {
+        portals::guard_2d(&s, None)?;
+    }
     push_undo(&mut s);
     {
         let Some(project) = s.project_mut() else {
@@ -1675,6 +1692,14 @@ pub(crate) fn set_scene_component(
             None => project.active_scene.clone(),
         }
     };
+    if matches!(component, SceneComponent::Dimension { mode: Mode::TwoD }) {
+        portals::guard_2d(&s, Some(&target))?;
+    }
+    if let SceneComponent::Physics { fixed_rate, .. } = &component
+        && let Some(scene) = s.project().and_then(|p| p.scene(&target))
+    {
+        cloth::guard_rate(scene, *fixed_rate)?;
+    }
     if let SceneComponent::Soundscape { soundscape } = &mut component
         && let Some(scene) = s.project().and_then(|p| p.scene(&target))
     {
@@ -1745,6 +1770,14 @@ pub(crate) fn remove_scene_component(
             None => project.active_scene.clone(),
         }
     };
+    if name == "Dimension" {
+        portals::guard_2d(&s, Some(&target))?;
+    }
+    if name == "Physics"
+        && let Some(scene) = s.project().and_then(|p| p.scene(&target))
+    {
+        cloth::guard_rate(scene, blockloom_core::scene::DEFAULT_FIXED_RATE)?;
+    }
     let _old_mode = s.project().map(|p| p.world.mode);
     let _is_active = s.project().is_some_and(|p| p.active_scene == target);
     push_undo(&mut s);
@@ -2556,6 +2589,11 @@ pub(crate) fn select_actor(
     actor_id: String,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    if s.selected_actor.as_ref() != Some(&actor_id)
+        && let Some(open) = &mut s.open
+    {
+        open.tracker.portal_revision = portals::new_revision();
+    }
     s.selected_actor = Some(actor_id);
     s.end_session();
     send_selection(&mut s);
@@ -2574,6 +2612,18 @@ pub(crate) fn place_from_view(
     volume: Option<blockloom_protocol::VolumeBounds>,
 ) {
     if s.running || s.project().and_then(|p| p.actor(actor_id)).is_none() {
+        return;
+    }
+    if let Err(error) = portals::guard_endpoint(s, actor_id)
+        .and_then(|_| cloth::guard_pose(s, actor_id, Some(placement)))
+    {
+        s.push_log(LogLine::with_kind(
+            "error".into(),
+            "Placement".into(),
+            error,
+        ));
+        runtime_stale(s);
+        sync_runtime(s);
         return;
     }
     push_undo(s);
@@ -2636,8 +2686,8 @@ pub(crate) fn duplicate_actor(
     actor_id: String,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
-    push_undo(&mut s);
-    let Some(project) = s.project_mut() else {
+    portals::guard_endpoint(&s, &actor_id)?;
+    let Some(project) = s.project() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
     let mut copy = project
@@ -2660,7 +2710,9 @@ pub(crate) fn duplicate_actor(
     // A copy's colliders and body are its own, not shared with the original.
     copy.refresh_physics_ids();
     copy.refresh_zone_ids();
-    let id = project.add_actor(copy);
+    cloth::guard_duplicate(&s, &copy)?;
+    push_undo(&mut s);
+    let id = s.project_mut().unwrap().add_actor(copy);
     s.selected_actor = Some(id.clone());
     auto_save(&mut s);
     sync_runtime(&mut s);
@@ -2674,6 +2726,8 @@ pub(crate) fn remove_actor(
     actor_id: String,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    portals::guard_endpoint(&s, &actor_id)?;
+    cloth::guard_delete(&s, &actor_id)?;
     push_undo(&mut s);
     if let Some(project) = s.project_mut() {
         project.remove_actor(&actor_id);
@@ -2699,6 +2753,10 @@ pub(crate) fn move_actor(
     before: String,
 ) -> Result<bool, String> {
     let mut s = lock(state)?;
+    if !parent.is_empty() {
+        portals::guard_endpoint(&s, &actor_id)?;
+        cloth::guard_pose(&s, &actor_id, None)?;
+    }
     push_undo(&mut s);
     let moved = match s.project_mut() {
         Some(project) => project.move_actor(&actor_id, &parent, &before)?,
@@ -2757,6 +2815,8 @@ pub(crate) fn set_actor_placement(
     placement: Placement,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    portals::guard_endpoint(&s, &actor_id)?;
+    cloth::guard_pose(&s, &actor_id, Some(placement))?;
     push_undo_for(
         &mut s,
         Some(EditSession::Comment {
@@ -2779,6 +2839,14 @@ pub(crate) fn set_actor_physics(
     physics: Physics,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    portals::guard_endpoint(&s, &actor_id)?;
+    cloth::check_component(
+        &s,
+        &actor_id,
+        "Body",
+        &ActorComponent::Body { physics },
+        None,
+    )?;
     push_undo(&mut s);
     if let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) {
         actor.components.set_physics(physics);
@@ -2823,6 +2891,8 @@ pub(crate) fn add_actor_component(
     }
     let mut s = lock(state)?;
     check_parent(s.project(), &actor_id, &component)?;
+    cloth::check_component(&s, &actor_id, component.name(), &component, None)?;
+    portals::check_component(&s, &actor_id, component.name(), &component, None)?;
     push_undo(&mut s);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
@@ -3016,6 +3086,7 @@ pub(crate) fn set_actor_component(
     name: String,
     mut component: ActorComponent,
     separate_undo: bool,
+    portal_revision: Option<String>,
 ) -> Result<(), String> {
     physics::refuse_generic(&component)?;
     check_player_camera(&component)?;
@@ -3065,7 +3136,9 @@ pub(crate) fn set_actor_component(
         vr_worn.normalize();
     }
     // Inspector actions commit complete edits. Typing into a live field still coalesces.
-    let session = if separate_undo {
+    cloth::check_component(&s, &actor_id, &name, &component, portal_revision.as_deref())?;
+    portals::check_component(&s, &actor_id, &name, &component, portal_revision.as_deref())?;
+    let session = if separate_undo || portal_revision.is_some() {
         None
     } else {
         component_edit_session(s.project(), &actor_id, &name, &component)
@@ -3194,8 +3267,13 @@ pub(crate) fn remove_actor_component(
     app: &AppHandle,
     actor_id: String,
     name: String,
+    portal_revision: Option<String>,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    cloth::check_remove(&s, &actor_id, &name, portal_revision.as_deref())?;
+    if matches!(name.as_str(), "Room" | "Place" | "Parent" | "Body") {
+        portals::guard_endpoint(&s, &actor_id)?;
+    }
     push_undo(&mut s);
     if let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) {
         actor.components.remove(&name);
@@ -3285,6 +3363,7 @@ pub(crate) fn run_project(
     if headset && !project.world.mode.is_3d() {
         return Err("VR plays 3D scenes: switch the project to 3D, or press Play".to_string());
     }
+    blockloom_core::pack::validate_continuous_portal_target(&project, !headset)?;
     // Missing plugin data is a report, not a game that quietly does less.
     plugins::preflight_run(&s)?;
     let checked_player =
@@ -3359,6 +3438,9 @@ pub(crate) fn run_project(
     s.log.clear();
     s.running = true;
     s.paused = false;
+    if let Some(open) = &mut s.open {
+        open.tracker.portal_revision = portals::new_revision();
+    }
     emit(app, &mut s);
     Ok(())
 }
@@ -7674,6 +7756,17 @@ pub(crate) fn redo(state: &SharedState, app: &AppHandle) -> Result<(), String> {
 
 fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), String> {
     let mut s = lock(state)?;
+    let playing = s.running || s.paused;
+    if playing
+        && s.open
+            .as_ref()
+            .and_then(|open| open.tracker.history.next_change(back))
+            .is_some_and(portals::touches_native_physics)
+    {
+        return Err(
+            "Playback is active: stop the game before undoing a portal or curtain change".into(),
+        );
+    }
     let revision = layout::history_step(&s, back)?;
     let Some(open) = s.open.as_mut() else {
         return Ok(());

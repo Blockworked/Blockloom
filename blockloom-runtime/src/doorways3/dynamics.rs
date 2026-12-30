@@ -13,7 +13,7 @@ use bevy_rapier3d::rapier::parry::bounding_volume::Aabb;
 use bevy_rapier3d::rapier::{
     dynamics::{
         CoefficientCombineRule, GenericJoint, ImpulseJointHandle, ImpulseJointSet, JointAxesMask,
-        MappedContact, RigidBody, RigidBodyHandle, RigidBodySet, RigidBodyType,
+        MappedContact, MappedMotion, RigidBody, RigidBodyHandle, RigidBodySet, RigidBodyType,
     },
     parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher},
 };
@@ -271,6 +271,8 @@ impl Scratch {
 }
 
 struct ContactPair {
+    continuous: bool,
+    motion: Option<MappedMotion>,
     bodies: [ImpactBody; 2],
     door: Doorway3,
     pose_a: Pose,
@@ -298,6 +300,7 @@ impl ContactPair {
             max_correction: self.cap,
             impact_time: self.impact_time,
             points: default(),
+            gaps: self.continuous.then_some([0.; 4]),
             len: 0,
         };
         let points = &mut poly.points;
@@ -333,7 +336,9 @@ impl ContactPair {
         }
         for &p in points.iter().take(contact.points.len()) {
             let at = p.truncate();
-            let v = rb.velocity(at) - ra.velocity(at);
+            let witness = at + normal * (0.5 * p.w);
+            let drift = self.motion.map_or(Vec3::ZERO, |m| m.velocity_at(witness));
+            let v = rb.velocity(at) - ra.velocity(at) + drift;
             let speed = v.dot(normal);
             if contact.len == 0 {
                 hit.normal = normal.to_array();
@@ -347,6 +352,9 @@ impl ContactPair {
                 separation: p.w,
             });
             let offset = normal * (p.w * 0.5);
+            if let Some(gaps) = &mut contact.gaps {
+                gaps[contact.len as usize] = p.w;
+            }
             contact.points[contact.len as usize] = (
                 ra.pose.inverse_transform_point(at - offset),
                 rb.pose.inverse_transform_point(at + offset),
@@ -356,6 +364,7 @@ impl ContactPair {
         }
         let mut data = GenericJoint::new(JointAxesMask::empty());
         data.second_to_first = Some(as_pose(inverse));
+        data.second_to_first_motion = self.motion;
         data.mapped_contact = Some(contact);
         Some(data)
     }
@@ -407,8 +416,14 @@ pub fn solve(
         }
         return;
     }
-    let dt = time.delta_secs();
+    // The event clock advances to the witness before a continuous row can act.
+    let dt = if doors.pair().is_some() {
+        0.
+    } else {
+        time.delta_secs()
+    };
     let mut tested = 0;
+    let mut driven = Vec::new();
     let bodies = &world.rigidbody_set.bodies;
     let joints = &mut world.joints.impulse_joints;
     let shapes = &world.colliders;
@@ -418,6 +433,14 @@ pub fn solve(
         }
         let map = link.door.map(Side::A);
         let to_a = link.door.map(Side::B);
+        let motion = link.motion.map(|spec| {
+            let frame = link.rest.sample(Some(spec), doors.elapsed).drift(Side::B);
+            MappedMotion {
+                linear: frame.linear.to_array().into(),
+                angular: frame.angular.to_array().into(),
+                origin: frame.origin.to_array().into(),
+            }
+        });
         // Read velocity after SyncBackend has applied impulses and attached child colliders.
         for side in [Side::A, Side::B] {
             let k = side as usize;
@@ -475,7 +498,11 @@ pub fn solve(
             let pose_a = pose(ca);
             let source_b = pose(cb);
             let pose_b = Pose::from_parts(
-                map_point(to_a, source_b.translation),
+                if link.continuous {
+                    link.contact_point(Side::B, source_b.translation)
+                } else {
+                    map_point(to_a, source_b.translation)
+                },
                 (as_pose(to_a).rotation * source_b.rotation).normalize(),
             );
             if sensor {
@@ -506,7 +533,11 @@ pub fn solve(
             // A swept manifold is already at impact. Do not predict its travel twice.
             let prediction_dt = if impact == 0. { dt } else { 0. };
             let relative = rotate(to_a, rb.linvel()) - ra.linvel();
-            let prediction = skin + SLOP + relative.length() * prediction_dt;
+            let prediction = if link.continuous {
+                skin + timeline::CONTACT_TOLERANCE
+            } else {
+                skin + SLOP + relative.length() * prediction_dt
+            };
             let manifolds = scratch.manifold(
                 tested,
                 ca.shared_shape(),
@@ -552,27 +583,37 @@ pub fn solve(
                 ..default()
             };
             let contact = ContactPair {
+                continuous: link.continuous,
+                motion,
                 bodies: [first.at(pose_a), second.at(pose_b)],
                 door: link.door,
                 pose_a,
                 skin,
                 impact_time: impact,
                 prediction_dt,
-                bounce,
+                bounce: if link.continuous { 0. } else { bounce },
                 friction,
                 cap,
             };
             for (index, manifold) in manifolds.iter().enumerate() {
                 if let Some(mut data) = contact.constraint(manifold, &mut hit, &mut polygon) {
+                    data.event_time_contact = link.continuous;
                     data.user_data = a.entity.to_bits() as u128;
                     doors.contacts.attach(joints, (pair, index), [ha, hb], data);
                 }
             }
             if !hit.points.is_empty() {
+                if motion.is_some() && (ra.is_sleeping() || rb.is_sleeping()) {
+                    driven.push([ha, hb]);
+                }
                 doors.contacts.current.insert(pair, hit);
             }
         }
     }
     scratch.geometry.truncate(tested);
     doors.contacts.retire(joints);
+    // A new drive twist can start a reaction without either sleeping owner moving first.
+    for h in driven.into_iter().flatten() {
+        world.rigidbody_set.bodies[h].wake_up(true);
+    }
 }

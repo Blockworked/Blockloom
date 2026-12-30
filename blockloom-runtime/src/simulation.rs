@@ -7,6 +7,7 @@
 //! system now sits in a `SimStep`, the steps are chained in the old order, and
 //! presentation systems order themselves against the steps they used to sit
 //! between (`add_presentation` in lib.rs), so the order is unchanged.
+mod dimensions;
 use crate::engine::InsertEngine;
 
 use crate::engine::{Dimension, Engine, PendingEffects};
@@ -115,10 +116,8 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         )
         .in_fixed_schedule(),
     );
-    app.add_plugins(
-        bevy_rapier3d::prelude::RapierPhysicsPlugin::<physics_install::d3::Hooks3>::default()
-            .in_fixed_schedule(),
-    );
+    crate::doorways3::install(app);
+    dimensions::install(app);
     app.configure_sets(
         FixedUpdate,
         (
@@ -234,6 +233,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 crate::pilot::apply_ops.run_if(is_authority),
                 motor::latch_tick_input.run_if(is_authority),
                 world::walk_controllers.run_if(is_authority),
+                crate::doorways3::before_motor
+                    .run_if(crate::is_3d)
+                    .run_if(is_authority),
                 motor::drive_motors.run_if(is_authority),
                 controller::apply_motion.run_if(is_authority),
                 world::apply_common,
@@ -293,6 +295,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             crate::doorways3::cross
                 .run_if(crate::is_3d)
                 .run_if(is_authority),
+            motor::cross_portals
+                .run_if(crate::is_3d)
+                .run_if(is_authority),
             crate::doorways::cross
                 .run_if(crate::is_2d)
                 .run_if(is_authority),
@@ -315,7 +320,11 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     )
     .add_systems(
         FixedUpdate,
-        (crate::doorways3::sync, constraints::d3::map_joints)
+        (
+            crate::doorways3::sync,
+            constraints::d3::map_joints,
+            crate::cloth::bind,
+        )
             .chain()
             .after(world::SimulationSet)
             .before(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
@@ -334,6 +343,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     .add_systems(
         FixedUpdate,
         crate::doorways3::solve
+            .run_if(not(crate::doorways3::scheduled))
             .after(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
             .before(bevy_rapier3d::prelude::PhysicsSet::StepSimulation)
             .run_if(crate::is_3d)
@@ -371,6 +381,10 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         FixedUpdate,
         (
             constraints::d2::drive.run_if(crate::is_2d),
+            constraints::d3::accept_routes
+                .before(constraints::d3::drive)
+                .run_if(crate::is_3d)
+                .run_if(is_authority),
             constraints::d3::drive.run_if(crate::is_3d),
         )
             .after(bevy_rapier2d::prelude::PhysicsSet::Writeback)
@@ -485,9 +499,12 @@ pub(crate) fn headless_server(
 
 #[cfg(test)]
 mod tests {
+    mod cloth_backend;
+    mod dimensions;
     mod doorways;
     mod doorways3;
     mod grab;
+    mod ordinary_curtain;
     mod reactive_lifecycle;
     mod vr_player;
     mod vr_starter;

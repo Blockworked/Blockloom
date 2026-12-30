@@ -95,10 +95,11 @@ with the collision hooks), motors, controllers, constraints and the whole
 fixed-step simulation chain, plus `FixedPostUpdate`'s parenting, pose recording
 and contact tracking. In both dimensions the authority resolves live doorway
 links and joint frames before Rapier sync. It prepares dynamic contacts across
-openings after sync, then moves bodies across after writeback. Followers
-reset the previous pose on a room jump before interpolation. The drawing
-world resolves 3D room links from interpolated transforms before driving
-the camera. Both [doorway views](rendering.md#doorway-views) and split
+openings after sync. Legacy openings move bodies after writeback and
+followers reset the previous pose on a room jump before interpolation.
+[Continuous pairs](#continuous-doorway-steps) move bodies during the step.
+The drawing world resolves 3D room links from interpolated transforms
+before driving the camera. Both [doorway views](rendering.md#doorway-views) and split
 meshes use those links, including when the server runs on a web worker.
 See [doorway physics](physics.md#doorways-between-turned-rooms-study-027).
 The physics debug renderer stays with presentation. Each fixed-step simulation
@@ -608,6 +609,43 @@ prefab actions at tick N+1 through `EncounterEvaluator` and
 `ShadowRehearsalHost` and never mutates live doors, lights, cues, or claims.
 In integrated server mode, `ServerTick` mirrors encounter traces and Workbench
 status to the drawing world for editor `Status` reports (protocol 42).
+
+### Continuous doorway steps
+
+For a continuous 3D pair or a scene with a curtain, the authority runs
+Rapier on bounded parts of the fixed step. The VM, plugin stages, input
+latch, force commands, ECS writeback and fixed pose recorder still run
+once. The integrated server
+sends the starting pose, the poses immediately before and after each
+crossing, the event fraction and frame map with the settled actor poses.
+A crossing actor also carries the accepted intermediate step poses, so
+a controller can turn or stop during the same tick.
+
+Each curtain contributes a single material lattice to that Rapier world.
+The same retry restores rigid bodies, particles, joints, colliders and
+pending contact messages together. The integrated client draws the
+authoritative particle samples. It never advances a second cloth instance.
+See [authored fabric](physics.md#authored-fabric-studies-451-and-455).
+
+For one consecutive tick the drawing world interpolates between neighbouring
+samples in the same room. The target room owns the sample at the event
+fraction. Skipped ticks, coalesced batches and paused steps snap to the
+settled pose. Each accepted turn reaches the camera once, in order, even
+if a later interval is rejected or several ticks finish between redraws.
+
+For a stationary pair, crossing actors with interpolation disabled or
+extrapolation selected snap to the settled pose. For a moving pair, the
+server also sends the accepted simulation times at both ends of every
+step. All poses share one interpolation fraction with the openings, and
+the local player preview stays off. On a fixed tick without a reply, or
+if the new interval does not start at the previous end, the drawing world
+holds the latest accepted endpoint until it has a consecutive interval.
+
+Prediction discards the seat's old movement baseline on a crossing. The
+server turns its cached view with the body. Until the client has seen
+that tick, later inputs still deliver their buttons and events but cannot
+overwrite the turned camera angles. The drawing world never replays a
+contact. See [continuous 3D portals](physics.md#continuous-3d-portals-study-455).
 
 ## Visual simulations
 

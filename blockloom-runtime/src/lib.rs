@@ -43,6 +43,7 @@ mod camera2d;
 mod capture;
 mod catchup;
 mod cinematic;
+mod cloth;
 mod cloud_layers;
 mod clouds;
 mod constraints;
@@ -456,7 +457,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     if profile::passes_wanted() {
         app.add_plugins((RenderDiagnosticsPlugin, MeshAllocatorDiagnosticPlugin));
     }
-    if let Some(profiler) = profile::Profiler::from_env() {
+    if let Some(mut profiler) = profile::Profiler::from_env() {
+        profile::uploads::install(app, &mut profiler);
         app.insert_resource(profiler)
             .init_resource::<visual_simulation::Trace>()
             .add_systems(
@@ -706,7 +708,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         terrain::register(app);
         app.add_systems(
             PostUpdate,
-            doorways3::draw
+            (doorways3::draw, cloth::render::draw)
                 .after(culling::select_lod)
                 .before(batching::batch_meshes),
         );

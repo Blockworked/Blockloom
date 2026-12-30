@@ -1,0 +1,72 @@
+--- a/src/dynamics/rigid_body_set.rs
++++ b/src/dynamics/rigid_body_set.rs
+@@ -76,9 +76,16 @@
+     pub(crate) modified_bodies: ModifiedRigidBodies,
+     #[cfg_attr(feature = "serde-serialize", serde(skip))]
+     pub(crate) default_fixed: RigidBody,
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) exact_angular_integration: bool,
+ }
+ 
+ impl RigidBodySet {
++    /// Follow the same constant-twist arc as a nonlinear cast. Returns the previous setting.
++    pub fn set_exact_angular_integration(&mut self, enabled: bool) -> bool {
++        core::mem::replace(&mut self.exact_angular_integration, enabled)
++    }
++
+     /// Creates a new empty collection of rigid bodies.
+     ///
+     /// Call this once when setting up your physics world. The collection will
+@@ -88,6 +95,7 @@
+             bodies: Arena::new(),
+             modified_bodies: ModifiedObjects::default(),
+             default_fixed: RigidBodyBuilder::fixed().build(),
++            exact_angular_integration: false,
+         }
+     }
+ 
+@@ -107,6 +115,7 @@
+             bodies: Arena::with_capacity(capacity),
+             modified_bodies: ModifiedRigidBodies::with_capacity(capacity),
+             default_fixed: RigidBodyBuilder::fixed().build(),
++            exact_angular_integration: false,
+         }
+     }
+ 
+--- a/src/dynamics/solver/staged_island_solver/init.rs
++++ b/src/dynamics/solver/staged_island_solver/init.rs
+@@ -648,6 +648,7 @@
+             island_bodies,
+             has_multibodies: !self.velocity_solver.multibody_roots.is_empty(),
+             base_params,
++            exact_angular_integration: bodies.exact_angular_integration,
+             store,
+             joints: impulse_joints.as_mut_ptr(),
+             num_joints: impulse_joints.len(),
+--- a/src/dynamics/solver/staged_island_solver/mod.rs
++++ b/src/dynamics/solver/staged_island_solver/mod.rs
+@@ -186,6 +186,7 @@
+     /// Never written back.
+     has_multibodies: bool,
+     base_params: &'a IntegrationParameters,
++    exact_angular_integration: bool,
+     /// Raw manifold resolution: constraint generation reads manifolds through
+     /// it, the impulse-writeback stage writes them back through it.
+     store: &'a ManifoldStore<'a>,
+--- a/src/dynamics/solver/staged_island_solver/worker.rs
++++ b/src/dynamics/solver/staged_island_solver/worker.rs
+@@ -681,6 +681,14 @@
+ 
+                         let vels = vs.solver_bodies.vels[i];
+                         let pose = &mut vs.solver_bodies.poses[i];
++                        #[cfg(feature = "dim3")]
++                        if ctx.exact_angular_integration {
++                            // Solver poses are centred at the COM, just like swept motions.
++                            let turn = crate::math::Rotation::from_scaled_axis(vels.angular * params.dt);
++                            pose.rotation = (turn * pose.rotation).normalize();
++                            pose.translation += vels.linear * params.dt;
++                            continue;
++                        }
+                         let new_vels = RigidBodyVelocity {
+                             linvel: vels.linear,
+                             angvel: vels.angular,

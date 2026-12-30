@@ -73,14 +73,29 @@ app's `Contents/Resources` on macOS. That `game/` is handed to the runtime as
 the project folder, which is why assets and native libraries keep the spelling
 they have inside a project.
 
-The pack is written at the oldest version that can run it: 1 for a plain
-game, 2 with plugins, 3 with an enabled game system, and 4 when opt-in
-in-game Workbench mode is enabled or any scene authors an `EncounterZone`,
-so an older player refuses a game whose rules it would skip. `GamePack::from_json`
-validates the pack version header before deserializing the full document, and
-a player built without the `workbench` Cargo feature refuses any pack that
+The pack uses the oldest version that can run it. A plain game uses 1,
+plugins need 2, enabled game systems need 3, and in-game Workbench or an
+`EncounterZone` needs 4. Native multiplayer packs use 5 and carry a content
+hash. Living worlds require 6. A continuous portal in any scene requires 7.
+Authored curtains require 8, including in games with portals. Older players
+refuse these packs before they can ignore physics components.
+
+`GamePack::from_json` checks the version header before reading the project.
+For versions 7 and 8 it checks both rooms, the opening and the rotation
+and motion settings before normalizing the document. Version 8 also
+checks the grid, material, attachment targets and scale. A pack carries
+the rest recipe. Particle positions, velocities, collision meshes and
+Rapier handles are local to the running game. Each 3D scene can have one
+two-way link, authored on one room. Play and Build check all scenes,
+including those reached by a scene switch. Continuous portals and curtains require
+single-player desktop play with VR off. Build checks the target before
+replacing a previous export. The editable Loom copy and the LAN guest
+preview also reject these projects. Headless playmode tests check the
+same room and link settings before the first tick.
+
+A player built without the `workbench` Cargo feature refuses any pack that
 requires Workbench support. Desktop builds can ship Workbench enabled or sealed
-(`seal_workbench`); web and Android exports require Workbench to be sealed.
+(`seal_workbench`). Web and Android exports require Workbench to be sealed.
 Desktop, web and Android builds include enabled game systems.
 
 Project Settings holds one image asset for build branding. Packaging converts

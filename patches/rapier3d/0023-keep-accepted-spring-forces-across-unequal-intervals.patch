@@ -1,0 +1,110 @@
+--- a/src/dynamics/soft_body/soft_body_builder/soft_body_build.rs
++++ b/src/dynamics/soft_body/soft_body_builder/soft_body_build.rs
+@@ -154,6 +154,7 @@
+                 softness: None,
+                 tear_resistance: 1.0,
+                 impulse: 0.0,
++                preload_force: 0.0,
+                 plastic_strain: 0.0,
+                 color: 0,
+                 torn: false,
+--- a/src/dynamics/soft_body/soft_body_elements.rs
++++ b/src/dynamics/soft_body/soft_body_elements.rs
+@@ -167,6 +167,9 @@
+     pub tear_resistance: Real,
+     /// Accumulated impulse of the last step (warm-start state).
+     pub(crate) impulse: Real,
++    /// Force estimate for the next warm start. The measured impulse stays separate.
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) preload_force: Real,
+     /// Accumulated plastic strain: `rest_length = initial rest length * (1 + plastic_strain)`
+     /// (see [`Self::plastic_strain`]).
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+--- a/src/dynamics/soft_body/tearing/tearing_crack.rs
++++ b/src/dynamics/soft_body/tearing/tearing_crack.rs
+@@ -230,6 +230,7 @@
+         for e in &mut self.edges {
+             if e.vertices.contains(&other) && e.vertices.iter().any(|w| opened.contains(w)) {
+                 e.impulse = 0.0;
++                e.preload_force = 0.0;
+                 e.stress = 0.0;
+             }
+         }
+--- a/src/dynamics/soft_body/tearing/tearing_cut.rs
++++ b/src/dynamics/soft_body/tearing/tearing_cut.rs
+@@ -227,6 +227,7 @@
+                 for e in &mut self.edges {
+                     if e.vertices.iter().any(|w| copies.contains(w)) {
+                         e.impulse = 0.0;
++                        e.preload_force = 0.0;
+                         e.stress = 0.0;
+                     }
+                 }
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_writeback.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_writeback.rs
+@@ -38,6 +38,24 @@
+                         };
+                         let edge = &mut sb.edges[constraint.element as usize];
+                         edge.impulse = impulse;
++                        if awake.preload_elements {
++                            use crate::dynamics::SoftBodyEdgeKind;
++                            let h = awake.substep_dt;
++                            let spring = edge.softness.unwrap_or(match edge.kind {
++                                SoftBodyEdgeKind::Structural => material.edge_softness,
++                                SoftBodyEdgeKind::Bend => material.bend_softness,
++                            });
++                            // A short event can sample a transient damping force.
++                            // Limit its weight to the spring's phase advance.
++                            let omega = spring.angular_frequency();
++                            if h * omega < 1.0 {
++                                edge.preload_force += omega * (impulse - h * edge.preload_force);
++                            } else {
++                                edge.preload_force = impulse * crate::utils::inv(h);
++                            }
++                        } else {
++                            edge.preload_force = 0.0;
++                        }
+                         // Length as seen at the last substep's update.
+                         let len = (constraint.pos[1] - constraint.pos[0]).length();
+                         if edge.plastic_flow(len, &material, dt) {
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraints_set.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraints_set.rs
+@@ -26,6 +26,7 @@
+     /// Length of the group's substeps (the edge impulses are per substep: this turns them into
+     /// forces for the tear criterion).
+     pub substep_dt: Real,
++    pub preload_elements: bool,
+     /// No particle is a solver DOF this step (every one pinned, or the free ones asleep): the
+     /// body only lends its surface to the contact constraints holding the awake bodies touching it.
+     pub frozen: bool,
+--- a/src/dynamics/solver/soft_constraint/soft_element_constraint_assembly.rs
++++ b/src/dynamics/solver/soft_constraint/soft_element_constraint_assembly.rs
+@@ -439,6 +439,7 @@
+             let frozen = !sb.particles.iter().any(|p| p.inv_mass > 0.0);
+             selected.push((handle, group_of_slot(slot) as u16, frozen));
+         }
++        let preload_elements = soft_bodies.preload_elements;
+         for (handle, group, frozen) in selected {
+             let Some(sb) = soft_bodies.get_mut(handle) else {
+                 continue;
+@@ -491,6 +492,7 @@
+                 handle,
+                 group,
+                 substep_dt: step_dt,
++                preload_elements,
+                 frozen,
+                 slot_start: 0,
+                 num_particles: sb.particles.len(),
+@@ -681,7 +683,11 @@
+                 e.rest_length,
+                 erp,
+                 cfm,
+-                e.impulse,
++                if awake.preload_elements {
++                    e.preload_force * dt
++                } else {
++                    e.impulse
++                },
+             );
+             if e.tension_only {
+                 constraint.impulse_bounds = [0.0, Real::MAX];

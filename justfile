@@ -381,6 +381,42 @@ corpus *args:
     cargo build -p blockloom-app --bin blockloom-shell -p blockloom-runtime --bin blockloom-runtime
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/corpus.py {{args}}
 
+# Create editable portal scenes in a new directory and play the matching native packs.
+portal-lab out: (_portal-lab (absolute_path(out)))
+
+_portal-lab $BLOCKLOOM_PORTAL_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example portal_lab
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib portal_lab -- --ignored --test-threads=1
+    just prune-target
+
+# Make an editable curtain project and verify the packed game in the fixed schedule.
+cloth-lab out: (_cloth-lab (absolute_path(out)))
+
+_cloth-lab $BLOCKLOOM_CLOTH_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example cloth_lab
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib canvas_test_plays -- --ignored --test-threads=1
+    just prune-target
+
+# Compare the playable straddled curtain to its doorless reference.
+ribbon-lab out: (_ribbon-lab (absolute_path(out)))
+
+_ribbon-lab $BLOCKLOOM_RIBBON_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example ribbon_lab
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib feed_press_and_return -- --ignored --test-threads=1
+    just prune-target
+
+# Load and unload the same sheet while the outlet translates and turns.
+ribbon-shuttle out: (_ribbon-shuttle (absolute_path(out)))
+
+_ribbon-shuttle $BLOCKLOOM_SHUTTLE_FIXTURES: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example ribbon_lab -- "$BLOCKLOOM_SHUTTLE_FIXTURES" --moving
+    cargo build --locked -p blockloom-runtime --bin blockloom-runtime
+    cargo test --locked -p blockloom-runtime --lib ribbon_shuttle_keeps -- --ignored --test-threads=1
+    just prune-target
+
 # Frame times of the templates on this machine's GPU, release build.
 perf *args: build
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/perf.py {{args}}

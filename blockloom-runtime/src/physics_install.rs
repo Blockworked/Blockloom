@@ -139,6 +139,11 @@ pub fn install_with(
             askers.entry(body.clone()).or_insert(collider.filter);
         }
     }
+    for actor in &project.actors {
+        if let Some(surface) = actor.components.deformable_surface() {
+            askers.insert(actor.id.clone(), surface.filter());
+        }
+    }
     for controller in &plan.controllers {
         askers
             .entry(controller.actor.clone())
@@ -554,6 +559,13 @@ pub mod d3 {
             &self,
             context: rp::PairFilterContextView,
         ) -> Option<rp::SolverFlags> {
+            if self.doors.as_deref().is_some_and(|doors| {
+                !doors
+                    .admission
+                    .allows(context.raw.collider1, context.raw.collider2)
+            }) {
+                return None;
+            }
             if let Some(held) = &self.held
                 && let (Some(a), Some(b)) = (context.rigid_body1(), context.rigid_body2())
                 && let (Ok(a), Ok(b)) = (self.actors.get(a), self.actors.get(b))
@@ -612,8 +624,18 @@ pub mod d3 {
         }
 
         fn modify_solver_contacts(&self, mut context: rp::ContactModificationContextView) {
+            let segment = self.doors.as_ref().and_then(|doors| doors.segment_dt);
             if let Some(doors) = &self.doors {
                 doors.clip(&mut context, &self.proxies);
+            }
+            if segment.is_some()
+                && self
+                    .doors
+                    .as_deref()
+                    .is_some_and(|d| d.has_continuous_pair())
+            {
+                // A local impact can activate a mapped row in this same solve.
+                context.set_restitution(0.);
             }
             let planned = |body: Option<Entity>| body.and_then(|b| self.planned.get(b).ok());
             if let Some(cap) = depenetration_cap(
@@ -622,7 +644,7 @@ pub mod d3 {
             ) && cap.is_finite()
                 && let Some(contacts) = context.solver_contacts_mut()
             {
-                let deepest = -cap * self.time.delta_secs();
+                let deepest = -cap * segment.unwrap_or_else(|| self.time.delta_secs());
                 for contact in contacts.iter_mut() {
                     contact.dist = contact.dist.max(deepest);
                 }
@@ -643,8 +665,17 @@ pub mod d3 {
             else {
                 return;
             };
-            let relative = self.velocity_at(context.rigid_body2(), point)
-                - self.velocity_at(context.rigid_body1(), point);
+            let relative = if segment.is_some() {
+                // Writeback happens once, so the ECS still has the tick's initial twist.
+                let raw = &context.raw;
+                let at = |h: bevy_rapier3d::rapier::dynamics::RigidBodyHandle| {
+                    raw.bodies[h].velocity_at_point(point)
+                };
+                raw.rigid_body2.map_or(Vec3::ZERO, at) - raw.rigid_body1.map_or(Vec3::ZERO, at)
+            } else {
+                self.velocity_at(context.rigid_body2(), point)
+                    - self.velocity_at(context.rigid_body1(), point)
+            };
             let sliding = (relative - normal * relative.dot(normal)).length();
             let (stuck, slip, _) = blockloom_core::physics::PhysicsMaterial::contact(&a.0, &b.0);
             context.set_friction(if sliding < STICK_SPEED { stuck } else { slip });

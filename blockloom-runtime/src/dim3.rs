@@ -152,6 +152,9 @@ fn scale_primitive_uv(mesh: &mut Mesh, visual: &Visual, density: f32) {
 /// marked for [`realize_looks`] to draw. Nothing if its visual belongs to the
 /// other dimension or a tilemap is empty.
 pub fn spawn_actor(commands: &mut Commands, actor: &Actor) -> Option<Entity> {
+    if let Some(entity) = crate::cloth::spawn(commands, actor) {
+        return Some(entity);
+    }
     if !has_look(actor) {
         return None;
     }
@@ -203,6 +206,9 @@ pub fn realize_looks(
     for (id, look) in &pending {
         commands.entity(id).remove::<crate::world::PendingLook>();
         let actor = &look.actor;
+        if actor.components.deformable_surface().is_some() {
+            continue;
+        }
         let Some(visual) = actor.visual().cloned() else {
             continue;
         };
@@ -948,6 +954,8 @@ pub fn apply_effects(
 /// tracker, which makes the tick's events for the next one to hear.
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
+    charts: Query<&crate::cloth::Chart>,
+    sheets: Query<(), With<crate::cloth::Surface>>,
     doors: Option<Res<crate::doorways3::Doorways3>>,
     proxies: Query<&crate::doorways::DoorProxy>,
     mut messages: MessageReader<rp::CollisionEvent>,
@@ -969,6 +977,7 @@ pub fn track_contacts(
             .get(entity)
             .ok()
             .map(|p| p.source)
+            .or_else(|| charts.get(entity).ok().map(|chart| chart.root))
             .or_else(|| doors.as_ref()?.retired.get(&entity).copied())
             .unwrap_or(entity)
     };
@@ -984,46 +993,27 @@ pub fn track_contacts(
             owner,
             actor: actors.get(owner).ok().map(|id| id.0.as_str()),
             planned: planned_collider,
-            moving: bodies
-                .get(owner)
-                .is_ok_and(|(body, _)| !matches!(body, rp::RigidBody::Fixed)),
+            moving: sheets.contains(owner)
+                || bodies
+                    .get(owner)
+                    .is_ok_and(|(body, _)| !matches!(body, rp::RigidBody::Fixed)),
             disabled: disabled.contains(entity),
         })
     };
-    let mut seen: Vec<_> = messages
-        .read()
-        .map(|message| match message {
-            rp::CollisionEvent::Started(a, b, flags) => crate::contacts::Seen {
-                a: *a,
-                b: *b,
-                started: true,
-                sensor: flags
-                    .contains(bevy_rapier3d::rapier::geometry::CollisionEventFlags::SENSOR),
-                removed: false,
-            },
-            rp::CollisionEvent::Stopped(a, b, flags) => crate::contacts::Seen {
-                a: *a,
-                b: *b,
-                started: false,
-                sensor: flags
-                    .contains(bevy_rapier3d::rapier::geometry::CollisionEventFlags::SENSOR),
-                removed: flags
-                    .contains(bevy_rapier3d::rapier::geometry::CollisionEventFlags::REMOVED),
-            },
-        })
-        .collect();
-    crate::contacts::merge_handovers(
-        &mut seen,
-        source,
-        doors
-            .as_ref()
-            .map(|d| (&d.contacts.current, &d.contacts.previous)),
-        doors.as_ref().map(|d| (&d.triggers, &d.previous_triggers)),
-        |e| disabled.contains(e),
-    );
+    let seen = crate::doorways3::contact_reports(doors.as_deref(), &mut messages, source, |e| {
+        disabled.contains(e)
+    });
     let rapier = context.single().ok();
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
+        if let Some(hit) = pair
+            .collider1()
+            .zip(pair.collider2())
+            .and_then(|(a, b)| doors.as_ref()?.impact(None, a, b, source))
+        {
+            *out = hit;
+            return;
+        }
         // Keep both allocations while refreshing the pair in its current room.
         let mut points = std::mem::take(&mut out.points);
         let old_frame = out.other_frame_3d.take();
@@ -1052,37 +1042,55 @@ pub fn track_contacts(
         }
         out.relative_velocity = speed.to_array();
         if let Some(doors) = &doors {
-            let mapped = |proxy| {
-                let map = doors.source_frame(proxy);
-                let mut frame = old_frame.unwrap_or_else(|| Box::new(map));
+            if !doors.impulses.is_empty()
+                && let (Some(a), Some(b)) = (pair.collider1(), pair.collider2())
+                && let (a, b) = (source(a), source(b))
+                && let Some(&total) = doors.impulses.get(&(a.min(b), a.max(b)))
+            {
+                out.impulse = total;
+            }
+            let mut old_frame = old_frame;
+            let mut mapped = |entity| {
+                let map = proxies
+                    .get(entity)
+                    .ok()
+                    .map(|p| doors.source_frame(p))
+                    .or_else(|| doors.cloth_frame(charts.get(entity).ok()?, entity))?;
+                let mut frame = old_frame.take().unwrap_or_else(|| Box::new(map));
                 *frame = map;
                 Some(frame)
             };
-            if let Some(proxy) = pair.collider2().and_then(|e| proxies.get(e).ok()) {
-                out.other_frame_3d = mapped(proxy);
-            } else if let Some(proxy) = pair.collider1().and_then(|e| proxies.get(e).ok()) {
+            if let Some(frame) = pair.collider2().and_then(&mut mapped) {
+                out.other_frame_3d = Some(frame);
+            } else if let Some(frame) = pair.collider1().and_then(mapped) {
                 out.reverse();
-                out.other_frame_3d = mapped(proxy);
+                out.other_frame_3d = Some(frame);
                 out.reverse();
             }
         }
     };
-    let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
-        if let Some(hit) = doors.as_ref().and_then(|d| d.contacts.get(a, b)) {
-            return Some(hit);
-        }
-        let rapier = rapier.as_ref()?;
-        let pair = rapier
-            .simulation
-            .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
-        let swapped = pair.collider1() != Some(a);
-        let mut out = blockloom_core::physics::ContactPayload::default();
-        read(&pair, &mut out);
-        if swapped {
-            out.reverse();
-        }
-        Some(out)
-    };
+    let payload =
+        |event: &crate::contacts::Seen| -> Option<blockloom_core::physics::ContactPayload> {
+            let (a, b) = (event.a, event.b);
+            if let Some(hit) = doors
+                .as_ref()
+                .and_then(|d| d.impact(Some(event.interval), a, b, source))
+            {
+                return Some(hit);
+            }
+            let rapier = rapier.as_ref()?;
+            let pair =
+                rapier
+                    .simulation
+                    .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
+            let swapped = pair.collider1() != Some(a);
+            let mut out = blockloom_core::physics::ContactPayload::default();
+            read(&pair, &mut out);
+            if swapped {
+                out.reverse();
+            }
+            Some(out)
+        };
     let still = |body: Option<Entity>| {
         body.and_then(|entity| bodies.get(entity).ok())
             .is_none_or(|(body, sleeping)| {
@@ -1099,9 +1107,11 @@ pub fn track_contacts(
                 let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
                     continue;
                 };
-                let quiet = pair
-                    .manifolds()
-                    .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
+                let quiet = pair.raw.soft().is_none()
+                    && pair.raw.soft_contact_impulses().is_empty()
+                    && pair
+                        .manifolds()
+                        .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
                 each.pair(a, b, quiet, |out| read(&pair, out));
             }
         }
@@ -1117,9 +1127,10 @@ pub fn track_contacts(
             .as_ref()
             .and_then(|actor| engine.entities.get(actor))
             .is_some_and(|entity| {
-                bodies
-                    .get(*entity)
-                    .is_ok_and(|(_, sleeping)| !sleeping.is_some_and(|s| s.sleeping))
+                sheets.contains(*entity)
+                    || bodies
+                        .get(*entity)
+                        .is_ok_and(|(_, sleeping)| !sleeping.is_some_and(|s| s.sleeping))
             })
     };
     crate::contacts::track(&mut engine, &seen, who, payload, refresh, awake);

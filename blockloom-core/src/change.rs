@@ -8,6 +8,7 @@
 //! its own edit.
 
 use crate::blocks::InstructionKind;
+use crate::physics::DocumentGuard;
 use crate::project::{Actor, Project, Scene};
 use blockstitch_core::graph::Strand;
 use std::collections::{HashMap, HashSet};
@@ -84,13 +85,21 @@ impl Change {
             && self.whole.is_none()
     }
 
-    /// Whether `project.blockloom` (the index) needs writing: the header, the
-    /// scene list, or a scene's name, path or mode moved.
+    /// Adding or removing guarded physics can change the index's reader version.
     pub fn touches_index(&self) -> bool {
+        let guard = |actor: Option<&Actor>| actor.map(DocumentGuard::actor).unwrap_or_default();
         self.whole.is_some()
             || self.header.is_some()
             || self.scene_order.is_some()
-            || self.scenes.iter().any(|s| s.settings.is_some())
+            || self.scenes.iter().any(|s| {
+                s.settings.is_some()
+                    || s.actors
+                        .iter()
+                        .any(|a| guard(a.before.as_deref()) != guard(a.after.as_deref()))
+                    || s.all_actors.as_ref().is_some_and(|swap| {
+                        DocumentGuard::actors(&swap.before) != DocumentGuard::actors(&swap.after)
+                    })
+            })
     }
 
     /// Scenes whose files need writing, by id. `None` means all of them.

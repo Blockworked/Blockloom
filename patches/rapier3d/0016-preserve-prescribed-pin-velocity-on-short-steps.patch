@@ -1,0 +1,131 @@
+--- a/src/dynamics/soft_body/soft_body_accessors.rs
++++ b/src/dynamics/soft_body/soft_body_accessors.rs
+@@ -73,6 +73,7 @@
+     pub fn set_particle_position(&mut self, i: usize, position: Vector) {
+         self.particles[i].position = position;
+         self.particles[i].next_position = None;
++        self.particles[i].prescribed_velocity = false;
+         self.positions_modified = true;
+         self.modified = true;
+     }
+@@ -82,6 +83,7 @@
+     pub fn set_particle_velocity(&mut self, i: usize, velocity: Vector) {
+         self.particles[i].velocity = velocity;
+         self.particles[i].next_position = None;
++        self.particles[i].prescribed_velocity = false;
+         self.modified = true;
+     }
+ 
+@@ -92,8 +94,28 @@
+         let particle = &mut self.particles[i];
+         if particle.inv_mass == 0.0 {
+             particle.next_position = Some(position);
++            particle.prescribed_velocity = false;
+             // A target away from the particle is a motion: the body must be awake to follow it.
+             if position != particle.position {
++                self.modified = true;
++            }
++        }
++    }
++
++    /// Drive a pin at this velocity for one step and land exactly on its position target.
++    /// Useful when the interval is too short to recover velocity from rounded endpoints.
++    pub fn set_particle_kinematic_target_with_velocity(
++        &mut self,
++        i: usize,
++        position: Vector,
++        velocity: Vector,
++    ) {
++        let particle = &mut self.particles[i];
++        if particle.inv_mass == 0.0 {
++            particle.next_position = Some(position);
++            particle.velocity = velocity;
++            particle.prescribed_velocity = true;
++            if position != particle.position || velocity != Vector::ZERO {
+                 self.modified = true;
+             }
+         }
+@@ -331,6 +353,7 @@
+             p.velocity = Vector::ZERO;
+             p.force = Vector::ZERO;
+             p.next_position = None;
++            p.prescribed_velocity = false;
+         }
+     }
+ }
+--- a/src/dynamics/soft_body/soft_body_builder/soft_body_build.rs
++++ b/src/dynamics/soft_body/soft_body_builder/soft_body_build.rs
+@@ -68,6 +68,7 @@
+                 inv_mass: if *pinned { 0.0 } else { crate::utils::inv(*m) },
+                 force: Vector::ZERO,
+                 next_position: None,
++                prescribed_velocity: false,
+                 damaged: false,
+                 on_surface: false,
+                 split_root: i as u32,
+--- a/src/dynamics/soft_body/soft_body_elements.rs
++++ b/src/dynamics/soft_body/soft_body_elements.rs
+@@ -38,6 +38,8 @@
+     /// its velocity).
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+     pub(crate) next_position: Option<Vector>,
++    #[cfg_attr(feature = "serde-serialize", serde(skip))]
++    pub(crate) prescribed_velocity: bool,
+     /// Set once an element touching the particle tore (see [`Self::is_damaged`]).
+     #[cfg_attr(feature = "serde-serialize", serde(default))]
+     pub(crate) damaged: bool,
+--- a/src/dynamics/soft_body/soft_body_motion.rs
++++ b/src/dynamics/soft_body/soft_body_motion.rs
+@@ -57,6 +57,7 @@
+     /// [`Self::set_particle_velocity`]; release restores its nominal mass and keeps its velocity.
+     pub fn set_particle_pinned(&mut self, i: usize, pinned: bool) {
+         let particle = &mut self.particles[i];
++        particle.prescribed_velocity = false;
+         if pinned {
+             // Held where it is until given a target or a velocity.
+             particle.inv_mass = 0.0;
+--- a/src/dynamics/soft_body/tearing/tearing_cut.rs
++++ b/src/dynamics/soft_body/tearing/tearing_cut.rs
+@@ -325,6 +325,7 @@
+                 inv_mass: crate::utils::inv(mass),
+                 force: Vector::ZERO,
+                 next_position: None,
++                prescribed_velocity: false,
+                 // New material, not a copy: its own root.
+                 split_root: self.particles.len() as u32,
+                 ..if k == 0 { pa } else { pb }
+--- a/src/dynamics/soft_body/tearing/tearing_particle_split.rs
++++ b/src/dynamics/soft_body/tearing/tearing_particle_split.rs
+@@ -504,6 +504,7 @@
+                     mass,
+                     inv_mass: crate::utils::inv(mass),
+                     next_position: None,
++                    prescribed_velocity: false,
+                     split_root: source.split_root(v),
+                     ..source
+                 });
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_prepare.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_prepare.rs
+@@ -280,8 +280,10 @@
+                 let slot = slot as usize;
+                 let (vel, incr) = if p.inv_mass == 0.0 {
+                     let vel = match p.next_position {
+-                        Some(target) => (target - p.position) * inv_step_dt,
+-                        None => p.velocity,
++                        Some(target) if !p.prescribed_velocity => {
++                            (target - p.position) * inv_step_dt
++                        }
++                        _ => p.velocity,
+                     };
+                     (vel, Vector::ZERO)
+                 } else {
+--- a/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_writeback.rs
++++ b/src/dynamics/solver/soft_constraint/soft_constraints_set/soft_constraint_writeback.rs
+@@ -142,6 +142,7 @@
+                 // A target-driven pin lands exactly on its target (and stays in that mode: with
+                 // the target reached, the next step's velocity is zero unless a new one is set).
+                 p.velocity = vel;
++                p.prescribed_velocity = false;
+                 p.position = match p.next_position {
+                     Some(target) => target,
+                     None => bodies.get_pose(slot).translation,

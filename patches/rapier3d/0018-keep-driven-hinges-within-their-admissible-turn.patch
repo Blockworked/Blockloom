@@ -1,0 +1,133 @@
+--- a/src/dynamics/solver/joint_constraint/generic_joint_constraint.rs
++++ b/src/dynamics/solver/joint_constraint/generic_joint_constraint.rs
+@@ -311,7 +311,7 @@
+             let joint = &mut joints_all[self.joint_id].weight;
+             match self.writeback_id {
+                 WritebackId::Dof(i) => joint.impulses[i] = self.impulse,
+-                WritebackId::Limit(i) => joint.data.limits[i].impulse = self.impulse,
++                WritebackId::Limit(i) | WritebackId::SweptLimit(i, _) => joint.data.limits[i].impulse = self.impulse,
+                 WritebackId::Motor(i) => joint.data.motors[i].impulse = self.impulse,
+                 // Writeback not supported yet for internal friction.
+                 WritebackId::Friction(_) => {}
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -149,6 +149,7 @@
+         // `Some(warmstart_coefficient)` when joint warm-starting is enabled.
+         warmstart: Option<Real>,
+         bodies: &SolverBodies,
++        sweep_hinges: bool,
+         out: &mut [JointConstraint<Real, 1>],
+     ) {
+         // NOTE: right now, the "update", is basically reconstructing all the
+@@ -338,6 +339,7 @@
+             &frame2,
+             &self.joint,
+             &self.ang_limits,
++            sweep_hinges,
+             out_rows,
+         );
+ 
+@@ -360,7 +362,7 @@
+                 for row in &mut out_rows[..len] {
+                     let seed = match row.writeback_id {
+                         WritebackId::Dof(i) => self.prev_dof_impulses[i],
+-                        WritebackId::Limit(i) => self.joint.limits[i].impulse,
++                        WritebackId::Limit(i) | WritebackId::SweptLimit(i, _) => self.joint.limits[i].impulse,
+                         WritebackId::Motor(i) => self.joint.motors[i].impulse,
+                         WritebackId::Friction(_) => 0.0,
+                     };
+@@ -705,7 +707,7 @@
+                 for row in &mut out_rows[..len] {
+                     match row.writeback_id {
+                         WritebackId::Dof(i) => row.impulse = self.prev_dof_impulses[i] * coeff,
+-                        WritebackId::Limit(i) => row.impulse = self.prev_limit_impulses[i] * coeff,
++                        WritebackId::Limit(i) | WritebackId::SweptLimit(i, _) => row.impulse = self.prev_limit_impulses[i] * coeff,
+                         #[cfg(feature = "dim2")]
+                         WritebackId::Motor(_) => {
+                             row.impulse = self.prev_motor_impulse * coeff;
+--- a/src/dynamics/solver/joint_constraint/joint_velocity_constraint.rs
++++ b/src/dynamics/solver/joint_constraint/joint_velocity_constraint.rs
+@@ -34,10 +34,12 @@
+     }
+ }
+ 
+-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
++#[derive(Copy, Clone, PartialEq, Debug)]
+ pub enum WritebackId {
+     Dof(usize),
+     Limit(usize),
++    // The two admissible angular speeds from the current pose to the stops.
++    SweptLimit(usize, [Real; 2]),
+     Motor(usize),
+     Friction(usize),
+ }
+@@ -118,8 +120,14 @@
+             self.ang_jac2.gdot(solver_vel2.angular) - self.ang_jac1.gdot(solver_vel1.angular);
+ 
+         let rhs = dlinvel + dangvel + self.rhs;
+-        let total_impulse = (self.impulse + self.inv_lhs * (rhs - self.cfm_gain * self.impulse))
+-            .simd_clamp(self.impulse_bounds[0], self.impulse_bounds[1]);
++        let free = self.impulse + self.inv_lhs * (rhs - self.cfm_gain * self.impulse);
++        let total_impulse = if let WritebackId::SweptLimit(_, [lo, hi]) = self.writeback_id {
++            // Project the unconstrained velocity onto both limits with a single signed reaction.
++            (free - self.inv_lhs * N::splat(hi)).simd_max(N::splat(0.0))
++                + (free - self.inv_lhs * N::splat(lo)).simd_min(N::splat(0.0))
++        } else {
++            free.simd_clamp(self.impulse_bounds[0], self.impulse_bounds[1])
++        };
+         let delta_impulse = total_impulse - self.impulse;
+         self.impulse = total_impulse;
+ 
+@@ -193,6 +201,7 @@
+         // The angular limits, in the form the rows consume (built once per assembly by
+         // `JointConstraintBuilder`, not once per substep).
+         ang_limits: &[AngularLimitParams<Real>; ANG_DIM],
++        sweep_hinges: bool,
+         out: &mut [Self],
+     ) -> usize {
+         let mut len = 0;
+@@ -334,6 +343,16 @@
+                     erp_inv_dt,
+                     cfm_coeff,
+                 );
++                // Driven 3D hinges use scalar rows. Keep Rapier's bias for existing violations.
++                if sweep_hinges && (motor_axes & (1 << i)) != 0 && params.dt > 0.0 {
++                    let limit = &ang_limits[i - DIM];
++                    let angle = builder.recentered_angle(i - DIM, limit);
++                    let bound = limit.half_range;
++                    if angle.abs() <= bound && bound < core::f64::consts::PI as Real {
++                        let speeds = [(-bound - angle) / params.dt, (bound - angle) / params.dt];
++                        out[len].writeback_id = WritebackId::SweptLimit(i, speeds);
++                    }
++                }
+                 len += 1;
+             }
+         }
+@@ -419,7 +438,7 @@
+         let joint = &mut joints_all[self.joint_id[0]].weight;
+         match self.writeback_id {
+             WritebackId::Dof(i) => joint.impulses[i] = self.impulse,
+-            WritebackId::Limit(i) => joint.data.limits[i].impulse = self.impulse,
++            WritebackId::Limit(i) | WritebackId::SweptLimit(i, _) => joint.data.limits[i].impulse = self.impulse,
+             WritebackId::Motor(i) => joint.data.motors[i].impulse = self.impulse,
+             WritebackId::Friction(_) => {}
+         }
+@@ -572,7 +591,7 @@
+             let joint = &mut joints_all[self.joint_id[ii]].weight;
+             match self.writeback_id {
+                 WritebackId::Dof(i) => joint.impulses[i] = impulses[ii],
+-                WritebackId::Limit(i) => joint.data.limits[i].impulse = impulses[ii],
++                WritebackId::Limit(i) | WritebackId::SweptLimit(i, _) => joint.data.limits[i].impulse = impulses[ii],
+                 WritebackId::Motor(i) => joint.data.motors[i].impulse = impulses[ii],
+                 WritebackId::Friction(_) => {}
+             }
+--- a/src/dynamics/solver/staged_island_solver/worker.rs
++++ b/src/dynamics/solver/staged_island_solver/worker.rs
+@@ -399,6 +399,7 @@
+                                 substep_id,
+                                 warmstart_joints,
+                                 solver_bodies,
++                                ctx.exact_angular_integration,
+                                 &mut joints.velocity_constraints,
+                             );
+                             continue;

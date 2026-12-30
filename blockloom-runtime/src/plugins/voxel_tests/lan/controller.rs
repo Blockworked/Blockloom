@@ -3,6 +3,8 @@ use super::super::packed;
 use super::*;
 use bevy::input::gamepad::GamepadButton as Button;
 
+const HOST_HZ: u32 = 60;
+
 fn controller(guest: &mut Guest) -> Entity {
     packed::controller(&mut guest.app)
 }
@@ -13,19 +15,23 @@ fn hold(guest: &mut Guest, pad: Entity, buttons: &[Button]) {
 
 #[track_caller]
 fn advance(host: &mut App, guests: &mut [Guest], until: impl Fn(&App) -> bool) {
-    let end = Instant::now() + Duration::from_secs(12);
+    // The headless host advances one fixed tick per update. Bound the simulated action and real I/O separately.
+    let started = Instant::now();
+    let mut ticks = 0;
     loop {
         for guest in &mut *guests {
             guest.update();
         }
         blockloom_core::sense::publish(Default::default());
         host.update();
+        ticks += 1;
         if until(host) {
             return;
         }
+        let elapsed = started.elapsed();
         assert!(
-            Instant::now() < end,
-            "guest action timed out, pilot {}, joints {}, edit {}",
+            ticks < 12 * HOST_HZ && elapsed < Duration::from_secs(60),
+            "guest action timed out after {ticks} ticks in {elapsed:?}, pilot {}, joints {}, edit {}",
             pilot(host),
             query(host, "assembly_joints", json!({})),
             query(host, "last_edit", json!({}))
@@ -40,7 +46,8 @@ fn pilot(host: &App) -> Value {
 
 fn workshop(path: &str, shoulder_action: &str) -> App {
     let launch = packed::launch(path);
-    let mut host = crate::lan::plugin_server::host(launch.into_engine(), Mode::ThreeD, 60.);
+    let mut host =
+        crate::lan::plugin_server::host(launch.into_engine(), Mode::ThreeD, f64::from(HOST_HZ));
     host.update();
     let e = host.world().non_send::<Engine>();
     assert_eq!(e.plugins.start_error, None);

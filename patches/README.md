@@ -73,6 +73,73 @@ with both ordinary and positional playback. Also run the runtime's
   The second patch lets a pair filter opt in to joining stationary rectangular
   supports and reusing uncut contacts. The third patch delays swept contacts
   until their impact substep and rotates the lever arms to the predicted hit.
+  Patch 0004 keeps the signed-axis fast path and pulls arbitrary proper
+  rotations into the second owner's coordinates before computing mobility.
+  Patch 0005 uses the same contact stiffness and correction limits as
+  ordinary Rapier rows for the event-time pilot. Legacy rows retain their
+  original correction and restitution.
+  Patch 0006 adds prescribed map velocity at the second witness to each
+  event-time normal and tangent. Refresh the pose and velocity each segment.
+  Read `ImpulseJoint.mapped_work` once per accepted active solve. It sums
+  minus the drift dotted with the impulse on the second owner in the first
+  room, including projected friction. Discard receipts from rejected trials.
+  Patch 0007 accepts the same motion on a mapped impulse joint. It projects
+  drift at the mapped center of mass and angular velocity onto the final
+  lock, motor and limit rows. The receipt includes work by the moving map
+  against these loads. Account for the motor's own drive separately.
+  Patch 0008 preserves the signed gap measured by the clipped manifold
+  for the first solve at that pose. Mapping the two world anchors again
+  can lose micrometres of separation. Short event intervals would amplify
+  this cancellation into a visible impulse error.
+  Patch 0009 allows two direct collision meshes on a single soft body to
+  observe the same material particles in different frames. The mapped mesh
+  supplies the transformed point, velocity and impulse axes to contact rows.
+  Patch 0010 applies the same map to particle attachments. Update the socket
+  frame when its rigid owner changes rooms, keeping the local anchor.
+  Patch 0011 advances the witness during internal impact substeps and
+  refits the meshes at the accepted end pose. Read the integrated impulses
+  on particles and their two-way attachments before the next solve.
+  Patch 0012 handles vertex-face and edge-edge contact between two such
+  meshes. The caller must admit exactly one pair of images.
+  Patch 0013 retains the material normal and signed separation for contact
+  events. The clock discards these records whenever it retries an interval.
+  Patch 0014 maps each free particle's solved displacement and velocity
+  into the end frame before refitting either mesh. This consumes the
+  map once. Resample it for each step, including a shorter retry.
+  Patch 0015 takes a prescribed COM velocity and spin alongside a
+  position target for one substep. A sub-microsecond retry can move a
+  platform less than one representable position increment. Sample the
+  whole leg for velocity and still land on the exact position target.
+  Patch 0016 applies the same rule to a prescribed particle. Its position
+  target persists, while its supplied velocity lasts for one solve.
+  Patch 0017 lets the staged solver integrate the same COM arc as
+  Parry's sweep. Only the event clock enables it on the active body set.
+  A saved set loads with the default linearized rotation step.
+  Patch 0018 uses that setting on driven 3D hinges. Inside the angle
+  range, one signed limit row projects onto the speeds that reach either
+  stop within this interval. An existing violation keeps Rapier's bias.
+  Patch 0019 puts the thickness offset on the deformable side of a
+  soft-rigid pair. Reversing insertion order must leave the lever arm of
+  a rolling sphere and the load at a rotating pin unchanged.
+  Patch 0020 lets a contact modification hook also filter the predictive
+  vertices of a soft-rigid pair once. A hook clipping manifold anchors
+  alone can otherwise leave a load from a hidden vertex.
+  Patch 0021 streams distance rows in their existing color order. It
+  skips empty strain sweeps and avoids repeated claims on a single worker.
+  Patch 0022 lets an active soft body set apply all its cached element
+  impulses before relaxing the first row. At equilibrium a hanging spring
+  needs the balancing load from later rows as well. The event clock opts
+  in with a bounded timestep and restores the prior setting afterwards.
+  The setting defaults to off and is excluded from saved state.
+  Patch 0023 keeps a force estimate for preloading distance springs.
+  Short substeps contribute in proportion to the spring's angular
+  frequency times the elapsed time. Their damping spikes would otherwise
+  seed large impulses on the next long interval. Reaction readback
+  keeps the exact solved impulse.
+  Run the native `cloth` and `cloth_calibration` probes, then the runtime
+  `ordinary_curtain` tests, on every backend upgrade.
+  Run `cargo test -p blockloom-physics-probes --test portal_rows` for the
+  locked axes, motor, friction disk and simultaneous impact checks.
   Check floor loads, hook invalidation, grazing hits and the timing gate
   with the runtime's `doorways3` tests and the release
   `doorway_3d` probe after an upgrade.

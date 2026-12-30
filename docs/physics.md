@@ -18,6 +18,8 @@ An actor is a list of components. Physics is made of these:
 | CharacterMotor | Turns intent (walk, jump, crouch) into controller moves. Input actions or AI can drive it. |
 | PlayerCamera | Configures the actor's Camera: look, zoom, wall avoidance. |
 | Constraint | A joint to another actor or to the world. An actor may have several. |
+| Room | A 3D doorway connects two rooms. A continuous portal can turn and move the openings. |
+| Curtain | A grid of fabric with pins that can pull on an actor. Available in the native physics pilot. |
 
 Units are metres in 3D and pixels in 2D (50 pixels to a metre). Angles are
 degrees. Everything is simulated on the fixed step (`Project Settings > fixed
@@ -109,13 +111,54 @@ pendulum on a rope, a motor wheel, a door, a plank held by a joint that snaps
 and a trigger zone, all made of components with no custom code. Open the
 physics debug view and press Play to see how it fits together.
 
+## Try a moving portal and a curtain
+
+Use a fresh copy of a 3D single-player project and a matching native
+editor and player. Start the editor with `BLOCKLOOM_PORTAL_LAB=1`.
+Opening a project leaves its existing doorway settings alone.
+
+1. Stop Play. In the source **Room**, choose **Draft a pair** and
+   pick another Room. For an existing doorway use **Preview conversion**.
+   Check each opening's size and direction in the
+   [pair preview](architecture/editor.md#continuous-portal-tests).
+   Leave a hole in the wall and give the jambs solid colliders.
+2. Choose **Apply pair**. Try a crate in both directions. Add a turn
+   and watch the direction of travel as it exits. A person who jumps
+   from a moving deck carries the velocity of the spot they stood on.
+3. On a separate unparented actor with unit scale and no physics, choose
+   **Add component** and **Curtain**. Choose **Top edge** and select a
+   rail as the pin actor. Apply the curtain. Move the rail through the
+   opening and press the hanging fabric with a sphere in the other room.
+4. Turn on **Move openings** and check the full cycle before applying.
+   The moving surface can add or take away speed. Leave space for the
+   swinging hem as well as the rail. If Play stops, read the Run log,
+   adjust the path or the opening and restart.
+
+One pair can serve the scene. Keep the rooms fixed. Use solid supports
+under players, even when the cloth looks taut. A curtain cannot support
+a character or collide with its own folds. Older players reject packs
+with these components. See [format versions](compatibility.md).
+
+From a source checkout, `just portal-lab /tmp/portal-lab` creates four
+editable examples in a new directory. Try **Banner run** with
+`target/debug/blockloom-runtime --play /tmp/portal-lab/banner/game.pack`.
+Press E, wait for the landing and hold S for about half a second to
+return to the deck. Release S and press Q to ride back. The
+[other examples](architecture/physics.md#continuous-3d-portals-study-455)
+isolate the crate relay, the jump, the swinging opening and the fabric.
+The [VOXEL lift](../plugins/voxel/samples/portal-lift/README.md) puts a
+powered hinge through the same kind of opening. The
+[native checks](architecture/physics-validation.md) include the load on
+that hinge, the rider's launch velocity and the curtain's pin forces.
+
 ## Shipping
 
 A built game carries the physics settings, the components, the layer matrix and
 the cooked collision data in its pack. The desktop player and the editor's
 process runtime play it the same way; the web player carries the same pack.
 Cooked meshes are rebuilt only when their model changes (`physics-cook` shows
-what is stale).
+what is stale). The continuous portal and curtain pilot requires the native
+single-player runtime.
 
 ## Limits worth knowing
 

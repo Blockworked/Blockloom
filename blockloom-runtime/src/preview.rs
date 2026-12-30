@@ -809,6 +809,7 @@ fn aim_preview(
 
 /// Captures after layout, so geometry is frozen with the screenshot request.
 pub fn capture_preview_frame(
+    in_flight: Query<(), With<bevy::render::view::window::screenshot::Capturing>>,
     target: Option<Res<PreviewTarget>>,
     mut state: ResMut<PreviewState>,
     design: Res<crate::ui_design::DesignSession>,
@@ -818,20 +819,32 @@ pub fn capture_preview_frame(
         return;
     }
     if let Some(id) = state.pending
-        && commands.get_entity(id).is_ok()
+        && let Ok(mut capture) = commands.get_entity(id)
     {
         // Bevy can skip a retired render target without a completion event.
         if state.next_capture.elapsed() < Duration::from_secs(1) {
             return;
         }
+        // Retire the request before it can compete with the next one on the same target.
+        capture.try_remove::<(
+            bevy::render::view::window::screenshot::Screenshot,
+            CaptureLayout,
+        )>();
         state.late.push((Instant::now(), id));
     }
     state.late.retain(|&(since, id)| {
-        let wait = since.elapsed() < Duration::from_secs(60);
-        if !wait && let Ok(mut capture) = commands.get_entity(id) {
-            capture.try_despawn();
+        // Bevy adds Captured on the original entity, even after a long GPU stall.
+        let Ok(mut capture) = commands.get_entity(id) else {
+            return false;
+        };
+        if in_flight.contains(id) {
+            return false;
         }
-        wait
+        if since.elapsed() < Duration::from_secs(60) {
+            return true;
+        }
+        capture.try_despawn();
+        false
     });
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     eprintln!("092 request {}", crate::lan::remote::probe_time());
@@ -1019,13 +1032,51 @@ mod tests {
         app.world_mut().resource_mut::<PreviewState>().next_capture =
             Instant::now() - Duration::from_secs(2);
         app.update();
-        // The slow one stays, since its picture may still arrive.
-        let ids: Vec<_> = query.iter(app.world()).collect();
-        assert_eq!(ids.len(), 2);
-        assert!(ids.contains(&second));
+        assert_ne!(query.single(app.world()).unwrap(), second);
+        assert!(app.world().get_entity(second).is_ok());
+        assert!(
+            app.world()
+                .get::<bevy::render::view::window::screenshot::Screenshot>(second)
+                .is_none()
+        );
         let state = app.world().resource::<PreviewState>();
         assert_ne!(state.pending, Some(second));
         assert_eq!(state.late[0].1, second);
+        let mut state = app.world_mut().resource_mut::<PreviewState>();
+        state.late[0].0 = Instant::now() - Duration::from_secs(61);
+        state.pending = None;
+        state.next_capture = Instant::now();
+        app.update();
+        assert!(app.world().get_entity(second).is_err());
+    }
+
+    #[test]
+    fn late_gpu_completion_can_retire_the_old_request_without_replacing_the_new_frame() {
+        use bevy::render::view::window::screenshot::*;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new();
+        app.insert_resource(PreviewState {
+            enabled: true,
+            ..default()
+        })
+        .init_resource::<crate::ui_design::DesignSession>()
+        .insert_resource(CapturedScreenshots(Arc::new(Mutex::new(rx))))
+        .add_systems(Update, trigger_screenshots)
+        .add_systems(Last, capture_preview_frame);
+        app.update();
+        let first = app.world().resource::<PreviewState>().pending.unwrap();
+        app.world_mut().entity_mut(first).insert(Capturing);
+        app.world_mut().resource_mut::<PreviewState>().next_capture =
+            Instant::now() - Duration::from_secs(2);
+        app.update();
+        let second = app.world().resource::<PreviewState>().pending.unwrap();
+        assert_ne!(first, second);
+        assert!(app.world().get::<Screenshot>(first).is_none());
+        assert!(app.world().get::<CaptureLayout>(first).is_none());
+        tx.send((first, Image::default())).unwrap();
+        app.update();
+        assert!(app.world().get::<Captured>(first).is_some());
+        assert_eq!(app.world().resource::<PreviewState>().pending, Some(second));
     }
 
     #[test]

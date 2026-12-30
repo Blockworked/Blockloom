@@ -33,8 +33,7 @@ pub struct ComponentType {
     pub default: Value,
 }
 
-/// Every component kind but `Place` (always there) and `Plugin` (described
-/// by its plugin's own schema), in Add component order.
+/// Generic Add component order. Cloth uses its own validated editor transaction.
 pub const COMPONENTS: &[&str] = &[
     "Look",
     "Render",
@@ -428,6 +427,11 @@ pub fn set_component_property(
     path: &str,
     value: Value,
 ) -> Result<ActorComponent, String> {
+    if matches!(component, ActorComponent::DeformableSurface { .. }) {
+        return Err(
+            "Cloth needs a new rest surface: edit the cloth in the inspector before Play".into(),
+        );
+    }
     let name = component.name().to_string();
     let fields = component_fields(&name);
     if fields.is_empty() && !matches!(component, ActorComponent::Persist) {
