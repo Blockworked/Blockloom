@@ -339,6 +339,14 @@ at the typing or D-pad focus; `bevy_winit` sends the tree to the system's
 screen reader. A widget's own parts that Bevy describes (an image's picture)
 are hidden. `ui_access::act_on_requests` does the same as `Screen::act` for
 the requests that come back.
+
+Linux native players enable Bevy's Unix AccessKit adapter. When a HUD has
+only labels, the primary window takes focus implicitly. Explicitly pointing
+at the window before it has an accessibility node would prevent Winit
+from sending any of the widget updates. Other controls keep their focus.
+Labels expose their text as the AccessKit value for AT-SPI. Status changes
+use polite live announcements.
+
 `anim.rs` is motion. `Screen::play_animation`, `step_animations` and
 `sample_animation` run the document's keyed animations through `set`, as
 `UiManager` does. A widget's `transition` is a pass over the draw list:

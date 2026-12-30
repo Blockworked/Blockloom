@@ -141,7 +141,7 @@ pub const MAX_VOICES: usize = 128;
 
 /// How far a positional voice carries: linear falloff to silence at this
 /// distance, in world units - pixels in 2D, metres in 3D.
-pub fn max_audible_distance(is_3d: bool) -> f32 {
+pub const fn max_audible_distance(is_3d: bool) -> f32 {
     if is_3d { 45.0 } else { 900.0 }
 }
 

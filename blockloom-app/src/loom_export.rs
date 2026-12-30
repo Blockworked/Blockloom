@@ -41,6 +41,14 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             .map_err(|e| format!("Cannot serialize the game ({e}): check the project data"))
     };
     let mut copy = snapshot(project)?;
+    // Loom's hosted player has no graph evaluator. Only drop a visual the author may hide.
+    if let Some(graph) = &project.simulation {
+        graph.validate()?;
+        if graph.fallback != blockloom_core::simulation::Fallback::Hide {
+            return Err("Loom cannot run the CPU simulation: choose a Web build or turn off Allow CPU fallback to hide the effect on Loom".into());
+        }
+        copy.as_object_mut().unwrap().remove("simulation");
+    }
     let defaults = snapshot(&Project::starter("Defaults", Mode::TwoD))?;
     let mut errors = Vec::new();
     // Only accept the known preset in addition to plain projects. Never export
@@ -1987,4 +1995,21 @@ fn inspect(v: &Value, at: &str, depth: usize, nodes: &mut usize) -> Result<(), S
         _ => {}
     }
     Ok(())
+}
+
+#[test]
+fn simulation_loom_copy_only_hides_with_permission_and_keeps_the_original() {
+    use blockloom_core::simulation::{Fallback, Graph, Preset};
+    let mut project = Project::starter("Rain", Mode::TwoD);
+    let ordinary = web_copy(&project, None).unwrap();
+    project.simulation = Some(Graph::preset(Preset::Ink));
+    assert!(
+        web_copy(&project, None)
+            .unwrap_err()
+            .contains("CPU simulation")
+    );
+    project.simulation.as_mut().unwrap().fallback = Fallback::Hide;
+    let source = project.clone();
+    assert_eq!(web_copy(&project, None).unwrap(), ordinary);
+    assert_eq!(project, source);
 }

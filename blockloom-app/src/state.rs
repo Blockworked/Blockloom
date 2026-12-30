@@ -114,6 +114,7 @@ pub(crate) struct AppState {
     pub(crate) session_id: String,
     /// The open project, or `None` while the Dashboard is showing.
     pub(crate) open: Option<OpenProject>,
+    pub(crate) layout: crate::commands::layout::Review,
     /// Actor whose canvas the editor is showing.
     pub(crate) selected_actor: Option<String>,
     pub(crate) invalid_field_buffers: ValueBuffers,

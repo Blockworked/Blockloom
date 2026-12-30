@@ -8,11 +8,12 @@ description = "Checks plugin compute kernels and runs them on host-owned GPU buf
 [dependencies]
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 naga.workspace = true
+bytemuck = { version = "1.25", optional = true }
 # The engine takes a wgpu device the caller owns; the checker needs none.
 wgpu = { version = "30", optional = true, default-features = false, features = ["wgsl"] }
 
 [features]
-engine = ["dep:wgpu"]
+engine = ["dep:wgpu", "dep:bytemuck"]
 
 [dev-dependencies]
 pollster = "0.4"

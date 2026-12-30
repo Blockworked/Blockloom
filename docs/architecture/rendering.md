@@ -728,3 +728,23 @@ bevy_pbr::render::...`, shader defs are `@if(DEF)`, and the bind group is
 import Blockloom's library (`blockloom::fbm`, ...) and Bevy's own modules
 (`bevy_pbr` in 3D, `bevy_sprite_render` in 2D);
 a project's other files aren't modules, so `package::`/`super::` are refused.
+
+## Simulation graph outlet
+
+The native desktop player with plugin compute enabled uses the renderer's
+device and queue in PrepareBindGroups. One private ComputeEngine keeps
+its generated names separate from plugins. The same Naga checker, buffer
+allocation, staged writes, ordered dispatches and mapped reads serve both.
+An immutable plan limits a step to 32 resources, 4 MiB of rounded storage,
+1 MiB each of uploads and readback, four returned buffers, 1,048,576
+padded invocations and 33,554,432 weighted work units. The weights limit
+the permitted operations and make no promise about elapsed time.
+
+A cancelled batch still owns the slot until the queue completion callback
+and all map callbacks have landed and staging has been unmapped. Only then
+does the engine clear scratch and allow a replacement. One waiting request
+can replace a cancelled generation. GPU errors invalidate the whole step.
+The display image is an independent Bevy asset with a maximum of 640 by
+360 RGBA pixels. Rendering never holds a borrow into the compute buffers.
+In 2D it draws at the origin behind actors at Z -1. In 3D it is an unlit
+6.4 by 3.6 metre plane facing positive Z, with no shadows or collider.

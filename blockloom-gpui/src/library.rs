@@ -752,6 +752,11 @@ impl Editor {
                     .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx))),
             )
             .child(
+                self.library_button("Room layout", false)
+                    .child(icon(kit, "layout-grid"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_layout(window, cx))),
+            )
+            .child(
                 self.library_button("Open a folder", false)
                     .child(icon(kit, "folder-open"))
                     .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Open, cx))),

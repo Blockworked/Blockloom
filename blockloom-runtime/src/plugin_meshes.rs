@@ -1015,7 +1015,7 @@ pub fn publish_fixed_poses(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::InsertEngine;
     use blockloom_core::scene::Mode;
@@ -1060,7 +1060,7 @@ mod tests {
         app
     }
 
-    pub(super) fn push(app: &mut App, ops: Vec<MeshOp>) {
+    pub(crate) fn push(app: &mut App, ops: Vec<MeshOp>) {
         app.world_mut()
             .non_send_mut::<Engine>()
             .plugins
@@ -1074,6 +1074,82 @@ mod tests {
             plugin: "p".to_string(),
             mesh: mesh.into(),
         }
+    }
+
+    #[cfg(all(
+        feature = "plugins",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn deck(rev: u64) -> MeshOp {
+        use blockloom_plugin_api::mesh::{MeshBody, MeshMember};
+        let mut mesh = cube("deck", [1., 0., 0.], true);
+        mesh.body = Some(MeshBody {
+            mass: 0.,
+            velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            rotation: Quat::IDENTITY.to_array(),
+            kinematic: true,
+        });
+        mesh.member = Some(MeshMember {
+            incarnation: 7,
+            shape_revision: rev,
+            grid_origin: [0.; 3],
+            sockets: BTreeMap::new(),
+            center_of_mass: None,
+        });
+        put(mesh)
+    }
+
+    #[cfg(all(
+        feature = "plugins",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    #[test]
+    fn acoustic_pose_requires_the_installed_moving_member_and_current_revision() {
+        use crate::mesh_installation::{acoustic_pose, begin};
+        use blockloom_plugin_api::mesh::MeshPose;
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut app =
+            crate::simulation::headless(Engine::new(rx, Mode::ThreeD), Mode::ThreeD, false);
+        app.init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, sync);
+        app.update();
+        begin();
+        let key = ("p".to_owned(), "deck".to_owned());
+        let get = |app: &App, inc, revision| {
+            acoustic_pose(app.world().resource::<PluginMeshes>(), &key, inc, revision)
+        };
+        push(&mut app, vec![deck(1)]);
+        assert!(get(&app, 7, 1).is_none());
+        app.update();
+        let (entity, _, pose) = get(&app, 7, 1).unwrap();
+        assert_eq!(pose.translation, Vec3::X);
+        assert!(get(&app, 8, 1).is_none());
+        let turn = Quat::from_rotation_y(0.75);
+        push(
+            &mut app,
+            vec![MeshOp::Pose {
+                plugin: key.0.clone(),
+                pose: MeshPose {
+                    name: key.1.clone(),
+                    position: [2., 0., 3.],
+                    rotation: turn.to_array(),
+                    velocity: [0.; 3],
+                    angular_velocity: [0.; 3],
+                },
+            }],
+        );
+        app.update();
+        let (same, _, pose) = get(&app, 7, 1).unwrap();
+        assert_eq!(entity, same);
+        assert!(pose.translation.abs_diff_eq(Vec3::new(2., 0., 3.), 1e-5));
+        assert!(pose.rotation.angle_between(turn) < 1e-3);
+        push(&mut app, vec![deck(2)]);
+        assert!(get(&app, 7, 1).is_none() && get(&app, 7, 2).is_none());
+        app.update();
+        assert!(get(&app, 7, 1).is_none() && get(&app, 7, 2).is_some());
+        begin();
+        assert!(get(&app, 7, 2).is_none());
     }
 
     #[cfg(feature = "plugins")]

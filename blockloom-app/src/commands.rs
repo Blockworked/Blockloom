@@ -55,6 +55,7 @@ mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
+pub(crate) mod layout;
 pub(crate) mod materials;
 pub(crate) mod physics;
 pub(crate) mod plugins;
@@ -111,12 +112,14 @@ fn save_open(s: &mut AppState) -> Result<(), String> {
     if unsaved.is_empty() {
         return Ok(());
     }
-    let written = project::save_project_parts(
-        &open.project,
-        &open.dir,
-        unsaved.everything || unsaved.index,
-        |scene| unsaved.everything || unsaved.scenes.contains(&scene.id),
-    );
+    let written = s.layout.before_save(open, &session).and_then(|()| {
+        project::save_project_parts(
+            &open.project,
+            &open.dir,
+            unsaved.everything || unsaved.index,
+            |scene| unsaved.everything || unsaved.scenes.contains(&scene.id),
+        )
+    });
     match written {
         Ok(revision) => {
             if let Some(revision) = revision {
@@ -138,6 +141,7 @@ fn save_open(s: &mut AppState) -> Result<(), String> {
 /// Commits a document just read off disk: undoable like any edit, but
 /// nothing about it is owed to the disk.
 fn loaded_from_disk(s: &mut AppState) {
+    s.layout.clear();
     commit(s);
     if let Some(open) = &mut s.open {
         open.tracker.portal_revision = portals::new_revision();
@@ -535,6 +539,7 @@ pub(crate) fn open_project(
         // Opening is what may migrate the document, so keep the old one.
         blockloom_core::hub::backup_document(&dir)?;
     }
+    layout::recover(&dir, &lock(state)?.session_id)?;
     let mut project = project::read_project_dir(&dir)?;
     // Booting a project loads its default scene, not wherever the last
     // editor left off.
@@ -956,6 +961,80 @@ pub(crate) fn set_systems(
     Ok(())
 }
 
+pub(crate) fn check_simulation(
+    state: &SharedState,
+    graph: Option<blockloom_core::simulation::Graph>,
+    preset: Option<blockloom_core::simulation::Preset>,
+) -> Result<serde_json::Value, String> {
+    use blockloom_core::simulation::Graph;
+    use serde_json::json;
+
+    let graph = match (graph, preset) {
+        (Some(_), Some(_)) => {
+            return Err("Two graphs supplied: choose a preset or a simulation".into());
+        }
+        (Some(graph), _) => graph,
+        (_, Some(preset)) => Graph::preset(preset),
+        _ => lock(state)?
+            .project()
+            .and_then(|p| p.simulation.clone())
+            .ok_or("No simulation attached: supply a preset or a simulation".to_owned())?,
+    };
+    let plan = graph.compile()?;
+    let frame = plan.reference(&plan.initial())?;
+    let stages: Vec<_> = plan.stages.iter().map(|stage| json!({
+        "node": stage.node,
+        "reads": stage.inputs.iter().map(|&slot| plan.resource_ids[slot]).collect::<Vec<_>>(),
+        "groups": stage.groups,
+        "source": stage.kernel.source,
+    })).collect();
+    Ok(json!({
+        "simulation": graph,
+        "revision": plan.revision,
+        "budget": plan.budget,
+        "output": plan.shape,
+        "stages": stages,
+        "readbacks": plan.readbacks.iter().map(|&slot| plan.resource_ids[slot]).collect::<Vec<_>>(),
+        "first_step_cpu": &frame.output[..frame.output.len().min(16)],
+    }))
+}
+
+pub(crate) fn set_simulation(
+    state: &SharedState,
+    app: &AppHandle,
+    path: String,
+    scene: String,
+    expected: Option<blockloom_core::simulation::Graph>,
+    simulation: Option<blockloom_core::simulation::Graph>,
+) -> Result<(), String> {
+    if let Some(graph) = &simulation {
+        graph.compile()?;
+    }
+    let mut s = lock(state)?;
+    let project = s
+        .project()
+        .ok_or("No project is open: open a project first")?;
+    if s.running {
+        return Err("The game is running: stop it before changing the simulation".into());
+    }
+    if s.project_dir()
+        .is_none_or(|dir| dir.to_string_lossy() != path)
+        || project.active_scene != scene
+        || project.simulation != expected
+    {
+        return Err("The project changed: reopen the simulation graph".into());
+    }
+    if simulation == expected {
+        return Ok(());
+    }
+    push_undo(&mut s);
+    s.project_mut().unwrap().simulation = simulation;
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(())
+}
+
 /// Replaces the project's living world whole. One that is off is only
 /// written down, so it can be worked on in steps.
 pub(crate) fn set_living_world(
@@ -1275,6 +1354,7 @@ pub(crate) fn take_over_lock(state: &SharedState, app: &AppHandle) -> Result<Loc
     let dir = project_dir(&s)?;
     let info = owner_lock(&s.session_id);
     sync::write_lock(&dir, &info)?;
+    s.layout.clear();
     if let Some(open) = s.open.as_mut() {
         open.owns_lock = true;
         open.attached = false;
@@ -1300,6 +1380,7 @@ fn close_open_project(s: &mut AppState, save: bool) -> Result<(), String> {
             "{SAVE_FAILED} Couldn't save \"{name}\" to {folder}: {e}"
         ));
     }
+    s.layout.clear();
     s.interface_design = None;
     s.interface_layout = None;
     if let Some(open) = &s.open
@@ -7676,21 +7757,25 @@ pub(crate) fn redo(state: &SharedState, app: &AppHandle) -> Result<(), String> {
 fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), String> {
     let mut s = lock(state)?;
     let playing = s.running || s.paused;
-    let Some(open) = s.open.as_mut() else {
-        return Ok(());
-    };
     if playing
-        && open
-            .tracker
-            .history
-            .next_change(back)
+        && s.open
+            .as_ref()
+            .and_then(|open| open.tracker.history.next_change(back))
             .is_some_and(portals::touches_native_physics)
     {
         return Err(
             "Playback is active: stop the game before undoing a portal or curtain change".into(),
         );
     }
+    let revision = layout::history_step(&s, back)?;
+    let Some(open) = s.open.as_mut() else {
+        return Ok(());
+    };
     if open.tracker.step(&mut open.project, back) {
+        if let Some(revision) = revision {
+            open.revision.store(revision, Ordering::SeqCst);
+            open.tracker.unsaved = Default::default();
+        }
         blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);
         s.invalid_field_buffers.clear();
         auto_save(&mut s);

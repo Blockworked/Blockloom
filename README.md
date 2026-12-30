@@ -16,6 +16,10 @@ them.
   `my x position`, `timer`, the mouse - all readable inside any value slot.
 - **[Sound](docs/audio.md).** Make sound effects, place them on actors,
   caption a bell through a doorway and change a score on the beat.
+- **[Simulation graph](blockloom-gpui/README.md#simulation-graph).** Open
+  the 2D Ink drift sample and change how the ink flows. Try a particle
+  trail or seeded islands. The visuals can run on the CPU or use
+  [checked GPU compute](docs/simulation-qualification.md).
 - **Your own blocks.** Custom commands and reporters with named inputs, as in
   Scratch's "My Blocks".
 

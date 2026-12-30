@@ -355,6 +355,16 @@ impl Inspector {
         self.focus.contains_focused(window, cx) && !self.focus.is_focused(window)
     }
 
+    // Detached fields still have their blur subscriptions in the original window.
+    pub(crate) fn finish_transform(&self, window: &Window, cx: &mut Context<Self>) {
+        for (_, field) in self.rows.iter().flat_map(|row| &row.fields) {
+            if field.focus_handle(cx).is_focused(window) {
+                field.update(cx, |_, cx| cx.emit(ControlEvent::EditingFinished));
+                break;
+            }
+        }
+    }
+
     pub(super) fn resize(&self, width: f64, cx: &mut Context<Inspector>) {
         let width = width.max(176.);
         for row in &self.rows {

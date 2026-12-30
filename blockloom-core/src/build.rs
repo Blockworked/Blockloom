@@ -1750,6 +1750,11 @@ fn file_size(path: &Path) -> u64 {
 /// first frame, so a file that won't compile has to stop the build here
 /// rather than reach a player's screen.
 pub fn check_shaders(project: &Project, project_dir: &Path) -> Result<usize, String> {
+    if let Some(graph) = &project.simulation {
+        graph
+            .compile()
+            .map_err(|e| format!("Simulation graph: {e}"))?;
+    }
     // Per scene, since a 2D scene and a 3D scene check against different heads.
     let mut sources: Vec<(&str, bool)> = Vec::new();
     for scene in &project.scenes {

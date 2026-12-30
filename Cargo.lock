@@ -121,6 +121,7 @@ dependencies = [
  "accesskit",
  "accesskit_ios",
  "accesskit_macos",
+ "accesskit_unix",
  "accesskit_windows",
  "raw-window-handle",
  "winit",
@@ -1923,6 +1924,7 @@ version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c1280bc12c975ddb041b8341b005415024994477479861ea4490b9b7f9f6185"
 dependencies = [
+ "async-io",
  "bytemuck",
  "critical-section",
  "foldhash 0.2.0",
@@ -2913,6 +2915,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-plugin-api",
+ "blockloom-plugin-gpu",
  "blockloom-schema-derive",
  "blockstitch-core",
  "crc32fast",
@@ -3095,6 +3098,7 @@ name = "blockloom-plugin-gpu"
 version = "0.0.1"
 dependencies = [
  "blockloom-plugin-api",
+ "bytemuck",
  "naga 30.0.1",
  "pollster",
  "wgpu 30.0.1",
@@ -3183,6 +3187,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tracing",
  "tracing-log",
  "wasm-bindgen",

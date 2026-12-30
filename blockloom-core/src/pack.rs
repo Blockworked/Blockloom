@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 8;
+pub const PACK_VERSION: u32 = 10;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -53,6 +53,12 @@ const PACK_CONTINUOUS_PORTALS: u32 = 7;
 
 /// Native cloth, with or without a continuous portal in the same scene.
 const PACK_CLOTH: u32 = 8;
+
+/// The player compiles the embedded graph from its typed source.
+const PACK_SIMULATION: u32 = 9;
+
+/// A visual simulation in a game requiring the native physics readers.
+const PACK_SIMULATION_PHYSICS: u32 = 10;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -96,6 +102,8 @@ pub struct GamePack {
     pub plugins: Vec<PackedPlugin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiplayer_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation_revision: Option<String>,
 }
 
 fn yes() -> bool {
@@ -135,6 +143,7 @@ pub fn has_native_physics(project: &Project) -> bool {
 fn native_pack_version(project: &Project) -> Option<u32> {
     match DocumentGuard::project(project) {
         DocumentGuard::Ordinary => None,
+        _ if project.simulation.is_some() => Some(PACK_SIMULATION_PHYSICS),
         DocumentGuard::ContinuousPortals => Some(PACK_CONTINUOUS_PORTALS),
         DocumentGuard::Cloth => Some(PACK_CLOTH),
     }
@@ -349,6 +358,14 @@ impl GamePack {
         if project.workbench.is_enabled() || project_has_encounter_zones(&project) {
             pack = pack.max(PACK_WORKBENCH);
         }
+        let simulation_revision = project
+            .simulation
+            .as_ref()
+            .and_then(|graph| graph.compile().ok())
+            .map(|plan| plan.revision.clone());
+        if project.simulation.is_some() {
+            pack = pack.max(PACK_SIMULATION);
+        }
         if project.living.enabled {
             pack = pack.max(PACK_LIVING);
         }
@@ -362,6 +379,7 @@ impl GamePack {
             hdr: true,
             plugins: Vec::new(),
             multiplayer_content: None,
+            simulation_revision,
         }
     }
 
@@ -379,8 +397,11 @@ impl GamePack {
 
     fn check_physics_version(&self) -> Result<(), String> {
         let required = native_pack_version(&self.project);
-        let advertised =
-            matches!(self.pack, PACK_CONTINUOUS_PORTALS | PACK_CLOTH).then_some(self.pack);
+        let advertised = matches!(
+            self.pack,
+            PACK_CONTINUOUS_PORTALS | PACK_CLOTH | PACK_SIMULATION_PHYSICS
+        )
+        .then_some(self.pack);
         if required != advertised {
             return Err(
                 "Native physics settings do not match the pack version: rebuild the game".into(),
@@ -446,13 +467,15 @@ impl GamePack {
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
         if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) {
             return Err(format!(
-                "{origin} is a version {} game pack, this player reads version {PACK_VERSION}",
+                "{origin} is a version {} game pack: use a player that supports it or rebuild the game",
                 header.pack
             ));
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
         pack.check_physics_version()
+            .map_err(|e| format!("{origin}: {e}"))?;
+        pack.check_simulation()
             .map_err(|e| format!("{origin}: {e}"))?;
         // Later packs may be games for one player.
         if pack.pack == PACK_MULTIPLAYER
@@ -474,8 +497,26 @@ impl GamePack {
         Ok(pack)
     }
 
+    fn check_simulation(&self) -> Result<(), String> {
+        let Some(graph) = &self.project.simulation else {
+            if self.pack >= PACK_SIMULATION || self.simulation_revision.is_some() {
+                return Err("Missing simulation: rebuild the game".into());
+            }
+            return Ok(());
+        };
+        let plan = graph.compile()?;
+        if self.pack < PACK_SIMULATION || self.simulation_revision.as_ref() != Some(&plan.revision)
+        {
+            return Err(
+                "Simulation revision mismatch: rebuild the game and player together".into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn write(&self, path: &Path) -> Result<(), String> {
         self.check_physics_version()?;
+        self.check_simulation()?;
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -828,6 +869,69 @@ mod tests {
             let spec = link(&mut project, "Hall").continuous.as_mut().unwrap();
             spec.motion = Some(bad);
             assert!(validate_continuous_portals(&project).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_visual_graph_and_native_physics_require_both_readers() {
+        use crate::project::{export_project, read_project, read_project_dir, save_project};
+        use crate::simulation::{Graph, Preset};
+
+        for cloth in [false, true] {
+            let mut project = portal_project();
+            if cloth {
+                let mut curtain = Actor::blank("Canvas", Mode::ThreeD);
+                curtain
+                    .components
+                    .insert(ActorComponent::DeformableSurface {
+                        surface: Default::default(),
+                    });
+                project.add_actor(curtain);
+            }
+            let before = GamePack::new(project.clone());
+            assert_eq!(
+                before.pack,
+                if cloth {
+                    PACK_CLOTH
+                } else {
+                    PACK_CONTINUOUS_PORTALS
+                }
+            );
+            project.simulation = Some(Graph::preset(Preset::Fireflies));
+            let temp = tempfile::tempdir().unwrap();
+            save_project(&project, temp.path()).unwrap();
+            let saved = read_project_dir(temp.path()).unwrap();
+            let file = temp.path().join("Mixed.blockloom");
+            export_project(&saved, &file).unwrap();
+            let loaded = read_project(&file).unwrap();
+            assert_eq!(loaded.simulation, project.simulation);
+            let pack = GamePack::new(loaded);
+            let path = pack_path(temp.path());
+            assert_eq!(pack.pack, PACK_SIMULATION_PHYSICS);
+            pack.write(&path).unwrap();
+            let mut read = GamePack::read(&path).unwrap();
+            assert_eq!(read, pack);
+            assert_eq!(
+                link(&mut read.project, "Hall").continuous,
+                link(&mut project, "Hall").continuous
+            );
+            for old in [PACK_CONTINUOUS_PORTALS, PACK_CLOTH, PACK_SIMULATION] {
+                let mut invalid = pack.clone();
+                invalid.pack = old;
+                assert!(invalid.write(&path).is_err());
+                let text = serde_json::to_string(&invalid).unwrap();
+                assert!(GamePack::from_json(&text, "downgraded").is_err());
+                assert_eq!(GamePack::read(&path).unwrap(), pack);
+            }
+            read.project.simulation = None;
+            assert!(read.write(&path).is_err());
+            assert_eq!(GamePack::new(read.project).pack, before.pack);
+            let mut graph_only = Project::starter("Graph", Mode::ThreeD);
+            graph_only.simulation = project.simulation;
+            read = GamePack::new(graph_only);
+            assert_eq!(read.pack, PACK_SIMULATION);
+            read.pack = PACK_SIMULATION_PHYSICS;
+            assert!(read.write(&path).is_err());
         }
     }
 

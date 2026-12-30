@@ -162,6 +162,11 @@ pub fn write_members(
 ) -> Result<(), String> {
     let full = crate::assets::resolve(dir, relative)
         .ok_or_else(|| format!("\"{relative}\" isn't a path in this project"))?;
+    crate::files::write_atomic(&full, encode_members(root, children)?)
+}
+
+/// Use the same prefab bytes for staged and direct writes.
+pub(crate) fn encode_members(root: &Actor, children: &[Actor]) -> Result<String, String> {
     let mut actor = root.clone();
     actor
         .components
@@ -190,7 +195,7 @@ pub fn write_members(
     };
     let mut text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
     text.push('\n');
-    crate::files::write_atomic(&full, text)
+    Ok(text)
 }
 
 /// Members of a prefab as new scene actors: fresh ids, `Parent` mapped onto

@@ -877,6 +877,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-plugin-api",
+ "blockloom-plugin-gpu",
  "blockloom-schema-derive",
  "blockstitch-core",
  "crc32fast",
@@ -924,6 +925,14 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "blockloom-plugin-gpu"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
+ "naga 30.0.1",
 ]
 
 [[package]]

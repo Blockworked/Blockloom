@@ -13,6 +13,7 @@ use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
+use bevy::window::PrimaryWindow;
 use blockloom_core::ui::UiKind;
 use blockloom_core::value::Evaluated;
 use blockloom_core::vm::Event;
@@ -22,7 +23,7 @@ use std::collections::HashSet;
 
 /// What a widget sounds like right now, or a hidden node when it isn't on
 /// screen, so nothing it holds is read out either.
-fn spoken(manager: &UiManager, id: &str, modal: Option<&str>) -> Node {
+pub(super) fn spoken(manager: &UiManager, id: &str, modal: Option<&str>) -> Node {
     let Some(widget) = manager.get(id) else {
         return hidden();
     };
@@ -75,6 +76,7 @@ pub fn describe_widgets(
     requested: Option<Res<AccessibilityRequested>>,
     manager: Res<UiManager>,
     focus: Option<ResMut<InputFocus>>,
+    default_window: Query<(), (With<PrimaryWindow>, Without<AccessibilityNode>)>,
     boxes: Query<(&ComputedNode, &UiGlobalTransform, Option<&ChildOf>)>,
     transforms: Query<&UiGlobalTransform, With<AccessibilityNode>>,
     mut nodes: Query<(Entity, &mut AccessibilityNode, Option<&ChildOf>)>,
@@ -142,9 +144,14 @@ pub fn describe_widgets(
         .filter(|e| nodes.contains(*e));
     match wanted {
         Some(entity) if focus.get() != Some(entity) => focus.set(entity, FocusCause::Navigated),
-        // Only let go of a focus this system set, so the editor's own
-        // widgets keep theirs.
-        None if focus.get().is_some_and(|e| ours.contains(&e)) => focus.clear(),
+        // Winit skips the tree when explicit focus has no node. Its fallback
+        // already focuses the window, including when the HUD only has labels.
+        None if focus.get().is_some_and(|e| {
+            ours.contains(&e) || (!ours.is_empty() && default_window.contains(e))
+        }) =>
+        {
+            focus.clear()
+        }
         _ => {}
     }
 }
@@ -284,6 +291,51 @@ mod tests {
         m.show_widget(widget);
         m.attach(&id, entity);
         entity
+    }
+
+    #[test]
+    fn a_status_only_hud_uses_implicit_window_focus_and_leaves_other_controls_alone() {
+        let mut app = app();
+        app.add_systems(PostStartup, bevy::input_focus::set_initial_focus);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let other = app
+            .world_mut()
+            .spawn(AccessibilityNode::from(Node::new(Role::Button)))
+            .id();
+        let goal = show(
+            &mut app,
+            UiWidget {
+                element: UiElement {
+                    id: "goal".into(),
+                    content: "Gate open".into(),
+                    kind: UiKind::Label,
+                    ..default()
+                },
+                access: UiAccess {
+                    role: Some(UiRole::Status),
+                    ..default()
+                },
+                ..default()
+            },
+        );
+        app.world().resource::<AccessibilityRequested>().set(false);
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(window));
+        app.world().resource::<AccessibilityRequested>().set(true);
+        app.update();
+        let node = app.world().get::<AccessibilityNode>(goal).unwrap();
+        assert_eq!(node.role(), Role::Status);
+        assert_eq!(node.label(), Some("Gate open"));
+        assert_eq!(node.live(), Some(blockloom_ui::accesskit::Live::Polite));
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(other, FocusCause::Navigated);
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(other));
     }
 
     #[test]

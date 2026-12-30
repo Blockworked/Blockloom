@@ -20,7 +20,7 @@ does later; rebuild it to pick up a newer engine.
 
 Existing 2D and 3D doorways keep their physics and pack version. A project
 with `doorway_3d.continuous` needs at least physics schema 2 and game pack 7.
-A project with `DeformableSurface` needs schema 3 and pack 8, including
+A project with `DeformableSurface` needs schema 3 and at least pack 8, including
 when both features are present. Older editors refuse the project. Removing
 the last curtain or portal restores the lowest applicable version on save.
 The portal's version 1 settings
@@ -103,6 +103,26 @@ its own and has its own format version.
 
 Editor protocol 49 admits the optional continuous doorway record and
 authored curtains in a project load. Use a matching runtime with the editor.
+
+Editor protocol 50 carries an optional decorative simulation graph. Rebuild
+the editor and runtime together. A game with just a graph uses pack 9, which
+older players refuse. Without a graph the project index and pack versions
+stay as before. Folders and single-file exports with a graph store scripts
+and the graph together under `systems`. Editors that expect a script list
+there refuse to open these files. To use an older editor, remove the
+graph in a separate copy first.
+
+Protocol 51 combines these features. A game using a decorative graph
+together with a continuous portal or curtain needs pack 10. This prevents
+a reader for one of the two features from dropping the other. A graph on
+its own still uses pack 9. The player checks versions before loading and
+accepts packs 1 through 10.
+
+The graph has no required gameplay mode. A player without compute can run
+the CPU visual or hide the effect, as selected on the graph. With a graph
+attached, gameplay reads zero for scene luminance and the manual post
+exposure for EV, even if the effect is hidden. Camera metering remains
+available to rendering. This keeps pixels from changing game inputs.
 
 ## Blocks stay
 

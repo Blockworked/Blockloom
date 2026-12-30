@@ -121,6 +121,7 @@ fn project(actor: impl Fn(usize) -> Actor) -> Project {
         multiplayer: Default::default(),
         localization: Default::default(),
         living: Default::default(),
+        simulation: None,
         systems: Vec::new(),
         workbench: Default::default(),
         settings: Default::default(),

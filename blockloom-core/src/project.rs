@@ -925,6 +925,100 @@ pub struct SceneRef {
     pub mode: Mode,
 }
 
+/// Older readers expect a list here. They must refuse a graph project before saving.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum StoredSystems {
+    Scripts(Vec<crate::systems::GameSystem>),
+    WithSimulation {
+        scripts: Vec<crate::systems::GameSystem>,
+        simulation: crate::simulation::Graph,
+    },
+}
+
+// Dispatch by shape without buffering the whole graph before its node and port limits.
+impl<'de> Deserialize<'de> for StoredSystems {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor, value};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WithSimulation {
+            scripts: Vec<crate::systems::GameSystem>,
+            simulation: crate::simulation::Graph,
+        }
+
+        struct Systems;
+        impl<'de> Visitor<'de> for Systems {
+            type Value = StoredSystems;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a script list or scripts with a simulation graph")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(value::SeqAccessDeserializer::new(seq)).map(StoredSystems::Scripts)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                let WithSimulation {
+                    scripts,
+                    simulation,
+                } = WithSimulation::deserialize(value::MapAccessDeserializer::new(map))?;
+                Ok(StoredSystems::WithSimulation {
+                    scripts,
+                    simulation,
+                })
+            }
+        }
+        de.deserialize_any(Systems)
+    }
+}
+
+impl Default for StoredSystems {
+    fn default() -> Self {
+        Self::Scripts(Vec::new())
+    }
+}
+
+impl StoredSystems {
+    fn for_project(project: &Project) -> Self {
+        let scripts = project.systems.clone();
+        match &project.simulation {
+            Some(graph) => Self::WithSimulation {
+                scripts,
+                simulation: graph.clone(),
+            },
+            None => Self::Scripts(scripts),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Scripts(scripts) if scripts.is_empty())
+    }
+
+    fn split(
+        self,
+    ) -> Result<
+        (
+            Vec<crate::systems::GameSystem>,
+            Option<crate::simulation::Graph>,
+        ),
+        String,
+    > {
+        match self {
+            Self::Scripts(scripts) => Ok((scripts, None)),
+            Self::WithSimulation {
+                scripts,
+                simulation,
+            } => {
+                simulation.validate()?;
+                Ok((scripts, Some(simulation)))
+            }
+        }
+    }
+}
+
 /// The project file on disk: an index over scene assets plus everything that
 /// isn't per-scene. Scene files hold the actors and the world settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
@@ -974,8 +1068,8 @@ pub struct ProjectFile {
     )]
     pub localization: crate::locale::Localization,
     /// Game systems in execution order. Absent means none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub systems: Vec<crate::systems::GameSystem>,
+    #[serde(default, skip_serializing_if = "StoredSystems::is_empty")]
+    pub systems: StoredSystems,
     /// The world that goes on by itself. Absent means there is none.
     #[serde(default, skip_serializing_if = "crate::living::LivingSpec::is_default")]
     pub living: crate::living::LivingSpec,
@@ -1284,6 +1378,7 @@ pub struct Project {
     /// Off, and absent when written, until a project sets one up. See
     /// [`crate::living`].
     pub living: crate::living::LivingSpec,
+    pub simulation: Option<crate::simulation::Graph>,
     /// Quality, input, sound and display: the same for every scene.
     pub settings: crate::settings::GameSettings,
 }
@@ -1305,7 +1400,7 @@ impl DerefMut for Project {
 
 impl Serialize for Project {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.serialize_as(serializer, true, true)
+        self.serialize_as(serializer, true, true, None)
     }
 }
 
@@ -1318,7 +1413,8 @@ pub struct FrontendView<'a> {
 
 impl Serialize for FrontendView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.project.serialize_as(serializer, false, self.actors)
+        self.project
+            .serialize_as(serializer, false, self.actors, None)
     }
 }
 
@@ -1337,6 +1433,7 @@ impl Project {
         serializer: S,
         scene_actors: bool,
         active_actors: bool,
+        stored: Option<&StoredSystems>,
     ) -> Result<S::Ok, S::Error> {
         let active = self.active_scene_ref();
         let mut s = serializer.serialize_struct("Project", 17)?;
@@ -1391,11 +1488,18 @@ impl Project {
         if !self.localization.is_default() {
             s.serialize_field("localization", &self.localization)?;
         }
-        if !self.systems.is_empty() {
+        if let Some(systems) = stored {
+            s.serialize_field("systems", systems)?;
+        } else if !self.systems.is_empty() {
             s.serialize_field("systems", &self.systems)?;
         }
         if !self.living.is_default() {
             s.serialize_field("living", &self.living)?;
+        }
+        if stored.is_none()
+            && let Some(graph) = &self.simulation
+        {
+            s.serialize_field("simulation", graph)?;
         }
         s.serialize_field("settings", &self.settings)?;
         s.end()
@@ -1441,13 +1545,21 @@ impl<'de> Deserialize<'de> for Project {
             #[serde(default)]
             localization: crate::locale::Localization,
             #[serde(default)]
-            systems: Vec<crate::systems::GameSystem>,
+            systems: StoredSystems,
             #[serde(default)]
             living: crate::living::LivingSpec,
+            #[serde(default, deserialize_with = "crate::simulation::saved")]
+            simulation: Option<crate::simulation::Graph>,
             #[serde(default)]
             settings: Option<crate::settings::GameSettings>,
         }
         let de = ProjectDe::deserialize(deserializer)?;
+        let (systems, saved_graph) = de.systems.split().map_err(serde::de::Error::custom)?;
+        if saved_graph.is_some() && de.simulation.is_some() {
+            return Err(serde::de::Error::custom(
+                "Duplicate simulation: keep one graph",
+            ));
+        }
         let physics = de
             .physics
             .into_project()
@@ -1492,8 +1604,9 @@ impl<'de> Deserialize<'de> for Project {
             multiplayer: de.multiplayer,
             workbench: de.workbench,
             localization: de.localization,
-            systems: de.systems,
+            systems,
             living: de.living,
+            simulation: saved_graph.or(de.simulation),
             settings: de.settings.clone().unwrap_or_default(),
         };
         project.ensure_scene_invariants();
@@ -1769,6 +1882,7 @@ impl Project {
             localization: Default::default(),
             systems: Vec::new(),
             living: Default::default(),
+            simulation: None,
             settings: crate::settings::GameSettings::starter(),
         }
     }
@@ -2875,6 +2989,10 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         .physics
         .into_project()
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (systems, simulation) = file
+        .systems
+        .split()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut scenes = Vec::with_capacity(file.scenes.len());
     for scene_ref in &file.scenes {
         let mut relative = if scene_ref.path.is_empty() {
@@ -2934,8 +3052,9 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         multiplayer: file.multiplayer,
         workbench: file.workbench,
         localization: file.localization,
-        systems: file.systems,
+        systems,
         living: file.living,
+        simulation,
         settings: file.settings.clone().unwrap_or_default(),
     };
     project.adopt_scene_settings(file.settings.is_some());
@@ -2974,7 +3093,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         multiplayer: project.multiplayer.clone(),
         workbench: project.workbench.clone(),
         localization: project.localization.clone(),
-        systems: project.systems.clone(),
+        systems: StoredSystems::for_project(project),
         living: project.living.clone(),
         settings: Some(project.settings.clone()),
     }
@@ -3002,6 +3121,9 @@ pub fn save_project_parts(
     index: bool,
     scene: impl Fn(&Scene) -> bool,
 ) -> Result<Option<u64>, String> {
+    if let Some(graph) = &project.simulation {
+        graph.validate()?;
+    }
     let scenes: Vec<&Scene> = project.scenes.iter().filter(|s| scene(s)).collect();
     if !index && scenes.is_empty() {
         return Ok(None);
@@ -3028,7 +3150,21 @@ pub fn save_project_parts(
 
 /// Writes a project to an arbitrary path, for "Export".
 pub fn export_project(project: &Project, path: &Path) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
+    struct Export<'a>(&'a Project);
+    impl Serialize for Export<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let stored = self
+                .0
+                .simulation
+                .as_ref()
+                .map(|_| StoredSystems::for_project(self.0));
+            self.0.serialize_as(serializer, true, true, stored.as_ref())
+        }
+    }
+    if let Some(graph) = &project.simulation {
+        graph.validate()?;
+    }
+    let json = serde_json::to_string_pretty(&Export(project)).map_err(|e| e.to_string())?;
     crate::files::write_atomic(path, json)
 }
 
@@ -3079,7 +3215,7 @@ const DEFAULT_IMPORT_LIMITS: ImportLimits = ImportLimits {
 
 /// Project paths that are machine-local or rebuildable, never copied on import
 /// or into an export archive.
-const IMPORT_EXCLUDED: [&str; 12] = [
+const IMPORT_EXCLUDED: [&str; 13] = [
     ".git",
     ".svn",
     ".blockloom/runtime",
@@ -3092,6 +3228,7 @@ const IMPORT_EXCLUDED: [&str; 12] = [
     ".blockloom/revision.json",
     ".blockloom/hub.json",
     ".blockloom/focus.json",
+    ".blockloom/layout.json",
 ];
 
 fn is_import_excluded(relative: &str) -> bool {
@@ -5150,6 +5287,7 @@ mod tests {
             (".blockloom/revision.json", b"revision".as_slice()),
             (".blockloom/hub.json", b"hub".as_slice()),
             (".blockloom/focus.json", b"focus".as_slice()),
+            (".blockloom/layout.json", b"layout".as_slice()),
             (".project.blockloom.1-0.blockloom-tmp", b"tmp".as_slice()),
         ] {
             let path = source.join(relative);
@@ -5195,6 +5333,7 @@ mod tests {
             ".blockloom/revision.json",
             ".blockloom/hub.json",
             ".blockloom/focus.json",
+            ".blockloom/layout.json",
             ".project.blockloom.1-0.blockloom-tmp",
         ] {
             assert!(!dir.join(skipped).exists(), "{skipped}");

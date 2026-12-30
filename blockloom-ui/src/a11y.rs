@@ -157,6 +157,17 @@ pub fn describe(spoken: &Spoken) -> Node {
     if !spoken.access.label.is_empty() {
         node.set_label(spoken.access.label.clone());
     }
+    // AT-SPI takes a text label's accessible name from its value.
+    if node.role() == Role::Label
+        && node.value().is_none()
+        && let Some(label) = node.label().map(str::to_owned)
+    {
+        node.set_value(label);
+    }
+    if node.role() == Role::Status {
+        node.set_live(accesskit::Live::Polite);
+        node.set_live_atomic();
+    }
     if spoken.kind.focusable() {
         node.add_action(Action::Focus);
     }

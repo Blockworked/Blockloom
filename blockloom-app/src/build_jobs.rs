@@ -267,6 +267,7 @@ mod tests {
                 library: vec![],
                 session_id: "build-test".into(),
                 open: None,
+                layout: Default::default(),
                 selected_actor: None,
                 invalid_field_buffers: Default::default(),
                 runtime: None,

@@ -36,6 +36,7 @@
 
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
 
+pub mod acoustics;
 pub mod agent;
 pub mod ai;
 pub mod android;
@@ -73,6 +74,8 @@ pub mod hearing;
 pub mod hub;
 pub mod human;
 pub mod input;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod layout;
 pub mod library;
 pub mod light2d;
 pub mod lightning;
@@ -111,6 +114,7 @@ pub mod sense;
 pub mod settings;
 pub mod settle;
 pub mod shader_lib;
+pub mod simulation;
 pub mod skeleton;
 pub mod sky;
 pub mod sound;

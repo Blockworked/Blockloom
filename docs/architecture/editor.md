@@ -442,6 +442,45 @@ invalidates a pending draft.
 
 For the playable controls, see [authored fabric](physics.md#authored-fabric-studies-451-and-455).
 
+### Simulation graph
+
+**Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while
+Play is stopped. It uses the same `GraphCanvas` as the material editor.
+Its `Document` adapts the optional project-wide `simulation::Graph` in
+core. Node IDs identify resource versions. Ports carry points or scalar
+grids. Feedback enters a delay at **Next** and reads the last accepted
+step at **Previous**. Before the first step, the delay uses its own
+initializer. The editor rejects cross-type links and cycles within a
+step. Missing links can stay in the draft with ID zero while the creator
+rewires the board. The core validator checks exact dimensions, reachability
+and budgets before Apply becomes available.
+
+The board keeps 64 edits including layout, presets, output selection and
+execution choices. Each edit, undo or redo advances a local revision.
+The panel runs one CPU preview job at a time, drops stale results by
+revision and releases replaced images. The checked plan supplies the
+preview, dispatch and byte counts and read-only WGSL for each node.
+Clicking a preview tracks one cell or a stable particle slot across
+steps. An edit clears the selection before the next preview.
+The preview never advances the game or grants GPU execution. Play reports
+the device outcome in the Run log. With a graph attached, gameplay scene
+luminance reads zero and exposure uses manual EV so the visual output
+cannot drive sensors.
+
+Apply and removal go through the ordered editor worker. The backend
+rechecks the graph, project path, active scene, stopped state and original
+graph before replacing it in one project undo step. A stale dialog keeps
+its error and draft. Existing projects omit this field until Apply.
+The shell's `check-simulation preset=Ink` returns the same plan, per-node
+source and up to 16 words from the CPU's first step. Without arguments
+it checks the current project. `set-simulation` takes `path`, `scene`,
+`expected` and `simulation`, using JSON null for an absent graph.
+The hosted Loom copy has no simulation evaluator. It drops a graph only
+when the author allows hiding and leaves the source project intact.
+Standalone Web builds can still use the CPU fallback.
+See the [editor guide](../../blockloom-gpui/README.md#simulation-graph)
+for an example with a second grid and feedback.
+
 ### Multiplayer blocks
 
 **Project > Multiplayer** opens `multiplayer.rs`. While stopped, the panel
@@ -607,3 +646,27 @@ destructive project commands stay outside the tool catalog.
 The earlier collectible preview dialog and offline Codex probe are gone.
 `blockloom-core/src/agent.rs` remains the shared staged collectible recipe for
 the web Studio connected-agent experiment.
+
+## Room layout
+
+Projects and Tools use the same Rules, Rooms and Review panel as the
+`layout_status`, `layout_analyze`, `layout_preview`, `layout_cancel` and
+`layout_apply` dispatch commands. The worker checks a detached copy. The
+preview binds the proposed bytes and destination to the current editor,
+project, source inventory, generation and saved revision. Editing the draft
+or closing the dialog discards its token. Apply rechecks the owner and
+snapshot. An old token cannot accept a later preview.
+
+The backend stages one local project on the destination filesystem and
+reopens the checked scene before publishing it to a new folder. Regeneration
+keeps the original and allocates a separate game ID for player saves. The
+copy has a single history step for the layout and its authoring record in
+`.blockloom/layout.json`. Undo retains immutable prefab files for redo.
+The layout history step journals the previous documents under the local
+editor data directory. Its durable revision marks completion. On opening
+the project here after interruption, the editor checks every affected
+file against the journal before restoring an incomplete step. A foreign
+edit or a live owner blocks recovery. Normal undo history remains
+session-local and ordinary saves retain their existing behavior.
+
+See [Room layouts](../room-layouts.md) for scope and reproduction.

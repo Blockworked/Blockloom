@@ -180,6 +180,7 @@ mod ui_parity;
 mod ui_systems;
 mod verbs;
 mod vfx;
+mod visual_simulation;
 mod volume_heat;
 mod volumes;
 #[cfg_attr(
@@ -458,10 +459,12 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     }
     if let Some(mut profiler) = profile::Profiler::from_env() {
         profile::uploads::install(app, &mut profiler);
-        app.insert_resource(profiler).add_systems(
-            Last,
-            profile::sample.after(performance::publish_update_split),
-        );
+        app.insert_resource(profiler)
+            .init_resource::<visual_simulation::Trace>()
+            .add_systems(
+                Last,
+                profile::sample.after(performance::publish_update_split),
+            );
     }
     // The simulation first: its resources and the engine, which the
     // presentation systems below reach as a `NonSend` too.
@@ -563,6 +566,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     );
     #[cfg(feature = "plugins")]
     plugin_compute::register(app);
+    visual_simulation::register(app);
     #[cfg(feature = "plugins")]
     plugin_lod::register(app);
     plugin_quads::register(app);
@@ -671,6 +675,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     if app.is_plugin_added::<bevy::audio::AudioPlugin>() {
         use bevy::audio::AddAudioSource;
         app.add_audio_source::<sound_fx::FxSource>();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        app.add_audio_source::<sound::propagation::Cue>();
     } else {
         app.init_asset::<sound_fx::FxSource>();
     }

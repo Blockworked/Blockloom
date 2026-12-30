@@ -7,6 +7,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+#[path = "layout_bridge.rs"]
+mod layout_bridge;
+
 pub struct Bridge {
     child: Child,
     stdin: ChildStdin,
@@ -617,6 +620,9 @@ pub fn run(force_tcp: bool) {
     let two_state = bridge.ok("get_studio_state", json!({"studio_id": studio_two}));
     assert!(two_state["project"].is_null());
     assert_eq!(two_state["studio_id"], studio_two.as_str());
+    let one_state = bridge.ok("get_studio_state", json!({"studio_id": studio_id}));
+    assert_eq!(one_state["project"]["name"], "Demo");
+    layout_bridge::exercise(&backend_two, &mut host_two, &mut bridge, &studio_two);
     let one_state = bridge.ok("get_studio_state", json!({"studio_id": studio_id}));
     assert_eq!(one_state["project"]["name"], "Demo");
     host_two

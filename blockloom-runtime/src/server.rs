@@ -16,6 +16,8 @@ use blockloom_protocol::EditorMessage;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+mod layout;
 pub(crate) mod roster;
 pub use roster::Roster;
 

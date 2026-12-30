@@ -382,3 +382,43 @@ fn one_sided_clips_survive_alone_but_can_cancel_in_the_combined_fold() {
         assert!(((l + r) * 0.5 - 0.5).abs() < 1e-6);
     }
 }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[test]
+fn pilot_direct_matches_rodio_spatial_dry_in_both_ears() {
+    use super::propagation::{Cue, Plan};
+    let clip = wav(256, |i| [0.5 - (i as f32 / 512.)]);
+    for point in [
+        Vec3::X,
+        Vec3::NEG_X * 2.,
+        Vec3::new(-0.8, 0.1, 1.9),
+        Vec3::NEG_Z * 15.,
+    ] {
+        let (mix, mut direct) = stereo();
+        let ears = SpatialListener::default();
+        let player = SpatialPlayer::connect_new(
+            &mix,
+            point.to_array(),
+            ears.left_ear_offset.to_array(),
+            ears.right_ear_offset.to_array(),
+        );
+        let gain = distance_gain(point.length(), true);
+        player.set_volume(gain);
+        player.append(clip.decoder());
+        let mut plan = Plan::default();
+        plan.paths[0] = super::physical::dry(1, point, Vec3::X, gain);
+        let (cue, _control) = Cue::prepare(&clip.source, false, plan).unwrap();
+        let (mix, mut tested) = stereo();
+        let pilot = Player::connect_new(&mix);
+        pilot.append(cue.decoder());
+        for (legacy, actual) in read(&mut direct, 256)
+            .into_iter()
+            .zip(read(&mut tested, 256))
+        {
+            assert!(
+                (legacy[0] - actual[0]).abs() < 1e-6 && (legacy[1] - actual[1]).abs() < 1e-6,
+                "{point:?}: {legacy:?} vs {actual:?}"
+            );
+        }
+    }
+}

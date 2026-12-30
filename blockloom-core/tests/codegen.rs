@@ -1911,6 +1911,7 @@ fn project_with_headers(
         localization: Default::default(),
         systems: Vec::new(),
         living: Default::default(),
+        simulation: None,
         workbench: Default::default(),
         settings: Default::default(),
     }

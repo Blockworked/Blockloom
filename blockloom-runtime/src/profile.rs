@@ -127,6 +127,7 @@ pub fn sample(
         Option<Res<crate::performance::UpdateSplit>>,
     ),
     adapter: Option<Res<RenderAdapter>>,
+    simulation: Option<Res<crate::visual_simulation::Trace>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     cameras: Query<&Msaa, With<crate::world::WorldCamera>>,
     scene: meshes::Scene,
@@ -259,6 +260,9 @@ pub fn sample(
     });
     if let Some(trace) = &p.uploads {
         summary["cloth_uploads"] = trace.summary();
+    }
+    if let Some(row) = simulation.and_then(|trace| trace.summary()) {
+        summary["simulation"] = row;
     }
     let written = serde_json::to_vec_pretty(&summary)
         .map_err(|e| e.to_string())

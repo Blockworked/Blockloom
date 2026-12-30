@@ -85,6 +85,16 @@ impl Backend {
                     arg(&args, "path")?,
                 )?);
             }
+            "layout_status" => return commands::layout::status(&self.state, args),
+            "layout_analyze" => return commands::layout::analyze(&self.state, args),
+            "layout_preview" => return commands::layout::preview(&self.state, args),
+            "layout_cancel" => return commands::layout::cancel(&self.state, args),
+            "layout_apply" => {
+                if self.builds.running()? || self.runtime_builds.running()? {
+                    return Err("Build in progress: wait before opening a layout copy".into());
+                }
+                return commands::layout::apply(&self.state, &self.app, args);
+            }
             "project_git" => {
                 if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
                     && (self.builds.running()? || self.runtime_builds.running()?)
@@ -205,6 +215,22 @@ impl Backend {
                 arg(&args, "settings")?,
             )?),
             "set_systems" => to_json(commands::set_systems(state, app, arg(&args, "systems")?)?),
+            "check_simulation" => {
+                commands::check_simulation(state, arg(&args, "simulation")?, arg(&args, "preset")?)
+            }
+            "set_simulation" => {
+                if args.get("simulation").is_none() || args.get("expected").is_none() {
+                    return Err("Missing graph edit: provide both simulation and expected".into());
+                }
+                to_json(commands::set_simulation(
+                    state,
+                    app,
+                    arg(&args, "path")?,
+                    arg(&args, "scene")?,
+                    arg(&args, "expected")?,
+                    arg(&args, "simulation")?,
+                )?)
+            }
             "set_living_world" => to_json(commands::set_living_world(
                 state,
                 app,
