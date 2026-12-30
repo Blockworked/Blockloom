@@ -119,7 +119,17 @@ fn courier(
         360,
         vec![
             K::WhenStarted,
-            forever(vec![say(read("route_state", &["myself"])), wait(0.2)]),
+            forever(vec![
+                // Between errands the last word stands.
+                when(
+                    not(op(
+                        Op::Eq,
+                        vec![read("route_state", &["myself"]), Value::text("resting")],
+                    )),
+                    vec![say(read("route_state", &["myself"]))],
+                ),
+                wait(0.2),
+            ]),
         ],
     );
     telling.y = 0;
@@ -188,12 +198,24 @@ fn begin(
     if !mode.is_3d() {
         return Err(format!("the {what} template is 3D only"));
     }
-    let (mut project, library, _) = start(name, mode, PlayerPreset::ThirdPerson3d, |scene| {
+    let (mut project, library, id) = start(name, mode, PlayerPreset::ThirdPerson3d, |scene| {
         scene.actors.retain(|a| a.name != "Ground");
         if let Some(at) = scene.actors.iter_mut().find(|a| a.name == "Player") {
             at.components.placement_mut().position = player;
+            at.components.set_visual(Visual::Capsule {
+                color: "#7FB2FF".into(),
+                radius: 0.35,
+                height: 1.7,
+            });
         }
     })?;
+    // Far enough back to see everyone from where the player starts.
+    let scene = project.active_scene_mut();
+    if let Some(player) = scene.actors.iter_mut().find(|a| a.id == id)
+        && let Some(ActorComponent::Camera { camera }) = player.components.get_mut("Camera")
+    {
+        (camera.distance, camera.pitch) = (13.0, 24.0);
+    }
     super::super::genres::global(&mut project, "errands", 0.0);
     Ok((project, library))
 }
@@ -202,7 +224,7 @@ const STOREYS: [f32; 3] = [0.0, 4.0, 8.0];
 
 /// Couriers between desks on three floors, with one lift for all of them.
 pub(super) fn lift_tower(name: &str, mode: Mode) -> Result<Project, String> {
-    let (mut project, library) = begin(name, mode, "lift tower", [-7.0, 1.0, 7.0])?;
+    let (mut project, library) = begin(name, mode, "lift tower", [4.0, 1.0, 10.5])?;
     let scene = project.active_scene_mut();
     let library = &library;
     solid(
@@ -211,7 +233,7 @@ pub(super) fn lift_tower(name: &str, mode: Mode) -> Result<Project, String> {
         "Ground",
         "#5B7F5E",
         [-22.0, -1.0, -16.0],
-        [22.0, 0.0, 16.0],
+        [22.0, 0.0, 28.0],
     )?;
     for (i, y) in STOREYS.into_iter().enumerate().skip(1) {
         let tint = ["#B8BFC9", "#C9B8A0", "#A9C0B4"][i];
@@ -332,7 +354,7 @@ pub(super) fn lift_tower(name: &str, mode: Mode) -> Result<Project, String> {
 /// A gorge with a bridge that can be drawn, and a road round that can be
 /// buried. The keys do both, and nobody who walks there is told.
 pub(super) fn shifting_ground(name: &str, mode: Mode) -> Result<Project, String> {
-    let (mut project, library) = begin(name, mode, "shifting ground", [-9.0, 1.0, 8.0])?;
+    let (mut project, library) = begin(name, mode, "shifting ground", [-4.5, 1.0, 9.0])?;
     let scene = project.active_scene_mut();
     let library = &library;
     let (grass, rock) = ("#5F8A57", "#7D7468");
@@ -342,7 +364,7 @@ pub(super) fn shifting_ground(name: &str, mode: Mode) -> Result<Project, String>
         "West side",
         grass,
         [-24.0, -2.0, -14.0],
-        [-3.0, 0.0, 14.0],
+        [-3.0, 0.0, 28.0],
     )?;
     solid(
         scene,
@@ -350,7 +372,7 @@ pub(super) fn shifting_ground(name: &str, mode: Mode) -> Result<Project, String>
         "East side",
         grass,
         [3.0, -2.0, -14.0],
-        [24.0, 0.0, 14.0],
+        [24.0, 0.0, 28.0],
     )?;
     solid(
         scene,
@@ -358,7 +380,7 @@ pub(super) fn shifting_ground(name: &str, mode: Mode) -> Result<Project, String>
         "Gorge floor",
         "#4A6B7C",
         [-3.0, -6.0, -14.0],
-        [3.0, -5.8, 14.0],
+        [3.0, -5.8, 28.0],
     )?;
     // The long way round: a rock shelf at the north end.
     solid(
@@ -480,7 +502,7 @@ pub(super) fn shifting_ground(name: &str, mode: Mode) -> Result<Project, String>
 
 /// A ferry that turns as it crosses, and stepping stones for whoever can jump.
 pub(super) fn ferry_crossing(name: &str, mode: Mode) -> Result<Project, String> {
-    let (mut project, library) = begin(name, mode, "ferry crossing", [-13.0, 1.0, 8.0])?;
+    let (mut project, library) = begin(name, mode, "ferry crossing", [-7.8, 1.0, 5.0])?;
     let scene = project.active_scene_mut();
     let library = &library;
     solid(
@@ -489,7 +511,7 @@ pub(super) fn ferry_crossing(name: &str, mode: Mode) -> Result<Project, String> 
         "West bank",
         "#5F8A57",
         [-26.0, -2.0, -14.0],
-        [-7.0, 0.0, 14.0],
+        [-7.0, 0.0, 28.0],
     )?;
     solid(
         scene,
@@ -497,7 +519,7 @@ pub(super) fn ferry_crossing(name: &str, mode: Mode) -> Result<Project, String> 
         "East bank",
         "#6C8E68",
         [7.0, -2.0, -14.0],
-        [26.0, 0.0, 14.0],
+        [26.0, 0.0, 28.0],
     )?;
     solid(
         scene,
@@ -505,7 +527,7 @@ pub(super) fn ferry_crossing(name: &str, mode: Mode) -> Result<Project, String> 
         "River bed",
         "#2F6F8F",
         [-7.0, -4.0, -14.0],
-        [7.0, -3.8, 14.0],
+        [7.0, -3.8, 28.0],
     )?;
     solid(
         scene,
