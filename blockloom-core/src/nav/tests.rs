@@ -418,6 +418,28 @@ fn a_deck_joins_its_stops_and_nobody_walks_over_it_otherwise() {
     assert!(x.hypot(z) >= 1.0);
 }
 
+/// A lift let into the floor rests a hair over or under it.
+#[test]
+fn a_deck_flush_with_its_floor_is_the_deck() {
+    for off in [-1e-3, -1e-6, 0.0, 1e-6, 1e-3] {
+        let mut world = Blocks::default();
+        world.own([-1.5, -0.2 + off, -1.5], [1.5, off, 1.5], 5);
+        world.floor([-6.0, -6.0], [6.0, 6.0], 0.0);
+        let board = Rules {
+            aboard: Some(5),
+            decks: vec![5],
+            ..rules()
+        };
+        found(seek(
+            &mut world,
+            BODY,
+            [-3.0, 0.0, 0.0],
+            Goal::Deck(5),
+            board,
+        ));
+    }
+}
+
 #[test]
 fn ground_that_is_not_loaded_is_neither_a_wall_nor_a_floor() {
     let mut world = Blocks::default();
@@ -593,6 +615,9 @@ fn numbers_that_make_no_sense_are_turned_away() {
 
 mod random {
     use super::*;
+    use crate::nav::far::{FarOutcome, FarSearch};
+    use crate::nav::ground::Closed;
+    use crate::nav::wayfinder::Wayfinder;
     use std::collections::BTreeMap;
 
     struct Dice(u64);
@@ -803,6 +828,7 @@ mod random {
             .and_then(|v| v.parse().ok())
             .unwrap_or(400);
         let (mut routes, mut nones, mut unsure, mut linked, mut bracketed) = (0, 0, 0, 0, 0);
+        let (mut roundabout, mut lines) = (0.0, 0);
         for seed in 1..=rounds {
             let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let mut plan = world(&mut dice);
@@ -919,6 +945,9 @@ mod random {
             let (start, goal) = (plan.middle(from), plan.middle(to));
             let mut ground = Ground::new(WALKER);
             assert!((ground.cell() - C).abs() < 1e-6);
+            let deck_rules = rules.clone();
+            let mut far =
+                FarSearch::new(Start::Feet(start), start, near(goal, 0.1), rules.clone()).unwrap();
             let mut search = Search::new(Start::Feet(start), near(goal, 0.1), rules);
             // In helpings of any size.
             let bite = 1 + dice.below(3000) as usize;
@@ -938,6 +967,60 @@ mod random {
                 })
                 .map(|(_, c)| *c)
                 .reduce(f32::min);
+            // Over the regions there is a way in the very same worlds.
+            let mut regions = Ground::new(WALKER);
+            regions.close(Closed {
+                decks: vec![4],
+                shut: Vec::new(),
+            });
+            let across = loop {
+                match far.advance(&mut regions, &mut plan, bite) {
+                    FarOutcome::Looking => {}
+                    done => break done,
+                }
+            };
+            // And following that line comes to the goal, a stretch at a time.
+            if let (FarOutcome::Found(route), Some(best)) = (&across, best) {
+                let (mut feet, mut spent) = (start, 0.0);
+                let mut line = Some(route.clone().into());
+                for stretch in 0.. {
+                    let Some(rest) = line else { break };
+                    assert!(stretch < 100, "world {seed} never ends");
+                    let mut way = Wayfinder::new(
+                        Start::Feet(feet),
+                        feet,
+                        near(goal, 0.1),
+                        deck_rules.clone(),
+                        Some(rest),
+                    );
+                    let route = loop {
+                        match way.advance(&mut regions, &mut plan, bite) {
+                            Outcome::Looking => {}
+                            Outcome::Found(route) => break route,
+                            other => panic!("world {seed}: {other:?}"),
+                        }
+                    };
+                    spent += route.cost;
+                    feet = match route.legs.last() {
+                        Some(Leg::Walk(ways)) => ways.last().map_or(feet, |way| way.at),
+                        Some(Leg::Link(_, End::Floor(at))) => *at,
+                        _ => feet,
+                    };
+                    line = way.line();
+                }
+                assert!(spent > best - 1e-2, "world {seed}: {spent} for {best}");
+                roundabout += spent.max(0.1) / best.max(0.1);
+                lines += 1;
+            }
+            match (&across, best) {
+                (FarOutcome::Found(_), Some(_)) | (FarOutcome::NoWay, None) => {}
+                (FarOutcome::Unknown, None) => assert!(plan.lost.is_some(), "world {seed}"),
+                // It stands on the deck, which is in no region.
+                (FarOutcome::Astray, _) => {
+                    assert_eq!(plan.of(from.0, from.1)[from.2].1, 4, "world {seed}")
+                }
+                (got, best) => panic!("world {seed}: {got:?} against {best:?}"),
+            }
             match (outcome, best) {
                 (Outcome::Found(route), Some(best)) => {
                     assert!(
@@ -963,6 +1046,278 @@ mod random {
         println!(
             "{routes} routes ({linked} by a link, {bracketed} maybe not the best), {nones} none, {unsure} unknown"
         );
+        let roundabout = roundabout / lines as f32;
+        println!("by the regions {roundabout} times as long");
+        assert!(roundabout < 1.1, "{roundabout}");
         assert!(routes > 100 && nones > 20 && unsure > 5 && linked > 5 && bracketed > 5);
+    }
+}
+
+mod far {
+    use super::*;
+    use crate::nav::far::{FarOutcome, FarRoute, FarSearch};
+    use crate::nav::ground::Closed;
+    use crate::nav::wayfinder::Wayfinder;
+
+    fn seek_far(
+        ground: &mut Ground,
+        world: &mut Blocks,
+        from: [f32; 3],
+        goal: Goal,
+        rules: Rules,
+    ) -> FarOutcome {
+        let mut search = FarSearch::new(Start::Feet(from), from, goal, rules).unwrap();
+        loop {
+            match search.advance(ground, world, 2_000) {
+                FarOutcome::Looking => {}
+                done => return done,
+            }
+        }
+    }
+
+    fn long(from: [f32; 3], route: &FarRoute) -> f32 {
+        let mut at = from;
+        let mut long = 0.0;
+        for stage in &route.stages {
+            if stage.link.is_none() {
+                long += (stage.at[0] - at[0]).hypot(stage.at[2] - at[2]);
+            }
+            at = stage.at;
+        }
+        long
+    }
+
+    #[test]
+    fn a_far_way_is_nearly_the_near_ones_length() {
+        let mut world = Blocks::default();
+        world.floor([-60.0, -60.0], [60.0, 60.0], 0.0);
+        for x in -5..5 {
+            for z in -5..5 {
+                let (x, z) = (x as f32 * 11.0, z as f32 * 11.0);
+                world.add([x + 2.0, 0.0, z + 2.0], [x + 9.5, 4.0, z + 9.0]);
+            }
+        }
+        let mut ground = Ground::new(BODY);
+        for (from, to) in [
+            ([-54.0, 0.0, -55.0], [54.0, 0.0, 56.0]),
+            ([-54.0, 0.0, 0.5], [56.0, 0.0, -3.0]),
+            ([0.5, 0.0, 50.0], [1.0, 0.0, -40.0]),
+        ] {
+            let goal = near(to, 0.5);
+            let FarOutcome::Found(far) = seek_far(&mut ground, &mut world, from, goal, rules())
+            else {
+                panic!("no way")
+            };
+            let exact = length(from, &found(seek(&mut world, BODY, from, goal, rules())));
+            let far = long(from, &far);
+            assert!(far < exact * 1.25 + 2.0, "{far} for {exact}");
+        }
+    }
+
+    #[test]
+    fn it_says_no_way_exactly_when_there_is_none() {
+        let mut world = Blocks::default();
+        world.floor([-20.0, -20.0], [20.0, 20.0], 0.0);
+        let wall = world.add([-20.0, 0.0, -0.25], [20.0, 3.0, 0.25]);
+        let _ = wall;
+        let mut ground = Ground::new(BODY);
+        let (from, goal) = ([0.0, 0.0, -10.0], near([0.0, 0.0, 10.0], 0.5));
+        let ask = |ground: &mut Ground, world: &mut Blocks, rules| {
+            seek_far(ground, world, from, goal, rules)
+        };
+        assert_eq!(ask(&mut ground, &mut world, rules()), FarOutcome::NoWay);
+        // A link through it is a way, one way only.
+        let link = Link {
+            id: 7,
+            from: End::Floor([5.0, 0.0, -2.0]),
+            to: End::Floor([5.0, 0.0, 2.0]),
+            cost: 1.0,
+        };
+        let through = Rules {
+            links: vec![link],
+            ..rules()
+        };
+        let FarOutcome::Found(route) = ask(&mut ground, &mut world, through.clone()) else {
+            panic!("no way by the link")
+        };
+        assert_eq!(route.stages.iter().filter(|s| s.link.is_some()).count(), 1);
+        let back = seek_far(
+            &mut ground,
+            &mut world,
+            [0.0, 0.0, 10.0],
+            near([0.0, 0.0, -10.0], 0.5),
+            through,
+        );
+        assert_eq!(back, FarOutcome::NoWay);
+        // Somewhere nobody can stand is no way, without a look at the rest.
+        let before = ground.sorted;
+        let inside = near([0.0, 0.0, 0.0], 0.2);
+        assert_eq!(
+            seek_far(&mut ground, &mut world, from, inside, rules()),
+            FarOutcome::NoWay
+        );
+        assert!(ground.sorted <= before + 1);
+    }
+
+    #[test]
+    fn a_place_that_never_rests_does_not_hold_the_search_up() {
+        let mut world = Blocks::default();
+        world.floor([-40.0, -40.0], [40.0, 40.0], 0.0);
+        let mut ground = Ground::new(BODY);
+        let (from, goal) = ([-35.0, 0.0, 0.0], near([35.0, 0.0, 0.0], 0.5));
+        let mut search = FarSearch::new(Start::Feet(from), from, goal, rules()).unwrap();
+        for tick in 0.. {
+            // A gate halfway that opens or shuts every tick.
+            ground.changed([-0.5, -2.0], [0.5, 2.0]);
+            match search.advance(&mut ground, &mut world, 500) {
+                FarOutcome::Looking => assert!(tick < 1000),
+                FarOutcome::Found(route) => {
+                    let clear = |at: [f32; 3]| at[0].abs() > 0.5 || at[2].abs() > 2.0;
+                    assert!(route.stages.iter().all(|stage| clear(stage.at)));
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_closed_is_left_out_and_let_in_again() {
+        let mut world = Blocks::default();
+        world.floor([-20.0, -20.0], [20.0, 20.0], 0.0);
+        let mut ground = Ground::new(BODY);
+        let (from, goal) = ([0.0, 0.0, -10.0], near([0.0, 0.0, 10.0], 0.5));
+        let across = Zone {
+            lo: [-30.0, -1.0, -1.0],
+            hi: [30.0, 3.0, 1.0],
+        };
+        let way = |ground: &mut Ground, world: &mut Blocks| {
+            matches!(
+                seek_far(ground, world, from, goal, rules()),
+                FarOutcome::Found(_)
+            )
+        };
+        assert!(way(&mut ground, &mut world));
+        ground.close(Closed {
+            decks: Vec::new(),
+            shut: vec![across],
+        });
+        assert!(!way(&mut ground, &mut world));
+        ground.close(Closed::default());
+        assert!(way(&mut ground, &mut world));
+    }
+    /// Walks as a journey does: half of each stretch, then on to the next.
+    fn follow(
+        ground: &mut Ground,
+        world: &mut Blocks,
+        from: [f32; 3],
+        goal: Goal,
+        mut change: impl FnMut(usize, &mut Ground, &mut Blocks),
+    ) -> Result<(f32, usize), Outcome> {
+        let (mut feet, mut walked, mut most) = (from, 0.0, 0);
+        let mut line = None;
+        for stretch in 0..200 {
+            let mut way = Wayfinder::new(Start::Feet(feet), feet, goal, rules(), line);
+            let route = loop {
+                match way.advance(ground, world, 500) {
+                    Outcome::Looking => {}
+                    Outcome::Found(route) => break route,
+                    other => return Err(other),
+                }
+            };
+            most = most.max(way.places);
+            line = way.line();
+            let whole = length(feet, &route);
+            let mut left = if line.is_some() { whole * 0.5 } else { whole };
+            for leg in &route.legs {
+                let Leg::Walk(ways) = leg else {
+                    panic!("a link")
+                };
+                for way in ways {
+                    let far = (way.at[0] - feet[0]).hypot(way.at[2] - feet[2]);
+                    let part = (left / far.max(1e-6)).min(1.0);
+                    feet = [0, 1, 2].map(|a| feet[a] + (way.at[a] - feet[a]) * part);
+                    (walked, left) = (walked + far * part, left - far * part);
+                }
+            }
+            if line.is_none() {
+                return Ok((walked, most));
+            }
+            change(stretch, ground, world);
+        }
+        panic!("it never came there")
+    }
+
+    #[test]
+    fn a_far_walk_goes_by_stretches_and_is_nearly_the_shortest() {
+        let mut world = Blocks::default();
+        world.floor([-60.0, -60.0], [60.0, 60.0], 0.0);
+        for x in -5..5 {
+            for z in -5..5 {
+                let (x, z) = (x as f32 * 11.0, z as f32 * 11.0);
+                world.add([x + 2.0, 0.0, z + 2.0], [x + 9.5, 4.0, z + 9.0]);
+            }
+        }
+        let mut ground = Ground::new(BODY);
+        for (from, to) in [
+            ([-54.0, 0.0, -55.0], [54.0, 0.0, 56.0]),
+            ([-54.0, 0.0, 0.5], [56.0, 0.0, -3.0]),
+            ([0.5, 0.0, 50.0], [1.0, 0.0, -40.0]),
+        ] {
+            let goal = near(to, 0.5);
+            let mut search = Search::new(Start::Feet(from), goal, rules());
+            let route = loop {
+                match search.advance(&mut ground, &mut world, 5_000) {
+                    Outcome::Looking => {}
+                    Outcome::Found(route) => break route,
+                    other => panic!("{other:?}"),
+                }
+            };
+            let exact = length(from, &route);
+            // Once with the ground new, once with it known.
+            follow(&mut ground, &mut world, from, goal, |_, _, _| {}).unwrap();
+            let (walked, most) = follow(&mut ground, &mut world, from, goal, |_, _, _| {}).unwrap();
+            println!(
+                "{walked} for {exact}, {most} places at most for {}",
+                search.places
+            );
+            assert!(walked < exact * 1.08, "{walked} for {exact}");
+            assert!(most < 6_000, "{most} for {}", search.places);
+        }
+    }
+
+    #[test]
+    fn a_wall_put_across_the_line_sends_it_round() {
+        let mut world = Blocks::default();
+        world.floor([-60.0, -20.0], [60.0, 20.0], 0.0);
+        let mut ground = Ground::new(BODY);
+        let goal = near([55.0, 0.0, 0.0], 0.5);
+        let wall = ([20.0, 0.0, -20.0], [21.0, 3.0, 15.0]);
+        let (walked, _) = follow(
+            &mut ground,
+            &mut world,
+            [-55.0, 0.0, 0.0],
+            goal,
+            |stretch, ground, world| {
+                if stretch == 1 {
+                    world.add(wall.0, wall.1);
+                    ground.changed([20.0, -20.0], [21.0, 15.0]);
+                }
+            },
+        )
+        .unwrap();
+        assert!((116.0..140.0).contains(&walked), "{walked}");
+        world.add([20.0, 0.0, 14.0], [21.0, 3.0, 20.0]);
+        ground.changed([20.0, 14.0], [21.0, 20.0]);
+        assert_eq!(
+            follow(
+                &mut ground,
+                &mut world,
+                [-55.0, 0.0, 0.0],
+                goal,
+                |_, _, _| {}
+            ),
+            Err(Outcome::NoWay)
+        );
     }
 }

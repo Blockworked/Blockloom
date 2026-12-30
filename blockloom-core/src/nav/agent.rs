@@ -257,9 +257,55 @@ pub struct DeckSense {
     pub wanted: Vec<String>,
 }
 
+/// What keeps the ways of one scene from working, in words for whoever is
+/// building it.
+pub fn problems(actors: &[crate::project::Actor]) -> Vec<String> {
+    use crate::components::ActorComponent as C;
+    let find = |name: &str| actors.iter().find(|a| a.name == name || a.id == name);
+    let decks = actors.iter().any(|a| a.components.contains("MovingDeck"));
+    let mut out = Vec::new();
+    for actor in actors {
+        let name = &actor.name;
+        for component in actor.components.iter() {
+            let wrong = match component {
+                C::Pathfinder { .. } if !actor.components.contains("CharacterController") => {
+                    "has a Pathfinder but no body to walk with: add a Character controller"
+                }
+                C::Pathfinder { .. } if decks && !actor.components.contains("CharacterMotor") => {
+                    "can't ride the moving decks here: add a Character motor"
+                }
+                C::Crossing { crossing } if find(&crossing.to).is_none() => {
+                    "has a Crossing that leads nowhere: name the actor at its far end"
+                }
+                C::DeckStop { deck_stop }
+                    if !deck_stop.deck.starts_with("plugin:")
+                        && find(&deck_stop.deck)
+                            .is_none_or(|a| !a.components.contains("MovingDeck")) =>
+                {
+                    "is a Deck stop of no deck: name an actor with a Moving deck"
+                }
+                C::MovingDeck { .. } => {
+                    let stops = actors.iter().filter_map(|a| a.components.deck_stop());
+                    let mine = |deck: &str| deck == *name || deck == actor.id;
+                    if stops.filter(|stop| mine(&stop.deck)).count() > 1 {
+                        continue;
+                    }
+                    "is a Moving deck that nobody can use: give it two Deck stops or more"
+                }
+                _ => continue,
+            };
+            out.push(format!("{name} {wrong}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::ActorComponent;
+    use crate::project::Actor;
+    use crate::scene::Mode;
 
     #[test]
     fn a_crossing_asks_for_every_ability_it_names() {
@@ -292,5 +338,57 @@ mod tests {
         };
         deck.normalize();
         assert_eq!((deck.riders, deck.seconds), (1, 0.0));
+    }
+
+    #[test]
+    fn what_is_missing_is_named_with_its_fix() {
+        let actor = |name: &str, component| {
+            let mut actor = Actor::blank(name, Mode::ThreeD);
+            actor.name = name.into();
+            actor.components.insert(component);
+            actor
+        };
+        let stop = |name: &str, deck: &str| {
+            let deck_stop = DeckStopSpec {
+                deck: deck.into(),
+                closed: false,
+            };
+            actor(name, ActorComponent::DeckStop { deck_stop })
+        };
+        let deck = actor(
+            "Lift",
+            ActorComponent::MovingDeck {
+                moving_deck: MovingDeckSpec::default(),
+            },
+        );
+        let whole = [deck.clone(), stop("Up", "Lift"), stop("Down", "Lift")];
+        assert_eq!(problems(&whole), Vec::<String>::new());
+        let broken = [
+            deck,
+            stop("Up", "Lift"),
+            stop("Quay", "Ferry"),
+            actor(
+                "Ledge",
+                ActorComponent::Crossing {
+                    crossing: CrossingSpec::default(),
+                },
+            ),
+            actor(
+                "Ana",
+                ActorComponent::Pathfinder {
+                    pathfinder: PathfinderSpec::default(),
+                },
+            ),
+        ];
+        let said = problems(&broken);
+        for (line, (who, fix)) in said.iter().zip([
+            ("Lift", "two Deck stops"),
+            ("Quay", "Moving deck"),
+            ("Ledge", "far end"),
+            ("Ana", "Character controller"),
+        ]) {
+            assert!(line.starts_with(who) && line.contains(fix), "{line}");
+        }
+        assert_eq!(said.len(), 4, "{said:?}");
     }
 }

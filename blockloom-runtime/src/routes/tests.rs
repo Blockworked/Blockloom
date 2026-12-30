@@ -13,7 +13,9 @@ use blockloom_core::project::{Actor, Project};
 use blockloom_core::scene::{BodyKind, Physics, Visual};
 
 mod decks;
+mod demos;
 mod ground;
+mod measure;
 
 /// Who is walking where, asked again every tick.
 #[derive(Resource, Default)]

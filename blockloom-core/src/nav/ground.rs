@@ -5,6 +5,10 @@
 //! Tiles are built when a search first needs them and thrown away when
 //! something solid in them changes, so an edit costs a few tiles.
 
+mod regions;
+
+pub use regions::{Closed, Exit, Region};
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -111,6 +115,10 @@ pub trait Survey {
     /// The same for a place in the air anywhere, not only between the corners
     /// last opened.
     fn free(&mut self, feet: [f32; 3], body: &Body) -> bool;
+    /// What reading the tile last opened took, in places a search looks at.
+    fn weight(&self) -> usize {
+        15
+    }
 }
 
 pub type TileKey = [i32; 2];
@@ -121,6 +129,9 @@ pub struct Node {
     pub column: [i32; 2],
     pub floor: u16,
 }
+
+/// Faces this near each other are at one height.
+const FLUSH: f32 = 2e-3;
 
 const FITS: u8 = 1;
 const ROOMY: u8 = 2;
@@ -184,9 +195,27 @@ pub struct Ground {
     shuffled: QuickMap<TileKey, u64>,
     revision: u64,
     clock: u64,
-    /// Tiles built so far, for budgets and measurements.
+    /// Tiles built so far, and sorted into regions, for budgets and
+    /// measurements.
     pub built: u64,
+    pub sorted: u64,
+    /// What both took so far, in places a search looks at.
+    pub work: usize,
+    patches: QuickMap<TileKey, regions::Patch>,
+    closed: Closed,
 }
+
+/// Every way one move can go.
+const AROUND: [[i32; 2]; 8] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+];
 
 fn tile_of(column: [i32; 2]) -> TileKey {
     column.map(|v| v.div_euclid(TILE))
@@ -204,6 +233,10 @@ impl Ground {
             revision: 1,
             clock: 0,
             built: 0,
+            sorted: 0,
+            work: 0,
+            patches: QuickMap::default(),
+            closed: Closed::default(),
         }
     }
 
@@ -229,6 +262,7 @@ impl Ground {
                     + t.spots.capacity() * size_of::<Spot>()
             })
             .sum::<usize>()
+            + self.patch_bytes()
             + (self.bumped.capacity() + self.shuffled.capacity()) * size_of::<(TileKey, u64)>()
     }
 
@@ -278,6 +312,7 @@ impl Ground {
         };
         for key in gone {
             self.tiles.remove(&key);
+            self.unpatch(key);
             if deck {
                 self.shuffled.insert(key, self.revision);
             } else {
@@ -300,6 +335,7 @@ impl Ground {
         self.revision += 1;
         for key in gone {
             self.tiles.remove(&key);
+            self.unpatch(key);
             self.bumped.insert(key, self.revision);
         }
     }
@@ -309,6 +345,12 @@ impl Ground {
         tiles
             .into_iter()
             .any(|k| self.bumped.get(k).is_some_and(|at| *at > revision))
+    }
+
+    /// When anything at all last came or went there.
+    pub fn touched(&self, key: TileKey) -> u64 {
+        let at = |when: &QuickMap<TileKey, u64>| when.get(&key).copied().unwrap_or(0);
+        at(&self.bumped).max(at(&self.shuffled))
     }
 
     /// Like [`Ground::stale`], for a search that counts floors.
@@ -337,6 +379,7 @@ impl Ground {
         let tile = self.build(key, survey);
         let known = tile.known;
         self.built += 1;
+        self.work += survey.weight();
         self.tiles.insert(key, tile);
         known
     }
@@ -372,6 +415,16 @@ impl Ground {
             survey.column(x, z, &mut faces);
             faces.retain(|f| f.y.is_finite());
             faces.sort_by(|a, b| a.y.total_cmp(&b.y));
+            // A deck flush with the floor it rests in is the deck, whichever
+            // of the two rounding left on top.
+            for i in 1..faces.len() {
+                let flush = |f: &&Face| faces[i].y - f.y < FLUSH;
+                let below = faces[..i].iter().rev().take_while(flush);
+                if faces[i].up && faces[i].owner == 0 {
+                    let owner = below.filter(|f| f.up).map(|f| f.owner).max();
+                    faces[i].owner = owner.unwrap_or(0);
+                }
+            }
             // How many solids the line is inside, on the way up.
             let mut inside = 0;
             for (n, face) in faces.iter().enumerate() {
@@ -384,7 +437,7 @@ impl Ground {
                 let covered = inside > 0
                     || faces[n + 1..]
                         .iter()
-                        .take_while(|f| f.y - face.y < 2e-3)
+                        .take_while(|f| f.y - face.y < FLUSH)
                         .any(|f| !f.up);
                 if covered {
                     continue;
@@ -392,14 +445,14 @@ impl Ground {
                 // Two solids flush with each other are one floor.
                 if faces[n + 1..]
                     .iter()
-                    .take_while(|f| f.y - face.y < 2e-3)
+                    .take_while(|f| f.y - face.y < FLUSH)
                     .any(|f| f.up)
                 {
                     continue;
                 }
                 let head = faces[n + 1..]
                     .iter()
-                    .find(|f| !f.up && f.y - face.y > 2e-3)
+                    .find(|f| !f.up && f.y - face.y > FLUSH)
                     .map_or(f32::INFINITY, |f| f.y - face.y);
                 let mut spot = Spot {
                     y: face.y,
@@ -413,14 +466,16 @@ impl Ground {
                 }
                 if face.level >= level && head >= self.body.height {
                     let shy = 1.0 / 3.0;
+                    if survey.fits([x, face.y, z], &self.body, half) {
+                        spot.flags |= FITS | ROOMY;
+                        tile.spots.push(spot);
+                        continue;
+                    }
                     for aside in [[0.0, 0.0], [shy, 0.0], [-shy, 0.0], [0.0, shy], [0.0, -shy]] {
                         let at = [x + aside[0] * self.cell, face.y, z + aside[1] * self.cell];
                         if survey.fits(at, &self.body, 0.0) {
                             spot.flags |= FITS;
                             spot.aside = aside.map(|v| (v * 127.0) as i8);
-                            if aside == [0.0; 2] && survey.fits(at, &self.body, half) {
-                                spot.flags |= ROOMY;
-                            }
                             break;
                         }
                     }
@@ -462,6 +517,17 @@ impl Ground {
             && b.head >= self.body.height + (-rise).max(0.0)
     }
 
+    /// How far it is to the column one move over.
+    fn apart(&self, d: [i32; 2]) -> f32 {
+        let straight = d[0] == 0 || d[1] == 0;
+        self.cell
+            * if straight {
+                1.0
+            } else {
+                std::f32::consts::SQRT_2
+            }
+    }
+
     /// Nothing stands in the middle of `column` for a body at height `y`.
     fn passes(&self, column: [i32; 2], y: f32) -> bool {
         let floors = self.floors(column);
@@ -477,19 +543,21 @@ impl Ground {
         &mut self,
         node: Node,
         survey: &mut impl Survey,
+        out: impl FnMut(Node, Spot, Move, f32),
+        unknown: impl FnMut([i32; 2]),
+    ) {
+        self.moves_to(node, AROUND, survey, out, unknown);
+    }
+
+    /// The same, only the ways in `around`.
+    fn moves_to(
+        &mut self,
+        node: Node,
+        around: impl IntoIterator<Item = [i32; 2]>,
+        survey: &mut impl Survey,
         mut out: impl FnMut(Node, Spot, Move, f32),
         mut unknown: impl FnMut([i32; 2]),
     ) {
-        const AROUND: [[i32; 2]; 8] = [
-            [1, 0],
-            [-1, 0],
-            [0, 1],
-            [0, -1],
-            [1, 1],
-            [1, -1],
-            [-1, 1],
-            [-1, -1],
-        ];
         let Some(&here) = self.spot(node) else {
             return;
         };
@@ -498,7 +566,7 @@ impl Ground {
         // Every column looked at from the middle of a tile is in that tile.
         let near = node.column.map(|v| v.rem_euclid(TILE));
         let inner = near.iter().all(|v| (far..TILE - far).contains(v));
-        for d in AROUND {
+        for d in around {
             let at = |k: i32| [node.column[0] + d[0] * k, node.column[1] + d[1] * k];
             let mut ready = |ground: &mut Self, column: [i32; 2], survey: &mut _| {
                 let key = tile_of(column);
@@ -513,12 +581,7 @@ impl Ground {
                 continue;
             }
             let straight = d[0] == 0 || d[1] == 0;
-            let apart = self.cell
-                * if straight {
-                    1.0
-                } else {
-                    std::f32::consts::SQRT_2
-                };
+            let apart = self.apart(d);
             let floors = self.floors(next);
             if let Some(floor) = floors.iter().position(|s| self.steps(&here, s, apart)) {
                 let spot = floors[floor];

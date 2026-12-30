@@ -38,11 +38,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use journey::Step;
 
-/// Places all searches together look at in a tick. Reading in a tile of new
-/// ground counts as many.
-const WORK: usize = 4000;
+/// Places all searches together look at in a tick, near a microsecond each.
+/// Reading in a tile of new ground counts as many.
+const WORK: usize = 750;
 /// The most one search gets before the next in line has a turn.
-const TURN: usize = 1500;
+const TURN: usize = 400;
 /// Tiles of ground kept for all sizes of body together.
 const TILES: usize = 6000;
 
@@ -61,8 +61,13 @@ struct Floor {
 pub(crate) struct Work {
     pub searches: usize,
     pub places: usize,
+    /// Tiles read in, and tiles sorted into regions.
     pub tiles: u64,
+    pub sorted: u64,
+    /// In the searches, in following the colliders, and altogether.
     pub micros: u64,
+    pub followed: u64,
+    pub whole: u64,
 }
 
 /// Everyone's way this run.
@@ -238,14 +243,9 @@ fn soles(spec: &controller::CharacterControllerSpec) -> Vec3 {
 
 /// The deck a support belongs to: itself, or one it hangs off.
 fn deck_under(engine: &Engine, network: &Network, support: &str) -> Option<String> {
-    let mut at = support.to_string();
-    for _ in 0..16 {
-        if network.decks.contains_key(&at) {
-            return Some(at);
-        }
-        at = engine.actor(&at)?.components.parent().map(str::to_owned)?;
-    }
-    None
+    solids::above(engine, support)
+        .find(|id| network.decks.contains_key(*id))
+        .map(str::to_owned)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -270,6 +270,7 @@ pub(crate) fn plan(
         }
         return;
     }
+    let begun = web_time::Instant::now();
     let journeys = &mut *journeys;
     journeys.tick += 1;
     let tick = journeys.tick;
@@ -287,6 +288,7 @@ pub(crate) fn plan(
         journeys
             .solids
             .follow(&world, engine, decks.iter().map(String::as_str));
+        let followed = begun.elapsed().as_micros() as u64;
         journeys.network.read(engine, &journeys.solids, &places);
         for floor in &mut journeys.floors {
             for change in &journeys.solids.changes {
@@ -296,6 +298,8 @@ pub(crate) fn plan(
                     floor.ground.changed(change.lo, change.hi);
                 }
             }
+            let closed = journeys.network.closed(&floor.ground.body);
+            floor.ground.close(closed);
         }
 
         // The last step asked for is the one that is taken.
@@ -502,7 +506,10 @@ pub(crate) fn plan(
             }
 
             let started = web_time::Instant::now();
-            *work = Work::default();
+            *work = Work {
+                followed,
+                ..Work::default()
+            };
             let mut waiting: Vec<(u64, usize)> = agents
                 .iter()
                 .enumerate()
@@ -524,16 +531,16 @@ pub(crate) fn plan(
                     let Some(search) = &mut journey.search else {
                         return;
                     };
-                    let (places, tiles) = (search.places, around.ground.built);
+                    let places = search.places;
+                    let (tiles, sorted) = (around.ground.built, around.ground.sorted);
                     let budget = left.min(TURN);
                     let outcome = search.advance(around.ground, &mut around.survey, budget);
                     let places = search.places.saturating_sub(places);
-                    let tiles = around.ground.built - tiles;
                     work.searches += 1;
                     work.places += places;
-                    work.tiles += tiles;
-                    let spent = places + tiles as usize * blockloom_core::nav::search::TILE_WORK;
-                    left = left.saturating_sub(spent.max(50));
+                    work.tiles += around.ground.built - tiles;
+                    work.sorted += around.ground.sorted - sorted;
+                    left = left.saturating_sub(places.max(50));
                     if outcome != Outcome::Looking {
                         let outcome = unsure(engine, agent, outcome);
                         journey.told(outcome, around.ground, around.network, agent.feet, tick);
@@ -566,6 +573,7 @@ pub(crate) fn plan(
         engine.fire(Event::Heard { actor, message });
     }
     journeys.publish();
+    journeys.work.whole = begun.elapsed().as_micros() as u64;
 }
 
 fn near(target: Vec3, reach: f32) -> Goal {

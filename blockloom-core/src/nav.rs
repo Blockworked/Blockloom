@@ -8,8 +8,10 @@
 
 pub mod agent;
 pub mod deck;
+pub mod far;
 pub mod ground;
 pub mod search;
+pub mod wayfinder;
 
 use blockloom_schema_derive::Schema;
 use glam::Vec2;

@@ -128,6 +128,12 @@ fn moved(a: &Pose, b: &Pose) -> bool {
         || a.rotation.dot(b.rotation).abs() < (TILT * 0.5).cos()
 }
 
+/// An actor and everyone it hangs off, nearest first.
+pub(crate) fn above<'a>(engine: &'a Engine, id: &'a str) -> impl Iterator<Item = &'a str> {
+    let parent = |id: &&'a str| engine.actor(id)?.components.parent();
+    std::iter::successors(Some(id), parent).take(16)
+}
+
 impl Solids {
     pub fn deck(&self, id: &str) -> Option<u16> {
         self.decks.get(id).copied()
@@ -295,9 +301,10 @@ impl Solids {
         }
         let ident = world.lookups.ident(entity, false, body.is_some());
         let owner = ident.body.as_deref().unwrap_or(&ident.actor);
-        slot.deck = [owner, ident.actor.as_str()]
-            .iter()
-            .find_map(|id| self.decks.get(*id).copied())
+        // Whatever hangs off a deck, such as its rail, is part of it.
+        slot.deck = self
+            .deck(owner)
+            .or_else(|| above(engine, &ident.actor).find_map(|id| self.deck(id)))
             .unwrap_or(0);
         slot.filter = ident.filter;
         slot.ignored = [owner, ident.actor.as_str()].iter().any(|id| {
@@ -458,6 +465,17 @@ impl Survey for Walkable<'_, '_> {
         })
     }
 
+    fn weight(&self) -> usize {
+        // Measured, in microseconds: a mesh is asked for a ray and a touch in
+        // every column, and a box is next to nothing.
+        let one = |near: &Near| match near.shape.as_typed_shape() {
+            TypedShape::Cuboid(_) if near.pose.rotation == Quat::IDENTITY => 2,
+            TypedShape::TriMesh(_) | TypedShape::Compound(_) => 250,
+            _ => 60,
+        };
+        15 + self.near.iter().map(one).sum::<usize>()
+    }
+
     fn free(&mut self, feet: [f32; 3], body: &Body) -> bool {
         let capsule = upright(feet, body, 0.0);
         !self
@@ -467,6 +485,18 @@ impl Survey for Walkable<'_, '_> {
 }
 
 fn touches(shape: &dyn Shape, pose: &Pose, capsule: &Capsule) -> bool {
+    // Most of a level is upright boxes, and those need no search.
+    if let TypedShape::Cuboid(cuboid) = shape.as_typed_shape()
+        && (pose.rotation * Vec3::Y).y.abs() > 1.0 - 1e-6
+    {
+        let half = cuboid.half_extents;
+        let back = pose.rotation.inverse();
+        let a = back * (capsule.segment.a - pose.translation);
+        let b = back * (capsule.segment.b - pose.translation);
+        let over = (a.y.min(b.y) - half.y).max(-half.y - a.y.max(b.y));
+        let off = Vec3::new(a.x.abs() - half.x, over, a.z.abs() - half.z).max(Vec3::ZERO);
+        return off.length_squared() <= capsule.radius * capsule.radius;
+    }
     // A pair parry can't answer for is taken for solid.
     query::intersection_test(pose, shape, &Pose::IDENTITY, capsule)
         .map_or(true, |found| found.intersecting)
@@ -582,5 +612,41 @@ fn faces(
                 add(from + under.time_of_impact, under.normal.y, false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_rapier3d::rapier::parry::shape as query_shape;
+
+    /// The short way for boxes says what parry says.
+    #[test]
+    fn an_upright_box_touches_as_parry_has_it() {
+        let mut dice = 7u32;
+        let mut roll = |lo: f32, hi: f32| {
+            dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            lo + (hi - lo) * (dice >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut hits, mut close) = (0, 0);
+        for _ in 0..4000 {
+            let half = Vec3::new(roll(0.1, 2.0), roll(0.1, 2.0), roll(0.1, 2.0));
+            let pose = Pose::from_parts(
+                Vec3::new(roll(-1.0, 1.0), roll(-1.0, 1.0), roll(-1.0, 1.0)),
+                Quat::from_rotation_y(roll(-3.0, 3.0)),
+            );
+            let at = Vec3::new(roll(-3.0, 3.0), roll(-3.0, 3.0), roll(-3.0, 3.0));
+            let capsule = Capsule::new(at, at + Vec3::Y * roll(0.0, 1.5), roll(0.1, 0.6));
+            let cuboid = query_shape::Cuboid::new(half);
+            let short = touches(&cuboid, &pose, &capsule);
+            let long = query::intersection_test(&pose, &cuboid, &Pose::IDENTITY, &capsule).unwrap();
+            let apart = query::distance(&pose, &cuboid, &Pose::IDENTITY, &capsule).unwrap();
+            if short != long.intersecting {
+                assert!(apart.distance < 1e-3, "{half} {pose:?} {capsule:?}");
+                close += 1;
+            }
+            hits += usize::from(short);
+        }
+        assert!(hits > 400 && close < 10, "{hits} {close}");
     }
 }

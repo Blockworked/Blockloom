@@ -12,6 +12,7 @@ use blockloom_core::nav::ground::{Ground, Located, Node, TileKey};
 use blockloom_core::nav::search::{
     End, Goal, Leg, Outcome, Route, Rules, Search, Start, Way, Zone,
 };
+use blockloom_core::nav::wayfinder::{Line, Wayfinder};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A walker as physics left it.
@@ -139,10 +140,16 @@ pub(crate) struct Journey {
     pub counted: bool,
     /// It stands where it was going, on ground, as of this tick's plan.
     pub there: bool,
-    pub search: Option<Search>,
+    pub search: Option<Wayfinder>,
     pub since: u64,
     pub ground: usize,
     route: Option<Route>,
+    /// Where the way goes on once the route is walked, for one too far to
+    /// work out whole.
+    line: Option<Line>,
+    /// How much of the route may be left before the next stretch is looked
+    /// for.
+    ahead: f32,
     leg: usize,
     way: usize,
     /// The ground's revision the route was last known good at.
@@ -202,6 +209,8 @@ impl Journey {
             since: tick,
             ground,
             route: None,
+            line: None,
+            ahead: 0.0,
             leg: 0,
             way: 0,
             checked: 0,
@@ -295,13 +304,14 @@ impl Journey {
             // A search under way is let finish: a target that never stands
             // still would otherwise never be found a way to.
             self.goal = agent.goal;
+            self.line = None;
             self.counted = false;
             self.replan = true;
             self.verdict = None;
             self.tries = 0;
         }
         if self.ground != ground {
-            (self.route, self.search) = (None, None);
+            (self.route, self.search, self.line) = (None, None, None);
             self.ground = ground;
         }
         self.target = agent.target;
@@ -402,7 +412,7 @@ impl Journey {
     fn stop_looking(&mut self) {
         self.search = None;
         self.verdict = None;
-        self.route = None;
+        (self.route, self.line) = (None, None);
         self.replan = true;
         self.tries = 0;
         self.stuck = 0;
@@ -467,6 +477,12 @@ impl Journey {
                 if around.ground.stale(&route.over, route.revision) {
                     self.replan = true;
                 }
+                if let Some(line) = &self.line
+                    && around.ground.stale(&line.far.over, line.far.revision)
+                {
+                    self.line = None;
+                    self.replan = true;
+                }
             }
             let shut = route.legs[self.leg.min(route.legs.len())..]
                 .iter()
@@ -474,6 +490,17 @@ impl Journey {
             if shut {
                 self.route = None;
                 self.replan = true;
+            }
+            if let Some(line) = &self.line {
+                if line
+                    .links()
+                    .any(|id| self.banned.contains_key(&id) || !around.network.open(id))
+                {
+                    self.line = None;
+                    self.replan = true;
+                } else if self.search.is_none() && self.left() < self.ahead {
+                    self.replan = true;
+                }
             }
         }
         if let Some(verdict) = &self.verdict {
@@ -522,7 +549,12 @@ impl Journey {
             if let Goal::Near { reach, .. } = &mut goal {
                 *reach = reach.max(around.ground.cell() * 0.75);
             }
-            self.search = Some(Search::new(start, goal, rules));
+            let line = self
+                .line
+                .clone()
+                .filter(|line| !line.links().any(|id| self.banned.contains_key(&id)));
+            let feet = agent.feet.to_array();
+            self.search = Some(Wayfinder::new(start, feet, goal, rules, line));
             self.since = around.tick;
             self.replan = false;
         }
@@ -546,17 +578,17 @@ impl Journey {
             return;
         }
         if self.riding.is_some() || self.across.is_some() {
-            self.search = None;
+            let line = self.search.take().and_then(Wayfinder::line);
             if let Outcome::Found(route) = outcome {
-                self.swap(route, network);
+                self.swap(route, line, network);
             }
             return;
         }
         let state = match outcome {
             Outcome::Looking => return,
             Outcome::Found(route) => {
-                self.search = None;
-                self.take(route);
+                let line = self.search.take().and_then(Wayfinder::line);
+                self.take(route, line);
                 return;
             }
             Outcome::NoWay => Progress::NoWay,
@@ -565,7 +597,7 @@ impl Journey {
             Outcome::OffGround => Progress::OffGround,
         };
         let search = self.search.take();
-        self.route = None;
+        (self.route, self.line) = (None, None);
         // Its goal has moved since: the answer is to an old question.
         if self.replan {
             return;
@@ -575,7 +607,7 @@ impl Journey {
             state,
             looked: search
                 .as_ref()
-                .map(|s| s.looked_at().clone())
+                .map(Wayfinder::looked_at)
                 .unwrap_or_default(),
             revision: search.map_or(ground.revision(), |s| s.revision()),
             network: network.revision,
@@ -584,20 +616,42 @@ impl Journey {
         });
     }
 
-    fn take(&mut self, route: Route) {
+    fn take(&mut self, route: Route, line: Option<Line>) {
         self.checked = 0;
-        self.route = Some(route);
+        (self.route, self.line) = (Some(route), line);
         (self.leg, self.way) = (0, 0);
         self.nearest = f32::INFINITY;
         self.stuck = 0;
         self.verdict = None;
         self.fresh = true;
+        self.ahead = 0.0;
+        self.ahead = self.left() * 0.5;
+    }
+
+    /// How much walking the route has left. No end of it while a link is
+    /// still to come, since the next stretch only starts past that.
+    fn left(&self) -> f32 {
+        let Some(route) = &self.route else { return 0.0 };
+        let mut left = 0.0;
+        let mut from: Option<Vec3> = None;
+        for (i, leg) in route.legs.iter().enumerate().skip(self.leg) {
+            let Leg::Walk(ways) = leg else {
+                return f32::INFINITY;
+            };
+            let skip = if i == self.leg { self.way } else { 0 };
+            for way in ways.iter().skip(skip) {
+                let at = Vec3::from(way.at);
+                left += from.map_or(0.0, |from| flat(from, at));
+                from = Some(at);
+            }
+        }
+        left
     }
 
     /// A way found while it waits or rides. One that uses the same deck from
     /// the same stop keeps its place in line; any other is taken only by
     /// someone who is still waiting.
-    fn swap(&mut self, route: Route, network: &Network) {
+    fn swap(&mut self, route: Route, line: Option<Line>, network: &Network) {
         let stop_of = |leg: usize| match route.legs.get(leg) {
             Some(Leg::Link(id, _)) => match network.tie(*id) {
                 Some(Tie::Alight { deck, stop }) => Some((deck.clone(), stop.clone())),
@@ -627,14 +681,14 @@ impl Journey {
             };
             if let Some((_, stop)) = off.filter(|(deck, _)| *deck == riding.deck) {
                 riding.to = stop;
-                self.take(route);
+                self.take(route, line);
                 self.leg = leg;
                 return;
             }
         }
         if self.state == Progress::Waiting {
             (self.riding, self.across) = (None, None);
-            self.take(route);
+            self.take(route, line);
         }
     }
 
@@ -775,20 +829,28 @@ impl Journey {
             }
         }
         self.step = Step::Walk(step);
-        let far = flat(agent.feet, to);
-        if far < self.nearest - agent.speed / around.rate * 0.1 {
+        if !self.nearer(flat(agent.feet, to), agent, around.rate) {
+            self.tries += 1;
+            self.aside(agent, around, here, to);
+            self.replan = true;
+        }
+    }
+
+    /// Notes how near it has come to what it walks at. `false` once it has
+    /// come no nearer for half a second, and it counts anew.
+    fn nearer(&mut self, far: f32, agent: &Agent, rate: f32) -> bool {
+        if far < self.nearest - agent.speed / rate * 0.1 {
             self.nearest = far;
             self.stuck = self.stuck.saturating_sub(1);
         } else {
             self.stuck += 1;
         }
-        if self.stuck as f32 > around.rate * 0.5 {
+        let near = self.stuck as f32 <= rate * 0.5;
+        if !near {
             self.stuck = 0;
             self.nearest = f32::INFINITY;
-            self.tries += 1;
-            self.aside(agent, around, here, to);
-            self.replan = true;
         }
+        near
     }
 
     /// The step round someone it is taking, while it lasts.
@@ -1087,6 +1149,7 @@ impl Journey {
                         Some(ways) => {
                             (riding.ways, riding.way) = (ways, 0);
                             riding.part = Some(part);
+                            (self.stuck, self.nearest) = (0, f32::INFINITY);
                         }
                         None if part == Ride::Boarding => {
                             if let Some(board) = around.boards.get_mut(&riding.deck) {
@@ -1103,11 +1166,17 @@ impl Journey {
                     } else {
                         around.ground.cell() * 0.4
                     };
-                    if flat(agent.feet, Vec3::from(way.at)) >= near {
+                    let far = flat(agent.feet, Vec3::from(way.at));
+                    if far >= near {
                         self.step = Step::Walk(self.towards(agent, way.at.into(), around.rate));
+                        // Something is in the way: it looks again.
+                        if !self.nearer(far, agent, around.rate) {
+                            riding.part = None;
+                        }
                         break;
                     }
                     riding.way += 1;
+                    self.nearest = f32::INFINITY;
                 }
             }
             Some(Ride::Aboard) => {

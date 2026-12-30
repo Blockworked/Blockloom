@@ -189,9 +189,15 @@ pub(crate) fn drive(
         let Some(from) = place(walk.me) else {
             continue;
         };
+        // A Pathfinder looks for its own way there, and only it can say that
+        // there is none.
+        let finds = mode.is_3d() && engine.has_component(id, "Pathfinder");
         if walk.state != Arrival::Walking {
             // A dynamic body keeps the speed the last step gave it.
-            if std::mem::take(&mut walk.settle) && !effects.0.iter().any(|e| moves(e, id, None)) {
+            if std::mem::take(&mut walk.settle)
+                && !finds
+                && !effects.0.iter().any(|e| moves(e, id, None))
+            {
                 effects.0.push(Effect::NavigateTo {
                     actor: id.clone(),
                     target: from.to_array(),
@@ -208,9 +214,6 @@ pub(crate) fn drive(
             changed = true;
             continue;
         };
-        // A Pathfinder looks for its own way there, and only it can say that
-        // there is none.
-        let finds = mode.is_3d() && engine.has_component(id, "Pathfinder");
         if finds
             && let Some(goal) = walk.goal
             && journeys.state(id, goal) == Some(nav::agent::Progress::NoWay)

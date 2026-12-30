@@ -6,17 +6,18 @@
 //! goal answers [`Outcome::Unknown`], and only one that saw every way out
 //! answers [`Outcome::NoWay`].
 
-use super::ground::{Body, Ground, Located, Move, Node, QuickMap, Spot, Survey, TileKey, tile};
+use super::ground::{
+    Body, Ground, Located, Move, Node, QuickMap, QuickSet, Spot, Survey, TileKey, tile,
+};
 use super::{NavArea, applies};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
+use std::sync::Arc;
 
 /// Places one search looks at before it answers [`Outcome::TooFar`].
 pub const MOST_PLACES: usize = 400_000;
-/// What reading in one tile counts as against a budget, in places.
-pub const TILE_WORK: usize = 400;
 /// Seconds a step off a ledge costs besides its length.
-const LEDGE: f32 = 0.3;
+pub(super) const LEDGE: f32 = 0.3;
 
 /// One end of a link.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,6 +94,10 @@ pub struct Rules {
     pub below: f32,
     /// Nowhere outside this is looked at.
     pub within: Option<Zone>,
+    /// Nor outside these tiles.
+    pub only: Option<Arc<QuickSet<TileKey>>>,
+    /// Places it looks at before it gives up. 0 is [`MOST_PLACES`].
+    pub most: usize,
 }
 
 impl Rules {
@@ -103,7 +108,7 @@ impl Rules {
 
     /// What a metre costs there against one on plain ground. Where areas
     /// overlap the dearest counts.
-    fn factor(&self, at: [f32; 3]) -> f32 {
+    pub(super) fn factor(&self, at: [f32; 3]) -> f32 {
         self.areas
             .iter()
             .filter(|a| {
@@ -119,7 +124,7 @@ impl Rules {
     }
 
     /// The least a metre can cost anywhere.
-    fn least(&self) -> f32 {
+    pub(super) fn least(&self) -> f32 {
         self.areas
             .iter()
             .filter(|a| applies(a.layers, self.layer) && a.cost.is_finite() && a.cost >= 0.0)
@@ -260,6 +265,16 @@ fn flat(a: [f32; 3], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[2] - b[1])
 }
 
+/// The least a walk by columns and corners goes from `a` to within `reach` of
+/// `b`.
+fn stepped(a: [f32; 3], b: [f32; 2], reach: f32) -> f32 {
+    let (x, z) = ((a[0] - b[0]).abs(), (a[2] - b[1]).abs());
+    // Going so to somewhere `reach` off is at most this much longer than it
+    // is straight.
+    const MOST: f32 = 1.0824;
+    (x.max(z) + (std::f32::consts::SQRT_2 - 1.0) * x.min(z) - reach * MOST).max(0.0)
+}
+
 impl Search {
     pub fn new(start: Start, goal: Goal, rules: Rules) -> Self {
         let speed = if rules.speed.is_finite() && rules.speed > 1e-3 {
@@ -322,7 +337,7 @@ impl Search {
             // Whatever comes before it, a way out of a link ends with a walk
             // from its exit or another link's.
             if let (End::Floor(at), Goal::Near { at: to, reach, .. }) = (link.to, self.goal) {
-                self.beyond = self.beyond.min((flat(at, to) - reach).max(0.0) * self.pace);
+                self.beyond = self.beyond.min(stepped(at, to, reach) * self.pace);
             } else if matches!(self.goal, Goal::Deck(_)) {
                 self.beyond = 0.0;
             }
@@ -335,13 +350,13 @@ impl Search {
         let Goal::Near { at: to, reach, .. } = self.goal else {
             return 0.0;
         };
-        let direct = (flat(at, to) - reach).max(0.0) * self.pace;
+        let direct = stepped(at, to, reach) * self.pace;
         if !self.beyond.is_finite() {
             return direct;
         }
         self.entries
             .iter()
-            .map(|entry| flat(at, [entry[0], entry[2]]) * self.pace + self.beyond)
+            .map(|entry| stepped(at, [entry[0], entry[2]], 0.0) * self.pace + self.beyond)
             .fold(direct, f32::min)
     }
 
@@ -394,6 +409,14 @@ impl Search {
     fn zone(&self, key: TileKey, at: [f32; 3]) -> Option<bool> {
         if let Some(within) = &self.rules.within
             && !within.holds(at)
+        {
+            return Some(true);
+        }
+        if self
+            .rules
+            .only
+            .as_ref()
+            .is_some_and(|only| !only.contains(&key))
         {
             return Some(true);
         }
@@ -479,7 +502,7 @@ impl Search {
         if self.begun && ground.unsettled(&self.met, self.revision) {
             self.reset(ground.revision());
         }
-        let (mut spent, mut built) = (0usize, ground.built);
+        let (mut spent, mut built) = (0usize, ground.work);
         if !self.begun {
             self.begun = true;
             self.revision = ground.revision();
@@ -512,6 +535,10 @@ impl Search {
             };
             self.relax(place, start, 0.0);
         }
+        let most = match self.rules.most {
+            0 => MOST_PLACES,
+            most => most,
+        };
         let mut next: Vec<(Node, [f32; 3], Move, f32)> = Vec::new();
         let mut lost: Vec<[i32; 2]> = Vec::new();
         while let Some(open) = self.open.pop() {
@@ -596,11 +623,11 @@ impl Search {
                     }
                 }
             }
-            if self.places >= MOST_PLACES {
+            if self.places >= most {
                 return Outcome::TooFar;
             }
-            spent += (ground.built - built) as usize * TILE_WORK;
-            built = ground.built;
+            spent += ground.work - built;
+            built = ground.work;
             if spent >= budget {
                 return Outcome::Looking;
             }

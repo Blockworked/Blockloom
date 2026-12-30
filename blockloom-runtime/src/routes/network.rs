@@ -6,6 +6,7 @@ use crate::engine::{ActorId, Engine};
 use bevy::prelude::*;
 use blockloom_core::nav::agent::{CrossingSpec, MovingDeckSpec, PathfinderSpec};
 use blockloom_core::nav::ground::Body;
+use blockloom_core::nav::ground::Closed;
 use blockloom_core::nav::search::{End, Link, Rules, Zone};
 use std::collections::BTreeMap;
 
@@ -258,6 +259,18 @@ impl Network {
         Some(at)
     }
 
+    /// What nobody walks on their own: the decks, and wherever they go.
+    pub fn closed(&self, body: &Body) -> Closed {
+        Closed {
+            decks: self.decks.values().map(|deck| deck.number).collect(),
+            shut: self
+                .decks
+                .values()
+                .flat_map(|deck| deck.track.iter().map(|zone| wide(zone, body)))
+                .collect(),
+        }
+    }
+
     /// What holds for one walker's search now.
     pub fn rules(
         &mut self,
@@ -310,15 +323,12 @@ impl Network {
                 links.push(Link { id, from, to, cost });
             }
         }
+        let Closed { decks, shut } = self.closed(body);
         Rules {
             speed,
             links,
-            shut: self
-                .decks
-                .values()
-                .flat_map(|deck| deck.track.iter().map(|zone| wide(zone, body)))
-                .collect(),
-            decks: self.decks.values().map(|deck| deck.number).collect(),
+            shut,
+            decks,
             below: BELOW,
             ..Rules::default()
         }
