@@ -39,6 +39,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Probe](#probe)
 - [Terrain](#terrain)
 - [Corridor](#corridor)
+- [Machine](#machine)
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
@@ -1324,6 +1325,14 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 | `corridor.joins[].to` | actor |  | The corridor it joins, by actor. |
 | `corridor.joins[].at` | number from 0 (m) |  | **At** Metres along that corridor, as big as it stands. Past its end means its end. |
 | `corridor.by_hand` | switch | `false` | **Bake by hand** Advanced. Edits wait for a bake asked for by hand. |
+
+## Machine
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `machine` | JSON |  |  |
 
 ## Fracture
 

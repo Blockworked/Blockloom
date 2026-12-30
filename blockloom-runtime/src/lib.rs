@@ -92,6 +92,7 @@ mod lights;
 mod living;
 mod logic;
 mod luminance;
+pub mod machines;
 mod materials;
 mod model;
 pub mod module;

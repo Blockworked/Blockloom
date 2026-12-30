@@ -8,6 +8,8 @@ mod headsets;
 mod input_gap;
 #[cfg(test)]
 mod living;
+#[cfg(test)]
+mod machines;
 mod motion;
 #[cfg(test)]
 mod oracle;

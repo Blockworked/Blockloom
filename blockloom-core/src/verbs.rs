@@ -135,6 +135,26 @@ const CORRIDOR: VerbArg = VerbArg {
     default: "Road",
 };
 
+const MACHINE: VerbArg = VerbArg {
+    name: "machine",
+    ty: ArgType::Actor,
+    default: "Machine",
+};
+
+const PART: VerbArg = VerbArg {
+    name: "part",
+    ty: ArgType::Text,
+    default: "Door",
+};
+
+const fn text(name: &'static str, default: &'static str) -> VerbArg {
+    VerbArg {
+        name,
+        ty: ArgType::Text,
+        default,
+    }
+}
+
 const AXIS: VerbArg = VerbArg {
     name: "axis",
     ty: ArgType::Choice(&["x", "y", "z"]),
@@ -1976,6 +1996,160 @@ pub static VERBS: &[VerbSpec] = &[
             read: crate::living::sense::read_news,
         },
     },
+    VerbSpec {
+        name: "use_control",
+        label: "work the control in reach",
+        category: "motion",
+        section: "Machines",
+        purpose: "Works the nearest lever or button of a machine that this actor may work from where it stands. Put it under a key on the player.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "control_in_reach",
+        label: "control in reach",
+        category: "motion",
+        section: "Machines",
+        purpose: "What the control is called that 'work the control in reach' would work now, or empty. Only for actors a player steers.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_control_in_reach,
+        },
+    },
+    VerbSpec {
+        name: "work_control",
+        label: "work {part} of machine {machine}",
+        category: "motion",
+        section: "Machines",
+        purpose: "Works one control of a machine, by its name or id. This actor has to be near enough and allowed to, unless the control's reach is 0.",
+        icon: "toggle-right",
+        args: &[PART, MACHINE],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "send_part",
+        label: "send {part} of machine {machine} to {stop}",
+        category: "motion",
+        section: "Machines",
+        purpose: "Sends a door, lift or other mover that no signal drives to one of its stops. Rules, Allow and what it costs still hold.",
+        icon: "move-right",
+        args: &[PART, MACHINE, text("stop", "open")],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "call_back_part",
+        label: "call back {part} of machine {machine}",
+        category: "motion",
+        section: "Machines",
+        purpose: "Turns a mover round that was sent and isn't there yet. It gets back what the trip would have cost.",
+        icon: "undo-2",
+        args: &[PART, MACHINE],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "reset_part",
+        label: "reset {part} of machine {machine}",
+        category: "motion",
+        section: "Machines",
+        purpose: "Gets a mover going again that gave up because something was in its way. Leave the part empty for all of them.",
+        icon: "rotate-ccw",
+        args: &[PART, MACHINE],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "set_wire",
+        label: "{what} wire {wire} of machine {machine}",
+        category: "motion",
+        section: "Machines",
+        purpose: "Cuts a wire of a machine or mends it while the game plays, for one with 'Wires can change' on. A cut wire carries nothing.",
+        icon: "unplug",
+        args: &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&["cut", "mend"]),
+                default: "cut",
+            },
+            text("wire", "lever_door"),
+            MACHINE,
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "ask_machine",
+        label: "ask machine {machine} to {what} {part} {stop} as number {number}, wiring {wiring}",
+        category: "motion",
+        section: "Machines",
+        purpose: "The same asks, safe to send again: a number that was used before gets its first answer and does nothing more. With a wiring above 0 it is turned down once the wiring changed. Read the answer with 'answer to number'.",
+        icon: "receipt",
+        args: &[
+            MACHINE,
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&["work", "send", "call back", "reset"]),
+                default: "work",
+            },
+            PART,
+            text("stop", ""),
+            number("number", "1"),
+            number("wiring", "0"),
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "machine_answer",
+        label: "answer of machine {machine} to number {number}",
+        category: "motion",
+        section: "Machines",
+        purpose: "What became of something this actor asked with a number: 'done', why not, or empty while there is no answer.",
+        icon: "receipt",
+        args: &[MACHINE, number("number", "1")],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_machine_answer,
+        },
+    },
+    VerbSpec {
+        name: "machine_wiring",
+        label: "wiring of machine {machine}",
+        category: "motion",
+        section: "Machines",
+        purpose: "A number that changes whenever a wire of the machine is cut, mended or edited.",
+        icon: "cable",
+        args: &[MACHINE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_machine_wiring,
+        },
+    },
+    VerbSpec {
+        name: "part_state",
+        label: "state of {part} of machine {machine}",
+        category: "motion",
+        section: "Machines",
+        purpose: "How a part stands: on or off, the name of the stop a mover was seen at, moving, stuck, how much a store holds, or unknown while nobody can say.",
+        icon: "activity",
+        args: &[PART, MACHINE],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_part_state,
+        },
+    },
+    VerbSpec {
+        name: "part_why",
+        label: "why {part} of machine {machine} waits",
+        category: "motion",
+        section: "Machines",
+        purpose: "Why a part isn't doing what it was asked, in words. Empty when nothing holds it back.",
+        icon: "circle-help",
+        args: &[PART, MACHINE],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_part_why,
+        },
+    },
 ];
 
 /// The verb called `name`.
@@ -2321,6 +2495,61 @@ fn read_approach_over(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
 
 fn number_of(value: Result<f64, String>) -> Result<Evaluated, String> {
     value.map(Evaluated::Number)
+}
+
+fn read_control_in_reach(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    let title = sense::read(|s| s.machines.near.get(me).map(|near| near.title.clone()));
+    Ok(Evaluated::Text(title.unwrap_or_default()))
+}
+
+fn machine_of<R>(
+    at: &Evaluated,
+    f: impl FnOnce(&crate::machine::sense::View) -> Result<R, String>,
+) -> Result<R, String> {
+    let at = at.as_text();
+    sense::read(|s| match s.machines.views.get(&at) {
+        Some(view) => f(view),
+        None => Err(format!(
+            "\"{at}\" is no running machine: pick an actor with a Machine"
+        )),
+    })
+}
+
+fn part_of<R>(
+    args: &[Evaluated],
+    f: impl FnOnce(&crate::machine::sense::PartView) -> R,
+) -> Result<R, String> {
+    let name = args[0].as_text();
+    machine_of(&args[1], |view| {
+        let part = view
+            .part(&name)
+            .ok_or_else(|| format!("the machine has no one part called \"{name}\": use its id"))?;
+        Ok(f(part))
+    })
+}
+
+fn read_machine_answer(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let number = args[1].as_number()?;
+    machine_of(&args[0], |view| {
+        let found = (view.answers.iter()).find(|(who, n, _)| who == me && *n as f64 == number);
+        Ok(Evaluated::Text(match found {
+            None => String::new(),
+            Some((_, _, why)) if why.is_empty() => "done".into(),
+            Some((_, _, why)) => why.clone(),
+        }))
+    })
+}
+
+fn read_machine_wiring(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    machine_of(&args[0], |view| Ok(Evaluated::Number(view.wiring as f64)))
+}
+
+fn read_part_state(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    part_of(args, |part| Evaluated::Text(part.state.clone()))
+}
+
+fn read_part_why(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    part_of(args, |part| Evaluated::Text(part.why.clone()))
 }
 
 fn read_corridor_length(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {

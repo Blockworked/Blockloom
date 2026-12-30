@@ -73,6 +73,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Probe",
     "Terrain",
     "Corridor",
+    "Machine",
     "Sprite",
     "Fracture",
     "Water",
@@ -525,6 +526,11 @@ pub enum ActorComponent {
     Corridor {
         corridor: Box<crate::corridor::Corridor>,
     },
+    /// Doors, lifts, switches and stores joined into one working thing, with
+    /// rules about what may happen when. 3D only.
+    Machine {
+        machine: Box<crate::machine::MachineSpec>,
+    },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -613,6 +619,7 @@ impl ActorComponent {
             ActorComponent::Probe { .. } => "Probe",
             ActorComponent::Terrain { .. } => "Terrain",
             ActorComponent::Corridor { .. } => "Corridor",
+            ActorComponent::Machine { .. } => "Machine",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1181,6 +1188,21 @@ impl Components {
     pub fn corridor_mut(&mut self) -> Option<&mut crate::corridor::Corridor> {
         match self.get_mut("Corridor") {
             Some(ActorComponent::Corridor { corridor }) => Some(corridor),
+            _ => None,
+        }
+    }
+
+    /// The machine whose parts the actor joins up, if it does.
+    pub fn machine(&self) -> Option<&crate::machine::MachineSpec> {
+        match first!(self, Machine) {
+            Some(ActorComponent::Machine { machine }) => Some(machine),
+            _ => None,
+        }
+    }
+
+    pub fn machine_mut(&mut self) -> Option<&mut crate::machine::MachineSpec> {
+        match self.get_mut("Machine") {
+            Some(ActorComponent::Machine { machine }) => Some(machine),
             _ => None,
         }
     }
