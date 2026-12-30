@@ -484,7 +484,24 @@ struct Example {
     path: String,
     digest: String,
     evidence: Evidence,
-    check: bool,
+    job: Job,
+}
+
+/// What an example is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    /// Its land is matched and its stamps are placed the same way.
+    Fit,
+    /// Only its stamps count.
+    Stamps,
+    /// Neither: it tells how well the result carries over.
+    Check,
+}
+
+impl Example {
+    fn is(&self, job: Job) -> bool {
+        self.job == job
+    }
 }
 
 /// Which of the finished fits a creator is shown.
@@ -564,7 +581,11 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
             path: path.to_string(),
             digest,
             evidence,
-            check: word(e, "use") == "check",
+            job: match word(e, "use") {
+                "check" => Job::Check,
+                "stamps" => Job::Stamps,
+                _ => Job::Fit,
+            },
         });
     }
     let mut wants = list(&ask, "wants")
@@ -586,7 +607,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     if wants.len() > MAX_WANTS {
         return Err(format!("a match keeps up to {MAX_WANTS} rules and places"));
     }
-    if examples.iter().all(|e| e.check) && wants.is_empty() {
+    if examples.iter().all(|e| e.is(Job::Check)) && wants.is_empty() {
         return Err("give it an example to match or a rule to keep".into());
     }
 
@@ -615,7 +636,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     };
     let stamps_wanted = ask["stamps"].as_bool().unwrap_or(true);
     if stamps_wanted {
-        for e in examples.iter().filter(|e| !e.check) {
+        for e in examples.iter().filter(|e| !e.is(Job::Check)) {
             paths.extend(e.evidence.stamps.iter().map(|s| s.stamp.clone()));
         }
     }
@@ -635,9 +656,9 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     // Land to fit and land to check with, never the same columns.
     let (mut fitted, mut held): (Vec<Sight>, Vec<Sight>) = (Vec::new(), Vec::new());
     let mut finer: Vec<Sight> = Vec::new();
-    let any_check = examples.iter().any(|e| e.check);
+    let any_check = examples.iter().any(|e| e.is(Job::Check));
     let mut split = false;
-    for e in &examples {
+    for e in examples.iter().filter(|e| !e.is(Job::Stamps)) {
         let sight = |land: &Land, side: Option<usize>| -> Result<Sight, String> {
             let probe = match side {
                 Some(side) => Probe::with(land, side),
@@ -650,7 +671,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
         match &e.evidence.shown {
             Shown::View(v) => {
                 let watch = Sight::View(Box::new(Watch::new(v)));
-                match e.check {
+                match e.is(Job::Check) {
                     true => held.push(watch),
                     false => {
                         finer.push(watch.clone());
@@ -658,7 +679,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
                     }
                 }
             }
-            Shown::Land(land) if e.check => held.push(sight(land, Some(FINE))?),
+            Shown::Land(land) if e.is(Job::Check) => held.push(sight(land, Some(FINE))?),
             Shown::Land(land) => match land.hold_back().filter(|_| !any_check) {
                 Some((near, far)) => {
                     split = true;
@@ -672,7 +693,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
                 }
             },
         }
-        if let Some(land) = e.evidence.land().filter(|_| !e.check)
+        if let Some(land) = e.evidence.land().filter(|_| e.is(Job::Fit))
             && leans(land) > 0.5
         {
             notes.push(format!(
@@ -705,7 +726,16 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     };
 
     let mut search = Search::new(&place, &recipes, &fitted, budget(word(&ask, "effort")));
-    let mut fits = search.run();
+    let mut fits = match fitted.is_empty() {
+        // Nothing pulls at the land, so there is nothing to look for.
+        true => vec![Fit {
+            recipe: 0,
+            at: recipes[0].start(),
+            miss: 0.0,
+            span: vec![[0.0, 1.0]; recipes[0].knobs.len()],
+        }],
+        false => search.run(),
+    };
     search.pick(&mut fits);
     if fits.is_empty() {
         return Err(
@@ -716,7 +746,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     // Rules for stamps come from the example, not from the fit.
     let shown: Vec<(&Land, &[evidence::Stamped])> = examples
         .iter()
-        .filter(|e| !e.check && stamps_wanted)
+        .filter(|e| !e.is(Job::Check) && stamps_wanted)
         .filter_map(|e| Some((e.evidence.land()?, e.evidence.stamps.as_slice())))
         .collect();
     let (rules, left) = placing::infer(&shown, &prefabs);
@@ -824,7 +854,10 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
             lines.push(format!("Before fitting: {p:.1}."));
         }
     } else {
-        lines.push(format!("{}, fitted to the rules alone.", title(best)));
+        lines.push(match fitted.is_empty() {
+            true => format!("{}, its numbers as they were.", title(best)),
+            false => format!("{}, fitted to the rules alone.", title(best)),
+        });
     }
     for (w, v) in wants.iter().zip(&best.verdicts) {
         let rule = w.rule.say();
@@ -863,7 +896,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     let guessed: Vec<&str> = recipe
         .knobs
         .iter()
-        .filter(|k| k.guessed && !recipe.stock)
+        .filter(|k| k.guessed && !recipe.stock && !fitted.is_empty())
         .map(|k| k.name.as_str())
         .collect();
     if !guessed.is_empty() {
@@ -1089,7 +1122,7 @@ fn stocked(
     let known = |name: &str| kinds.of.iter().any(|k| k.0 == name);
     let lands: Vec<&Example> = examples
         .iter()
-        .filter(|e| !e.check && e.evidence.land().is_some())
+        .filter(|e| e.is(Job::Fit) && e.evidence.land().is_some())
         .collect();
     // Heights and covers may come from two pictures; each speaks for what
     // it shows.
@@ -1139,7 +1172,7 @@ fn stocked(
         let mut seen: Vec<(&String, f64)> = examples
             .iter()
             .filter_map(|e| match &e.evidence.shown {
-                Shown::View(v) if !e.check => Some(v),
+                Shown::View(v) if e.is(Job::Fit) => Some(v),
                 _ => None,
             })
             .flat_map(|v| v.shares.iter().map(|(k, s)| (k, *s)))
@@ -1217,7 +1250,7 @@ fn sheet(
     paint: &dyn Fn(&str) -> [u8; 3],
 ) -> Result<Value, String> {
     const EDGE: usize = 144;
-    let shown = examples.iter().filter(|e| !e.check);
+    let shown = examples.iter().filter(|e| !e.is(Job::Check));
     let land = shown.clone().find_map(|e| e.evidence.land());
     let (origin, size, scale) =
         land.map_or(([0, 0], [160, 160], 1), |l| (l.origin, l.size, l.scale));

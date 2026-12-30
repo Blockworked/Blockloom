@@ -1727,7 +1727,7 @@
         {"name": "name", "type": "text", "max_len": 64, "default": "matched"},
         {"name": "examples", "type": "list", "max_len": 8, "item": {"type": "struct", "fields": [
           {"name": "file", "type": "asset", "kind": "blockref", "default": ""},
-          {"name": "use", "type": "choice", "options": ["fit", "check"], "default": "fit", "description": "Fit learns from it. Check only tells how well the result carries over."}]}, "default": []},
+          {"name": "use", "type": "choice", "options": ["fit", "stamps", "check"], "default": "fit", "description": "Fit matches its land and its stamps. Stamps takes only how its stamps are placed. Check only tells how well the result carries over."}]}, "default": []},
         {"name": "start", "type": "choice", "options": ["any", "file", "hills", "peaks", "ridges", "mesas", "isles", "dunes"], "default": "any", "description": "Any tries every kind of land that comes with the tool. File turns the numbers of a graph you have."},
         {"name": "file", "type": "asset", "kind": "blockgen", "default": "", "ui": {"visible_when": {"field": "start", "equals": "file"}}, "description": "The graph to start from; empty uses the world's. It stays as it is: the match is a new file."},
         {"name": "keep", "type": "list", "item": {"type": "text", "max_len": 128}, "max_len": 64, "default": [], "ui": {"label": "Numbers to leave alone"}, "description": "Parameters, or places in the file such as /constants/sea."},

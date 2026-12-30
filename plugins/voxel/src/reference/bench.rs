@@ -869,54 +869,58 @@ fn numbers_come_back() {
         1,
         &place,
     );
-    let (mut held, mut told, mut open) = (0, 0, 0);
-    let (mut before, mut after) = (Vec::new(), Vec::new());
-    for (n, recipe) in recipes_for(&model).into_iter().take(6).enumerate() {
-        for turn in 0..3 {
-            let truth: Vec<f64> = (0..recipe.knobs.len())
-                .map(|k| 0.15 + 0.7 * f64::from(unit(hash(0x2b, n as i32, turn, k as i32))))
-                .collect();
-            let seed = 40 + i64::from(turn);
-            let made = recipe.draft(&truth, seed, &block, &prefabs).unwrap();
-            let example = land_of(&made, seed, [0, 0], [SIDE, SIDE], 1, &place);
-            let probes = [Sight::Land(Box::new(Probe::new(&example).unwrap()))];
-            let one = std::slice::from_ref(&recipe);
-            let mut search = Search::new(&place, one, &probes, 5_000_000);
-            let mut fits = search.run();
-            search.pick(&mut fits);
-            let fit = &fits[0];
-            let mut line = format!("{:<7} {turn}", recipe.name);
-            for (k, knob) in recipe.knobs.iter().enumerate() {
-                if unsettled(fit.span[k]) {
-                    open += 1;
-                    line += &format!("  {} open", knob.name);
-                    continue;
+    // The width of the ranges was set on the first draws, so only the
+    // second ones tell how far to trust it.
+    for (name, turns) in [("first", 0..3), ("second", 3..6)] {
+        let (mut held, mut told, mut open) = (0, 0, 0);
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for (n, recipe) in recipes_for(&model).into_iter().take(6).enumerate() {
+            for turn in turns.clone() {
+                let truth: Vec<f64> = (0..recipe.knobs.len())
+                    .map(|k| 0.15 + 0.7 * f64::from(unit(hash(0x2b, n as i32, turn, k as i32))))
+                    .collect();
+                let seed = 40 + i64::from(turn);
+                let made = recipe.draft(&truth, seed, &block, &prefabs).unwrap();
+                let example = land_of(&made, seed, [0, 0], [SIDE, SIDE], 1, &place);
+                let probes = [Sight::Land(Box::new(Probe::new(&example).unwrap()))];
+                let one = std::slice::from_ref(&recipe);
+                let mut search = Search::new(&place, one, &probes, 5_000_000);
+                let mut fits = search.run();
+                search.pick(&mut fits);
+                let fit = &fits[0];
+                let mut line = format!("{:<7} {turn}", recipe.name);
+                for (k, knob) in recipe.knobs.iter().enumerate() {
+                    if unsettled(fit.span[k]) {
+                        open += 1;
+                        line += &format!("  {} open", knob.name);
+                        continue;
+                    }
+                    let inside = (fit.span[k][0]..=fit.span[k][1]).contains(&truth[k]);
+                    told += 1;
+                    held += usize::from(inside);
+                    before.push((recipe.start()[k] - truth[k]).abs());
+                    after.push((fit.at[k] - truth[k]).abs());
+                    line += &format!(
+                        "  {} {} for {}{}",
+                        knob.name,
+                        knob.spell(knob.at(fit.at[k])),
+                        knob.spell(knob.at(truth[k])),
+                        if inside { "" } else { " (outside)" }
+                    );
                 }
-                let inside = (fit.span[k][0]..=fit.span[k][1]).contains(&truth[k]);
-                told += 1;
-                held += usize::from(inside);
-                before.push((recipe.start()[k] - truth[k]).abs());
-                after.push((fit.at[k] - truth[k]).abs());
-                line += &format!(
-                    "  {} {} for {}{}",
-                    knob.name,
-                    knob.spell(knob.at(fit.at[k])),
-                    knob.spell(knob.at(truth[k])),
-                    if inside { "" } else { " (outside)" }
-                );
+                println!("{line}");
             }
-            println!("{line}");
         }
+        let mid = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2] * 100.0
+        };
+        println!(
+            "{name} draws: {told} numbers settled, {open} left open; the given range holds the true one for {held}. Median miss, as a share of the whole range: {:.0}% before, {:.0}% after",
+            mid(&mut before),
+            mid(&mut after)
+        );
     }
-    let mid = |v: &mut Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v[v.len() / 2] * 100.0
-    };
-    println!(
-        "{told} numbers settled, {open} left open; the given range holds the true one for {held}. Median miss, as a share of the whole range: {:.0}% before, {:.0}% after",
-        mid(&mut before),
-        mid(&mut after)
-    );
 }
 
 #[test]

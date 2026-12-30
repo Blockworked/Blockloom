@@ -344,6 +344,22 @@ fn the_projects_own_world_gives_an_example_and_its_huts_come_along() {
     let doc: Value = serde_json::from_str(text).unwrap();
     assert!(doc["exports"]["kept_places"].is_object());
     assert!(text.contains("assets/stamps/hut.blockstamp"));
+
+    // Only its huts, for a graph that is fine as it is.
+    let got = p
+        .ask(
+            "reference.match",
+            json!({"name": "same", "examples": [{"file": example, "use": "stamps"}],
+                "start": "file", "file": GRAPH, "effort": "quick", "pick": 1}),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    println!("{}", got["summary"].as_str().unwrap());
+    let mut doc: Value = serde_json::from_str(got["output"].as_str().unwrap()).unwrap();
+    let props = doc["biomes"][0]["props"].take();
+    assert_eq!(props.as_array().unwrap().len(), 1);
+    assert_eq!(props[0]["id"], "hut");
+    doc["biomes"][0].as_object_mut().unwrap().remove("props");
+    assert_eq!(doc, serde_json::from_str::<Value>(&bare).unwrap());
 }
 
 /// `width height` and the colors, as [`References`] reads them.

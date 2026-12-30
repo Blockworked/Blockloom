@@ -297,6 +297,10 @@ pub fn each<T: Send>(n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
+/// How wide the range given for a number is. It held eight true numbers in
+/// ten in the benchmark, on draws it was not set on too.
+const SURE: f64 = 1.45;
+
 /// A tie between numbers the examples say nothing about goes to where the
 /// recipe already had them.
 const HOME: f64 = 0.02;
@@ -674,9 +678,10 @@ impl<'a> Search<'a> {
             // How well the examples pin each number down where it stands.
             if let Some(sure) = invert(normal(0.0)) {
                 for k in 0..knobs {
-                    // Measures lean on each other: they tell about as much
-                    // as this many that don't.
-                    let by = 2.0 * (sure[k][k].max(0.0) / 12.0).sqrt() * cost.sqrt().max(1.0);
+                    // Measures lean on each other and one stretch of land is
+                    // one roll of the dice, so this is wider than a sum of
+                    // squares alone would have it.
+                    let by = SURE * sure[k][k].max(0.0).sqrt() * cost.sqrt().max(1.0);
                     span[k] = [(at[k] - by).max(0.0), (at[k] + by).min(1.0)];
                 }
             }

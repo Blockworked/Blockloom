@@ -403,10 +403,13 @@ A provider is a block name (`air` and `empty` are air) or typed:
 
 ## Props
 
-A prop rule is `{positions, prop, on, chance, where}`. `positions` is a
+A prop rule is `{id, positions, prop, on, chance, where}`. `positions` is a
 [positions tree](#positions), read for x and z. A prop stands on the column's surface, only where the
 surface block is in `on` (any when empty) and `where` (a density) is
 positive, and belongs to the biome at its anchor. Props fill air only.
+An optional `id`, unique in the graph, seeds the rule by name. A rule
+without one is seeded by its place among the others without one, so adding
+a named rule anywhere leaves every other prop where it was.
 
 With `"blend": true` a rule thins out through its biome's edge instead of
 stopping where the centre biome changes: it can grow wherever its biome has
@@ -736,6 +739,12 @@ but only the first visit contributes claims. It keeps up to 32 plans,
 64 source entries and 4,096 distinct pages for claim tracking.
 `truncated` marks a partial report. Request a tighter slice to inspect
 the rest. GPUI shows the first matching prefab and its plan counts.
+
+### Start from an example
+
+[World from a reference](voxel-references.md) turns a graph's numbers
+until its land is like a built place, a height picture, a map or a drawing,
+and checks rules such as a walkable route on seeds it wasn't fitted on.
 
 ## Cards and one-value edits
 
