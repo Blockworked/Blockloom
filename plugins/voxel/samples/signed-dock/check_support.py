@@ -34,6 +34,11 @@ def frames(path):
             }
 
 
+def drawn(rows, label):
+    require(all(abs(r["draw"] - r["y"]) < 0.01 for r in rows),
+            f"Drawn capsule left the fixed height during {label}: check the render pose")
+
+
 def supported(rows, label):
     require(all(r["ground"] and abs(r["vy"]) < 0.001 for r in rows),
             f"Unexpected loss of support: inspect {label}")
@@ -41,6 +46,7 @@ def supported(rows, label):
     require(all(abs(r["y"] - 6.08) < 0.006 for r in rows),
             f"Capsule left the deck: inspect {label}")
     require(max(spans.values()) < 0.01, f"Height changed during {label}: inspect {spans}")
+    drawn(rows, label)
     return {k: round(v, 6) for k, v in spans.items()}
 
 
@@ -54,6 +60,11 @@ def drop(rows, moving):
     landing = next((i for i in range(airborne, len(rows)) if rows[i]["ground"]), None)
     require(landing is not None and abs(rows[landing]["y"] - 2.08) < 0.04,
             "Did not reach the lower floor: check the X clearance and movement speed")
+    settled = [r for r in rows[landing + 1:] if r["tick"] > rows[landing]["tick"]]
+    require(settled, "Missing samples after landing: wait after the fall")
+    require(all(r["ground"] and abs(r["y"] - 2.08) < 0.04 for r in settled),
+            "Left the lower floor after landing: wait for the capsule to settle")
+    drawn(settled, "landing")
     first = rows[airborne]
     require((abs(first["vz"]) > 0.1) == moving, "Wrong departure speed: check the Up input")
     require(first["tick"] - start["tick"] <= 6 and first["pending"] == 0,
@@ -98,6 +109,7 @@ def check(rows):
     on_block = rows[idx[14]:idx[15]]
     require(all(r["ground"] and abs(r["y"] - 6.08) < 0.01 for r in on_block),
             "Centre support lost: wait at the start before pressing X")
+    drawn(on_block, "the cleared-block wait")
     return {
         "standing": supported(standing, "standing cuts"),
         "walking": supported(walking, "walking cuts"),
