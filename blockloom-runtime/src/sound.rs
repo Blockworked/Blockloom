@@ -24,6 +24,10 @@ mod paths;
 mod phase;
 #[cfg(test)]
 mod phrase;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) mod physical;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) mod propagation;
 
 use bevy::audio::{
     AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, SpatialAudioSink,
@@ -55,8 +59,10 @@ use crate::world::WorldCamera;
 pub struct VoiceTag(pub u64);
 
 /// One live voice: what to play, how loud, and where.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Voice {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    binding: Option<physical::Binding>,
     /// Who asked, for the run log when its file won't load.
     owner: String,
     asset: String,
@@ -86,6 +92,16 @@ struct Voice {
     bend_goal: Option<Vec3>,
 }
 
+impl Voice {
+    fn has_input(&self) -> bool {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        if let Some(binding) = &self.binding {
+            return !binding.finished();
+        }
+        true
+    }
+}
+
 /// What a new voice is made of.
 struct NewVoice {
     owner: String,
@@ -104,6 +120,8 @@ struct NewVoice {
 /// Everything about the run's audio that isn't an entity.
 #[derive(Resource, Default)]
 pub struct SoundState {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    profile: physical::Profile,
     pub(crate) score: crate::score::ScoreState,
     tails: crate::sound_fx::TailBudget,
     waiting: VecDeque<admission::Waiting>,
@@ -209,6 +227,8 @@ impl SoundState {
         self.voices.insert(
             id,
             Voice {
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                binding: None,
                 owner: new.owner,
                 asset: new.asset,
                 bus: new.bus,
@@ -254,6 +274,10 @@ impl SoundState {
     /// Forgets every voice and reseeds the mix from the document. A rebuild
     /// starts from silence at the saved levels.
     pub fn reset(&mut self, mixer: SoundMixer, soundscape: Soundscape) {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            self.profile = Default::default();
+        }
         self.score = Default::default();
         self.tails = Default::default();
         self.waiting.clear();
@@ -293,6 +317,7 @@ impl SoundState {
     pub fn playing(&self) -> std::collections::HashSet<String> {
         self.voices
             .values()
+            .filter(|voice| voice.has_input())
             .map(|voice| voice.asset.clone())
             .chain(self.waiting.iter().map(|w| w.voice.asset.clone()))
             .collect()
@@ -640,7 +665,10 @@ pub fn drive_soundscape(
         let active = match &rule.trigger {
             DuckTrigger::Paused => engine.running && engine.paused,
             DuckTrigger::Sound(path) => sound.voices.values().any(|voice| {
-                voice.weather.is_none() && voice.pending.is_none() && voice.asset == *path
+                voice.weather.is_none()
+                    && voice.pending.is_none()
+                    && voice.asset == *path
+                    && voice.has_input()
             }),
         };
         if let Some(level) = sound.duck_levels.get_mut(i) {
@@ -891,6 +919,7 @@ fn apparent(emitter: Vec3, ear: Vec3, bend_dir: Vec3, bend: f32, is_3d: bool) ->
 /// Follows positional targets, applies per-frame gains, and reaps finished
 /// and failed voices before replacements enter the mixer.
 pub fn maintain_voices(
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))] mut env: physical::Environment,
     mut commands: Commands,
     engine: NonSend<Engine>,
     mut sound: ResMut<SoundState>,
@@ -900,7 +929,7 @@ pub fn maintain_voices(
     // two queries may not share `Transform` with one of them mutable.
     transforms: Query<&Transform, Without<VoiceTag>>,
     // The listener, which is never a voice for the same reason.
-    cameras: Query<&Transform, (With<WorldCamera>, Without<VoiceTag>)>,
+    cameras: Query<(Entity, &Transform), (With<WorldCamera>, Without<VoiceTag>)>,
     mut sinks: Query<&mut AudioSink>,
     mut spatial_sinks: Query<&mut SpatialAudioSink>,
     mut voice_transforms: Query<(&mut Transform, &VoiceTag)>,
@@ -932,7 +961,10 @@ pub fn maintain_voices(
         }
     }
     let is_3d = dimension.0.is_3d();
-    let listener = cameras.iter().next().map(|transform| transform.translation);
+    let listener = cameras
+        .iter()
+        .next()
+        .map(|(_, transform)| transform.translation);
     sound.retire_invalid(&mut commands, &engine, &assets, &loaded, |entity| {
         sinks.get(entity).is_ok_and(AudioSinkPlayback::empty)
             || spatial_sinks
@@ -949,6 +981,8 @@ pub fn maintain_voices(
         fx_assets.is_some(),
     );
     let sound = &mut *sound;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    sound.profile.refresh(&engine, &env, &transforms);
     let bus_gains =
         [SoundBus::Master, SoundBus::Music, SoundBus::Sfx].map(|bus| sound.bus_gain(bus));
     for (id, voice) in &mut sound.voices {
@@ -996,12 +1030,65 @@ pub fn maintain_voices(
                 listener,
             ) {
                 (Some(emitter), Some(ear)) => (emitter.translation, ear),
-                _ => continue,
+                _ => {
+                    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                    if let Some(binding) = &mut voice.binding {
+                        binding.silence();
+                    }
+                    continue;
+                }
             };
             gain *= distance_gain(span(emitter, ear, is_3d), is_3d);
             if let Ok((mut transform, tag)) = voice_transforms.get_mut(voice.entity) {
                 debug_assert_eq!(tag.0, *id);
                 transform.translation = apparent(emitter, ear, voice.bend_dir, voice.bend, is_3d);
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            if sound.profile.enabled()
+                && let Some(cues) = env.cues.as_mut()
+            {
+                if let Ok((listener_id, camera)) = cameras.single()
+                    && let Ok((id, ears)) = env.listeners.single()
+                    && id == listener_id
+                    && camera.scale == Vec3::ONE
+                    && ears.left_ear_offset == Vec3::NEG_X * 2.
+                    && ears.right_ear_offset == Vec3::X * 2.
+                    && camera.translation.is_finite()
+                    && camera.rotation.is_normalized()
+                    && emitter.is_finite()
+                    && engine.running
+                    && !engine.rebuild
+                {
+                    let file = voice.pending.as_ref().and_then(|handle| loaded.get(handle));
+                    let sunk = 1.
+                        - sound
+                            .soundscape
+                            .underwater
+                            .factor(voice.bus, sound.muffle_level);
+                    if let Some(cue) = sound.profile.update(
+                        voice,
+                        emitter,
+                        listener_id,
+                        camera,
+                        &sound.acoustics[bus],
+                        sunk,
+                        file,
+                    ) {
+                        commands.entity(voice.entity).insert((
+                            AudioPlayer(cues.add(cue)),
+                            PlaybackSettings {
+                                volume: Volume::Linear((bus_gains[bus] * voice.volume).max(0.)),
+                                ..PlaybackSettings::ONCE
+                            },
+                        ));
+                        voice.pending = None;
+                    }
+                } else if let Some(binding) = &mut voice.binding {
+                    binding.silence();
+                }
+                if voice.binding.is_some() {
+                    gain = bus_gains[bus] * voice.volume;
+                }
             }
         }
         // Only a loaded voice with a complete spatial binding reaches the mixer.

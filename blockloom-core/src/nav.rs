@@ -321,6 +321,11 @@ fn around(at: Vec2, radius: f32) -> impl Iterator<Item = Vec2> {
     })
 }
 
+/// Check the exact point without projecting it away from a wall.
+pub fn contains_point(mesh: &Mesh, at: [f32; 2]) -> bool {
+    mesh.point_in_mesh(Vec2::from(at))
+}
+
 /// Whether someone at `at` stands on the baked floor, or against a wall of it.
 pub fn on_floor(mesh: &Mesh, at: [f32; 2], settings: &NavSettings) -> bool {
     onto(mesh, at.into(), settings.agent_radius).is_some()

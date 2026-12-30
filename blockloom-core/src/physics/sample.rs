@@ -11,10 +11,11 @@ use crate::scene::{Mode, Visual};
 
 pub mod lily_pad;
 mod living;
+mod simulation;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 17] = [
+pub const SAMPLES: [&str; 20] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -32,6 +33,9 @@ pub const SAMPLES: [&str; 17] = [
     "lift-tower",
     "shifting-ground",
     "ferry-crossing",
+    "firefly-trail",
+    "ink-drift",
+    "island-hopper",
 ];
 
 /// The dimensions a sample can be made in.
@@ -39,7 +43,8 @@ pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
         | "lift-tower" | "shifting-ground" | "ferry-crossing" => &[Mode::ThreeD],
-        "platformer" | "top-down" | "wild-meadows" | "thaw-valley" => &[Mode::TwoD],
+        "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
+        | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
 }
@@ -49,6 +54,7 @@ pub const FIGURE: &str = "assets/models/human.glb";
 
 /// Builds the sample named `sample` (see [`SAMPLES`]).
 pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
+    use crate::simulation::Preset;
     match sample {
         "physics-playground" => physics_playground(name, mode),
         "third-person" => third_person(name, mode),
@@ -67,6 +73,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "lift-tower" => ways::lift_tower(name, mode),
         "shifting-ground" => ways::shifting_ground(name, mode),
         "ferry-crossing" => ways::ferry_crossing(name, mode),
+        "firefly-trail" => simulation::build(name, mode, Preset::Fireflies),
+        "ink-drift" => simulation::build(name, mode, Preset::Ink),
+        "island-hopper" => simulation::build(name, mode, Preset::Islands),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")

@@ -428,6 +428,22 @@ mod tests {
     }
 
     #[test]
+    fn simulation_puzzles_finish_on_the_same_tick_headless() {
+        for sample in ["firefly-trail", "ink-drift", "island-hopper"] {
+            let mut project =
+                blockloom_core::physics::sample::build(sample, sample, Mode::TwoD).unwrap();
+            assert_eq!(test_names(&project), ["Complete the trail"]);
+            let play = |project: &Project| run_test(project, "Complete the trail", DEFAULT_TICKS);
+            let result = play(&project);
+            assert!(result.passed, "{sample}: {result:?}");
+            project.simulation.as_mut().unwrap().gpu = false;
+            assert_eq!(play(&project), result, "{sample} with CPU selected");
+            project.simulation = None;
+            assert_eq!(play(&project), result, "{sample} with no simulation");
+        }
+    }
+
+    #[test]
     fn a_block_error_fails_the_test() {
         let mut project = Project::starter("T", Mode::TwoD);
         project.actors[0].graph.push_strand(test_strand(

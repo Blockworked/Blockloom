@@ -13,6 +13,8 @@
 //! margin its consumers need of it, so a tile is computed a little wider
 //! upstream and the seams line up.
 
+pub mod lattice;
+
 use crate::id::validate_type_id;
 use crate::schema::{FieldSchema, check_fields, validate_object};
 use serde::{Deserialize, Serialize};

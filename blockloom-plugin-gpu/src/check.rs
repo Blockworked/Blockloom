@@ -1,14 +1,13 @@
 //! Deciding whether a plugin's kernel may run.
 //!
 //! A kernel is plain WGSL. It passes when naga validates it with no optional
-//! capabilities, it has the one compute entry point the schema names with the
+//! capabilities, it has the compute entry point the schema names with the
 //! schema's workgroup size, every resource it declares is a buffer in group 0
 //! that the schema lists with the same access, its workgroup memory is within
 //! the cap, and every loop is provably bounded: a `for` over a local counter
 //! that starts at a constant, is compared with a constant and steps by a
 //! constant, with the total of all such iterations within
-//! [`MAX_STATIC_COST`]. Out-of-range buffer accesses are clamped by the
-//! device, so those loops are the one way a kernel can hang the GPU.
+//! [`MAX_STATIC_COST`]. This bounds loop iterations, not execution time.
 
 use blockloom_plugin_api::compute::{
     BindingKind, KernelSchema, MAX_STATIC_COST, MAX_WORKGROUP_BYTES,
@@ -28,10 +27,13 @@ pub struct KernelInfo {
     /// The smallest buffer each binding accepts, in bytes (a runtime-sized
     /// array counts one element), keyed by binding number.
     pub min_sizes: BTreeMap<u32, u64>,
+    /// Workgroup memory rounded to 16 bytes per declaration.
+    pub workgroup_bytes: u64,
 }
 
 /// Checks `source` against `schema`.
 pub fn check_kernel(schema: &KernelSchema, source: &str) -> Result<KernelInfo, String> {
+    schema.check_definition()?;
     let name = &schema.name;
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|e| format!("kernel {name}: {}", e.emit_to_string(source)))?;
@@ -60,7 +62,7 @@ pub fn check_kernel(schema: &KernelSchema, source: &str) -> Result<KernelInfo, S
         ));
     }
 
-    let min_sizes = check_resources(schema, &module)?;
+    let (min_sizes, workgroup_bytes) = check_resources(schema, &module)?;
 
     let mut walk = Walk {
         module: &module,
@@ -74,10 +76,17 @@ pub fn check_kernel(schema: &KernelSchema, source: &str) -> Result<KernelInfo, S
             "kernel {name}: loops may run {cost} iterations, at most {MAX_STATIC_COST}"
         ));
     }
-    Ok(KernelInfo { cost, min_sizes })
+    Ok(KernelInfo {
+        cost,
+        min_sizes,
+        workgroup_bytes,
+    })
 }
 
-fn check_resources(schema: &KernelSchema, module: &Module) -> Result<BTreeMap<u32, u64>, String> {
+fn check_resources(
+    schema: &KernelSchema,
+    module: &Module,
+) -> Result<(BTreeMap<u32, u64>, u64), String> {
     let name = &schema.name;
     let mut bound = BTreeMap::new();
     let mut workgroup = 0u64;
@@ -86,7 +95,8 @@ fn check_resources(schema: &KernelSchema, module: &Module) -> Result<BTreeMap<u3
         match global.space {
             AddressSpace::Private | AddressSpace::Function => {}
             AddressSpace::WorkGroup => {
-                workgroup += u64::from(module.types[global.ty].inner.size(module.to_ctx()));
+                let bytes = u64::from(module.types[global.ty].inner.size(module.to_ctx()));
+                workgroup += bytes.next_multiple_of(16);
             }
             AddressSpace::Uniform | AddressSpace::Storage { .. } => {
                 let Some(binding) = &global.binding else {
@@ -147,7 +157,7 @@ fn check_resources(schema: &KernelSchema, module: &Module) -> Result<BTreeMap<u3
             missing.name, missing.binding
         ));
     }
-    Ok(bound)
+    Ok((bound, workgroup))
 }
 
 /// The constants of known locals at a point in a block.

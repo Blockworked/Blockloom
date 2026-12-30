@@ -55,6 +55,7 @@ fn start(
     // Old steps can't be undone safely under others' edits.
     open.tracker.history.clear();
     open.tracker.coedit = Some(coedit);
+    s.layout.clear();
     emit(app, s);
     Ok(status)
 }

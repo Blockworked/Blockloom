@@ -124,6 +124,7 @@ pub fn sample(
         Option<Res<crate::performance::UpdateSplit>>,
     ),
     adapter: Option<Res<RenderAdapter>>,
+    simulation: Option<Res<crate::visual_simulation::Trace>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     cameras: Query<&Msaa, With<crate::world::WorldCamera>>,
     scene: meshes::Scene,
@@ -230,7 +231,7 @@ pub fn sample(
         .single()
         .map(|w| [w.physical_width(), w.physical_height()])
         .ok();
-    let summary = json!({
+    let mut summary = json!({
         "seconds": seconds,
         "frames": p.frames.len(),
         "fps": p.frames.len() as f64 / seconds.max(1e-9),
@@ -254,6 +255,9 @@ pub fn sample(
         "msaa": cameras.iter().map(|m| m.samples()).max(),
         "server": if crate::server::integrated() { "integrated" } else { "direct" },
     });
+    if let Some(row) = simulation.and_then(|trace| trace.summary()) {
+        summary["simulation"] = row;
+    }
     let written = serde_json::to_vec_pretty(&summary)
         .map_err(|e| e.to_string())
         .and_then(|bytes| std::fs::write(&p.out, bytes).map_err(|e| e.to_string()));

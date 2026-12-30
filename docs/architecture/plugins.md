@@ -467,6 +467,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   For a moving body, send its own `incarnation` in addition to the scene
   epoch. A matching single body returns its fixed collider position and
   rotation. A pose update can invalidate a pick without replacing the shape.
+  Desktop audio can attach an authored acoustic box to a moving member.
+  `mesh_installation::acoustic_pose` reads the installed collider pose on
+  the local simulation thread. The tick, entity, incarnation, shape revision
+  and collider generation must agree, with no pending change. Rotation
+  applies to both the box and its centre offset. A deck can turn a
+  reflector into a blocker without a collider rebuild. Missing or
+  remote members give no coverage. Audio never requests a mesh rebuild or
+  uses the display mesh as evidence of acoustic clearance.
 - **Display receipts**. Add `"display":{"count":2,"cover":"section/1"}`
   to a mesh installation request to check the draw independently.
   Count all mesh names, including non-colliders. The optional cover is a
@@ -1224,12 +1232,26 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   wgpu) owns the buffers and queues per plugin; each frame it runs commands in
   order in one encoder under `FRAME_INVOCATIONS`, round-robin, writes through a
   staging copy so they stay ordered, and reads back through mapped staging
-  buffers. The runtime's `ComputeLink` carries commands to the render world
-  (`run` in `RenderSystems::Cleanup`, on Bevy's device) and reports back;
-  `Loadout::kernels` carries the kernels, `PluginHost::kernels_serial` says when
-  they changed, and a run's end clears buffers. The SDK's `gpu` module builds the
-  effects. Tests: `cargo test -p blockloom-plugin-gpu --features engine --
-  --include-ignored` with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
+  buffers. The engine checks workgroup dimensions, binding counts, buffer
+  sizes and dispatch axes against the device's enabled limits. It keeps
+  cancelled maps in the pending read count through callback and unmap.
+  The SDK's `gpu` module builds the effects.
+
+  `ComputeLink` extracts commands, kernels, the run epoch and visible mesh
+  binding numbers together. `run` uses Bevy's device in
+  `RenderSystems::PrepareBindGroups`. A one-shot mesh copy checks the
+  original binding and layout and keeps the allocator and binding stable
+  through submission. Its diagnostic counts submissions.
+  Clearing a scene drops queued commands, bindings and waiting replies.
+  A portable reload or change to `Loadout::kernels` invalidates only the
+  affected owners. They must initialize their buffers again. A native
+  module awaiting restart loses GPU access until the restart. An old
+  submission may finish, but its read never goes to the new module.
+  The host rechecks the recipient's capability before every callback.
+  Run `cargo test -p blockloom-plugin-gpu --features engine --
+  --include-ignored --test-threads=1` and `cargo test -p blockloom-runtime
+  --lib plugin_compute::tests -- --include-ignored --test-threads=1`
+  on a GPU or lavapipe. The portable reload test runs both render schedules.
   The VOXEL mesh kernel builds the four corners from two axis vectors.
   This keeps indexed component writes out of local arrays on DirectX FXC.
   Not offered: textures, push constants, indirect dispatch, WESL imports.
@@ -1379,3 +1401,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `plugins/examples/com.example.health` is the sealed proof package;
   `plugins/examples/tally` is the SDK one, with code, and
   `plugins/examples/palette` the importer/build-hook one.
+
+### Shared worldgen field
+
+The VOXEL worldgen module re-exports the deterministic lattice functions
+from `blockloom_plugin_api::generation::lattice`. Baked 2D layout sites
+use the same rotated value field. The plugin still owns the biome, column,
+graph and terrain implementations. No plugin is installed or started to
+sample this field, and there is no change to the guest ABI.

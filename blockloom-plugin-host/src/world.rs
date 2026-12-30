@@ -218,6 +218,22 @@ pub enum Outcome {
     Effect { plugin: String, effect: Effect },
 }
 
+/// Stop and save may still log or send events. Their GPU names die here.
+fn discard_gpu(outcomes: &mut Vec<Outcome>, owner: Option<&str>) {
+    outcomes.retain_mut(|outcome| {
+        let Outcome::Effect { plugin, effect } = outcome else {
+            return true;
+        };
+        if owner.is_some_and(|id| id != plugin.as_str()) {
+            return true;
+        }
+        if let Effect::Mesh(mesh) = effect {
+            mesh.data.gpu = None;
+        }
+        !effect.is_gpu()
+    });
+}
+
 /// A module opened by the caller, for [`WorldPlugins::with_modules`].
 pub struct Preloaded {
     pub id: String,
@@ -361,6 +377,10 @@ impl WorldPlugins {
         }
     }
 
+    pub fn gpu_allowed(&self, plugin: &str) -> bool {
+        self.modules.get(plugin).is_some_and(|m| m.gpu)
+    }
+
     /// Hands a finished GPU read to the plugin's `gpu.result` op. A module
     /// with no such op ignores it.
     pub fn deliver_gpu(
@@ -371,6 +391,9 @@ impl WorldPlugins {
         offset: u32,
         values: Value,
     ) -> Vec<Outcome> {
+        if !self.gpu_allowed(plugin) {
+            return Vec::new();
+        }
         let input = json!({"tag": tag, "buffer": buffer, "offset": offset, "values": values});
         self.call(plugin, RESULT_OP, &input, true)
     }
@@ -594,6 +617,7 @@ impl WorldPlugins {
         }
         let mut out = self.run_jobs(0.0);
         out.extend(self.stop());
+        discard_gpu(&mut out, None);
         self.forget_reads();
         out.extend(self.start(records));
         out
@@ -617,6 +641,9 @@ impl WorldPlugins {
             .clone()
             .unwrap_or_else(|| HostServices::new(""));
         let mut out = self.drain();
+        for id in blockloom_plugin_api::compute::changed_kernel_owners(&old.kernels, &new.kernels) {
+            discard_gpu(&mut out, Some(&id));
+        }
         let mut report = ReloadReport::default();
         let old_by: BTreeMap<&str, &LoadoutPlugin> =
             old.plugins.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -624,6 +651,7 @@ impl WorldPlugins {
         for id in old_by.keys() {
             if !new_ids.contains(id) && self.modules.contains_key(*id) {
                 out.extend(self.call(id, ops::STOP, &json!({}), true));
+                discard_gpu(&mut out, Some(id));
                 self.cancel_jobs(id);
                 self.modules.remove(*id);
                 self.nodes.remove(*id);
@@ -647,6 +675,9 @@ impl WorldPlugins {
                 && hosted
                 && (is_native(prev) || is_native(plugin))
             {
+                // An old module cannot use the replacement package's GPU namespace.
+                self.allow_gpu(id, false);
+                discard_gpu(&mut out, Some(id));
                 let reason = if is_native(prev) {
                     "a native library stays loaded for the whole run"
                 } else {
@@ -669,6 +700,7 @@ impl WorldPlugins {
                 self.cancel_jobs(id);
                 self.modules.remove(id);
             }
+            discard_gpu(&mut out, Some(id));
             match CodeModule::load_with(&plugin.runtime, id, &host) {
                 Ok(module) => {
                     self.insert(id.to_string(), module, &plugin.blocks);
@@ -1237,6 +1269,10 @@ mod tests {
                     json!({"effects": [{"effect": "broadcast", "message": input["stage"]}]}),
                 ),
                 "hook.ghost" => 3,
+                RESULT_OP => answer(
+                    out,
+                    json!({"effects": [{"effect": "say", "text": input["tag"]}]}),
+                ),
                 "add" => answer(
                     out,
                     json!({"effects": [{
@@ -1858,6 +1894,17 @@ mod tests {
     }
 
     #[test]
+    fn gpu_results_need_a_current_recipient_grant() {
+        let mut world = two_plugins();
+        let deliver = |world: &mut WorldPlugins| world.deliver_gpu("a", "sent", "b", 0, json!([1]));
+        assert!(deliver(&mut world).is_empty());
+        world.allow_gpu("a", true);
+        assert_eq!(said(&deliver(&mut world)), ["a: sent"]);
+        world.allow_gpu("a", false);
+        assert!(deliver(&mut world).is_empty());
+    }
+
+    #[test]
     fn gpu_effects_need_the_capability_and_become_commands() {
         let effects = json!({"effects": [
             {"effect": "gpu_buffer", "name": "a", "words": 8},
@@ -1989,7 +2036,9 @@ mod tests {
                 hash: "n".to_string(),
                 capabilities: BTreeSet::new(),
             });
+        world.allow_gpu("com.example.code", true);
         let (_, report) = world.reload(&newer, &native, &records);
+        assert!(!world.gpu_allowed("com.example.code"));
         assert!(report.reloaded.is_empty());
         assert_eq!(report.restart_needed.len(), 1);
         assert!(report.restart_needed[0].1.contains("restart the run"));

@@ -53,6 +53,7 @@ fn project_with(strands: Vec<Strand>) -> Project {
         localization: Default::default(),
         systems: Vec::new(),
         living: Default::default(),
+        simulation: None,
         workbench: Default::default(),
         settings: Default::default(),
     }
@@ -1118,6 +1119,7 @@ fn project_with_two(first: Vec<Strand>, second: Vec<Strand>) -> Project {
         localization: Default::default(),
         systems: Vec::new(),
         living: Default::default(),
+        simulation: None,
         workbench: Default::default(),
         settings: Default::default(),
     }

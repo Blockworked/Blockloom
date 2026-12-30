@@ -120,6 +120,18 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Ferry crossing",
             "Travellers queue for a turning ferry while a goat takes the stepping stones.",
         ),
+        "firefly-trail" => (
+            "Firefly trail",
+            "Visit every light once with the arrow keys. A simulation graph moves the fireflies.",
+        ),
+        "ink-drift" => (
+            "Ink drift",
+            "Find a path through ten drops. A simulation graph spreads ink behind the puzzle.",
+        ),
+        "island-hopper" => (
+            "Island hopper",
+            "Visit each port once. Change the simulation graph's seed to redraw the islands.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }

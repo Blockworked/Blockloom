@@ -75,10 +75,18 @@ pub(super) const ACTIONS: &[Action] = &[
     ),
     action("editor.ai", "AI connections", "Tools", "plug-zap"),
     action("editor.assets", "Assets", "View", "folder"),
+    action("editor.renameActor", "Rename actor", "Actor", "pencil"),
     action("editor.scripts", "Rust scripts", "Actor", "file-code"),
     action("editor.material", "Material", "Actor", "palette"),
     action("editor.terrain", "Terrain", "Actor", "map"),
     action("editor.lighting", "Lighting", "Scene", "sun"),
+    action(
+        "editor.simulation",
+        "Simulation graph",
+        "Project",
+        "workflow",
+    ),
+    action("editor.roomLayout", "Room layout", "Tools", "layout-grid"),
     action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action(
@@ -125,6 +133,15 @@ pub(super) const ACTIONS: &[Action] = &[
     ),
 ];
 
+fn rename_target(state: &Value) -> Option<(&str, &str)> {
+    let id = state["selected_actor"].as_str()?;
+    let actor = state["project"]["actors"]
+        .as_array()?
+        .iter()
+        .find(|a| a["id"] == id)?;
+    Some((id, actor["name"].as_str()?))
+}
+
 fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
     let running = state["running"] == true;
     Some(match id {
@@ -136,12 +153,14 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
             "Open a 3D scene first"
         }
         "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
-        | "editor.scripts" | "editor.lighting" | "editor.newImage" | "editor.newModel"
-        | "editor.new2DScene" | "editor.new3DScene"
+        | "editor.renameActor" | "editor.scripts" | "editor.lighting" | "editor.newImage"
+        | "editor.newModel" | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation"
+        | "editor.roomLayout"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
         }
+        "editor.renameActor" if rename_target(state).is_none() => "Select an actor",
         "editor.terrain" | "editor.material" | "editor.scripts" | "editor.blocks"
             if !state["selected_actor"].is_string() =>
         {
@@ -206,6 +225,15 @@ impl Editor {
             "editor.export" => self.export_project(cx),
             "editor.import" => self.import_project(cx),
             "editor.addActor" => self.choose_actor_shape(window, cx),
+            "editor.renameActor" => {
+                if let Some((id, name)) = rename_target(&self.state) {
+                    self.open_dialog(
+                        crate::dialogs::Action::RenameActor(id.into(), name.into()),
+                        window,
+                        cx,
+                    );
+                }
+            }
             "editor.newImage" | "editor.newModel" => {
                 self.new_art(id == "editor.newModel", window, cx)
             }
@@ -217,9 +245,11 @@ impl Editor {
             "editor.blocks" => self.toggle_blocks(window, cx),
             "editor.resetLayout" => self.reset_layout(window, cx),
             "editor.swapSidebars" => self.swap_sidebars(cx),
+            "editor.roomLayout" => self.open_layout(window, cx),
             "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),
             "editor.scripts" => self.open_scripts(window, cx),
+            "editor.simulation" => self.open_simulation(window, cx),
             "editor.material" | "editor.terrain" | "editor.lighting" => {
                 self.open_scene_tool(id, window, cx)
             }
@@ -346,9 +376,11 @@ impl Action {
             "editor.blocks" => "palette",
             "editor.blockRun" => "debug highlight waiting failed errors",
             "editor.assets" => "files images models textures sounds",
+            "editor.roomLayout" => "modular dungeon generate garden intent constraints preview",
             "editor.ai" => "mcp server",
             "editor.resetLayout" => "restore workspace windows panels",
             "editor.material" => "shader graph textures",
+            "editor.simulation" => "gpu compute particles ink islands fireflies wgsl",
             _ => "",
         };
         format!("{} {} {} {aliases}", self.title, self.id, keys.join(" ")).to_lowercase()
@@ -759,6 +791,19 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_rename_needs_a_current_stopped_actor() {
+        let mut state =
+            json!({"project":{"actors":[{"id":"a","name":"Scout"}]}, "selected_actor":"a"});
+        assert_eq!(super::rename_target(&state), Some(("a", "Scout")));
+        assert!(enabled("editor.renameActor", &state, false));
+        state["running"] = json!(true);
+        assert!(!enabled("editor.renameActor", &state, true));
+        state["running"] = json!(false);
+        state["selected_actor"] = json!("gone");
+        assert!(!enabled("editor.renameActor", &state, false));
+    }
+
+    #[test]
     fn command_search_ranks_enabled_actions_and_accepts_keys_and_groups() {
         let keys = shortcuts::bindings(&Default::default());
         let entries: Vec<_> = ACTIONS
@@ -781,10 +826,18 @@ mod tests {
         assert_eq!(ids("mesh", false), ["editor.newModel"]);
         assert_eq!(ids("build model", false), ["editor.newModel"]);
         assert_eq!(ids("mcp", false), ["editor.ai"]);
+        assert_eq!(ids("generate dungeon", false), ["editor.roomLayout"]);
+        assert_eq!(ids("rename actor", false), ["editor.renameActor"]);
+        assert!(!enabled(
+            "editor.roomLayout",
+            &json!({"paused":true}),
+            false
+        ));
         assert_eq!(ids("properties", false), ["editor.inspector"]);
         assert_eq!(ids("restore workspace", false), ["editor.resetLayout"]);
         assert_eq!(ids("actor tree", false), ["editor.actors"]);
         assert_eq!(ids("shader graph", false), ["editor.material"]);
+        assert_eq!(ids("gpu graph", false), ["editor.simulation"]);
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
         assert_eq!(ids("ctrl+alt+,", false), ["editor.appSettings"]);
@@ -830,6 +883,7 @@ mod tests {
             "editor.newModel",
             "editor.new2DScene",
             "editor.new3DScene",
+            "editor.simulation",
         ] {
             assert!(enabled(id, &json!({}), false));
             assert!(!enabled(id, &live, true));

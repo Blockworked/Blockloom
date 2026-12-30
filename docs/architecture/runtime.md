@@ -509,6 +509,37 @@ second order, even around a direct blocker. An incomplete snapshot and a
 complete search with no path are different outcomes. Neither changes
 the fixed-step hearing policy.
 
+On desktop, `sound/physical` reads the optional `assets/acoustics.json`
+for a 3D run and resolves every box before mixing. Actors supply local
+geometry. Installed engine members supply fixed-step poses. The listener
+and source use the same presentation update. Each eligible positional Sfx
+voice replaces its normal decoder once, after ordinary admission. Its
+single stereo player applies the bus and volume, with no second spatial
+pan. Missing coverage at admission keeps the ordinary decoder.
+
+`sound/propagation.rs` holds up to eight decoded mono clips with five
+taps each. Only the producer locks the pool or releases the last clip
+reference. It publishes coefficients and route identities through two
+atomic banks. The decoder reads once per stereo frame and silences a
+contested read. Removed routes lose history even across coalesced updates.
+World reset, stop and owner replacement revoke the decoder through the
+voice's control. The natural tail holds a slot without driving the playing
+reporter or ducking. No capture, network, caption or simulation events
+originate at the decoder.
+
+The [parcel hall](../audio-propagation.md) exports an editable 3D project
+and a native game using the normal desktop build path. Its guided comparison
+and playmode test run the same block scripts. The Linux audio checks drive
+the real player through a private display and monitor only its stereo sink.
+In the dry control, a pulse can overlap a bell if fixed steps catch up.
+The check subtracts the same slice of an isolated bell before testing for
+extra arrivals in either channel.
+The timing check pairs one immediate Pilot pulse with a Full pulse on
+the same simulation tick, then checks both channels at two distances.
+The recipient check puts the lamp in range and keeps the player outside.
+It compares distinct occurrence IDs in the hearing log with the stereo
+recording, so a missing game event cannot pass as successful suppression.
+
 [Gameplay hearing](../audio-hearing.md) uses simulation time and a separate
 query budget for listener messages and captions. It never waits for a device
 or reads volume back from a mixer.
@@ -577,3 +608,57 @@ prefab actions at tick N+1 through `EncounterEvaluator` and
 `ShadowRehearsalHost` and never mutates live doors, lights, cues, or claims.
 In integrated server mode, `ServerTick` mirrors encounter traces and Workbench
 status to the drawing world for editor `Status` reports (protocol 42).
+
+## Visual simulations
+
+Only the drawing world registers `visual_simulation`. A server, headless
+playmode test or worker running the fixed simulation never has to create
+a render device or wait for a graph. The graph receives no entities,
+plugin data, memory handles, events or player input. Its sole outlet is
+an image. It has no collision, save, network, script callback or fixed
+update output. In projects with a graph the atmosphere sensor excludes
+frame luminance and automatic exposure, including during fallback.
+
+A rebuild or scene change opens a fresh generation. One outstanding
+request identifies that generation, the compiled revision and the exact
+previous step. The render world takes the immutable input from a single
+mailbox. It may only return one answer to that request. The drawing world
+takes the answer once, checks all displayed words and retained inputs
+against a full CPU step, then replaces the image and history together.
+A mismatch, missing output, failed stage or 120 unpaused frames without
+an answer closes the GPU path for the run. CPU fallback starts at the
+same predecessor. With Hide selected the visual disappears. No gameplay
+tick or deadline depends on the answer.
+
+A static recipe runs once. A recipe with Delay advances at most 30
+visual steps per second and can run slower while waiting. It pauses
+with the game. On desktop, set `BLOCKLOOM_SIMULATION=cpu` to decline
+GPU work or `BLOCKLOOM_SIMULATION=off` to disable both paths. The CPU
+fallback also requires the project's CPU setting. The editor's small
+reference preview is independent of these player settings.
+
+With the player profiler enabled, the JSON report adds `simulation`
+only when a graph is attached. Counts cover the current graph generation,
+including warm-up. Each timing series keeps its last 256 samples.
+`gpu_request_to_publish_ms` includes scheduling, any pause, readback,
+the CPU check and preparing the image, ending before the renderer draws
+it. `publish_work_ms` measures work in the update that published the image,
+including the CPU evaluation on either path. Neither series measures the
+GPU alone. The [qualification notes](../simulation-qualification.md)
+explain how to measure the GPU batch and interpret memory samples.
+
+## Checking a baked garden
+
+The test-only `server::layout` observer drives an integrated stepped server
+through keyboard bindings. Each acknowledged input is paired with the
+post-physics tick, controller contacts, player pose, counters and actor
+lifetimes. It checks the navigation rebake after a gate disappears and
+reads status labels from the accessibility adapter. Separate probes move
+the gate away, obstruct the flower path and change a gate to require an
+unavailable second flower. The two-gate district tape checks the 28
+directed crossings against a fixed list of room centers. The ignored
+replay reads a trusted local export and compares it with its reopened project.
+An extra walker in a disposable scene follows a stock Navigate block
+around a corner. The observer checks each requested move against a
+live route and each resulting pose against the controller's request.
+No solver, room loader or special garden logic runs in a shipped player.

@@ -68,7 +68,7 @@ fn default_entry() -> String {
     "main".to_string()
 }
 
-/// A compute kernel a package ships: a `.wgsl` file with one compute entry
+/// A compute kernel a package ships: a `.wgsl` file with a named compute entry
 /// point and only the buffers listed here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelSchema {
@@ -98,10 +98,12 @@ impl KernelSchema {
         if x == 0 || y == 0 || z == 0 {
             return Err(format!("kernel {name}: a workgroup size is zero"));
         }
-        let size = u64::from(x) * u64::from(y) * u64::from(z);
-        if size > u64::from(MAX_WORKGROUP_INVOCATIONS) {
+        if x.checked_mul(y)
+            .and_then(|xy| xy.checked_mul(z))
+            .is_none_or(|size| size > MAX_WORKGROUP_INVOCATIONS)
+        {
             return Err(format!(
-                "kernel {name}: {size} invocations a workgroup, at most {MAX_WORKGROUP_INVOCATIONS}"
+                "kernel {name} workgroup {x}x{y}x{z}: use at most {MAX_WORKGROUP_INVOCATIONS} invocations"
             ));
         }
         if self.bindings.is_empty() || self.bindings.len() > MAX_BINDINGS {
@@ -141,6 +143,25 @@ pub struct LoadoutKernel {
     pub plugin: String,
     pub schema: KernelSchema,
     pub source: String,
+}
+
+/// Owners whose old work must not be interpreted by the new kernels.
+pub fn changed_kernel_owners(old: &[LoadoutKernel], new: &[LoadoutKernel]) -> BTreeSet<String> {
+    fn by_name(
+        kernels: &[LoadoutKernel],
+    ) -> std::collections::BTreeMap<(&str, &str), &LoadoutKernel> {
+        kernels
+            .iter()
+            .map(|k| ((k.plugin.as_str(), k.schema.name.as_str()), k))
+            .collect()
+    }
+    let old = by_name(old);
+    let new = by_name(new);
+    old.keys()
+        .chain(new.keys())
+        .filter(|&key| old.get(key) != new.get(key))
+        .map(|(plugin, _)| (*plugin).to_owned())
+        .collect()
 }
 
 /// Words written into a buffer, as one of three number types. Exactly one
@@ -259,10 +280,10 @@ impl GpuCommand {
     /// What the command asks of the invocation budget.
     pub fn invocations(&self, kernel: Option<&KernelSchema>) -> u64 {
         match (self, kernel) {
-            (GpuCommand::Dispatch { groups, .. }, Some(kernel)) => {
-                let per = u64::from(kernel.workgroup_size.iter().product::<u32>());
-                groups.iter().map(|g| u64::from(*g)).product::<u64>() * per
-            }
+            (GpuCommand::Dispatch { groups, .. }, Some(kernel)) => groups
+                .iter()
+                .chain(&kernel.workgroup_size)
+                .fold(1u64, |total, &n| total.saturating_mul(u64::from(n))),
             _ => 0,
         }
     }
@@ -358,6 +379,10 @@ mod tests {
         let mut k = kernel();
         k.workgroup_size = [64, 64, 1];
         assert!(k.check_definition().unwrap_err().contains("at most 256"));
+        k.workgroup_size = [u32::MAX; 3];
+        assert!(k.check_definition().is_err());
+        k.workgroup_size = [256, 1, 1];
+        assert!(k.check_definition().is_ok());
         let mut k = kernel();
         k.file = "kernels/scale.wesl".to_string();
         assert!(k.check_definition().unwrap_err().contains(".wgsl"));
@@ -408,5 +433,9 @@ mod tests {
         assert!(dispatch([0, 1, 1]).check().is_err());
         assert!(dispatch([MAX_GROUPS_PER_AXIS + 1, 1, 1]).check().is_err());
         assert_eq!(dispatch([4, 2, 1]).invocations(Some(&kernel())), 4 * 2 * 64);
+        assert_eq!(
+            dispatch([u32::MAX; 3]).invocations(Some(&kernel())),
+            u64::MAX
+        );
     }
 }

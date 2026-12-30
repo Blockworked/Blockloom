@@ -107,7 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "create-project",
         cmd: "create_project",
         aliases: &["create_project"],
-        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D. Lily Pad Launch is a two-scene game. Two villages, 3D: named people farm, forge and trade in a living world that goes on in another scene and while the game is closed. Wild meadows, 2D: grass, rabbits and foxes with no player at all. Thaw valley, 2D: snow melts into a river that two fields share, with a dam to work.",
+        summary: "Make a project folder under location and open it, empty or from a sample (physics-playground: a player, crates, a pendulum, a motor wheel, a door, a breakable joint and a trigger zone; third-person, 3D only: a rigged figure that walks, runs and jumps on a blended animator with foot and head IK, and a boulder that knocks it limp; platformer, 2D: platforms, coins and a flag; top-down, 2D: walls, gems and a patrolling guard; first-person, 3D: orbs, stairs and a door that opens; vr-starter, 3D: things to throw, cans to shoot, a frame to climb and a wrist menu for a VR headset, playable flat; vr-co-op, 3D: the same for up to four players on one network, in headsets or at desks; ui-puzzle: a lights puzzle made of interface buttons). Doorways sends a crate between a hall and a shaft in 2D or 3D. LAN co-op is a four-player gem hunt in 2D or 3D. Lily Pad Launch is a two-scene game. Two villages, 3D: named people farm, forge and trade in a living world that goes on in another scene and while the game is closed. Wild meadows, 2D: grass, rabbits and foxes with no player at all. Thaw valley, 2D: snow melts into a river that two fields share, with a dam to work. Firefly trail, Ink drift and Island hopper are 2D path puzzles with simulation graphs.",
         args: &[
             ArgSpec {
                 name: "name",
@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|lift-tower|shifting-ground|ferry-crossing",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper",
                 required: false,
             },
             ArgSpec {
@@ -135,6 +135,100 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 required: false,
             },
         ],
+    },
+    CommandSpec {
+        name: "layout-status",
+        cmd: "layout_status",
+        aliases: &["layout_status"],
+        summary: "Read the next editable room layout specification and source revision. Start from Projects for a new game.",
+        args: &[ArgSpec {
+            name: "expectedProject",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "layout-analyze",
+        cmd: "layout_analyze",
+        aliases: &["layout_analyze"],
+        summary: "Check the open layout against its actual actors, prefab sources, routes and game rules. No edits.",
+        args: &[ArgSpec {
+            name: "expectedProject",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "layout-preview",
+        cmd: "layout_preview",
+        aliases: &["layout_preview"],
+        summary: "Review a new project or a regenerated copy. Send sourceFingerprint from layout-status with a revised spec. Only a verified preview returns a token.",
+        args: &[
+            ArgSpec {
+                name: "requestId",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "spec",
+                ty: "object",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "location",
+                ty: "parent folder",
+                required: false,
+            },
+            ArgSpec {
+                name: "expectedProject",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "expectedRevision",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "sourceFingerprint",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "layout-cancel",
+        cmd: "layout_cancel",
+        aliases: &["layout_cancel"],
+        summary: "Discard the reviewed token or stop a running request by requestId. No project changes.",
+        args: &[
+            ArgSpec {
+                name: "requestId",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "token",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "layout-apply",
+        cmd: "layout_apply",
+        aliases: &["layout_apply"],
+        summary: "Open the reviewed layout as a new local project. Use the exact token from layout-preview in this session.",
+        args: &[ArgSpec {
+            name: "token",
+            ty: "string",
+            required: true,
+        }],
     },
     CommandSpec {
         name: "close-project",
@@ -3654,6 +3748,52 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ty: "array",
             required: true,
         }],
+    },
+    CommandSpec {
+        name: "check-simulation",
+        cmd: "check_simulation",
+        aliases: &["check_simulation"],
+        summary: "Check the current graph, a draft or a preset without editing. Returns the graph, revision, costs, generated WGSL and up to 16 CPU output words for the first step.",
+        args: &[
+            ArgSpec {
+                name: "simulation",
+                ty: "object",
+                required: false,
+            },
+            ArgSpec {
+                name: "preset",
+                ty: "Fireflies|Ink|Islands",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "set-simulation",
+        cmd: "set_simulation",
+        aliases: &["set_simulation"],
+        summary: "Replace one decorative graph while stopped. Supply the project path, active scene ID, expected current graph and new simulation. Use null for an absent graph.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "folder path",
+                required: true,
+            },
+            ArgSpec {
+                name: "scene",
+                ty: "id",
+                required: true,
+            },
+            ArgSpec {
+                name: "expected",
+                ty: "any value",
+                required: true,
+            },
+            ArgSpec {
+                name: "simulation",
+                ty: "any value",
+                required: true,
+            },
+        ],
     },
     CommandSpec {
         name: "set-living-world",

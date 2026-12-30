@@ -135,17 +135,17 @@ impl Frame {
             .scene
             .visible_wires(vp)
             .into_iter()
-            .map(|w| {
+            .flat_map(|w| {
                 let wire = &canvas.scene.wires[w];
                 let link = &view.links[wire.link];
                 let active = touches(&link.from.node)
                     || touches(&link.to.node)
                     || pending.is_some_and(|p| p.at == link.from || p.at == link.to);
-                Stroke {
-                    points: wire.points().map(|p| vp.to_screen(p)),
+                wire.segments().map(move |segment| Stroke {
+                    points: segment.map(|p| vp.to_screen(p)),
                     width: if active { 2.5 } else { 1.5 } * z.clamp(0.5, 1.5),
                     tone: if active { Tone::Active } else { Tone::Normal },
-                }
+                })
             })
             .collect();
         let link = match (pending, canvas.link_end) {

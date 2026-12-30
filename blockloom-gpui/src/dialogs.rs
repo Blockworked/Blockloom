@@ -88,11 +88,15 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Scene(Entity<crate::scene_tools::Form>),
     #[cfg(not(target_arch = "wasm32"))]
+    Simulation(Entity<crate::simulation::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     AppSettings(Entity<crate::app_settings::Settings>),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectSettings,
     #[cfg(not(target_arch = "wasm32"))]
     Commands,
+    #[cfg(not(target_arch = "wasm32"))]
+    Layout(Entity<crate::layout::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
     Mcp(Entity<crate::mcp_ui::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -117,21 +121,37 @@ impl Modal {
             panel.update(cx, |panel, cx| panel.sync(state, cx));
         }
     }
-    pub(super) fn fit_art(&self, window: &Window, cx: &mut App) {
-        if matches!(&self.content, Content::Art(_)) {
-            let size = crate::assets::Art::size(window);
-            let spec = &self.view.read(cx).spec;
-            if size != (spec.width, spec.content_height) {
-                self.view.update(cx, |view, cx| {
-                    (view.spec.width, view.spec.content_height) = size;
-                    cx.notify();
-                });
-            }
+    pub(super) fn fit_content(&self, window: &Window, cx: &mut App) {
+        let size = match &self.content {
+            Content::Art(_) => crate::assets::Art::size(window),
+            Content::Simulation(_) => crate::simulation::Panel::size(window),
+            Content::Layout(_) => crate::layout::size(window),
+            _ => return,
+        };
+        let spec = &self.view.read(cx).spec;
+        if size != (spec.width, spec.content_height) {
+            self.view.update(cx, |view, cx| {
+                (view.spec.width, view.spec.content_height) = size;
+                cx.notify();
+            });
         }
     }
 
     pub(super) fn is_art(&self, source: &Entity<crate::assets::Art>) -> bool {
         matches!(&self.content, Content::Art(body) if body == source)
+    }
+
+    pub(super) fn layout(&self) -> Option<&Entity<crate::layout::Panel>> {
+        match &self.content {
+            Content::Layout(panel) => Some(panel),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sync_layout(&self, state: &Value, cx: &mut App) {
+        if let Some(panel) = self.layout() {
+            panel.update(cx, |form, cx| form.sync(state, cx));
+        }
     }
 
     pub(super) fn mcp_reply(
@@ -316,6 +336,12 @@ impl Editor {
                 match (event, &modal.content) {
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Art(body)) => body.update(cx, |body, cx| body.cancel(cx)),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Simulation(panel)) => {
+                        panel.update(cx, |panel, cx| panel.cancel(cx))
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Layout(form)) if form.read(cx).applying() => {}
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Publish(form)) if form.read(cx).committing() => {}
                     #[cfg(not(target_arch = "wasm32"))]
@@ -591,8 +617,12 @@ impl Modal {
     }
 
     pub(super) fn scene_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
-        if let Content::Scene(form) = &self.content {
-            form.update(cx, |form, cx| form.reply(token, result, cx));
+        match &self.content {
+            Content::Scene(form) => form.update(cx, |form, cx| form.reply(token, result, cx)),
+            Content::Simulation(panel) => {
+                panel.update(cx, |panel, cx| panel.reply(token, result, cx))
+            }
+            _ => {}
         }
     }
 

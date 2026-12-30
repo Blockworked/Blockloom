@@ -519,6 +519,7 @@ impl CanvasDocument for GraphDocument {
                     Some(Link {
                         from: Endpoint::parse(&e.from)?,
                         to: Endpoint::parse(&e.to)?,
+                        feedback: false,
                     })
                 })
                 .collect(),

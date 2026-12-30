@@ -1004,3 +1004,6 @@ fn queue_cost() {
         );
     }
 }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod acoustics;

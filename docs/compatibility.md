@@ -90,6 +90,24 @@ editor and runtime together. A built game with a living world is pack version
 are packed as before. The world is saved beside the save file in a folder of
 its own and has its own format version.
 
+Editor protocol 50 carries an optional decorative simulation graph. Rebuild
+the editor and runtime together. A game with a graph uses pack 9, which
+older players refuse. Without a graph the project index and pack versions
+stay as before. Folders and single-file exports with a graph store scripts
+and the graph together under `systems`. Editors that expect a script list
+there refuse to open these files. To use an older editor, remove the
+graph in a separate copy first.
+
+Protocol 49 and packs 7 and 8 are reserved for the continuous portal
+and cloth builds. This player checks the pack version before decoding
+the project. It accepts versions 1 through 6 and 9.
+
+The graph has no required gameplay mode. A player without compute can run
+the CPU visual or hide the effect, as selected on the graph. With a graph
+attached, gameplay reads zero for scene luminance and the manual post
+exposure for EV, even if the effect is hidden. Camera metering remains
+available to rendering. This keeps pixels from changing game inputs.
+
 Projects may now carry a Pathfinder, a Crossing, a Moving deck or a Deck stop on
 an actor, which older editors and players don't know. Rebuild the editor,
 player and any project runtime together. An actor without a Pathfinder walks
