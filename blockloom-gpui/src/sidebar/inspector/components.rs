@@ -700,7 +700,7 @@ pub(super) fn purpose(tag: &str) -> &'static str {
             "Sweep a road, path, rail line, river or pipe along knots you can drag in the scene view. Give the actor a Corridor collider to make it solid."
         }
         "Worldgen" => {
-            "Grow this actor's Terrain from a .blockgen graph, with its plants, buildings, rivers and roads. The World generation panel edits the graph and shows it first."
+            "Grow land on this actor from a .blockgen graph: its Terrain, solid ground or Tilemap, with plants, buildings, rivers and roads. The World generation panel edits the graph and shows it first."
         }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Pathfinder" => {

@@ -106,7 +106,7 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Corridor" | "Worldgen" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
+        "Corridor" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
         | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => Some("3d"),
         _ => None,
     }
@@ -188,6 +188,8 @@ pub fn default_component(name: &str, mode: Mode) -> Option<ActorComponent> {
         "Joint" => {
             tag(json!({"joint": {"target": "", "kind": "Fixed", "anchor": [0, 0, 0], "length": 2}}))
         }
+        // A flat world's ground is a tile map.
+        "Worldgen" if !three => tag(json!({"worldgen": {"form": "Side"}})),
         "PlayerCamera" if !three => tag(json!({"player_camera": {
             "look": false, "collision": false, "smoothing": 0.15, "dead_zone": [48, 32], "look_ahead": 64
         }})),

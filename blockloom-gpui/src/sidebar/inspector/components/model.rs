@@ -61,7 +61,8 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
         | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => three,
         // Baked by the desktop editor; a browser has nowhere to keep one.
-        "Corridor" | "Worldgen" => three && cfg!(not(target_arch = "wasm32")),
+        "Corridor" => three && cfg!(not(target_arch = "wasm32")),
+        "Worldgen" => cfg!(not(target_arch = "wasm32")),
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
 }

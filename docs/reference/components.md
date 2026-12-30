@@ -1328,7 +1328,7 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 
 ## Worldgen
 
-Add component calls it "World generator". 3D worlds only.
+Add component calls it "World generator". A 2D world starts it with its own defaults.
 
 | Field | Type | Default | About |
 |---|---|---|---|

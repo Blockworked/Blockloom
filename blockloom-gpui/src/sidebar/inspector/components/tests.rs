@@ -262,3 +262,14 @@ fn a_strips_points_are_lines_of_two_numbers() {
     let refused = checked(items::with_items(&corridor, list, vec![bad])).unwrap_err();
     assert!(refused.contains("check the edited field"), "{refused}");
 }
+
+#[test]
+fn a_flat_world_can_grow_its_tile_map() {
+    assert!(
+        super::model::available("Worldgen", false) && super::model::available("Worldgen", true)
+    );
+    let flat = json!(default_component("Worldgen", Mode::TwoD).unwrap());
+    assert_eq!(flat["worldgen"]["form"], "Side");
+    let land = json!(default_component("Worldgen", Mode::ThreeD).unwrap());
+    assert_eq!(land["worldgen"]["form"], "Terrain");
+}
