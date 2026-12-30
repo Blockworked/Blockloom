@@ -563,6 +563,10 @@ own steps, leans and hands show at once. What the game moves them by (a stick, a
 climb, a teleport) shows once the host has answered: motors in a headset aren't
 predicted.
 
+If a guest's [input expires](../multiplayer-lan.md#seats-and-input), the
+host drops the stale headset. A grip already closed must open while tracked
+before it can pick up again. Missing tracking does not count as opening.
+
 `vr_seen.rs` draws the others: a plain head and two plain hands for each player
 in a headset, less whatever `VrWorn` actors dress. `VrWorn.player` says whose head
 or hand it is on. A player at a desk is their actor's look, as ever.

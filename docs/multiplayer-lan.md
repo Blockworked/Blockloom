@@ -357,9 +357,9 @@ from seat 0. Every guest receives its seat before its first state. It sends its
 own actions by base name (`Jump`, `Move`) and its view (camera yaw, and the
 body yaw a first-person camera turns, each optional) once a fixed tick,
 numbered by its own tick counter from 1 (`server::sample_tick`,
-`LanClient::send_input`). A quick tap between ticks counts for one tick on
-the host and in guest movement prediction. Taps of the same action within
-one tick count once.
+`LanClient::send_input`). A quick tap between ticks produces one predicted
+sample. The host sees the tap if that sample arrives. Taps of the same
+action within one tick count once.
 
 Each input frame includes up to 8 ticks including the newest, with identical
 samples grouped together. It travels in a datagram or, if too large, on the
@@ -370,15 +370,27 @@ ticks and input from an earlier scene. The seat assignment and every input
 frame include the scene epoch. A new epoch clears queued input, held
 actions, view angles and the guest's retransmission history.
 
-The host keeps each seat's ticks that came ahead and applies one guest tick
-per host tick (`LanHost::step_input`): none when the next hasn't come (the
-last one holds), and one more while more than 4 wait, so a guest whose clock
-runs fast doesn't fall further behind. A gap the history couldn't fill is
-skipped. When two guest ticks land on one host tick their edges both count,
-so a one-tick tap still presses and lets go. Every snapshot names, for each
-seat, the guest tick last applied (`SeatState::input_tick`) and room for that
-player's motor state, which is what a guest needs to replay the ticks the
-host hasn't seen yet.
+The host accepts up to 120 ticks ahead of the last guest tick it applied.
+`LanHost::step_input` takes the oldest pending sample and a second if more than
+four remain. A gap too long for the eight samples to cover can lose a
+tap. When two guest ticks land on one host tick, the motor gets each in
+order and a block can see a press and a release together. A snapshot's
+`SeatState::input_tick` identifies the last guest sample the host processed.
+It cannot tell you which earlier samples reached the host or which
+gameplay actions succeeded.
+
+During a short gap the last levels hold. After 30 consecutive host steps
+with no sample (half a second at 60 Hz), controls, view and headset clear
+without firing button edges. A late duplicate cannot renew the hold. The
+next frame with a newer tick supplies a fresh baseline even if its entire
+history lies beyond the 120-tick window. The host keeps only the newest
+level available at that step. Buttons down at this baseline and their
+values stay neutral until released. Each action rearms independently.
+`LanHost::input_continuity` reports whether the seat has expired, is
+waiting for releases, or is live. The guest follows host poses until
+all blocked actions clear and it gets a fresh motor state. This recovery
+uses the existing schema 13 frames. The timeout counts host steps with no
+new sample. It cannot tell how old a sample was when it arrived.
 
 The host feeds a seat's actions in as that player's action copies (`Jump P2`
 for seat 1), in place of the local pad, so a character motor or player
@@ -530,6 +542,42 @@ truncated, non-finite and mismatched-base frames. Runtime integration runs both
 dimensions privately, attaches a guest, and closes LAN while checking that the
 run clock, script cadence and host movement continue. GPU rendering and a second
 physical LAN machine require manual qualification.
+
+### Input gaps (study 467)
+
+Native Linux x86-64 tests exercised schema 13 over private QUIC loopback.
+In a build of `blockloom-net` from `14f2d7c9`, the guest held Jump at tick 1.
+After 127 empty host steps it sent released samples 122 through 136.
+Extra actions forced stream delivery. Even after an acknowledgment sent
+later on that stream, the host still held Jump at tick 1. Switching
+scenes cleared the window and the host took tick 137.
+
+With the fix, the host clears the levels on step 30.
+`silent_input_rebases_once_after_a_stream_backlog` checks that the host
+takes only tick 136 from the backlog. The other `silent_input` tests cover
+recovery at 129 over datagrams, independent button releases and a
+replacement client starting with its own tick 1.
+
+The codec and host queue tests resume at each tick from 115 to 135 and
+check 500 samples per case. A separate test repeats a 21-tick sequence
+with each of the 1,024 ways to drop frames 3 through 12. Four cases lost
+the one-tick tap at 3. Each lost all eight frames carrying it. No case
+repeated the tap.
+
+`catch_up_edges_and_input_expiry_on_a_live_host` runs the 2D LAN co-op
+template on a headless host. One host step takes Jump down, then Jump up
+and Move down. The motor receives both samples in order. The block input
+reports both Jump edges. After 127 empty steps, the guest's snapshot
+still names input 7 but carries no motor state. The buttons stay down
+on input 135, so that snapshot also omits the motor. Neutral input 136
+restores it. Press 137 fires once. `expired_grips_wait_for_tracked_neutral`
+uses synthetic hand poses to check rearming after lost tracking.
+
+```sh
+cargo test --locked -p blockloom-net --lib --test lan
+cargo test --locked -p blockloom-runtime --no-default-features --features dedicated --lib -- \
+    catch_up_edges_and_input_expiry_on_a_live_host expired_grips_wait_for_tracked_neutral
+```
 
 ### Key press to movement (study 092, step 0)
 

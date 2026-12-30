@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod headsets;
 #[cfg(test)]
+mod input_gap;
+#[cfg(test)]
 mod living;
 mod motion;
 #[cfg(test)]

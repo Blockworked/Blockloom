@@ -1,6 +1,6 @@
 use blockloom_net::game::{
-    ActionInput, ActorState, InputSample, Invite, LanClient, LanHost, SeatChange, Snapshot,
-    ViewInput, build_hash,
+    ActionInput, ActorState, InputContinuity, InputSample, Invite, LanClient, LanHost, SeatChange,
+    Snapshot, ViewInput, build_hash,
 };
 use blockloom_net::{ClientOptions, Impairment, ServerOptions};
 use std::collections::BTreeMap;
@@ -571,8 +571,15 @@ fn malformed_input_is_refused_before_it_is_sent() {
     };
     assert!(c.send_input(1, spin).is_err());
     assert!(c.send_input(0, InputSample::default()).is_err());
-    // A refused sample leaves the history usable.
-    c.send_input(1, InputSample::default()).unwrap();
+    send_one(&mut host, &mut c, 1, &InputSample::default());
+    // No refused action may reappear in the next frame's history.
+    let mut oversized = bad(ActionInput {
+        held: true,
+        ..Default::default()
+    });
+    oversized.headset = vec![42; blockloom_net::game::MAX_HEADSET + 1];
+    assert!(c.send_input(2, oversized).is_err());
+    send_one(&mut host, &mut c, 3, &InputSample::default());
 }
 
 /// Each guest tick reaches the host once and in order over lossy
@@ -736,4 +743,143 @@ fn invites_require_a_specific_unicast_endpoint() {
             "{addr}"
         );
     }
+}
+
+fn silent_seat() -> (LanHost, LanClient, InputSample) {
+    let build = build_hash(b"input gap");
+    let mut host = LanHost::open(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        sample(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut client = LanClient::connect(host.invite().clone(), build, Default::default()).unwrap();
+    until(&mut host, &mut client, |c| c.state().is_some());
+    let down = ActionInput {
+        held: true,
+        value: 1.,
+        vector: [1., 0.],
+    };
+    let held = InputSample {
+        actions: BTreeMap::from([("Jump".into(), down), ("Move".into(), down)]),
+        view: ViewInput {
+            yaw: Some(1.5),
+            facing: None,
+        },
+        headset: vec![42; 120],
+    };
+    send_one(&mut host, &mut client, 1, &held);
+    assert_eq!(host.input(1), Some(&held.actions));
+    for _ in 0..127 {
+        assert!(host.step_input(1).is_empty());
+    }
+    (host, client, held)
+}
+
+fn send_one(host: &mut LanHost, client: &mut LanClient, tick: u64, input: &InputSample) {
+    client.send_input(tick, input.clone()).unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    while host.input_tick(1) != tick {
+        client.poll().unwrap();
+        host.poll();
+        if !host.step_input(1).is_empty() {
+            assert_eq!(host.input_tick(1), tick);
+        }
+        assert!(
+            Instant::now() < end,
+            "host stuck at {} before {tick}",
+            host.input_tick(1)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn silent_input_stops_held_controls_without_advancing_the_ack() {
+    let (host, _client, _) = silent_seat();
+    assert_eq!(host.input_continuity(1), Some(InputContinuity::Expired));
+    assert_eq!(host.input_tick(1), 1);
+    assert!(host.input(1).unwrap().is_empty());
+    assert_eq!(host.view(1), Some(ViewInput::default()));
+    assert!(host.headset(1).is_empty());
+}
+
+#[test]
+fn silent_input_recovers_past_the_window_without_repeating_a_press() {
+    let (mut host, mut client, mut held) = silent_seat();
+    send_one(&mut host, &mut client, 129, &held);
+    for action in ["Move", "Jump"] {
+        assert_eq!(host.input(1).unwrap()[action], ActionInput::default());
+    }
+    send_one(&mut host, &mut client, 130, &held);
+    let jump = held.actions.remove("Jump").unwrap();
+    send_one(&mut host, &mut client, 131, &held);
+    held.actions.insert("Jump".into(), jump);
+    send_one(&mut host, &mut client, 132, &held);
+    assert_eq!(host.input_continuity(1), Some(InputContinuity::Rearming));
+    assert_eq!(host.input(1).unwrap()["Jump"], jump);
+    assert_eq!(host.input(1).unwrap()["Move"], ActionInput::default());
+    send_one(&mut host, &mut client, 133, &InputSample::default());
+    send_one(&mut host, &mut client, 134, &held);
+    assert_eq!(host.input_continuity(1), Some(InputContinuity::Live));
+    assert_eq!(host.input(1), Some(&held.actions));
+}
+
+#[test]
+fn silent_input_cannot_carry_over_to_a_replacement() {
+    let (mut host, mut client, held) = silent_seat();
+    send_one(&mut host, &mut client, 129, &held);
+    assert_eq!(host.input_continuity(1), Some(InputContinuity::Rearming));
+    client.send_input(130, held.clone()).unwrap();
+    client.poll().unwrap();
+    host.kick(host.guests()[0]);
+    assert_eq!(host.input_continuity(1), None);
+    let mut replacement = LanClient::connect(
+        host.invite().clone(),
+        build_hash(b"input gap"),
+        Default::default(),
+    )
+    .unwrap();
+    until(&mut host, &mut replacement, |c| c.state().is_some());
+    assert_eq!(replacement.seat(), Some(1));
+    assert_eq!(host.input_continuity(1), Some(InputContinuity::Live));
+    assert_eq!(host.input_tick(1), 0);
+    assert!(host.step_input(1).is_empty());
+    send_one(&mut host, &mut replacement, 1, &held);
+    assert_eq!(host.input(1), Some(&held.actions));
+}
+
+#[test]
+fn silent_input_rebases_once_after_a_stream_backlog() {
+    let (mut host, mut guest, _) = silent_seat();
+    let id = host.guests()[0];
+    // Make the client use the stream so a later snapshot ACK fences this batch.
+    let mut released = InputSample::default();
+    for i in 0..24 {
+        released
+            .actions
+            .insert(format!("{i:050}"), ActionInput::default());
+    }
+    released
+        .actions
+        .insert("Jump".into(), ActionInput::default());
+    for t in 122..=136 {
+        guest.send_input(t, released.clone()).unwrap();
+    }
+    let mut marker = sample();
+    marker.tick += 1;
+    host.publish(marker.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while guest.state() != Some(&marker) || host.snapshot_flight(id).is_some() {
+        host.poll();
+        guest.poll().unwrap();
+        assert!(Instant::now() < deadline, "stream did not drain");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.input_tick(1), 1);
+    assert_eq!(host.step_input(1), [released]);
+    assert_eq!(host.input_tick(1), 136);
+    assert_eq!(host.input_continuity(1), Some(InputContinuity::Live));
+    assert!(host.step_input(1).is_empty());
 }

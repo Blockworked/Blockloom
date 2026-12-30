@@ -10,7 +10,9 @@ use crate::server::roster::LiveColor;
 use bevy::prelude::*;
 use blockloom_net::ServerOptions;
 use blockloom_net::announce::{Announcer, Heard, Listener};
-use blockloom_net::game::{ActorState, LanHost, Region, SeatChange, Snapshot, build_hash};
+use blockloom_net::game::{
+    ActorState, InputContinuity, LanHost, Region, SeatChange, Snapshot, build_hash,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,6 +94,7 @@ pub struct Session {
     interface: interface::Interface,
     /// Seat actions held last tick, for their pressed and released edges.
     seat_held: BTreeMap<String, (u64, bool)>,
+    grips: [[RemoteGrip; 2]; blockloom_net::game::MAX_SEAT as usize + 1],
     // Each assignment gets a new generation, even if a seat is reused between ticks.
     assignments: Assignments,
     last_assignment: u64,
@@ -567,6 +570,33 @@ fn publish_headsets(dedicated: bool, mut headsets: Vec<(u8, blockloom_core::sens
     blockloom_core::sense::publish_vr_seats(headsets);
 }
 
+// A squeezed hand cannot pick something up again just because input resumed.
+#[derive(Default, Clone, Copy)]
+enum RemoteGrip {
+    #[default]
+    Open,
+    Closed,
+    Waiting,
+}
+
+impl RemoteGrip {
+    fn expire(&mut self) {
+        if matches!(self, Self::Closed) {
+            *self = Self::Waiting;
+        }
+    }
+
+    fn sample(&mut self, hand: &mut blockloom_core::sense::VrPoseSense) {
+        if hand.tracked && hand.grip <= crate::grab::OPEN {
+            *self = Self::Open;
+        } else if matches!(self, Self::Waiting) {
+            hand.grip = 0.;
+        } else if hand.tracked && hand.grip >= crate::grab::CLOSE {
+            *self = Self::Closed;
+        }
+    }
+}
+
 /// Seated guests' actions as their players' copies, with edges, once a
 /// tick on the server, so blocks and motors read them like a local pad.
 fn apply_seat_input(
@@ -602,7 +632,8 @@ fn apply_seat_input(
     // Each seat's guest ticks for this host tick, in order, or the last one
     // again when the next hasn't come.
     let mut stepped = BTreeMap::new();
-    if let Some(host) = &mut e.lan.host {
+    let lan = &mut e.lan;
+    if let Some(host) = &mut lan.host {
         for (_, seat) in host.seats() {
             let taken = host.step_input(seat);
             // The seat's motor runs each guest tick that came, as the guest did.
@@ -622,11 +653,20 @@ fn apply_seat_input(
                     .collect(),
             );
             let mut samples: Vec<_> = taken.into_iter().map(|s| s.actions).collect();
-            if samples.is_empty() {
+            let grips = &mut lan.grips[usize::from(seat)];
+            if host.input_continuity(seat) == Some(InputContinuity::Expired) {
+                // No synthetic release edge for a charged action.
+                for grip in &mut *grips {
+                    grip.expire();
+                }
+            } else if samples.is_empty() {
                 samples.extend(host.input(seat).cloned());
             }
-            let vr = super::headset::decode(host.headset(seat));
-            headsets.extend(vr.filter(|vr| vr.on).map(|vr| (seat, vr)));
+            if let Some(mut vr) = super::headset::decode(host.headset(seat)).filter(|vr| vr.on) {
+                grips[0].sample(&mut vr.left);
+                grips[1].sample(&mut vr.right);
+                headsets.push((seat, vr));
+            }
             stepped.insert(seat, samples);
         }
     }
@@ -746,6 +786,7 @@ fn apply_joins(e: &mut Engine, changes: Vec<SeatChange>) {
     for change in changes {
         match change {
             SeatChange::Joined(seat) => {
+                e.lan.grips[usize::from(seat)] = default();
                 e.lan.last_assignment = e.lan.last_assignment.wrapping_add(1).max(1);
                 e.lan.assignments[usize::from(seat)] = e.lan.last_assignment;
                 e.fire(Event::PlayerJoined(seat + 1));
@@ -1027,7 +1068,18 @@ fn capture(
                         } else {
                             host.input_tick(seat)
                         };
-                        (seat, seat_motor(seat, applied))
+                        let state = if changed_scene
+                            || host.input_continuity(seat) == Some(InputContinuity::Live)
+                        {
+                            seat_motor(seat, applied)
+                        } else {
+                            // No guest replay against an expired or filtered baseline.
+                            blockloom_net::game::SeatState {
+                                input_tick: applied,
+                                ..default()
+                            }
+                        };
+                        (seat, state)
                     })
                     .collect()
             })
@@ -1179,6 +1231,32 @@ mod tests {
         let fingerprint = host.invite().fingerprint.0;
         e.lan.host = Some(host);
         (fingerprint, Instant::now() + Duration::from_secs(60))
+    }
+
+    #[test]
+    fn expired_grips_wait_for_tracked_neutral() {
+        use blockloom_core::sense::VrPoseSense;
+        let mut grip = RemoteGrip::default();
+        let closed = VrPoseSense {
+            tracked: true,
+            grip: 1.,
+            trigger: 0.8,
+            ..default()
+        };
+        let mut hand = closed;
+        grip.expire();
+        grip.sample(&mut hand);
+        assert_eq!(hand, closed);
+        grip.expire();
+        grip.expire();
+        grip.sample(&mut VrPoseSense::default());
+        grip.sample(&mut hand);
+        assert_eq!(hand, VrPoseSense { grip: 0., ..closed });
+        hand.grip = crate::grab::OPEN;
+        grip.sample(&mut hand);
+        hand = closed;
+        grip.sample(&mut hand);
+        assert_eq!(hand, closed);
     }
 
     #[test]

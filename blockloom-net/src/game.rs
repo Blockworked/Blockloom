@@ -1,6 +1,10 @@
 //! Bounded LAN sessions over the pinned native transport: guests get the
 //! host's state and a player seat, and send that seat's input back.
 
+mod input;
+pub use input::InputContinuity;
+use input::SeatInput;
+
 use crate::relay::{HostPass, Room, Tunnel};
 use crate::{Client, ClientOptions, Event, Fingerprint, Identity, PeerId, Server, ServerOptions};
 use ring::{
@@ -268,11 +272,11 @@ pub struct InputSample {
     pub headset: Vec<u8>,
 }
 
-/// Ticks of input each frame repeats, so a lost datagram costs nothing.
+/// Maximum samples in a frame, including its newest tick.
 pub const INPUT_HISTORY: usize = 8;
 /// Ticks a host holds ahead of the one it applies; more and it catches up.
 const INPUT_JITTER: usize = 4;
-/// Ticks past the applied one a host accepts at all.
+/// Ticks past the last applied one admitted before a rebaseline.
 const INPUT_WINDOW: u64 = 120;
 
 fn write_sample(out: &mut Vec<u8>, sample: &InputSample) -> Result<(), String> {
@@ -970,11 +974,7 @@ struct Guest {
     transfer: Transfer,
     deadline: Instant,
     seat: Option<u8>,
-    /// Ticks of input that came ahead of the one applied.
-    pending: BTreeMap<u64, InputSample>,
-    /// The guest tick last applied, 0 before any.
-    applied: u64,
-    input: InputSample,
+    input: SeatInput,
 }
 
 /// Attaches to a running authority; publishing state never mutates the world.
@@ -1165,28 +1165,33 @@ impl LanHost {
     fn seated(&mut self, seat: u8) -> Option<&mut Guest> {
         self.guests.values_mut().find(|g| g.seat == Some(seat))
     }
-    /// The actions the guest in `seat` held on the tick last applied, empty
-    /// until it sends any.
+    /// Whether this seat can still replay input against its motor baseline.
+    pub fn input_continuity(&self, seat: u8) -> Option<InputContinuity> {
+        self.guests
+            .values()
+            .find(|g| g.seat == Some(seat))
+            .map(|g| g.input.continuity())
+    }
+    /// Effective actions, empty before the first sample and after expiry.
     pub fn input(&self, seat: u8) -> Option<&BTreeMap<String, ActionInput>> {
         self.guests
             .values()
             .find(|g| g.seat == Some(seat))
-            .map(|g| &g.input.actions)
+            .map(|g| &g.input.current.actions)
     }
-    /// Where a seat's guest said its camera looked on the tick last applied.
+    /// The seat's view, cleared when its input expires.
     pub fn view(&self, seat: u8) -> Option<ViewInput> {
         self.guests
             .values()
             .find(|g| g.seat == Some(seat))
-            .map(|g| g.input.view)
+            .map(|g| g.input.current.view)
     }
-    /// The headset of a seat's guest on the tick last applied, empty for a
-    /// guest who never had one on.
+    /// The seat's headset, empty before its first pose and after expiry.
     pub fn headset(&self, seat: u8) -> &[u8] {
         self.guests
             .values()
             .find(|g| g.seat == Some(seat))
-            .map_or(&[], |g| &g.input.headset)
+            .map_or(&[], |g| &g.input.current.headset)
     }
     /// The guest tick `seat` last applied, which a snapshot reports back so
     /// the guest can replay what came after.
@@ -1194,33 +1199,11 @@ impl LanHost {
         self.guests
             .values()
             .find(|g| g.seat == Some(seat))
-            .map_or(0, |g| g.applied)
+            .map_or(0, |g| g.input.applied)
     }
-    /// Takes `seat`'s input for one host tick, oldest first: usually one
-    /// guest tick, none when the next hasn't come (the last one holds), and
-    /// one more while the guest is too far ahead.
+    /// Take up to two guest ticks in order. During short gaps levels hold.
     pub fn step_input(&mut self, seat: u8) -> Vec<InputSample> {
-        let Some(g) = self.seated(seat) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut take = |g: &mut Guest| {
-            // A gap the history couldn't fill is skipped, not waited on.
-            if let Some((tick, mut sample)) = g.pending.pop_first() {
-                g.applied = tick;
-                if sample.headset.is_empty() {
-                    // Its own frame was lost: the last one holds.
-                    sample.headset = std::mem::take(&mut g.input.headset);
-                }
-                g.input = sample.clone();
-                out.push(sample);
-            }
-        };
-        take(g);
-        if g.pending.len() > INPUT_JITTER {
-            take(g);
-        }
-        out
+        self.seated(seat).map_or_else(Vec::new, |g| g.input.step())
     }
     /// Sends every seated guest one tick's effects, opaque to this layer, in
     /// order on the reliable stream. A guest that can't keep up is dropped.
@@ -1274,9 +1257,7 @@ impl LanHost {
         let budget = check(&state)?;
         if state.epoch != self.latest.epoch {
             for guest in self.guests.values_mut() {
-                guest.pending.clear();
-                guest.applied = 0;
-                guest.input = InputSample::default();
+                guest.input = SeatInput::default();
             }
         }
         // Motion never waits for an acknowledgement or consumes stream space.
@@ -1326,9 +1307,7 @@ impl LanHost {
                             transfer: Transfer::default(),
                             deadline: Instant::now() + TIMEOUT,
                             seat: None,
-                            pending: BTreeMap::new(),
-                            applied: 0,
-                            input: InputSample::default(),
+                            input: SeatInput::default(),
                         },
                     );
                     Ok(())
@@ -1396,7 +1375,7 @@ impl LanHost {
         if !g.admitted || r.byte()? != 5 {
             return Err("Unexpected guest datagram".into());
         }
-        take_input(g, read_input(&mut r, self.latest.epoch)?);
+        g.input.receive(read_input(&mut r, self.latest.epoch)?);
         Ok(())
     }
     fn receive(&mut self, id: PeerId, data: &[u8]) -> Result<(), String> {
@@ -1442,7 +1421,7 @@ impl LanHost {
                 4 if g.admitted => {
                     r.done()?;
                 }
-                5 if g.admitted => take_input(g, read_input(&mut r, self.latest.epoch)?),
+                5 if g.admitted => g.input.receive(read_input(&mut r, self.latest.epoch)?),
                 _ => return Err("Unexpected guest message".into()),
             }
             if g.flight.is_none() {
@@ -1450,23 +1429,6 @@ impl LanHost {
             }
         }
         Ok(())
-    }
-}
-
-/// Holds the ticks of an input frame a guest hasn't applied. Copies and
-/// old ticks are normal on datagrams and change nothing.
-fn take_input(g: &mut Guest, ticks: Vec<(u64, InputSample)>) {
-    if g.applied == 0
-        && g.pending.is_empty()
-        && let Some((newest, _)) = ticks.first()
-    {
-        // Start at the newest tick: older history is from before the seat.
-        g.applied = newest - 1;
-    }
-    for (tick, sample) in ticks {
-        if tick > g.applied && tick <= g.applied + INPUT_WINDOW {
-            g.pending.entry(tick).or_insert(sample);
-        }
     }
 }
 
@@ -1588,6 +1550,9 @@ impl LanClient {
         }
         if tick == 0 || tick > u64::MAX - INPUT_WINDOW {
             return Err("Invalid input tick: start counting at 1".into());
+        }
+        if sample.headset.len() > MAX_HEADSET {
+            return Err(format!("Invalid headset: send at most {MAX_HEADSET} bytes"));
         }
         write_sample(&mut Vec::new(), &sample)?;
         if self

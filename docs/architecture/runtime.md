@@ -399,6 +399,12 @@ Editor protocol 46 adds `OpenRelay`. Game invites and host passes are
 redacted in protocol debug output. The editor only receives an invite
 after the private relay has accepted the host.
 
+The host tracks [input continuity](../multiplayer-lan.md#seats-and-input)
+per connection and scene. On expiry, it clears stale levels without
+raising button edges. The first new sample resets the input window.
+While held controls wait for release, snapshots omit the motor so the
+guest cannot replay the discarded history against an old baseline.
+
 `touch_controls::lobby` handles the built-in menu. Only the local host can
 pause joins, remove guests and close the session. Locking stops announcements
 and the admission check runs when the host processes a joining peer's hello.

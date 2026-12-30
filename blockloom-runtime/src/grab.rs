@@ -43,8 +43,8 @@ pub(crate) fn pose_of_transform(translation: Vec3, rotation: Quat) -> Pose {
 }
 
 /// A grip squeezed past this closes the hand; it opens again below `OPEN`.
-const CLOSE: f32 = 0.7;
-const OPEN: f32 = 0.35;
+pub(crate) const CLOSE: f32 = 0.7;
+pub(crate) const OPEN: f32 = 0.35;
 /// How long something called from afar may get no nearer before it is let go,
 /// seconds: it is stuck behind something, or waits at a hand that stays open.
 const PATIENCE: f64 = 0.8;
