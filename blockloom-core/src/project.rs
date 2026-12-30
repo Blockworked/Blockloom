@@ -33,6 +33,11 @@ pub const PROJECT_FILE: &str = "project.blockloom";
 /// Where a project folder keeps its assets.
 pub const ASSETS_DIR: &str = "assets";
 
+/// Beside the assets: pictures and examples a creator works from. They may
+/// be somebody else's or private, so they stay in this folder. No build and
+/// no exported project carries them.
+pub const REFERENCES_DIR: &str = "references";
+
 /// File extension of a saved scene asset. Each scene lives as its own file
 /// under [`SCENES_DIR`], Unity-style, so scenes can be shared, duplicated
 /// and versioned like any other asset.
@@ -3642,7 +3647,7 @@ fn collect_export_files(
         } else {
             format!("{relative}/{name}")
         };
-        if is_import_excluded(&relative) {
+        if is_import_excluded(&relative) || relative == REFERENCES_DIR {
             continue;
         }
         let path = item.path();
@@ -3670,7 +3675,7 @@ fn collect_export_files(
 
 /// Packs a project folder into a `.zip` archive with `project.blockloom` at
 /// its root, keeping assets, scenes and plugin files and skipping transient
-/// runtime state.
+/// runtime state and what is kept for reference.
 pub fn export_project_zip(dir: &Path, destination: &Path) -> Result<(), String> {
     if !is_project_dir(dir) {
         return Err(format!(
@@ -5396,6 +5401,9 @@ mod tests {
         )
         .unwrap();
 
+        std::fs::create_dir_all(source.join("references")).unwrap();
+        std::fs::write(source.join("references/valley.png"), b"photo").unwrap();
+
         let zip_path = temp.0.join("out/Pond.zip");
         export_project_zip(&source, &zip_path).unwrap();
         let archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
@@ -5415,6 +5423,7 @@ mod tests {
                 .iter()
                 .any(|name| name.starts_with(".blockloom/runtime")
                     || name.starts_with(".blockloom/build")
+                    || name.starts_with("references")
                     || name == ".blockloom/lock.json"),
             "{names:?}"
         );

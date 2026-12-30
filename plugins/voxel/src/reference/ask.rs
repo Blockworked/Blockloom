@@ -9,7 +9,7 @@ use super::land::{Land, WATER};
 use super::measure::{FINE, Part, Probe};
 use super::placing;
 use super::recipe::Recipe;
-use super::search::{Fit, Kinds, Place, Search, Sight, UNSEEN, land_of};
+use super::search::{Fit, Kinds, Place, Search, Sight, UNSEEN, land_of, unsettled};
 use super::show::{self, Tile};
 use super::stock::{self, Hints};
 use super::view::{SKY, View, Watch};
@@ -841,7 +841,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
     let (mut turned, mut open) = (Vec::new(), Vec::new());
     for ((k, u), s) in recipe.knobs.iter().zip(&best.fit.at).zip(&best.fit.span) {
         let v = k.at(*u);
-        if s[1] - s[0] > 0.6 && has_examples {
+        if unsettled(*s) && has_examples {
             open.push(k.name.clone());
         }
         if v != k.value || recipe.stock {

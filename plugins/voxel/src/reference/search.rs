@@ -700,9 +700,25 @@ impl<'a> Search<'a> {
                 _ => reach *= 0.5,
             }
         }
+        let mut miss: f64 = misses.iter().map(|m| m * m).sum();
+        // What the examples can't tell stays the way it was set.
+        let mut loose: Vec<usize> = (0..knobs)
+            .filter(|k| unsettled(span[*k]) && at[*k] != home[*k])
+            .collect();
+        loose.sort_by(|a, b| (span[*b][1] - span[*b][0]).total_cmp(&(span[*a][1] - span[*a][0])));
+        for k in loose {
+            let mut to = at.clone();
+            to[k] = home[k];
+            if let Some(Some(m)) = self.score(&[ask(&to)]).pop() {
+                let m: f64 = m.iter().map(|m| m * m).sum();
+                if m <= miss * 1.02 + 0.02 {
+                    (at, miss) = (to, m);
+                }
+            }
+        }
         Fit {
             recipe,
-            miss: misses.iter().map(|m| m * m).sum(),
+            miss,
             at,
             span,
         }
@@ -780,6 +796,11 @@ impl<'a> Search<'a> {
         }
         best
     }
+}
+
+/// Whether the examples leave most of a number's range open.
+pub fn unsettled(span: [f64; 2]) -> bool {
+    span[1] - span[0] > 0.6
 }
 
 fn invert(m: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {

@@ -5,11 +5,12 @@
 use super::land::{Land, WATER};
 use super::measure::Probe;
 use super::recipe::Recipe;
-use super::search::{Fit, Kinds, Place, Search, Sight, UNSEEN, land_of, look};
+use super::search::{Fit, Kinds, Place, Search, Sight, UNSEEN, land_of, look, unsettled};
 use super::stock::{self, Hints};
 use crate::graphgen::prefab::Prefabs;
 use crate::graphgen::{self, Graph};
 use crate::grid::Block;
+use crate::worldgen::{hash, unit};
 use blockloom_plugin_sdk::serde_json::{self, Value};
 use std::collections::BTreeMap;
 
@@ -379,6 +380,146 @@ pub fn hidden() -> Vec<Hidden> {
     out
 }
 
+/// Twenty more, drawn by dice and not looked at while the fitting was
+/// written: which shape, how big, how rough, what covers it and whether
+/// there is water. Five shapes a stock kind has and five none has.
+fn drawn() -> Vec<Hidden> {
+    let mut roll = 0u32;
+    let mut dice = |lo: f64, hi: f64| {
+        roll += 1;
+        lo + (hi - lo) * f64::from(unit(hash(0x4711, roll as i32, 0, 0)))
+    };
+    let shapes = [
+        ("fields", "like"),
+        ("crests", "like"),
+        ("shelves", "like"),
+        ("mounds", "like"),
+        ("drifts", "like"),
+        ("folds", "unlike"),
+        ("two sizes", "unlike"),
+        ("steps", "unlike"),
+        ("gorges", "unlike"),
+        ("boulders", "unlike"),
+    ];
+    let mut out = Vec::new();
+    for turn in 0..2 {
+        for (n, (shape, family)) in shapes.into_iter().enumerate() {
+            let seed = turn * 10 + n;
+            let base = dice(34.0, 56.0).round();
+            let tall = dice(6.0, 34.0);
+            let wide = dice(26.0, 150.0).round();
+            let noise = |scale: f64, octaves: f64, rough: f64, name: &str| {
+                format!(
+                    r#"{{"type": "noise2d", "scale": {scale:.0}, "octaves": {octaves:.0}, "persistence": {rough:.2}, "seed": "{name}{seed}"}}"#
+                )
+            };
+            let (octaves, rough) = (dice(1.6, 5.4), dice(0.35, 0.62));
+            let plain = noise(wide, octaves, rough, "a");
+            let crest = format!(
+                r#"{{"type": "normalize", "from_min": 0, "from_max": 0.6, "to_min": 1, "to_max": 0, "input": {{"type": "abs", "input": {}}}}}"#,
+                noise(wide, 2.0, rough, "b")
+            );
+            let by =
+                |k: f64, of: &str| format!(r#"{{"type": "multiply", "inputs": [{k:.2}, {of}]}}"#);
+            let cells = |jitter: f64| {
+                format!(
+                    r#"{{"type": "cell2d", "scale": {wide}, "jitter": {jitter:.2}, "seed": "c{seed}"}}"#
+                )
+            };
+            let land = match shape {
+                "fields" => by(tall, &plain),
+                "crests" => by(tall, &crest),
+                "shelves" => by(
+                    tall,
+                    &format!(
+                        r#"{{"type": "clamp", "min": 0, "max": 1, "input": {}}}"#,
+                        by(dice(3.0, 9.0), &plain)
+                    ),
+                ),
+                "mounds" => by(
+                    tall * 1.4,
+                    &format!(
+                        r#"{{"type": "max", "inputs": [0, {{"type": "sum", "inputs": [{:.2}, {}]}}]}}"#,
+                        dice(0.4, 0.7),
+                        by(-1.0, &cells(dice(0.5, 0.95)))
+                    ),
+                ),
+                "drifts" => by(
+                    tall * 0.6,
+                    &format!(
+                        r#"{{"type": "scale", "scale": [1, 1, {:.2}], "input": {crest}}}"#,
+                        dice(0.2, 0.5)
+                    ),
+                ),
+                "folds" => by(
+                    tall,
+                    &format!(
+                        r#"{{"type": "warp", "scale": {wide}, "strength": {:.0}, "seed": "d{seed}", "input": {plain}}}"#,
+                        dice(20.0, 60.0)
+                    ),
+                ),
+                "two sizes" => format!(
+                    r#"{{"type": "sum", "inputs": [{}, {}]}}"#,
+                    by(tall, &noise(wide * 2.0, 1.6, 0.5, "e")),
+                    by(tall * 0.35, &noise(dice(12.0, 26.0), 2.0, 0.5, "f"))
+                ),
+                "steps" => format!(
+                    r#"{{"type": "curve", "points": [[-1, {:.1}], [-0.3, {:.1}], [-0.22, 0], [0.1, 0.5], [0.18, {:.1}], [1, {:.1}]], "input": {plain}}}"#,
+                    -tall * 0.5,
+                    -tall * 0.4,
+                    tall * 0.4,
+                    tall * 0.6
+                ),
+                "gorges" => by(
+                    -tall,
+                    &format!(
+                        r#"{{"type": "clamp", "min": 0, "max": 1, "input": {{"type": "sum", "inputs": [1, {}]}}}}"#,
+                        by(
+                            -dice(6.0, 12.0),
+                            &format!(
+                                r#"{{"type": "abs", "input": {}}}"#,
+                                noise(wide, 2.0, 0.4, "g")
+                            )
+                        )
+                    ),
+                ),
+                _ => format!(
+                    r#"{{"type": "sum", "inputs": [{}, {}]}}"#,
+                    by(tall, &plain),
+                    by(
+                        tall * 0.7,
+                        &format!(
+                            r#"{{"type": "noise3d", "scale": {:.0}, "octaves": 2, "seed": "h{seed}"}}"#,
+                            dice(16.0, 40.0)
+                        )
+                    )
+                ),
+            };
+            let line = (base + dice(-3.0, 8.0)).round();
+            let surface = match dice(0.0, 4.0) as usize {
+                0 => r#""grass""#.to_string(),
+                1 => r#""sand""#.to_string(),
+                2 => format!(
+                    r#"{{"type": "queue", "queue": [{{"type": "horizontal", "bottom": {line}, "material": "snow"}}, "grass"]}}"#
+                ),
+                _ => format!(
+                    r#"{{"type": "queue", "queue": [{{"type": "range", "density": {}, "ranges": [{{"from": 0.1, "material": "gravel"}}]}}, "grass"]}}"#,
+                    noise(dice(20.0, 60.0), 2.0, 0.5, "i")
+                ),
+            };
+            let sea = (dice(0.0, 1.0) < 0.4).then(|| (base + dice(-8.0, 2.0)) as i32);
+            let trees = if dice(0.0, 1.0) < 0.4 { TREES } else { "" };
+            let whole = format!(r#"{{"type": "sum", "inputs": [{base}, {land}]}}"#);
+            out.push(Hidden {
+                name: format!("{shape} {}", turn + 1),
+                family,
+                text: world(&whole, &surface, sea, trees),
+            });
+        }
+    }
+    out
+}
+
 fn compiled(text: &str, seed: i64) -> Graph {
     let doc: Value = serde_json::from_str(text).unwrap();
     graphgen::draft(&doc, seed, &block, &Prefabs::default())
@@ -644,20 +785,18 @@ fn try_one(h: &Hidden, budget: u64, seed: i64) -> Outcome {
     }
 }
 
-#[test]
-#[ignore = "a benchmark: run it in release"]
-fn hidden_worlds() {
+fn report(worlds: &[Hidden]) {
     let budget = std::env::var("REFERENCE_BUDGET")
         .ok()
         .and_then(|b| b.parse().ok())
-        .unwrap_or(3_000_000);
+        .unwrap_or(5_000_000);
     println!(
         "{:<22} {:<7} {:<7} {:>6} {:>6} {:>6} {:>6}  {:>5} {:>8} {:>5}",
         "world", "family", "kind", "plain", "chance", "fit", "itself", "said", "columns", "s"
     );
     let mut all = Vec::new();
-    for h in hidden() {
-        let o = try_one(&h, budget, 77);
+    for h in worlds {
+        let o = try_one(h, budget, 77);
         println!(
             "{:<22} {:<7} {:<7} {:>6.2} {:>6.2} {:>6.2} {:>6.2}  {:>5.2} {:>8} {:>5.1}",
             o.name, o.family, o.kind, o.plain, o.chance, o.fit, o.own, o.said, o.columns, o.seconds
@@ -678,7 +817,106 @@ fn hidden_worlds() {
             mid(&|o| o.fit),
             mid(&|o| o.own)
         );
+        println!(
+            "{family}: the fit is nearer than the plain start on {} of {n}, than chance on {} of {n}",
+            some.iter().filter(|o| o.fit < o.plain).count(),
+            some.iter().filter(|o| o.fit < o.chance).count(),
+            n = some.len()
+        );
     }
+    let mut took: Vec<f64> = all.iter().map(|o| o.seconds).collect();
+    took.sort_by(f64::total_cmp);
+    println!(
+        "seconds a fit: median {:.1}, 19th of 20 {:.1}",
+        took[took.len() / 2],
+        took[(took.len() * 19).div_ceil(20) - 1]
+    );
+}
+
+/// The worlds the fitting was tried on while it was written.
+#[test]
+#[ignore = "a benchmark: run it in release"]
+fn hidden_worlds() {
+    report(&hidden());
+}
+
+/// Worlds it wasn't.
+#[test]
+#[ignore = "a benchmark: run it in release"]
+fn drawn_worlds() {
+    report(&drawn());
+}
+
+/// Whether the numbers themselves come back, when the land really was made
+/// by the kind being fitted, and whether the range given for each holds
+/// the true one.
+#[test]
+#[ignore = "a benchmark: run it in release"]
+fn numbers_come_back() {
+    let kinds = kinds();
+    let prefabs = Prefabs::default();
+    let place = Place {
+        block: &block,
+        prefabs: &prefabs,
+        kinds: &kinds,
+        within: [0, 192],
+    };
+    let model = land_of(
+        &compiled(&hidden()[2].text, 1),
+        1,
+        [0, 0],
+        [SIDE, SIDE],
+        1,
+        &place,
+    );
+    let (mut held, mut told, mut open) = (0, 0, 0);
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for (n, recipe) in recipes_for(&model).into_iter().take(6).enumerate() {
+        for turn in 0..3 {
+            let truth: Vec<f64> = (0..recipe.knobs.len())
+                .map(|k| 0.15 + 0.7 * f64::from(unit(hash(0x2b, n as i32, turn, k as i32))))
+                .collect();
+            let seed = 40 + i64::from(turn);
+            let made = recipe.draft(&truth, seed, &block, &prefabs).unwrap();
+            let example = land_of(&made, seed, [0, 0], [SIDE, SIDE], 1, &place);
+            let probes = [Sight::Land(Box::new(Probe::new(&example).unwrap()))];
+            let one = std::slice::from_ref(&recipe);
+            let mut search = Search::new(&place, one, &probes, 5_000_000);
+            let mut fits = search.run();
+            search.pick(&mut fits);
+            let fit = &fits[0];
+            let mut line = format!("{:<7} {turn}", recipe.name);
+            for (k, knob) in recipe.knobs.iter().enumerate() {
+                if unsettled(fit.span[k]) {
+                    open += 1;
+                    line += &format!("  {} open", knob.name);
+                    continue;
+                }
+                let inside = (fit.span[k][0]..=fit.span[k][1]).contains(&truth[k]);
+                told += 1;
+                held += usize::from(inside);
+                before.push((recipe.start()[k] - truth[k]).abs());
+                after.push((fit.at[k] - truth[k]).abs());
+                line += &format!(
+                    "  {} {} for {}{}",
+                    knob.name,
+                    knob.spell(knob.at(fit.at[k])),
+                    knob.spell(knob.at(truth[k])),
+                    if inside { "" } else { " (outside)" }
+                );
+            }
+            println!("{line}");
+        }
+    }
+    let mid = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2] * 100.0
+    };
+    println!(
+        "{told} numbers settled, {open} left open; the given range holds the true one for {held}. Median miss, as a share of the whole range: {:.0}% before, {:.0}% after",
+        mid(&mut before),
+        mid(&mut after)
+    );
 }
 
 #[test]
@@ -691,9 +929,9 @@ fn every_hidden_world_and_stock_kind_compiles() {
         kinds: &kinds,
         within: [0, 128],
     };
-    let hidden = hidden();
-    assert_eq!(hidden.len(), 20);
-    for h in &hidden {
+    let worlds: Vec<Hidden> = hidden().into_iter().chain(drawn()).collect();
+    assert_eq!(worlds.len(), 40);
+    for h in &worlds {
         let land = land_of(&compiled(&h.text, 3), 3, [0, 0], [48, 48], 1, &place);
         let probe = Probe::new(&land).unwrap();
         for r in recipes_for(&land) {

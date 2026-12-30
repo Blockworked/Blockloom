@@ -1,6 +1,7 @@
 //! A fresh player handles an editor query or check without starting Bevy or opening saves.
 
 use base64::Engine as _;
+use blockloom_core::project::REFERENCES_DIR;
 use blockloom_plugin_api::{
     abi::LOG_WARN,
     loadout::{CodeRuntime, LinkedModule},
@@ -13,9 +14,6 @@ use blockloom_plugin_host::{
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf, sync::Arc};
 
-/// The folder beside a project's assets for sources a player must never
-/// receive: examples, reference pictures and notes on them.
-const PRIVATE: &str = "references/";
 const MAX_PRIVATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PICTURE_EDGE: u32 = 4096;
 
@@ -30,9 +28,9 @@ impl References {
         let plain = std::path::Path::new(path)
             .components()
             .all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !plain || !path.starts_with(PRIVATE) {
+        if !plain || !std::path::Path::new(path).starts_with(REFERENCES_DIR) {
             return Err(format!(
-                "keep it under {PRIVATE} in the project folder, so no exported game carries it"
+                "keep it under {REFERENCES_DIR} in the project folder, so no exported game carries it"
             ));
         }
         let root = self.0.canonicalize().map_err(|e| e.to_string())?;
@@ -40,7 +38,7 @@ impl References {
             .join(path)
             .canonicalize()
             .map_err(|_| "there is no such file".to_string())?;
-        if !file.starts_with(root.join(PRIVATE)) || !file.is_file() {
+        if !file.starts_with(root.join(REFERENCES_DIR)) || !file.is_file() {
             return Err("that is not a file in this project".into());
         }
         if file.metadata().map_err(|e| e.to_string())?.len() > MAX_PRIVATE_BYTES {
@@ -157,6 +155,53 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn references_are_read_from_their_own_folder_alone() {
+        let dir = std::env::temp_dir().join(format!("blockloom-references-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("references/drawn")).unwrap();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/secret.txt"), "game").unwrap();
+        std::fs::write(dir.join("references/note.blockref"), "land").unwrap();
+        let picture =
+            image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
+        picture.save(dir.join("references/drawn/map.png")).unwrap();
+        let references = References(dir.clone());
+        let read = |path: &str, how: &str| references.read(&json!({"path": path, "as": how}));
+
+        assert_eq!(
+            read("references/note.blockref", "text").unwrap()["text"],
+            "land"
+        );
+        let got = read("references/drawn/map.png", "pixels").unwrap();
+        assert_eq!((&got["width"], &got["height"]), (&json!(3), &json!(2)));
+        let rgba = base64::engine::general_purpose::STANDARD
+            .decode(got["rgba"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(rgba, *picture.as_raw());
+
+        for path in [
+            "assets/secret.txt",
+            "references/../assets/secret.txt",
+            "referencesx/note.blockref",
+            "references",
+            "references/none.png",
+            "/etc/hostname",
+            "",
+        ] {
+            assert!(read(path, "text").is_err(), "{path}");
+        }
+        assert!(read("references/note.blockref", "pixels").is_err());
+        assert!(read("references/drawn/map.png", "text").is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("references/link.txt");
+            std::os::unix::fs::symlink(dir.join("assets/secret.txt"), link).unwrap();
+            assert!(read("references/link.txt", "text").is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn adapter_check_only_reads_linked_project_assets() {
