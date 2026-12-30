@@ -10,6 +10,7 @@
 
 pub mod announce;
 mod client;
+pub mod cohort;
 mod error;
 pub mod game;
 mod identity;
