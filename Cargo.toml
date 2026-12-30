@@ -112,6 +112,11 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 [profile.dev.package."*"]
 opt-level = 3
 
+# Growing a world evaluates a graph millions of times: a debug editor and the
+# tests would wait minutes for it.
+[profile.dev.package.blockloom-worldgen]
+opt-level = 3
+
 # Reuse compiled work across the editor's release edit-run cycle.
 [profile.release]
 incremental = true

@@ -1,13 +1,13 @@
-//! A graph as a Terrain: its ground, its layers, what stands on it and the
-//! water and ways over it.
+//! A graph's highest ground with everything it asks for laid out on it, and
+//! that as a Terrain: its layers, its plants and its actors.
 //!
 //! The order is the order land is made in. The graph gives the shape, wear
 //! softens it, buildings, rivers and ways level what they stand on, and only
 //! then is anything of yours laid back over it.
 
-use super::actors::{self, Maker};
+use super::actors::{self, Maker, Standing};
 use super::keep::{self, Before};
-use super::{Growth, Names, Place, Report, WATER, WayReport, Worldgen, names};
+use super::{Form, Growth, Names, Place, Report, WATER, WayReport, Worldgen, names};
 use crate::components::ActorComponent;
 use crate::corridor::kernel::{Ends, FootprintRule, Inputs, Path, Source, Track, compile};
 use crate::corridor::{Preset, ground as bedding, kernel::Footprint};
@@ -38,11 +38,11 @@ const EDGE: f64 = 6.0;
 const BESIDE: f64 = 8.0;
 
 /// One building where the graph stands it.
-struct Building {
+pub(super) struct Building {
     key: String,
     site: Site,
-    /// The graph's height its pieces are counted from.
-    anchor: i64,
+    /// The graph's cell its pieces are counted from, one over its floor.
+    anchor: [i64; 3],
     /// Metres from the actor.
     at: [f64; 2],
     /// Metres over the actor, unless it stands on the ground.
@@ -52,9 +52,21 @@ struct Building {
     hi: [f64; 2],
     /// Metres over the actor the ground was levelled to, where it was.
     levelled: Option<f64>,
+    /// It stands on ground of its own, under the highest there.
+    pub under: bool,
 }
 
 impl Building {
+    /// Finds the ground it stands on where that isn't the highest: a cave's
+    /// floor or a ledge, which keep their shape around it.
+    fn settle(&mut self, graph: &Graph, spec: &Worldgen, land: &Land) {
+        let up = spec.metres_up(graph.rest(self.anchor.map(|v| v as i32)));
+        let top = land.at(self.at[0], self.at[1]);
+        if self.site.grounded && up < top - 2.0 * f64::from(spec.metres) {
+            (self.fixed, self.under) = (Some(up), true);
+        }
+    }
+
     /// How far a spot is outside its footprint.
     fn off(&self, x: f64, z: f64) -> f64 {
         let past = |v: f64, a: usize| (self.lo[a] - v).max(v - self.hi[a]).max(0.0);
@@ -172,15 +184,19 @@ impl Land {
     }
 
     pub fn at(&self, x: f64, z: f64) -> f64 {
+        self.read(&self.metres, x, z)
+    }
+
+    /// Any heights sampled as this land is, between their samples.
+    pub fn read(&self, m: &[f64], x: f64, z: f64) -> f64 {
         let [(i, u), (j, v)] = self.sample(x, z);
         let side = self.shape.side as usize;
         let k = j * side + i;
-        let m = &self.metres;
         (m[k] * (1.0 - u) + m[k + 1] * u) * (1.0 - v)
             + (m[k + side] * (1.0 - u) + m[k + side + 1] * u) * v
     }
 
-    fn nearest(&self, x: f64, z: f64) -> usize {
+    pub fn nearest(&self, x: f64, z: f64) -> usize {
         let [i, j] = self.sample(x, z).map(|(k, f)| k + usize::from(f >= 0.5));
         j * self.shape.side as usize + i
     }
@@ -190,6 +206,20 @@ impl Land {
         let side = self.shape.side as usize;
         let at = self.shape.local((k % side) as f32, (k / side) as f32);
         at.map(f64::from)
+    }
+
+    /// Runs `f` over every sample in a box with its place.
+    fn within(&mut self, (lo, hi): ([f64; 2], [f64; 2]), mut f: impl FnMut(f64, f64, f64) -> f64) {
+        let side = self.shape.side as usize;
+        let [i0, j0] = self.sample(lo[0], lo[1]).map(|(k, _)| k);
+        let [i1, j1] = self.sample(hi[0], hi[1]).map(|(k, _)| k + 1);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let k = j * side + i;
+                let [x, z] = self.spot(k);
+                self.metres[k] = f(x, z, self.metres[k]);
+            }
+        }
     }
 
     /// Runs `f` over every sample with its place.
@@ -222,7 +252,7 @@ impl Land {
 }
 
 /// Standing water at one height.
-struct Lake {
+pub(super) struct Lake {
     level: f64,
     lo: [f64; 2],
     hi: [f64; 2],
@@ -238,6 +268,214 @@ struct First {
     lakes: Vec<Lake>,
     /// Which lake a sample lies in.
     wet: Vec<Option<u8>>,
+    /// Where there is no ground at all.
+    void: Vec<bool>,
+}
+
+/// A floor with a roof over it, levelled for the building on it.
+pub(super) struct Ledge {
+    /// The land's samples it takes, by its first and how many a side.
+    from: [usize; 2],
+    size: [usize; 2],
+    /// Metres over the actor each was at, and how far up it goes.
+    moved: Vec<(f64, f64)>,
+}
+
+/// Metres a levelled ledge runs out over: rock is close on every side.
+const LEDGE: f64 = 2.0;
+
+impl Ledge {
+    fn new(b: &Building, graph: &Graph, spec: &Worldgen, land: &Land) -> Option<Self> {
+        let (up, fade) = (b.fixed?, b.site.bed?.min(LEDGE));
+        let apron = land.step();
+        let reach = apron + fade;
+        let from = land
+            .sample(b.lo[0] - reach, b.lo[1] - reach)
+            .map(|(k, _)| k);
+        let to = land
+            .sample(b.hi[0] + reach, b.hi[1] + reach)
+            .map(|(k, _)| k + 1);
+        let size = [0, 1].map(|a| to[a] - from[a] + 1);
+        let side = land.shape.side as usize;
+        let within = (4.0 / spec.metres).ceil() as i32;
+        let moved = (0..size[0] * size[1]).map(|n| {
+            let (i, j) = (from[0] + n % size[0], from[1] + n / size[0]);
+            let [x, z] = land.spot(j * side + i);
+            let level = spec.steps_up(up);
+            let Some(was) = graph.floor_near(spec.graph_at(x, z), level, within) else {
+                return (up, 0.0);
+            };
+            let was = spec.metres_up(was);
+            let off = (b.off(x, z) - apron).max(0.0);
+            let t = (1.0 - off / fade.max(1e-6)).clamp(0.0, 1.0);
+            (was, (up - was) * t * t * (3.0 - 2.0 * t))
+        });
+        Some(Self {
+            from,
+            size,
+            moved: moved.collect(),
+        })
+    }
+
+    /// Where its floor was at a spot and how far up it went.
+    pub fn at(&self, land: &Land, x: f64, z: f64) -> Option<(f64, f64)> {
+        let [(i, u), (j, v)] = land.sample(x, z);
+        let there = |k: usize, a: usize| k >= self.from[a] && k + 1 < self.from[a] + self.size[a];
+        if !there(i, 0) || !there(j, 1) {
+            return None;
+        }
+        let k = (j - self.from[1]) * self.size[0] + i - self.from[0];
+        let read = |of: fn(&(f64, f64)) -> f64| {
+            let m = |k: usize| of(&self.moved[k]);
+            (m(k) * (1.0 - u) + m(k + 1) * u) * (1.0 - v)
+                + (m(k + self.size[0]) * (1.0 - u) + m(k + self.size[0] + 1) * u) * v
+        };
+        Some((read(|m| m.0), read(|m| m.1)))
+    }
+}
+
+/// The highest ground with everything the graph asks for laid out on it.
+pub(super) struct Layout {
+    pub land: Land,
+    /// How high each sample stood before wear and before anything was built.
+    pub before: Vec<f64>,
+    pub void: Vec<bool>,
+    covers: Vec<[f32; MAX_LAYERS]>,
+    lakes: Vec<Lake>,
+    wet: Vec<Option<u8>>,
+    pub buildings: Vec<Building>,
+    rivers: Vec<Line>,
+    ways: Vec<Line>,
+    /// Corridors of yours over it.
+    own: Vec<Line>,
+}
+
+impl Layout {
+    pub fn new(
+        place: &Place,
+        owner: &Actor,
+        spec: &Worldgen,
+        (graph, seed): (&Graph, i64),
+        shape: Shape,
+        report: &mut Report,
+    ) -> Result<Self, String> {
+        let First {
+            mut land,
+            covers,
+            lakes,
+            wet,
+            void,
+        } = first(graph, spec, shape, report)?;
+        let before = land.metres.clone();
+        wear(&mut land, spec, seed);
+
+        let half = shape.size.map(|v| f64::from(v) / 2.0);
+        let own = actors::authored(place, owner)?;
+        let rivers = rivers(graph, spec, (half, land.step()), &lakes, report);
+        let mut buildings = buildings(graph, spec, half, report);
+        if spec.form == Form::Solid {
+            for b in &mut buildings {
+                b.settle(graph, spec, &land);
+            }
+            buildings.retain(|b| b.fixed.is_some() || !void[land.nearest(b.at[0], b.at[1])]);
+        }
+        buildings.retain(|b| !own.iter().chain(&rivers).any(|line| b.crossed(line)));
+        level(&mut land, &mut buildings, &[]);
+        lay(&mut land, &rivers, 0);
+        let ground = |x: f64, z: f64, shoulder: f64| {
+            let edge = (0..2).any(|a| [x, z][a].abs() > half[a] - EDGE);
+            let k = land.nearest(x, z);
+            let lake = wet[k].map(|k| lakes[usize::from(k)].level);
+            let height = land.at(x, z);
+            let river = rivers.iter().filter_map(|r| r.over(x, z)).reduce(f64::max);
+            (!void[k]).then(|| Footing {
+                height,
+                water: river.or(lake.filter(|level| *level > height + 0.02)),
+                taken: edge
+                    || buildings
+                        .iter()
+                        .any(|b| !b.under && b.off(x, z) < APART + shoulder)
+                    || own.iter().any(|w| w.holds(x, z, 0.0)),
+            })
+        };
+        let ways = ways(graph, spec, half, &ground, report);
+        lay(&mut land, &ways, 0);
+        lay(&mut land, &own, 0);
+        // A way's bank ends at a building's apron, and a river keeps its
+        // trench under both.
+        level(&mut land, &mut buildings, &[&ways, &own]);
+        lay(&mut land, &rivers, 1);
+        report.buildings = buildings.len();
+        Ok(Self {
+            land,
+            before,
+            void,
+            covers,
+            lakes,
+            wet,
+            buildings,
+            rivers,
+            ways,
+            own,
+        })
+    }
+
+    /// Whether something this wide can stand on the ground at a spot.
+    pub fn clear(&self, x: f64, z: f64, r: f64) -> bool {
+        !self
+            .buildings
+            .iter()
+            .any(|b| !b.under && b.off(x, z) < r + 0.5)
+            && ![&self.ways, &self.rivers, &self.own]
+                .iter()
+                .any(|lines| lines.iter().any(|l| l.holds(x, z, r + 0.5)))
+    }
+
+    /// The floors under the highest ground that buildings are levelled on.
+    pub fn ledges(&self, graph: &Graph, spec: &Worldgen) -> Vec<Ledge> {
+        let under = self.buildings.iter().filter(|b| b.under);
+        let made = under.filter_map(|b| Ledge::new(b, graph, spec, &self.land));
+        made.collect()
+    }
+
+    /// Whether a building under the highest ground stands where something
+    /// this wide would.
+    pub fn built_under(&self, x: f64, z: f64, up: f64, r: f64) -> bool {
+        self.buildings.iter().any(|b| {
+            let near = b.fixed.is_some_and(|at| (at - up).abs() < 4.0);
+            b.under && near && b.off(x, z) < r + 0.5
+        })
+    }
+
+    /// The actors of everything on it.
+    pub fn make(self, maker: &mut Maker) -> Result<(), String> {
+        for b in &self.buildings {
+            let ground = || self.land.at(b.at[0], b.at[1]);
+            let up = b.fixed.or(b.levelled).unwrap_or_else(ground);
+            maker.building(&b.key, &b.site, b.anchor[1], up)?;
+        }
+        for lake in &self.lakes {
+            maker.lake(lake.level, lake.lo, lake.hi, lake.border > 0.2);
+        }
+        for line in self.rivers.into_iter().chain(self.ways) {
+            maker.corridor(line)?;
+        }
+        Ok(())
+    }
+
+    /// How much of it lies under water, and how low and high it goes.
+    pub fn measure(&self, report: &mut Report) {
+        let there = || {
+            let all = self.land.metres.iter().zip(&self.wet).zip(&self.void);
+            all.filter(|(_, void)| !**void).map(|(spot, _)| spot)
+        };
+        let heights = there().map(|(m, _)| *m);
+        let (lo, hi) = heights.fold((f64::MAX, f64::MIN), |(lo, hi), m| (lo.min(m), hi.max(m)));
+        report.ground = [lo as f32, hi as f32];
+        let under =
+            there().filter(|(m, wet)| wet.is_some_and(|k| self.lakes[usize::from(k)].level > **m));
+        report.water = under.count() as f32 / there().count().max(1) as f32;
+    }
 }
 
 /// What a full sample has to stand at for ground this high.
@@ -280,43 +518,17 @@ pub(super) fn grow(
     let names = Names::of(&terrain);
     let prefabs = actors::prefabs(place.dir, text, spec.metres)?;
     let graph = graph::parse_with(text, seed, &|name| names.resolve(name), &prefabs)?;
-    let First {
-        mut land,
-        covers,
-        lakes,
-        wet,
-    } = first(&graph, spec, &terrain, &mut report)?;
-    wear(&mut land, spec, seed);
-
-    let half = terrain.size.map(|v| f64::from(v) / 2.0);
-    let own = actors::authored(place, owner)?;
-    let rivers = rivers(&graph, spec, (half, land.step()), &lakes, &mut report);
-    let mut buildings = buildings(&graph, spec, half, &mut report);
-    buildings.retain(|b| !own.iter().chain(&rivers).any(|line| b.crossed(line)));
-    level(&mut land, &mut buildings, &[]);
-    lay(&mut land, &rivers, 0);
-    let ground = |x: f64, z: f64, shoulder: f64| {
-        let edge = (0..2).any(|a| [x, z][a].abs() > half[a] - EDGE);
-        let lake = wet[land.nearest(x, z)].map(|k| lakes[usize::from(k)].level);
-        let height = land.at(x, z);
-        let river = rivers.iter().filter_map(|r| r.over(x, z)).reduce(f64::max);
-        Some(Footing {
-            height,
-            water: river.or(lake.filter(|level| *level > height + 0.02)),
-            taken: edge
-                || buildings.iter().any(|b| b.off(x, z) < APART + shoulder)
-                || own.iter().any(|w| w.holds(x, z, 0.0)),
-        })
-    };
-    let ways = ways(&graph, spec, half, &ground, &mut report);
-    lay(&mut land, &ways, 0);
-    lay(&mut land, &own, 0);
-    // A way's bank ends at a building's apron, and a river keeps its trench
-    // under both.
-    level(&mut land, &mut buildings, &[&ways, &own]);
-    lay(&mut land, &rivers, 1);
-
-    let weights = weigh(&land, &terrain, &covers);
+    let shape = terrain.shape();
+    let half = shape.size.map(|v| f64::from(v) / 2.0);
+    let mut layout = Layout::new(place, owner, spec, (&graph, seed), shape, &mut report)?;
+    let land = std::mem::replace(
+        &mut layout.land,
+        Land {
+            metres: Vec::new(),
+            shape,
+        },
+    );
+    let weights = weigh(&land, &terrain, &layout.covers);
     let was = Before::read(place.dir, spec, before);
     let kept = keep::lay_back(land, weights, spec, &was);
     report.strokes = kept.strokes;
@@ -326,8 +538,8 @@ pub(super) fn grow(
                 .into(),
         );
     }
-    let land = kept.land;
-    let top = kept.grown.iter().copied().fold(land.top(), f64::max);
+    layout.land = kept.land;
+    let top = kept.grown.iter().copied().fold(layout.land.top(), f64::max);
     terrain.height = tall_enough(top, before.height);
 
     let side = terrain.resolution;
@@ -344,18 +556,12 @@ pub(super) fn grow(
         splat: put(&Grid::from_weights(side, &kept.grown_weights))?,
         height: terrain.height,
         size: terrain.size,
-        made: Vec::new(),
+        ..super::Grown::default()
     };
-    terrain.heights = put(&heights(&land.metres))?;
+    terrain.heights = put(&heights(&layout.land.metres))?;
     terrain.splat = put(&Grid::from_weights(side, &kept.weights))?;
 
-    let clear = |x: f64, z: f64, r: f64| {
-        !buildings.iter().any(|b| b.off(x, z) < r + 0.5)
-            && ![&ways, &rivers, &own]
-                .iter()
-                .any(|lines| lines.iter().any(|l| l.holds(x, z, r + 0.5)))
-    };
-    let mut standing = plants(&graph, spec, half, seed, &clear);
+    let mut standing = plants(&graph, spec, half, seed, &layout);
     // A layer the graph no longer names gives up what it was given.
     for layer in &mut terrain.scatter {
         let mine = standing
@@ -371,26 +577,28 @@ pub(super) fn grow(
         layer.placed = store::hash_name(&bytes);
         files.push((store::spots_path(&layer.placed), bytes));
     }
-    for (name, _) in standing {
-        report.notes.push(format!(
-            "No scatter layer is called {name}: add one to the Terrain for it."
-        ));
-    }
 
     let mut maker = Maker::new(place, owner, spec);
-    for b in &buildings {
-        let ground = || land.at(b.at[0], b.at[1]);
-        let up = b.fixed.or(b.levelled).unwrap_or_else(ground);
-        maker.building(&b.key, &b.site, b.anchor, up)?;
+    for (name, spots) in standing {
+        let count = maker.things(
+            &name,
+            spots.iter().map(|spot| Standing {
+                key: spot.at.map(f64::from).to_vec(),
+                at: [
+                    f64::from(spot.at[0]),
+                    layout.land.at(spot.at[0].into(), spot.at[1].into()),
+                    f64::from(spot.at[1]),
+                ],
+                turn: spot.turn,
+                scale: spot.scale,
+            }),
+            &mut report,
+        )?;
+        report.things.extend(count.map(|count| (name, count)));
     }
-    for lake in &lakes {
-        maker.lake(lake.level, lake.lo, lake.hi, lake.border > 0.2);
-    }
-    for line in rivers.into_iter().chain(ways) {
-        maker.corridor(line)?;
-    }
-    report.buildings = buildings.len();
-    survey(&land, &kept.weights, &terrain, &wet, &lakes, &mut report);
+    survey(&kept.weights, &terrain, &mut report);
+    layout.measure(&mut report);
+    layout.make(&mut maker)?;
     let mut growth = maker.finish(&mut grown.made);
     report.yours = grown.made.iter().filter(|m| m.yours).count();
     growth.files.extend(files);
@@ -412,10 +620,10 @@ pub(super) fn grow(
 fn first(
     graph: &Graph,
     spec: &Worldgen,
-    terrain: &TerrainSpec,
+    shape: Shape,
     report: &mut Report,
 ) -> Result<First, String> {
-    let shape = terrain.shape();
+    let solid = spec.form == Form::Solid;
     let side = shape.side as usize;
     let metres = f64::from(spec.metres);
     let [x, z] = shape.local(0.0, 0.0).map(f64::from);
@@ -428,9 +636,12 @@ fn first(
     let spots = graph.field(
         &frame,
         &Reading {
-            within: [floor - DEEP, floor + TALL],
-            caves: false,
-            hollows: true,
+            within: match solid {
+                true => [floor, spec.steps_up(shape.height.into()).ceil() as i32],
+                false => [floor - DEEP, floor + TALL],
+            },
+            caves: solid,
+            hollows: !solid,
         },
     );
     if spots.iter().all(Option::is_none) {
@@ -488,8 +699,11 @@ fn first(
         low,
         "lies under the generator's Floor and is flat there: lower the Floor to keep its shape.",
     );
-    say(bare, "has no ground in the graph and is flat.");
-    if graph.has_caves() {
+    // A solid has its holes and its caves as they are.
+    if !solid {
+        say(bare, "has no ground in the graph and is flat.");
+    }
+    if !solid && graph.has_caves() {
         report
             .notes
             .push("Its caves are left out: a Terrain is one height a spot.".into());
@@ -534,6 +748,7 @@ fn first(
         covers,
         lakes,
         wet,
+        void: spots.iter().map(Option::is_none).collect(),
     })
 }
 
@@ -586,19 +801,20 @@ fn buildings(graph: &Graph, spec: &Worldgen, half: [f64; 2], report: &mut Report
         let at = spec.spot_of([plan.anchor[0] as f64, plan.anchor[2] as f64]);
         out.push(Building {
             key: format!("{:016x}", plan.id),
-            anchor: plan.anchor[1],
+            anchor: plan.anchor,
             at,
             fixed: (!site.grounded)
                 .then(|| (plan.anchor[1] as f64 - f64::from(spec.floor)) * metres),
             lo: a,
             hi: b,
             levelled: None,
+            under: false,
             site,
         });
     }
     if cells > 0 {
         report.notes.push(
-            "Boxes and chests in its structures are left out: a Terrain takes only prefab pieces."
+            "Boxes and chests in its structures are left out: only prefab pieces are built here."
                 .into(),
         );
     }
@@ -608,14 +824,17 @@ fn buildings(graph: &Graph, spec: &Worldgen, half: [f64; 2], report: &mut Report
 /// Levels the ground each building stands on, running out around it. The
 /// second time, once ways are laid, it gives way to them and runs out short.
 fn level(land: &mut Land, buildings: &mut [Building], ways: &[&[Line]]) {
-    for b in buildings.iter_mut().filter(|b| b.site.bed.is_some()) {
+    for b in buildings
+        .iter_mut()
+        .filter(|b| !b.under && b.site.bed.is_some())
+    {
         let ground = || land.at(b.at[0], b.at[1]);
         b.levelled = Some(b.levelled.or(b.fixed).unwrap_or_else(ground));
     }
     let level: Vec<(f64, f64, &Building)> = buildings
         .iter()
         .filter_map(|b| {
-            let fade = b.site.bed?;
+            let fade = b.site.bed.filter(|_| !b.under)?;
             let short = if ways.is_empty() { fade } else { fade.min(2.0) };
             Some((b.levelled?, short, b))
         })
@@ -625,21 +844,22 @@ fn level(land: &mut Land, buildings: &mut [Building], ways: &[&[Line]]) {
     }
     // An apron as wide as a sample, so the ground is level right to its edge.
     let apron = land.step().max(1.0);
-    land.each(|x, z, mut m| {
-        for (up, fade, b) in &level {
+    for (up, fade, b) in &level {
+        let reach = apron + fade;
+        let box_ = (b.lo.map(|v| v - reach), b.hi.map(|v| v + reach));
+        land.within(box_, |x, z, m| {
             let off = (b.off(x, z) - apron).max(0.0);
             if off >= fade.max(1e-6)
                 || ways
                     .iter()
                     .any(|w| w.iter().any(|l| l.over(x, z).is_some()))
             {
-                continue;
+                return m;
             }
             let t = 1.0 - off / fade.max(1e-6);
-            m += (up - m) * t * t * (3.0 - 2.0 * t);
-        }
-        m
-    });
+            m + (up - m) * t * t * (3.0 - 2.0 * t)
+        });
+    }
 }
 
 /// Brings the ground to what lines ask, every shelf before any trench, so
@@ -903,7 +1123,7 @@ fn plants(
     spec: &Worldgen,
     half: [f64; 2],
     seed: i64,
-    clear: &dyn Fn(f64, f64, f64) -> bool,
+    layout: &Layout,
 ) -> Vec<(String, Vec<store::Spot>)> {
     let mut out: BTreeMap<String, Vec<store::Spot>> = graph
         .objects()
@@ -920,7 +1140,7 @@ fn plants(
         let Some(thing) = stand.thing else { continue };
         let [x, z] = spec.spot_of([stand.at[0], stand.at[2]].map(f64::from));
         let metres = f64::from(spec.metres);
-        if !clear(x, z, thing.radius * metres) {
+        if !layout.clear(x, z, thing.radius * metres) {
             continue;
         }
         out.entry(thing.name).or_default().push(store::Spot {
@@ -965,27 +1185,11 @@ fn weigh(land: &Land, terrain: &TerrainSpec, covers: &[[f32; MAX_LAYERS]]) -> Ve
         .collect()
 }
 
-fn survey(
-    land: &Land,
-    weights: &[[u8; 4]],
-    terrain: &TerrainSpec,
-    wet: &[Option<u8>],
-    lakes: &[Lake],
-    report: &mut Report,
-) {
-    let (lo, hi) = land
-        .metres
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(lo, hi), m| (lo.min(*m), hi.max(*m)));
-    report.ground = [lo as f32, hi as f32];
+/// How much of the land each layer covers.
+fn survey(weights: &[[u8; 4]], terrain: &TerrainSpec, report: &mut Report) {
     let all = weights.len().max(1) as f32;
     for (k, layer) in terrain.layers.iter().enumerate().take(MAX_LAYERS) {
         let sum: f32 = weights.iter().map(|w| f32::from(w[k]) / 255.0).sum();
         report.covers.push((layer.name.clone(), sum / all));
     }
-    let under = wet
-        .iter()
-        .zip(&land.metres)
-        .filter(|(k, m)| k.is_some_and(|k| lakes[usize::from(k)].level > **m));
-    report.water = under.count() as f32 / all;
 }

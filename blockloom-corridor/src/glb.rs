@@ -292,7 +292,8 @@ fn tidy(v: f32) -> f64 {
     (f64::from(v) * 1e4).round() / 1e4
 }
 
-fn linear(v: f64) -> f64 {
+/// A channel as light, from how a colour is written.
+pub fn linear(v: f64) -> f64 {
     if v <= 0.04045 {
         v / 12.92
     } else {
@@ -417,11 +418,99 @@ pub fn write(
         }));
         roots.push(w.nodes.len() - 1);
     }
+    Ok(finish(
+        w,
+        "Blockloom corridor",
+        roots,
+        json!({"corridor": key}),
+    ))
+}
+
+/// One smooth mesh with a colour at every point, and nothing else to it.
+#[derive(Debug, Clone, Default)]
+pub struct Sheet {
+    pub name: String,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// Linear, 0 to 1.
+    pub colors: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+    pub roughness: f32,
+}
+
+impl Sheet {
+    /// One that [`Sheet::write`] wrote.
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let (doc, bin) = open(bytes)?;
+        let one = &doc["meshes"][0]["primitives"][0];
+        let words = |accessor: &Value| -> Option<Vec<[u8; 4]>> {
+            let accessor = &doc["accessors"][accessor.as_u64()? as usize];
+            let view = &doc["bufferViews"][accessor["bufferView"].as_u64()? as usize];
+            let [from, long] = ["byteOffset", "byteLength"].map(|k| view[k].as_u64());
+            let from = from.unwrap_or(0) as usize;
+            let bytes = bin.get(from..from.checked_add(long? as usize)?)?;
+            Some(bytes.as_chunks::<4>().0.to_vec())
+        };
+        let points = |name: &str| -> Option<Vec<[f32; 3]>> {
+            let words = words(&one["attributes"][name])?;
+            let triples = words.as_chunks::<3>().0.iter();
+            Some(triples.map(|p| p.map(f32::from_le_bytes)).collect())
+        };
+        let look = &doc["materials"][0]["pbrMetallicRoughness"];
+        let sheet = Self {
+            name: doc["meshes"][0]["name"].as_str()?.to_string(),
+            positions: points("POSITION")?,
+            normals: points("NORMAL")?,
+            colors: points("COLOR_0")?,
+            triangles: {
+                let words = words(&one["indices"])?;
+                let triples = words.as_chunks::<3>().0.iter();
+                triples.map(|t| t.map(u32::from_le_bytes)).collect()
+            },
+            roughness: look["roughnessFactor"].as_f64()? as f32,
+        };
+        let count = sheet.positions.len();
+        let whole = sheet.normals.len() == count
+            && sheet.colors.len() == count
+            && sheet
+                .triangles
+                .iter()
+                .flatten()
+                .all(|v| (*v as usize) < count);
+        whole.then_some(sheet)
+    }
+
+    /// It as a `.glb` that draws as it is, made by `generator`.
+    pub fn write(&self, generator: &str) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.materials.push(json!({
+            "name": self.name,
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": tidy(self.roughness),
+            },
+        }));
+        let position = w.floats(&self.positions, true);
+        let normal = w.floats(&self.normals, false);
+        let color = w.floats(&self.colors, false);
+        let indices = w.whole(self.triangles.as_flattened());
+        w.meshes.push(json!({"name": self.name, "primitives": [{
+            "attributes": {"POSITION": position, "NORMAL": normal, "COLOR_0": color},
+            "indices": indices,
+            "material": 0,
+        }]}));
+        w.nodes.push(json!({"name": self.name, "mesh": 0}));
+        finish(w, generator, vec![0], json!({}))
+    }
+}
+
+fn finish(mut w: Writer, generator: &str, roots: Vec<usize>, extras: Value) -> Vec<u8> {
     w.bin.resize(w.bin.len().next_multiple_of(4), 0);
     let mut doc = json!({
-        "asset": {"version": "2.0", "generator": "Blockloom corridor"},
+        "asset": {"version": "2.0", "generator": generator},
         "scene": 0,
-        "scenes": [{"nodes": roots, "extras": {"corridor": key}}],
+        "scenes": [{"nodes": roots, "extras": extras}],
         "nodes": w.nodes,
         "buffers": [{"byteLength": w.bin.len()}],
     });
@@ -455,5 +544,5 @@ pub fn write(
     out.extend((w.bin.len() as u32).to_le_bytes());
     out.extend(b"BIN\0");
     out.extend(w.bin);
-    Ok(out)
+    out
 }

@@ -2221,7 +2221,8 @@ fn copy_terrain(project: &Project, project_dir: &Path, game: &Path) -> Result<us
     for name in &names {
         let tiles =
             store::read_manifest(project_dir, name).map_or_else(|_| Vec::new(), |m| m.tiles);
-        let files = [format!("{name}.json"), format!("{name}.spots")]
+        let files = ["json", "spots", "glb"]
+            .map(|kind| format!("{name}.{kind}"))
             .into_iter()
             .chain(tiles.iter().map(|tile| format!("{tile}.tile")));
         for file in files {

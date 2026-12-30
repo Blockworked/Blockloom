@@ -1,18 +1,23 @@
-//! What a graph's names mean in a scene without blocks: a material is one of
-//! the terrain's layers or water, an object is one of its scatter layers, and
-//! a prefab is a `.blockprefab`.
+//! What a graph's names mean in a scene without blocks. A material is one of
+//! the terrain's layers, a solid's surfaces or a map's tiles, or water. An
+//! object is one of the terrain's scatter layers or a prefab, and a prefab is
+//! a `.blockprefab`.
 
+use super::{Form, MAX_SURFACES, Surface, tiles};
+use crate::material::Tilemap;
 use crate::terrain::{MAX_LAYERS, ScatterLayer, ScatterShape, TerrainLayer, TerrainSpec};
 use blockloom_worldgen::Matter;
 use std::collections::BTreeSet;
 
-/// What water resolves to, past every layer.
+/// What water resolves to, past every layer of a Terrain.
 pub const WATER: Matter = MAX_LAYERS as Matter + 1;
 
-/// Every material name a terrain answers to.
+/// Every material name a generator's form answers to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Names {
-    layers: Vec<String>,
+    form: Form,
+    /// Each with what it resolves to, in the order they are listed.
+    named: Vec<(String, Matter)>,
 }
 
 pub(super) fn same(a: &str, b: &str) -> bool {
@@ -29,44 +34,83 @@ pub(super) fn same(a: &str, b: &str) -> bool {
 
 impl Names {
     pub fn of(spec: &TerrainSpec) -> Self {
-        let named = spec.layers.iter().take(MAX_LAYERS);
+        let layers = spec.layers.iter().take(MAX_LAYERS);
         Self {
-            layers: named.map(|l| l.name.clone()).collect(),
+            form: Form::Terrain,
+            named: layers.map(|l| l.name.clone()).zip(1..).collect(),
         }
     }
 
-    pub fn resolve(&self, name: &str) -> Result<Matter, String> {
-        if let Some(k) = self.layers.iter().position(|l| same(l, name)) {
-            return Ok(k as Matter + 1);
+    /// The names of a solid's surfaces.
+    pub fn of_surfaces(surfaces: &[Surface]) -> Self {
+        let ids = (1..).filter(|id| *id != WATER);
+        Self {
+            form: Form::Solid,
+            named: surfaces.iter().map(|s| s.name.clone()).zip(ids).collect(),
         }
-        if same(name, "water") {
+    }
+
+    /// The names of a map's tile sets.
+    pub fn of_tiles(map: &Tilemap, form: Form) -> Self {
+        let sets = map.autotiles.iter().take(tiles::MAX_SETS);
+        Self {
+            form,
+            named: sets.map(|s| s.name.clone()).zip(1..).collect(),
+        }
+    }
+
+    fn on_tiles(&self) -> bool {
+        matches!(self.form, Form::Side | Form::Above)
+    }
+
+    pub fn resolve(&self, name: &str) -> Result<Matter, String> {
+        if let Some((_, id)) = self.named.iter().find(|(l, _)| same(l, name)) {
+            return Ok(*id);
+        }
+        if self.on_tiles() {
+            if let Some(tile) = tiles::numbered(name) {
+                return Ok(tile);
+            }
+        } else if same(name, "water") {
             return Ok(WATER);
         }
-        Err(format!(
-            "the terrain has no layer called {name}: add one, or name one of {}",
-            self.layers.join(", ")
-        ))
+        let known: Vec<&str> = self.named.iter().map(|(name, _)| name.as_str()).collect();
+        let known = known.join(", ");
+        Err(match self.form {
+            Form::Terrain => {
+                format!("the terrain has no layer called {name}: add one, or name one of {known}")
+            }
+            Form::Solid => format!(
+                "the World generator has no surface called {name}: add one, or name one of {known}"
+            ),
+            Form::Side | Form::Above if known.is_empty() => format!(
+                "the Tilemap has no tile set called {name}: add one, or give a tile's number"
+            ),
+            Form::Side | Form::Above => format!(
+                "the Tilemap has no tile set called {name}: add one, give a tile's number, or name one of {known}"
+            ),
+        })
     }
 
     /// The name a material goes by.
     pub fn name(&self, id: Matter) -> &str {
         match id {
             0 => "air",
-            WATER => "water",
-            id => self
-                .layers
-                .get(usize::from(id) - 1)
-                .map_or("nothing", String::as_str),
+            WATER if !self.on_tiles() => "water",
+            id => self.named.iter().find(|(_, known)| *known == id).map_or(
+                if self.on_tiles() { "tile" } else { "nothing" },
+                |(name, _)| name.as_str(),
+            ),
         }
     }
 
-    /// How many layers there are.
+    /// How many there are, water aside.
     pub fn len(&self) -> usize {
-        self.layers.len()
+        self.named.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty()
+        self.named.is_empty()
     }
 }
 
@@ -100,13 +144,37 @@ fn colour(name: &str) -> (&'static str, f32) {
 /// as they fit, so a graph can be grown on a fresh Terrain. Answers what it
 /// added.
 pub fn adopt(spec: &mut TerrainSpec, text: &str) -> Vec<String> {
-    let Ok(source) = blockloom_worldgen::source::read(text) else {
-        return Vec::new();
-    };
-    let mut materials = Vec::new();
-    let mut objects = Vec::new();
-    named(&source.value, "", &mut materials, &mut objects);
+    let (materials, mut objects) = read(text);
+    // One that names a prefab is that prefab, not a plant.
+    objects.retain(|name| !crate::prefab::is_prefab(name));
     admit(spec, materials, objects)
+}
+
+/// Adds the surfaces `text` names and a solid lacks, each with a first look.
+/// Answers what it added.
+pub(super) fn adopt_surfaces(surfaces: &mut Vec<Surface>, text: &str) -> Vec<String> {
+    let mut added = Vec::new();
+    for name in read(text).0 {
+        let there = surfaces.iter().any(|s| same(&s.name, &name));
+        if there || same(&name, "water") || surfaces.len() >= MAX_SURFACES {
+            continue;
+        }
+        surfaces.push(Surface {
+            name: title(&name),
+            color: colour(&name).0.into(),
+        });
+        added.push(title(&name));
+    }
+    added
+}
+
+/// Every material and object a graph names.
+fn read(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut materials, mut objects) = (Vec::new(), Vec::new());
+    if let Ok(source) = blockloom_worldgen::source::read(text) {
+        named(&source.value, "", &mut materials, &mut objects);
+    }
+    (materials, objects)
 }
 
 /// [`adopt`] from the names themselves.

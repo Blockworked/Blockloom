@@ -392,6 +392,7 @@ before it.
 | Type | Fields |
 | --- | --- |
 | `grid`, `triangular` | `spacing` (1 to 4096), `jitter` (0 to 1 of the spacing), `seed`: points at height 0 |
+| `row` | the same, along the X axis alone: for a world seen from the side |
 | `list` | `points` as `[x, z]` or `[x, y, z]` |
 | `jitter` | `positions`, `magnitude` as a number or `[x, y, z]`, `seed`: moves each point at random |
 | `offset` | `positions`, `offset` as `[x, y, z]` |

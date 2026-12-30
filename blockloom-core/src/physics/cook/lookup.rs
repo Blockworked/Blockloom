@@ -169,6 +169,27 @@ impl FolderCollision {
         Ok(cooked)
     }
 
+    /// Cooks a mesh the running game made for itself, which no build could
+    /// have cooked for it.
+    fn made(
+        &self,
+        mesh: &str,
+        kind: MeshKind,
+        settings: &CookSettings,
+    ) -> Option<Result<Arc<Cooked>, String>> {
+        let bytes = crate::vfs::held(&self.dir.join(mesh))?;
+        let raw = load_mesh(mesh, &bytes, &|_| None);
+        let cooked = raw.and_then(|raw| {
+            raw.cook(
+                kind,
+                settings,
+                settings.decomposition_of(mesh),
+                &self.control,
+            )
+        });
+        Some(cooked.map(Arc::new).map_err(|e| format!("{mesh}: {e}")))
+    }
+
     fn note(&self, id: &str, key: &str, mesh: &str, kind: MeshKind) {
         self.served
             .lock()
@@ -223,7 +244,10 @@ impl CollisionLookup for FolderCollision {
                 if let Some(hit) = self.memory.lock().unwrap().get(&id) {
                     return Ok(hit.clone());
                 }
-                let cooked = self.shipped(&id, mesh)?;
+                let cooked = match self.made(mesh, kind, settings) {
+                    Some(made) => made?,
+                    None => self.shipped(&id, mesh)?,
+                };
                 self.memory.lock().unwrap().insert(id, cooked.clone());
                 Ok(cooked)
             }

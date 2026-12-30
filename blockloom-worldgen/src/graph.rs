@@ -36,6 +36,7 @@ pub mod routes;
 pub mod runs;
 mod structures;
 pub mod survey;
+pub mod volume;
 use bounds::Proof;
 use caves::{Carve, Caves, Piece};
 use positions::{Cell, Cells, Q};

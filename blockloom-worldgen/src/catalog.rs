@@ -304,6 +304,7 @@ pub const NODES: &[Node] = &[
     node(D, "import", &[], &[p("name", Kind::Export, None)]),
     node(Q, "grid", &[], LATTICE),
     node(Q, "triangular", &[], LATTICE),
+    node(Q, "row", &[], LATTICE),
     node(Q, "list", &[], &[p("points", Kind::Places, None)]),
     node(
         Q,

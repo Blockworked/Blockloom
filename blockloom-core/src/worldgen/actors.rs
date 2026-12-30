@@ -7,9 +7,10 @@
 //! is yours from then on.
 
 use super::ground::Line;
-use super::{Made, Place, Space, Worldgen};
+use super::{Form, Made, Place, Report, Space, Worldgen};
 use crate::components::ActorComponent;
 use crate::corridor::{Corridor, Preset, ground as bedding, shelf, source_key};
+use crate::material::Tilemap;
 use crate::physics::cook::{content_key, load::load_mesh};
 use crate::physics::ids::{ColliderId, ComponentId, ConstraintId};
 use crate::physics::spec::{ColliderShape, ColliderSpec};
@@ -103,13 +104,45 @@ fn extent(dir: Option<&Path>, visual: &Visual) -> Option<Bounds> {
     }
 }
 
+/// How a scene's own space lies along a graph's steps.
+#[derive(Clone, Copy)]
+struct Along {
+    /// Lengths of a step across, up and along.
+    step: [f32; 3],
+    /// Seen from above on a flat map, where the graph's Z runs down it.
+    above: bool,
+}
+
 /// The prefabs a graph names, as the room each takes.
 pub(super) fn prefabs(dir: Option<&Path>, text: &str, metres: f32) -> Result<Prefabs, String> {
     rooms(dir, &paths(text), metres)
 }
 
+/// The prefabs a graph names, as the tiles each takes.
+pub(super) fn prefabs_on(
+    dir: Option<&Path>,
+    text: &str,
+    spec: &Worldgen,
+    map: &Tilemap,
+) -> Result<Prefabs, String> {
+    let [across, up] = map.tile_size;
+    let along = Along {
+        step: [across, up, 1.0],
+        above: spec.form == Form::Above,
+    };
+    rooms_along(dir, &paths(text), along)
+}
+
 /// Prefabs as the room each takes, in steps of `metres`.
 pub fn rooms(dir: Option<&Path>, paths: &[String], metres: f32) -> Result<Prefabs, String> {
+    let along = Along {
+        step: [metres; 3],
+        above: false,
+    };
+    rooms_along(dir, paths, along)
+}
+
+fn rooms_along(dir: Option<&Path>, paths: &[String], along: Along) -> Result<Prefabs, String> {
     let mut out = Prefabs::new();
     for path in paths {
         let dir = dir.ok_or("Save the project first: a prefab is a file in it")?;
@@ -121,13 +154,17 @@ pub fn rooms(dir: Option<&Path>, paths: &[String], metres: f32) -> Result<Prefab
         let members = prefab::read_members(dir, path)?;
         let [lo, hi] = footprint(Some(dir), &members)
             .ok_or_else(|| format!("{path} has nothing to see, so nowhere to stand"))?;
-        // Whole graph steps around its anchor, each a step wide.
-        let near = |v: f32| (v / metres + 0.499).round() as i32;
+        let step = glam::Vec3::from(along.step);
+        let (mut lo, mut hi) = (lo / step, hi / step);
+        if along.above {
+            (lo, hi) = (glam::vec3(lo.x, 0.0, -hi.y), glam::vec3(hi.x, 0.0, -lo.y));
+        }
         let bytes = serde_json::to_vec(&members.iter().map(|m| &m.actor).collect::<Vec<_>>())
             .map_err(|e| e.to_string())?;
+        // Whole graph steps around its anchor, each a step wide.
         let solid = Prefab::solid(
-            [near(lo.x).min(0), near(lo.y).min(0), near(lo.z).min(0)],
-            [hi.x, hi.y, hi.z].map(|v| ((v / metres - 0.499).round() as i32).max(0)),
+            lo.to_array().map(|v| ((v + 0.499).round() as i32).min(0)),
+            hi.to_array().map(|v| ((v - 0.499).round() as i32).max(0)),
             &bytes,
         );
         let solid = solid.map_err(|e| format!("{path}: {e}"))?;
@@ -184,6 +221,21 @@ struct Wanted {
     actors: Vec<Actor>,
 }
 
+/// The most prefabs a graph's objects stand in one world.
+const MAX_THINGS: usize = 2000;
+
+/// One object where it stands.
+pub(super) struct Standing {
+    /// What tells it from the others of its name: the same whenever the same
+    /// seed grows.
+    pub key: Vec<f64>,
+    /// Metres from the actor.
+    pub at: [f64; 3],
+    /// Of a whole turn.
+    pub turn: f32,
+    pub scale: f32,
+}
+
 /// Collects what a growth makes, then settles it with what is there.
 pub(super) struct Maker<'a> {
     place: &'a Place<'a>,
@@ -194,6 +246,8 @@ pub(super) struct Maker<'a> {
     index: Option<ResourceIndex>,
     members: BTreeMap<String, Vec<Member>>,
     want: Vec<Wanted>,
+    /// Objects stood so far.
+    stood: usize,
     files: Vec<(String, Vec<u8>)>,
 }
 
@@ -242,6 +296,7 @@ impl<'a> Maker<'a> {
             index: None,
             members: BTreeMap::new(),
             want: Vec::new(),
+            stood: 0,
             files: Vec::new(),
         }
     }
@@ -255,47 +310,190 @@ impl<'a> Maker<'a> {
         ])
     }
 
+    /// Reads a prefab's actors, once.
+    fn read(&mut self, path: &str) -> Result<(), String> {
+        let dir = self.place.dir.ok_or("Save the project first")?;
+        if !self.members.contains_key(path) {
+            let read = prefab::read_members(dir, path)?;
+            self.members.insert(path.to_string(), read);
+        }
+        self.index.get_or_insert_with(|| ResourceIndex::load(dir));
+        Ok(())
+    }
+
+    /// The prefab an object's name means: its path, or the one called that.
+    fn called(&mut self, name: &str) -> Option<String> {
+        let dir = self.place.dir?;
+        if prefab::is_prefab(name) {
+            return Some(name.to_string());
+        }
+        let index = self.index.get_or_insert_with(|| ResourceIndex::load(dir));
+        let stem = |path: &str| {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            file.rsplit_once('.').map(|(stem, _)| stem.to_string())
+        };
+        let found = index.resources.keys().find(|path| {
+            prefab::is_prefab(path) && stem(path).is_some_and(|s| super::names::same(&s, name))
+        });
+        found.cloned().or_else(|| {
+            let guess = format!("assets/{name}.{}", prefab::EXTENSION);
+            let there = crate::assets::resolve(dir, &guess);
+            there
+                .is_some_and(|p| crate::vfs::is_file(&p))
+                .then_some(guess)
+        })
+    }
+
+    /// A copy of a prefab that hangs off the generator, `at` metres from it.
+    fn stand(
+        &self,
+        path: &str,
+        key: &str,
+        at: [f64; 3],
+        turn: glam::Quat,
+        scale: f32,
+    ) -> Vec<Actor> {
+        let index = self.index.as_ref().expect("read before it is stood");
+        let known = index.resources.get(path);
+        let source = ResourceRef {
+            id: known.map_or_else(String::new, |r| r.id.clone()),
+            path: path.to_string(),
+        };
+        let mut part = 0;
+        let mut actors = prefab::instantiate(&self.members[path], &source, || {
+            part += 1;
+            self.id(key, part)
+        });
+        settle_at(&mut actors, &self.space, at, turn, scale);
+        // Its link comes last, where an instance's is kept.
+        let link = actors[0].components.get("Prefab").cloned();
+        actors[0].components.remove("Prefab");
+        actors[0].components.set_parent(&self.owner.id);
+        link.map(|link| actors[0].components.insert(link));
+        actors
+    }
+
+    /// Stands every object of one name as the prefab it means, and answers
+    /// how many, or none where there is no such prefab.
+    pub fn things(
+        &mut self,
+        name: &str,
+        all: impl Iterator<Item = Standing>,
+        report: &mut Report,
+    ) -> Result<Option<usize>, String> {
+        let Some(path) = self.called(name) else {
+            if all.count() > 0 {
+                report.notes.push(format!(
+                    "Nothing is called {name}: save a prefab by that name for it."
+                ));
+            }
+            return Ok(None);
+        };
+        self.read(&path)?;
+        let (mut stood, mut left) = (0, 0);
+        for one in all {
+            if self.stood >= MAX_THINGS {
+                left += 1;
+                continue;
+            }
+            let spot: Vec<String> = one.key.iter().map(|v| format!("{v:.1}")).collect();
+            let key = format!("thing/{path}/{}", spot.join("/"));
+            let turn = glam::Quat::from_rotation_y(one.turn * std::f32::consts::TAU);
+            let at = [one.at[0], one.at[1], one.at[2] + self.over(&path)];
+            let actors = self.stand(&path, &key, at, turn, one.scale);
+            self.want.push(Wanted { key, actors });
+            self.stood += 1;
+            stood += 1;
+        }
+        if left > 0 {
+            report.notes.push(format!(
+                "{left} {name} are left out: a world stands {MAX_THINGS} prefabs at most."
+            ));
+        }
+        Ok(Some(stood))
+    }
+
+    /// A stretch of solid ground: what it looks like and collides as, by its
+    /// file, with its corner `at` metres from the generator.
+    pub fn ground(&mut self, key: String, name: &str, file: (String, Vec<u8>), at: [f64; 3]) {
+        let mut actor = Actor::blank(name, crate::scene::Mode::ThreeD);
+        actor.id = self.id(&key, 0);
+        bare(&mut actor);
+        actor
+            .components
+            .set_placement(self.space.place(at, glam::Quat::IDENTITY, 1.0));
+        actor.components.set_visual(Visual::Model {
+            path: file.0.clone(),
+            tint: "#808080".into(),
+            scale: [1.0; 3],
+            animation: String::new(),
+        });
+        let mut collider = ColliderSpec::new(ColliderShape::TriangleMesh {
+            mesh: file.0.clone(),
+        });
+        // A model is drawn turned to face the way its actor does.
+        collider.rotation = [0.0, 180.0, 0.0];
+        actor
+            .components
+            .insert(ActorComponent::Collider { collider });
+        actor.components.set_parent(&self.owner.id);
+        self.files.push(file);
+        self.want.push(Wanted {
+            key,
+            actors: vec![actor],
+        });
+    }
+
     /// Stands a structure's prefabs with their anchor `up` metres over the
     /// generator.
     pub fn building(&mut self, key: &str, site: &Site, anchor: i64, up: f64) -> Result<(), String> {
-        let dir = self.place.dir.ok_or("Save the project first")?;
         let spec = self
             .owner
             .components
             .worldgen()
             .expect("only a generator grows");
         for (n, piece) in site.built.iter().enumerate() {
-            if !self.members.contains_key(&piece.file) {
-                let read = prefab::read_members(dir, &piece.file)?;
-                self.members.insert(piece.file.clone(), read);
-            }
-            let index = self.index.get_or_insert_with(|| ResourceIndex::load(dir));
-            let known = index.resources.get(&piece.file);
-            let source = ResourceRef {
-                id: known.map_or_else(String::new, |r| r.id.clone()),
-                path: piece.file.clone(),
-            };
+            self.read(&piece.file)?;
             let key = match n {
                 0 => format!("building/{key}"),
                 n => format!("building/{key}/{n}"),
             };
-            let mut part = 0;
-            let members = &self.members[&piece.file];
-            let mut actors = prefab::instantiate(members, &source, || {
-                part += 1;
-                self.id(&key, part)
-            });
             let [x, z] = spec.spot_of([piece.at[0] as f64, piece.at[2] as f64]);
             let y = up + (piece.at[1] - anchor) as f64 * f64::from(self.metres);
             let yaw = f32::from(piece.turns) * std::f32::consts::FRAC_PI_2;
-            settle_at(&mut actors, &self.space, [x, y, z], yaw);
-            // Its link comes last, where an instance's is kept.
-            let link = actors[0].components.get("Prefab").cloned();
-            actors[0].components.remove("Prefab");
-            actors[0].components.set_parent(&self.owner.id);
-            link.map(|link| actors[0].components.insert(link));
+            let turn = glam::Quat::from_rotation_y(yaw);
+            let actors = self.stand(&piece.file, &key, [x, y, z], turn, 1.0);
             self.want.push(Wanted { key, actors });
         }
+        Ok(())
+    }
+
+    /// How far in front of the generator a prefab is drawn: on a flat map its
+    /// own place in the order, or right over the tiles.
+    fn over(&self, path: &str) -> f64 {
+        let spec = self.owner.components.worldgen();
+        if !spec.is_some_and(|w| matches!(w.form, Form::Side | Form::Above)) {
+            return 0.0;
+        }
+        match self.members[path][0].actor.placement().position[2] {
+            0.0 => 1.0,
+            own => own.into(),
+        }
+    }
+
+    /// Stands a structure's prefab on a flat map.
+    pub fn flat(
+        &mut self,
+        path: &str,
+        key: String,
+        [x, y]: [f64; 2],
+        turns: u8,
+    ) -> Result<(), String> {
+        self.read(path)?;
+        let turn = f32::from(turns) * std::f32::consts::FRAC_PI_2;
+        let turn = glam::Quat::from_rotation_z(turn);
+        let actors = self.stand(path, &key, [x, y, self.over(path)], turn, 1.0);
+        self.want.push(Wanted { key, actors });
         Ok(())
     }
 
@@ -322,7 +520,9 @@ impl<'a> Maker<'a> {
         let mut actor = Actor::blank(if sea { "Sea" } else { "Lake" }, crate::scene::Mode::ThreeD);
         actor.id = self.id(&key, 0);
         bare(&mut actor);
-        let at = self.space.place([middle[0], level, middle[1]], 0.0, 1.0);
+        let at = self
+            .space
+            .place([middle[0], level, middle[1]], glam::Quat::IDENTITY, 1.0);
         actor.components.set_placement(at);
         actor.components.insert(ActorComponent::Water { water });
         actor.components.set_parent(&self.owner.id);
@@ -356,7 +556,9 @@ impl<'a> Maker<'a> {
         let mut actor = Actor::blank(&line.name, crate::scene::Mode::ThreeD);
         actor.id = self.id(&line.key, 0);
         bare(&mut actor);
-        let at = self.space.place(start.map(f64::from), 0.0, 1.0);
+        let at = self
+            .space
+            .place(start.map(f64::from), glam::Quat::IDENTITY, 1.0);
         actor.components.set_placement(at);
         actor.components.insert(ActorComponent::Corridor {
             corridor: Box::new(Corridor {
@@ -433,12 +635,12 @@ fn bare(actor: &mut Actor) {
 }
 
 /// Moves a prefab's actors so its root stands at a spot, the others with it.
-fn settle_at(actors: &mut [Actor], space: &Space, at: [f64; 3], yaw: f32) {
+fn settle_at(actors: &mut [Actor], space: &Space, at: [f64; 3], turn: glam::Quat, scale: f32) {
     let was = Space::of(&actors[0].placement());
     let own = actors[0].placement();
     let to = {
         // The root keeps the turn and size it was saved with.
-        let spun = space.place(at, yaw, own.scale);
+        let spun = space.place(at, turn, own.scale * scale);
         let turn = Space::of(&spun).turn * was.turn;
         let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
         Placement {

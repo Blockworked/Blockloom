@@ -6,13 +6,14 @@
 
 use crate::engine::Engine;
 use crate::materials::GraphMaterial3d;
+use bevy::asset::AssetPath;
 use bevy::gltf::{Gltf, GltfAssetLabel};
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady};
 use blockloom_core::scene::Visual;
 use blockloom_protocol::RuntimeMessage;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// The child entity a model's scene spawns under, and what it came from.
@@ -155,7 +156,7 @@ pub struct ModelChild(pub Entity);
 /// edit reuses the file instead of reading it again with a box in between.
 /// A file whose modified time moved is reloaded.
 #[derive(Resource, Default)]
-pub struct ModelCache(HashMap<PathBuf, (SystemTime, Handle<Gltf>, Handle<WorldAsset>)>);
+pub struct ModelCache(HashMap<AssetPath<'static>, (SystemTime, Handle<Gltf>, Handle<WorldAsset>)>);
 
 /// Whether the runtime can draw `path` as a scene. OBJ and FBX have no Bevy
 /// loader, so they keep the box.
@@ -215,7 +216,7 @@ pub fn attach(
         tracing::warn!("{source}: only glTF and GLB models draw in the game; it shows as its box");
         return false;
     }
-    let file = crate::world::asset_path(dir, source);
+    let file = crate::worldgen::asset_path(crate::world::asset_path(dir, source));
     let gltf: Handle<Gltf> = assets.load(file.clone());
     let scene: Handle<WorldAsset> = assets.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
     let loaded = assets.is_loaded_with_dependencies(&scene);
@@ -255,12 +256,12 @@ pub fn detach(commands: &mut Commands, entity: Entity, children: &Query<&ModelCh
 
 fn keep_loaded(
     commands: &mut Commands,
-    file: PathBuf,
+    file: AssetPath<'static>,
     gltf: Handle<Gltf>,
     scene: Handle<WorldAsset>,
 ) {
     commands.queue(move |world: &mut World| {
-        let modified = std::fs::metadata(&file)
+        let modified = std::fs::metadata(file.path())
             .and_then(|meta| meta.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let Some(server) = world.get_resource::<AssetServer>().cloned() else {

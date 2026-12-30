@@ -4,10 +4,15 @@
 //! land is taken from it, and it can be walked, by the search characters
 //! find their way with.
 //!
+//! A solid is seen from above: its highest ground, with one more look at the
+//! meshes themselves in [`Skin`] for what lies under that.
+//!
 //! Everything here is in metres from the generator's own actor.
 
-use super::Space;
 use super::actors::footprint;
+use super::skin::Skin;
+use super::solid::Room as Box3;
+use super::{Form, Space};
 use crate::corridor::kernel::{Ends, Footprint, FootprintRule, Inputs, Track, compile};
 use crate::corridor::measure::stood;
 use crate::nav::ground::{Body, Face, Ground as Floors, Survey};
@@ -19,11 +24,13 @@ use crate::terrain::scatter::{Ground, placed_instances, scatter_instances};
 use crate::terrain::store::{self, Grid};
 use crate::terrain::{Heightfield, Shape, bake_weights};
 use crate::water::WaterKind;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// The most of one scatter layer that is looked at.
 const MOST: usize = 200_000;
+/// Samples along a side a solid is seen by.
+const SOLID: u32 = 257;
 /// Water this deep can't be waded.
 const WADE: f32 = 0.7;
 
@@ -45,6 +52,8 @@ pub struct Thing {
 pub struct Built {
     pub actor: String,
     pub prefab: String,
+    /// One of the graph's objects, not a structure.
+    pub object: bool,
     /// Where its root stands.
     pub at: [f32; 3],
     /// Radians it is turned about up, past how it was saved.
@@ -128,6 +137,26 @@ impl Seen {
             .iter()
             .find(|a| a.id == owner)
             .ok_or("That actor isn't in this scene")?;
+        let solid = owner.components.worldgen();
+        if let Some(spec) = solid.filter(|w| w.form == Form::Solid) {
+            let shape = Shape {
+                side: SOLID,
+                ..Box3::of(spec).shape(spec)
+            };
+            let skin = Skin::read(dirs, actors, owner)?;
+            let samples = (0..SOLID * SOLID).map(|k| {
+                let [x, z] = shape.local((k % SOLID) as f32, (k / SOLID) as f32);
+                // The very edge is cut straight up: a look just inside it.
+                let [x, z] = [x, z].map(|v| v * 0.9995 + 0.0013);
+                skin.top(x, z).map_or(0.0, |top| top.height / shape.height)
+            });
+            let ground = Heightfield {
+                side: SOLID,
+                samples: samples.collect(),
+            };
+            let covers = vec![[255, 0, 0, 0]; ground.samples.len()];
+            return Ok(Self::with(dirs, actors, owner, (shape, ground, covers)));
+        }
         let spec = super::ground::terrain(owner)?;
         let shape = spec.shape();
         let ground = match spec.heights.is_empty() {
@@ -147,6 +176,26 @@ impl Seen {
         let paint = grid(&spec.splat).and_then(|g| g.to_weights());
         let covers = bake_weights(&ground, &shape, &spec.layers, paint.as_deref());
 
+        let mut seen = Self::with(dirs, actors, owner, (shape, ground, covers));
+        seen.grown(dirs, spec);
+        Ok(seen)
+    }
+
+    /// A land with everything that stands on it.
+    fn with(
+        dirs: &[&Path],
+        actors: &[Actor],
+        owner: &Actor,
+        (shape, ground, covers): (Shape, Heightfield, Vec<[u8; 4]>),
+    ) -> Self {
+        // Objects of the graph that are prefabs are told from its buildings.
+        let grown = owner.components.worldgen().and_then(|w| w.grown.as_deref());
+        let objects: HashSet<&str> = grown
+            .into_iter()
+            .flat_map(|g| &g.made)
+            .filter(|m| m.key.starts_with("thing/"))
+            .flat_map(|m| m.actors.first().map(String::as_str))
+            .collect();
         let space = Space::of(&owner.placement());
         let mut seen = Self {
             water: vec![None; covers.len()],
@@ -186,13 +235,15 @@ impl Seen {
                 if let Some(room) = room
                     && shape.contains(at.position[0], at.position[2])
                 {
-                    seen.built.push(room.stand(&actor.id, path, &at));
+                    seen.built.push(Built {
+                        object: objects.contains(actor.id.as_str()),
+                        ..room.stand(&actor.id, path, &at)
+                    });
                 }
             }
         }
         seen.streams();
-        seen.grown(dirs, spec);
-        Ok(seen)
+        seen
     }
 
     /// Water of a body standing here.
@@ -379,6 +430,7 @@ impl Room {
         Built {
             actor: actor.into(),
             prefab: path.into(),
+            object: false,
             at: at.position,
             turn: (-ahead.z).atan2(ahead.x),
             lo: self.lo.to_array(),

@@ -24,6 +24,12 @@ pub(super) enum Q {
         seed: u32,
         triangular: bool,
     },
+    /// Along the X axis alone, for a world seen from the side.
+    Row {
+        spacing: i32,
+        jitter: f64,
+        seed: u32,
+    },
     List(Vec<[i32; 3]>),
     /// Moves each point by up to this much on each axis.
     Jitter(usize, [f64; 3], u32),
@@ -156,6 +162,23 @@ impl Graph {
                 .into_iter()
                 .map(|[x, z]| [x, 0, z])
                 .collect(),
+            Q::Row {
+                spacing,
+                jitter,
+                seed,
+            } => {
+                if !(lo[1]..=hi[1]).contains(&0) {
+                    return Vec::new();
+                }
+                let s = *spacing;
+                (lo[0].div_euclid(s) - 1..=hi[0].div_euclid(s) + 1)
+                    .map(|i| {
+                        let roll = unit(hash(seed ^ a.salt, i, 0, 7)) - 0.5;
+                        [i * s + (roll * jitter * f64::from(s)).round() as i32, 0, 0]
+                    })
+                    .filter(inside)
+                    .collect()
+            }
             Q::List(points) => points.iter().copied().filter(inside).collect(),
             Q::Jitter(of, by, seed) => {
                 let (lo, hi) = grown([by[0], by[2]]);
@@ -236,7 +259,7 @@ impl Graph {
     /// The lowest and highest a tree's points can sit.
     pub(super) fn positions_y(&self, q: usize) -> (i64, i64) {
         match &self.q[q] {
-            Q::Grid { .. } => (0, 0),
+            Q::Grid { .. } | Q::Row { .. } => (0, 0),
             Q::List(points) => {
                 let ys = || points.iter().map(|p| i64::from(p[1]));
                 (ys().min().unwrap_or(0), ys().max().unwrap_or(0))
@@ -403,6 +426,17 @@ impl Builder<'_> {
                     jitter: num(v, "jitter", 0.0)?.clamp(0.0, 1.0),
                     seed: self.seed_of(v),
                     triangular: kind == "triangular",
+                }
+            }
+            "row" => {
+                let spacing = num(v, "spacing", 16.0)?;
+                if !(1.0..=4096.0).contains(&spacing) {
+                    return Err("positions are 1 to 4096 cells apart".into());
+                }
+                Q::Row {
+                    spacing: spacing as i32,
+                    jitter: num(v, "jitter", 0.0)?.clamp(0.0, 1.0),
+                    seed: self.seed_of(v),
                 }
             }
             "list" => Q::List(points(v)?),

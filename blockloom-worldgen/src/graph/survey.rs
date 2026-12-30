@@ -5,13 +5,16 @@
 //! to be generated to find out.
 
 use super::bounds::Proof;
-use super::cubic::{Floor, classify};
+use super::cubic::{Canvas, Floor, classify};
 use super::{Cache, Graph, Near, Plan, name_seed};
 use crate::Matter;
 use std::collections::BTreeMap;
 
 /// Stretches of a column this short are read cell by cell.
 const PROVEN: i32 = 10;
+
+/// The most cells a slice holds.
+const MAX_SLICE: i64 = 4_000_000;
 
 /// The ground of one column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +302,68 @@ impl Graph {
         out
     }
 
+    /// Every object in the box `lo..=hi`, on any floor there: the top of the
+    /// land, a ledge under it or a cave's. Answers the cell each stands in.
+    pub fn stood(
+        &self,
+        seed: u32,
+        lo: [i32; 3],
+        hi: [i32; 3],
+    ) -> Result<Vec<([i32; 3], Thing)>, String> {
+        if self.objects().is_empty() {
+            return Ok(Vec::new());
+        }
+        let reach = self.page_bounds()?.reach;
+        let props_seed = name_seed(seed, "props");
+        let mut strips = BTreeMap::new();
+        let mut out = Vec::new();
+        for (rolls, rule) in self.prop_rules(seed) {
+            for [x, z] in rule.anchors(self, rolls.seed, [lo[0], lo[2]], [hi[0], hi[2]]) {
+                let strip = strips
+                    .entry([x, z])
+                    .or_insert_with(|| self.strip(x, z, lo[1] - 1, hi[1] + 1, reach, &mut 0));
+                for y in (lo[1]..=hi[1]).rev() {
+                    let floor = strip.owner(y - 1).filter(|_| strip.owner(y).is_none());
+                    let Some(owner) = floor else { continue };
+                    let floor = Floor {
+                        cell: [x, y - 1, z],
+                        block: strip.block(y - 1),
+                        owner,
+                    };
+                    let roll = self.accepts(rule, props_seed, rolls.salt, floor, strip.plan());
+                    if let Some(thing) = roll.and_then(|h| self.thing(rule.prop, h)) {
+                        out.push(([x, y, z], thing));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The cells `lo..=hi` of the plane at `z`, props and structures in it,
+    /// row by row from the lowest: a world seen from the side.
+    pub fn slice(
+        &self,
+        seed: u32,
+        z: i32,
+        lo: [i32; 2],
+        hi: [i32; 2],
+    ) -> Result<Vec<Matter>, String> {
+        let size = [0, 1].map(|a| i64::from(hi[a]) - i64::from(lo[a]) + 1);
+        if size.iter().any(|s| *s < 1) || size[0] * size[1] > MAX_SLICE {
+            return Err(format!(
+                "a map of {} by {} tiles is too big: keep it under {} million",
+                size[0],
+                size[1],
+                MAX_SLICE / 1_000_000
+            ));
+        }
+        let n = [size[0] as i32, size[1] as i32, 1];
+        let mut canvas = Canvas::new([lo[0], lo[1], z], n, 1);
+        self.fill(seed, &mut canvas, self.page_bounds()?, &mut 0);
+        Ok(canvas.blocks)
+    }
+
     /// The object a prop comes to for roll `h`, if it is one.
     fn thing(&self, prop: usize, h: u32) -> Option<Thing> {
         match &self.p[prop] {
@@ -480,6 +545,64 @@ mod tests {
             })
             .count();
         assert_eq!(feet - 1, trees.iter().filter(|s| at(s.at) == 5).count());
+    }
+
+    #[test]
+    fn a_slice_is_a_plane_of_the_pages() {
+        let g = land(9);
+        for z in [-20, 0, 7] {
+            let slice = g.slice(9, z, [-40, 0], [39, 63]).unwrap();
+            assert_eq!(
+                slice,
+                g.sample_box(9, [-40, 0, z], [40, 64, z + 1]).unwrap()
+            );
+        }
+        assert!(
+            g.slice(9, 0, [0, 0], [9999, 9999])
+                .unwrap_err()
+                .contains("too big")
+        );
+    }
+
+    /// Objects along one row, on the land and in the tunnel under it.
+    #[test]
+    fn objects_stand_on_every_floor_of_a_row() {
+        let lamps = r#""props": [
+          {"id": "lamps", "positions": {"type": "row", "spacing": 4, "jitter": 1, "seed": "l"}, "chance": 1,
+           "prop": {"type": "object", "name": "Lamp"}},"#;
+        let text = LAND.replacen(r#""props": ["#, lamps, 1).replace(
+            "[[-30, 34, -20], [0, 30, 0], [28, 26, 24]]",
+            "[[-80, 18, 0], [80, 16, 0]]",
+        );
+        let g = parse(&text, 9, &blocks).unwrap();
+        let found = g.stood(9, [-90, 0, -40], [90, 63, 40]).unwrap();
+        assert!(
+            found
+                .iter()
+                .all(|(at, thing)| at[2] == 0 && thing.name == "Lamp")
+        );
+        let columns: std::collections::BTreeSet<i32> = found.iter().map(|(at, _)| at[0]).collect();
+        assert!(columns.len() > 8, "{columns:?}");
+        let under = found
+            .iter()
+            .filter(|(at, _)| at[1] <= g.ground(at[0], 0, [0, 63]).unwrap().top)
+            .count();
+        assert!(
+            under > 2 && under < found.len(),
+            "{under} of {}",
+            found.len()
+        );
+        // What a wider look finds in the same place is the same.
+        let near = g.stood(9, [-10, 0, 0], [10, 63, 0]).unwrap();
+        let within = |at: &[i32; 3]| (-10..=10).contains(&at[0]);
+        assert_eq!(
+            near,
+            found
+                .iter()
+                .filter(|(at, _)| within(at))
+                .cloned()
+                .collect::<Vec<_>>()
+        );
     }
 
     /// A rule with an id keeps its places when rules come and go around it,

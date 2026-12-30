@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 /// The store's folder inside a project.
 pub const DIR: &str = "terrain";
+/// What a mesh of solid ground is saved as.
+const MESH: &str = "glb";
 /// Samples per tile side.
 pub const TILE: u32 = 64;
 const INLINE_PREFIX: &str = "grid1:";
@@ -343,6 +345,19 @@ pub fn spots_path(name: &str) -> String {
     format!("{DIR}/{name}.spots")
 }
 
+/// The path of a mesh of solid ground kept by its content.
+pub fn mesh_path(name: &str) -> String {
+    format!("{DIR}/{name}.{MESH}")
+}
+
+/// The content name of a mesh of solid ground, from its path.
+pub fn mesh_name(path: &str) -> Option<&str> {
+    path.strip_prefix(DIR)?
+        .strip_prefix('/')?
+        .strip_suffix(MESH)?
+        .strip_suffix('.')
+}
+
 pub fn load_spots(project: &Path, name: &str) -> Result<Vec<Spot>, String> {
     let path = file(project, name, "spots")?;
     let bytes = crate::vfs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -432,6 +447,7 @@ pub fn prune(project: &Path, keep: &HashSet<String>) -> Result<usize, String> {
     let mut live: HashSet<String> = HashSet::new();
     for name in keep {
         live.insert(format!("{name}.spots"));
+        live.insert(format!("{name}.{MESH}"));
         if let Ok(manifest) = read_manifest(project, name) {
             live.insert(format!("{name}.json"));
             live.extend(manifest.tiles.iter().map(|tile| format!("{tile}.tile")));
@@ -443,6 +459,7 @@ pub fn prune(project: &Path, keep: &HashSet<String>) -> Result<usize, String> {
         let ours = file_name.ends_with(".tile")
             || file_name.ends_with(".json")
             || file_name.ends_with(".spots")
+            || file_name.ends_with(".glb")
             || file_name.ends_with(".part");
         if ours && !live.contains(&file_name) && std::fs::remove_file(entry.path()).is_ok() {
             removed += 1;
@@ -468,14 +485,20 @@ pub fn names(spec: &super::TerrainSpec) -> impl Iterator<Item = &str> {
     .filter(|name| !name.is_empty() && !name.starts_with(INLINE_PREFIX))
 }
 
-/// The store names every terrain in a project points at, across all scenes:
-/// what a game needs.
+/// The store names every terrain and mesh of solid ground in a project points
+/// at, across all scenes: what a game needs.
 pub fn project_names(project: &crate::project::Project) -> HashSet<String> {
     let actors = project.scenes.iter().flat_map(|scene| &scene.actors);
-    actors
-        .filter_map(|actor| actor.components.terrain())
-        .flat_map(|spec| names(spec).map(str::to_string).collect::<Vec<_>>())
-        .collect()
+    let mut out = HashSet::new();
+    for actor in actors {
+        if let Some(spec) = actor.components.terrain() {
+            out.extend(names(spec).map(str::to_string));
+        }
+        if let Some(crate::scene::Visual::Model { path, .. }) = actor.visual() {
+            out.extend(mesh_name(path).map(str::to_string));
+        }
+    }
+    out
 }
 
 /// [`project_names`], and the grids an editor tells your brush strokes by.

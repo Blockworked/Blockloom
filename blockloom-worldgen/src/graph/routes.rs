@@ -48,7 +48,10 @@ pub struct Footing {
 /// A route on one piece of land.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Way {
+    /// Points to run a curve through, with its heights.
     pub points: Vec<[f64; 3]>,
+    /// The ground it covers, corner by corner.
+    pub line: Vec<[f64; 2]>,
     pub length: f64,
     /// How much of its length crosses water.
     pub over_water: f64,
@@ -323,6 +326,7 @@ impl Route {
             .sum();
         Ok(Way {
             points,
+            line: line.to_vec(),
             length,
             over_water,
             moved,

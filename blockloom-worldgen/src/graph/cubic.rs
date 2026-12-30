@@ -201,7 +201,7 @@ impl Canvas {
 }
 
 /// One column's terrain over a window of cells.
-struct Strip {
+pub(super) struct Strip {
     from: i32,
     below: i32,
     /// Each domain's centre biome and biome weights.
@@ -211,12 +211,16 @@ struct Strip {
 }
 
 impl Strip {
+    pub(super) fn plan(&self) -> &super::Plan {
+        &self.plan
+    }
+
     /// The domain that owns the cell, if it is solid.
-    fn owner(&self, y: i32) -> Option<usize> {
+    pub(super) fn owner(&self, y: i32) -> Option<usize> {
         self.owner[(y - self.from + self.below) as usize]
     }
 
-    fn block(&self, y: i32) -> Matter {
+    pub(super) fn block(&self, y: i32) -> Matter {
         self.blocks[(y - self.from) as usize]
     }
 }
@@ -282,7 +286,7 @@ impl Graph {
         self.page_with(seed, page, self.page_bounds()?)
     }
 
-    fn page_bounds(&self) -> Result<Bounds, String> {
+    pub(super) fn page_bounds(&self) -> Result<Bounds, String> {
         let reach = self.reach();
         let far = reach.above().max(reach.below());
         if far > MAX_REACH {
@@ -385,7 +389,15 @@ impl Graph {
 
     /// Terrain for cells `from..to` of one column, with solidity one cell
     /// past each end at least.
-    fn strip(&self, x: i32, z: i32, from: i32, to: i32, reach: Reach, samples: &mut u64) -> Strip {
+    pub(super) fn strip(
+        &self,
+        x: i32,
+        z: i32,
+        from: i32,
+        to: i32,
+        reach: Reach,
+        samples: &mut u64,
+    ) -> Strip {
         let below = reach.below().max(1);
         let above = reach.above().max(1);
         let mut cache = Cache::new(self.d.len());

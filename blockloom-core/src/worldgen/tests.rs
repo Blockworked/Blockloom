@@ -26,6 +26,9 @@ const LAND: &str = r#"{"version": 2, "transition": 10,
      "pieces": [{"type": "prefab", "file": "assets/Hut.blockprefab"}]}],
   "routes": [{"id": "road", "kind": "Road", "through": [[-80, -60], [70, 80]], "steep": 0.2}]}"#;
 
+mod solid;
+mod tiles;
+
 struct Folder(std::path::PathBuf);
 
 impl Drop for Folder {

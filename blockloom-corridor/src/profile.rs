@@ -616,7 +616,7 @@ impl Profile {
 }
 
 /// `#RRGGBB` as shares of one, still in sRGB.
-pub(crate) fn color(text: &str) -> Option<[f64; 3]> {
+pub fn color(text: &str) -> Option<[f64; 3]> {
     let hex = text.strip_prefix('#')?;
     if hex.len() != 6 || !hex.is_ascii() {
         return None;

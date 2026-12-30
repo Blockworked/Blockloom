@@ -29,6 +29,7 @@ impl Graph {
         *remaining -= 1;
         match &self.q[q] {
             Q::Grid { spacing, .. } => lattice(side, *spacing),
+            Q::Row { spacing, .. } => side.div_ceil(*spacing as u64) + 3,
             Q::List(items) => items.len() as u64,
             Q::Field { of, .. } | Q::Occurrence { of, .. } | Q::Offset(of, _) => {
                 self.candidates_for(*of, side, remaining)

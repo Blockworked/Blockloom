@@ -21,6 +21,9 @@ mod ground;
 mod keep;
 mod names;
 pub mod seen;
+pub mod skin;
+mod solid;
+mod tiles;
 
 use crate::project::Actor;
 use crate::scene::Placement;
@@ -37,6 +40,10 @@ pub const EXTENSION: &str = "blockgen";
 /// The most areas one generator keeps.
 const MAX_KEPT: usize = 64;
 const MAX_WEAR: usize = 8;
+/// The most looks a solid's ground has.
+const MAX_SURFACES: usize = 64;
+/// Metres a side of a solid.
+const MAX_SIZE: f32 = 8192.0;
 
 /// What the land is made of in this scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
@@ -45,6 +52,34 @@ pub enum Form {
     /// rivers and roads.
     #[default]
     Terrain,
+    /// Real 3D ground in the box over the actor, as meshes: cliffs that
+    /// hang, caves to walk through, arches and floating islands.
+    #[schema(label = "3D mesh")]
+    Solid,
+    /// The actor's Tilemap, showing the land cut through at the actor: one
+    /// step of the graph a tile, its caves and floating ledges too.
+    #[schema(label = "Tiles, from the side")]
+    Side,
+    /// The actor's Tilemap, showing what covers the ground from above.
+    #[schema(label = "Tiles, from above")]
+    Above,
+}
+
+/// What some of a solid's ground is made of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct Surface {
+    pub name: String,
+    pub color: String,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            name: "Rock".into(),
+            color: "#77736C".into(),
+        }
+    }
 }
 
 /// Land that stays as it is whatever is grown around it.
@@ -92,6 +127,14 @@ pub struct Worldgen {
     /// The same seed always grows the same world.
     pub seed: i64,
     pub form: Form,
+    /// The box of land it fills, metres east, up and south, standing on the
+    /// actor.
+    #[schema(min = 1.0, show_if = "form=Solid")]
+    pub size: [f32; 3],
+    /// What the graph's materials look like.
+    #[schema(show_if = "form=Solid")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<Surface>,
     /// Grow from a seed of its own every time the game starts, over the
     /// world saved here.
     #[schema(label = "New world every run")]
@@ -103,7 +146,12 @@ pub struct Worldgen {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub seed_from: String,
     /// Metres one step of the graph covers.
-    #[schema(min = 0.05, max = 100.0, advanced)]
+    #[schema(
+        min = 0.05,
+        max = 100.0,
+        advanced,
+        show_if = "form in [Terrain, Solid]"
+    )]
     pub metres: f32,
     /// The graph's X and Z that lie at the actor.
     #[schema(advanced)]
@@ -112,10 +160,13 @@ pub struct Worldgen {
     #[schema(advanced)]
     pub floor: f32,
     /// Weather to wear the ground with before anything is built on it.
+    #[schema(show_if = "form in [Terrain, Solid]")]
     pub wear: Vec<Erosion>,
-    /// Lay brush strokes made since it last grew over the new ground.
-    #[schema(label = "Keep brush strokes")]
+    /// Lay what was sculpted and painted by hand since it last grew over the
+    /// new ground.
+    #[schema(label = "Keep brush strokes", show_if = "form!=Solid")]
     pub strokes: bool,
+    #[schema(show_if = "form!=Solid")]
     pub kept: Vec<Kept>,
     /// What it made last.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +180,8 @@ impl Default for Worldgen {
             graph: String::new(),
             seed: 1,
             form: Form::default(),
+            size: [128.0, 64.0, 128.0],
+            surfaces: Vec::new(),
             each_run: false,
             seed_from: String::new(),
             metres: 1.0,
@@ -156,8 +209,12 @@ pub struct Grown {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub splat: String,
     pub height: f32,
-    /// The metres of land it was, east and south.
+    /// How much land it was, in metres east and south or tiles across and
+    /// down.
     pub size: [f32; 2],
+    /// A map's tiles as they grew, in runs of one tile.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<(i32, u32)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<Made>,
 }
@@ -184,6 +241,8 @@ impl Worldgen {
         self.metres = finite(self.metres, 1.0).clamp(0.05, 100.0);
         self.centre = self.centre.map(|v| finite(v, 0.0).clamp(-8e6, 8e6));
         self.floor = finite(self.floor, 0.0).clamp(-8e6, 8e6);
+        self.size = self.size.map(|v| finite(v, 64.0).clamp(1.0, MAX_SIZE));
+        self.surfaces.truncate(MAX_SURFACES);
         self.wear.truncate(MAX_WEAR);
         self.kept.truncate(MAX_KEPT);
         for kept in &mut self.kept {
@@ -238,6 +297,8 @@ pub struct Growth {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Report {
     pub seed: i64,
+    /// Lengths and heights are in tiles, not metres.
+    pub tiles: bool,
     /// Lowest and highest ground, metres over the actor.
     pub ground: [f32; 2],
     /// How much of the ground each layer covers, by name.
@@ -293,16 +354,22 @@ pub fn grow_from(
         Some(text) => text.to_string(),
         None => read_graph(place.dir, &spec.graph)?,
     };
+    let seed = seed.unwrap_or(spec.seed);
     match spec.form {
-        Form::Terrain => ground::grow(&place, owner, spec, &text, seed.unwrap_or(spec.seed)),
+        Form::Terrain => ground::grow(&place, owner, spec, &text, seed),
+        Form::Solid => solid::grow(&place, owner, spec, &text, seed),
+        Form::Side | Form::Above => tiles::grow(&place, owner, spec, &text, seed),
     }
 }
 
 /// `text` compiled for the generator on `actor`, with the names it knows.
 pub fn compile(place: Place, actor: &str, text: &str) -> Result<kernel::graph::Graph, String> {
-    let (_, spec) = owner(&place, actor)?;
+    let (owner, spec) = owner(&place, actor)?;
     let names = names(place, actor, text)?;
-    let prefabs = actors::prefabs(place.dir, text, spec.metres)?;
+    let prefabs = match spec.form {
+        Form::Terrain | Form::Solid => actors::prefabs(place.dir, text, spec.metres)?,
+        Form::Side | Form::Above => actors::prefabs_on(place.dir, text, spec, tiles::map(owner)?)?,
+    };
     kernel::graph::parse_with(text, spec.seed, &|name| names.resolve(name), &prefabs)
 }
 
@@ -315,6 +382,12 @@ pub fn names(place: Place, actor: &str, text: &str) -> Result<Names, String> {
             names::adopt(&mut terrain, text);
             Ok(Names::of(&terrain))
         }
+        Form::Solid => {
+            let mut surfaces = spec.surfaces.clone();
+            names::adopt_surfaces(&mut surfaces, text);
+            Ok(Names::of_surfaces(&surfaces))
+        }
+        Form::Side | Form::Above => Ok(Names::of_tiles(tiles::map(owner)?, spec.form)),
     }
 }
 
@@ -373,10 +446,9 @@ impl Space {
         }
     }
 
-    /// The world placement of something at `p` in this space, turned
-    /// `yaw` radians about its own up.
-    fn place(&self, p: [f64; 3], yaw: f32, scale: f32) -> Placement {
-        let turn = self.turn * glam::Quat::from_rotation_y(yaw);
+    /// The world placement of something at `p` in this space.
+    fn place(&self, p: [f64; 3], turn: glam::Quat, scale: f32) -> Placement {
+        let turn = self.turn * turn;
         let (x, y, z) = turn.to_euler(glam::EulerRot::XYZ);
         let p = glam::Vec3::from(p.map(|v| v as f32));
         Placement {
