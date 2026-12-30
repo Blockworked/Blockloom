@@ -332,6 +332,7 @@ Positive means solid.
 | `positions_cell` | `positions`, `max_distance`, `flat`, `returns`, `density`, `default` |
 | `anchor` | `reversed` |
 | `distance` | how far the cell is from 0, 0, 0 |
+| `corridor` | `points`, `width`, `fade`, `returns` |
 | `warp` | noise fields plus `strength`, moves x and z |
 
 Seeds are text (or numbers) mixed with the world seed. Nodes that don't
@@ -363,6 +364,23 @@ across at every point of the `rocks` tree:
    15, {"type": "scale", "scale": -1, "input": {"type": "anchor", "input": {"type": "distance"}}},
    {"type": "multiply", "inputs": [{"type": "noise3d", "scale": 12, "seed": "rough"}, 3]}]}}
 ```
+
+`corridor` runs a [corridor](architecture/corridors.md) through its points
+and says how it bears on a column. `returns: "weight"` is 1 across `width`
+blocks and falls to 0 over `fade` more on each side. `returns: "height"` is
+the height it wants there. Mix the two with a biome's terrain and the land
+comes to the road, whatever the seed:
+
+```json
+{"type": "mix", "inputs": [
+  {"type": "import", "name": "hills"},
+  {"type": "sum", "inputs": [
+    {"type": "corridor", "points": [[0, 34, 0], [40, 26, 30], [80, 30, 60]], "width": 4, "returns": "height"},
+    {"type": "multiply", "inputs": [-1, {"type": "y"}]}]},
+  {"type": "corridor", "points": [[0, 34, 0], [40, 26, 30], [80, 30, 60]], "width": 4}]}
+```
+
+Give a corridor in the scene the same points to lay its road on that land.
 
 ## Positions
 

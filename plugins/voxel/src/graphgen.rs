@@ -25,6 +25,7 @@ mod cubic;
 
 mod bounds;
 mod caves;
+pub mod corridor;
 mod network;
 mod positions;
 pub mod prefab;
@@ -107,6 +108,8 @@ enum D {
     Anchor(Id, bool),
     /// Cells around a positions tree's points.
     Cells(positions::Cells),
+    /// A swept corridor's hold on a column, or the height it wants there.
+    Corridor(corridor::Corridor),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -611,6 +614,7 @@ impl Graph {
                 self.eval(*i, [0, 1, 2].map(|k| p[k] + a[k] * sign), c)
             }
             D::Cells(cells) => self.cell(id, cells, p, c),
+            D::Corridor(c) => c.eval(x, z),
         }
     }
 
@@ -1430,6 +1434,7 @@ fn compile(
         q: Vec::new(),
         named: BTreeMap::new(),
         prop_ids: BTreeSet::new(),
+        corridors: BTreeMap::new(),
         prefabs,
         block,
         used: Default::default(),
@@ -1976,6 +1981,7 @@ fn children(d: &D) -> Vec<Id> {
         | D::Noise3(_)
         | D::Cell2 { .. }
         | D::WhiteNoise(_)
+        | D::Corridor(_)
         | D::Distance => Vec::new(),
         D::Sum(v) | D::Multiply(v) | D::Min(v) | D::Max(v) => v.clone(),
         D::Abs(c)
@@ -2023,6 +2029,7 @@ struct Builder<'a> {
     q: Vec<Q>,
     named: BTreeMap<String, usize>,
     prop_ids: BTreeSet<String>,
+    corridors: BTreeMap<String, Arc<corridor::Print>>,
     prefabs: &'a Prefabs,
     block: &'a dyn Fn(&str) -> Result<Block, String>,
     /// Every block name resolved, for the generator id.
@@ -2228,6 +2235,7 @@ impl Builder<'_> {
             "distance" => D::Distance,
             "anchor" => D::Anchor(one(self)?, v["reversed"].as_bool().unwrap_or(false)),
             "positions_cell" => self.cell_node(v)?,
+            "corridor" => D::Corridor(corridor::Corridor::read(v, &mut self.corridors)?),
             "import" => {
                 let name = v["name"].as_str().unwrap_or("").to_string();
                 if self.importing.contains(&name) {

@@ -10,6 +10,7 @@
 
 use super::search::{Place, UNSEEN, each};
 use crate::graphgen::Graph;
+use crate::graphgen::corridor::Print;
 use crate::grid::{Block, Grid, SECTION};
 use crate::walk::Profile;
 use crate::worldgen::seed32;
@@ -63,6 +64,9 @@ pub enum Rule {
     /// The ground meets the underside of this box and nothing is generated
     /// inside it.
     Seat { from: [i32; 3], to: [i32; 3] },
+    /// The ground follows a way through these points, dry and with nothing
+    /// in it that somebody on foot would meet.
+    Way { points: Vec<[i32; 3]>, width: i32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +159,14 @@ impl Rule {
                 around([[from[0], from[2]], [to[0], to[2]]]),
                 from[1]
             ),
+            Rule::Way { points, width } => {
+                let ends = [points.first(), points.last()]
+                    .map(|p| p.map_or(String::new(), |p| place([p[0], p[2]])));
+                format!(
+                    "a way {width} blocks wide from {} to {}, clear and dry",
+                    ends[0], ends[1]
+                )
+            }
         }
     }
 
@@ -220,6 +232,21 @@ impl Rule {
             Rule::Route { from, to, .. } => {
                 if (0..2).any(|n| (from[n] - to[n]).abs() > MAX_ROUTE) {
                     return Err(format!("a route's ends lie within {MAX_ROUTE} blocks"));
+                }
+                Ok(())
+            }
+            Rule::Way { points, width } => {
+                let print = print(points, *width)?;
+                if print.steep > 1.0 {
+                    return Err(format!(
+                        "{} climbs {:.1} blocks over one: set its points farther apart or closer in height",
+                        self.say(),
+                        print.steep
+                    ));
+                }
+                let low = f64::from(place.within[0]) + 1.0;
+                if print.heights.0 < low || print.heights.1 > f64::from(place.within[1]) - 4.0 {
+                    return Err(format!("{} leaves this world's heights", self.say()));
                 }
                 Ok(())
             }
@@ -296,6 +323,11 @@ impl Rule {
             _ => None,
         }
     }
+}
+
+fn print(points: &[[i32; 3]], width: i32) -> Result<Print, String> {
+    let points: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
+    Print::new(&points, f64::from(width), 0.0)
 }
 
 /// How far `v` lies outside `range`.
@@ -454,6 +486,7 @@ fn look(rule: &Rule, graph: Graph, seed: i64, blank: &Blank, at: &Place) -> Foun
             route(graph, seed, [*from, *to], tops, profile, blank, at)
         }
         Rule::Clear { from, to } => clear(&graph, seed, *from, *to, at),
+        Rule::Way { points, width } => way(&graph, seed, points, *width, at),
         Rule::Seat { from, to } => {
             for z in from[2]..=to[2] {
                 for x in from[0]..=to[0] {
@@ -474,6 +507,64 @@ fn look(rule: &Rule, graph: Graph, seed: i64, blank: &Blank, at: &Place) -> Foun
             clear(&graph, seed, *from, *to, at)
         }
     }
+}
+
+/// Every column a way holds fully, with everything generated on it.
+fn way(graph: &Graph, seed: i64, points: &[[i32; 3]], width: i32, at: &Place) -> Found {
+    const TILE: i32 = 32;
+    let print = print(points, width).map_err(Miss::Untold)?;
+    let (lo, hi) = print.bounds();
+    let ends = |v: f64, by: f64| (v + by).floor() as i32;
+    let (x0, z0, x1, z1) = (
+        ends(lo[0], 0.0),
+        ends(lo[1], 0.0),
+        ends(hi[0], 1.0),
+        ends(hi[1], 1.0),
+    );
+    let floor = print.heights.0.floor() as i32 - 3;
+    let tall = print.heights.1.ceil() as i32 + 4 - floor;
+    for z in (z0..=z1).step_by(TILE as usize) {
+        for x in (x0..=x1).step_by(TILE as usize) {
+            let on: Vec<(i32, i32, f64)> = (0..TILE * TILE)
+                .filter_map(|n| {
+                    let (dx, dz) = (n % TILE, n / TILE);
+                    let (hold, height) = print.at(f64::from(x + dx), f64::from(z + dz))?;
+                    (hold >= 1.0).then_some((dx, dz, height))
+                })
+                .collect();
+            if on.is_empty() {
+                continue;
+            }
+            let cells = graph
+                .sample_box(
+                    seed32(seed),
+                    [x, floor, z],
+                    [x + TILE, floor + tall, z + TILE],
+                )
+                .map_err(Miss::Untold)?;
+            for (dx, dz, height) in on {
+                let cell = |y: i32| cells[(dx + TILE * (dz + TILE * (y - floor))) as usize];
+                let top = (floor..=height.ceil() as i32 + 3)
+                    .rev()
+                    .find(|y| cell(*y) != 0);
+                let here = place([x + dx, z + dz]);
+                match top {
+                    Some(y) if at.kinds.flows(cell(y)) => {
+                        return failed(format!("{here} is under {}", at.kinds.name(cell(y))));
+                    }
+                    Some(y) if (f64::from(y) - (height - 1.0)).abs() <= 1.0 => {}
+                    Some(y) => {
+                        return failed(format!(
+                            "{} stands at {here}, Y {y}, where the way lies at {height:.0}",
+                            at.kinds.name(cell(y))
+                        ));
+                    }
+                    None => return failed(format!("there is no ground at {here}")),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn clear(graph: &Graph, seed: i64, from: [i32; 3], to: [i32; 3], at: &Place) -> Found {

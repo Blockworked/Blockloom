@@ -258,6 +258,21 @@ pub const NODES: &[Node] = &[
     node(D, "distance", &[], &[]),
     node(
         D,
+        "corridor",
+        &[],
+        &[
+            p("points", Kind::Places, None),
+            bounded("width", Kind::Number, Some("3"), 1.0, Some(256.0), true),
+            bounded("fade", Kind::Number, Some("6"), 0.0, Some(256.0), true),
+            p(
+                "returns",
+                Kind::Choice(&["weight", "height"]),
+                Some("\"weight\""),
+            ),
+        ],
+    ),
+    node(
+        D,
         "anchor",
         ONE,
         &[p("reversed", Kind::Switch, Some("false"))],

@@ -22,6 +22,7 @@ rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f3
 blockloom-engine = "0.0.1"
 blockloom-plugin-sdk = "0.0.1"
 blockloom-plugin-api = "0.0.1"
+blockloom-corridor = "0.0.1"
 serde = { version = "1", features = ["derive"] }
 
 # Standalone: path-installed engine plugins live under a project folder that has its own Cargo.toml.

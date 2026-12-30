@@ -1,7 +1,7 @@
 //! Tests of rules, kept places and stamp rules against land that is known.
 
 use super::evidence::Stamped;
-use super::keep::{self, Kept};
+use super::keep::{self, Kept, Way};
 use super::land::Land;
 use super::placing;
 use super::search::{Kinds, Place, land_of};
@@ -210,7 +210,7 @@ fn kept_places_meet_their_ground_on_every_seed() {
             Verdict::Failed { .. }
         ));
     }
-    let held = keep::write(&wild, &huts).unwrap();
+    let held = keep::write(&wild, &huts, &[]).unwrap();
     for hut in &huts {
         assert_eq!(verdict(&held, hut.want().rule), Verdict::Held(9));
     }
@@ -231,9 +231,59 @@ fn kept_places_meet_their_ground_on_every_seed() {
         rest = &rest[at..];
     }
     assert!(
-        keep::write(&held, &huts)
+        keep::write(&held, &huts, &[])
             .unwrap_err()
             .contains("already holds")
+    );
+}
+
+/// A road by hand over wild land, past water, trees and huts, to a hut.
+#[test]
+fn a_way_drawn_by_hand_is_walkable_on_every_seed() {
+    let hut = Kept {
+        from: [84, 30, 58],
+        to: [90, 34, 64],
+        ease: 8,
+    };
+    let road = Way {
+        points: vec![[0, 34, 0], [40, 26, 30], [83, 30, 61]],
+        width: 4,
+        ease: 7,
+        block: Some("stone".into()),
+    };
+    let wild = world(HILLS).replacen(
+        r#""materials""#,
+        r#""props": [{"positions": {"type": "grid", "spacing": 5, "jitter": 1}, "prop": {"type": "column", "material": "dirt", "height": [2, 3]}}],
+    "materials""#,
+        1,
+    );
+    assert!(matches!(
+        verdict(&wild, road.want().rule),
+        Verdict::Failed { .. }
+    ));
+    let ways = std::slice::from_ref(&road);
+    let held = keep::write(&wild, std::slice::from_ref(&hut), ways).unwrap();
+    for want in [road.want(), hut.want()] {
+        assert_eq!(verdict(&held, want.rule), Verdict::Held(9));
+    }
+    let walk = Rule::Route {
+        from: [2, 2],
+        to: [81, 60],
+        profile: Profile::default(),
+    };
+    assert_eq!(verdict(&held, walk), Verdict::Held(9));
+    let g = draft(&held, 3, &Prefabs::new());
+    let paved = |x, z| NAMES[g.ground(x, z, [0, 96]).unwrap().block as usize];
+    assert_eq!((paved(40, 30), paved(40, 60)), ("stone", "grass"));
+
+    let cliff = Way {
+        points: vec![[0, 20, 0], [10, 50, 0]],
+        ..road
+    };
+    let v = verdict(&held, cliff.want().rule);
+    assert!(
+        matches!(&v, Verdict::Untold(why) if why.contains("climbs")),
+        "{v:?}"
     );
 }
 

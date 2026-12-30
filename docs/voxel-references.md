@@ -48,7 +48,11 @@ in it is, so a match from a view alone says that its numbers are open.
 4. Add **Places built by hand** to level the ground under them. The graph
    gets ordinary nodes that ease the land to each floor, and props stay
    off it.
-5. Choose **Preview**. The picture shows the example, the match on the
+5. Add **Roads drawn by hand** for a road, track or river bed with a course
+   of its own. The land comes to it along its whole length, stamps and props
+   stay off it, and the same check runs on every seed. Its points can be
+   those of a corridor in the scene.
+6. Choose **Preview**. The picture shows the example, the match on the
    world's seed and on one more, then other matches. Read the lines under
    it and choose **Create file**.
 
@@ -94,8 +98,8 @@ version 2 graph.
 - Fitting looks at the ground from above. Caves, overhangs and stacked
   surfaces in an example aren't matched, though a graph that has them
   keeps them.
-- Roads and rivers with a course of their own aren't inferred. Make those
-  with their own tools on the finished land.
+- The course of a road or river in an example isn't inferred. Draw it under
+  **Roads drawn by hand**.
 - A view assumes an ordinary lens. Set its width in degrees and the
   horizon by hand.
 - Only editors on Linux, Windows and macOS can match. A finished graph

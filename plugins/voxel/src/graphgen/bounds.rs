@@ -194,6 +194,7 @@ impl Spans<'_> {
                 let b = f.bound();
                 (-b, b)
             }
+            D::Corridor(c) => c.span(r[0], r[2]),
             D::Cell2 { jitter, value, .. } => {
                 if *value {
                     (-1.0, 1.0)

@@ -6,7 +6,41 @@
 use super::want::{Rule, Scope, Want};
 use crate::graph_source;
 use crate::graphgen::parameters;
-use blockloom_plugin_sdk::serde_json::Value;
+use blockloom_plugin_sdk::serde_json::{Value, json};
+
+/// A road, track or river bed drawn by hand, held the same way: the land
+/// comes to it along its whole length.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Way {
+    /// Where its surface runs, in order.
+    pub points: Vec<[i32; 3]>,
+    pub width: i32,
+    pub ease: i32,
+    /// What its top is made of. The land's own ground when there is none.
+    pub block: Option<String>,
+}
+
+impl Way {
+    pub fn want(&self) -> Want {
+        Want {
+            rule: Rule::Way {
+                points: self.points.clone(),
+                width: self.width,
+            },
+            must: true,
+            scope: Scope::Every,
+        }
+    }
+
+    fn node(&self, returns: &str) -> String {
+        format!(
+            "{{\"type\": \"corridor\", \"points\": {}, \"width\": {}, \"fade\": {}, \"returns\": \"{returns}\"}}",
+            json!(self.points),
+            self.width,
+            self.ease
+        )
+    }
+}
 
 /// The name the ground's hold goes by among a graph's exports.
 pub const EXPORT: &str = "kept_places";
@@ -73,9 +107,14 @@ fn biomes(doc: &Value) -> Vec<(String, bool)> {
     out
 }
 
-/// `text` with the ground held under every one of `kept`.
-pub fn write(text: &str, kept: &[Kept]) -> Result<String, String> {
-    if kept.is_empty() {
+fn import(name: &str) -> String {
+    format!("{{\"type\": \"import\", \"name\": \"{name}\"}}")
+}
+
+/// `text` with the ground held under every one of `kept` and along every
+/// one of `ways`.
+pub fn write(text: &str, kept: &[Kept], ways: &[Way]) -> Result<String, String> {
+    if kept.is_empty() && ways.is_empty() {
         return Ok(text.to_string());
     }
     let doc = graph_source::read(text)?.value;
@@ -90,7 +129,23 @@ pub fn write(text: &str, kept: &[Kept]) -> Result<String, String> {
                 .into(),
         );
     }
-    let holds: Vec<String> = kept.iter().map(Kept::hold).collect();
+    let mut exports: Vec<(String, String)> = Vec::new();
+    // A way gives ground to a building it leads to, so the buildings come
+    // last and win where both hold fully.
+    let (mut holds, mut levels) = (Vec::new(), Vec::new());
+    for (n, way) in ways.iter().enumerate() {
+        let name = format!("kept_way_{}", n + 1);
+        exports.push((name.clone(), way.node("weight")));
+        holds.push(import(&name));
+        levels.push(format!(
+            "{{\"type\": \"sum\", \"inputs\": [{}, -0.5]}}",
+            way.node("height")
+        ));
+    }
+    for place in kept {
+        holds.push(place.hold());
+        levels.push(format!("{}", f64::from(place.from[1]) - 0.5));
+    }
     // How firmly the nearest place holds, and the height that goes with it.
     let firm = match holds.as_slice() {
         [one] => one.clone(),
@@ -100,30 +155,25 @@ pub fn write(text: &str, kept: &[Kept]) -> Result<String, String> {
         ),
     };
     // Heights are told apart by who holds hardest, last place first.
-    let mut level = format!("{}", f64::from(kept[0].from[1]) - 0.5);
-    for (k, hold) in kept.iter().zip(&holds).skip(1) {
-        let others: Vec<&String> = holds.iter().take_while(|h| *h != hold).collect();
-        let rest = match others.as_slice() {
-            [one] => (*one).clone(),
-            many => format!(
-                "{{\"type\": \"max\", \"inputs\": [{}]}}",
-                many.iter()
-                    .map(|h| h.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+    let mut level = levels[0].clone();
+    for n in 1..holds.len() {
+        let rest = match &holds[..n] {
+            [one] => one.clone(),
+            many => format!("{{\"type\": \"max\", \"inputs\": [{}]}}", many.join(", ")),
         };
+        // As firm is enough for the later one.
         level = format!(
-            "{{\"type\": \"select\", \"inputs\": [{{\"type\": \"greater\", \"inputs\": [{hold}, {rest}]}}, {}, {level}]}}",
-            f64::from(k.from[1]) - 0.5
+            "{{\"type\": \"select\", \"inputs\": [{{\"type\": \"less\", \"inputs\": [{}, {rest}]}}, {level}, {}]}}",
+            holds[n], levels[n]
         );
     }
     let ease = kept
         .iter()
-        .map(|k| f64::from(k.ease.max(1)))
+        .map(|k| k.ease)
+        .chain(ways.iter().map(|w| w.ease))
+        .map(|e| f64::from(e.max(1)))
         .fold(f64::MAX, f64::min);
     let mut text = text.to_string();
-    let import = |name: &str| format!("{{\"type\": \"import\", \"name\": \"{name}\"}}");
     for (at, shapes) in biomes(&doc) {
         if shapes {
             text = graph_source::wrap(
@@ -135,6 +185,20 @@ pub fn write(text: &str, kept: &[Kept]) -> Result<String, String> {
                     import("kept_height"),
                     import(EXPORT)
                 ),
+            )?;
+        }
+        for (n, way) in ways.iter().enumerate() {
+            let Some(block) = &way.block else { continue };
+            // Only the top cell, and only where there is rock to lay it on.
+            text = graph_source::wrap(
+                &text,
+                &format!("{at}/materials"),
+                &format!(
+                    "{{\"type\": \"queue\", \"queue\": [{{\"type\": \"solidity\", \"solid\": {{\"type\": \"range\", \"density\": {}, \"ranges\": [{{\"from\": 0.999, \"material\": {{\"type\": \"depth\", \"layers\": [{{\"thickness\": 1, \"material\": {}}}]}}}}]}}}},\n      ",
+                    import(&format!("kept_way_{}", n + 1)),
+                    Value::from(block.as_str())
+                ),
+                "]}",
             )?;
         }
         // A crown may lean over from a few blocks away.
@@ -162,15 +226,34 @@ pub fn write(text: &str, kept: &[Kept]) -> Result<String, String> {
             };
         }
     }
+    // A structure is wider than a prop, so its middle stays off the ease too.
+    let placed = doc["structures"].as_array().into_iter().flatten();
+    for (n, plan) in placed.enumerate() {
+        if plan["positions"].is_object() {
+            text = graph_source::wrap(
+                &text,
+                &format!("/structures/{n}/positions"),
+                "{\"type\": \"field\", \"positions\": ",
+                &format!(", \"density\": {}, \"max\": 0.001}}", import(EXPORT)),
+            )?;
+        }
+    }
+    exports.push((EXPORT.into(), firm));
+    exports.push(("kept_height".into(), level));
     if doc["exports"].is_object() {
-        text = graph_source::append_member(&text, "/exports", EXPORT, &firm)?;
-        text = graph_source::append_member(&text, "/exports", "kept_height", &level)?;
+        for (name, tree) in &exports {
+            text = graph_source::append_member(&text, "/exports", name, tree)?;
+        }
     } else {
+        let list: Vec<String> = exports
+            .iter()
+            .map(|(name, tree)| format!("\"{name}\": {tree}"))
+            .collect();
         text = graph_source::append_member(
             &text,
             "",
             "exports",
-            &format!("{{\n    \"{EXPORT}\": {firm},\n    \"kept_height\": {level}\n  }}"),
+            &format!("{{\n    {}\n  }}", list.join(",\n    ")),
         )?;
     }
     Ok(text)

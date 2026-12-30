@@ -19,6 +19,7 @@ rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f3
 blockloom-engine = { path = "../../blockloom-engine", optional = true }
 blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
+blockloom-corridor = { path = "../../blockloom-corridor" }
 serde.workspace = true
 
 [dev-dependencies]

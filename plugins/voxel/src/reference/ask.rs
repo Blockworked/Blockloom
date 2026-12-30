@@ -4,7 +4,7 @@
 
 use super::capture;
 use super::evidence::{self, Evidence, Frame, Picture, Shown};
-use super::keep::{self, Kept};
+use super::keep::{self, Kept, Way};
 use super::land::{Land, WATER};
 use super::measure::{FINE, Part, Probe};
 use super::placing;
@@ -603,7 +603,23 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let ways = list(&ask, "ways")
+        .iter()
+        .map(|w| {
+            let points = list(w, "points")
+                .iter()
+                .map(|p| cell(p, "points"))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Way {
+                points,
+                width: int(w, "width", 3)?.clamp(1, 64),
+                ease: int(w, "ease", 8)?.clamp(1, 256),
+                block: Some(word(w, "block").to_string()).filter(|b| !b.is_empty()),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     wants.extend(kept.iter().map(Kept::want));
+    wants.extend(ways.iter().map(Way::want));
     if wants.len() > MAX_WANTS {
         return Err(format!("a match keeps up to {MAX_WANTS} rules and places"));
     }
@@ -767,7 +783,7 @@ pub fn fit(world: &World, args: &Value, files: &dyn Files, blank: &Blank) -> Res
         let recipe = &recipes[fit.recipe];
         let mut text = recipe.write(&fit.at)?;
         text = placing::write(&text, &rules, within)?;
-        text = keep::write(&text, &kept)?;
+        text = keep::write(&text, &kept, &ways)?;
         let doc = graph_source::read(&text)?.value;
         let make = |seed: i64| graphgen::draft(&doc, seed, &block, &prefabs);
         let near = search

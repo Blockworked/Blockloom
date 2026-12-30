@@ -1777,6 +1777,11 @@
         {"name": "hold", "type": "list", "max_len": 8, "default": [], "ui": {"label": "Places built by hand"}, "description": "Boxes whose floor the land must meet, on every seed. The graph gets nodes that level the ground under them.", "item": {"type": "struct", "fields": [
           {"name": "from", "type": "vec3", "default": [0, 32, 0]}, {"name": "to", "type": "vec3", "default": [8, 40, 8]},
           {"name": "ease", "type": "int", "min": 1, "max": 256, "default": 12, "description": "Blocks over which the land around goes back to its own shape."}]}},
+        {"name": "ways", "type": "list", "max_len": 8, "default": [], "ui": {"label": "Roads drawn by hand"}, "description": "Ways the land must follow, on every seed: roads, tracks or river beds. The points can be those of a corridor.", "item": {"type": "struct", "fields": [
+          {"name": "points", "type": "list", "max_len": 256, "default": [], "item": {"type": "vec3", "default": [0, 32, 0]}, "description": "Where its surface runs, in order."},
+          {"name": "width", "type": "int", "min": 1, "max": 64, "default": 3},
+          {"name": "ease", "type": "int", "min": 1, "max": 256, "default": 8, "description": "Blocks over which the land beside it goes back to its own shape."},
+          {"name": "block", "type": "text", "max_len": 64, "default": "", "description": "What its top is made of. Empty keeps the land's own ground."}]}},
         {"name": "stamps", "type": "bool", "default": true, "ui": {"label": "Place stamps like the examples"}},
         {"name": "blocks", "type": "list", "max_len": 32, "default": [], "ui": {"label": "Stand-ins for blocks", "advanced": true}, "item": {"type": "struct", "fields": [
           {"name": "example", "type": "text", "max_len": 64, "default": ""},
