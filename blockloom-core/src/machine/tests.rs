@@ -573,7 +573,10 @@ fn a_door_that_shuts_too_soon_is_found_out_by_playing_it() {
     let tags = Tags::of(&spec);
     assert!(confirm(&plan, &tags, &verdict.steps, &|_| 0.5).through);
     let late = confirm(&plan, &tags, &verdict.steps, &|_| 8.0);
-    assert!(!late.through && late.why.contains("door open"), "{late:?}");
+    assert!(
+        !late.through && late.why.contains("door isn't open"),
+        "{late:?}"
+    );
 }
 
 #[test]

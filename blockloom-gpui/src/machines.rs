@@ -876,7 +876,7 @@ impl MachinesPanel {
         }
         if let Some(own) = path.strip_prefix("wish:") {
             if let Some(value) = nth(&self.places("")) {
-                self.wish_for(&own.to_string(), &value, cx);
+                self.wish_for(own, &value, cx);
             }
             return;
         }

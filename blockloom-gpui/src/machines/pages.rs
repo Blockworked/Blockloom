@@ -475,7 +475,7 @@ impl MachinesPanel {
                     .gap_1()
                     .child(
                         self.button(("machines-show", n), label, glyph, cx, move |this, cx| {
-                            let next = Some(look.clone()).filter(|_| !shown);
+                            let next = (!shown).then(|| look.clone());
                             this.outline(next, cx);
                         }),
                     )
