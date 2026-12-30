@@ -1128,12 +1128,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = pack_path(&dir);
 
-        let mut pack = GamePack::new(Project::starter("Pond", Mode::TwoD));
-        pack.pack = PACK_VERSION + 1;
-        pack.write(&path).unwrap();
+        // A future writer may use an entirely different payload.
+        let version = PACK_VERSION + 1;
+        std::fs::write(&path, format!(r#"{{"pack":{version}}}"#)).unwrap();
 
         let error = GamePack::read(&path).unwrap_err();
-        assert!(error.contains("game pack"), "{error}");
+        assert!(
+            error.contains(&format!("version {version} game pack")),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
