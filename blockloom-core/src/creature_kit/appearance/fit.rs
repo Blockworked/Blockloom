@@ -144,6 +144,7 @@ impl Edition {
     }
 
     /// Keeps a slot's meaning across every look the project still has.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn keeps_slots(dir: &Path, rig: &Rig) -> Result<(), String> {
         let Ok(files) = fs::read_dir(dir.join("assets/creatures/editions")) else {
             return Ok(());

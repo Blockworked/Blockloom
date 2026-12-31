@@ -124,7 +124,7 @@ impl Panel {
             "mm"
         };
         family.child(title("Single part"))
-            .child(self.caption("Use the family name for a reusable visual. Start with a round shape and edit its sections and markings."))
+            .child(self.caption("Use the family name for a reusable visual. Start with a round shape and edit its sections and markings. More parts can join it under Fit."))
             .child(row().children([(Profile::Smooth,"Smooth"),(Profile::Cubic,"Cubic"),(Profile::Planar,"Paper")].map(|(mode,label)|
                 self.button(label,label,mode==start.profile,true).on_click(cx.listener(move|this,_,_,cx|{
                     let t=&mut this.template;

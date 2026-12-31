@@ -1,7 +1,7 @@
 use super::*;
 
 impl Panel {
-    fn paint_button(
+    pub(super) fn paint_button(
         &self,
         label: &'static str,
         selected: bool,
@@ -23,6 +23,15 @@ impl Panel {
         cx: &Context<Self>,
         change: impl Fn(&mut Surface, &mut Paint, i32) + 'static,
     ) -> Div {
+        self.step_paint(name, value, cx, move |p, d| p.alter(|f, p| change(f, p, d)))
+    }
+    pub(super) fn step_paint(
+        &self,
+        name: &'static str,
+        value: impl std::fmt::Display,
+        cx: &Context<Self>,
+        change: impl Fn(&mut Paint, i32) -> Result<(), String> + 'static,
+    ) -> Div {
         let change = Rc::new(change);
         row()
             .child(div().child(name))
@@ -37,7 +46,7 @@ impl Panel {
                         .aria_label(id)
                         .when(can, |b| {
                             b.on_click(cx.listener(move |this, _, _, cx| {
-                                this.apply_paint(cx, |p| p.alter(|f, p| change(f, p, delta)))
+                                this.apply_paint(cx, |p| change(p, delta))
                             }))
                         })
                 }),
@@ -309,6 +318,7 @@ impl Panel {
                 Tab::Region => self.materials(cx),
                 Tab::Pattern => self.pattern(cx),
                 Tab::Bend => self.bend(cx),
+                Tab::Fit => self.fit(cx),
             })
     }
 }

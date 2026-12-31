@@ -288,6 +288,7 @@ impl Panel {
                     let paint = surfaces::Paint::open(&value)?;
                     self.fill(FieldId::Seed, "25", cx);
                     self.paint = Some(paint);
+                    self.fill_slot(cx);
                     return Ok(());
                 }
                 self.draft = Draft::new(

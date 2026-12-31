@@ -1,5 +1,8 @@
 //! Edit material regions and profiles on existing rig roles.
 mod controls;
+mod fit;
+#[cfg(test)]
+mod tests;
 use super::{
     view::{row, stack, title},
     *,
@@ -14,6 +17,7 @@ enum Tab {
     Region,
     Pattern,
     Bend,
+    Fit,
 }
 struct Revision {
     book: Book,
@@ -90,6 +94,13 @@ impl Paint {
             .get(&self.role)
             .unwrap_or_else(|| &self.hints[&self.role].1)
     }
+    /// What its author calls a slot.
+    fn title(&self, key: &str) -> String {
+        let slot = self.book.sheet.as_ref().and_then(|s| s.get(key));
+        slot.map(|s| s.name.clone())
+            .or_else(|| Some(self.hints.get(key)?.0.clone()))
+            .unwrap_or_else(|| key.to_owned())
+    }
     fn choose(&mut self, key: String) {
         self.role = key;
         self.layer = 0;
@@ -133,12 +144,20 @@ impl Paint {
         self.redo.clear();
     }
     fn alter(&mut self, f: impl FnOnce(&mut Surface, &mut Self)) -> Result<(), String> {
+        self.try_alter(|s, p| {
+            f(s, p);
+            Ok(())
+        })
+    }
+    fn try_alter(
+        &mut self,
+        f: impl FnOnce(&mut Surface, &mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut s = self.shown().clone();
         let saved = (self.layer, self.ring, self.point);
-        f(&mut s, self);
-        if let Err(e) = s.validate() {
+        if let Err(e) = f(&mut s, self).and_then(|()| s.validate()) {
             (self.layer, self.ring, self.point) = saved;
-            return Err(format!("{} {e}", self.role));
+            return Err(format!("{} {e}", self.title(&self.role)));
         }
         let mut next = self.book.clone();
         next.parts.insert(self.role.clone(), s);
@@ -219,7 +238,7 @@ impl Panel {
             let role = key.clone();
             let painted = p.book.parts.get(key);
             let hint = p.hints.get(key);
-            let name = hint.map(|h| h.0.clone()).unwrap_or_else(|| key.clone());
+            let name = p.title(key);
             let face = painted.unwrap_or_else(|| &hint.unwrap().1);
             let hover = self.kit.c("hover");
             let selected = role == p.role;
@@ -248,7 +267,8 @@ impl Panel {
                                 this.apply_paint(cx, |p| {
                                     p.choose(role.clone());
                                     Ok(())
-                                })
+                                });
+                                this.fill_slot(cx);
                             }))
                     })
                     .child(swatch(face.materials[0].base))
@@ -336,6 +356,15 @@ impl Panel {
                 n("triangles"),
                 n("texture_bytes").div_ceil(1024)
             )))
+            .children(cost["sizes"][&p.role].as_array().map(|mm| {
+                let mm: Vec<_> = mm.iter().map(Value::to_string).collect();
+                self.caption(format!("{} is {} mm", p.title(&p.role), mm.join(" x ")))
+            }))
+            .children(
+                (cost["lost"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(|why| self.caption(why.to_owned())),
+            )
             .child(self.caption("Save this edition before using its reference in another project."))
             .child(self.caption(self.ready.as_ref().unwrap().2.clone()))
             .child(
@@ -397,7 +426,10 @@ impl Panel {
                 (Tab::Region, "Material"),
                 (Tab::Pattern, "Marking"),
                 (Tab::Bend, "Layer bends"),
+                (Tab::Fit, "Fit"),
             ]
+            .into_iter()
+            .filter(|(tab, _)| *tab != Tab::Fit || p.book.sheet.is_some() || !p.flat())
             .map(|(tab, label)| {
                 self.act(label, p.tab == tab, active, cx, move |p| p.tab = tab)
                     .when(tab == Tab::Form, |b| b.track_focus(&self.first))
@@ -459,7 +491,10 @@ impl Panel {
             )
             .child(self.caption(format!(
                 "{} at {}% by {}%, {:?} side view",
-                p.role, s.span, s.height, p.book.profile
+                p.title(&p.role),
+                s.span,
+                s.height,
+                p.book.profile
             )))
             .child(controls);
         let list = div()
