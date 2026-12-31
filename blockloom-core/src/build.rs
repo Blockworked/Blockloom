@@ -3282,6 +3282,104 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_creature_look_opens_from_every_kind_of_build() {
+        use crate::creature_kit::{
+            Function, Profile,
+            appearance::{Closet, Edition, Fit},
+            surface::Template,
+        };
+        let root = temp("creature-look");
+        let (mut project, project_dir, player) = a_project(&root);
+        let start = Template {
+            name: "Foot".into(),
+            function: Function::Support,
+            profile: Profile::Smooth,
+            diameter: 140,
+        };
+        let publish = |paint| {
+            let mut book = start.begin().unwrap();
+            book.family = "mossback".into();
+            book.parts.get_mut("part/1").unwrap().materials[0].base = paint;
+            let (game, rig) = book.lay_out("Foot", None).unwrap();
+            let baked = book.bake(&game, &rig).unwrap();
+            baked.write(&book, &project_dir).unwrap();
+            baked.edition.key().clone()
+        };
+        let pinned = publish([40, 90, 70]);
+        let newest = publish([190, 60, 40]);
+        assert_ne!(pinned, newest);
+        let ask = |reflected| Fit {
+            slot: "part/1",
+            function: Function::Support,
+            role: "foot",
+            reflected,
+            size_mm: [140; 3],
+        };
+        let home = Closet::new(&project_dir);
+        let opens = |game: &Path| {
+            let away = Closet::new(game);
+            for key in [&pinned, &newest] {
+                for side in [false, true] {
+                    let look = away.fit(key, &ask(side)).unwrap();
+                    assert_eq!(look, home.fit(key, &ask(side)).unwrap());
+                }
+            }
+            // Which look is newest is a question for the editor.
+            assert!(Edition::current(game).is_err());
+        };
+        let out = root.join("out");
+        let make = |project: &Project, target: &'static Target, player: &Path, options| {
+            build(project, &project_dir, target, player, &out, options).unwrap()
+        };
+        if let Some(target) = host() {
+            let built = make(&project, target, &player, BuildOptions::default());
+            opens(&pack::game_dir(&built.dir));
+        }
+        // What an Android package is made from.
+        let staged = root.join("staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        copy_assets(&project_dir, &staged).unwrap();
+        opens(&staged);
+
+        // A page has no disk. A later scene shows the foot too, and must not take it along.
+        let wasm = root.join(crate::web_build::PLAYER_WASM);
+        std::fs::write(&wasm, b"wasm").unwrap();
+        std::fs::write(
+            root.join(crate::web_build::PLAYER_GLUE),
+            "export function mount_scene_assets() {}\nexport function configure_scene_assets() {}",
+        )
+        .unwrap();
+        project.add_scene("Lake", None);
+        project.actors.push(project::Actor::new(
+            "Foot",
+            home.fit(&pinned, &ask(false)).unwrap(),
+        ));
+        let web = target(script::WEB_TARGET).unwrap();
+        let built = make(
+            &project,
+            web,
+            &wasm,
+            BuildOptions {
+                stream_scenes: Some(Vec::new()),
+                ..Default::default()
+            },
+        );
+        let read = |file: &str| std::fs::read(built.dir.join(file)).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&read("scenes.json")).unwrap();
+        let opening = read(manifest["opening"]["file"].as_str().unwrap());
+        let page = root.join("no folder");
+        let files = crate::web_build::unarchive(&opening).into_iter();
+        crate::vfs::hold(
+            &page,
+            files.map(|(name, bytes)| (name.trim_start_matches("game/").to_string(), bytes)),
+        );
+        opens(&page);
+        crate::vfs::release(&page, |_| false);
+        assert!(Edition::open(&page, &pinned).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn hosted_web_build_keeps_the_boot_scene_separate_from_the_editor_selection() {
         let root = temp("hosted-web");
         let (mut project, project_dir, _) = a_project(&root);
