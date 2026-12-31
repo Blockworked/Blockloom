@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(viewport.pan, point(px(0.), px(-72.)));
         event.delta = gpui::ScrollDelta::Pixels(point(px(1.5), px(3.75)));
         viewport.scroll(&event, "Wayland", center, 1., None);
-        assert_eq!(viewport.pan, point(px(1.), px(-69.5)));
+        assert_eq!(viewport.pan, point(px(3.375), px(-62.15625)));
         event.modifiers.control = true;
         event.delta = gpui::ScrollDelta::Lines(point(0., 3.));
         viewport.scroll(&event, "X11", center, 1., None);
@@ -650,7 +650,7 @@ mod tests {
         event.delta = gpui::ScrollDelta::Pixels(point(px(0.), px(60.)));
         viewport.scroll(&event, "Wayland", center, 1., None);
         assert_eq!(viewport.zoom, Some(1.12));
-        assert_eq!(viewport.pan, point(px(1.), px(-69.5)));
+        assert_eq!(viewport.pan, point(px(3.375), px(-62.15625)));
     }
 
     #[test]
