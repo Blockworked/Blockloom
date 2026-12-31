@@ -35,7 +35,7 @@ blockloom::export!(tick=tick);
 
 def workload(sh, base, kind, n):
     folder, actor = blank(sh, base, "Bench", camera=(0, 0, 6.8), install=n > 0)
-    if kind == "textured":
+    if kind in ("textured", "distinct"):
         sh("import-assets", parent="assets", paths=[str(HERE / "weave.png")])
     cols = max(1, min(n, 16))
     rows = (n + cols - 1) // cols
@@ -51,15 +51,15 @@ def workload(sh, base, kind, n):
             "role": "Fixed",
             "color": "#57B5AC",
         }
-        if kind in ("ball", "textured"):
+        if kind in ("ball", "textured", "distinct"):
             sh(ID + "/ball", radius=15, **fields)
-            if kind == "textured":
+            if kind in ("textured", "distinct"):
                 sh(
                     ID + "/material",
                     object=object_id,
                     image="assets/weave.png",
                     plane="Faces",
-                    period=100,
+                    period=100 + (i if kind == "distinct" else 0),
                     roughness=65,
                 )
         else:
@@ -145,7 +145,7 @@ def main():
     p.add_argument(
         "--baseline", action="store_true", help="Also time an empty scene without the plugin"
     )
-    kinds = ["box", "oblique", "ball", "sparse", "hints", "textured"]
+    kinds = ["box", "oblique", "ball", "sparse", "hints", "textured", "distinct"]
     p.add_argument("--kinds", nargs="+", choices=kinds, default=kinds)
     p.add_argument("--counts", nargs="+", type=int, choices=range(1, 129), default=[1, 8, 32, 128])
     args = p.parse_args()

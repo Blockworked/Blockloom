@@ -12,7 +12,7 @@ fn space(kind: &str, n: usize) -> Space {
         ..Default::default()
     };
     for i in 0..n {
-        let shape = if matches!(kind, "ball" | "textured") {
+        let shape = if matches!(kind, "ball" | "textured" | "distinct") {
             Shape::Ball { radius: 25. }
         } else {
             Shape::Box {
@@ -44,7 +44,10 @@ fn space(kind: &str, n: usize) -> Space {
             color: "#00BBFF".into(),
             surface: Surface::default(),
         });
-        if kind == "textured" {
+        if matches!(kind, "textured" | "distinct") {
+            if kind == "distinct" {
+                scene.nodes[i].surface.period += i as f64;
+            }
             scene
                 .textures
                 .insert(format!("Part{i}"), "assets/weave.png".into());
@@ -89,7 +92,9 @@ fn main() {
     println!(
         "kind,n,initial_vertices,initial_triangles,initial_batches,initial_bytes,max_update_bytes,edit_and_encode_p50_ms,edit_and_encode_p95_ms,with_decode_check_p50_ms,with_decode_check_p95_ms"
     );
-    for kind in ["box", "oblique", "ball", "sparse", "hints", "textured"] {
+    for kind in [
+        "box", "oblique", "ball", "sparse", "hints", "textured", "distinct",
+    ] {
         for n in [1, 8, 32, 128] {
             let mut domain = Domain::default();
             let s = space(kind, n);
@@ -100,7 +105,7 @@ fn main() {
                 {"schema_version":1,"actor":"Bench","payload":{"scene":s,"textures":s.textures}}]}),
                 )
                 .unwrap();
-            let prototype = if matches!(kind, "ball" | "textured") {
+            let prototype = if matches!(kind, "ball" | "textured" | "distinct") {
                 let base: MeshSubmission =
                     serde_json::from_value(first["effects"][0].clone()).unwrap();
                 base.check().unwrap();
